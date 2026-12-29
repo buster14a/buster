@@ -122,6 +122,7 @@ enum EqX86
     EQ_X_FCMP,
     EQ_X_CVT_INT_F,
     EQ_X_CVT_F_INT,
+    EQ_X_CVT_F_UINT,
     EQ_X_RINT_F_INT, // rounded as the processor is told
     EQ_X_CVT_F_F,
     EQ_X_PXOR,
@@ -155,6 +156,10 @@ enum EqX86
     EQ_X_BTS,
     EQ_X_BTR,
     EQ_X_BTC,
+    EQ_X_CPUID,
+    EQ_X_XGETBV,
+    EQ_X_CMPXCHG16B,
+    EQ_X_CVTTPS2DQ,
     EQ_X_WIDE, // one of tests/compiler/equiv_vector.c
 };
 
@@ -237,22 +242,46 @@ static const EqName eq_names[] = {
     { "divsd", EQ_X_FDIV, 64u, 0u },
     { "sqrtss", EQ_X_FSQRT, 32u, 0u },
     { "sqrtsd", EQ_X_FSQRT, 64u, 0u },
+    { "vsqrtss", EQ_X_FSQRT, 32u, 0u },
+    { "vsqrtsd", EQ_X_FSQRT, 64u, 0u },
     { "ucomiss", EQ_X_FCMP, 32u, 0u },
     { "ucomisd", EQ_X_FCMP, 64u, 0u },
     { "comiss", EQ_X_FCMP, 32u, 0u },
     { "comisd", EQ_X_FCMP, 64u, 0u },
+    { "vucomiss", EQ_X_FCMP, 32u, 0u },
+    { "vucomisd", EQ_X_FCMP, 64u, 0u },
+    { "vcomiss", EQ_X_FCMP, 32u, 0u },
+    { "vcomisd", EQ_X_FCMP, 64u, 0u },
     { "cvtsi2ss", EQ_X_CVT_INT_F, 32u, 32u },
     { "cvtsi2sd", EQ_X_CVT_INT_F, 64u, 32u },
     { "cvtsi2ssl", EQ_X_CVT_INT_F, 32u, 32u },
     { "cvtsi2sdl", EQ_X_CVT_INT_F, 64u, 32u },
     { "cvtsi2ssq", EQ_X_CVT_INT_F, 32u, 64u },
     { "cvtsi2sdq", EQ_X_CVT_INT_F, 64u, 64u },
+    { "vcvtsi2ss", EQ_X_CVT_INT_F, 32u, 32u },
+    { "vcvtsi2sd", EQ_X_CVT_INT_F, 64u, 32u },
+    { "vcvtsi2ssl", EQ_X_CVT_INT_F, 32u, 32u },
+    { "vcvtsi2sdl", EQ_X_CVT_INT_F, 64u, 32u },
+    { "vcvtsi2ssq", EQ_X_CVT_INT_F, 32u, 64u },
+    { "vcvtsi2sdq", EQ_X_CVT_INT_F, 64u, 64u },
     { "cvttss2si", EQ_X_CVT_F_INT, 32u, 32u },
     { "cvttsd2si", EQ_X_CVT_F_INT, 32u, 64u },
+    { "vcvttss2si", EQ_X_CVT_F_INT, 32u, 32u },
+    { "vcvttsd2si", EQ_X_CVT_F_INT, 32u, 64u },
+    { "vcvttss2usi", EQ_X_CVT_F_UINT, 32u, 32u },
+    { "vcvttsd2usi", EQ_X_CVT_F_UINT, 32u, 64u },
     { "cvtss2si", EQ_X_RINT_F_INT, 32u, 32u },
     { "cvtsd2si", EQ_X_RINT_F_INT, 32u, 64u },
+    { "vcvtss2si", EQ_X_RINT_F_INT, 32u, 32u },
+    { "vcvtsd2si", EQ_X_RINT_F_INT, 32u, 64u },
     { "cvtss2sd", EQ_X_CVT_F_F, 64u, 32u },
     { "cvtsd2ss", EQ_X_CVT_F_F, 32u, 64u },
+    { "vcvtss2sd", EQ_X_CVT_F_F, 64u, 32u },
+    { "vcvtsd2ss", EQ_X_CVT_F_F, 32u, 64u },
+    { "cvttps2dq", EQ_X_CVTTPS2DQ, 32u, 0u },
+    { "cpuid", EQ_X_CPUID, 0u, 0u },
+    { "xgetbv", EQ_X_XGETBV, 0u, 0u },
+    { "cmpxchg16b", EQ_X_CMPXCHG16B, 128u, 0u },
     { "xorps", EQ_X_PXOR, 128u, 0u },
     { "xorpd", EQ_X_PXOR, 128u, 0u },
     { "pxor", EQ_X_PXOR, 128u, 0u },
@@ -398,6 +427,12 @@ static const EqName eq_sized_names[] = {
     { "stos", EQ_X_STOS, 0u, 0u },
     { "cvttss2si", EQ_X_CVT_F_INT, 0u, 32u },
     { "cvttsd2si", EQ_X_CVT_F_INT, 0u, 64u },
+    { "vcvttss2si", EQ_X_CVT_F_INT, 0u, 32u },
+    { "vcvttsd2si", EQ_X_CVT_F_INT, 0u, 64u },
+    { "vcvttss2usi", EQ_X_CVT_F_UINT, 0u, 32u },
+    { "vcvttsd2usi", EQ_X_CVT_F_UINT, 0u, 64u },
+    { "vcvtss2si", EQ_X_RINT_F_INT, 0u, 32u },
+    { "vcvtsd2si", EQ_X_RINT_F_INT, 0u, 64u },
 };
 
 static const char* const eq_conditions[16] = { "o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g" };
@@ -627,7 +662,7 @@ static void eq_decode(EqInsn* in, const char* name, const char* operands, uint64
     in->lock = lock;
     eq_read_name(in, name);
     const bool jump = in->op == EQ_X_J || in->op == EQ_X_JMP || in->op == EQ_X_CALL;
-    const bool wide = in->op == EQ_X_UNKNOWN && (name[0] == 'v' || name[0] == 'k') && eq_is_wide_name(name);
+    const bool wide = in->op == EQ_X_UNKNOWN && eq_is_wide_name(name);
     if (in->op != EQ_X_NOP && in->op != EQ_X_UD1 && !(jump && operands[0] != '*') && operands[0] != '\0')
     {
         const char* at = operands[0] == '*' ? operands + 1 : operands;
@@ -690,7 +725,7 @@ static void eq_decode(EqInsn* in, const char* name, const char* operands, uint64
     {
         in->op = EQ_X_MOVD;
     }
-    if ((in->op == EQ_X_CVT_F_INT || in->op == EQ_X_RINT_F_INT || in->op == EQ_X_PMOVMSKB || in->op == EQ_X_MOVMSK) && last->kind == 'r')
+    if ((in->op == EQ_X_CVT_F_INT || in->op == EQ_X_CVT_F_UINT || in->op == EQ_X_RINT_F_INT || in->op == EQ_X_PMOVMSKB || in->op == EQ_X_MOVMSK) && last->kind == 'r')
     {
         in->width = last->width;
     }
@@ -699,7 +734,7 @@ static void eq_decode(EqInsn* in, const char* name, const char* operands, uint64
         in->from = in->v[0].width;
     }
     // All of 16 bytes but the moves that say otherwise. Those of less are other instructions here.
-    const bool whole = in->op == EQ_X_MOVXMM || (in->op >= EQ_X_PXOR && in->op <= EQ_X_PSUB) || (in->op >= EQ_X_UNPCKL && in->op <= EQ_X_PSRLDQ) || in->from == 128u;
+    const bool whole = in->op == EQ_X_MOVXMM || (in->op >= EQ_X_PXOR && in->op <= EQ_X_PSUB) || (in->op >= EQ_X_UNPCKL && in->op <= EQ_X_PSRLDQ) || in->from == 128u || in->op == EQ_X_CVTTPS2DQ || (in->op == EQ_X_WIDE && name[0] != 'v' && name[0] != 'k');
     in->aligned = whole && strcmp(name, "movups") != 0 && strcmp(name, "movupd") != 0 && strcmp(name, "movdqu") != 0;
 }
 
@@ -1327,6 +1362,53 @@ static EqTerm eq_float_to_int(Eq* q, EqTerm x, uint32_t width)
             const EqTerm below = eq_const(q, from == 32u ? eq_from_float(-2147483904.0f) : eq_from_double(-2147483649.0), from);
             const EqBit fits = eq_and(q, eq_float_test(q, x, above, 1u), eq_float_test(q, below, x, 1u));
             result = eq_choose(q, fits, eq_ext(q, result, 0u, 32u), eq_const(q, UINT64_C(0x80000000), 32u));
+        }
+    }
+    return result;
+}
+
+// A floating-point number as an unsigned integer of WIDTH bits, toward zero. Out-of-range or NaN gives all ones.
+static EqTerm eq_float_to_uint(Eq* q, const EqPath* path, EqTerm x, uint32_t width)
+{
+    const uint32_t from = eq_at(q, x)->width;
+    EqTerm result;
+    if (eq_is_const(q, x))
+    {
+        const double d = from == 32u ? (double)eq_as_float(eq_at(q, x)->imm) : eq_as_double(eq_at(q, x)->imm);
+        const double limit = width == 64u ? 18446744073709551616.0 : 4294967296.0;
+        const bool fits = d > -1.0 && d < limit;
+        result = eq_const(q, fits ? (uint64_t)d : eq_mask(width), width);
+    }
+    else
+    {
+        const EqTerm neg1 = eq_const(q, from == 32u ? eq_from_float(-1.0f) : eq_from_double(-1.0), from);
+        const EqTerm limit = eq_const(q, from == 32u ? eq_from_float(width == 64u ? 18446744073709551616.0f : 4294967296.0f) : eq_from_double(width == 64u ? 18446744073709551616.0 : 4294967296.0), from);
+        const EqTerm indef = eq_const(q, eq_mask(width), width);
+        const EqBit above_neg1 = eq_float_test(q, neg1, x, 1u);
+        const EqBit below_limit = eq_float_test(q, x, limit, 1u);
+        const bool in_range = path != NULL && eq_known(path, above_neg1) == 1u && eq_known(path, below_limit) == 1u;
+        if (width == 32u)
+        {
+            const EqTerm val = eq_ext(q, eq_float_to_int(q, x, 64u), 0u, 32u);
+            result = in_range ? val : eq_choose(q, eq_and(q, above_neg1, below_limit), val, indef);
+        }
+        else
+        {
+            const EqTerm half = eq_const(q, from == 32u ? eq_from_float(9223372036854775808.0f) : eq_from_double(9223372036854775808.0), from);
+            const EqBit below_half = eq_float_test(q, x, half, 1u);
+            const EqTerm lo_val = eq_float_to_int(q, x, 64u);
+            const EqTerm hi_val = eq_logic(q, EQ_OR, eq_float_to_int(q, eq_float_op(q, EQ_N_FSUB, x, half), 64u), eq_const(q, UINT64_C(1) << 63, 64u));
+            const uint32_t half_k = path != NULL ? eq_known(path, below_half) : 2u;
+            if (in_range)
+            {
+                result = half_k == 1u ? lo_val : half_k == 0u ? hi_val : eq_choose(q, below_half, lo_val, hi_val);
+            }
+            else
+            {
+                const EqBit low = eq_and(q, above_neg1, below_half);
+                const EqBit high = eq_and(q, eq_not(below_half), below_limit);
+                result = eq_choose(q, low, lo_val, eq_choose(q, high, hi_val, indef));
+            }
         }
     }
     return result;
@@ -1962,12 +2044,27 @@ static void eq_step_packed_float(EqRun* run, EqState* s, const EqInsn* in)
     EqTerm b[2] = { 0u, 0u };
     EqTerm lanes[4];
     eq_vector(run, s, in, &in->v[0], b);
-    eq_vector(run, s, in, &in->v[1], a);
+    if (in->op != EQ_X_CVTTPS2DQ)
+    {
+        eq_vector(run, s, in, &in->v[1], a);
+    }
     for (uint32_t i = 0u; i < 128u / in->width; i += 1u)
     {
-        const EqTerm x = eq_lane(q, a, i, in->width);
         const EqTerm y = eq_lane(q, b, i, in->width);
-        lanes[i] = in->op == EQ_X_FMASK ? eq_float_mask(q, in->cc, x, y) : eq_float_op(q, eq_float_name(in->op), x, y);
+        if (in->op == EQ_X_CVTTPS2DQ)
+        {
+            // clang builds powers of two for variable lane shifts as cvttps2dq((k << 23) + 1.0f).
+            const EqTermNode ny = *eq_at(q, y);
+            const bool pow2 = ny.op == EQ_LIN && ny.imm == 0x800000u && eq_is_const(q, ny.b) && eq_at(q, ny.b)->imm == 0x3F800000u;
+            const EqTerm k = pow2 ? ny.a : 0u;
+            const bool small = pow2 && ((eq_at(q, k)->op == EQ_ZEXT && eq_at(q, eq_at(q, k)->a)->width <= 5u) || eq_known(&s->path, eq_test(q, EQ_IS_BELOW, k, eq_const(q, 32u, 32u))) == 1u);
+            lanes[i] = small ? eq_shift(q, EQ_SHL, eq_const(q, 1u, 32u), eq_ext(q, k, 0u, 8u)) : eq_float_to_int(q, y, 32u);
+        }
+        else
+        {
+            const EqTerm x = eq_lane(q, a, i, in->width);
+            lanes[i] = in->op == EQ_X_FMASK ? eq_float_mask(q, in->cc, x, y) : eq_float_op(q, eq_float_name(in->op), x, y);
+        }
     }
     eq_from_lanes(q, s->x[in->v[1].reg], lanes, in->width);
 }
@@ -1975,9 +2072,11 @@ static void eq_step_packed_float(EqRun* run, EqState* s, const EqInsn* in)
 static void eq_step_float(EqRun* run, EqState* s, const EqInsn* in)
 {
     Eq* const q = eq_of(run);
-    const EqOperand* const to = &in->v[1];
+    const bool vex = in->name[0] == 'v';
+    const EqOperand* const to = &in->v[in->count - 1u];
+    const EqOperand* const merge = in->count == 3u ? &in->v[1] : to;
     const uint32_t width = in->width;
-    const uint32_t from = in->op == EQ_X_CVT_INT_F || in->op == EQ_X_CVT_F_INT || in->op == EQ_X_RINT_F_INT || in->op == EQ_X_CVT_F_F ? in->from : width;
+    const uint32_t from = in->op == EQ_X_CVT_INT_F || in->op == EQ_X_CVT_F_INT || in->op == EQ_X_CVT_F_UINT || in->op == EQ_X_RINT_F_INT || in->op == EQ_X_CVT_F_F ? in->from : width;
     const EqTerm y = eq_value(run, s, in, &in->v[0], from);
     if (in->op == EQ_X_FCMP)
     {
@@ -1986,6 +2085,10 @@ static void eq_step_float(EqRun* run, EqState* s, const EqInsn* in)
     else if (in->op == EQ_X_CVT_F_INT)
     {
         eq_put(run, s, in, to, eq_float_to_int(q, y, width));
+    }
+    else if (in->op == EQ_X_CVT_F_UINT)
+    {
+        eq_put(run, s, in, to, eq_float_to_uint(q, &s->path, y, width));
     }
     else if (in->op == EQ_X_RINT_F_INT)
     {
@@ -2010,10 +2113,20 @@ static void eq_step_float(EqRun* run, EqState* s, const EqInsn* in)
         }
         else
         {
-            const EqTerm x = eq_value(run, s, in, to, width);
+            const EqTerm x = eq_value(run, s, in, merge, width);
             r = in->op == EQ_X_FMASK ? eq_float_mask(q, in->cc, x, y) : eq_float_op(q, eq_float_name(in->op), x, y);
         }
-        s->x[to->reg][0] = width == 64u ? r : eq_cat(q, eq_ext(q, s->x[to->reg][0], 32u, 32u), r);
+        const EqTerm lo_src = s->x[merge->reg][0];
+        const EqTerm hi_src = s->x[merge->reg][1];
+        s->x[to->reg][0] = width == 64u ? r : eq_cat(q, eq_ext(q, lo_src, 32u, 32u), r);
+        if (vex)
+        {
+            s->x[to->reg][1] = hi_src;
+            for (uint32_t k = 2u; k < 8u; k += 1u)
+            {
+                s->x[to->reg][k] = eq_const(q, 0u, 64u);
+            }
+        }
     }
 }
 
@@ -2240,6 +2353,7 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
         }
         case EQ_X_MOVS:
         case EQ_X_STOS: eq_step_string(run, s, in); break;
+        case EQ_X_CVTTPS2DQ: eq_step_packed_float(run, s, in); break;
         case EQ_X_FADD:
         case EQ_X_FSUB:
         case EQ_X_FMUL:
@@ -2258,6 +2372,7 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
         case EQ_X_FCMP:
         case EQ_X_CVT_INT_F:
         case EQ_X_CVT_F_INT:
+        case EQ_X_CVT_F_UINT:
         case EQ_X_RINT_F_INT:
         case EQ_X_CVT_F_F: eq_step_float(run, s, in); break;
         case EQ_X_MOVXMM:
