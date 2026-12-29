@@ -149,6 +149,30 @@ static const BtChoice bt_choices[] = {
     BT_CHOICES, BT_CHOICES, BT_CHOICES, BT_CHOICES, BT_EXPLICIT(17), BT_IMPLICIT(4), BT_EXPLICIT(27)
 };
 
+// A one-bit designator must not truncate the positional successor. The omitted array
+// element must stay zero even when the previous row supplied it.
+typedef struct
+{
+    int x;
+    union
+    {
+        int a;
+        unsigned b : 1;
+    } u;
+} BtSelect;
+
+typedef struct
+{
+    int a[2];
+    int k;
+} BtPrefix;
+
+#define BT_SELECT_PAIR { 1, { .b = 1 } }, { 2, { 3 } }
+#define BT_PREFIX_PAIR { { 1, 2 }, 3 }, { { 4 }, 5 }
+
+static const BtSelect bt_select[] = { BT_SELECT_PAIR, BT_SELECT_PAIR, BT_SELECT_PAIR, BT_SELECT_PAIR, BT_SELECT_PAIR };
+static const BtPrefix bt_prefix[] = { BT_PREFIX_PAIR, BT_PREFIX_PAIR, BT_PREFIX_PAIR, BT_PREFIX_PAIR, BT_PREFIX_PAIR };
+
 #define BT_COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define BT_ADD(x) h = h * 97u + (unsigned long long)(x)
 
@@ -202,6 +226,12 @@ unsigned long long bt_check(void)
         const BtChoice* p = &bt_choices[i];
         BT_ADD(p->end);
         BT_ADD(p->index == 0 ? p->value.x : p->value.y);
+    }
+    for (unsigned i = 0u; i < BT_COUNT(bt_select); i += 1u)
+    {
+        const BtSelect* p = &bt_select[i];
+        BT_ADD(p->x == 1 ? (int)p->u.b : p->u.a);
+        BT_ADD(bt_prefix[i].a[0] + bt_prefix[i].a[1] + bt_prefix[i].k);
     }
     return h;
 }
