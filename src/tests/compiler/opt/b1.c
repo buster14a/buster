@@ -3325,6 +3325,27 @@ static bool b1_run_const_table_init(void)
                               "    if (l7_big[i] != (i < 7u ? want7[i] : 0u)) return 119;\n"
                               "  }\n"
                               "  return 0;\n}\n"
+                              "typedef int v2 __attribute__((vector_size(8)));\n"
+                              "int check_vec_casts(void) {\n"
+                              "  v2 o[2] = { (v2)0x200000001LL, (v2)0x400000003LL };\n"
+                              "  v2 op[2] = { ((v2)0x200000001LL), ((v2)0x400000003LL) };\n"
+                              "  v2 vb[2] = { { 11, 22 }, { 33, 44 } };\n"
+                              "  v2 ve[2] = { 51, 52, 53, 54 };\n"
+                              "  struct { int a; v2 v; int b; } s = { 1, (v2)0x400000003LL, 8 };\n"
+                              "  struct { int a; v2 v; int b; } sp = { 1, ((v2)0x400000003LL), 8 };\n"
+                              "  struct { int a; v2 v; int b; } sb = { 1, { 3, 4 }, 8 };\n"
+                              "  struct { int a; v2 v; int b; } se = { 1, 3, 4, 8 };\n"
+                              "  struct { v2 v; int k; } sn[2] = { (v2)0x200000001LL, 9, ((v2)0x400000003LL), 10 };\n"
+                              "  if (o[0][0] != 1 || o[0][1] != 2 || o[1][0] != 3 || o[1][1] != 4) return 120;\n"
+                              "  if (op[0][0] != 1 || op[0][1] != 2 || op[1][0] != 3 || op[1][1] != 4) return 121;\n"
+                              "  if (vb[0][0] != 11 || vb[0][1] != 22 || vb[1][0] != 33 || vb[1][1] != 44) return 122;\n"
+                              "  if (ve[0][0] != 51 || ve[0][1] != 52 || ve[1][0] != 53 || ve[1][1] != 54) return 123;\n"
+                              "  if (s.a != 1 || s.v[0] != 3 || s.v[1] != 4 || s.b != 8) return 124;\n"
+                              "  if (sp.a != 1 || sp.v[0] != 3 || sp.v[1] != 4 || sp.b != 8) return 125;\n"
+                              "  if (sb.a != 1 || sb.v[0] != 3 || sb.v[1] != 4 || sb.b != 8) return 126;\n"
+                              "  if (se.a != 1 || se.v[0] != 3 || se.v[1] != 4 || se.b != 8) return 127;\n"
+                              "  if (sn[0].v[0] != 1 || sn[0].v[1] != 2 || sn[0].k != 9 || sn[1].v[0] != 3 || sn[1].v[1] != 4 || sn[1].k != 10) return 128;\n"
+                              "  return 0;\n}\n"
                               "int main(void) {\n"
                               "  for (unsigned i = 0; i < 2048u; i += 1u) {\n"
                               "    if (pick_2048(i) != 65u + ((i * 37u + (i % 17u)) % 26u)) return 1;\n"
@@ -3344,6 +3365,8 @@ static bool b1_run_const_table_init(void)
                               "  if (pick_struct_pad(0) != 'A' + 1 || pick_struct_pad(7) != 'H' + 8) return 11;\n"
                               "  int brc = check_byte_boundaries(0x7du);\n"
                               "  if (brc != 0) return brc;\n"
+                              "  int vrc = check_vec_casts();\n"
+                              "  if (vrc != 0) return vrc;\n"
                               "  return 0;\n}\n");
         WfB1Stats st;
         memset(&st, 0, sizeof(st));
@@ -3405,6 +3428,24 @@ static bool b1_run_const_table_init(void)
                 ok = false;
             }
             wf_opt_interp_result_destroy(&r);
+            // A list of GNU union casts must not be mistaken for scalar integer constants: B1 refuses it cleanly to -O0.
+            if (ok)
+            {
+                static const char* const union_src =
+                    "union U { long l; int p[2]; };\n"
+                    "long check_union_list(void) {\n"
+                    "  union U ua[4] = { (union U)5L, (union U)6L, ((union U)7L), (union U)0x200000008L };\n"
+                    "  return ua[0].l + ua[1].l + ua[2].l + ua[3].p[0] + ua[3].p[1];\n"
+                    "}\n";
+                WfB1Stats ust;
+                memset(&ust, 0, sizeof(ust));
+                wf_opt_mod_reset(&mod);
+                if (!b1_compile_and_build_mem("const_table_union_cast", union_src, &mod, &ssa, &ust) || ust.refused_fns != 1u)
+                {
+                    fprintf(stderr, "FAIL [const_table_init]: union cast list must refuse cleanly (refused=%u)\n", ust.refused_fns);
+                    ok = false;
+                }
+            }
         }
         wf_opt_ir_arena_destroy(&scratch);
         wf_opt_ssa_destroy(&ssa);

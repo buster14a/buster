@@ -5316,6 +5316,7 @@ static bool wf_sink_try_const_int(WfB1FnCtx* fc, uint32_t p, uint32_t limit, uin
     uint64_t val = 0u;
     uint32_t item_end = p;
     bool pure = p < limit;
+    bool has_paren = false;
     uint32_t depth = 0u;
     while (item_end < limit)
     {
@@ -5326,6 +5327,7 @@ static bool wf_sink_try_const_int(WfB1FnCtx* fc, uint32_t p, uint32_t limit, uin
         }
         if (k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET)
         {
+            has_paren = has_paren || k == WF_TOK_LPAREN;
             depth += 1u;
         }
         else if (k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET)
@@ -5377,8 +5379,12 @@ static bool wf_sink_try_const_int(WfB1FnCtx* fc, uint32_t p, uint32_t limit, uin
             if (eng->failed == was.failed && wf_const_is_integer(&c) && next == item_end &&
                 (c.integer == (__int128)(int64_t)c.integer || (c.integer >= 0 && c.integer == (__int128)(uint64_t)c.integer)))
             {
-                val = (uint64_t)c.integer;
-                ok = true;
+                const uint32_t ety = has_paren ? wf_infer_expr_word_cold(eng, p, item_end) : 0u;
+                if (eng->failed == was.failed && (!has_paren || (!wf_ty_is_vector(eng, ety) && !wf_sink_ty_is_aggregate(ety))))
+                {
+                    val = (uint64_t)c.integer;
+                    ok = true;
+                }
             }
             wf_failure_take_back(eng, was);
         }
