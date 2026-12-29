@@ -869,6 +869,7 @@ static void wf_raw_full_cold(WfTile* tile, uint32_t keep)
     tile->raw_window = NULL;
 }
 
+#include <buster/os.c>
 #include <buster/compiler/number.c>
 #include <buster/compiler/integer.c>
 #include <buster/compiler/lex.c>
@@ -1057,6 +1058,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         memset(eng, 0, sizeof(*eng));
     }
     eng->walk_base = 1u;
+    eng->ctrl_sp = 1u;
+    eng->ctrl_floor = 0u;
     eng->stack_base = (uintptr_t)__builtin_frame_address(0);
     eng->stack_room = BUSTER_WF_STACK_ROOM;
     const bool is_small = (init_flags & BUSTER_WF_INIT_SMALL_UNIT) != 0u;
@@ -1427,6 +1430,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->lazy_tok_d = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)(eng->lazy_tok_cap + 64u) * sizeof(uint32_t), 64u);
         eng->lazy_tile = (WfTile*)wf_slab_alloc(s, sizeof(WfTile), 4096u);
         eng->hidden_names = (WfUndo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HIDDEN * sizeof(WfUndo), 64u);
+        eng->hidden_at = (uint32_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HIDDEN * sizeof(uint32_t), 64u);
         eng->hidden_tags = (WfTagUndo*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_HIDDEN * sizeof(WfTagUndo), 64u);
         eng->sym_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 2048u * sizeof(uint32_t), 64u);
         eng->tag_dirty_ids = (uint32_t*)wf_slab_alloc(dirty_unused_s, 1024u * sizeof(uint32_t), 64u);
@@ -1562,7 +1566,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->raw_bytes != NULL && eng->raw_byte_buf != NULL &&
              eng->lazy_structs != NULL && eng->lazy_protos != NULL && eng->fn_proto_idx != NULL &&
              eng->lazy_tok_k != NULL && eng->lazy_tok_d != NULL && eng->lazy_tile != NULL &&
-             eng->hidden_names != NULL && eng->hidden_tags != NULL && eng->arr_ht != NULL && eng->arr_ht_slots != NULL &&
+             eng->hidden_names != NULL && eng->hidden_at != NULL && eng->hidden_tags != NULL && eng->arr_ht != NULL && eng->arr_ht_slots != NULL &&
              eng->sym_dirty_ids != NULL && eng->tag_dirty_ids != NULL &&
              eng->bind_dirty_ids != NULL && eng->ty_extra_dirty_ids != NULL && eng->asm_dirty_ids != NULL &&
              eng->syms != NULL && eng->sym_remap != NULL && eng->relocs != NULL && eng->data_relocs != NULL &&
@@ -1816,6 +1820,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
         eng->list_names = NULL;
     }
+    if (eng->fn_target_bits != NULL)
+    {
+        (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
+        eng->fn_target_bits = NULL;
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -1840,11 +1849,12 @@ static void wf_engine_destroy(WfEngine* eng)
     eng->ro_str.map_bytes = 0u;
     eng->ro_str.ht_mapped = false;
     eng->ro_str.use_ht = false;
-    if (eng->ginit != NULL)
+    if (eng->init_stack != NULL)
     {
-        (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
-        eng->ginit = NULL;
+        (void)munmap(eng->init_stack, sizeof(WfInitStack));
+        eng->init_stack = NULL;
         eng->ginit_top = 0u;
+        eng->init_frame_top = 0u;
     }
     if (eng->always_inline != NULL)
     {
@@ -2464,6 +2474,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_fn_count = 0u;
     eng->sec_obj_count = 0u;
     eng->fn_align_count = 0u;
+    if (BUSTER_UNLIKELY(eng->fn_target_max != 0u))
+    {
+        memset(eng->fn_target_bits, 0, (size_t)eng->fn_target_max + 1u);
+        eng->fn_target_max = 0u;
+    }
+    eng->cur_fn_target_bits = 0u;
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
@@ -2488,6 +2504,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->pragma_visibility_sp = 0u;
     eng->pragma_fenv_access = 0u;
     eng->undo_count = 0u;
+    eng->undo_base = 0u;
     eng->tag_undo_count = 0u;
     eng->hidden_name_count = 0u;
     eng->hidden_tag_count = 0u;
@@ -2549,6 +2566,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_other.reloc_max_off = 0u;
     wf_init_note_rewind(eng, 0u);
     eng->init_rep_count = 0u;
+    eng->init_frame_top = 0u;
     eng->init_note_from = 0u;
     eng->elf_out_size = 0u;
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
@@ -2570,6 +2588,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             fpi[lps[i].name_id] = 0u;
         }
         eng->lazy_proto_count = 0u;
+        eng->protos_checked = 0u;
     }
     if (eng->arr_count > 1u)
     {
@@ -6010,9 +6029,9 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                     .ident_id = sf->field_id,
                     .byte_off = sf->byte_off,
                     .ty = sf->field_type,
-                    .bf_pos = wf_ty_is_bitfield(sf->field_type) ? (uint8_t)sf->bf_meta : 0u,
+                    .bf_pos = wf_ty_is_bitfield(sf->field_type) ? (uint8_t)wf_field_bit_off(sf) : 0u,
                     .bf_width = (uint8_t)((sf->bf_meta >> 8) & 0xffu),
-                    .code = (uint16_t)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT),
+                    .code = (uint16_t)wf_field_code(sf),
                 };
                 fcnt += 1u;
                 fi = sf->next_field;

@@ -321,9 +321,9 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 
 // The paths whose change runs the CI glue fixtures on a pull request (#5464; 9700x.yml's job `glue`): the workflows,
 // the CI tools and their fixtures, the hooks of Git and the agents, the paired reader the job self-tests, the build's description, and the compiler
-// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c), and
-// build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
-#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|\\.githooks/.*|\\.claude/hooks/.*|\\.agents/(hooks|skills)/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
+// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c, and the
+// base's modules that the tools include), and build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|\\.githooks/.*|\\.claude/hooks/.*|\\.agents/(hooks|skills)/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/(string|sha256|file)\\.(c|h)|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -379,7 +379,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "wavefront",
         .sources = "[a-z0-9_]*",
         // C's engine and optimizer without the C++ front end, its drivers, its tests and its tools.
-        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/os\\.h|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
+        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/(os|cpu)\\.(c|h)|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
     },
 };
 
@@ -978,12 +978,13 @@ static ChangesResult changes_decide(const ChangesInput* input)
         result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "tools/dev/((link|floors)_benchmark|floors_input)\\.c|linker/runtime_paths\\.h", "", files);
         result.fixed[CHANGES_FOREIGN] = changes_files_match(BUSTER_CHANGES_UNITS, "resolve_benchmark", "\\.c", files);
         result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
-        // The qualification's inputs: the readers and tools, the schema, and the pages the publisher reads at the
+        // The qualification's inputs: the readers and tools with the base's modules in them, the schema, and the pages the publisher reads at the
         // pull request's commit (src/buster/tools/dev/performance/publish.c); and its steps and harnesses' pin, which
         // are the workflow's `performance` job (#5464): any change to that job runs it.
         Text base_performance = changes_campaign_job(input->base_workflow, "performance");
         Text head_performance = changes_campaign_job(input->head_workflow, "performance");
         result.fixed[CHANGES_PERFORMANCE] = changes_files_match("", "src/buster/tools/dev/performance|docs/performance|web/perf", "/.*", files) ||
+                                            changes_files_match("src/buster/", "string|sha256|file|json", "\\.(c|h)", files) ||
                                             !text_equal(base_performance, head_performance);
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
@@ -1731,8 +1732,20 @@ static const ChangesFixture changes_fixtures[] = {
     },
     {
         .name = "src/buster/tools/dev/performance",
-        .files = "src/buster/tools/dev/performance/core.c",
+        .files = "src/buster/tools/dev/performance/schema.c",
         .outputs_true = "code performance",
+        .outputs_false = "baselines",
+    },
+    {
+        .name = "the readers' JSON",
+        .files = "src/buster/json.c",
+        .outputs_true = "code performance",
+        .outputs_false = "baselines glue",
+    },
+    {
+        .name = "what the readers and CI's tools include of the base",
+        .files = "src/buster/sha256.h",
+        .outputs_true = "code performance glue",
         .outputs_false = "baselines",
     },
     {
@@ -4849,6 +4862,35 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     }
 }
 
+// The workflows whose jobs a pull request or a candidate waits for. In 19 of 228 runs in December 2026 a checkout took 30 to 508 s, because one
+// connection of git's stalled. With these limits git ends such a fetch, and actions/checkout fetches again, up to three times.
+static const char* const changes_waited_workflows[] = { "9700x", "build", "drawn", "hosted-correctness", "hosts", "prepare-hosted-tools" };
+
+static bool changes_fetch_policy(Text workflow)
+{
+    const char* const text = workflow.data;
+    const char* const start = strstr(text, "\nenv:\n");
+    const char* const jobs = strstr(text, "\njobs:\n");
+    const char* const limit = strstr(text, "\n  GIT_HTTP_LOW_SPEED_LIMIT: '200000'\n  GIT_HTTP_LOW_SPEED_TIME: '10'\n");
+    // Both are there once: a job or step that sets one again would hide it.
+    return start != NULL && jobs != NULL && limit != NULL && start < limit && limit < jobs && changes_count(text, "GIT_HTTP_LOW_SPEED_") == 2;
+}
+
+static void changes_test_fetch_policy(ChangesTest* test, const char* root)
+{
+    for (uint32_t i = 0; i < sizeof(changes_waited_workflows) / sizeof(changes_waited_workflows[0]); i += 1)
+    {
+        char path[128];
+        snprintf(path, sizeof(path), ".github/workflows/%s.yml", changes_waited_workflows[i]);
+        Text workflow;
+        const bool readable = read_file(path_join(root, text_c(path)), &workflow);
+        changes_expect(test, readable && changes_fetch_policy(workflow), "a stalled fetch ends and is repeated", text_c(path));
+        bool found = false;
+        const Text changed = readable ? changes_mutant(workflow, "\nenv:\n", "  GIT_HTTP_LOW_SPEED_TIME: '10'\n", "", &found) : (Text){ 0 };
+        changes_expect(test, found && !changes_fetch_policy(changed), "the fetch policy rejects a workflow whose fetches can hang", text_c(path));
+    }
+}
+
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
 // runner without drawing an AVX-512 machine. Three items (v3-1, v3-2 and v3-6) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
@@ -5044,6 +5086,7 @@ static int changes_self_test(const char* root)
     {
         changes_test_hosts_policy(&test, hosts);
     }
+    changes_test_fetch_policy(&test, root);
     changes_test_split(&test);
     changes_test_measured(&test);
     if (readable && row_readable)

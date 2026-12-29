@@ -471,6 +471,7 @@ static uint32_t wf_ce_bind_aside_cold(WfEngine* eng, uint32_t undo, uint32_t tag
         aside[i - 1u] = e;
         aside[i - 1u].prev = eng->binds[e.ident_id];
         aside[i - 1u].prev_code = wf_swap_local_ex(eng, e.ident_id, e.prev_code);
+        eng->constants->const_aside_at[i - 1u] = eng->undo_at[undo + i - 1u];
         eng->binds[e.ident_id] = e.prev;
     }
     for (uint32_t i = tag_names; i > 0u; i -= 1u)
@@ -500,6 +501,7 @@ static void wf_ce_bind_again_cold(WfEngine* eng, uint32_t aside_count)
         e.prev_code = wf_swap_local_ex(eng, e.ident_id, e.prev_code);
         eng->binds[e.ident_id] = now;
         eng->undo[eng->undo_count + i] = e;
+        eng->undo_at[eng->undo_count + i] = eng->constants->const_aside_at[i];
     }
     for (uint32_t i = 0u; i < tag_names; i += 1u)
     {
@@ -843,7 +845,7 @@ BUSTER_WF_COLD
 static bool wf_ce_hides_member_cold(WfEngine* eng, const WfAddress* a, uint32_t ty, uint32_t fi)
 {
     const WfStructInfo info = eng->structs[(ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT];
-    bool hides = (wf_type_own_quals(eng, eng->struct_fields[fi].bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT) & BUSTER_WF_TYPE_VOLATILE) != 0u;
+    bool hides = (wf_type_own_quals(eng, wf_field_code(&eng->struct_fields[fi])) & BUSTER_WF_TYPE_VOLATILE) != 0u;
     WfCePlace at;
     if (!hides && (info.overlap_flags & BUSTER_WF_STRUCT_HAS_UNION) != 0u && wf_ce_find_value_cold(eng, a, &at))
     {
@@ -3041,19 +3043,18 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
             .reloc_max = eng->data_reloc_max_off,
             .labels = eng->label_data_fixup_count,
         };
-        const uint32_t lal = wf_obj_align(eng, ty, 0u);
+        const uint32_t own_al = (type.code & BUSTER_WF_TYPE_ROW) != 0u ? wf_type_alignment(eng, type) : 0u;
+        const uint32_t lal = wf_obj_align(eng, ty, own_al);
         if (eng->stream_init.active && lal > eng->stream_init.lit_align)
         {
             eng->stream_init.lit_align = lal;
         }
-        for (uint32_t li = 0u; eng->ginit != NULL && li < eng->ginit_top; li += 1u)
+        for (uint32_t li = 0u; li < eng->ginit_top; li += 1u)
         {
-            if (lal > eng->ginit[li].lit_align)
-            {
-                eng->ginit[li].lit_align = lal;
-            }
+            WfGInitLevel* const level = &eng->init_stack->levels[li];
+            level->lit_align = lal > level->lit_align ? lal : level->lit_align;
         }
-        note->off = wf_obj_offset(eng, eng->data_used, ty, 0u, &eng->data_align);
+        note->off = wf_obj_offset(eng, eng->data_used, ty, own_al, &eng->data_align);
         *lit = (WfGlobalLit){
             .aoff = note->off,
             .cty = ty,
@@ -3233,11 +3234,11 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
 // Evaluates the scalar of a static initializer at *pos_io, of the type target_ty at data_off: one constant expression, whose value is
 // stored, or a relocation. A compound literal in it has to be initialized first: then this reserves its .data, fills `lit_out`, leaves
 // `*pos_io` at its `{` and returns true, and is called again when that has been done (wf_init_global_run_cold). LITS is where those of
-// this scalar start in const_lits. WHOLE says that it initializes an object, without braces, and is no value of a list.
+// this scalar start in const_lits.
 BUSTER_WF_PRESERVE_MOST
 BUSTER_WF_COLD_OZ
 static bool wf_eval_global_scalar_cold(
-    WfEngine* eng, uint32_t data_off, uint32_t target_ty, bool whole, uint32_t* pos_io, uint32_t limit, uint32_t lits, WfGlobalLit* lit_out)
+    WfEngine* eng, uint32_t data_off, uint32_t target_ty, uint32_t* pos_io, uint32_t limit, uint32_t lits, WfGlobalLit* lit_out)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -3316,9 +3317,9 @@ static bool wf_eval_global_scalar_cold(
             {
                 wf_ce_not_null_cold(eng, &c, &r);
             }
-            if (whole && wf_ty_is_uncastable_record(eng, wf_ty_unatomic(eng, target_ty)))
+            if (wf_ty_is_uncastable_record(eng, wf_ty_unatomic(eng, target_ty)))
             {
-                // `V v = 5;` has no conversion. In a list a structure may get a number: its first member's, past the walk's 16 levels.
+                // `V v = 5;` has no conversion.
                 wf_check_record_value_cold(eng, r.c.type.word, target_ty);
             }
             const uint32_t stored = eng->data_reloc_count;
@@ -3366,15 +3367,13 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
             WfGlobalLit lit = { 0 };
             wf_begin_global_lit_cold(eng, c.want_type, c.want, e, &lit);
             const uint32_t base = eng->ginit_top;
-            WfGInitLevel* const level = eng->failed ? NULL : wf_ginit_push_cold(eng);
+            WfGInitLevel* const level = eng->failed ? NULL : wf_ginit_push_cold(eng, lit.aoff, lit.cty);
             uint32_t p = c.want;
             if (level != NULL)
             {
-                level->state = WF_GINIT_START;
-                level->data_off = lit.aoff;
-                level->ty = lit.cty;
                 p = wf_init_global_run_cold(eng, base, p, e, e);
-                wf_end_global_lit_cold(eng, &lit, level->written, p);
+                wf_end_global_lit_cold(eng, &lit, level->walk.end, p);
+                wf_init_end(eng, &level->walk);
             }
             eng->ginit_top = base;
         }

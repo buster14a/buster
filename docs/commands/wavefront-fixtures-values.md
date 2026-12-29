@@ -241,14 +241,14 @@ Part of [the wavefront guide](wavefront.md).
   size. An array with an earlier declaration keeps that one's size (`extern int s[4]; int s[] = { 1, 2 };`), and a `_Complex` element without
   braces is one value when the elements are counted.
 - `empty_init.c` ([#6388](https://github.com/buster14a/buster/issues/6388)): `{}` for a scalar inside an object is 0, also when the element
-  had a value (`{ 1, 2, 3, [1] = {} }`). For a bit-field, `{{}}` is still refused.
+  had a value (`{ 1, 2, 3, [1] = {} }`).
 - `open_array_len.c` ([#6716](https://github.com/buster14a/buster/issues/6716),
   [#6727](https://github.com/buster14a/buster/issues/6727)): open arrays with `{}` get a known zero count (`[0]`,
   `BUSTER_WF_COUNT_NONE`) across file scope, block scope, `static`, `_Thread_local`, compound literals, `sizeof`,
   `typeof`, `_Generic`, macros, and late-read inlines; unsized array compound literals and declarations ignore commas
   inside `(...)` and `[...]` when counting elements.
 - `literal_init.c` ([#6664](https://github.com/buster14a/buster/issues/6664)): the same for whole static objects of every kind. The literal's own
-  type says how its list is read (`wf_init_literal_ty_cold`), in both walks and for members, too. An open array has the
+  type says how its list is read (`wf_init_literal_ty_cold`), for members, too. An open array has the
   literal's size, and a vector the bits of a literal of another vector type. An array literal of another type is the address of its
   first element, as `int* p[2] = { (int[2]){ 1, 2 } }` needs. For a whole object it is an error, as is another structure's.
   A complex object converts the value of any arithmetic literal, which the constant evaluator reads.
@@ -256,7 +256,7 @@ Part of [the wavefront guide](wavefront.md).
 - `init_walk.c` ([#6113](https://github.com/buster14a/buster/issues/6113),
   [#6114](https://github.com/buster14a/buster/issues/6114), [#6115](https://github.com/buster14a/buster/issues/6115),
   [#6120](https://github.com/buster14a/buster/issues/6120), [#6205](https://github.com/buster14a/buster/issues/6205)):
-  108 initializers, each for a static object and an automatic one, whose bytes must be clang's. Both walks share these rules:
+  108 initializers, each for a static object and an automatic one, whose bytes must be clang's. One walk has these rules for both:
   - **Designators** are read by `wf_init_designators_cold`. In a GNU range it names the last element. The walk
     initializes that one and goes on there, and the others are copies of it, relocations included, so a value is
     evaluated once (`init_range_gnu.c`, against gcc; [#5760](https://github.com/buster14a/buster/issues/5760)).
@@ -264,7 +264,7 @@ Part of [the wavefront guide](wavefront.md).
     followed by trailing braced struct elements with flexible-array, pointer, floating, `__int128`, sub-aggregate,
     union, `_Bool`, label-address, and streamed elements across static, TLS, automatic, and compound-literal storage.
     When the value has no braces and an element had an earlier one, each member that gets a value is copied, not the
-    element (`wf_init_frame_each`, [#6334](https://github.com/buster14a/buster/issues/6334)).
+    element (`WfInitFrame.each`, [#6334](https://github.com/buster14a/buster/issues/6334)).
     Nested ranges multiply; more than three that can't be merged are refused.
   - **A later value** for the same subobject takes the earlier one back whole (C17 6.7.9p19). A frame knows which bytes
     had values before its last designator (`seen_lo`, `seen_hi`), and only a target among them is cleared first.
@@ -283,9 +283,18 @@ Part of [the wavefront guide](wavefront.md).
     `wf_data_reloc_remove_cold`, calls `wf_data_reloc_index_drop`. `wf_driver --test`
     counts what is looked at for 24 kinds of element (`wf_test_replaced_values`) and compares the
     index's addresses with those of the plain look (`wf_test_reloc_index`), and `init_outer.c` has the values.
-  - **Without braces**, a union takes one value or one member's: `wf_init_field_after_cold` steps every walk behind it,
+  - **Without braces**, a union takes one value or one member's: `wf_init_field_after` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
   - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
+- `init_places.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C5): where values go, by one walk
+  (`wf_init_next` in `compiler/lower_initializer.c`), for static and automatic objects, literals and arrays without a size.
+  Forty structures inside one another, with all their braces or none ([#5607](https://github.com/buster14a/buster/issues/5607);
+  rows beside it have 4,096 aggregates open at once, and the refusal of one more); braces around an anonymous member, which
+  the count took for one value ([#6890](https://github.com/buster14a/buster/issues/6890)); unions whose member starts with unnamed bits, that stand
+  in a row or are inside one another ([#6912](https://github.com/buster14a/buster/issues/6912)); a complex number's two parts, which `buster-opt` lost
+  ([#6913](https://github.com/buster14a/buster/issues/6913)); a structure without members, whose value `buster-opt` stored over the next member; rows behind
+  a range of them ([#6918](https://github.com/buster14a/buster/issues/6918)); a vector's first value that is a whole one; `{ { 5 } }` for a bit-field; an array literal inside an
+  object, whose address its first element may hold; and structures by names, members, elements, `*` and `&`.
 - `limits.c` ([#5607](https://github.com/buster14a/buster/issues/5607)): C17 5.2.4.1's limits. 127 parameters of ten types, among them
   structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a
   pointer, an old-style definition and `...`. The last digit of a parameter's number says its type, so a wrong value names its place. A
@@ -318,13 +327,9 @@ Part of [the wavefront guide](wavefront.md).
   that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
   The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
 - `vector_places.c` ([#5573](https://github.com/buster14a/buster/issues/5573)): `vector_size` in every place of a declaration and of a type
-  name, at file scope and in blocks: in front of, between and behind the specifiers, behind a declarator and in front of a later one;
-  objects, lists, arrays, pointers, members, parameters (old-style and without a name, too), results, typedefs, compound literals,
-  `_Generic` and `va_arg`. Then the scalars that may stand beside a vector. `vector_large.c`: vectors of 128, 256 and 4,096 bytes in every
-  operator, in calls, and as aligned objects and members. Each prints the size, the alignment or a hash of the lanes, so that a
-  scalar in a vector's place shows.
-- `complex_to_scalar.c` ([#5573](https://github.com/buster14a/buster/issues/5573)): complex values of three types where 14 real types stand
-  without a cast, in initializers, assignments and arguments. Calls and members of at most `int`'s size took the bytes of the object.
+  name, at file scope and in blocks, and the scalars that may stand beside a vector. `vector_large.c`: vectors of 128, 256 and 4,096 bytes
+  in every operator, in calls, and as aligned objects and members. Each prints sizes, alignments or a hash of the lanes.
+- `complex_to_scalar.c` (#5573): complex values where 14 real types stand without a cast, in initializers, assignments and arguments.
 - `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 222 values that depend on a type which has a row or on a
   rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
   stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the
@@ -345,6 +350,11 @@ Part of [the wavefront guide](wavefront.md).
   declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
   a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
   names on both sides of a call.
+- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 23 values that depend on which declaration a name
+  means, where blocks, `for`, statement expressions, expanded functions and parameter lists declare it again: where its scope
+  begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
+  one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
+  6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
 - `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 9 values of a function's own tags, enumerators and
   variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one.
 - `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
@@ -469,26 +479,23 @@ Part of [the wavefront guide](wavefront.md).
   ([#5376](https://github.com/buster14a/buster/issues/5376)): partial final elements, packed runs, nested braces among
   elided values, designators moving the index back and forward, multidimensional arrays, strings for `char` members,
   values of the element's struct type and unions. Such a local is sized before its stores by
-  `wf_count_init_elems_cold`, a dry run of the initializer walk's frames that emits nothing (globals and static locals
-  are sized from the walk's written bytes); scalar elements keep `wf_count_brace_elems_cold`'s count.
+  `wf_count_unsized_elems_cold`, a dry run of the initializer walk that emits nothing (globals and static locals
+  are sized from the walk's written bytes).
   `ev_designators` prints the size and bytes of globals and sized locals with designators after elided values: a
   designator ends the frames brace elision opened inside the innermost brace (C17 6.7.9p17), and the values after a
-  chained designator (`[2].width = 1, 2`) go on inside the member it chose, in `wf_init_local_mem_cold` and
-  `wf_init_global_step_cold`.
+  chained designator (`[2].width = 1, 2`) go on inside the member it chose.
   `elide_refuse.c` holds nine forms that give a struct with no named member values without its braces (global, local,
   static local, nested, an unnamed bit-field, a designator, an undeclared member type as in compiling the unity
   fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
   `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
   the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
-  a frame (`wf_init_global_step_cold`, `wf_init_global_raw_bytes_cold` and `wf_init_local_mem_cold`'s two sites). The `san` gate compiles `elide.c` under ASan+UBSan.
+  a frame (`wf_init_elide_cold`). The `san` gate compiles `elide.c` under ASan+UBSan.
 - `cl_elide.c` ([#5421](https://github.com/buster14a/buster/issues/5421)): unsized array compound literals of
   aggregates under brace elision, in functions and at file scope: `sizeof` of the literal and the bytes of the
   literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared
-  in the type name. Their element count follows the element type as a declared unsized array's does:
+  in the type name. Their element count is a declared unsized array's:
   `wf_expr_compound_lit_cold` (a literal's storage in a function), `wf_eval_global_scalar_cold` (at file scope) and
-  `wf_unsized_lit_bytes_cold` (`sizeof`, from `wf_infer_expr_type_cold`) call `wf_count_init_elems_cold` for an array
-  or struct element type. Scalar elements keep their top-level count unless the initializer has a `[` at its top
-  level; then `wf_count_scalar_lit_elems_cold` counts it as a declared array's (`wf_count_brace_elems_cold`), so
+  `wf_infer_expr_type_cold` (`sizeof`) call `wf_count_unsized_elems_cold`, so
   designators that move the index back and forward size the literal as clang does. Verified at every tile target
   from 16 to 80 and under ASan+UBSan in `san`.
 - `scalar_excess.c` ([#5422](https://github.com/buster14a/buster/issues/5422)): braced scalars holding two and three
@@ -496,9 +503,9 @@ Part of [the wavefront guide](wavefront.md).
   initializer`: it keeps the first value, discards the rest and goes on with the next subobject. Globals, static
   locals and locals, in 1-D and 2-D arrays, struct members, bit-fields, unsized arrays, among elided braces and
   designators, with nested braces, strings, floating values, expressions and packed runs among the discarded values.
-  `wf_init_global_step_cold` and `wf_init_local_mem_cold` used to put the second value in the next scalar and let the
-  scalar's `}` end the enclosing object, dropping every later value; `wf_init_scalar_excess_end_cold` now moves the
-  walk to the scalar's closing brace. Excess elements of a braced array inside an object are skipped, too, and once went over
+  The walks used to put the second value in the next scalar and let the
+  scalar's `}` end the enclosing object, dropping every later value. A braced scalar is a frame of one element now, and what
+  is behind that is skipped. Excess elements of a braced array inside an object are skipped, too, and once went over
   the members behind it (locals #5501, static objects #6423). Wavefront prints no warning. Verified at every tile target
   from 16 to 80 and under ASan+UBSan in `san`.
 - `local_init.c` ([#5275](https://github.com/buster14a/buster/issues/5275)): local aggregate initializers in

@@ -260,6 +260,7 @@ struct WfOptFallback
 // The always_inline ones call functions that nothing defines but inline (C17 6.7.4p7). The inliner (#6090) takes the bodies that
 // the path compiles, and a caller of another takes -O0's code, which expands the call (#6080).
 static const WfOptFallback wf_opt_fallbacks[] = {
+    { "aligned_compound", 1u, "", 0u },
     { "always_inline", 1u, "", 0u },
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
@@ -304,8 +305,10 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 9u, "", 0u },
     { "half_float_fn_type", 1u, "", 0u },
+    { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
     { "init_outer", 2u, "", 0u },
+    { "init_places", 24u, "", 0u }, // B1's walk refuses 25 levels, complex parts, a union that changes its member and a range over values
     { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
     { "init_walk", 61u, "", 0u },
     { "kr_call", 2u, "", 0u },
@@ -322,8 +325,10 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "prototypes", 4u, "", 0u },
     { "read_again", 1u, "", 0u },
     { "return_bounds", 58u, "", 0u },
+    { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
+    { "stmt_expr_jump", 8u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type

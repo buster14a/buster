@@ -1,11 +1,15 @@
 # The modules of buster, and what each may use of the others (docs/modules.md). `modules check` holds the source against it.
 #
-#   flags NAME FLAG...            a set of flags, which a program names as @NAME
+#   flags NAME FLAG...            a set of flags, which a program names as @NAME. The standard is the one that the builds use, clang's default: under
+#                                 C23, glibc 2.43 makes macros of four functions that buster-cc defines itself
 #   program NAME FILE FLAG...     what is parsed: together the programs compile every file below
 #   like NAME OLD...              the program NAME is new in this table and may have the circles and hooks that OLD had in the one
 #                                 before: it has another name now, or is a variant
 #   area NAME [apart AREA...]     the areas in their order. An area may use those before it, but for the ones it is apart from
 #   module NAME FILE...           the modules of the area above, in their order. A module may use those before it
+#   alone NAME FLAG...            the flags of an area's programs. Each module that has a test compiles alone with each of these sets
+#   test MODULE FILE [FLAG...]    its test, which is linked with nothing but what the module may use. A further line is the same test of the module as
+#                                 those flags make it. If one module of an area has a test, all with code need one
 #   outside FILE...               files that these rules leave out: tests, and what stands in for the C library
 #   switch NAME...                macros that the build defines for a program. Today its entry file does
 #   moves MODULE FILE NAME...     definitions in FILE that shall stand in one of MODULE's files; a * stands for any characters
@@ -17,7 +21,7 @@
 #
 # Of the lines `moves` and `owner` the last one that fits a name counts. A module's own file needs no line for what it keeps.
 
-flags zen5 -std=gnu2x -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 \
+flags zen5 -std=gnu17 -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgfni -mvaes -mavx512vbmi -mavx512vbmi2 \
     -mavx512vpopcntdq -mavx512bitalg -mavx512vnni
 
 program buster-cc         src/buster/app/cc.c              @zen5
@@ -34,7 +38,12 @@ program wf_opt_enc_test      src/tests/compiler/opt/x86_64/enc.c    @zen5
 
 switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
 switch BUSTER_LINKER_ENTRY BUSTER_LD_DAEMON BUSTER_FOREIGN_ARENA_BYTES
+switch _GNU_SOURCE
 
+alone linker -fwrapv -funsigned-char -fno-strict-aliasing
+alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
+
+outside src/buster/base_unity.c
 outside src/buster/app/cc_start.c
 outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
@@ -48,22 +57,28 @@ outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler
 # ---------------------------------------------------------------------------------------------------------------------
 area base
 module base        src/buster/base.h
-module string      src/buster/string.h src/buster/tools/dev/performance/core.c
-module sha256
-module file
-module json        src/buster/json.c
+module string      src/buster/string.h src/buster/string.c
+module sha256      src/buster/sha256.h src/buster/sha256.c
+module json        src/buster/json.h src/buster/json.c
 module isa         src/buster/isa.h
-module cpu         src/buster/cpu.h
-module os          src/buster/os.h
-module arena
-module lane        src/buster/lane.c
-module exit_helper
+module cpu         src/buster/cpu.h src/buster/cpu.c
+module os          src/buster/os.h src/buster/os.c
+module file        src/buster/file.h src/buster/file.c
+module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/arena_state.c src/buster/arena.c
+module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane_state.c src/buster/lane.c
+module exit_helper src/buster/exit_helper.h src/buster/exit_helper_internal.h src/buster/exit_helper.c
 
-moves sha256       src/buster/tools/dev/performance/core.c perf_sha256* perf_rotate_right PerfSha256*
-moves file         src/buster/tools/dev/performance/core.c perf_read_file
-moves arena        src/buster/lane.c arena_* Arena* BUSTER_ARENA_* ProcmapQuery BUSTER_PROCMAP_*
-moves base         src/buster/lane.c BUSTER_SANITIZER_*
-moves exit_helper  src/buster/lane.c lane_exit_* LaneExit* BUSTER_LANE_EXIT_* buster_start_*
+# isa.h refuses a CPU without AVX-512, and has a test of its own, wf_host_isa_test (src/tests/isa.c).
+test string      src/tests/string.c
+test sha256      src/tests/sha256.c
+test json        src/tests/json.c
+test cpu         src/tests/cpu.c
+test os          src/tests/os.c
+test os          src/tests/os.c -DBUSTER_WF_LIBC_SYSCALLS=1
+test file        src/tests/file.c
+test arena       src/tests/arena.c
+test lane        src/tests/lane.c
+test exit_helper src/tests/exit_helper.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 area linker
@@ -116,7 +131,7 @@ module cxx_state   src/buster/compiler/cxx/state.h
 # ---------------------------------------------------------------------------------------------------------------------
 area compiler apart linker opt_state cxx_state
 module number      src/buster/compiler/number.h src/buster/compiler/number.c
-module engine      src/buster/compiler/engine.h
+module engine      src/buster/compiler/engine.h src/buster/compiler/os_names.h
 module integer     src/buster/compiler/integer.c
 module type        src/buster/compiler/type_target.h src/buster/compiler/type.c
 module predefs     src/buster/compiler/predefs.h
@@ -129,11 +144,12 @@ module pp          src/buster/compiler/pp.c src/buster/compiler/demand.c
 module lex         src/buster/compiler/lex.c
 module constant    src/buster/compiler/constant.c
 module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c src/buster/compiler/lower_c17.c \
+                   src/buster/compiler/target_x86.h \
                    src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
                    src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
-                   src/buster/compiler/lower_entity.c
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c
 module unit        src/buster/compiler/unit.c
 module trace
 
@@ -349,7 +365,7 @@ owner codegen      WfOptCtx.checking
 owner opt_state    WfOptCtx.cfg
 
 # C++'s state. `cxx_state` itself has the options.
-owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word CxxUnit.run* CxxRun.*
+owner cxx_text     CxxUnit.dialect CxxUnit.first_query CxxUnit.kind_of_word
 owner cxx_names    CxxUnit.spans CxxSpan.* CxxUnit.decl* CxxUnit.bucket*
 owner cxx_tape     CxxUnit.tape CxxUnit.open* CxxTape.*
 owner cxx_index    CxxUnit.index_refused* CxxUnit.scope* CxxUnit.use*
@@ -526,6 +542,8 @@ hook   lower      b1         macro      BUSTER_WF_B1_LOC_TYPEDEF buster-opt wf_o
 because the walk has a binary operator with both of its operands, and in buster-opt B1 makes the operation
 hook   lower      b1         function   wf_b1_emit_assign buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_binop buster-opt wf_opt_b1_test
+because an enumerator that hides a variable leaves the function to -O0, which lower's reader of enums says to B1
+hook   lower      b1         function   wf_b1_declare_enumerator_cold buster-opt wf_opt_b1_test
 because -O0's lowering also runs for its checks alone, and B1 knows builtins that it doesn't
 hook   lower      codegen    field      WfOptCtx.checking buster-opt wf_opt_b1_test
 because a call that doesn't return ends B1's block, and only the walk knows where its statement ends
@@ -547,21 +565,6 @@ because C++'s keywords have the first numbers of all names
 hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-cxx
 hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-cxx
 hook   unit       cxx_text   function   cxx_seed_words buster-cxx
-because the tape takes a tile's tokens in runs, each with its place in the text
-hook   intern     cxx_state  type       CxxRun buster-cxx
-hook   intern     cxx_text   field      CxxRun.token buster-cxx
-hook   intern     cxx_text   field      CxxUnit.run_count buster-cxx
-hook   intern     cxx_text   field      CxxUnit.runs buster-cxx
-hook   pp         cxx_text   field      CxxRun.place buster-cxx
-hook   pp         cxx_text   field      CxxRun.token buster-cxx
-hook   pp         cxx_text   field      CxxUnit.run_count buster-cxx
-hook   pp         cxx_text   field      CxxUnit.runs buster-cxx
-hook   lex        cxx_state  type       CxxRun buster-cxx
-hook   lex        cxx_state  macro      BUSTER_CXX_MAX_RUNS buster-cxx
-hook   lex        cxx_text   field      CxxRun.place buster-cxx
-hook   lex        cxx_text   field      CxxRun.token buster-cxx
-hook   lex        cxx_text   field      CxxUnit.run_count buster-cxx
-hook   lex        cxx_text   field      CxxUnit.runs buster-cxx
 because raw strings and digit separators are rewritten in the text, before C's stages read it
 hook   pp         cxx_text   function   cxx_normalise buster-cxx
 hook   pp         cxx_text   function   cxx_number_restore buster-cxx

@@ -39,6 +39,13 @@ base/lanes
   needs    linux
   today    correctness.tests: Test the lanes
 
+base/modules
+  proves   Each module of the base compiles alone, with the linker's flags and the compiler's, and its test passes with nothing linked but what the module may use
+  owner    runner
+  needs    linux
+  today    correctness.tests: Check the base's modules, each alone
+  today    9700x.yml analyze: Check the base's modules and test each by itself
+
 base/inflate
   proves   zlib streams decompress to what gzip compressed
   owner    runner
@@ -616,9 +623,14 @@ tools/same-code
   today    9700x.yml glue fixture: same-code
 
 tools/modules
-  proves   The check of what a module may use of the others finds each planted use, and names nothing else (Mod 3 puts it into CI)
+  proves   The check of what a module may use of the others finds each planted use and #include, and names nothing else
   owner    ci
-  today    src/buster/tools/ci/modules.c: --self-test src/tests/tools/ci/modules
+  today    9700x.yml analyze: Check the base's modules and test each by itself
+
+tools/module-tests
+  proves   A module that uses a later one, a test that fails, crashes, hangs or checks nothing, and a module without a test all fail by name
+  owner    runner
+  today    9700x.yml glue fixture: module-tests
 
 tools/comparison-builds
   proves   The comparisons on the 9700X can build an old revision beside today's, at places that differ
@@ -722,6 +734,11 @@ ci/costs
   proves   Each hosted row has a table of its tests' costs that fits the workflow
   owner    ci
   today    9700x.yml changes: Build the selector and check it against this workflow and the sources
+
+ci/modules
+  proves   A module of the base uses and includes nothing of a later one, in the shipped programs and as the sanitizer builds have it
+  owner    ci
+  today    9700x.yml analyze: Check the base's modules and test each by itself
 
 ci/static-analyzer
   proves   clang's analyzer reports nothing in the shipped sources
