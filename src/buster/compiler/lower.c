@@ -5416,6 +5416,52 @@ static uint32_t wf_enum_type_for_cold(__int128 min, __int128 max, bool packed)
     return wf_ty_scalar(size, !negative);
 }
 
+// Enumerators of a file's enum that are a name alone or with one number, each with a `,` behind it, as nearly all are.
+typedef struct WfEnumRun WfEnumRun;
+struct WfEnumRun
+{
+    int64_t next; // the value of the one behind
+    int64_t least;
+    int64_t most;
+    uint32_t p; // the token behind the last of them
+};
+
+// Declares those from P on, the first with the value NEXT unless it has its own. It stops at any other, and at a name that is declared already.
+static inline WfEnumRun wf_enum_run(WfEngine* eng, uint32_t p, uint32_t limit, int64_t next)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    WfEnumRun run = {
+        .next = next,
+        .least = INT64_MAX,
+        .most = INT64_MIN,
+        .p = p,
+    };
+    const uint32_t alone = WF_TOK_IDENT | WF_TOK_COMMA << 8;
+    const uint32_t valued = WF_TOK_IDENT | WF_TOK_ASSIGN << 8 | WF_TOK_INT << 16 | (uint32_t)WF_TOK_COMMA << 24;
+    bool more = true;
+    while (more)
+    {
+        p = run.p;
+        uint32_t four;
+        memcpy(&four, kinds + p, sizeof(four));
+        const bool given = four == valued;
+        const uint32_t behind = p + (given ? 4u : 2u);
+        const uint32_t id = datas[p];
+        const int64_t value = given ? (int64_t)(int32_t)datas[p + 2u] : run.next;
+        more = (given || (four & 0xffffu) == alone) && behind <= limit && value == (int64_t)(int32_t)value && eng->binds[id] == 0u;
+        if (more)
+        {
+            wf_set_bind(eng, id, wf_val_pack(0u, BUSTER_WF_VAL_FAST_LOCAL | BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), (int32_t)value));
+            run.least = value < run.least ? value : run.least;
+            run.most = value > run.most ? value : run.most;
+            run.next = value + 1;
+            run.p = behind;
+        }
+    }
+    return run;
+}
+
 // Enumerator constants are int while all fit int, else that enumeration type (wf_enum_type_for_cold). Local enumerators and tags shadow outer ones
 // through the undo log.
 BUSTER_WF_COLD
@@ -5482,6 +5528,19 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         {
             const uint32_t old_p = p;
             wf_expect_item(eng, enum_start, p);
+            if (!local && !eng->failed && next_val == (int64_t)next_val)
+            {
+                const WfEnumRun run = wf_enum_run(eng, p, limit, (int64_t)next_val);
+                if (run.p != p)
+                {
+                    min_val = !have_any || run.least < min_val ? run.least : min_val;
+                    max_val = !have_any || run.most > max_val ? run.most : max_val;
+                    have_any = true;
+                    next_val = run.next;
+                    p = run.p;
+                    continue;
+                }
+            }
             if (kinds[p] == WF_TOK_IDENT)
             {
                 const uint32_t eid_at = p;
