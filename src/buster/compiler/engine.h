@@ -3877,8 +3877,6 @@ struct WfEngine
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
     uint32_t call_leaf_top;
-    uint64_t fn_at_bloom;
-    uint32_t addr_taken_ids[64];
     const uint32_t* cur_param_ids;
     const uint32_t* cur_param_types;
     uint32_t fn_body_end;
@@ -4177,6 +4175,8 @@ struct WfEngine
     uint8_t const_val_count; // of const_vals
     bool has_overloads;
     uint8_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading
+    bool ov_named; // wf_ov_is_named's answer as long as there are ov_named_at names
+    uint32_t ov_named_at;
     uint32_t ov_visible_limit;
     uint32_t ginit_top;
     uint32_t init_frame_top;
@@ -4266,6 +4266,7 @@ struct WfEngine
     bool inl_has_c99;
     bool fn_defined_again; // a function's definition stood behind another declaration of it
     bool has_half_float_typedef;
+    bool fn_has_typedefs;        // a block of the function being lowered has bound a typedef
     uint32_t undo_base;          // the first entry of undo whose token stands in eng->tile: an expanded body has a tile of its own
     uint32_t ctrl_sp;            // the depth of the active control stack in -O0 walks (#6253)
     uint32_t ctrl_floor;         // and its floor
@@ -4724,6 +4725,7 @@ struct WfEngine
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
     uint32_t dm_fill; // the tile's tokens before the ones that are being lexed
     struct WfDemand* dm;
+    uint32_t addr_taken_ids[64 + 16] __attribute__((aligned(64))); // whole rows of 16 are written, the last one with names too many
     WfSwitchFrame switch_stack[16];
     // Static-initializer string-literal storage reuse pool (#6591).
     WfRoStrPool ro_str;

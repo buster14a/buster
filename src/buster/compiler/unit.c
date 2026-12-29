@@ -1364,6 +1364,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     {
         wf_overload_reset_cold(eng);
     }
+    eng->ov_named_at = 0u;
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
