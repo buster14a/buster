@@ -3018,7 +3018,14 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     WfHdrReplayPool* const pool = eng->hdr_pool;
     WfTile* const tile = eng->tile;
     const WfHdrSeg sg = wf_hdr_seg_bounds(pool, v, seg);
-    WfDmSeg* const dseg = wf_dm_var_seg_cold(eng, (uint32_t)(v - pool->vars), seg);
+    const uint32_t var = (uint32_t)(v - pool->vars);
+    if ((seg == 0u ? v->dm_seg0 : pool->ips[v->ip_start + seg - 1u].dm_seg) == 0u && sg.a.tok != sg.b.tok && eng->dm != NULL)
+    {
+        // The unit before this one may have texts left. Whether they use names of its own shows only while it is the unit, so before this
+        // segment is split.
+        wf_dm_settle(eng, eng->dm, var + 1u);
+    }
+    WfDmSeg* const dseg = wf_dm_var_seg_cold(eng, var, seg);
 
     // 1. The macros, which wait unless a macro with `__LINE__` is there: the lexer then has to know each one like it.
     if (dseg != NULL && dseg->macs_lazy && !eng->pp_has_line_macros)
@@ -3040,7 +3047,7 @@ static uint32_t wf_hdr_replay_seg_full_cold(WfEngine* eng, const WfHdrVariant* v
     }
     if (BUSTER_UNLIKELY(eng->dep_track))
     {
-        wf_dep_note_variant_cold(eng, pool, (uint32_t)(v - pool->vars), seg);
+        wf_dep_note_variant_cold(eng, pool, var, seg);
     }
 
     // 3. The literals.

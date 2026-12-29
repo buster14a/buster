@@ -2979,12 +2979,18 @@ static void wf_fx_batch_contexts(WfFx* fx)
         { { "enum { E = 3 };\n", "enum { E = 70 };\n", "struct c { int x : E; };\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", false },
         { { "int a_f(T);\n", "typedef int T;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n#include \"b.h\"\n", false },
         { { "typedef int T;\n", "extern int T;\n", "int c_f(int, T);\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", false },
-        { { "int f(void);\n", "long f(void);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
-        { { "struct k { int a; };\n", "struct k { int b; };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
-        { { "struct k;\nint a_f(struct k*);\n", "union k;\nint b_f(union k*);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
+        { { "int f(void);\n", "long f(void);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "struct k { int a; };\n", "struct k { int b; };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "struct k;\nint a_f(struct k*);\n", "union k;\nint b_f(union k*);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "extern long v;\n", "extern int v;\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "extern int v[3];\n", "extern int v[4];\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "extern int v[];\n", "extern int v[4];\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
+        { { "extern int v;\n", "enum { v = 1 };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "static inline int f(void) { return 1; }\n", "static inline int f(void) { return 2; }\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
         { { "int a_f(void);\n", "#include \"a.h\"\nextern __typeof__(ctx) b_v;\n", "" }, "extern int ctx;\n#include \"b.h\"\n", "", "#include \"b.h\"\n", true },
         { { "typedef struct s T;\n", "struct s { int x; };\n", "struct c { T t; };\nextern struct c c_v[2];\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n#include \"b.h\"\n", true },
         { { "typedef T0 T1;\n", "typedef struct s T0;\n", "struct s { int x; };\n#include \"d.h\"\n" }, "#include \"b.h\"\n#include \"a.h\"\n#include \"c.h\"\n", "", "#include \"b.h\"\n#include \"a.h\"\n#include \"d.h\"\n", true },
+        { { "extern int a_v;\n", "typedef T U;\n", "typedef int T;\n#include \"a.h\"\n" }, "#include \"a.h\"\n", "#include \"c.h\"\n#include \"b.h\"\n", "#include \"b.h\"\n", true },
     };
     char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH], alone[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH], object_alone[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, dir, "contexts");
@@ -3009,16 +3015,22 @@ static void wf_fx_batch_contexts(WfFx* fx)
         wf_fx_out(fx, path, "contexts/last.c");
         ok = ok && wf_write_text(path, rows[r].last);
         const int rc_alone = BUSTER_WF_FX_RUN(dir, alone, fx->cc, "-c", "-w", "last.c", "-o", "alone.o");
-        const int rc = BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", "unit0.c", "unit1.c", "unit2.c", "unit3.c", "last.c");
-        const bool as_alone = rows[r].refused ? wf_fx_exited_refusing(rc_alone) && wf_fx_exited_refusing(rc) && wf_files_equal(alone, fx->log) && !wf_path_exists(object)
-                                              : rc_alone == 0 && rc == 0 && wf_files_equal(object_alone, object);
-        if (ok && !as_alone)
+        // A header that a unit read as text is split into declarations by the next unit that comes back to it: another one like it, or the last.
+        for (uint32_t others = 2u; others > 0u; others -= 1u)
         {
-            wf_fx_fail(fx, "batch contexts: row %u, which must %s, is another alone (exit %d) than in a batch (exit %d):", r, rows[r].refused ? "be refused" : "compile", rc_alone, rc);
-            wf_fx_print_file(alone);
-            wf_fx_print_file(fx->log);
+            const int rc = others == 2u ? BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", "unit0.c", "unit1.c", "unit2.c", "unit3.c", "last.c")
+                                        : BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", "unit0.c", "unit1.c", "unit2.c", "last.c");
+            const bool as_alone = rows[r].refused ? wf_fx_exited_refusing(rc_alone) && wf_fx_exited_refusing(rc) && wf_files_equal(alone, fx->log) && !wf_path_exists(object)
+                                                  : rc_alone == 0 && rc == 0 && wf_files_equal(object_alone, object);
+            if (ok && !as_alone)
+            {
+                wf_fx_fail(fx, "batch contexts: row %u, which must %s, is another alone (exit %d) than behind %u units (exit %d):", r, rows[r].refused ? "be refused" : "compile", rc_alone,
+                           others + 2u, rc);
+                wf_fx_print_file(alone);
+                wf_fx_print_file(fx->log);
+            }
+            (void)unlink(object);
         }
-        (void)unlink(object);
         (void)unlink(object_alone);
     }
     wf_fx_need(fx, ok ? 0 : 1, "writing contexts/");
