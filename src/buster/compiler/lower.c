@@ -10683,6 +10683,7 @@ static void wf_calls_settle_cold(WfEngine* eng)
 {
     WfCallLog* const log = &eng->call_log;
     const uint32_t count = log->count;
+    const bool wide = log->wide;
     uint32_t top = 0u; // behind the last of those
     wf_calls_check_warm(eng);
     for (uint32_t i = 0u; i < count; i += 1u)
@@ -10692,6 +10693,7 @@ static void wf_calls_settle_cold(WfEngine* eng)
         log->fns[i] = log->fns[i] != 0u ? BUSTER_WF_CALL_CHECKED : 0u;
     }
     log->count = top;
+    log->wide = wide && top != 0u; // one of those may have read the literal
 }
 
 // Behind a function, or more of them: nothing is being read.
