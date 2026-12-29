@@ -5892,7 +5892,6 @@ struct WfPpKept
     uint64_t def_hash;
     WfMacFast fast;
     uint32_t pdep; // the names that the plan depends on (macro_pdep)
-    uint32_t defs; // the place in kept_defs of what they were defined as
     bool split;    // its text has half a pair of parentheses
     WfMacro mac;
 };

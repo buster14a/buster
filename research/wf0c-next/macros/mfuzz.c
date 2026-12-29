@@ -265,8 +265,43 @@ static void tokens(Macro* in, int depth, int count, int level)
 }
 
 // Again: keeps how the macro is called, which the other macros' texts rely on.
+// What MFUZZ_FLAGS has, for both compilers. A macro is mostly defined again with its own text then, since `-std=c17` refuses another one.
+static char* flags[8];
+static int flag_count;
+
+static char last[MACROS][4096]; // the line that defined each macro last
+
+// The same definition again, or nearly: with another blank, one less, or another digit.
+static void define_again(int m)
+{
+    char line[4200];
+    size_t n = strlen(last[m]);
+    memcpy(line, last[m], n + 1);
+    if (n > 12 && one_in(3))
+    {
+        const size_t from = 8 + rnd((uint32_t)n - 9);
+        const char* const at = memchr(line + from, one_in(3) ? '1' : ' ', n - from);
+        const size_t i = at != NULL ? (size_t)(at - line) : 0;
+        if (at != NULL && line[i] == '1')
+        {
+            line[i] = one_in(4) ? '2' : '1';
+        }
+        else if (at != NULL && one_in(2))
+        {
+            memmove(line + i + 1, line + i, n - i + 1);
+            line[i] = one_in(2) ? ' ' : '\t';
+        }
+        else if (at != NULL)
+        {
+            memmove(line + i, line + i + 1, n - i);
+        }
+    }
+    put("%s", line);
+}
+
 static void define(int m, bool again)
 {
+    const size_t begin = (size_t)used;
     Macro* const d = &macros[m];
     const int kept_params = d->params;
     const int kept_kind = d->kind;
@@ -313,6 +348,13 @@ static void define(int m, bool again)
         tokens(d, 0, size, m);
     }
     put("\n");
+    const size_t n = (size_t)used - begin;
+    last[m][0] = 0;
+    if ((size_t)used > begin && n < sizeof(last[m]))
+    {
+        memcpy(last[m], text + begin, n);
+        last[m][n] = 0;
+    }
 }
 
 // How the macros of a file are called is settled before their texts, which may name later ones.
@@ -346,7 +388,17 @@ static void uses(int from, int count)
         {
             case 0: put("#undef %s\n", macros[m].name); break;
             case 1: put("#undef %s\n", macros[m].name); define(m, true); break;
-            case 2: define(m, true); break;
+            case 2:
+            case 4:
+                if ((flag_count != 0 ? !one_in(12) : one_in(2)) && last[m][0] != 0)
+                {
+                    define_again(m);
+                }
+                else
+                {
+                    define(m, true);
+                }
+                break;
             case 3: put("#ifdef %s\nin_%d;\n#endif\n", macros[m].name, i); break;
             default: break;
         }
@@ -469,14 +521,18 @@ extern char** environ;
 
 static int run(const char* program, char** files, int count, const char* out)
 {
-    char* args[FILES + 3];
+    char* args[FILES + 3 + 8];
     args[0] = (char*)(uintptr_t)program;
     args[1] = (char*)(uintptr_t)"-c";
+    for (int i = 0; i < flag_count; i += 1)
+    {
+        args[2 + i] = flags[i];
+    }
     for (int i = 0; i < count; i += 1)
     {
-        args[2 + i] = files[i];
+        args[2 + flag_count + i] = files[i];
     }
-    args[2 + count] = NULL;
+    args[2 + flag_count + count] = NULL;
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addopen(&actions, 1, out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -551,6 +607,12 @@ int main(int argc, char** argv)
     const uint64_t count = strtoull(argv[4], NULL, 10);
     const int jobs = argc > 5 ? atoi(argv[5]) : 4;
     const bool batch = argc > 6;
+    char* const given = getenv("MFUZZ_FLAGS");
+    for (char* f = given != NULL ? strtok(given, " ") : NULL; f != NULL && flag_count < 8; f = strtok(NULL, " "))
+    {
+        flags[flag_count] = f;
+        flag_count += 1;
+    }
     char root[64];
     snprintf(root, sizeof(root), "/dev/shm/mfuzz.%d", (int)getpid());
     mkdir(root, 0755);
@@ -582,11 +644,13 @@ int main(int argc, char** argv)
             wild = one_in(6);
             whole = batch;
             const bool strict = one_in(4); // take the files as they come
+            const bool headers = batch || one_in(2); // a #define waits for its name's first use only in a file that includes something
             char paths[FILES][16];
             char* files[FILES];
             const int n = batch ? FILES : 1;
             shapes(0, MACROS);
-            if (batch)
+            memset(last, 0, sizeof(last));
+            if (headers)
             {
                 used = 0;
                 put("#pragma once\n");
@@ -601,18 +665,25 @@ int main(int argc, char** argv)
                 save("h2.h");
             }
             Macro shared[MACROS];
+            static char shared_last[MACROS][4096];
             memcpy(shared, macros, sizeof(shared));
+            memcpy(shared_last, last, sizeof(shared_last));
             for (int i = 0; i < n; i += 1)
             {
                 // One bad file makes the whole batch fail, and then only the messages are compared. So most batches have files that BASE takes.
-                int tries = batch && !strict ? 16 : 1;
+                int tries = headers && !strict ? 16 : 1;
                 bool again;
                 do
                 {
                     used = 0;
                     memcpy(macros, shared, sizeof(shared));
-                    if (batch)
+                    memcpy(last, shared_last, sizeof(shared_last));
+                    if (headers)
                     {
+                        if (one_in(4))
+                        {
+                            put("%s %s ;\n", macros[rnd(MACROS)].name, macros[rnd(MACROS)].name); // names that are known before their macros
+                        }
                         put("%s", one_in(3) ? "#include \"h2.h\"\n#include \"h1.h\"\n" : "#include \"h1.h\"\n#include \"h2.h\"\n");
                     }
                     if (one_in(3))
@@ -624,7 +695,7 @@ int main(int argc, char** argv)
                         }
                         put(";\n");
                     }
-                    definitions(batch ? 9 : 0, MACROS);
+                    definitions(headers ? 9 : 0, MACROS);
                     if (one_in(2))
                     {
                         // Each once by itself: later plans are then made of kept ones.
@@ -636,8 +707,8 @@ int main(int argc, char** argv)
                     if (one_in(2))
                     {
                         // Only the family: then nothing in the file is an error.
-                        used = batch ? used : 0;
-                        if (!batch)
+                        used = headers ? used : 0;
+                        if (!headers)
                         {
                             family_macros();
                         }
