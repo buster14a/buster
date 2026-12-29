@@ -164,16 +164,19 @@ __asm__(
 #define BUSTER_WF_PRESERVE_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_PM __attribute__((noinline, preserve_most, minsize, section(".text.wf_warm_be")))
 #define BUSTER_WF_PRESERVE_WARM_FE __attribute__((noinline, preserve_most, section(".text.wf_warm_fe")))
-#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
-#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
+// The three for .text.unlikely. have no `minsize`, whatever their names say: a few hundred of these functions do run, once a declaration or an
+// expression of some kind, and took 0.2% to 0.8% more of the lowering's instructions with it. The file is 18 KB larger without.
+#define BUSTER_WF_PRESERVE_COLD __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most))
+#define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
 #define BUSTER_WF_HOT_BE_PM __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE_PM_CC __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_WARM_OZ __attribute__((noinline, minsize, section(".text.wf_warm_be")))
+// Without `minsize` too, whatever the name says: its 35 functions had 0.1% to 0.2% more instructions with it, and as many or more L1I misses.
+#define BUSTER_WF_WARM_OZ __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, minsize, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, preserve_most, section(".text.unlikely.")))
 #else
@@ -3661,7 +3664,6 @@ struct WfEngine
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
     uint32_t call_leaf_top;
-    WfVal call_leaf_vals[128];
     uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
     const uint32_t* cur_param_ids;
@@ -4477,6 +4479,7 @@ struct WfEngine
     WfRoStrPool ro_str;
     // Then arrays that a small unit writes to only at the start, a page or less for each start. call_leaf_vals puts three starts into one page.
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
+    WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
     WfStreamInit stream_init;
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
