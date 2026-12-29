@@ -1353,7 +1353,7 @@ static bool wf_member_hash_insert_cold(
 }
 
 // The same, where the table gets more sets if there is no way free near the member's.
-static inline bool wf_member_index_cold(WfEngine* eng, uint32_t fkey, uint32_t byte_off, uint32_t field_type, uint32_t fi)
+static inline __attribute__((always_inline)) bool wf_member_index_cold(WfEngine* eng, uint32_t fkey, uint32_t byte_off, uint32_t field_type, uint32_t fi)
 {
     bool done = wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
     while (BUSTER_UNLIKELY(!done) && eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng))

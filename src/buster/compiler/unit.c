@@ -445,7 +445,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->lazy_tile->cap = 0u;
             if (front)
             {
-                // Nothing clears the names of a unit after which no other comes, and wf_fs_note_dirty writes behind the full lists.
+                // Its lists of names to clear stay full, behind which wf_fs_note_dirty writes: no other unit comes, or only the same one
+                // again, for its errors.
                 eng->bind_dirty_ids = (uint32_t*)((uintptr_t)&eng->dirty_sink - 4097u * sizeof(uint32_t));
                 eng->ty_extra_dirty_ids = eng->bind_dirty_ids;
                 eng->predef_snap = NULL;
@@ -489,15 +490,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             (void)madvise(eng->elf_slab_out, is_large_single ? BUSTER_WF_HUGE_PAGE : (is_unity ? (UINT64_C(24) << 20) : eng->elf_out_cap), MADV_HUGEPAGE);
         }
         eng->elf_map_fd = -1;
-        eng->elf_out = eng->elf_slab_out;
-        eng->text_cap = BUSTER_WF_TEXT_MOST;
-        if (alone)
-        {
-            eng->elf_out = eng->elf_window;
-            eng->elf_out_cap = caps[WF_TABLE_ELF_WINDOW];
-            eng->text_cap = eng->elf_out_cap - 64u;
-        }
-        eng->text = eng->elf_out + 64u;
+        wf_elf_start(eng);
 
         // All tables are placed: the headers' text and what grows start after them.
         eng->hot_slab.persistent_end = eng->hot_slab.used;
@@ -1274,6 +1267,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
         memset(eng->tag_struct_id, 0, (size_t)nclear * sizeof(uint32_t));
     }
     eng->tag_dirty_count = 0u;
+    if (eng->static_front)
+    {
+        eng->bind_dirty_count = 4097u;
+        eng->ty_extra_dirty_count = 4097u;
+    }
 
     wf_type_rows_drop(eng, 0u);
     eng->stand_in_count = 0u;
@@ -1414,6 +1412,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
         wf_elf_map_abort_cold(eng, false);
+    }
+    else if (eng->elf_window_cap != 0u)
+    {
+        wf_elf_start(eng); // it can have the tile's place now
     }
     eng->lex_pos = 0u;
     eng->raw_bytes_count = 0u;
@@ -1938,7 +1940,7 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
     {
         wf_unmap_source(eng);
         const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
-        if (buf == eng->src_arena || map_len + 8192u <= (uint64_t)eng->src_head_end)
+        if ((eng->static_front ? sz + BUSTER_WF_FRONT_TEXT_BEHIND : map_len + 8192u) <= (uint64_t)eng->src_head_end)
         {
             // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
             // arena is (wf_vfs_arena_alloc_cold).
@@ -3828,7 +3830,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
         {
             if (eng->pp_spill_head < eng->pp_spill_tail)
             {
-                const uint32_t cap = eng->pp_deferred_macro ? defer_cap : cur_target;
+                // What an expansion had no room for only because the tile is still small joins it whole, as if it had been large: which
+                // tokens are lowered together decides which error comes first.
+                const uint32_t cap = eng->pp_deferred_macro || eng->tile->cap < BUSTER_WF_TILE_FULL ? defer_cap : cur_target;
                 if (fill >= cap)
                 {
                     break;

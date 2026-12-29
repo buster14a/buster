@@ -331,7 +331,16 @@ static bool wf_elf_map_ensure_cold(WfEngine* eng, uint32_t need_bytes, uint32_t 
     return ok;
 }
 
-// A unit that is compiled alone starts its object in the memory that it has anyway.
+// Where a unit's object starts: that of one that is compiled alone in the memory that it has anyway.
+static void wf_elf_start(WfEngine* eng)
+{
+    const bool window = eng->elf_window_cap != 0u;
+    eng->elf_out = window ? eng->elf_window : eng->elf_slab_out;
+    eng->elf_out_cap = window ? eng->elf_window_cap : BUSTER_WF_ELF_OUT_BYTES;
+    eng->text = eng->elf_out + 64u;
+    eng->text_cap = window ? eng->elf_window_cap - 64u : BUSTER_WF_TEXT_MOST;
+}
+
 static inline bool wf_elf_is_small(const WfEngine* eng)
 {
     return eng->elf_out_cap < BUSTER_WF_ELF_OUT_BYTES;
@@ -417,9 +426,7 @@ static void wf_elf_map_abort_cold(WfEngine* eng, bool unlink_file)
     eng->elf_map_oversized = false;
     if (eng->elf_slab_out != NULL)
     {
-        eng->elf_out = eng->elf_slab_out;
-        eng->text = eng->elf_slab_out + 64u;
-        eng->text_cap = BUSTER_WF_TEXT_MOST;
+        wf_elf_start(eng);
     }
 }
 

@@ -720,7 +720,7 @@ static bool wf_test_dense_front_alloc_failures(void)
         eng.mop_count = 1u;
         eng.patches[0] = (WfBranchPatch){ .text_off = 0u, .label_id = hi_lbl };
         eng.patch_count = 1u;
-        eng.fn_fixups[0] = (WfFnSymFixup){ .sym_idx = 0u, .start_lbl = 0u, .end_lbl = hi_lbl };
+        *wf_fn_fixup(&eng, 0u) = (WfFnSymFixup){ .sym_idx = 0u, .start_lbl = 0u, .end_lbl = hi_lbl };
         eng.fn_fixup_count = 1u;
         eng.label_data_fixups[0] = (WfLabelDataFixup){
             .add = 0,

@@ -681,7 +681,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         eng->decl_is_weak = false;
         // The labels it was given are -O0's; the function's place is known here.
         eng->fn_fixup_count -= 1u;
-        WfObjSym* const s = &eng->syms[eng->fn_fixups[eng->fn_fixup_count].sym_idx];
+        WfObjSym* const s = &eng->syms[wf_fn_fixup(eng, eng->fn_fixup_count)->sym_idx];
         s->value = start;
         s->size = bytes;
         if (BUSTER_UNLIKELY(emit->no_end_ret || emit->eh_event_count != 0u))

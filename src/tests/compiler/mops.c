@@ -80,7 +80,7 @@ static void wf_mop_rec_sink(struct WfEngine* e, uint32_t event, uint32_t label, 
             tile->label_count = e->label_count;
             for (uint32_t i = 0u; i < e->fn_fixup_count; i += 1u)
             {
-                const WfFnSymFixup f = e->fn_fixups[i];
+                const WfFnSymFixup f = *wf_fn_fixup(e, i);
                 funcs[i] = (WfCorpusO0Func){ .sym_idx = f.sym_idx, .start_label = f.start_lbl, .end_label = f.end_lbl };
             }
         }
@@ -287,7 +287,7 @@ static bool wf_mop_replay(const char* path, WfEngine* e)
                 {
                     for (uint32_t i = 0u; i < tile.func_count; i += 1u)
                     {
-                        e->fn_fixups[i] = (WfFnSymFixup){
+                        *wf_fn_fixup(e, i) = (WfFnSymFixup){
                             .sym_idx = funcs[i].sym_idx,
                             .start_lbl = funcs[i].start_label,
                             .end_lbl = funcs[i].end_label,

@@ -56,6 +56,7 @@
     X(TDATA, tdata_cap, tdata_used, 0u, 0u, 0u, 0u, 0u)                                              \
     X(RAW_BYTES, raw_bytes_cap, raw_bytes_count, 0u, 0u, 0u, 0u, 0u)                                 \
     X(RAW_BYTE_BUF, raw_byte_buf_cap, raw_byte_buf_used, 0u, 0u, 0u, 0u, 0u)                         \
+    X(ELF_WINDOW, elf_window_cap, elf_window_cap, 0u, 0u, 0u, 0u, 0u)                                \
     X(ELF_OUT, elf_out_cap, elf_out_size, 0u, 0u, 0u, 0u, 0u)
 
 // The capacity of these isn't kept, or is kept in another form.
@@ -76,7 +77,6 @@
     X(TILE_RAW) \
     X(TILE_BLOCK) \
     X(SLICES) \
-    X(ELF_WINDOW) \
     X(SYM_DIRTY) \
     X(TAG_DIRTY) \
     X(FS_DIRTY) \
@@ -582,7 +582,9 @@ enum
 // need goes to the headers' text.
 #define BUSTER_WF_FRONT_STACK_BYTES (112u << 10)
 #define BUSTER_WF_FRONT_TEXT_BYTES (72u << 10)
-#define BUSTER_WF_FRONT_TEXT_ROOM(size) (((uint32_t)(size) + 2u * BUSTER_WF_SRC_PAD + 1024u + 63u) & ~63u)
+#define BUSTER_WF_FRONT_TEXT_BEHIND (2u * BUSTER_WF_SRC_PAD + 1024u)
+#define BUSTER_WF_FRONT_TEXT_MORE 1536u // that a second look for an error adds to the text (wf_diag_compile)
+#define BUSTER_WF_FRONT_TEXT_ROOM(size) (((uint32_t)(size) + BUSTER_WF_FRONT_TEXT_MORE + BUSTER_WF_FRONT_TEXT_BEHIND + 63u) & ~63u)
 #define BUSTER_WF_FRONT_BYTES (UINT32_C(8) << 20)
 #define BUSTER_WF_FRONT_SLAB_BYTES (UINT32_C(96) << 20)
 // The two as the first two plans have them, so that the compiler adds up where each column lies.

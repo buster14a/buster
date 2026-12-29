@@ -5826,6 +5826,9 @@ struct WfPpStreamRoom
     uint32_t hidden[2u * BUSTER_WF_PP_STREAM_FEW];
 };
 
+// Whether a buffer of CAP tokens has room for one at AT. If it doesn't, the token is lost, and the expansion ends at the next look.
+#define BUSTER_WF_PP_ROOM(at, cap) (BUSTER_LIKELY((at) < (cap)) || (overflow = true, false))
+
 static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
     WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
@@ -6054,7 +6057,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 cur_bi = vi;
                                 const bool prev_paste = (su > fr->subst_base && scratch[su - 1u].kind == WF_TOK_PP_PASTE);
                                 const bool next_paste = (cur_bi < bcount && bks[cur_bi] == WF_TOK_PP_PASTE);
-                                if ((prev_paste || next_paste) && su < scr_cap)
+                                if ((prev_paste || next_paste) && BUSTER_WF_PP_ROOM(su, scr_cap))
                                 {
                                     scratch[su++] = (WfPpTok){
                                         .kind = WF_TOK_PP_PLACEMARKER,
@@ -6089,7 +6092,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         bool prescan = false;
                         if ((tfl & BUSTER_WF_PP_PARAM_STR) != 0u)
                         {
-                            if (su < scr_cap)
+                            if (BUSTER_WF_PP_ROOM(su, scr_cap))
                             {
                                 scratch[su++] = wf_pp_stringify_cold(eng, scratch + as, al, inv_soff, tfl & BUSTER_WF_PP_SPACE);
                                 if (BUSTER_UNLIKELY(fr->pending_space))
@@ -6112,7 +6115,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 {
                                     su -= 2u;
                                 }
-                                else if (su < scr_cap)
+                                else if (BUSTER_WF_PP_ROOM(su, scr_cap))
                                 {
                                     WfPpTok pm = { .kind = WF_TOK_PP_PLACEMARKER, .len = 0u, .flags = tfl & BUSTER_WF_PP_SPACE, .hs_len = 0u, .data = 0u, .src_off = inv_soff, .hs_off = 0u };
                                     scratch[su++] = pm;
@@ -6131,6 +6134,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 prescan = !followed_by_paste;
                             }
                             const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
+                            overflow = overflow || cp < al;
                             if (!prescan && cp > 0u)
                             {
                                 wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
@@ -6154,6 +6158,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             {
                                 const uint32_t pl = fr->pre_len[pi];
                                 const uint32_t cp = (su + pl <= scr_cap) ? pl : (scr_cap - su);
+                                overflow = overflow || cp < pl;
                                 if (cp > 0u)
                                 {
                                     wf_copy_pp_toks_small(scratch + su, scratch + fr->pre_start[pi], cp);
@@ -6196,6 +6201,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         }
                                     }
                                     const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
+                                    overflow = overflow || cp < al;
                                     if (cp > 0u)
                                     {
                                         wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
@@ -6256,7 +6262,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     }
 
                     // Non-param body token (including WF_TOK_PP_PASTE):
-                    if (BUSTER_LIKELY(su < scr_cap))
+                    if (BUSTER_WF_PP_ROOM(su, scr_cap))
                     {
                         uint8_t out_k = tk;
                         if (BUSTER_LIKELY(!kw_mac))
@@ -6542,7 +6548,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     while (sp > ib && stk[sp - 1u].kind != WF_TOK_MACRO_IDENT)
                     {
                         sp -= 1u;
-                        if (BUSTER_LIKELY(oc < scr_cap))
+                        if (BUSTER_WF_PP_ROOM(oc, scr_cap))
                         {
                             _mm_storeu_si128((__m128i*)(scratch + oc), _mm_loadu_si128((const __m128i*)(stk + sp)));
                             oc += 1u;
@@ -6617,7 +6623,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     tok.flags |= BUSTER_WF_PP_NO_EXPAND;
                     if (fr->is_prescan)
                     {
-                        if (fr->out_base + fr->out_cnt < scr_cap)
+                        if (BUSTER_WF_PP_ROOM(fr->out_base + fr->out_cnt, scr_cap))
                         {
                             scratch[fr->out_base + fr->out_cnt++] = tok;
                             scr_used = fr->out_base + fr->out_cnt;
@@ -6653,7 +6659,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     const WfPpTok dt = wf_pp_eval_dynamic_cold(eng, m, &tok);
                     if (fr->is_prescan)
                     {
-                        if (fr->out_base + fr->out_cnt < scr_cap)
+                        if (BUSTER_WF_PP_ROOM(fr->out_base + fr->out_cnt, scr_cap))
                         {
                             scratch[fr->out_base + fr->out_cnt++] = dt;
                             scr_used = fr->out_base + fr->out_cnt;
@@ -6690,7 +6696,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         {
                             st.kind = WF_TOK_MACRO_IDENT;
                             wf_pp_hs_union_add_fast(eng, tok.hs_off, tok.hs_len, id, &st.hs_off, &st.hs_len);
-                            if (fr->in_sp < stk_cap)
+                            if (BUSTER_WF_PP_ROOM(fr->in_sp, stk_cap))
                             {
                                 stk[fr->in_sp++] = st;
                             }
@@ -6699,7 +6705,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     }
                     if (fr->is_prescan)
                     {
-                        if (fr->out_base + fr->out_cnt < scr_cap)
+                        if (BUSTER_WF_PP_ROOM(fr->out_base + fr->out_cnt, scr_cap))
                         {
                             scratch[fr->out_base + fr->out_cnt++] = st;
                             scr_used = fr->out_base + fr->out_cnt;
@@ -6753,7 +6759,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 .src_off = tok.src_off,
                                 .hs_off = nhs_off,
                             };
-                            if (fr->in_sp < stk_cap)
+                            if (BUSTER_WF_PP_ROOM(fr->in_sp, stk_cap))
                             {
                                 stk[fr->in_sp++] = bt;
                             }
@@ -6791,7 +6797,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     {
                         if (fp == 0u && allow_defer)
                         {
-                            if (fr->in_sp < stk_cap)
+                            if (BUSTER_WF_PP_ROOM(fr->in_sp, stk_cap))
                             {
                                 stk[fr->in_sp++] = tok;
                             }
@@ -6803,7 +6809,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         }
                         if (fr->is_prescan)
                         {
-                            if (fr->out_base + fr->out_cnt < scr_cap)
+                            if (BUSTER_WF_PP_ROOM(fr->out_base + fr->out_cnt, scr_cap))
                             {
                                 scratch[fr->out_base + fr->out_cnt++] = tok;
                                 scr_used = fr->out_base + fr->out_cnt;
@@ -6828,7 +6834,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         // Function-like macro NOT followed by `(`: keep WF_TOK_MACRO_IDENT during prescan so rescan next to `(` expands!
                         if (fr->is_prescan)
                         {
-                            if (fr->out_base + fr->out_cnt < scr_cap)
+                            if (BUSTER_WF_PP_ROOM(fr->out_base + fr->out_cnt, scr_cap))
                             {
                                 scratch[fr->out_base + fr->out_cnt++] = tok;
                                 scr_used = fr->out_base + fr->out_cnt;
@@ -6882,7 +6888,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         if (BUSTER_LIKELY(ak != WF_TOK_LPAREN && ak != WF_TOK_RPAREN && ak != WF_TOK_COMMA))
                         {
                             saw_any_arg_tok = true;
-                            if (BUSTER_LIKELY(scr_used < scr_cap))
+                            if (BUSTER_WF_PP_ROOM(scr_used, scr_cap))
                             {
                                 _mm_storeu_si128((__m128i*)(scratch + scr_used), _mm_loadu_si128((const __m128i*)ap));
                                 scr_used += 1u;
@@ -6893,7 +6899,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         {
                             depth += 1u;
                             saw_any_arg_tok = true;
-                            if (scr_used < scr_cap)
+                            if (BUSTER_WF_PP_ROOM(scr_used, scr_cap))
                             {
                                 _mm_storeu_si128((__m128i*)(scratch + scr_used), _mm_loadu_si128((const __m128i*)ap));
                                 scr_used += 1u;
@@ -6909,7 +6915,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                 break;
                             }
                             saw_any_arg_tok = true;
-                            if (scr_used < scr_cap)
+                            if (BUSTER_WF_PP_ROOM(scr_used, scr_cap))
                             {
                                 _mm_storeu_si128((__m128i*)(scratch + scr_used), _mm_loadu_si128((const __m128i*)ap));
                                 scr_used += 1u;
@@ -6932,7 +6938,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         else
                         {
                             saw_any_arg_tok = true;
-                            if (scr_used < scr_cap)
+                            if (BUSTER_WF_PP_ROOM(scr_used, scr_cap))
                             {
                                 _mm_storeu_si128((__m128i*)(scratch + scr_used), _mm_loadu_si128((const __m128i*)ap));
                                 scr_used += 1u;
@@ -6954,7 +6960,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         fr->in_sp = saved_sp;
                         if (fp == 0u && allow_defer)
                         {
-                            if (fr->in_sp < stk_cap)
+                            if (BUSTER_WF_PP_ROOM(fr->in_sp, stk_cap))
                             {
                                 stk[fr->in_sp++] = tok;
                             }
@@ -6967,7 +6973,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         // At EOF: emit macro name literally and restore stack.
                         if (fr->is_prescan)
                         {
-                            if (fr->out_base + fr->out_cnt < scr_cap)
+                            if (BUSTER_WF_PP_ROOM(fr->out_base + fr->out_cnt, scr_cap))
                             {
                                 scratch[fr->out_base + fr->out_cnt++] = tok;
                                 scr_used = fr->out_base + fr->out_cnt;
@@ -7051,7 +7057,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
 
             if (fr->is_prescan)
             {
-                if (fr->out_base + fr->out_cnt < scr_cap)
+                if (BUSTER_WF_PP_ROOM(fr->out_base + fr->out_cnt, scr_cap))
                 {
                     scratch[fr->out_base + fr->out_cnt++] = tok;
                     scr_used = fr->out_base + fr->out_cnt;

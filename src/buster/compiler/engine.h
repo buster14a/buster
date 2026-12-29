@@ -3862,6 +3862,7 @@ struct WfEngine
     uint8_t* tile_block;       // the columns that the tile of a unit compiled alone starts with
     WfTileSlices* lazy_slices; // and its lazy tile's
     uint8_t* elf_window;       // where a small object is made
+    uint32_t elf_window_cap;   // 0 if the unit starts in elf_slab_out
     uint8_t* ro_str_memory;
     WfBind* saved_binds; // of the scopes that wf_undo_suspend_scopes has put aside, the last on top
     uint32_t saved_bind_count;
