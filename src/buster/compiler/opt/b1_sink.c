@@ -2627,6 +2627,58 @@ static void wf_sink_close(WfB1SinkCtx* sink, WfB1SinkSide first, uint32_t ways[2
     }
 }
 
+// Whether B1 value V has a known truth value *HOLDS without emitting new IR rows (#6454).
+BUSTER_WF_OPT_SSA_COLD_OZ
+static bool wf_b1_val_known_truth(const WfB1FnCtx* fc, WfB1Val v, bool* holds)
+{
+    bool known = false;
+    const uint8_t vk = wf_b1_v_kind(v);
+    if (vk == WF_B1_V_IMM_I)
+    {
+        *holds = wf_b1_v_imm(v) != 0;
+        known = true;
+    }
+    else if (vk == WF_B1_V_IMM_F || vk == WF_B1_V_IMM_F80)
+    {
+        known = wf_b1_fp_imm_truth(fc, v, holds);
+    }
+    else if (vk == WF_B1_V_SSA || vk == WF_B1_V_SSA_I1)
+    {
+        const uint32_t id = wf_b1_v_id(v);
+        uint64_t u0 = 0u;
+        uint64_t u1 = 0u;
+        WfReal rv;
+        WfRealFormat fmt = WF_REAL_F64;
+        if (wf_b1_const_int(fc->ssa, id, &u0))
+        {
+            *holds = u0 != 0u;
+            known = true;
+        }
+        else if (wf_b1_const_ptr(fc->ssa, id, &u0))
+        {
+            *holds = u0 != 0u;
+            known = true;
+        }
+        else if (wf_b1_const_i128_pair(fc->ssa, id, &u0, &u1))
+        {
+            *holds = (u0 | u1) != 0u;
+            known = true;
+        }
+        else if (wf_b1_const_fp(fc->ssa, id, &rv, &fmt))
+        {
+            const bool fenv = (fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) != 0u;
+            const bool snan = fenv && wf_real_compare(fmt, rv, rv) == WF_REAL_UNORDERED && wf_b1_fp_is_snan(fmt, rv);
+            if (!snan)
+            {
+                const WfReal zero = { 0 };
+                *holds = wf_real_compare(fmt, rv, zero) != WF_REAL_EQUAL;
+                known = true;
+            }
+        }
+    }
+    return known;
+}
+
 // Branches on V, the value of the current block, and opens the edges in WAYS. For a join that was just made it takes the join back: each side
 // branches where it is, so no number is made and tested, and no way seems to lead from one side's value to what only the other allows.
 BUSTER_WF_OPT_SSA_COLD_OZ
@@ -2642,7 +2694,8 @@ static void wf_sink_decide(WfB1SinkCtx* sink, WfB1Val v, uint32_t ways[2])
         const WfB1SinkJoin join = found != NULL ? *found : (WfB1SinkJoin){ 0 };
         const bool open = found != NULL && join.bb == ssa->cur_bb && join.seen + 1u == ssa->draft_count && wf_opt_ssa_can_go_back(ssa, join.from, join.blocks);
         const bool left = open && (join.edge_count != 0u || wf_sink_can_close(sink, join.left, join.left_row));
-        const bool known = open && wf_b1_v_kind(join.right) == WF_B1_V_IMM_I;
+        bool rhs_holds = false;
+        const bool known = open && wf_b1_val_known_truth(fc, join.right, &rhs_holds);
         more = left || known;
         if (more)
         {
@@ -2665,7 +2718,7 @@ static void wf_sink_decide(WfB1SinkCtx* sink, WfB1Val v, uint32_t ways[2])
             if (known)
             {
                 const uint32_t edge = join.right_arm != 0u ? join.right_arm : wf_sink_edge(wf_b1_emit_br_id(fc, 0u), true);
-                wf_sink_open(ssa, ways, edge, (wf_b1_v_imm(v) != 0) != flip);
+                wf_sink_open(ssa, ways, edge, rhs_holds != flip);
                 fc->cur_terminated = true;
                 more = false;
             }
@@ -2689,11 +2742,24 @@ static void wf_sink_decide(WfB1SinkCtx* sink, WfB1Val v, uint32_t ways[2])
     }
     if (wf_b1_ok(fc) && !fc->cur_terminated)
     {
-        const uint32_t row = wf_b1_emit_cond_br_id(fc, wf_b1_to_cond_i1(fc, v), 0u, 0u);
-        if (row != BUSTER_WF_IR_VAL_NONE)
+        const uint32_t c_i1 = wf_b1_to_cond_i1(fc, v);
+        const WfB1Known known = wf_b1_known_cond(fc, c_i1);
+        if (known != WF_B1_UNKNOWN)
         {
-            wf_sink_open(ssa, ways, wf_sink_edge(row, true), !flip);
-            wf_sink_open(ssa, ways, wf_sink_edge(row, false), flip);
+            const uint32_t row = wf_b1_emit_br_id(fc, 0u);
+            if (row != BUSTER_WF_IR_VAL_NONE)
+            {
+                wf_sink_open(ssa, ways, wf_sink_edge(row, true), (known == WF_B1_ALWAYS) != flip);
+            }
+        }
+        else
+        {
+            const uint32_t row = wf_b1_emit_cond_br_id(fc, c_i1, 0u, 0u);
+            if (row != BUSTER_WF_IR_VAL_NONE)
+            {
+                wf_sink_open(ssa, ways, wf_sink_edge(row, true), !flip);
+                wf_sink_open(ssa, ways, wf_sink_edge(row, false), flip);
+            }
         }
     }
 }

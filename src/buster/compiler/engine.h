@@ -99,6 +99,7 @@
 // The constants that can wait in nested constant expressions, and the bytes of one (WfConst).
 #define BUSTER_WF_CONST_POOL 1024u
 #define BUSTER_WF_CONST_BYTES 48u
+#define BUSTER_WF_CONST_VAL_CAP 16u
 #ifndef BUSTER_WF_MADV_POPULATE_WRITE
 #define BUSTER_WF_MADV_POPULATE_WRITE 23
 #endif
@@ -4501,6 +4502,18 @@ struct WfEngine
     // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of, #6213).
     WfLexRun lex_runs[BUSTER_WF_MAX_LEX_RUNS];
     uint32_t lex_run_count;
+    // Tracked non-imm32 constants for -O0 dead-code elimination (#6454). At the tail so no hot field moves.
+    struct
+    {
+        WfVal val;
+        uint32_t mop_end;
+        uint32_t flush_gen;
+        uint32_t scope_gen;
+        uint8_t is_temp_slot;
+        _Alignas(16) uint8_t c_bytes[BUSTER_WF_CONST_BYTES];
+    } const_vals[BUSTER_WF_CONST_VAL_CAP];
+    uint32_t const_scope_gen;
+    uint8_t const_val_count;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
