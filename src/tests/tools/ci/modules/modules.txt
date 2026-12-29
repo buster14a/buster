@@ -7,7 +7,7 @@ switch MAIN_SWITCH
 area low
 module base   base.h
 module state  state.h conditions.h
-module first  first.c
+module first  first.c first_internal.h
 module second second.h second.c
 
 area part apart low

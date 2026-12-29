@@ -1062,6 +1062,7 @@ static void wf_isa_fn__mm256_maskz_compress_epi64(const WfIsaArgs* a, WfIsaOut* 
 
 BUSTER_ISA_DEF_KU512(_mm512_maskz_compress_epi64, __mmask8)
 BUSTER_ISA_DEF_KU512(_mm512_maskz_expand_epi32, __mmask16)
+BUSTER_ISA_DEF_KU512(_mm512_maskz_conflict_epi32, __mmask16)
 
 // The low half of v0 through the matrices in the next one.
 static void wf_isa_fn__mm_gf2p8affine_epi64_epi8(const WfIsaArgs* a, WfIsaOut* o)
@@ -1414,6 +1415,7 @@ const WfIsaEntry wf_isa_entries_emu[] = {
     BUSTER_ISA_ROW(_mm256_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 32, 0),
     BUSTER_ISA_ROW(_mm512_maskz_compress_epi64, WF_ISA_K_MASK_UNARY_V, 8, 0, 64, 0),
     BUSTER_ISA_ROW(_mm512_maskz_expand_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
+    BUSTER_ISA_ROW(_mm512_maskz_conflict_epi32, WF_ISA_K_MASK_UNARY_V, 16, 0, 64, 0),
     BUSTER_ISA_ROW(_mm_gf2p8affine_epi64_epi8, WF_ISA_K_BSLLI_IMM, 0, 0, 16, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi32, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
     BUSTER_ISA_ROW(_mm512_reduce_add_epi64, WF_ISA_K_UNARY_S, 0, 0, 0, 0),
@@ -2779,9 +2781,13 @@ static bool wf_isa_audit_repo(const char* repo, uint32_t* out_header_ops, uint32
         }
     }
 
-    // Scan the drivers and the system layer.
+    // Scan the drivers and the base's modules that the engine is built with. isa.h isn't one of them: it defines the operations.
     static const char* const driver_files[] = {
+        "src/buster/base.h",
         "src/buster/os.h",
+        "src/buster/os.c",
+        "src/buster/cpu.h",
+        "src/buster/cpu.c",
         "src/buster/app/cc.c",
         "src/buster/app/cc_start.c",
         "src/buster/app/opt.c",

@@ -29,9 +29,23 @@
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
+// The sanitizers' own, which os.h includes too: inside the attribute below their functions would become internal, and the fuzzer declares one as weak.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
+#include <sanitizer/lsan_interface.h>
+#endif
+#if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#include <sanitizer/linux_syscall_hooks.h>
+#endif
+#endif
 
-// After every system header: its macros carry glibc's names.
+// After every system header. What os.h declares stays inside the program, as if it were `static` (docs/modules.md, "Programs that are still one
+// file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
 #include <buster/os.h>
+#pragma clang attribute pop
+// Its macros carry glibc's names.
+#include <buster/compiler/os_names.h>
 #include <buster/compiler/parameters.h>
 #include <buster/compiler/type_target.h>
 
@@ -1930,10 +1944,10 @@ struct WfTagUndo
 {
     uint32_t ident_id;
     uint32_t prev;
-    uint16_t scope;
-    uint16_t pad0;
+    uint32_t at;      // the token of the tag where the scope declared it, or of its body once that was read, plus one; 0 for none
+    uint16_t scope;   // wf_tag_scope_at's
+    uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
-_Static_assert(sizeof(WfTagUndo) == 12u, "WfTagUndo must stay 12 bytes");
 
 // The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
 // scopes are still bound, so the caller leaves the declaration as it is, unread.
@@ -1942,6 +1956,7 @@ struct WfHiddenScopes
 {
     uint32_t names;
     uint32_t tags;
+    uint32_t base; // undo_base
     bool no_room;
 };
 
@@ -1955,6 +1970,7 @@ struct WfListName
     uint32_t fn;  // the function, or 0 while it isn't known, and once it was defined again
     bool is_tag;
     bool is_new;  // the tag meant nothing outside of the list
+    bool is_defined; // the list has the tag's body, too
 };
 
 #define BUSTER_WF_MAX_LIST_NAMES 65536u
@@ -2108,6 +2124,7 @@ struct WfConstTables
     _Alignas(4096) uint32_t const_not_null[BUSTER_WF_MAX_CONST_NOT_NULL]; // the names whose address a constant took for one that isn't null (#6163)
     _Alignas(4096) WfUndo const_aside[BUSTER_WF_MAX_UNDO]; // the bindings that came after an object, while its initializer is read
     _Alignas(4096) WfTagUndo const_aside_tags[BUSTER_WF_MAX_TAG_UNDO];
+    _Alignas(4096) uint32_t const_aside_at[BUSTER_WF_MAX_UNDO]; // undo_at of const_aside
 };
 
 // An object at file scope that the end of the unit may have to place again (wf_place_late_objects_cold).
@@ -2380,6 +2397,7 @@ struct WfIncFrame
     uint32_t quoted_file_virt_len;
     uint32_t if_depth_base;
     int32_t hdr_idx;
+    uint8_t cr_done;
 };
 
 // A continuation frame (#4961): an include frame with an empty range that stands for a header whose replay is part
@@ -3564,7 +3582,7 @@ struct WfOutput
     uint64_t size;
 };
 
-#define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
+#define BUSTER_WF_ATOMIC_FNS 14u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
@@ -3788,6 +3806,7 @@ struct WfEngine
     uint32_t cur_src_end;
     uint32_t lex_start_count;
     bool lex_stopped_at_dir;
+    bool cur_cr_done; // current source frame has no lone CR left (#6654)
     // A #if/#elif read __COUNTER__ while text before it waited unexpanded (#5317): the read was undone and the lex
     // stops at its '#'. pp_elif_resume: the directive there is an #elif met while skipping, evaluated when lexing resumes.
     bool pp_if_counter_stop;
@@ -3813,6 +3832,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    bool target_cx16;
     bool pp_inhibit_warnings;
     bool pp_nostdinc;
     bool pp_sys_dirs_inited;
@@ -3907,6 +3927,7 @@ struct WfEngine
     WfVfsEntry* vfs_entries;
     uint16_t* vfs_ht;
     uint32_t vfs_count;
+    uint64_t vfs_cr_done[BUSTER_WF_MAX_VFS_HDRS / 64u];
     uint32_t vfs_used;
     // Header descriptors left open for the kernel to close at exit, and how many may be (wf_hdr_fd_done).
     uint32_t hdr_fd_kept;
@@ -3990,12 +4011,14 @@ struct WfEngine
     // The undo logs' rows that wf_hide_scopes hides, with what their names mean there in `prev`. Text that is read without those
     // scopes can declare names of its own, and need more text that is read so. So these are stacks, with BUSTER_WF_MAX_HIDDEN rows.
     WfUndo* hidden_names;
+    uint32_t* hidden_at; // undo_at of each name
     WfTagUndo* hidden_tags;
     uint32_t hidden_name_count;
     uint32_t hidden_tag_count;
     uint16_t* arr_ht;
     uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
     uint32_t lazy_proto_count;
+    uint32_t protos_checked; // up to this one of lazy_protos, wf_check_stored_protos has looked for names that a list has twice
     uint32_t lazy_tok_used;
     uint32_t lazy_tok_cap;
     uint32_t lazy_tile_used;
@@ -4092,6 +4115,8 @@ struct WfEngine
     WfCtrlFrame ctrl[BUSTER_WF_MAX_CONTROL];
     WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
     WfUndo undo[BUSTER_WF_MAX_UNDO];
+    uint32_t undo_at[BUSTER_WF_MAX_UNDO]; // by an entry of undo: one more than the token that declared the name (wf_declare_local), 0 for none
+    uint32_t undo_base;                   // the first entry whose token stands in eng->tile: an expanded body has a tile of its own
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];

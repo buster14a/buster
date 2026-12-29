@@ -1,6 +1,6 @@
 # Arena address space and commit admission
 
-`lane.c` owns the arena allocator. `arena_reserve` and `arena_reserve_small`
+`arena.c` owns the arena allocator. `arena_reserve` and `arena_reserve_small`
 reserve anonymous **inaccessible** mappings. They do not make the advertised
 capacity writable. `arena_push` checks alignment, multiplication and bounds,
 then makes the necessary prefix writable before publishing the new length and

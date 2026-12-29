@@ -345,6 +345,11 @@ Part of [the wavefront guide](wavefront.md).
   declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
   a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
   names on both sides of a call.
+- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 23 values that depend on which declaration a name
+  means, where blocks, `for`, statement expressions, expanded functions and parameter lists declare it again: where its scope
+  begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
+  one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
+  6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
 - `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 9 values of a function's own tags, enumerators and
   variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one.
 - `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
@@ -513,3 +518,27 @@ Part of [the wavefront guide](wavefront.md).
   branches, folded constants, mixed file/body/nested `ON`/`OFF`/`DEFAULT` orders (per-function conservative rule:
   `ON` at entry or anywhere in a function keeps `ON` for that function without leaking past it), and deferred
   `static inline` / `always_inline`. Verified against clang and at every tile target from 16 to 80.
+- `atomic_family.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): GNU `__atomic_*` builtins outside the
+  keyword set (`{and,or,xor,nand}_fetch`, `fetch_nand`, generic `load`/`store`/`exchange`/`compare_exchange`,
+  `thread_fence`, `signal_fence`, `test_and_set`, `clear`, `always_lock_free`, `is_lock_free`), `__has_builtin`, and
+  `__GCC_ATOMIC_TEST_AND_SET_TRUEVAL`: widths 1 to 16 bytes signed and unsigned, 3/5/12/24-byte structs, aliasing
+  pointer pairs, operand conversions, side-effecting memory-order/weak/size/pointer arguments, unevaluated
+  `always_lock_free` pointers in constant and runtime contexts, used and unused results, and four-thread contention on
+  spinlocks, bitwise RMWs, and 24-byte compare-exchange, on both drivers against clang and across tile targets 16 to 80.
+- `sync_builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): all 16 legacy GNU `__sync_*`
+  builtins (`fetch_and_{add,sub,or,and,xor,nand}`, `{add,sub,or,and,xor,nand}_and_fetch`,
+  `{bool,val}_compare_and_swap`, `lock_test_and_set`, `lock_release`) plus `__sync_synchronize` across 1, 2, 4
+  and 8-byte signed/unsigned integers, `_Bool` and pointers, operand conversions,
+  unevaluated optional trailing fence-list arguments, used and unused results, live values across calls,
+  `__has_builtin`, `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_{1,2,4,8}`, `sizeof`/`_Generic` typing, and 4-thread
+  barrier-synchronized contention (including a `lock_test_and_set`/`lock_release` spinlock); 16-byte `__int128`
+  `__sync_*` under `-mcx16` (`cmpxchg16b`, no libatomic calls) and baseline refusal are checked in `wf_opt_sync16`
+  and `wf_vl_features`.
+- `stdatomic_c11.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): `#include <stdatomic.h>` and all 15
+  `__c11_atomic_*` builtins (`init`, `load`, `store`, `exchange`, `compare_exchange_{strong,weak}`,
+  `fetch_{add,sub,or,xor,and,nand}`, `thread_fence`, `signal_fence`, `is_lock_free`) across 1 to 16-byte
+  signed/unsigned integers, `float`/`double`, `_Bool`, `_Atomic(T*)` scaled pointer arithmetic, `atomic_flag`,
+  under-aligned packed `_Atomic` objects and under-aligned `expected` pointers via libatomic, exact-once argument
+  evaluation, unevaluated `sizeof`/`_Generic`, `_Atomic` structs/long double, and 4-thread contention;
+  `wf_opt_c11_atomic_vol_and_align` verifies volatile memory-order loads and libatomic calls for packed objects on both
+  drivers.
