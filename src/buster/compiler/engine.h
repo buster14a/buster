@@ -6251,17 +6251,6 @@ static inline bool wf_ident_is_main(const WfEngine* eng, uint32_t id)
     return eng->ident_str_len[id] == 4u && memcmp(wf_ident_ptr(eng, id), "main", 4u) == 0;
 }
 
-static inline __attribute__((always_inline)) uint16_t* wf_queue(const WfEngine* eng, WfTileWork* work, WfQueue queue)
-{
-    return (uint16_t*)(void*)(work->queues + (size_t)queue * 2u * (eng->intern_block + BUSTER_WF_INTERN_SLACK));
-}
-
-// The lengths that go with WF_QUEUE_SHORT, or with WF_QUEUE_MEDIUM.
-static inline __attribute__((always_inline)) uint8_t* wf_queue_lens(const WfEngine* eng, WfTileWork* work, bool medium)
-{
-    return (uint8_t*)wf_queue(eng, work, WF_QUEUE_LENS) + (medium ? eng->intern_block + BUSTER_WF_INTERN_SLACK : 0u);
-}
-
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_ident_cold(WfEngine* eng, uint32_t id, const char* suffix)

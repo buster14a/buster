@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Wavefront Stage 2 Interner (#5103, Zen 5 AVX-512):
-//   T1S: 1..8B 4-way SoA open-addressed sets (1-pass OOO, preserve_most miss handler).
-//   T1M: 9..24B 2-way open-addressed sets (24-entry MAB-matched prefetch, 32-bit miss mask).
-//   T1L: direct-mapped 25..56B ZMM cache (2,048 default / 8,192 unity) backed by 8-way AVX2 L2.
-//   Single-TU compiles record zero-copy slices into eng->src (BUSTER_WF_IDENT_SRC_BIT) instead of copying to str_pool.
+// The interner (#5103): gives each name an identifier's number and a kind, a block of tokens at a time (wf_intern_tile).
+//   - wf_intern_block_scan queues the tokens by the length of their name.
+//   - wf_intern_batch_t1s_4w (at most 8 bytes, sets of four), wf_intern_batch_t1_2w (9 to 24, sets of two) and wf_intern_batch_t1l (longer)
+//     hash the names of a queue 64 at a time and look for each in its home set. A name that isn't there leaves its token with kind 0.
+//   - wf_intern_missed collects those tokens, and the names are found elsewhere or get identifiers, in the order of the tokens
+//     (wf_intern_short_misses, wf_intern_medium_misses).
+// No branch depends on a name in any of that but for the few that take the slow way. A set that no cache has costs more than all else, so the
+// hashes of many names are ready before the first look-up, and no step asks for a set that it might do without. A name stays where src has it
+// first in a process that compiles one file (BUSTER_WF_IDENT_SRC_BIT); else it goes to str_pool.
 #pragma once
 
 #include <buster/compiler/engine.h>
@@ -398,6 +402,18 @@ static inline uint32_t wf_bake_ident(const WfEngine* eng, uint32_t id, uint8_t* 
     }
     *out_kind = k;
     return id;
+}
+
+// The start of one of the queues of a block's tokens (WfQueue).
+static inline __attribute__((always_inline)) uint16_t* wf_queue(const WfEngine* eng, WfTileWork* work, WfQueue queue)
+{
+    return (uint16_t*)(void*)(work->queues + (size_t)queue * 2u * (eng->intern_block + BUSTER_WF_INTERN_SLACK));
+}
+
+// The lengths that go with WF_QUEUE_SHORT, or with WF_QUEUE_MEDIUM.
+static inline __attribute__((always_inline)) uint8_t* wf_queue_lens(const WfEngine* eng, WfTileWork* work, bool medium)
+{
+    return (uint8_t*)wf_queue(eng, work, WF_QUEUE_LENS) + (medium ? eng->intern_block + BUSTER_WF_INTERN_SLACK : 0u);
 }
 
 static inline uint8_t wf_t1_store_kind(const WfEngine* eng, uint32_t id, uint8_t baked_k)
@@ -4207,7 +4223,7 @@ static void wf_intern_batch_t1l(WfEngine* eng, uint32_t seg_base, const uint16_t
         const uint8_t kind = (uint8_t)(dk >> 32);
         datas[idx] = id;
         kinds[idx] = kind;
-        if (BUSTER_UNLIKELY(eng->pp_has_line_macros && wf_id_needs_dyn_line(eng, id, kind)))
+        if (BUSTER_UNLIKELY(wf_id_needs_dyn_line(eng, id, kind)))
         {
             wf_tile_record_dyn_line_cold(eng, seg_base + idx, src_off);
         }
