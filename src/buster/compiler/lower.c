@@ -12699,8 +12699,8 @@ static WfVal wf_call_reg_emit_ret_special_cold(
     return v;
 }
 
-BUSTER_WF_UNLIKELY_OZ
-static uint32_t wf_call_reg_eval_nl_cold(
+// Argument NA of wf_eval_call_reg_warm where it isn't a name or a constant. Inline: most arguments there are such.
+static inline __attribute__((always_inline)) uint32_t wf_call_reg_eval_nl(
     WfEngine* eng, const WfFnSig* sig, uint32_t q, uint32_t end, uint32_t na, uint16_t pa, uint32_t pty,
     uint32_t save_mask, bool* io_saved_live, uint32_t* io_nl_idx, bool* io_multi_nl, int32_t* a_slot, uint8_t* a_mode)
 {
@@ -12883,7 +12883,7 @@ static WfExprOut wf_eval_call_reg_warm(
                     }
                 }
 
-                q = wf_call_reg_eval_nl_cold(eng, sig, q, end, na, pa, pty, save_mask, &saved_live, &nl_idx, &multi_nl, a_slot, a_mode);
+                q = wf_call_reg_eval_nl(eng, sig, q, end, na, pa, pty, save_mask, &saved_live, &nl_idx, &multi_nl, a_slot, a_mode);
                 na += 1u;
             }
             if (q < end && kinds[q] == WF_TOK_RPAREN)
