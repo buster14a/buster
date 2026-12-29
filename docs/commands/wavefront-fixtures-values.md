@@ -345,8 +345,8 @@ Part of [the wavefront guide](wavefront.md).
   declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
   a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
   names on both sides of a call.
-- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 23 values that depend on which declaration a name
-  means, where blocks, `for`, statement expressions, expanded functions and parameter lists declare it again: where its scope
+- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 26 values that depend on which declaration a name
+  means, where blocks, statements, statement expressions, expanded functions and parameter lists declare it again: where its scope
   begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
   one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
   6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
@@ -357,9 +357,10 @@ Part of [the wavefront guide](wavefront.md).
 - `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 13 values of a function's own tags, enumerators and
   variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one, of a variable
   with the name of a function that a block declares, and of a call by such a declaration in front of the file's prototype.
-- `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
+- `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 24 values of constants that declare a tag or an
   enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
-  labels, widths, designators and initializers, and what the name means in the rest of the block.
+  labels, widths, designators and initializers, and what the name means in the rest of the block. Also of operands whose type is read
+  on its own: compound literals behind `sizeof`, and those of `_Generic` and `__builtin_choose_expr`.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
   `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a

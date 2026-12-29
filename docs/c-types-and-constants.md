@@ -936,7 +936,7 @@ only then:
   Parentheses inside a list are no scope of their own: `eng->list_scope` is the list's.
 - **A list with a size that isn't constant** is read twice, in place and at the function's entry, which computes the size
   (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. The first one
-  stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_size_cold` still declares what stands
+  stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_cold` still declares what stands
   behind it, for the parameters that follow.
 - **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):
   `sizeof(struct S) + sizeof(struct S { int a; }) + 1.5` has two different `struct S`. Two readers of constants take turns,
@@ -957,6 +957,14 @@ only then:
   `wf_scope_of_token_cold` says the same of their tokens: the depth of the braces that are blocks, and the `if`, `else`,
   `while`, `switch`, `do` or `for` that a header or an unbraced body belongs to (C17 6.8.4p3, 6.8.5p5). It reads backwards
   from the token to the end of the last statement. A parameter has the body's `{`, whose scope is the parameters' (6.2.1p4).
+- **Tags and enumerators end with their statement**, though it has no `}`. The first one that a header or an unbraced body
+  declares notes on `eng->statements` where that ends (`wf_enter_statement_cold`). Whatever reads the end of a statement asks
+  `wf_end_statements_cold`, if any tag is bound at all. Three places need care:
+  - The step of a `for` is lowered behind its body, which can end the statements around the `for`, too. An entry of its own
+    holds those back (`wf_hold_statements`). What the header of a `for` declares has the `for`'s own marks.
+    What the step declares is in scope in the body, too, so that is declared in front of it (`wf_declare_step`).
+  - The condition of a `do` ends behind its `;`, and its body in front of `while`.
+  - An `else` behind an `if` that is known not to hold needs a frame at `-O0` (`WF_CTRL_LAST_ELSE`), or nothing sees its end.
 - **Twice in one scope** may stand a typedef of the same type, unless its size varies, and what has linkage.
 - **buster-opt's reader** keeps the same log, and so finds the same. It has a table of the variables beside it, which an
   enumerator isn't in. A function whose enumerator hides a variable of an outer block takes `-O0`'s code, where it used to

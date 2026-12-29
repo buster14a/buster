@@ -8203,7 +8203,18 @@ static bool wf_eval_named_builtin_cold(
         {
             uint32_t s = 0u;
             uint32_t e = 0u;
-            *out_val = wf_choose_pick_cold(eng, lparen, rparen, &s, &e) ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+            uint32_t other_s = 0u;
+            uint32_t other_e = 0u;
+            const bool picked = wf_choose_split_cold(eng, lparen, rparen, &s, &e, &other_s, &other_e);
+            if (picked && other_s < s)
+            {
+                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+            }
+            *out_val = picked ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+            if (picked && other_s > s)
+            {
+                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+            }
         }
         break;
         case WF_BUILTIN_ALLOCA: known = false; break;

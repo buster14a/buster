@@ -242,7 +242,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             const uint8_t closed_d = (uint8_t)(bdepths[p] + 1u);
             if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
             {
-                wf_tag_pop_to_brace_cold(eng, bdepths[p]);
+                wf_tag_pop_to_brace_cold(eng, bdepths[p], p + 1u);
             }
 #if !BUSTER_WF_WALK_IR
             if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
@@ -542,7 +542,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
             if (BUSTER_LIKELY((top->kind == 1u || top->kind == 2u) &&
                                  (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
-                                 top->undo_mark == eng->undo_count))
+                                 ((top->undo_mark ^ eng->undo_count) | eng->tag_undo_count) == 0u))
             {
                 const uint32_t le = top->lbl_end;
                 csp -= 1u;

@@ -55,6 +55,20 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_COLD static void wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_COLD static void wf_end_statements_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static void wf_hold_statements_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_COLD static void wf_end_for_names_cold(WfEngine* eng, uint32_t tag_mark, uint32_t p);
+
+// A `for` begins. Its step is lowered behind its body, whose last token can also be that of the statements around it, so those wait until the
+// `for` has ended (wf_end_for_names_cold).
+static inline void wf_hold_statements(WfEngine* eng)
+{
+    if (BUSTER_UNLIKELY(eng->statement_count != eng->statement_base))
+    {
+        wf_hold_statements_cold(eng);
+    }
+}
 BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result);
 BUSTER_WF_PRESERVE_COLD static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);

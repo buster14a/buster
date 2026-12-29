@@ -1255,7 +1255,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     wf_names_take_back(eng, names);
     if (BUSTER_UNLIKELY(declares))
     {
-        wf_declare_unread_size_cold(eng, init_s, init_e, wf_walk_type());
+        wf_declare_unread_cold(eng, init_s, init_e, wf_walk_type());
     }
 }
 
@@ -1568,15 +1568,7 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
         const uint32_t ctrl_s = p + 1u;
         uint32_t q = wf_find_comma(kinds, ctrl_s, glim);
         const uint32_t ctrl_e = q;
-        const uint32_t saved_u = eng->undo_count;
-        const uint32_t saved_tag_u = eng->tag_undo_count;
         const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
-        wf_bind_pop_to(eng, saved_u);
-        if (BUSTER_UNLIKELY(saved_tag_u < eng->tag_undo_count))
-        {
-            wf_tag_pop_to(eng, saved_tag_u);
-        }
-
         if (q < glim && kinds[q] == WF_TOK_COMMA)
         {
             q += 1u;
@@ -1736,17 +1728,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
             }
             else
             {
-                // Delegate complex sizeof(expr) / _Alignof(expr) to Wavefront's proven evaluator (syncing local bindings)!
-                const uint32_t saved_u = fc->eng->undo_count;
-                const uint32_t saved_tag_u = fc->eng->tag_undo_count;
+                // The engine's evaluator has the rest. What the operand declares, the block goes on with.
                 uint32_t dummy_next = s;
                 sz = wf_eval_sizeof_size_cold(fc->eng, s > 0u ? (s - 1u) : s, fc->eng->tile->count, is_alignof, &dummy_next);
                 wf_b1_refuse_varying(fc, fc->eng->sizeof_vla);
-                wf_bind_pop_to(fc->eng, saved_u);
-                if (BUSTER_UNLIKELY(saved_tag_u < fc->eng->tag_undo_count))
-                {
-                    wf_tag_pop_to(fc->eng, saved_tag_u);
-                }
             }
         }
     }

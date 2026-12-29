@@ -96,10 +96,41 @@ static int ra_objects(long *out, int n)
     return n;
 }
 
+// Operands whose end and whose type take a reading each, and those that aren't evaluated or not taken.
+static int ra_operands(long *out, int n, int a)
+{
+    {
+        const long x = sizeof (char[sizeof(struct ra_size) + sizeof(struct ra_size { char bytes[5]; })]){ 0 } + a;
+        PUT(x);
+        PUT(sizeof(struct ra_size));
+    }
+    {
+        PUT(sizeof(__typeof__((char[RA_COUNT + sizeof(enum { RA_COUNT = 3 })]){ 0 })) + RA_COUNT);
+    }
+    {
+        const long x = _Generic((struct ra_size { char bytes[5]; } *)0, char *: 1, default: a) * 100L;
+        PUT(x + (long)sizeof(struct ra_size));
+    }
+    {
+        const long x = sizeof(((struct ra_size { char bytes[5]; } *)0)->bytes) * 100;
+        PUT(x + (long)sizeof(struct ra_size));
+    }
+    {
+        const long x = __builtin_choose_expr(1, a, sizeof(struct ra_size { char bytes[5]; })) * 100L;
+        PUT(x + (long)sizeof(struct ra_size));
+    }
+    {
+        const long x = __builtin_choose_expr(0, sizeof(enum { RA_COUNT = 3 }), RA_COUNT + a);
+        PUT(x * 100 + RA_COUNT);
+    }
+    return n;
+}
+
 int read_again_values(long *out);
 int read_again_values(long *out)
 {
     int n = ra_arrays(out, 0);
     n = ra_constants(out, n, 98);
-    return ra_objects(out, n);
+    n = ra_objects(out, n);
+    return ra_operands(out, n, 2);
 }
