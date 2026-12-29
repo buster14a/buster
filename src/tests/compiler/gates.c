@@ -28,6 +28,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "../../buster/tools/dev/dbg_obj.h"
 #include "../../buster/tools/dev/driver_flags.h"
 #include "../../buster/tools/dev/scratch.h"
 #include "../../buster/compiler/opt/cli_objrecord.h" // SHA-256
@@ -74,12 +75,14 @@ struct WfGateCfg
     char wf_other_obj[2][PATH_MAX];
     char wf_other_bin[2][PATH_MAX];
     char wf_san_bin[PATH_MAX];
+    char wf_dbg_san_bin[PATH_MAX];
     // The C++ driver, for the cxx gate (#6135): with its own flags, and with ASan+UBSan; and its checker.
     char wf_cxx_bin[PATH_MAX];
     char wf_cxx_san_bin[PATH_MAX];
     char wf_cxx_check_bin[PATH_MAX];
     // The MemorySanitizer and ThreadSanitizer drivers of the msan and tsan gates (#5467), which only --only builds.
     char wf_msan_bin[PATH_MAX];
+    char wf_dbg_msan_bin[PATH_MAX];
     char wf_tsan_bin[PATH_MAX];
     // The linker of the wavefront executables (#5398): buster-ld, built from this tree by the build gate (ld_build)
     // or given by --linker PATH, unless --linker clang links them with clang -no-pie as before.
@@ -1550,13 +1553,16 @@ static bool wf_host_start_emulated(const WfGateCfg* cfg, const char* name, const
 // The build gate's compiles: buster-wf, buster-cc's object, the ASan+UBSan driver, buster-ld, the MSan and
 // TSan drivers of the msan and tsan gates (#5467), the optimizing driver & unit test targets (#5522 Opt-1.1), the
 // C++ driver's three programs (#6135), the equiv gate's checker (#6249), the ASan+UBSan optimizing driver (#6142), the number
-// gate's two tests and two drivers (#6274), and the other host version's two drivers for the equiv gate (#6507).
-#define BUSTER_WF_BUILD_COUNT 29u
+// gate's two tests and two drivers (#6274), the M1 DWARF 5 debug builds (#6604), and the other host version's two drivers for the equiv gate (#6507).
+#define BUSTER_WF_BUILD_COUNT 32u
 // The number gate's four (tests/compiler/gates_number.c): its test, also under UBSan, and the two drivers with a long double
 // of 64 bits.
 #define BUSTER_WF_BUILD_NUMBER 23u
+#define BUSTER_WF_BUILD_CC_DBG 27u
+#define BUSTER_WF_BUILD_DBG_SAN 28u
+#define BUSTER_WF_BUILD_DBG_MSAN 29u
 // The other host version's, which only a run with --other-arch builds.
-#define BUSTER_WF_BUILD_VERSION 27u
+#define BUSTER_WF_BUILD_VERSION 30u
 static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "buster-wf",
     "static buster-cc (no -lm)",
@@ -1585,6 +1591,9 @@ static const char* const wf_build_names[BUSTER_WF_BUILD_COUNT] = {
     "UBSan wf_number_test",
     "buster-cc, long double of 64 bits",
     "buster-opt, long double of 64 bits",
+    "static buster-cc debug copy",
+    "ASan+UBSan buster-wf-dbg-san",
+    "MSan buster-wf-dbg-msan",
     "buster-cc, the other host version",
     "buster-opt, the other host version",
 };
@@ -1616,6 +1625,9 @@ static const char* const wf_build_logs[BUSTER_WF_BUILD_COUNT] = {
     "build_number_test_ubsan.log",
     "build_cc_other.log",
     "build_opt_cc_other.log",
+    "build_cc_dbg.log",
+    "build_dbg_san.log",
+    "build_dbg_msan.log",
     "build_cc_version.log",
     "build_opt_cc_version.log",
 };
@@ -1650,6 +1662,9 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "number",
     "number",
     "number",
+    BUSTER_WF_PROGRAM_GATES ",libraries,objcheck,tokfuzz,calls,tsan,csmith,equiv,kernels,versions,number,gen",
+    "san",
+    "msan",
     "equiv",
     "equiv",
 };
@@ -1673,7 +1688,8 @@ static bool wf_build_wanted(const WfGateCfg* cfg, uint32_t i, bool* alone)
     {
         *alone = !others;
     }
-    return (used || (!others && i != 4u && i != 5u)) && (i != 3u || cfg->ld_build) && (i < BUSTER_WF_BUILD_VERSION || cfg->other_flag_count != 0u);
+    return (used || (!others && i != 4u && i != 5u && i != BUSTER_WF_BUILD_DBG_MSAN)) &&
+           (i != 3u || cfg->ld_build) && (i < BUSTER_WF_BUILD_VERSION || cfg->other_flag_count != 0u);
 }
 
 static const char* wf_build_output(const WfGateCfg* cfg, uint32_t i)
@@ -1706,6 +1722,9 @@ static const char* wf_build_output(const WfGateCfg* cfg, uint32_t i)
         cfg->wf_number_test_bin[1],
         cfg->wf_other_obj[0],
         cfg->wf_other_obj[1],
+        cfg->wf_cc_bin,
+        cfg->wf_dbg_san_bin,
+        cfg->wf_dbg_msan_bin,
         cfg->wf_version_obj[0],
         cfg->wf_version_obj[1],
     };
@@ -2081,6 +2100,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     char objcheck_c[PATH_MAX];
     char ld_c[PATH_MAX + 64];
     char cc_obj[PATH_MAX];
+    char cc_dbg_raw_obj[PATH_MAX];
+    char cc_dbg_obj[PATH_MAX];
     char opt_cc_obj[PATH_MAX];
     snprintf(src_inc, sizeof(src_inc), "-I%s/src", cfg->repo);
     snprintf(drv_c, sizeof(drv_c), "%s/src/tests/compiler/driver.c", cfg->repo);
@@ -2094,6 +2115,8 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(objcheck_c, sizeof(objcheck_c), "%s/src/tests/compiler/objcheck.c", cfg->repo);
     snprintf(ld_c, sizeof(ld_c), "%s/src/buster/app/ld.c", cfg->repo);
     snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
+    snprintf(cc_dbg_raw_obj, sizeof(cc_dbg_raw_obj), "%s/wf_cc_dbg_raw.o", cfg->tmp_dir);
+    snprintf(cc_dbg_obj, sizeof(cc_dbg_obj), "%s/wf_cc_dbg.o", cfg->tmp_dir);
     snprintf(opt_cc_obj, sizeof(opt_cc_obj), "%s/wf_opt_cc.o", cfg->tmp_dir);
 
     // The compiles are independent, so they run at once (#5466): buster-wf, buster-cc's object (drivers.flags' two
@@ -2483,6 +2506,59 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k++] = (char*)cfg->wf_other_obj[i - BUSTER_WF_BUILD_NUMBER - 2u];
         av[i][k] = NULL;
     }
+    // buster-cc debug copy (BUSTER_WF_DBG=1, #6180, #6604): compiled in parallel with wf_cc.o, renamed behind it.
+    k = 0u;
+    av[BUSTER_WF_BUILD_CC_DBG][k++] = (char*)cfg->clang_bin;
+    k = wf_host_args(cfg, av[BUSTER_WF_BUILD_CC_DBG], k);
+    k = wf_flag_args(&cfg->cc_flags.compile, av[BUSTER_WF_BUILD_CC_DBG], k);
+    av[BUSTER_WF_BUILD_CC_DBG][k++] = "-DBUSTER_WF_DBG=1";
+    av[BUSTER_WF_BUILD_CC_DBG][k++] = src_inc;
+    av[BUSTER_WF_BUILD_CC_DBG][k++] = "-c";
+    av[BUSTER_WF_BUILD_CC_DBG][k++] = cc_c;
+    av[BUSTER_WF_BUILD_CC_DBG][k++] = "-o";
+    av[BUSTER_WF_BUILD_CC_DBG][k++] = cc_dbg_raw_obj;
+    av[BUSTER_WF_BUILD_CC_DBG][k] = NULL;
+    // ASan+UBSan+LSan BUSTER_WF_DBG=1 driver (with trace hook for --short-write recovery, #6604).
+    k = 0u;
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = (char*)cfg->clang_bin;
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-O0";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-g";
+    k = wf_host_args(cfg, av[BUSTER_WF_BUILD_DBG_SAN], k);
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-fno-strict-aliasing";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-fsanitize=address,undefined";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-fno-omit-frame-pointer";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-DBUSTER_WF_DBG=1";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-DBUSTER_WF_ENABLE_TRACE=1";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-DBUSTER_WF_CHECK_LABELS=1";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-Wall";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-Wextra";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-Werror";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = src_inc;
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = drv_c;
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-o";
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = (char*)cfg->wf_dbg_san_bin;
+    av[BUSTER_WF_BUILD_DBG_SAN][k++] = "-lm";
+    av[BUSTER_WF_BUILD_DBG_SAN][k] = NULL;
+    // MSan (origins) BUSTER_WF_DBG=1 driver (#6604).
+    k = 0u;
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = (char*)cfg->clang_bin;
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-O1";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-g";
+    k = wf_host_args(cfg, av[BUSTER_WF_BUILD_DBG_MSAN], k);
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-fno-strict-aliasing";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-fsanitize=memory";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-fsanitize-memory-track-origins=2";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-fno-omit-frame-pointer";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-DBUSTER_WF_DBG=1";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-Wall";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-Wextra";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-Werror";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = src_inc;
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = drv_c;
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-o";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = (char*)cfg->wf_dbg_msan_bin;
+    av[BUSTER_WF_BUILD_DBG_MSAN][k++] = "-lm";
+    av[BUSTER_WF_BUILD_DBG_MSAN][k] = NULL;
     // As buster-cc's and buster-opt's own objects above, but for the target.
     for (uint32_t which = 0u; which < 2u; which += 1u)
     {
@@ -2536,7 +2612,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         {
             // Not built.
         }
-        else if (i > 1u && i != 6u && i != 18u)
+        else if (i > 1u && i != 6u && i != 18u && i != BUSTER_WF_BUILD_CC_DBG)
         {
             // The gate that uses it waits for it.
             wf_build_pending[i] = pid[i];
@@ -2556,8 +2632,35 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     {
         result = false;
     }
-    char* cc_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cc_obj, "-o", (char*)cfg->wf_cc_bin };
-    cc_link[wf_flag_args(&cfg->cc_flags.link, cc_link, 4u)] = NULL;
+    if (result && want[1])
+    {
+        char dbg_err[256] = "";
+        if (!wf_dbg_rename_obj(cc_dbg_raw_obj, cc_dbg_obj, dbg_err, sizeof(dbg_err)))
+        {
+            fprintf(stderr, "[build] FAIL: buster-cc debug object rename failed: %s\n", dbg_err);
+            result = false;
+        }
+        else
+        {
+            char dbg_undef[PATH_MAX + 32];
+            snprintf(dbg_undef, sizeof(dbg_undef), "%s/wf_cc_dbg.undef", cfg->tmp_dir);
+            char* argv_dbg_undef[] = {
+                "/bin/sh", "-c",
+                "{ cat src/buster/app/cc_glibc.allow; nm --defined-only \"$1\" | awk '{ print $3 }'; } > \"$3.allow\" && "
+                "nm -u \"$2\" | awk 'NR == FNR { if ($0 != \"\" && $0 !~ /^#/) allowed[$0] = 1; next } !($2 in allowed) { print $2 }' "
+                "\"$3.allow\" - > \"$3\" && test ! -s \"$3\"",
+                "sh", cc_obj, cc_dbg_obj, dbg_undef, NULL,
+            };
+            if (wf_run_proc(argv_dbg_undef, cfg->repo, NULL, log[BUSTER_WF_BUILD_CC_DBG], log[BUSTER_WF_BUILD_CC_DBG], NULL, 0u, 60u) != 0)
+            {
+                fprintf(stderr, "[build] FAIL: buster-cc debug copy asks glibc for functions that os.h does not gate:\n");
+                wf_print_file_tail(dbg_undef, 4096u);
+                result = false;
+            }
+        }
+    }
+    char* cc_link[9u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cc_obj, cc_dbg_obj, "-o", (char*)cfg->wf_cc_bin };
+    cc_link[wf_flag_args(&cfg->cc_flags.link, cc_link, 5u)] = NULL;
     char* opt_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, opt_cc_obj, "-o", (char*)cfg->wf_opt_cc_bin };
     opt_link[wf_flag_args(&cfg->opt_flags.link, opt_link, 4u)] = NULL;
     char* cxx_link[8u + BUSTER_WF_DRIVER_FLAGS_MAX] = { (char*)cfg->clang_bin, cxx_obj, "-o", (char*)cfg->wf_cxx_bin };
@@ -3703,6 +3806,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
         { "target", "self-target.log", 180u, "the rules about types with Windows x64's constants (#6202) PASS against clang for that target" },
         { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers, and lists of both (#6105, #6580, #6587)" },
+        { "debug", "self-debug.log", 180u, "M1 DWARF 5 debug fixtures (#6604: positions vs clang, #line Order A/B, deferred flushes, inline calls, options & prefix maps, data-only/>2 MiB/MAP_SHARED/@manifest, GNU ld/lld/buster-ld + --gc-sections, planted faults) PASS" },
     };
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
     pid_t pid[BUSTER_WF_FX_COUNT(steps)];
@@ -3728,9 +3832,9 @@ static bool wf_gate_self(const WfGateCfg* cfg)
             {
                 extra = cfg->wf_bin;
             }
-            else if (strcmp(steps[i].suite, "attributes") == 0 && !cfg->ld_clang)
+            else if ((strcmp(steps[i].suite, "attributes") == 0 || strcmp(steps[i].suite, "debug") == 0) && !cfg->ld_clang)
             {
-                // The aligned functions are linked with buster-ld as well (#5861).
+                // The aligned functions (#5861) and M1 DWARF 5 objects (#6604) are linked with buster-ld as well.
                 extra = cfg->ld_bin;
             }
             else if (strcmp(steps[i].suite, "errors") == 0 || strcmp(steps[i].suite, "names") == 0 || strcmp(steps[i].suite, "references") == 0 ||
@@ -6623,6 +6727,146 @@ static bool wf_gate_preamble_sanitized(const WfGateCfg* cfg, const char* tag, co
     return rc == 0;
 }
 
+// -g1 DWARF 5 sweep (SQLite14, forced short-write writev recovery, Lua 33u batch, c-testsuite 220u batch) under a
+// sanitized BUSTER_WF_DBG=1 driver (#6604).
+static bool wf_gate_dbg_sanitized(const WfGateCfg* cfg, const char* tag, const char* what, const char* bin, const char* const* env, uint32_t env_cnt, bool test_short_write)
+{
+    bool ok = true;
+    char log[PATH_MAX + 32];
+    char sql_inc[PATH_MAX + 32];
+    char sql_c[PATH_MAX];
+    char out_o[PATH_MAX];
+    snprintf(log, sizeof(log), "%s/%s-dbg.log", cfg->tmp_dir, tag);
+    snprintf(sql_inc, sizeof(sql_inc), "-I%s/sqlite", cfg->corpus);
+    snprintf(sql_c, sizeof(sql_c), "%s/sqlite/sqlite3.c", cfg->corpus);
+    snprintf(out_o, sizeof(out_o), "%s/%s_dbg_sql.o", cfg->tmp_dir, tag);
+    char* av_sql[] = {
+        (char*)bin, "-w", "-g1", "-c", sql_inc,
+        "-DSQLITE_ENABLE_FTS4", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_RTREE",
+        "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_THREADSAFE=0",
+        sql_c, "-o", out_o, NULL,
+    };
+    if (wf_run_proc(av_sql, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u) != 0)
+    {
+        fprintf(stderr, "[%s] FAIL: sqlite3.c -g1 under %s:\n", tag, what);
+        wf_print_file_tail(log, 4096u);
+        ok = false;
+    }
+    if (ok && test_short_write)
+    {
+        static const char* const lims[2] = { "128", "8192" };
+        for (uint32_t li = 0u; li < 2u && ok; li += 1u)
+        {
+            char sw_o[PATH_MAX];
+            snprintf(sw_o, sizeof(sw_o), "%s/%s_dbg_sql_sw%s.o", cfg->tmp_dir, tag, lims[li]);
+            char* av_sw[] = {
+                (char*)bin, "-w", "-g1", "--short-write", (char*)lims[li], "-c", sql_inc,
+                "-DSQLITE_ENABLE_FTS4", "-DSQLITE_ENABLE_FTS5", "-DSQLITE_ENABLE_RTREE",
+                "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_THREADSAFE=0",
+                sql_c, "-o", sw_o, NULL,
+            };
+            if (wf_run_proc(av_sw, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u) != 0 || !wf_files_equal(out_o, sw_o))
+            {
+                fprintf(stderr, "[%s] FAIL: sqlite3.c -g1 --short-write %s under %s:\n", tag, lims[li], what);
+                wf_print_file_tail(log, 4096u);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        char* files[128];
+        uint32_t cnt = 0u;
+        DIR* const d = opendir(cfg->lua_src);
+        struct dirent* de = NULL;
+        while (d != NULL && (de = readdir(d)) != NULL)
+        {
+            const size_t n = strlen(de->d_name);
+            if (n > 2u && strcmp(de->d_name + n - 2u, ".c") == 0 && strcmp(de->d_name, "luac.c") != 0 && cnt < 128u)
+            {
+                char full[PATH_MAX];
+                snprintf(full, sizeof(full), "%s/%s", cfg->lua_src, de->d_name);
+                files[cnt++] = strdup(full);
+            }
+        }
+        if (d != NULL)
+        {
+            closedir(d);
+        }
+        char* av[160];
+        uint32_t k = 0u;
+        av[k++] = (char*)bin;
+        av[k++] = "-w";
+        av[k++] = "-g1";
+        av[k++] = "-std=gnu99";
+        av[k++] = "-DLUA_COMPAT_5_3";
+        av[k++] = "-DLUA_USE_LINUX";
+        av[k++] = "--no-write";
+        av[k++] = "-c";
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            av[k++] = files[i];
+        }
+        av[k] = NULL;
+        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u);
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            free(files[i]);
+        }
+        if (rc != 0)
+        {
+            fprintf(stderr, "[%s] FAIL: Lua -g1 batch under %s:\n", tag, what);
+            wf_print_file_tail(log, 4096u);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        char* files[512];
+        uint32_t cnt = 0u;
+        DIR* const d = opendir(cfg->ctest);
+        struct dirent* de = NULL;
+        while (d != NULL && (de = readdir(d)) != NULL)
+        {
+            const size_t n = strlen(de->d_name);
+            if (n > 2u && de->d_name[0] >= '0' && de->d_name[0] <= '9' && strcmp(de->d_name + n - 2u, ".c") == 0 && cnt < 512u)
+            {
+                char full[PATH_MAX];
+                snprintf(full, sizeof(full), "%s/%s", cfg->ctest, de->d_name);
+                files[cnt++] = strdup(full);
+            }
+        }
+        if (d != NULL)
+        {
+            closedir(d);
+        }
+        char* av[600];
+        uint32_t k = 0u;
+        av[k++] = (char*)bin;
+        av[k++] = "-w";
+        av[k++] = "-g1";
+        av[k++] = "--no-write";
+        av[k++] = "-c";
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            av[k++] = files[i];
+        }
+        av[k] = NULL;
+        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, env, env_cnt, 180u);
+        for (uint32_t i = 0u; i < cnt; i += 1u)
+        {
+            free(files[i]);
+        }
+        if (rc != 0)
+        {
+            fprintf(stderr, "[%s] FAIL: c-testsuite 220u -g1 batch under %s:\n", tag, what);
+            wf_print_file_tail(log, 4096u);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 // B2 on lvm.c's IR and its seeded faults, with the sanitized test. The plain one of B1 writes the IR.
 static bool wf_san_b2(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
 {
@@ -6684,7 +6928,8 @@ static bool wf_gate_san(const WfGateCfg* cfg)
         { 16u, "san_opt_corpus_test.log", { "--self-test", "--clang", clang } },
     };
     // The drivers the build gate left compiling, when it did.
-    bool built = wf_build_wait(cfg, 2u) && wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 22u);
+    bool built = wf_build_wait(cfg, 2u) && wf_build_wait(cfg, 11u) && wf_build_wait(cfg, 22u) &&
+                 wf_build_wait(cfg, BUSTER_WF_BUILD_DBG_SAN);
     char log[8][PATH_MAX];
     pid_t pid[8];
     for (uint32_t i = 0u; i < 8u; i += 1u)
@@ -6700,6 +6945,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     }
     bool result = built && wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u) &&
                   wf_gate_preamble_sanitized(cfg, "san", "ASan+UBSan+LSan", cfg->wf_san_bin, san_env, 2u) &&
+                  wf_gate_dbg_sanitized(cfg, "san", "ASan+UBSan+LSan", cfg->wf_dbg_san_bin, san_env, 2u, true) &&
                   wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
                   wf_opt_growth_refusals(cfg, san_env, 2u) && wf_san_b2(cfg, san_env, 2u);
     for (uint32_t i = 0u; i < 8u; i += 1u)
@@ -6715,7 +6961,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     }
     if (result)
     {
-        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test (--opt1, --ir, --const), wf_opt_b1_test, wf_opt_b2_test, wf_opt_corpus_test, wf_opt_enc_test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, preamble pool fixtures\n");
+        printf("  [san] ASan+UBSan, LeakSanitizer and the label check clean across --test, wf_opt_test (--opt1, --ir, --const), wf_opt_b1_test, wf_opt_b2_test, wf_opt_corpus_test, wf_opt_enc_test, SQLite14 (+ -g1 & --short-write), Lua 33u (+ -g1), RAD raddbg_main, musl 1,336u, c-testsuite 220u (+ -g1), value fixtures, preamble pool fixtures\n");
     }
     return result;
 }
@@ -6744,11 +6990,13 @@ static bool wf_gate_msan(const WfGateCfg* cfg)
 {
     const char* env[1];
     const uint32_t env_cnt = wf_sanitizer_env("MSAN_OPTIONS", "MSAN_OPTIONS=halt_on_error=1", env);
-    const bool result = wf_build_wait(cfg, 4u) && wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) &&
-                        wf_gate_preamble_sanitized(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt);
+    const bool result = wf_build_wait(cfg, 4u) && wf_build_wait(cfg, BUSTER_WF_BUILD_DBG_MSAN) &&
+                        wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) &&
+                        wf_gate_preamble_sanitized(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) &&
+                        wf_gate_dbg_sanitized(cfg, "msan", "MSan", cfg->wf_dbg_msan_bin, env, env_cnt, false);
     if (result)
     {
-        printf("  [msan] MSan (origins) clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, preamble pool fixtures\n");
+        printf("  [msan] MSan (origins) clean across --test, SQLite14 (+ -g1), Lua 33u (+ -g1), RAD raddbg_main, musl 1,336u, c-testsuite 220u (+ -g1), value fixtures, preamble pool fixtures\n");
     }
     return result;
 }
@@ -7531,10 +7779,12 @@ static int wf_gates_main(int argc, char** argv)
             snprintf(cfg.wf_version_bin[i], sizeof(cfg.wf_version_bin[i]), "%s/%s-version", cfg.tmp_dir, i == 0u ? "buster-cc" : "buster-opt");
         }
         snprintf(cfg.wf_san_bin, sizeof(cfg.wf_san_bin), "%s/buster-wf-san", cfg.tmp_dir);
+        snprintf(cfg.wf_dbg_san_bin, sizeof(cfg.wf_dbg_san_bin), "%s/buster-wf-dbg-san", cfg.tmp_dir);
         snprintf(cfg.wf_cxx_bin, sizeof(cfg.wf_cxx_bin), "%s/buster-cxx", cfg.tmp_dir);
         snprintf(cfg.wf_cxx_san_bin, sizeof(cfg.wf_cxx_san_bin), "%s/buster-cxx-san", cfg.tmp_dir);
         snprintf(cfg.wf_cxx_check_bin, sizeof(cfg.wf_cxx_check_bin), "%s/wf_cxx_check", cfg.tmp_dir);
         snprintf(cfg.wf_msan_bin, sizeof(cfg.wf_msan_bin), "%s/buster-wf-msan", cfg.tmp_dir);
+        snprintf(cfg.wf_dbg_msan_bin, sizeof(cfg.wf_dbg_msan_bin), "%s/buster-wf-dbg-msan", cfg.tmp_dir);
         snprintf(cfg.wf_tsan_bin, sizeof(cfg.wf_tsan_bin), "%s/buster-wf-tsan", cfg.tmp_dir);
 
         const double t_start = wf_now_sec();

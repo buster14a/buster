@@ -2,6 +2,9 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Lean standalone Wavefront Engine driver, Milestone 0/1 benchmark harness & Clang oracle test suite.
 #define _GNU_SOURCE
+#if defined(BUSTER_WF_DBG) && BUSTER_WF_DBG
+#define BUSTER_WF_DBG_STANDALONE 1
+#endif
 #include <buster/compiler/unit.c>
 #include <buster/compiler/cli.c>
 #include "mops.c"
@@ -6842,6 +6845,13 @@ int main(int argc, char** argv)
                                                                             "       buster-wf --replay-mops in.wfo0\n");
                                                             result = 1;
                                                         }
+#if !BUSTER_WF_DBG
+                                                        else if (cli->dbg_level != 0u)
+                                                        {
+                                                            fprintf(stderr, "buster-wf: error: debug information requires buster-cc (or a BUSTER_WF_DBG=1 build)\n");
+                                                            result = 1;
+                                                        }
+#endif
                                                         else if (dump_mops_path != NULL &&
                                                                  (no_write || in_count != 1u || cli->manifest_path != NULL || do_census ||
                                                                   record_path != NULL || dump_mops_path[0] == '\0'))
@@ -6867,7 +6877,14 @@ int main(int argc, char** argv)
                                                                 {
                                                                     eng.batch_mode = manifest.job_count > 1u;
                                                                     eng.batch_large = manifest.job_count >= 256u;
-                                                                    eng.pre_pool_off = !preamble_pool;
+                                                                    eng.pre_pool_off = !preamble_pool || cli->dbg_level != 0u;
+#if BUSTER_WF_DBG
+                                                                    if (cli->dbg_level != 0u)
+                                                                    {
+                                                                        eng.pipe_mode = false;
+                                                                        eng.hdr_compose = false;
+                                                                    }
+#endif
                                                                     if (manifest.any_dep)
                                                                     {
                                                                         eng.dep_track = true;
@@ -6895,7 +6912,14 @@ int main(int argc, char** argv)
                                                             eng.batch_mode = in_count > 1u;
                                                             eng.batch_large = in_count >= 256u;
                                                             // The census and the recorder observe header processing, which a restored unit skips.
-                                                            eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL || dump_mops_path != NULL;
+                                                            eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL || dump_mops_path != NULL || cli->dbg_level != 0u;
+#if BUSTER_WF_DBG
+                                                            if (cli->dbg_level != 0u)
+                                                            {
+                                                                eng.pipe_mode = false;
+                                                                eng.hdr_compose = false;
+                                                            }
+#endif
                                                             if (do_census)
                                                             {
                                                                 memset(&g_census, 0, sizeof(g_census));

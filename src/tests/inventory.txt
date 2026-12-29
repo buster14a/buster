@@ -221,6 +221,12 @@ compiler/optimizer-tables
   needs    x86-64
   today    wf_gates --fixture tables
 
+compiler/debug
+  proves   DWARF 5 -g1 line tables, subprograms, positions, #line, prefix maps, options and linked symbolization match clang and strip byte-identical to plain
+  owner    runner
+  needs    x86-64
+  today    wf_gates --fixture debug
+
 compiler/driver
   proves   Depfiles, manifests, builds with ninja and make, byte order marks and line markers are as with clang
   owner    runner

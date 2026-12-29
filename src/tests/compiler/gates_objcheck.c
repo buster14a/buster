@@ -968,6 +968,159 @@ static bool wf_oc_same(const WfOptPool* pool)
     return ok;
 }
 
+// Parallel -g1 corpus check (#6604): compiles every O0 corpus/fixture unit with -g1, checks llvm-dwarfdump --verify
+// (0 warnings/errors), readelf --debug-dump (0 stderr), and llvm-objcopy --strip-debug byte-identity vs plain O0.
+static WfOcRun wf_oc_dbg_runs[BUSTER_WF_OC_UNITS];
+static char wf_oc_dwarfdump[PATH_MAX];
+static char wf_oc_objcopy[PATH_MAX];
+
+static bool wf_oc_dbg_run(const WfOptPool* pool, uint32_t item)
+{
+    const WfGateCfg* const cfg = pool->cfg;
+    const WfOcRun* const r = &wf_oc_dbg_runs[item];
+    const WfOcUnit* const u = &wf_oc_units[r->first];
+    char gdir[PATH_MAX];
+    char pdir[PATH_MAX];
+    char log[PATH_MAX];
+    char r_out[PATH_MAX];
+    char r_err[PATH_MAX];
+    char obj[BUSTER_WF_OC_CHUNK][PATH_MAX + 256];
+    char pobj[BUSTER_WF_OC_CHUNK][PATH_MAX + 256];
+    char name[256];
+    char* av[128];
+    uint32_t k = 0u;
+    const char* const place = wf_oc_place(u->group);
+    snprintf(gdir, sizeof(gdir), "%.3000s/O0-g1/%s", pool->dir, wf_oc_group((uint32_t)u->group));
+    wf_oc_dir(pool, 0u, u->group, pdir);
+    snprintf(log, sizeof(log), "%s/objcheck_dbg.log", cfg->tmp_dir);
+    snprintf(r_out, sizeof(r_out), "%s/objcheck_dbg_re.out", cfg->tmp_dir);
+    snprintf(r_err, sizeof(r_err), "%s/objcheck_dbg_re.err", cfg->tmp_dir);
+
+    av[k++] = (char*)cfg->wf_cc_bin;
+    av[k++] = "-w";
+    av[k++] = "-c";
+    av[k++] = "-g1";
+    k = wf_oc_flags(u->group, av, k);
+    av[k++] = "-O0";
+    for (uint32_t i = 0u; i < r->count; i += 1u)
+    {
+        av[k++] = wf_oc_units[r->first + i].source;
+        wf_oc_object(wf_oc_units[r->first + i].source, name);
+        snprintf(obj[i], sizeof(obj[i]), "%s/%s", gdir, name);
+        snprintf(pobj[i], sizeof(pobj[i]), "%s/%s", pdir, name);
+    }
+    if (place != NULL)
+    {
+        av[k++] = "-o";
+        av[k++] = obj[0];
+    }
+    av[k] = NULL;
+    bool ok = wf_run_proc(av, place != NULL ? place : gdir, NULL, log, log, NULL, 0u, 240u) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "[objcheck] FAIL: buster-cc -g1 failed on %s or one of the %u after it:\n", u->source, r->count - 1u);
+        wf_print_file_tail(log, 1024u);
+    }
+    if (ok)
+    {
+        // Batch llvm-dwarfdump --verify across the chunk.
+        k = 0u;
+        av[k++] = wf_oc_dwarfdump;
+        av[k++] = "--verify";
+        for (uint32_t i = 0u; i < r->count; i += 1u)
+        {
+            av[k++] = obj[i];
+        }
+        av[k] = NULL;
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 240u) == 0;
+        if (ok)
+        {
+            char* const txt = wf_dg_read_all(log, NULL);
+            if (txt == NULL || strstr(txt, "warning:") != NULL || strstr(txt, "error:") != NULL || strstr(txt, "Error:") != NULL)
+            {
+                ok = false;
+            }
+            free(txt);
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[objcheck] FAIL: llvm-dwarfdump --verify -g1 on %s (+%u):\n", u->source, r->count - 1u);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    if (ok)
+    {
+        // Batch readelf --debug-dump across the chunk (empty stderr required).
+        k = 0u;
+        av[k++] = "readelf";
+        av[k++] = "--debug-dump=info,line,abbrev,ranges,aranges";
+        for (uint32_t i = 0u; i < r->count; i += 1u)
+        {
+            av[k++] = obj[i];
+        }
+        av[k] = NULL;
+        struct stat st = { 0 };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, r_out, r_err, NULL, 0u, 240u) == 0 && stat(r_err, &st) == 0 && st.st_size == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[objcheck] FAIL: readelf --debug-dump -g1 on %s (+%u):\n", u->source, r->count - 1u);
+            wf_print_file_tail(r_err, 2048u);
+        }
+    }
+    if (ok)
+    {
+        char sa[PATH_MAX];
+        char sb[PATH_MAX];
+        snprintf(sa, sizeof(sa), "%s/strip_plain.o", cfg->tmp_dir);
+        snprintf(sb, sizeof(sb), "%s/strip_g1.o", cfg->tmp_dir);
+        for (uint32_t i = 0u; i < r->count && ok; i += 1u)
+        {
+            char* const av_a[] = { wf_oc_objcopy, "--strip-debug", pobj[i], sa, NULL };
+            char* const av_b[] = { wf_oc_objcopy, "--strip-debug", obj[i], sb, NULL };
+            ok = wf_run_proc(av_a, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+                 wf_run_proc(av_b, cfg->tmp_dir, NULL, log, log, NULL, 0u, 60u) == 0 &&
+                 wf_files_equal(sa, sb);
+            if (!ok)
+            {
+                fprintf(stderr, "[objcheck] FAIL: -g1 strip-debug mismatch vs plain on %s\n", wf_oc_units[r->first + i].source);
+            }
+        }
+    }
+    return ok;
+}
+
+static bool wf_oc_check_debug_corpora(WfOptPool* pool, uint32_t total_runs)
+{
+    const WfGateCfg* const cfg = pool->cfg;
+    wf_dg_sibling(cfg->clang_bin, "llvm-dwarfdump", wf_oc_dwarfdump, NULL);
+    wf_dg_sibling(cfg->clang_bin, "llvm-objcopy", wf_oc_objcopy, NULL);
+    bool ok = true;
+    for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
+    {
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof(dir), "%.3000s/O0-g1/%s", pool->dir, wf_oc_group(g));
+        ok = ok && wf_mkdir_p(dir);
+    }
+    uint32_t dbg_runs = 0u;
+    uint32_t dbg_units = 0u;
+    for (uint32_t i = 0u; i < total_runs; i += 1u)
+    {
+        if (wf_oc_runs[i].mode == 0u)
+        {
+            wf_oc_dbg_runs[dbg_runs++] = wf_oc_runs[i];
+            dbg_units += wf_oc_runs[i].count;
+        }
+    }
+    *pool->passed = 0u;
+    pool->count = ok ? dbg_runs : 0u;
+    ok = ok && wf_opt_pool_run(pool, wf_oc_dbg_run);
+    if (ok)
+    {
+        printf("  [objcheck] -g1 DWARF 5 across all corpora (%u units): llvm-dwarfdump --verify, readelf and strip-debug byte-identity vs plain PASS\n", dbg_units);
+    }
+    return ok;
+}
+
 static bool wf_gate_objcheck(const WfGateCfg* cfg)
 {
     WfOptPool pool;
@@ -990,7 +1143,8 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
         char* av[] = { "/bin/sh", "-c", "command -v \"$1\" | tr -d '\\n'", "sh", (char*)cfg->clang_bin, NULL };
         ok = ok && wf_capture(cfg, av, NULL, 0u, clang, sizeof(clang));
     }
-    pool.count = ok ? wf_oc_split(parent) : 0u;
+    const uint32_t total_runs = ok ? wf_oc_split(parent) : 0u;
+    pool.count = total_runs;
     ok = ok && wf_opt_pool_run(&pool, wf_oc_compile);
     // The checks below read each side's records beside its objects, so the comparison comes first and leaves all as it was.
     ok = ok && (!parent || wf_oc_same(&pool));
@@ -1017,7 +1171,8 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
             snprintf(what, sizeof(what), "objcheck %s", m < BUSTER_WF_OC_MODES ? wf_oc_modes[m] : "faults");
             ok = wf_oc_wait(pid[m], what, log[m]) && ok;
         }
-        ok = ok && wf_oc_join(&pool, pool.count);
+        ok = ok && wf_oc_join(&pool, total_runs);
+        ok = ok && (parent || wf_oc_check_debug_corpora(&pool, total_runs));
     }
     wf_opt_pool_close(&pool);
     for (uint32_t i = 0u; i < wf_oc_count; i += 1u)
