@@ -50,14 +50,14 @@ A process that `buster-cc` starts for one file of the first two plans maps nothi
 `WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
 text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
 
-| Small pages a process, with an empty environment | `26917b5f` | now |
+| Small pages a process, with an empty environment | before | now |
 |---|---:|---:|
 | c-testsuite, 157 files without an `#include` | 69.0 | 30.2 |
 | c-testsuite, 63 files with headers | 34.9 | 5.2 |
 | musl, 1,336 files | 35.7 | 5.0 |
 | Lua, 33 files | 113.0 | 7.8 |
 
-| Huge and small pages of a larger compile | `26917b5f` | now |
+| Huge and small pages of a larger compile | before | now |
 |---|---:|---:|
 | `sqlite3.c` | 5 + 167 | 3 + 102 |
 | `shell.c` | 4 + 146 | 3 + 51 |
@@ -210,11 +210,6 @@ about 2,100 cycles.
   exit (`wf_hdr_fd_done`), up to half its descriptor limit and 2,048, unless the limit is under 512: on top of the
   table below, c-testsuite's 220 units and 67 of musl's 0.9% fewer cycles each, a unit with `<stdio.h>` alone 1.7%,
   and RAD's `radbin_main.c`, `lnk.c` and `raddbg_main.c` 0.43 M, 0.34 M and 0.45 M fewer kernel cycles.
-- **First pages in one call.** A unit with an include maps the first page of each tile array and of the tables the
-  baked macros, the first declaration and the object are written to with one `process_madvise`
-  (`wf_map_ranges_cold`; `madvise` a range on kernels before 6.14), with the identifier and macro prefixes of #5059:
-  a unit with `<stdio.h>` alone 108 page faults to 59 and 2.6% fewer cycles, c-testsuite's 220 units 1.2%, 67 of
-  musl's 1.5%. The same list for a unit without an include (65 faults to 31) saved nothing and is not there.
 - **The object file.** It is written over what the file holds and cut with `ftruncate` only if the file was longer
   (one `fstat` asks): `ftruncate` to a file's own size still walks its pages. musl's 1,336-unit batch 2.2% fewer
   cycles (kernel 25.81 M to 23.29 M), Lua's batch 0.9%.
@@ -346,8 +341,19 @@ to predict. `wf_items_read` (`compiler/lower_items.c`) reads up to 32 tokens and
   so there is no second set of rules: arrays, bit-fields, function pointers, `aligned` types and unknown names all go there.
 
 Parameter lists (`wf_parse_fn_params_cold`), kept prototypes, the parameters of function pointers, plain function definitions and record bodies
-(`wf_plain_members_warm`) use it. `research/wf0c-next/tools/declfuzz.py` compares two builds over generated declarations and over changed tokens of C
-files: exit codes, messages and objects.
+(`wf_plain_members_warm`) use it.
+
+What a change here has to keep:
+
+- **The general readers decide.** The reader may refuse an item, which only costs time, but what it takes has to be what they would say. In the sanitizers'
+  builds (`BUSTER_WF_CHECK_DECLARATORS`) `wf_check_items` asks them about each item that it took, and ends the compile if they differ. So a new
+  kind of type or qualifier needs no change here until it is worth one.
+- **An invalid program keeps its messages,** so a list that isn't closed, an item without a name where one is needed and a type that needs a look at its
+  target are all left to the general way.
+- **A small file is another case.** A process that compiles one runs each function for the first time, and pays for its cache lines and pages. So a tile of
+  less than 8,192 tokens takes a definition by its phrase only if a prototype has taught the phrase (`wf_fs_define`).
+- **A new form belongs in the text of `wf_test_decl_phrase_parity`,** and before a pull request two builds are compared over generated declarations and over
+  changed tokens of C files: exit codes, messages and objects. The fuzzers for that (`declfuzz.py`, `exprfuzz.py`, `callfuzz.py`) are in the record of #4961.
 
 ## Headers on demand (#4961)
 

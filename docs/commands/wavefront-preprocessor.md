@@ -440,7 +440,8 @@ names. In a process that compiles one file of less than 64 KiB with an `#include
 notes the hash of its name, where the name stands and where the line ends (`WfLateDef`, 16 bytes), and goes on with the next line in the same loop.
 
 - **A name takes its #define when it is first met** (`wf_late_claim`): in the interner, which asks for a name that has no identifier yet, and in
-  conditions, `#undef` and `#pragma push_macro`. The macro is then put into the tables as `wf_handle_directive` would have done at its line.
+  conditions that need the macro's value. The macro is then put into the tables as `wf_handle_directive` would have done at its line.
+  `#ifdef`, `defined` and `#undef` need no more than the note (`wf_late_find`): `#undef` drops it.
   `defined_bloom` has the waiting names too, so most names are told apart from them by one word.
 - **Only a #define of a new name can wait.** If the name has an identifier, or another #define of it waits, the line goes the ordinary way, which
   compares the two (C17 6.10.3p2). `named_bloom` says for most names that they have none.

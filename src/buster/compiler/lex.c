@@ -3486,7 +3486,7 @@ static inline __attribute__((always_inline)) uint32_t wf_dir_word(const uint8_t*
     uint64_t word = 0u;
     memcpy(&word, src + p, sizeof(word));
     const uint32_t len = (uint32_t)_tzcnt_u64(~(uint64_t)wf_name_mask(_mm512_loadu_si512((const void*)(src + p))));
-    word = _bzhi_u64(word, len * 8u);
+    word = _bzhi_u64(word, (len < 8u ? len : 8u) * 8u); // which reads 8 bits of its count alone
     const uint32_t number = (uint32_t)((word * UINT64_C(0x389c1ccfafef1ac1)) >> 61);
     const bool ends = BUSTER_LIKELY(src[p + len] < (uint8_t)'\\') || wf_skip_name_ends(src, p + len);
     return words[number] == word && word != 0u && ends ? number : (uint32_t)WF_DIR_OTHER;

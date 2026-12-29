@@ -7299,12 +7299,6 @@ static uint32_t wf_pp_expand_stream_cold(
 // 6. Full #define / #undef / #pragma / #line Handlers
 // ---------------------------------------------------------------------------
 
-static inline uint32_t wf_batch_mac_hash(uint32_t id, uint64_t dh)
-{
-    uint64_t h = (dh ^ ((uint64_t)id * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xbf58476d1ce4e5b9);
-    return (uint32_t)(h ^ (h >> 32));
-}
-
 // What this unit's macro of that name is defined as, 0 if it isn't a macro.
 static inline uint64_t wf_pp_def_of(const WfEngine* eng, uint32_t id)
 {
@@ -7584,19 +7578,6 @@ static void wf_pp_body_unsplice_offsets_cold(const uint8_t* src, uint64_t p, uin
     }
 }
 
-// Whether one of the n token kinds at kinds is k. Reads no byte past them.
-static inline bool wf_kinds_have(const uint8_t* kinds, uint32_t n, uint8_t k)
-{
-    const __m512i vk = _mm512_set1_epi8((char)k);
-    uint64_t found = 0u;
-    for (uint32_t i = 0u; i < n; i += 64u)
-    {
-        const __mmask64 m = n - i >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << (n - i)) - 1u);
-        found |= (uint64_t)_mm512_mask_cmpeq_epi8_mask(m, _mm512_maskz_loadu_epi8(m, (const void*)(kinds + i)), vk);
-    }
-    return found != 0u;
-}
-
 // Whether a parenthesis among tokens [0, n) has its partner elsewhere, or, if by_comma, a comma is outside of all of them.
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) bool wf_pp_events_divide_args(const uint8_t* kinds, uint32_t n, bool by_comma)
@@ -7700,7 +7681,7 @@ static inline bool wf_pp_body_failed(const WfEngine* eng, const WfPpBody* r)
 // Where a literal of a copy is spelled in the source: nowhere, since an offset in the copy may meet other text there.
 #define BUSTER_WF_PP_NO_PLACE (UINT32_MAX - 4096u)
 
-// No name behind this one is a keyword by its number (wf_kw_kind_for_id). __LINE__ is `reserved` by its underscore.
+// No name behind this one is a keyword by its number (wf_kw_kind_for_eng). __LINE__ is `reserved` by its underscore.
 #if BUSTER_WF_CXX
 #define BUSTER_WF_PP_LAST_WORD_ID UINT32_MAX
 #else

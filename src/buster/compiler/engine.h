@@ -250,9 +250,6 @@ __asm__(
 //   T1M: 9..24B 2-way cache-line sets (64 B/set, 1 MB default = 32,768 slots; 2 MB unity = 65,536 slots).
 //   T1L: direct-mapped 25..56B ZMM cache (128 KB default = 2,048 entries; 512 KB unity = 8,192 entries).
 //   L2:  compact 256 KB 8-way AVX2 table exclusively for >24B identifiers (4,096 sets * 64 B, 32,768 slots).
-#define BUSTER_WF_T1S_DEFAULT_SHIFT 12u
-#define BUSTER_WF_T1S_UNITY_SHIFT 13u
-#define BUSTER_WF_T1_DEFAULT_SHIFT 14u
 #define BUSTER_WF_T1_UNITY_SHIFT 15u
 #define BUSTER_WF_T1_GROW_PCT 75u
 
@@ -387,7 +384,7 @@ enum WfTokKind
     WF_TOK_BINOP_FIRST = WF_TOK_ASSIGN,
     WF_TOK_BINOP_LAST = WF_TOK_PERCENT,
 
-    // Canonical keyword tokens (aliases like __restrict/__inline/__const map directly via wf_kw_tok_kind[]).
+    // Canonical keyword tokens (aliases like __restrict/__inline/__const map directly, wf_kw_kind_for_eng).
     // WF_TOK_KW_FLOAT128 names the unsupported IEEE binary128 spellings __float128 and _Float128 so every
     // declaration, cast and sizeof sees them as type syntax and diagnoses them instead of reading a 1-byte object.
     WF_TOK_KW_BASE = 64,
