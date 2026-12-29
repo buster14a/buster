@@ -5,7 +5,7 @@
 # initialised (app/cc_start.c), so it may ask glibc only for these, which os.h gates. A symbol `nm -u`
 # reports beyond them fails wf_gates' build gate and the Clang Static Analyzer job's (.github/workflows/9700x.yml,
 # #5465), which both read this list: one name per line; lines starting with # are comments.
-_start
+__libc_start_main
 exit
 stderr
 snprintf

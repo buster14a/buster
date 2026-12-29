@@ -1044,14 +1044,29 @@ static void wf_map_ranges_cold(const struct iovec* ranges, uint32_t count)
     }
 }
 
+// Gives an engine that is still zero its static front, before anything touches the header page, the stack that the engine is
+// initialized on included: with a 4 KiB page in it, it can't become a huge one. Whether the front stands right behind BELOW.
+BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
+static bool wf_static_front_open_cold(WfStaticFront* front, WfFrontBelow* below, uint32_t init_flags)
+{
+    uintptr_t end = (uintptr_t)(below + 1);
+    __asm__("" : "+r"(end)); // two objects are never next to each other for the compiler
+    const bool together = end == (uintptr_t)front;
+    if (together)
+    {
+        if ((init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u)
+        {
+            (void)madvise(front->stack, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+        }
+        front->eng.src_arena = below->src_head;
+    }
+    return together;
+}
+
 static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
 {
     const bool want_static_front = ((init_flags & BUSTER_WF_INIT_STATIC_FRONT) != 0u) &&
                                    ((init_flags & (BUSTER_WF_INIT_MEDIUM_UNIT | BUSTER_WF_INIT_SMALL_UNIT)) != 0u);
-    if (want_static_front && (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u)
-    {
-        (void)madvise((void*)eng, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-    }
     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
     {
         memset(eng, 0, sizeof(*eng));
@@ -1103,18 +1118,20 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const uint64_t shared_bytes = (is_medium || is_batch) ? BUSTER_WF_HUGE_PAGE : 0u;
     eng->vfs_base = BUSTER_WF_VFS_ARENA_BASE;
     bool used_static_front = false;
+    eng->src_head_end = BUSTER_WF_VFS_ARENA_BASE;
     if (want_static_front)
     {
-        uint8_t* const front_base = (uint8_t*)eng - BUSTER_WF_HUGE_PAGE;
+        WfFrontBelow* const below = (WfFrontBelow*)eng->src_arena;
         if (is_small)
         {
             eng->src_arena_raw = NULL;
             eng->src_arena_map_sz = 0u;
-            eng->src_arena = front_base;
-            eng->src = front_base;
-            eng->src_arena_cap = BUSTER_WF_HUGE_PAGE * 2u;
-            eng->src_map_limit = (uint32_t)(BUSTER_WF_HUGE_PAGE * 2u);
-            eng->vfs_base = (uint32_t)BUSTER_WF_HUGE_PAGE;
+            eng->src_arena = below->src_head;
+            eng->src = below->src_head;
+            eng->src_arena_cap = sizeof(WfFrontBelow) + BUSTER_WF_HUGE_PAGE;
+            eng->src_map_limit = (uint32_t)eng->src_arena_cap;
+            eng->vfs_base = (uint32_t)sizeof(WfFrontBelow);
+            eng->src_head_end = (uint32_t)sizeof(below->src_head);
             eng->vfs_populate = false;
             eng->static_front = true;
             used_static_front = true;
@@ -1122,13 +1139,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         else if ((slab_bytes == BUSTER_WF_SLAB_BYTES && wf_static_front_map_spill_cold(eng, BUSTER_WF_SLAB_BYTES)) ||
                  wf_static_front_map_spill_cold(eng, 0u))
         {
-            if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
-            {
-                memset((uint8_t*)eng + sizeof(WfEngine), 0, BUSTER_WF_HUGE_PAGE - sizeof(WfEngine));
-            }
-            eng->src_arena = front_base;
-            eng->src = front_base;
-            eng->vfs_base = (uint32_t)BUSTER_WF_HUGE_PAGE;
+            eng->src_arena = below->src_head;
+            eng->src = below->src_head;
+            eng->vfs_base = (uint32_t)sizeof(WfFrontBelow);
+            eng->src_head_end = (uint32_t)sizeof(below->src_head);
             eng->static_front = true;
             used_static_front = true;
         }
@@ -1173,7 +1187,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         vfs_slab.size = shared_bytes - (is_batch ? (256u << 10) : 0u);
         if (eng->static_front)
         {
-            vfs_slab.used = ((uint64_t)sizeof(WfEngine) + 63u) & ~UINT64_C(63);
+            vfs_slab.used = (BUSTER_WF_FRONT_STACK_BYTES + (uint64_t)sizeof(WfEngine) + 63u) & ~UINT64_C(63);
         }
         if (!used_static_front)
         {
@@ -1506,7 +1520,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         hs->persistent_end = hs->used;
         if (eng->static_front && vfs_slab.used == 0u)
         {
-            vfs_slab.used = ((uint64_t)sizeof(WfEngine) + 63u) & ~UINT64_C(63);
+            vfs_slab.used = (BUSTER_WF_FRONT_STACK_BYTES + (uint64_t)sizeof(WfEngine) + 63u) & ~UINT64_C(63);
         }
         eng->vfs_floor = (uint32_t)vfs_slab.used;
         eng->vfs_used = eng->vfs_floor;
@@ -1587,7 +1601,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             // the header arena disjoint from the entire payload column.
             if (vfs_slab.used <= BUSTER_WF_HUGE_PAGE - BUSTER_WF_HEAD_DATA_BYTES)
             {
-                WfStaticFront* const front = (WfStaticFront*)eng->src_arena;
+                WfStaticFront* const front = wf_static_front_of(eng);
                 eng->vfs_hole_start = (uint32_t)BUSTER_WF_HUGE_PAGE - BUSTER_WF_HEAD_DATA_BYTES;
                 eng->tile->base_data = front->data;
                 eng->tile->data = front->data;
@@ -2915,7 +2929,7 @@ BUSTER_WF_COLD
 static bool wf_read_stream_into_slab_cold(WfEngine* eng, const char* path, int fd)
 {
     uint64_t got = 0u;
-    const uint64_t cap = (uint64_t)BUSTER_WF_VFS_BASE(eng) - 8192u;
+    const uint64_t cap = (uint64_t)eng->src_head_end - 8192u;
     const bool ok = wf_read_fd_until_eof_cold(fd, eng->src_arena, cap, &got);
     if (ok)
     {
@@ -2963,7 +2977,7 @@ static bool wf_read_source_fd_into_slab_ex(
             else
             {
                 const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
-                if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_BASE(eng))
+                if (map_len + 8192u <= (uint64_t)eng->src_head_end)
                 {
 #if BUSTER_WF_USE_MMAP != 0
                     if (sz >= 65536u && (pre_got < sz || pre_buf != eng->src_arena))
@@ -3055,7 +3069,7 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
     {
         wf_unmap_source(eng);
         const uint64_t map_len = (sz + 4095u) & ~UINT64_C(4095);
-        if (map_len + 8192u <= (uint64_t)BUSTER_WF_VFS_BASE(eng))
+        if (map_len + 8192u <= (uint64_t)eng->src_head_end)
         {
             // On 4 KiB pages the copy faults on each: two pages or more are mapped in one call first, as the header
             // arena is (wf_vfs_arena_alloc_cold).
@@ -3067,11 +3081,12 @@ static bool wf_load_source_buf_into_slab(WfEngine* eng, const char* path, const 
             {
                 memcpy(eng->src_arena, buf, (size_t)sz);
             }
-            memset(eng->src_arena + sz, 0, BUSTER_WF_SRC_PAD);
+            memset(eng->src_arena + sz, 0, 2u * BUSTER_WF_SRC_PAD);
             eng->src = eng->src_arena;
             eng->src_len = sz;
             eng->src_mapped_len = 0u;
-            eng->src_arena_used = (uint32_t)(map_len + 4096u);
+            // The file's name comes right behind the text, mostly in its last page.
+            eng->src_arena_used = (uint32_t)sz + 2u * BUSTER_WF_SRC_PAD;
             wf_init_src_frame_0(eng, path, sz);
             ok = true;
         }

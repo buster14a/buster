@@ -4195,6 +4195,7 @@ struct WfEngine
     void* memb_heap_raw;
     uint64_t memb_heap_sz;
     uint32_t vfs_base;
+    uint32_t src_head_end; // where the main file's text and the strings behind it have to end in src
     bool static_front;
     WfJumpFacts jumps;
     struct WfLiteralPrefix* literal_prefix; // the first entries of the number pools while they stay together (unit.c), or NULL
@@ -4262,17 +4263,34 @@ struct WfEngine
 // The last 20 KiB of the header page start a full-size expanded
 // token data column. Its suffix in .bss costs no pages until touched.
 #define BUSTER_WF_HEAD_DATA_BYTES 20480u
+// The compile's stack has the first bytes of the same page, and goes on below it (WfFrontBelow) in a unit that needs more.
+#define BUSTER_WF_FRONT_STACK_BYTES 65536u
 typedef struct WfStaticFront WfStaticFront;
 struct WfStaticFront
 {
-    uint8_t src_head[BUSTER_WF_HUGE_PAGE];
+    uint8_t stack[BUSTER_WF_FRONT_STACK_BYTES];
     WfEngine eng;
-    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine) - BUSTER_WF_HEAD_DATA_BYTES];
+    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - BUSTER_WF_FRONT_STACK_BYTES - sizeof(WfEngine) - BUSTER_WF_HEAD_DATA_BYTES];
     uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD];
 };
-_Static_assert(offsetof(WfStaticFront, eng) == BUSTER_WF_HUGE_PAGE, "WfEngine must be 2 MiB aligned in WfStaticFront");
-_Static_assert(offsetof(WfStaticFront, data) == BUSTER_WF_HUGE_PAGE * 2u - BUSTER_WF_HEAD_DATA_BYTES, "payload must begin at the hole");
-_Static_assert(sizeof(WfStaticFront) <= BUSTER_WF_HUGE_PAGE * 3u, "payload must end before the header spill");
+_Static_assert(offsetof(WfStaticFront, data) == BUSTER_WF_HUGE_PAGE - BUSTER_WF_HEAD_DATA_BYTES, "payload must begin at the hole");
+_Static_assert(sizeof(WfStaticFront) <= BUSTER_WF_HUGE_PAGE * 2u, "payload must end before the header spill");
+
+// What lies right below WfStaticFront: the main file's text, and room for the stack, which costs nothing until it is used: as much as
+// wf_stack_room_cold gives a main thread whose limit can be raised. It is an object of its own because clang gives an address that is
+// 16 MiB or more behind its symbol a register instead of a displacement: the engine has to be near the front of its object.
+typedef struct WfFrontBelow WfFrontBelow;
+struct WfFrontBelow
+{
+    uint8_t src_head[BUSTER_WF_HUGE_PAGE];
+    uint8_t stack[BUSTER_WF_STACK_RAISED];
+};
+_Static_assert(sizeof(WfFrontBelow) % BUSTER_WF_HUGE_PAGE == 0u, "the front stands right behind it");
+
+static inline WfStaticFront* wf_static_front_of(WfEngine* eng)
+{
+    return (WfStaticFront*)((uint8_t*)eng - offsetof(WfStaticFront, eng));
+}
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
 static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)

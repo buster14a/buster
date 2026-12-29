@@ -29,7 +29,7 @@ static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes)
 {
     uint32_t result;
     const uint32_t off = (eng->src_arena_used + 7u) & ~7u;
-    if ((uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)BUSTER_WF_VFS_BASE(eng))
+    if ((uint64_t)off + (uint64_t)bytes + 256u > (uint64_t)eng->src_head_end)
     {
         result = eng->static_front ? wf_vfs_arena_alloc_cold(eng, bytes, 8u) : 0u;
         if (result == 0u)
@@ -490,10 +490,11 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
     // A single reservation can supply the header spill and the separate
     // working slab. Both sides are page-aligned and can be unmapped alone.
     const uint64_t reserve = spill_len + tail;
-    uint8_t* const front_base = (uint8_t*)eng - BUSTER_WF_HUGE_PAGE;
+    uint8_t* const page = wf_static_front_of(eng)->stack;
     for (uint32_t hole_mb = 2u; !mapped && hole_mb <= 8u; hole_mb += 2u)
     {
-        uint8_t* const spill_addr = front_base + ((uint64_t)(4u + hole_mb) << 20);
+        const uint32_t hole_end = (2u + hole_mb) << 20;
+        uint8_t* const spill_addr = page + hole_end;
         void* const sp = mmap(spill_addr, reserve, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
         if (sp == spill_addr)
@@ -505,10 +506,10 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng, uint64_t tail)
             }
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
-            eng->src_arena_cap = ((uint64_t)(4u + hole_mb) << 20) + spill_len;
+            eng->src_arena_cap = sizeof(WfFrontBelow) + hole_end + spill_len;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             eng->vfs_hole_start = (uint32_t)BUSTER_WF_HUGE_PAGE;
-            eng->vfs_hole_end = (uint32_t)((2u + hole_mb) << 20);
+            eng->vfs_hole_end = hole_end;
             eng->vfs_populate = true;
             eng->vfs_populated = eng->vfs_hole_end;
             mapped = true;

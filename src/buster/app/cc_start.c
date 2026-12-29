@@ -3,12 +3,14 @@
 // buster-cc's start-up (#4961): the driver runs before glibc has initialised, and glibc starts late, in place, the
 // first time something needs it.
 //
-// Linked with -Wl,-e,wf_cc_start, the kernel enters wf_cc_start instead of crt1's _start. It moves the stack pointer
-// down and runs the driver there. The engine reaches the kernel by itself (os.h) and the memory and
+// Linked with -Wl,-e,wf_cc_start, the kernel enters wf_cc_start instead of crt1's _start, which runs the driver. The
+// engine reaches the kernel by itself (os.h) and the memory and
 // string functions below need no start-up, so an ordinary compile ends in exit_group having run none of glibc. The
 // first call of a gated glibc function (a diagnostic, the allocator, threads) saves the compile's registers
-// and jumps to crt1's _start with the kernel's stack pointer, exactly as the kernel would have: glibc initialises,
-// calls main, and main returns to the saved compile, which carries on with glibc ready. Without the linker flag the
+// and calls __libc_start_main, as crt1's _start does, with the kernel's arguments but on the stack in use, below the
+// compile's frames: glibc initialises,
+// calls main, and main returns to the saved compile, which carries on with glibc ready, over the frames of
+// __libc_start_main, to which nothing returns. Without the linker flag the
 // program starts as any other does and main runs the driver.
 //
 // On the 9700X a static glibc program that only returns costs 0.168 M cycles and 26 page faults a process, and one
@@ -27,6 +29,8 @@ static int wf_cc_main(int argc, char** argv);
 __attribute__((used)) static uintptr_t* wf_cc_entry_sp;
 __attribute__((used)) static uintptr_t wf_cc_resume_sp;
 
+// __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), the last of them on the stack. glibc finds the
+// environment and the auxiliary vector behind argv.
 __attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
 {
     __asm__("pushq %rbx\n"
@@ -36,9 +40,19 @@ __attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
             "pushq %r14\n"
             "pushq %r15\n"
             "movq %rsp, wf_cc_resume_sp(%rip)\n"
-            "movq wf_cc_entry_sp(%rip), %rsp\n"
-            "xorl %edx, %edx\n"
-            "jmp _start\n");
+            "movq wf_cc_entry_sp(%rip), %rax\n"
+            "leaq main(%rip), %rdi\n"
+            "movl (%rax), %esi\n"
+            "leaq 8(%rax), %rdx\n"
+            "xorl %ecx, %ecx\n"
+            "xorl %r8d, %r8d\n"
+            "xorl %r9d, %r9d\n"
+            "xorl %ebp, %ebp\n"
+            "andq $-16, %rsp\n"
+            "pushq %rax\n"
+            "pushq %rax\n"
+            "call __libc_start_main\n"
+            "hlt\n");
 }
 
 __attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
@@ -52,6 +66,20 @@ __attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
             "popq %rbx\n"
             "ret\n");
 }
+
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+// Runs a function on another stack, which starts below TOP, and returns what it returns.
+__attribute__((naked, noinline)) static int wf_cc_call_on(const void* argument, int (*function)(const void*), void* top)
+{
+    __asm__("pushq %rbx\n"
+            "movq %rsp, %rbx\n"
+            "movq %rdx, %rsp\n"
+            "callq *%rsi\n"
+            "movq %rbx, %rsp\n"
+            "popq %rbx\n"
+            "ret\n");
+}
+#endif
 
 // Returns once main has come back here with glibc initialised.
 BUSTER_WF_COLD static void wf_cc_start_glibc(void)
@@ -170,13 +198,11 @@ BUSTER_HOST_BASELINE __attribute__((used)) static uintptr_t* wf_cc_start_c(uintp
     return entry_sp;
 }
 
-// glibc's start-up, entered later at the kernel's stack pointer, runs in the 256 KiB this leaves above the compile.
 __attribute__((naked, noreturn, used)) void wf_cc_start(void);
 void wf_cc_start(void)
 {
     __asm__("xorl %ebp, %ebp\n"
             "movq %rsp, %rdi\n"
-            "subq $262144, %rsp\n"
             "andq $-64, %rsp\n"
             "call wf_cc_start_c\n"
             "movq %rax, %rdi\n"
