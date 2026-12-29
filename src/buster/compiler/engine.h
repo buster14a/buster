@@ -1970,8 +1970,8 @@ struct WfObjSym
     uint8_t type; // STT_* (bits 0-3) and STV_* visibility (bits 4-5, #5303)
 };
 
-// The ELF symbol type and visibility share WfObjSym.type: STT_* fits in four bits, STV_* in two (#5303). The next bit says that a
-// thread-local object had an initializer: one that is all zeros stands in .tbss, as an object without one does.
+// The ELF symbol type and visibility share WfObjSym.type: STT_* fits in four bits, STV_* in two (#5303). The next bit says that an
+// object at file scope had an initializer: one that is all zeros stands in .bss or .tbss, as an object without one does.
 #define BUSTER_WF_SYM_TYPE_MASK 0x0fu
 #define BUSTER_WF_SYM_VIS_SHIFT 4u
 #define BUSTER_WF_SYM_VIS_MASK 0x30u
@@ -3084,6 +3084,7 @@ struct WfStreamInit
     uint32_t min_sz;
     uint32_t first_reloc; // data_reloc_count at the initializer's start
     uint32_t home; // where the object belongs when it is built apart
+    uint32_t lit_align; // strongest alignment of any compound literal placed for this object
     uint32_t sp;
     bool apart; // built at data_off in .data's free bytes, away from the literals it names (wf_stream_init_part_cold)
     WfInitFrame st[16];
@@ -3145,6 +3146,7 @@ struct WfGInitLevel
     uint32_t start_relocs;
     uint32_t start_reloc_max;
     uint32_t start_labels;
+    uint32_t lit_align; // strongest alignment of any compound literal placed for this level
     uint8_t state;
     uint8_t trailing_rparen;
     bool root_unbounded;
