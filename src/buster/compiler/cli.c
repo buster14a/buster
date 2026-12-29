@@ -1353,8 +1353,8 @@ BUSTER_WF_COLD static void wf_cli_remove_failed_input(const WfCli* cli, const ch
 // object), then the main file, each file the unit entered (-include files among them, in hdr_cache order) and each it
 // lists unentered (dep_extra: __has_include hits, guard-skipped headers), once each. -MMD leaves out system headers
 // (dep_sys: found in a system directory or entered from a system header). -MP adds a phony rule for each header.
-// hdr_cache and dep_extra hold every such file, including those the preamble pool restored and those a replayed
-// variant stands for (its guard effects and its kept files, #5368).
+// hdr_cache and dep_extra hold every such file, including those that a replayed variant stands for (its guard effects and
+// its kept files, #5368).
 //
 // In-place contract (#5826): the rule is written directly into path without O_TRUNC and cut with ftruncate only if an
 // existing regular depfile was longer (matching wf_write_elf_file). Opening path in place matches clang 23's link

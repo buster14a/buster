@@ -334,19 +334,16 @@ live as long as the engine, so a unit can be refused because of the units before
 | Event | What happens to rows and numbers |
 | --- | --- |
 | A new unit | Rows above the predefined ones are dropped and their hash slots cleared, as `arr_ht_slots` does for arrays |
-| The same preamble again (sticky) | The same, down to the preamble's count |
-| A preamble is captured or restored | Rows are a pool table, and the hash is filled again from them |
 | The end of a function | An array type with a frame slot means nothing any more. Its number doesn't come back within the unit, so a signature that has one, as in `typedef int Row[n]; extern void g(Row *r);`, still has a type of variable size. No rule reads the slot of a signature's type |
-| Visibility and weak entries | Belong to a unit too: a byte for each name, and a log of them, which a pool table keeps and which gives a preamble's names their bytes back |
+| Visibility and weak entries | Belong to a unit too: a byte for each name, and a log of them, which gives the names their bytes back |
 | A remembered declaration phrase | Lives as long as the engine, so it holds a type in place, or "the type of its first name" where that is the declared type as it stands: `T x;` and `T f(int);`. Not `T x[4];`, and not `T f(int);` when `T` has qualifiers of its own. No other phrase with a row is remembered |
-| A unit completes a struct or an enum that the preamble declared | It is put back for the next unit. `WfPreUndoStruct` does it for structs, and the rows' table is restored with the enums |
 | A header replay | Holds tokens and macros, no types |
 | The recorder | Writes rows to a section of their own, and gives members their qualifiers, which `WfRecField` has no room for today. The record version goes up |
-| The table is full | Refused by name, counted per unit with its preamble |
+| The table is full | Refused by name, counted per unit |
 | Output | No number reaches an object, an order or a message |
 
-**Parity.** A cold process for each unit, and a warm batch in given, reversed and shuffled order, with and without the
-pool, give the same objects. New fixtures: neighbouring units in which one number means different types, and a batch
+**Parity.** A cold process for each unit, and a warm batch in given, reversed and shuffled order, with headers on
+demand and in full, give the same objects. New fixtures: neighbouring units in which one number means different types, and a batch
 whose types pass the cap together though no unit does. Leaving out any one rollback, the hash slots included, must fail
 a fixture.
 
@@ -456,7 +453,7 @@ they were at its definition. The type tables need the same clock: a position in 
   does whatever needs an enum's integer type: promotion, compatible and composite. In GNU C an enum can be declared
   before its body, and `enum E *` matches `unsigned *` only once `E` is complete.
 - **A late reading takes four steps,** and takes them back in reverse:
-  1. Set the block scopes aside (`wf_undo_suspend_scopes`).
+  1. Set the block scopes aside (`wf_hide_scopes`).
   2. Give the names in its tokens the meaning that they had at its position.
   3. Set `now`.
   4. Empty the cache of members if `now` went down.
