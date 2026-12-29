@@ -1,0 +1,18 @@
+Wavefront: a macro's text is read 64 bytes at a time
+
+A macro's text was read when the macro was first used, byte by byte: 838 to
+3,441 instructions and 6 to 13 mispredictions each. wf_pp_read_body classifies
+64 bytes with the lexer's tables, cuts tokens by masks, compares the words with
+all parameters eight at a time and has the rest interned. What a vector can't
+cut or value (literals, comments, numbers of several words, digraphs, stray
+bytes) is an event for wf_pp_body_event, one token at a time. `#`, `##` and
+`__VA_OPT__` are worked out behind that, only for texts that have them.
+
+A splice counts as a gap where the bytes beside it can't belong to one token,
+so nearly all spliced macros are read where they are. They were copied before,
+and their places put right afterwards. That also ends some of main's mistakes
+in them: a number's spelling was looked up at an offset of the copy, so that
+`1.` could become `1.5`, `%:` was spelled `#`, and a `\` that a splice leaves
+at a line's end was lost. clang agrees with the new results.
+
+100,000 random programs of macros expand as before.

@@ -1,0 +1,27 @@
+Wavefront: a batch's recordings share one huge page and ask fewer questions
+
+What a batch keeps of its headers (the recordings, their index and the
+recorders) had a table of its largest size for each thing, which 122 to 520
+page faults a batch paid for. The tables stand in the replay pool's arena now,
+start as large as such batches need and grow in place. What is known of an
+identifier is one row of 40 bytes. A header that stands inside a declaration,
+which mostly has a table that one unit reads, is recorded at its second
+reading: musl's iconv.c has more than half of the tokens that musl's headers
+leave.
+
+The index asks fewer questions that nothing predicts:
+
+- A segment's declarations are split by the depth of their brackets, which a
+  prefix sum gives for 64 tokens at a time.
+- The names of a stretch of tokens are gathered as bits first, and each word of
+  64 identifiers is looked at once.
+- A walk asks once whether segments may wait, and an index record holds what
+  its segment needs. A name's list is followed once.
+- The command line is hashed once a batch, and a unit's reset clears only the
+  frames that the unit used.
+
+Page faults a batch in a container: c-testsuite 317 and 196, Lua 419 and 199,
+musl 1,240 and 679 for the first step, and 308 with the headers inside of
+declarations.
+
+A test fills both regions of the arena until a table finds no room.

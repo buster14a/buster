@@ -1,0 +1,49 @@
+Wavefront: one plan for the engine's memory
+
+About 100 tables lay in 450 MB of mappings, a page or two each, and each kind
+of input had code of its own to place them and to make them grow. tables.c now
+describes them once: which columns a table has, how large it starts for each of
+nine kinds of input (WfPlan, chosen by wf_plan_of), and where it lies. memory.c
+makes a table, the tile or the headers' text grow. The 17 functions that each
+made one table grow are gone, as are a unity unit's second layout and the
+separate mappings for hot, work and dense tables.
+
+- **A file compiled alone** has its stack, its text, its tables and its
+  headers' text in the static front (WfStaticFront), one behind the other in
+  the order in which a unit needs them. With an `#include` that is one huge
+  page. The tables start as large as nine in ten files of c-testsuite, musl and
+  Lua need, and what grows goes on behind the headers' text.
+- **Large files, batches and unity units** have their tables in front of the
+  headers' text, in the same huge pages. The tables start with what such inputs
+  use.
+- **The tile** points to its columns, so that it can start short. The lexer
+  stops where they end, and a macro's expansion makes them longer and tries
+  again. An expansion that found no room went to a spill buffer before, and
+  took the slow expander from there on.
+- **The stack** is buster-cc's own, with 64 MiB of room that cost nothing until
+  they are used. How deep C may be nested no longer depends on `ulimit -s`:
+  with 1 MiB, main crashes on 255 nested calls. glibc's late start runs on that
+  stack too.
+- **The object** starts in a window in the front and moves to its buffer when
+  it outgrows it. The encoder asks how much room is left before it moves, since
+  a micro-op takes four bytes and not the nine that it may take.
+- **The fields of the engine** stand by how much of them a unit writes.
+
+A header that begins with a string literal crashed main if its text was the
+first in the mapping behind the static front, as a literal's prefix is read
+back from the bytes before it. The text starts 64 bytes later now.
+
+Small pages of 4 KiB that a file compiled alone touches, in a container with an
+empty environment, main's and with the whole series: c-testsuite 69.0 and 30.2
+without an `#include`, 34.9 and 5.2 with one, musl 35.7 and 5.0, Lua 113.0 and
+7.8. Each plan's counts are in the guide
+(docs/commands/wavefront-throughput.md). The tuning run `h14` on the 9700X has
+the last part of this with what the next two commits do for options and
+headers: c-testsuite 1.020 and musl 1.026 with a process a file, radbin 1.014,
+lnk 1.013. buster-cc has 344 MB of `.bss`, which costs nothing where it isn't
+touched.
+
+Fixtures: the depth of nesting with 1 and 8 MiB of stack, headers of 1, 4 and
+16 MB, headers that begin with a literal, a unity unit with some 64,000 names,
+and 5,050 inline functions. The test of allocation failures fails each mapping
+in turn, and the one of growing tables no longer knows their sizes.

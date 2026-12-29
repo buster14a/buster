@@ -1,0 +1,14 @@
+Wavefront: whether a type holds half precision is asked by number
+
+Every SSE2 header has a half-precision typedef, and from then on each type that
+is used was asked about in 62 instructions and each called function in 87:
+58,273 and 16,769 times on raddbg_main.c. 94% of those types are structures or
+pointers to them.
+
+The headers' few structures with such members come one behind the other. The
+engine notes that range of structures' numbers now (`half_float_first`,
+`half_float_span`), so wf_ty_may_hold_half_float says no for a unit's own types
+by their word and their number, without a branch on what the type is. What it
+doesn't settle goes on to the code from before.
+
+Instructions of the first step alone: raddbg -0.82%, radbin -0.76%, lnk -0.92%.

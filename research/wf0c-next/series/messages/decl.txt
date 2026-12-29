@@ -1,0 +1,29 @@
+Wavefront: parameters and members are read eight at a time, definitions by their phrase
+
+`(sqlite3 *db, const char *zName, int n)` and `u8 *aData; int nCell;` are lists
+of one phrase: a type, stars, a name and a separator. Read token by token, each
+item costs a branch or two that nothing predicts. lower_items.c tells the items
+apart by masks over 32 tokens and gives each a lane. Its type comes from a
+table whatever kind of type it is, and its stars are a count. A lane with
+anything else in it, such as an array or a function, ends the batch, and the
+caller reads that item in its own way.
+
+- Lists of parameters, the kept parameters of prototypes and inline functions,
+  and the members of structures use this reader. Signatures of up to eight
+  parameters are bound together.
+- Plain function definitions are read by their phrase, as prototypes were
+  (lower_decl_phrase.c), and records without attributes are declared, and their
+  bodies kept, by a short way of their own. A record's kept members are read
+  where they are. A definition that says `inline` keeps the general way, since
+  whether it is external depends on what comes before and behind it (C17
+  6.7.4p7). A small file only uses the phrases that its prototypes have taught.
+- Kept functions are found by a rank over a set of names instead of a hash
+  table.
+- Values that are stored in parts are no longer loaded whole right behind that,
+  which waits until the stores are in the cache: 12 to 20 cycles each.
+
+wf_test_decl_phrase_parity compiles its texts with and without these ways, and
+has definitions, `inline` ones and records with and without a tag now.
+
+Tuning run `h22` on the 9700X, with the last part of the memory plan: 1.013
+over eleven rows, Lua 1.029, musl 1.022, lnk 1.018.

@@ -1,0 +1,27 @@
+Wavefront: conditions are read from packed words
+
+`#if` and `#elif` were read byte by byte, with a branch for each blank, name
+and operator. wf_if_pack makes one string of a condition first, by classifying
+64 bytes and a compress: a letter for each word, the operators as they are, and
+the place of each in the source, without blanks, closing comments and splices.
+wf_if_short walks over that string. It knows operands with `!` before them,
+`defined`, names, numbers, calls such as `__GNUC_PREREQ (4, 3)` and queries
+such as `__has_feature(x)`, comparisons, sums of two, `&&`, `||`, groups and
+one `?:`, up to 320 bytes. What it doesn't take goes to the reader that was
+there (wf_if_flat), and behind that to the general evaluator, as before.
+
+- The skip of a group that isn't taken names a directive by one product of its
+  first bytes instead of a chain of comparisons, and looks for a comment only
+  behind a `*`.
+- Comments between directives are passed in one loop, without going back to the
+  lexer.
+- Where a header ends and no token waits, the lexer goes on in the text that
+  includes it.
+
+In the cycle model for the 9700X the general form took 2.4% off a Lua file's
+user cycles, 1.6% off musl's and 0.9% off shell.c's. The first form, for names
+and integers alone, was worth 1.0075 in a tuning run on the 9700X (shell.c
+1.021, musl with a process a file 1.029).
+
+220,000 random conditions give main's results but for the `!` that an earlier
+commit put right.

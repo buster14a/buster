@@ -1,0 +1,35 @@
+Wavefront: names are found and made without a branch on them
+
+The interner asked of each name how long it is, whether its place in the table
+has it, whether the next one does, and what kind of name it is. None of that
+can be predicted. It works on lists now (the head of intern.c has the map):
+
+- wf_intern_block_scan sorts a block's names and numbers into queues by length,
+  64 tokens at a time. Longer numbers and names of more than 24 bytes go to one
+  queue that is sorted once for the block.
+- The names of a queue are hashed 64 at a time and then looked up in their home
+  sets. Sets that no cache has are on their way together before the first of
+  them is needed. A name that isn't there leaves its token with kind 0.
+- wf_intern_missed collects those tokens. Nearly all are new or got their
+  identifier earlier in the block. Both take one path: the entry behind the
+  last identifier is always written, and only a new name counts it. If the home
+  set is full, the name comes to its front from the next one, as names are used
+  again soon. A set is written whole, so that the next look-up doesn't wait for
+  the store.
+- What is rare (a macro that needs its line, a table that has to grow) goes one
+  slow way.
+
+The words that aren't macros but have a kind of their own (`asm`, `_Atomic`,
+`__real__`, the binary128 names and others) are predefined names now, found by
+a perfect hash over the baked table, so a name that no table has is an
+identifier like any other. A process for a small file finds the predefined
+words that it meets first in two dense tables, and its queues share three
+pages.
+
+Tuning run `h24` on the 9700X: 1.009 over eleven rows, musl 1.033 and Lua 1.023
+with a process a file, raddbg 1.013; `h5`, for the first step (a short path for
+new names): 1.0075.
+
+Tests: each baked word and its kind, the second thread of `--wf-pipe`, which
+must write nothing when it looks a known name up, and the batch fixtures
+`words`, where a file meets words that the one before it defined as macros.

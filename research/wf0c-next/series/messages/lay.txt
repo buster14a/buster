@@ -1,0 +1,25 @@
+Wavefront: buster-cc's code is laid out by profile
+
+wf_layout (src/buster/tools/dev/layout.c) puts a counter into each block of
+buster-cc's assembly, compiles its training inputs with that and writes two
+files that the build reads:
+
+- cc.layout has the count of each block. clang reads it right before it places
+  the blocks, when the code itself is made, so it changes the order of the
+  blocks and nothing else.
+- cc.order has the order in which small files use the functions and constants.
+  lld follows it.
+
+With cc.ld and the other new options of the link, a file compiled alone has
+fewer page faults for the image, on units that the profile hasn't seen:
+c-testsuite 19.7 and 11.3, musl 23.2 and 14.4, Lua 24.0 and 15.5. The sections
+that the engine puts functions in by hand stay for the other drivers and go for
+this one (BUSTER_WF_ORDERED).
+
+An old profile costs speed and never a build: functions that it doesn't know
+keep clang's order, and one that has changed leaves the others' counts as they
+are. docs/commands/wavefront-timing.md says when and how to make the files
+again; `same-code` and the choice of benchmarks know that they change code.
+
+Tuning run `h8` on the 9700X: 1.02 to 1.10 by row. wavefront-build.c compiles
+wf_layout, which nothing else does.

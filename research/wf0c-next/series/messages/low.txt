@@ -1,0 +1,30 @@
+Wavefront: calls, constants, types and literals take fewer steps
+
+The parts of lowering beside the expression walk:
+
+- **Calls.** Four tokens and the ones behind each fit in one word of 64 bits,
+  which says how many plain arguments a direct call begins with, and their
+  values are written four at a time: sqlite3.c mispredicted 1.7 times a call
+  and does 1.06 times now. The arguments that are names or constants go to
+  their registers six at a time, by a permute and a compress. A call through a
+  signature reads its arguments in place.
+- **Constants.** Operators on two plain ints are evaluated in machine integers,
+  about 80 instructions instead of 347. The rest goes on to the evaluator with
+  C's rules.
+- **Types.** The usual type, one name or keyword, is read by one test of the
+  typedef's word. `sizeof (x)[0]` and the like take one pass over the tokens,
+  and the operator that splits a longer operand comes from masks. A pointer to
+  a pointer adds one to its depth.
+- **String literals** go from backslash to backslash, 64 bytes at a time.
+- **Names whose address is taken** are searched for 128 tokens at a time
+  without a branch for each `&`, and names go out of scope four at a time.
+- **Local declarations** ask for their shape once, and move and store the value
+  without asking where it goes.
+- **Functions that only dead code names** are found by their new symbols
+  instead of three walks over all definitions. A builtin that is no library
+  function is known without a search of 250 names.
+- Cold and warm functions that do run are no longer compiled for size.
+
+Each step was compared with its base on the eight corpora and on generated
+programs. buster-opt's test asks wf_is_addr_taken_fast, the one function that
+is left for that question.

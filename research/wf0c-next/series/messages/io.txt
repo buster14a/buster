@@ -1,0 +1,23 @@
+Wavefront: less work before and after a small file
+
+A small file's process spends much of its time around the compile.
+
+- An option was compared with some 100 names by calls of strcmp and strncmp,
+  500 a process. cli.c compares the second and the third character first
+  (wf_cli_is), and buster-cc's own strcmp and strncmp find the first difference
+  and the end in one pass of 64 bytes at a time, where they looked for both
+  ends first.
+- The parts of an object that are always the same (the ELF header, the section
+  headers, their symbols and names) come from one small table of bytes
+  (WfElfParts) that is widened, and only places, sizes and alignments are
+  stored. wf_build_elf took 1,000 instructions of code that ran once a process.
+- An output that is there is opened without O_CREAT once two in a row were
+  there: 250 cycles less on Linux 6.18. A sticky directory keeps O_CREAT, since
+  the kernel may refuse another user's file to it alone. A process that
+  compiles one file opens its output once, without the probe for a new one.
+- A read that ends early is the file's end if the file's size says so, which
+  takes two thirds of another read. A file system that answers in pieces is
+  still read to its end.
+
+The options are in tuning run `h14` on the 9700X, whose results the commit
+before has.

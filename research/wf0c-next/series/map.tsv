@@ -816,7 +816,7 @@ src/buster/compiler/lex.c	def:wf_define_long_int	late=head
 src/buster/compiler/lex.c	def:wf_dir_comment_end	cond=head
 src/buster/compiler/lex.c	def:wf_dir_skip_blank	cond=head
 src/buster/compiler/lex.c	def:wf_dir_word	cond=head
-src/buster/compiler/lex.c	def:wf_handle_directive	cr=bridge late=head
+src/buster/compiler/lex.c	def:wf_handle_directive	cr=bridge cond=bridge late=head
 src/buster/compiler/lex.c	def:wf_if_at	cond=head
 src/buster/compiler/lex.c	def:wf_if_flat	cond=head
 src/buster/compiler/lex.c	def:wf_if_is_blank	cond=head
@@ -1315,10 +1315,10 @@ src/buster/compiler/opt/b1.c	def:wf_b1_emit_member	mem=head
 src/buster/compiler/opt/b1.c	def:wf_b1_emit_member_slow_cold	mem=head
 src/buster/compiler/opt/b1.c	def:wf_b1_fn_ctx_begin	name=head
 src/buster/compiler/opt/codegen.c	def:wf_opt_codegen_append	mem=head
-src/buster/compiler/pp.c	assert:BUSTER_WF_KW_COUNT < BUSTER_WF_ATOMIC_KW_ID && BUSTER_WF_ASM	mac=head
-src/buster/compiler/pp.c	assert:BUSTER_WF_PP_MAX_PARAMS % 16u == 0u, "");	mac=head
+src/buster/compiler/pp.c	assert:BUSTER_WF_KW_COUNT < BUSTER_WF_ATOMIC_KW_ID && BUSTER_WF_ASM	text=head
+src/buster/compiler/pp.c	assert:BUSTER_WF_PP_MAX_PARAMS % 16u == 0u, "");	text=head
 src/buster/compiler/pp.c	assert:sizeof(WfPpVaDir) == 3u * sizeof(WfPpTmpl), "");	mac=move
-src/buster/compiler/pp.c	data:wf_pp_va_args	mac=head
+src/buster/compiler/pp.c	data:wf_pp_va_args	text=head
 src/buster/compiler/pp.c	decl:wf_pp_compile_tmpl_cold	mac=head
 src/buster/compiler/pp.c	decl:wf_pp_plan_range	mac=head
 src/buster/compiler/pp.c	decl:wf_pp_seed_words_cold	name=head
@@ -1373,30 +1373,30 @@ src/buster/compiler/pp.c	def:wf_pp_batch_tmpl_store_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_toks_last_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_va_lookup_cold	mem=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_pp_batch_va_store_cold	mac=gone
-src/buster/compiler/pp.c	def:wf_pp_body_add_param	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_event	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_failed	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_long_params	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_long_word_cold	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_name_has_line	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_operands	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_param_of	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_param_uses	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_params	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_params_cold	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_read_copy_cold	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_read_list	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_splices_apart	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_stray_cold	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_unsplice_offsets_cold	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_va_opt_check_cold	mac=head
-src/buster/compiler/pp.c	def:wf_pp_body_va_opt_cold	mac=head
+src/buster/compiler/pp.c	def:wf_pp_body_add_param	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_event	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_failed	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_long_params	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_long_word_cold	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_name_has_line	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_operands	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_param_of	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_param_uses	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_params	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_params_cold	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_read_copy_cold	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_read_list	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_splices_apart	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_stray_cold	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_unsplice_offsets_cold	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_va_opt_check_cold	text=head
+src/buster/compiler/pp.c	def:wf_pp_body_va_opt_cold	text=head
 src/buster/compiler/pp.c	def:wf_pp_call_pairs	mac=head
 src/buster/compiler/pp.c	def:wf_pp_call_plain	mac=head
 src/buster/compiler/pp.c	def:wf_pp_call_singles	mac=head
 src/buster/compiler/pp.c	def:wf_pp_collect_args_long	mac=head
 src/buster/compiler/pp.c	def:wf_pp_collect_args_soa	mac=head
-src/buster/compiler/pp.c	def:wf_pp_compile_tmpl_cold	mem=bridge mac=head
+src/buster/compiler/pp.c	def:wf_pp_compile_tmpl_cold	mem=bridge text=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_compile_tmpl_complex_cold	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_count_newlines_avx512	cr=head
 src/buster/compiler/pp.c	def:wf_pp_cur_dir_assign_canon_cold	mem=head
@@ -1458,9 +1458,9 @@ src/buster/compiler/pp.c	def:wf_pp_names_64	mac=head
 src/buster/compiler/pp.c	def:wf_pp_note_dir_miss_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_open_in_inc_dirs_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_open_or_vfs_cold	inc=head
-src/buster/compiler/pp.c	def:wf_pp_pack_paste_pmasks_cold	mac=gone
+src/buster/compiler/pp.c	def:wf_pp_pack_paste_pmasks_cold	text=gone
 src/buster/compiler/pp.c	def:wf_pp_params_check	mac=head
-src/buster/compiler/pp.c	def:wf_pp_parse_macro_body_cold	mem=bridge mac=head
+src/buster/compiler/pp.c	def:wf_pp_parse_macro_body_cold	mem=bridge text=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_paste_ends_plan	mac=move
 src/buster/compiler/pp.c	def:wf_pp_path_part	inc=head
 src/buster/compiler/pp.c	def:wf_pp_phase2_case_e_cold	mem=bridge mac=head
@@ -1493,7 +1493,7 @@ src/buster/compiler/pp.c	def:wf_pp_prepare_va_spec_cold	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_push_cached_hdr_cold	fix=head
 src/buster/compiler/pp.c	def:wf_pp_push_fd_cold	mem=bridge inc=head
 src/buster/compiler/pp.c	def:wf_pp_push_file_by_path_cold	inc=head
-src/buster/compiler/pp.c	def:wf_pp_read_body	mac=head
+src/buster/compiler/pp.c	def:wf_pp_read_body	text=head
 src/buster/compiler/pp.c	def:wf_pp_replay_flat_deps_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_resolve_include_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_resolve_inv_soff	mac=head
@@ -1533,10 +1533,10 @@ src/buster/compiler/pp.c	define:BUSTER_WF_HDR_BY_TEXT	inc=head
 src/buster/compiler/pp.c	define:BUSTER_WF_HDR_FIRST_READ	inc=head
 src/buster/compiler/pp.c	define:BUSTER_WF_HDR_MAPPED	inc=head
 src/buster/compiler/pp.c	define:BUSTER_WF_HR_NAMES	bat=head
-src/buster/compiler/pp.c	define:BUSTER_WF_PP_LAST_WORD_ID	mac=head
-src/buster/compiler/pp.c	define:BUSTER_WF_PP_LAST_WORD_ID#2	mac=head
+src/buster/compiler/pp.c	define:BUSTER_WF_PP_LAST_WORD_ID	text=head
+src/buster/compiler/pp.c	define:BUSTER_WF_PP_LAST_WORD_ID#2	text=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_MOVED	mem=head
-src/buster/compiler/pp.c	define:BUSTER_WF_PP_NO_PLACE	mac=head
+src/buster/compiler/pp.c	define:BUSTER_WF_PP_NO_PLACE	text=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_DEPS	mac=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_DEPTH	mac=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_HIDES	mac=head
@@ -1545,25 +1545,25 @@ src/buster/compiler/pp.c	define:BUSTER_WF_PP_PLAN_SPREAD	mac=head
 src/buster/compiler/pp.c	define:BUSTER_WF_PP_ROOM	mem=head
 src/buster/compiler/pp.c	define:BUSTER_WF_SOA_BUFFER_BYTES	mem=head
 src/buster/compiler/pp.c	enum:WfDmOpen	bat=head
-src/buster/compiler/pp.c	pp:#else@define:BUSTER_WF_PP_LAST_WORD_ID	mac=head
-src/buster/compiler/pp.c	pp:#endif@assert:BUSTER_WF_KW_COUNT < BUSTER_WF_ATOMIC_KW_ID && BUSTER_WF_ASM	mac=head
+src/buster/compiler/pp.c	pp:#else@define:BUSTER_WF_PP_LAST_WORD_ID	text=head
+src/buster/compiler/pp.c	pp:#endif@assert:BUSTER_WF_KW_COUNT < BUSTER_WF_ATOMIC_KW_ID && BUSTER_WF_ASM	text=head
 src/buster/compiler/pp.c	pp:#endif@decl:wf_pp_materialize_all_lazy_cold#3	name=gone
 src/buster/compiler/pp.c	pp:#endif@decl:wf_pp_seed_words_cold	name=head
 src/buster/compiler/pp.c	pp:#endif@def:wf_pp_if_query_value_cold	cond=head
 src/buster/compiler/pp.c	pp:#endif@def:wf_pp_name_place_cold	mac=head
 src/buster/compiler/pp.c	pp:#if !BUSTER_WF_CXX@def:wf_pp_if_query_value_cold	cond=head
 src/buster/compiler/pp.c	pp:#if !BUSTER_WF_CXX@def:wf_pp_token_has_place	mac=head
-src/buster/compiler/pp.c	pp:#if BUSTER_WF_CXX@define:BUSTER_WF_PP_LAST_WORD_ID	mac=head
+src/buster/compiler/pp.c	pp:#if BUSTER_WF_CXX@define:BUSTER_WF_PP_LAST_WORD_ID	text=head
 src/buster/compiler/pp.c	struct:WfHdrOpened	inc=head
 src/buster/compiler/pp.c	struct:WfHdrSeg	bat=gone
-src/buster/compiler/pp.c	struct:WfPpBody	mac=head
+src/buster/compiler/pp.c	struct:WfPpBody	text=head
 src/buster/compiler/pp.c	struct:WfPpPlan	mac=head
 src/buster/compiler/pp.c	struct:WfPpStreamRoom	mem=head
 src/buster/compiler/pp.c	struct:WfPpVaDir	mac=head
 src/buster/compiler/pp.c	struct:WfSoaCtx	mem=head
 src/buster/compiler/pp.c	typedef:WfHdrOpened	inc=head
 src/buster/compiler/pp.c	typedef:WfHdrSeg	bat=gone
-src/buster/compiler/pp.c	typedef:WfPpBody	mac=head
+src/buster/compiler/pp.c	typedef:WfPpBody	text=head
 src/buster/compiler/pp.c	typedef:WfPpPlan	mac=head
 src/buster/compiler/pp.c	typedef:WfPpStreamRoom	mem=head
 src/buster/compiler/pp.c	typedef:WfPpVaDir	mac=head

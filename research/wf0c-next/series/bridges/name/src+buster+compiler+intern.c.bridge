@@ -1,8 +1,8 @@
 @@@@ def:wf_baked_short_places
 
 // The predefined names that a small process has not met yet are in no table (id_lazy_mode 1). One that is no macro then gets the entry that
-// wf_baked_short_entry or wf_baked_medium_entry has for it. With the highest bit set, or if the filter of the macros' names has it, the name
-// goes the slow way: a predefined macro.
+// wf_baked_short_entry or wf_baked_medium_entry has for it. With the highest bit set the name goes the slow way:
+// a predefined macro.
 
 // The rows of eight names of at most 8 bytes.
 static inline __attribute__((always_inline)) __m512i wf_baked_short_places(__m512i keys)
@@ -649,7 +649,7 @@ static __attribute__((noinline)) uint64_t wf_intern_short_far(WfEngine* restrict
 @@@@ def:wf_intern_short_misses
 
 // The COUNT names of 1 to 8 bytes in the queue of short names. The caller has made room for them. IN_SRC is for a process that compiles one
-// file, WAITS for one whose predefined names or #defines wait for their first use. With TAG a name gets the kind of a macro if it is one now,
+// file, WAITS for one whose predefined names wait for their first use. With TAG a name gets the kind of a macro if it is one now,
 // as a batch of files needs it, whose identifiers last longer than their macros.
 static inline __attribute__((always_inline)) void wf_intern_short_misses(WfEngine* restrict eng, uint32_t seg_base, uint32_t count, bool in_src, bool waits, bool tag)
 {

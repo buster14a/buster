@@ -1,0 +1,30 @@
+Wavefront: the expression walk and its operators are two functions
+
+wf_eval_expr kept its state in one packed word, spilled the rest and did each
+operator in the same frame.
+
+- The walk's state is six values now, which fit the registers that a call
+  keeps. An operator is applied by a function that calls nothing
+  (wf_apply_binary_hot) and works in the registers that a call may change.
+- An operator that is read always puts the one before it on the stack, the
+  first one a zero, so taking it back has no branch: 5,300 mispredictions of
+  sqlite3.c. What a binary operator makes (type, size, condition) is one entry
+  of a table.
+- `-1` and `~1` are constants in the walk, and a cast that only gives a value
+  another type needs no call. Two integer constants are folded where the walk
+  meets them.
+- `x = y;` and `x = 1;` are found by one comparison of four tokens. The jumps
+  of `a && b` are led on eight at a time.
+- A load out of line takes its micro-op from the same table as the operators'
+  operands.
+- 160 helpers that run save no registers for their callers any more
+  (`preserve_most`), since the build allocates registers across functions and
+  their callers know what they use.
+
+A cast's type may have a size that is an expression, whose walk speaks through
+the same places in the engine. The operator that waits is read before it now:
+`5 - *(char(*)[a && b ? 3 : 4])p` was refused (values/vla_types.c).
+
+Objects of buster-opt at -O0 and -O2 are the same too, as are 40,000 generated
+programs of expressions, calls and statements, valid and not. Against main the
+walk alone took 2.7% of sqlite3.c's instructions away and the helpers 0.4%.

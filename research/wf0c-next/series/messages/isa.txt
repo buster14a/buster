@@ -1,0 +1,11 @@
+Vector layer: the operations that the engine is about to use
+
+The commits behind this one use AVX-512 and AVX-512VL operations that the
+engine didn't have yet: masked copies, a masked store of 256 bits, the smaller
+of two unsigned 64-bit numbers, a rotation by a constant, the or of a
+register's lanes, compares and tests on 128 and 256 bits, and compress on both.
+Hosts without AVX-512 get each of them from AVX2 here, so the x86-64-v3 version
+of the engine builds at every step.
+
+layer.tsv lists them, and `src/tests/isa.c` compares each AVX2 form with the
+processor's own instruction, as it does for the others.

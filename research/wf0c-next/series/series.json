@@ -35,6 +35,10 @@
    "conditions and directives from packed words"
   ],
   [
+   "text",
+   "a macro's text is read 64 bytes at a time"
+  ],
+  [
    "mac",
    "macro texts read by vectors, plans written once"
   ],

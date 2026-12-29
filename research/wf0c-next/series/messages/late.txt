@@ -1,0 +1,29 @@
+Wavefront: in a small file's process a #define waits for its name
+
+A small file uses few of the macros that its headers define: 672 of the 1,385
+directive lines of a musl file are #defines of new names. In a process that
+compiles one file of less than 64 KiB with an `#include`, such a line isn't
+read. wf_late_define notes the hash of its name, where the name stands and
+where the line ends, in 16 bytes, and goes on with the next line in the same
+loop.
+
+- The name takes its #define when it is first met (wf_late_claim): in the
+  interner, which asks for a name that has no identifier yet, and in
+  conditions, `#undef` and `#pragma push_macro`. `#ifdef` and `defined` need no
+  more than the note.
+- Only the #define of a name that nothing knows can wait. A filter of all names
+  met says so for most of them; the tables have the last word. A second #define
+  of a waiting name takes the first one into the tables and is compared with it
+  (C17 6.10.3p2).
+- What is wrong with a line without its being used is found at the line: its
+  parameters, a `#` without a parameter, a `__VA_ARGS__` that has no place.
+
+Larger files don't wait, as they use too many of their macros: sqlite3.c was
+2.4% slower with it on the 9700X, shell.c 2.3% and radbin 1.9%. Nor do batches,
+which keep their headers' macros, and `--wf-pipe`.
+
+A comment behind a number and comments between #defines keep a line on its
+short way, for every kind of unit.
+
+`deffuzz.py` in the record compares random programs of #defines, #undefs and
+conditions with main.

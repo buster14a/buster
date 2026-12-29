@@ -1,0 +1,25 @@
+Wavefront: the include search asks for less
+
+- **A directory is listed when its misses have cost as much.** An `openat` that
+  finds nothing takes 700 cycles on btrfs and 1,850 on tmpfs. The engine notes
+  the first part of a path that a directory doesn't have (`bits/`), and reads
+  the directory once the misses in it cost as much as that
+  (wf_pp_note_dir_miss_cold, wf_pp_misses_worth_a_list). Before, it did so
+  after a fixed number of misses. Batches and unity units still list a
+  directory early.
+- **Most headers need no fstat.** In a file compiled alone the first read of a
+  header asks for 16 KiB. It says what the status would: a directory gives
+  EISDIR, a pipe ESPIPE, and a short count is the size. Nine in ten headers are
+  shorter. A header is known by its size and its first and last 64 bytes, and
+  only two that are alike are asked for device and inode, so that links and
+  copies are told apart as before. A batch still asks for each, since its
+  headers live on. shell.c made 157 calls of fstat and 541 system calls, and
+  makes 11 and 398; raddbg 759 and 2,546, now 157 and 2,088.
+- Each `-I` directory is opened once, where its status is asked for.
+- The search for trigraphs asks for question marks in 256 bytes at once.
+
+Tuning runs `h12` and `h13` on the 9700X, for the search alone: c-testsuite
+1.040, musl 1.024 and Lua 1.020 with a process a file.
+
+The `driver` fixture wf_dr_same_headers has links, copies and the sizes at
+which reading changes; it fails if two alike are always, or never, one file.

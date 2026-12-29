@@ -1,0 +1,20 @@
+Wavefront: carriage returns cost next to nothing in files that end lines with both
+
+Since #6858 a lone carriage return ends a line, and any file with a `\r` paid
+for it: RAD's files, which end each line with CR LF, got a pass over their
+text, a lexer core of its own that is compiled as cold code, a second count of
+their lines, and the slow way for each directive line.
+
+- The lexer has one core again. Its table for the bytes below 64 is one of two,
+  by whether the text may still have lone returns (`cur_cr_done`): in the first
+  a `\r` is an event, which has the text searched, in the second a blank. The
+  core loads the table again where a directive or an event may have changed the
+  text.
+- The search for lone returns asks for 256 bytes at once whether one of them is
+  a `\r` without a newline behind it, and only looks closer if there is.
+- The count of lines takes the state of the text as an argument, and does its
+  slow second count only where lone returns may be left.
+- Directive lines take their fast ways again: a `\r` stops them only in a text
+  that hasn't been searched yet (wf_lone_returns).
+
+What a lone return means doesn't change.
