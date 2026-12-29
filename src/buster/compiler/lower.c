@@ -29980,7 +29980,7 @@ static void wf_finish_func_sym_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_
         sym_idx = wf_add_sym_id(eng, fn_id, BUSTER_WF_SH_TEXT, 0u, 0u, bind, STT_FUNC);
         wf_set_ident_sym_idx(eng, fn_id, sym_idx);
     }
-    eng->fn_fixups[eng->fn_fixup_count++] = (WfFnSymFixup){ .sym_idx = sym_idx, .start_lbl = fn_start_lbl, .end_lbl = fn_end_lbl };
+    *wf_fn_fixup(eng, eng->fn_fixup_count++) = (WfFnSymFixup){ .sym_idx = sym_idx, .start_lbl = fn_start_lbl, .end_lbl = fn_end_lbl };
     const WfBind prev_fb = eng->binds[fn_id];
     const bool prev_is_fn = (wf_bind_sym_kind(prev_fb) == WF_SYM_FUNC);
     const uint64_t sig_hi = prev_is_fn ? (prev_fb & (UINT64_C(0xffffffff00000000) | BUSTER_WF_FUNC_NORETURN_BIT)) : 0u;

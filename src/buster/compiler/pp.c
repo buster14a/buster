@@ -24287,11 +24287,10 @@ static uint32_t wf_pp_spill_run_cold(
     WfEngine* eng, uint32_t in_i, uint32_t n, uint32_t out_n)
 {
     WfPhase2State* const st = &eng->pp_p2_state;
-    const uint32_t max_tile = eng->tile->cap;
     uint32_t ton = out_n;
-    bool tsp = st->spilled;
-    wf_pp_emit_or_spill_soa_cold(eng, st->out_k, st->out_d, &ton, max_tile, &tsp, st->src_k + in_i, st->src_d + in_i, n);
-    st->spilled = tsp;
+    bool tsp = st->out_cap == 0u;
+    wf_pp_emit_or_spill_soa_cold(eng, st->out_k, st->out_d, &ton, st->out_cap, &tsp, st->src_k + in_i, st->src_d + in_i, n);
+    st->out_cap = tsp ? 0u : st->out_cap;
     return ton;
 }
 
@@ -24325,11 +24324,9 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         st->inited = true;
     }
 
-    WfTile* const tile = eng->tile;
-    const uint32_t max_tile = eng->tile->cap;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
-    bool spilled = st->spilled;
+    bool spilled = st->out_cap == 0u;
     uint64_t ret = 0u;
     bool done = false;
 
@@ -24341,7 +24338,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
     {
         const uint8_t sk = WF_TOK_IDENT;
         const uint32_t sd = st->src_d[in_i];
-        if (BUSTER_LIKELY(!spilled && out_n < max_tile))
+        if (BUSTER_LIKELY(out_n < st->out_cap))
         {
             out_k[out_n] = sk;
             out_d[out_n] = sd;
@@ -24349,10 +24346,10 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         }
         else
         {
-            wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &out_n, max_tile, &spilled, &sk, &sd, 1u);
+            wf_pp_emit_or_spill_soa_cold(eng, out_k, out_d, &out_n, st->out_cap, &spilled, &sk, &sd, 1u);
+            st->out_cap = spilled ? 0u : st->out_cap;
         }
         st->out_n = out_n;
-        st->spilled = spilled;
         ret = ((uint64_t)out_n << 32) | (uint64_t)(in_i + 1u);
         done = true;
     }
@@ -24371,7 +24368,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         ctx.out_k = out_k;
         ctx.out_d = out_d;
         ctx.out_n = out_n;
-        ctx.out_cap = max_tile;
+        ctx.out_cap = st->out_cap;
         ctx.top_in_i = in_i;
         ctx.inv_soff = UINT32_MAX;
         ctx.active_cnt = 0u;
@@ -24391,7 +24388,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
             out_n = ctx.out_n;
             if (BUSTER_UNLIKELY(ctx.saw_float))
             {
-                tile->saw_float = true;
+                eng->tile->saw_float = true;
             }
             st->out_n = out_n;
             ret = ((uint64_t)out_n << 32) | (uint64_t)next_i;
@@ -24413,12 +24410,12 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         uint32_t seg_defer = 0u;
         const uint32_t on0_e = out_n;
         const uint32_t next_i = wf_pp_phase2_case_e_cold(
-            eng, tile, st->start_count, st->src_k, st->src_d, st->src_base, st->count, in_i, st->is_eof,
+            eng, eng->tile, st->start_count, st->src_k, st->src_d, st->src_base, st->count, in_i, st->is_eof,
             st->half, st->seg_cap, st->saved_cap, st->seg_in, st->exp_out,
-            out_k, out_d, &out_n, max_tile, &spilled, &st->dl_cursor, &st->last_soff, &seg_defer);
+            out_k, out_d, &out_n, st->out_cap, &spilled, &st->dl_cursor, &st->last_soff, &seg_defer);
         wf_census_mac_stop(eng, WF_CMAC_SLOW_PROSSER, out_n >= on0_e ? (out_n - on0_e) : 0u);
         st->out_n = out_n;
-        st->spilled = spilled;
+        st->out_cap = spilled ? 0u : st->out_cap;
         if (seg_defer > 0u)
         {
             st->defer_stk_cnt = seg_defer;
@@ -24453,7 +24450,7 @@ BUSTER_WF_PRESERVE_FE_COLD
 static uint32_t wf_pp_finish_defer_cold(
     WfEngine* eng, const WfPhase2State* st,
     const uint8_t* src_k, const uint32_t* src_d, uint32_t src_base, uint32_t src_end,
-    uint8_t* out_k, uint32_t* out_d, uint32_t out_n, uint32_t max_tile)
+    uint8_t* out_k, uint32_t* out_d, uint32_t out_n)
 {
     WfTile* const tile = eng->tile;
     const uint32_t half = eng->pp_work_cap / 2u;
@@ -24502,7 +24499,7 @@ static uint32_t wf_pp_finish_defer_cold(
     tile->dyn_line_count = 0u;
     if (raw_def_n > 0u)
     {
-        if (!st->spilled && w + raw_def_n <= max_tile)
+        if (w + raw_def_n <= st->out_cap)
         {
             eng->pp_deferred_macro = true;
             eng->pp_deferred_pos = w;
@@ -24538,7 +24535,7 @@ static uint32_t wf_pp_finish_defer_cold(
     }
     else if (st->defer_stk_cnt > 0u)
     {
-        if (!st->spilled && w + st->defer_stk_cnt <= max_tile)
+        if (w + st->defer_stk_cnt <= st->out_cap)
         {
             eng->pp_deferred_macro = true;
             eng->pp_deferred_pos = w;
@@ -24596,7 +24593,7 @@ static uint64_t wf_pp_tag7_burst_cold(
     const uint32_t src_end = st->count;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
-    const uint32_t out_cap = eng->tile->cap;
+    const uint32_t out_cap = st->out_cap;
     const uint8_t b0k = (uint8_t)(mf64 >> 8);
     const uint32_t b0d = (uint32_t)(mf64 >> 32);
     WfTile* const tile = eng->tile;
@@ -24847,7 +24844,7 @@ static uint64_t wf_pp_tag8_patch_fast(
     const uint32_t src_end = st->count;
     uint8_t* const out_k = st->out_k;
     uint32_t* const out_d = st->out_d;
-    const uint32_t out_cap_eff = st->spilled ? 0u : eng->tile->cap;
+    const uint32_t out_cap_eff = st->out_cap;
     const uint32_t tk = (uint32_t)(uint8_t)(mf64 >> 8);
     const uint32_t tbn = tk & 0x3fu;
     const bool is_2p = (tk & 0x40u) != 0u;
@@ -24962,8 +24959,7 @@ static uint32_t wf_pp_expand_raw_rec_cold(
     uint8_t* out_k, uint32_t* out_d, uint32_t out_n)
 {
     WfTile* const tile = eng->tile;
-    const uint32_t max_tile = eng->tile->cap;
-    uint32_t out_cap_eff = max_tile;
+    uint32_t out_cap_eff = eng->pp_p2_state.out_cap;
     const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
     uint32_t in_i = 0u;
     bool deferred = false;
@@ -24989,10 +24985,7 @@ static uint32_t wf_pp_expand_raw_rec_cold(
                 else
                 {
                     out_n = wf_pp_spill_run_cold(eng, in_i, n, out_n);
-                    if (eng->pp_p2_state.spilled)
-                    {
-                        out_cap_eff = 0u;
-                    }
+                    out_cap_eff = eng->pp_p2_state.out_cap;
                 }
                 in_i = target;
             }
@@ -25004,14 +24997,11 @@ static uint32_t wf_pp_expand_raw_rec_cold(
             const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, mid, in_i, out_n);
             out_n = (uint32_t)(sr >> 32);
             const uint32_t next_i = (uint32_t)sr;
-            if (eng->pp_p2_state.spilled)
-            {
-                out_cap_eff = 0u;
-            }
+            out_cap_eff = eng->pp_p2_state.out_cap;
             if (BUSTER_UNLIKELY(next_i == UINT32_MAX))
             {
                 out_n = wf_pp_finish_defer_cold(
-                    eng, &eng->pp_p2_state, src_k, src_d, eng->pp_p2_state.src_base, src_end, out_k, out_d, out_n, max_tile);
+                    eng, &eng->pp_p2_state, src_k, src_d, eng->pp_p2_state.src_base, src_end, out_k, out_d, out_n);
                 deferred = true;
                 break;
             }
@@ -25063,7 +25053,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
         st->out_k = out_k;
         st->out_d = out_d;
         st->is_eof = is_eof;
-        st->spilled = false;
+        st->out_cap = tile->cap;
         st->inited = false;
 
         if (BUSTER_UNLIKELY(((uint8_t)eng->hdr_rec_active | eng->pp_dep_capture_on) != 0u))
@@ -25073,8 +25063,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
         }
         else
         {
-            const uint32_t max_tile = eng->tile->cap;
-            uint32_t out_cap_eff = max_tile;
+            uint32_t out_cap_eff = st->out_cap;
             const WfMacFast* const restrict mac_fast_id = eng->mac_fast_id;
             const uint32_t mac_gen = eng->pp_macro_gen;
             const uint32_t fast_gen_ok = (mac_gen < 65535u) ? mac_gen : 65535u;
@@ -25141,10 +25130,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                     if (m_left == 0u)
                     {
                         out_n = wf_pp_spill_run_cold(eng, win_base, win_len, out_n);
-                        if (eng->pp_p2_state.spilled)
-                        {
-                            out_cap_eff = 0u;
-                        }
+                        out_cap_eff = eng->pp_p2_state.out_cap;
                         in_i = win_end;
                         continue;
                     }
@@ -25155,10 +25141,7 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                     if (b != 0u)
                     {
                         out_n = wf_pp_spill_run_cold(eng, win_base, b, out_n);
-                        if (eng->pp_p2_state.spilled)
-                        {
-                            out_cap_eff = 0u;
-                        }
+                        out_cap_eff = eng->pp_p2_state.out_cap;
                     }
                     in_i = target;
                 }
@@ -25314,13 +25297,10 @@ static __attribute__((noinline)) uint32_t wf_pp_expand_raw_to_tile(
                         const uint64_t sr = wf_pp_phase2_slow_stop_cold(eng, eng->macro_of_ident[mac_id], in_i, out_n);
                         out_n = (uint32_t)(sr >> 32);
                         const uint32_t next_i = (uint32_t)sr;
-                        if (BUSTER_UNLIKELY(eng->pp_p2_state.spilled))
-                        {
-                            out_cap_eff = 0u;
-                        }
+                        out_cap_eff = eng->pp_p2_state.out_cap;
                         if (BUSTER_UNLIKELY(next_i == UINT32_MAX))
                         {
-                            out_n = wf_pp_finish_defer_cold(eng, &eng->pp_p2_state, src_k, src_d, src_base, src_end, out_k, out_d, out_n, max_tile);
+                            out_n = wf_pp_finish_defer_cold(eng, &eng->pp_p2_state, src_k, src_d, src_base, src_end, out_k, out_d, out_n);
                             finished = true;
                             break;
                         }

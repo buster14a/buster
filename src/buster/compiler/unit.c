@@ -584,6 +584,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 eng->bind_dirty_count = 4097u;
                 eng->ty_extra_dirty_count = 4097u;
                 eng->asm_dirty_count = 1025u;
+                eng->t1s_dirty_count = 2049u;
             }
 #ifndef BUSTER_WF_NO_BAKED_PREDEFS
             if (alone)
@@ -1302,6 +1303,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;
+    // No continuation frame survives a unit, even one that failed part way through a compositional replay.
+    memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
     eng->mop_count = 0u;
     eng->flush_gen = 0u;
     eng->expr_stk_top = 0u;
@@ -2728,8 +2731,6 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->unity_checked = false;
         eng->lazy_static_fns = false;
     }
-    // No continuation frame survives a unit, even one that failed part way through a compositional replay.
-    memset(eng->inc_cont, 0, sizeof(eng->inc_cont));
     if (eng->batch_mode)
     {
         wf_pp_init_sys_dirs_cold(eng);

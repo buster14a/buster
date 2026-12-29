@@ -1441,11 +1441,12 @@ static void wf_check_label_fail_cold(WfEngine* eng, uint32_t off)
     uint32_t fst = 0u;
     for (uint32_t k = 0u; k < eng->fn_fixup_count; k += 1u)
     {
-        const uint32_t st = labels[eng->fn_fixups[k].start_lbl];
-        const uint32_t en = labels[eng->fn_fixups[k].end_lbl];
+        const WfFnSymFixup* const f = wf_fn_fixup(eng, k);
+        const uint32_t st = labels[f->start_lbl];
+        const uint32_t en = labels[f->end_lbl];
         if (st != UINT32_MAX && en != UINT32_MAX && off >= st && off < en)
         {
-            const uint32_t noff = eng->syms[eng->fn_fixups[k].sym_idx].name_off;
+            const uint32_t noff = eng->syms[f->sym_idx].name_off;
             if ((noff & BUSTER_WF_IDENT_SRC_BIT) != 0u)
             {
                 const uint32_t fid = noff & ~BUSTER_WF_IDENT_SRC_BIT;
@@ -1688,7 +1689,7 @@ static void wf_flush_and_patch_tile(WfEngine* eng)
             const uint32_t nf = eng->fn_fixup_count;
             for (uint32_t i = 0u; i < nf; i += 1u)
             {
-                const WfFnSymFixup f = eng->fn_fixups[i];
+                const WfFnSymFixup f = *wf_fn_fixup(eng, i);
                 const uint32_t st = labels[f.start_lbl];
                 const uint32_t en = labels[f.end_lbl];
                 eng->syms[f.sym_idx].value = st;
@@ -3877,6 +3878,15 @@ static uint64_t wf_symbol_names_bytes(const WfEngine* eng)
     return bytes;
 }
 
+// What wf_build_elf needs for few objects: the symbols that the object doesn't have, and the sections that attributes add.
+typedef struct WfElfScratch WfElfScratch;
+struct WfElfScratch
+{
+    uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u];
+    WfExtraLayout extra;
+};
+_Static_assert(sizeof(WfElfScratch) <= sizeof(((WfEngine*)0)->mops) && _Alignof(WfElfScratch) <= 64u, "it fits into their place");
+
 // Out of line, as it was before wf_apply_pragma_weak_cold's test made it small enough to inline into its callers.
 static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
 {
@@ -3886,11 +3896,12 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         wf_apply_pragma_weak_cold(eng);
     }
     // Sections that attributes add (#5572): laid out first, so that aliases of a placed object take its new place.
+    // These have the place of the micro-ops, which are all encoded by now. On the stack they reached a page that nothing else does.
+    WfElfScratch* const scratch = (WfElfScratch*)(void*)eng->mops;
     WfExtraLayout* xl = NULL;
-    WfExtraLayout xl_store;
     if (BUSTER_UNLIKELY((eng->sec_obj_count | eng->init_fn_count) != 0u) && !eng->failed)
     {
-        xl = wf_extra_layout_cold(eng, &xl_store) ? &xl_store : NULL;
+        xl = wf_extra_layout_cold(eng, &scratch->extra) ? &scratch->extra : NULL;
     }
     bool ok = !eng->failed;
     if (ok)
@@ -3987,7 +3998,7 @@ static __attribute__((noinline)) bool wf_build_elf(WfEngine* eng)
         {
             wf_append_tls_relocs_cold(eng);
         }
-        uint64_t left_out[BUSTER_WF_MAX_SYMS / 64u]; // the symbols that the object doesn't have, if there are any
+        uint64_t* const left_out = scratch->left_out;
         const uint32_t left_out_count = wf_find_unnamed_symbols(eng, left_out);
         if (BUSTER_UNLIKELY(eng->sym_alias_count != 0u))
         {

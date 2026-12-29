@@ -779,7 +779,7 @@ static inline uint64_t wf_place_columns(WfEngine* eng, __uint128_t columns, uint
 
 // Gives TABLE room for NEED entries and at least twice what it had. False, with nothing changed, if it can't have that many. Its
 // columns move, so no address into one may be kept across this; an entry's number stays valid.
-BUSTER_WF_COLD
+BUSTER_WF_PRESERVE_COLD
 static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
 {
     const WfTable* const t = &wf_tables[table];
@@ -825,7 +825,7 @@ static bool wf_grow_cold(WfEngine* eng, WfTableId table, uint32_t need)
 }
 
 // The same for the tables of the functions that are held back.
-BUSTER_WF_COLD
+BUSTER_WF_PRESERVE_COLD
 static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks)
 {
     bool ok = min_defs <= eng->inl_def_cap || wf_grow_cold(eng, WF_TABLE_INL_DEF, min_defs);
@@ -841,7 +841,7 @@ static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks
 }
 
 // Room in the queue of functions for one more with as many parameters as any has, or false when it is full and has to be emptied.
-BUSTER_WF_COLD
+BUSTER_WF_PRESERVE_COLD
 static bool wf_grow_qfn_cold(WfEngine* eng)
 {
     return (eng->qfn_count < eng->qfn_cap || wf_grow_cold(eng, WF_TABLE_QFN, eng->qfn_count + 1u)) &&
