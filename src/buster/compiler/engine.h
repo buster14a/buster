@@ -1929,12 +1929,14 @@ struct WfTagUndo
 };
 _Static_assert(sizeof(WfTagUndo) == 12u, "WfTagUndo must stay 12 bytes");
 
-// The rows of the two undo logs that wf_hide_scopes has put aside, none if there were none or they had no room.
+// The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
+// scopes are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenScopes WfHiddenScopes;
 struct WfHiddenScopes
 {
     uint32_t names;
     uint32_t tags;
+    bool no_room;
 };
 
 // A tag or an enumerator that the parameter list of a definition declares, whose scope is the list and the function's body
