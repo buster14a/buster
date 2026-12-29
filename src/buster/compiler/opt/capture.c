@@ -4269,6 +4269,7 @@ static void wf_opt_parse_param_list_flat(WfEngine* eng, uint32_t ps, uint32_t pe
     out->nparams = 0u;
     out->is_variadic = false;
     out->is_kr = false;
+    out->has_typeof = false;
 
     if (ps >= pe)
     {
