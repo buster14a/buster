@@ -12,6 +12,14 @@ miss). "all" is a whole compile over B's, "pp" the `wf_pp_` functions over B's.
 | 3 | short definitions, one path for plain calls | 0.943 / 0.787 | 0.958 / 0.801 | 0.966 / 0.800 | 0.985 / 0.888 | 0.990 / 0.906 | 0.993 / 0.909 | 0.992 / 0.966 |
 | 4 | plans are written once, from left to right; no batch copies of them | 0.892 / 0.614 | 0.946 / 0.765 | 0.960 / 0.765 | 0.978 / 0.859 | 0.983 / 0.857 | 0.986 / 0.877 | 0.979 / 0.926 |
 | 5 | arguments by one vector, `NOTMIN(x)` 64 tokens at a time, a batch keeps texts and plans where they are | 0.872 / 0.560 | 0.941 / 0.747 | 0.957 / 0.750 | 0.967 / 0.776 | 0.980 / 0.847 | 0.983 / 0.864 | 0.986 / 0.909 |
+| 6 | a first use goes back to the loop; two faults put right | 0.868 / 0.544 | 0.940 / 0.740 | - | 0.967 / 0.773 | 0.976 / 0.820 | - | - |
+| 7 | the own name is found while the text is read | 0.867 / 0.541 | 0.940 / 0.737 | 0.956 / 0.742 | 0.967 / 0.771 | 0.979 / 0.819 | 0.982 / 0.853 | 0.981 / 0.905 |
+| 8 | two more faults put right, one of them serious | 0.870 / 0.545 | 0.942 / 0.742 | 0.958 / 0.747 | 0.970 / 0.775 | 0.979 / 0.822 | 0.985 / 0.861 | 0.982 / 0.904 |
+
+musl, 24 files with a process each: 0.989 / 0.910 after step 7. Its batch is too long for Pin's command line.
+
+**The aim is not reached.** It was 0.5 for `wf_pp_` on the Lua batch, radbin, lnk and raddbg, and 0.667 on sqlite3, shell, c-testsuite and
+musl. The Lua batch is close, the others are not. No corpus is slower by the model, but c-testsuite executes 0.07% more instructions.
 
 ### 1. The reader of macro texts
 
@@ -81,6 +89,48 @@ small. `WfPpKept` has a header's macro as it was read, by its name and its defin
 that it depends on. A unit that defines them alike takes both; nothing is copied or probed for. It replaces the cache of texts (`pmac`), and
 in the Lua batch 971 of 2,096 texts and 847 of 1,859 plans are taken.
 
+### 6. First uses, and two faults
+
+The loop sent the first use of a macro to the general executor, which made the plan and then ran it. `wf_pp_first_use` only makes the plan, and the loop
+looks at the macro again, which has a fast entry now.
+
+The value fixtures `splice_digraph` and `pp_tmpl` found two faults of the steps before, which 38,000 random programs had not. `%:%:` with a splice in
+its middle is one `##`, and since step 1 it was read as two `#`. And since step 4, a plan pasted a function-like name out of an argument although
+the parameter behind it could be its parentheses, as in `CAT(P_, ONE seq)`. The generator makes both shapes now.
+
+### 7. The macro's own name
+
+`wf_pp_plan_make` compares each name with the macro's own anyway. `wf_pp_plan_install` read the plan again to find it, and does so only
+if there is a `##` now.
+
+### 8. Two more faults
+
+**Steps 4 to 7 are not to be used without this one.** `#define M(x) #x x` behind two other macros (`G(x)` is `U(x)`, `U(g)` is `M(g)`) lost
+the second `x` or got other tokens for it: `wf_pp_plan_call` noted a string as a place where the argument had been written, and copied from there. All gates
+passed with it, and so did the comparison of all objects. The generator had shown it, but `classify.py` excused each program that had an
+invalid `##` anywhere, and `mfuzz.c` kept three differing programs of a job only.
+
+The second fault is one of B's in a file alone, but not in a batch: a name behind that of a function-like macro, on a later line, took that macro's line
+for its `__LINE__`. `pp_tmpl` has both cases now.
+
+mfuzz keeps every program that differs now, and three of four batches have only files that B takes (one bad file made a batch fail, and then
+only messages were compared: 95% of them). `classify.py` asks clang about the first token that differs, and `redc.py` makes a batch small
+while clang agrees with B.
+
+## Where the output differs from B's on purpose
+
+clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.
+
+- `__LINE__` in an argument, behind an alias, or in a macro's first use has the line where it stands.
+- In a spliced macro, numbers and `%:` keep their spelling, and a `\` that a splice leaves at the end of a line stays a stray one.
+- `#x ## y` keeps its string.
+- What a call drops is still expanded, for its mistakes and for a `)` that it brings.
+- A plan of B's that was made at a macro's use outside of another macro is used inside of it, too, where one of its names may not be replaced
+  (`f0` before `A(,)` in seed 7001434 of the generator). clang and gcc agree with the new build.
+- An invalid paste with a parenthesis of a call, as in `F(a)##x`, can leave other tokens. clang and gcc refuse such a program; B and the new build
+  take it, and neither has clang's tokens.
+- If one call has several mistakes, another one may be reported first. A batch reports a missing `'` that B's batch loses.
+
 ## Rejected
 
 | what | Lua batch | radbin | sqlite3 | shell | why |
@@ -88,9 +138,13 @@ in the Lua batch 971 of 2,096 texts and 847 of 1,859 plans are taken.
 | up to eight macros for one token replaced at once, with gathers and an expand, instead of one by one | 0.943 | 0.964 | 0.988 | 0.994 | 10,000 mispredictions fewer on sqlite3, but 0.95 M instructions more; one by one gave 0.938, 0.957, 0.989 and 0.992 |
 | blocks of 2,048 tokens whose macros are all looked up first, 16 at a time, and merged into the text with expands; then only the longer ones are visited (four variants) | 0.893 | 0.957 | 0.986 | - | 30% fewer mispredictions in the loop, but about 130 more instructions for each 64 tokens; without it 0.892, 0.946 and 0.983. raddbg gained from the pairs only, which are kept (step 5) |
 | one comparison for a fast entry's kind and version, instead of two branches | 0.893 | 0.946 | 0.983 | - | the mispredictions only move to the next branch |
+| fast entries and plain calls in arguments, too (`wf_pp_expand_range_soa`) | 0.873 | 0.941 | 0.981 | - | 0.8 M instructions fewer, but as many L1I misses more: 0.872, 0.941 and 0.980 without it |
+| the general executor's questions skipped for a call whose plan is made | 0.869 | 0.940 | 0.977 | 0.980 | nothing on five corpora |
+| the words of a `##` chain put together in one register and interned once | 0.870 | 0.942 | 0.979 | - | 0.4 M instructions more in radbin: chains are short |
+| plans for texts that call a parameter with macros around it, instead of the old compiler | 0.870 | 0.940 | 0.978 | - | takes nothing off `wf_pp_`, and is one more rule |
 
 ## Tools
 
 `macros/mfuzz.c` compares two builds on random programs, `macros/hook.py` makes a build that prints each token behind expansion, and
 `macros/judge.py` asks clang about a difference. hook.py puts B's mistakes above right, so that they aren't found again and again.
-`macros/classify.py` sorts a run's differences, and `macros/red.py` and `macros/redb.py` make a program or a batch small.
+Its COUNT is the number of programs of all jobs together. `macros/classify.py` sorts a run's differences, and `macros/red.py` and `macros/redb.py` make a program or a batch small.

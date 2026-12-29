@@ -26,8 +26,8 @@ int pp_hidden_paste(int v);
 int pp_name_before_paste(int v);
 int pp_counted_paste(void);
 int pp_grouped(void);
-extern const int pp_handed[], pp_rescanned[];
-extern const unsigned pp_handed_count, pp_rescanned_count;
+extern const int pp_spelled[], pp_handed[], pp_rescanned[];
+extern const unsigned pp_spelled_count, pp_handed_count, pp_rescanned_count;
 extern const char pp_plan_before[], pp_plan_after[], pp_plan_next[], pp_plan_blanks[], pp_plan_blanks_again[];
 
 int main(void)
@@ -51,6 +51,10 @@ int main(void)
            pp_compose_soa(7));
     printf("%d %d %d\n%s\n%s\n%s\n%s\n%s\n", pp_joined_before(), pp_joined_after(), pp_plan_sum(), pp_plan_before, pp_plan_after,
            pp_plan_next, pp_plan_blanks, pp_plan_blanks_again);
+    for (unsigned i = 0u; i < pp_spelled_count; i += 1u)
+    {
+        printf("%d ", pp_spelled[i]);
+    }
     printf("%d ", pp_grouped());
     for (unsigned i = 0u; i < pp_handed_count; i += 1u)
     {

@@ -448,7 +448,7 @@ int main(int argc, char** argv)
 {
     if (argc < 5)
     {
-        fprintf(stderr, "usage: mfuzz BASE NEW FIRST COUNT [JOBS] [batch]\n");
+        fprintf(stderr, "usage: mfuzz BASE NEW FIRST COUNT [JOBS] [batch]; the JOBS share the COUNT programs\n");
         return 2;
     }
     const char* const base = realpath(argv[1], NULL);
@@ -492,6 +492,7 @@ int main(int argc, char** argv)
             }
             wild = one_in(6);
             whole = batch;
+            const bool strict = one_in(4); // take the files as they come
             char paths[FILES][16];
             char* files[FILES];
             const int n = batch ? FILES : 1;
@@ -512,25 +513,33 @@ int main(int argc, char** argv)
             memcpy(shared, macros, sizeof(shared));
             for (int i = 0; i < n; i += 1)
             {
-                used = 0;
-                memcpy(macros, shared, sizeof(shared));
-                if (batch)
+                // One bad file makes the whole batch fail, and then only the messages are compared. So most batches have files that BASE takes.
+                int tries = batch && !strict ? 16 : 1;
+                bool again;
+                do
                 {
-                    put("%s", one_in(3) ? "#include \"h2.h\"\n#include \"h1.h\"\n" : "#include \"h1.h\"\n#include \"h2.h\"\n");
-                }
-                definitions(batch ? 9 : 0, MACROS);
-                if (one_in(2))
-                {
-                    // Each once by itself: later plans are then made of kept ones.
-                    for (int m = 0; m < MACROS; m += 1)
+                    used = 0;
+                    memcpy(macros, shared, sizeof(shared));
+                    if (batch)
                     {
-                        put("%s%s ;\n", macros[m].name, macros[m].params < 0 ? "" : macros[m].params < 2 ? "(k)" : macros[m].params == 2 ? "(k, 1)" : macros[m].params == 3 ? "(k,1,l)" : "(k,,1,l)");
+                        put("%s", one_in(3) ? "#include \"h2.h\"\n#include \"h1.h\"\n" : "#include \"h1.h\"\n#include \"h2.h\"\n");
                     }
-                }
-                uses(0, 6 + (int)rnd(14));
-                snprintf(paths[i], sizeof(paths[i]), "p%d.c", i);
-                files[i] = paths[i];
-                save(paths[i]);
+                    definitions(batch ? 9 : 0, MACROS);
+                    if (one_in(2))
+                    {
+                        // Each once by itself: later plans are then made of kept ones.
+                        for (int m = 0; m < MACROS; m += 1)
+                        {
+                            put("%s%s ;\n", macros[m].name, macros[m].params < 0 ? "" : macros[m].params < 2 ? "(k)" : macros[m].params == 2 ? "(k, 1)" : macros[m].params == 3 ? "(k,1,l)" : "(k,,1,l)");
+                        }
+                    }
+                    uses(0, 6 + (int)rnd(14));
+                    snprintf(paths[i], sizeof(paths[i]), "p%d.c", i);
+                    files[i] = paths[i];
+                    save(paths[i]);
+                    tries -= 1;
+                    again = tries > 0 && run(base, files + i, 1, "alone.txt") != 0;
+                } while (again);
             }
             const int sa = run(base, files, n, "a.txt");
             const int sb = run(head, files, n, "b.txt");
@@ -556,7 +565,7 @@ int main(int argc, char** argv)
                 differ += 1;
                 char keep[160];
                 snprintf(keep, sizeof(keep), "cp -r . %s/bad%llu", root, (unsigned long long)seed);
-                if (differ <= 3 && system(keep) == 0)
+                if (differ <= 200 && system(keep) == 0) // all of them, so that each can be looked at
                 {
                     printf("DIFFER seed %llu: %s/bad%llu (exit %d and %d)\n", (unsigned long long)seed, root, (unsigned long long)seed, sa, sb);
                 }

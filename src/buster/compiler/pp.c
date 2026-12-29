@@ -20458,7 +20458,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
         const uint32_t reads = mode == 7u ? tmpl->exp_pmask : 0u;
         uint16_t starts[16]; // where an argument whose macros are replaced has been written
         uint16_t ends[16];
-        uint32_t seen = 0u;
+        uint32_t seen = 0u; // the arguments that have been written so: a string of one isn't
         uint32_t from = 0u;
         for (uint32_t block = 0u; block < text_n && p->ok; block += 64u)
         {
@@ -20485,7 +20485,6 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                     // Only a parameter is the same behind the replacement of its macros.
                     p->ok &= (how & BUSTER_WF_PP_PARAM_STR) != 0u || (arg_end - arg == 1u && eng->pp_tok_kind[p->text + arg] == WF_TOK_PP_PARAM);
                     wf_pp_plan_string(p, arg, arg_end, how);
-                    seen |= (how & BUSTER_WF_PP_PARAM_STR) != 0u ? 0u : 1u << param;
                 }
                 else if ((how & BUSTER_WF_PP_PARAM_RAW) != 0u)
                 {
@@ -21122,6 +21121,12 @@ static uint32_t wf_pp_phase2_case_e_cold(
         else if (si != 0u && kinds[ti] == WF_TOK_MACRO_IDENT && ti + 1u < count && kinds[ti + 1u] == WF_TOK_LPAREN && wf_pp_token_has_place(eng, kinds[ti + 1u], datas[ti + 1u]))
         {
             soff = datas[ti + 1u]; // a call is where its `(` is
+        }
+        else if (si != 0u && kinds[ti] == WF_TOK_MACRO_IDENT)
+        {
+            // It can stand on a later line than the name that the segment begins with, and lead to a __LINE__ that nothing knows of yet.
+            const uint32_t place = wf_pp_name_place_cold(eng, kinds, datas, ti, count, last_soff);
+            soff = place != UINT32_MAX ? place : soff;
         }
 #endif
 #if BUSTER_WF_CXX

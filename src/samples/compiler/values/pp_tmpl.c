@@ -65,6 +65,15 @@ int pp_dyn_paste(void)
     return sum + base;
 }
 
+// A string of a parameter whose macros an outer call has replaced, and the same parameter as it is behind the string.
+// Once the second was copied from an unset place of the stack, so further down it came out right by chance.
+#define PP_SPELLED(a, b, c, d) sizeof(#d) * 100 + d, sizeof(#b) * 100 + b, sizeof(#a) * 100 + (a), sizeof(#c) + c + c
+#define PP_SPELLED_BY(a, b, c, d) PP_SPELLED(a, b, c, d)
+#define PP_SPELLED_BY_BOTH(a, b, c, d) PP_SPELLED_BY(a, b, c, d)
+
+const int pp_spelled[] = { PP_SPELLED_BY_BOTH(1 + 2 * 3, 1234, (5 - 6), 78) };
+const unsigned pp_spelled_count = sizeof(pp_spelled) / sizeof(pp_spelled[0]);
+
 // 4. Tag-8 1-param and 2-param fast patcher: plain args, Tag-2/3 macro args, comma guard, float arg.
 #define PP_FIVE 5
 #define PP_SIX_A PP_FIVE
@@ -743,6 +752,17 @@ enum
 #define PP_H_PART_AGAIN(x) (PP_H_PART(x) + 5)
 // An empty parameter beside other tokens leaves them to the paste.
 #define PP_H_PREFIXED(p) PP_H_CAT(pp_h_, p value)
+// A name behind that of a function-like macro, on the next line, leads to a __LINE__ for the first time.
+#define PP_H_NO_CALL(x) x
+#define PP_H_PLACED = PP_H_PLACE
+#define PP_H_PLACE __LINE__
+
+enum
+{
+    PP_H_NO_CALL
+    PP_H_PLACED,
+    PP_H_PLACE_BEHIND = __LINE__,
+};
 
 const int pp_handed[] = {
     PP_H_HAS_COMMA(int),
@@ -788,6 +808,7 @@ const int pp_handed[] = {
     PP_H_HAS_COMMA(later),
 #undef PP_H_COMMA_int
     PP_H_HAS_COMMA(int),
+    PP_H_PLACE_BEHIND - PP_H_NO_CALL,
 };
 const unsigned pp_handed_count = sizeof(pp_handed) / sizeof(pp_handed[0]);
 
