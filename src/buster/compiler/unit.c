@@ -153,7 +153,30 @@ static bool wf_grow_ident_tables_cold(WfEngine* eng)
 {
     bool ok = false;
     const uint32_t old_cap = eng->ident_cap;
-    if (old_cap < BUSTER_WF_MAX_IDENTS)
+    if (BUSTER_UNLIKELY(eng->pipe_ident_bounds != NULL))
+    {
+        // Claim the next slab of ordinary identifier slots strictly below synth_top (lock-free, TSan-clean #6927).
+        uint64_t cur = __atomic_load_n(eng->pipe_ident_bounds, __ATOMIC_ACQUIRE);
+        for (;;)
+        {
+            const uint32_t fe_lim = (uint32_t)cur;
+            const uint32_t syn_top = (uint32_t)(cur >> 32);
+            const uint32_t avail = syn_top > fe_lim ? (syn_top - fe_lim) : 0u;
+            if (avail == 0u)
+            {
+                break;
+            }
+            const uint32_t step = avail < 1024u ? avail : 1024u;
+            const uint64_t next = ((uint64_t)syn_top << 32) | (uint64_t)(fe_lim + step);
+            if (__atomic_compare_exchange_n(eng->pipe_ident_bounds, &cur, next, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            {
+                eng->ident_cap = fe_lim + step;
+                ok = true;
+                break;
+            }
+        }
+    }
+    else if (old_cap < BUSTER_WF_MAX_IDENTS)
     {
         uint32_t ncap = old_cap * 2u;
         if (ncap > BUSTER_WF_MAX_IDENTS || ncap < old_cap)
@@ -1830,6 +1853,10 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
         eng->fn_target_bits = NULL;
     }
+    if (eng->overloads != NULL)
+    {
+        wf_overload_destroy_cold(eng);
+    }
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));
@@ -2486,6 +2513,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->fn_target_max = 0u;
     }
     eng->cur_fn_target_bits = 0u;
+    if (BUSTER_UNLIKELY(eng->has_overloads))
+    {
+        wf_overload_reset_cold(eng);
+    }
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
@@ -2558,6 +2589,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_local_align = 0u;
     eng->decl_is_tls = false;
     eng->stream_init.active = false;
+    eng->stream_init.state = WF_STREAM_NONE;
+    eng->stream_init_lead = 0u;
     eng->sym_count = 1u;
     eng->local_sym_count = 0u;
     eng->reloc_count = 0u;
@@ -4244,6 +4277,7 @@ struct WfPipe
     uint32_t chunk_target;
     uint32_t init_defer_n;
     bool timed;
+    uint64_t ident_bounds __attribute__((aligned(64)));
     WfPipeSlot slots[BUSTER_WF_PIPE_SLOTS];
     uint8_t* fe_alt_kind;
     uint32_t* fe_alt_data;
@@ -4718,8 +4752,15 @@ static bool wf_compile_memory_pipe_cold(
         pipe->fe_tile.semi_mask = pipe->fe_tile.backing.semis;
         pipe->fe_tile.top_end_mask = pipe->fe_tile.backing.ends;
 
+        const uint32_t syn0 = (eng->has_overloads && eng->ov_synth_top != 0u) ? eng->ov_synth_top : BUSTER_WF_MAX_IDENTS;
+        const uint32_t init_fe_lim = eng->ident_count + 1024u < syn0 ? eng->ident_count + 1024u : syn0;
+        pipe->ident_bounds = ((uint64_t)syn0 << 32) | (uint64_t)init_fe_lim;
+
         pipe->fe_eng = *eng;
         pipe->fe_eng.tile = &pipe->fe_tile;
+        pipe->fe_eng.ident_cap = init_fe_lim;
+        pipe->fe_eng.pipe_ident_bounds = &pipe->ident_bounds;
+        eng->pipe_ident_bounds = &pipe->ident_bounds;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
         {
             uint32_t dw = 0u;
@@ -4739,6 +4780,7 @@ static bool wf_compile_memory_pipe_cold(
         pthread_t fe_tid;
         if (pthread_create(&fe_tid, NULL, wf_pipe_fe_thread, pipe) != 0)
         {
+            eng->pipe_ident_bounds = NULL;
             (void)munmap(pipe, pipe_bytes);
             result = false;
         }
@@ -4767,6 +4809,10 @@ static bool wf_compile_memory_pipe_cold(
                     eng->f64_count = s->f64_count;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
+                    if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
+                    {
+                        wf_fail_cold(eng, "identifier table capacity exceeded");
+                    }
                     if (s->failed)
                     {
                         eng->failed = true;
@@ -4857,6 +4903,10 @@ static bool wf_compile_memory_pipe_cold(
                     eng->f64_count = s->f64_count;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
+                    if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
+                    {
+                        wf_fail_cold(eng, "identifier table capacity exceeded");
+                    }
                     if (s->failed)
                     {
                         eng->failed = true;
@@ -4957,6 +5007,7 @@ static bool wf_compile_memory_pipe_cold(
             }
             (void)pthread_join(fe_tid, NULL);
             eng->pipe_active = false;
+            eng->pipe_ident_bounds = NULL;
             wf_pipe_sync_fe_back(eng, &pipe->fe_eng);
             (void)munmap(pipe, pipe_bytes);
             result = true;
@@ -6008,7 +6059,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
             }
             const uint32_t ty = wf_val_type(b);
             const uint32_t sig = wf_bind_fn_call_sig(b);
-            const uint32_t aux = kind == WF_SYM_FUNC ? (sig < BUSTER_WF_FUNC_NO_PARAMS_SIG ? sig : 0u) : eng->ident_sym_idx[id];
+            const uint32_t aux = kind == WF_SYM_FUNC ? (sig < BUSTER_WF_FUNC_OVERLOAD_SIG ? sig : 0u) : eng->ident_sym_idx[id];
             const int64_t val = wf_bind_is_imm(b) ? (int64_t)wf_val_disp(b) : 0;
             rec->syms[rec->sym_count++] = (WfRecSym){
                 .unit_id = uid,

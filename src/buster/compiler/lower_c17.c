@@ -3175,6 +3175,13 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
+    if (BUSTER_UNLIKELY(wf_val_is_ov(src)))
+    {
+        const WfType ov_target = (dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u
+                                     ? (WfType){ 0u, 0u }
+                                     : wf_type_make(dst_ty, 0u);
+        src = wf_ov_emit_addr_cold(eng, wf_ov_val_id(src), ov_target, dst_reg);
+    }
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
     WfConst src_c;
     const bool src_known = wf_const_val_may_track(eng, src) && wf_const_val_lookup_cold(eng, src, &src_c);
@@ -3556,6 +3563,7 @@ enum WfAttrKind
     WF_ATTR_TARGET,
     WF_ATTR_TARGET_CLONES,
     WF_ATTR_TRANSPARENT_UNION,
+    WF_ATTR_UNAVAILABLE,
     WF_ATTR_USED,
     WF_ATTR_VECTOR_SIZE,
     WF_ATTR_VECTORCALL,
@@ -3621,6 +3629,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[2] == 's' && memcmp(name, "__section__", 11u) == 0) ? (uint32_t)WF_ATTR_SECTION : kind;
             kind = (name[2] == 'w' && memcmp(name, "__weakref__", 11u) == 0) ? (uint32_t)WF_ATTR_WEAKREF : kind;
             kind = (name[0] == 'c' && memcmp(name, "constructor", 11u) == 0) ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
+            kind = (name[0] == 'u' && memcmp(name, "unavailable", 11u) == 0) ? (uint32_t)WF_ATTR_UNAVAILABLE : kind;
             kind = (name[0] == 'v' && memcmp(name, "vector_size", 11u) == 0) ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
             break;
         case 12u:
@@ -3645,6 +3654,7 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             break;
         case 15u:
             kind = (name[2] == 'c' && memcmp(name, "__constructor__", 15u) == 0) ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
+            kind = (name[2] == 'u' && memcmp(name, "__unavailable__", 15u) == 0) ? (uint32_t)WF_ATTR_UNAVAILABLE : kind;
             kind = (name[2] == 'v' && memcmp(name, "__vector_size__", 15u) == 0) ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
             kind = (name[0] == 'e' && memcmp(name, "ext_vector_type", 15u) == 0) ? (uint32_t)WF_ATTR_EXT_VECTOR_TYPE : kind;
             break;
@@ -4039,9 +4049,31 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
             }
         }
     }
+    else if (kind == WF_ATTR_OVERLOADABLE)
+    {
+        if (has_args)
+        {
+            wf_fail_cold(eng, "'overloadable' attribute takes no arguments");
+        }
+        else
+        {
+            eng->decl_link_attrs |= BUSTER_WF_LINK_OVERLOADABLE;
+        }
+    }
+    else if (kind == WF_ATTR_UNAVAILABLE)
+    {
+        if (has_args && wf_attr_str_arg_cold(eng, args, args_end) == 0u)
+        {
+            wf_fail_cold(eng, "'unavailable' attribute requires a string");
+        }
+        else
+        {
+            eng->decl_link_attrs |= BUSTER_WF_LINK_UNAVAILABLE;
+        }
+    }
     // regparm, stdcall, fastcall and thiscall do nothing on x86-64, as clang has them.
     else if (kind == WF_ATTR_MS_ABI || kind == WF_ATTR_VECTORCALL || kind == WF_ATTR_NAKED ||
-             kind == WF_ATTR_OVERLOADABLE || kind == WF_ATTR_WEAKREF ||
+             kind == WF_ATTR_WEAKREF ||
              kind == WF_ATTR_INTERRUPT || kind == WF_ATTR_MS_STRUCT ||
              kind == WF_ATTR_TARGET_CLONES || kind == WF_ATTR_NO_CALLER_SAVED_REGISTERS ||
              kind == WF_ATTR_PRESERVE_MOST || kind == WF_ATTR_PRESERVE_ALL ||
@@ -8531,8 +8563,13 @@ static uint32_t wf_sysv_struct_info_cold(WfEngine* eng, uint32_t ty, uint32_t* o
 
 BUSTER_WF_COLD_END
 static WfVal wf_call_full_cast_arg_cold(
-    WfEngine* eng, WfVal av, uint32_t aty, bool has_param_ty, uint32_t pty, bool known_nonvar_gp, uint32_t* out_aty)
+    WfEngine* eng, WfVal av, uint32_t aty, bool has_param_ty, uint32_t pty, WfType param_full, bool known_nonvar_gp, uint32_t* out_aty)
 {
+    if (BUSTER_UNLIKELY(wf_val_is_ov(av)))
+    {
+        av = wf_ov_emit_addr_cold(eng, wf_ov_val_id(av), has_param_ty ? param_full : (WfType){ 0u, 0u }, WF_REG_RAX);
+        aty = wf_ty_strip_bitfield(wf_val_type(av));
+    }
     if (has_param_ty)
     {
         const bool p_st = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
@@ -8876,6 +8913,9 @@ static WfVal wf_emit_call_full_cold(
             wf_fail_cold(eng, "called object is not a function or function pointer");
         }
         uint32_t sig_idx = !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC ? wf_bind_fn_sig(fb) : 0u;
+        const bool plain_sig = !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC && wf_bind_fn_has_plain_sig(fb);
+        const uint32_t plain_off = plain_sig ? wf_bind_fn_plain_off(fb) : 0u;
+        const uint32_t plain_np = plain_sig ? wf_bind_fn_plain_nparams(fb) : 0u;
         uint32_t fn_ret_ty = 0u;
         const bool fn_ret_ok = is_indirect && wf_ty_fnptr_desc_get(eng, cal_ty, &fn_ret_ty);
         if (fn_ret_ok)
@@ -8988,8 +9028,11 @@ static WfVal wf_emit_call_full_cold(
             const uint32_t ae = cuts[a + 1u];
             const bool single_tok = (ae == as + 1u);
             const uint8_t k0 = single_tok ? kinds[as] : 0u;
-            const bool has_param_ty = (sig != NULL && a < sig->nparams);
-            const uint32_t pty = has_param_ty ? wf_fn_sig_param_type(eng, sig, a) : 0u;
+            const bool has_param_ty = (sig != NULL && a < sig->nparams) || (plain_sig && a < plain_np);
+            const uint32_t pword = (sig != NULL && a < sig->nparams)
+                                       ? wf_fn_sig_param_word(eng, sig, a)
+                                       : ((plain_sig && a < plain_np) ? eng->fn_sig_ext_words[plain_off + a] : 0u);
+            const uint32_t pty = has_param_ty ? wf_param_word_type(eng, pword) : 0u;
             const bool pty_plain_gp =
                 !has_param_ty ||
                 (((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_ARRAY)) == 0u) &&
@@ -9053,7 +9096,8 @@ static WfVal wf_emit_call_full_cold(
                 (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) ||
                                                   ((aty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))))
             {
-                av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, known_nonvar_gp, &aty);
+                const WfType param_full = has_param_ty ? wf_param_word_full(eng, pword) : (WfType){ 0u, 0u };
+                av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, param_full, known_nonvar_gp, &aty);
             }
 
             const bool is_ld = wf_ty_is_ldouble(aty);
@@ -10542,6 +10586,8 @@ static uint32_t wf_fail_file_scope_asm_cold(WfEngine* eng, uint32_t p, uint32_t 
     return p;
 }
 
+#include <buster/compiler/lower_asm.c>
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t body_end)
 {
@@ -10613,6 +10659,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
         uint32_t leaf_src = 0u;
         uint32_t sub_src = 0u;
         uint32_t sec = 0u; // 0=template, 1=outputs, 2=inputs, 3=clobbers
+        uint32_t clob_s = end_p;
         while (q < end_p)
         {
             if (kinds[q] == WF_TOK_COLON && pdepths[q] == pd)
@@ -10620,6 +10667,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                 sec += 1u;
                 bad = bad || sec > 3u;
                 q += 1u;
+                if (sec == 3u)
+                {
+                    clob_s = q;
+                }
                 continue;
             }
             if (sec == 1u || sec == 2u)
@@ -10628,6 +10679,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
                 if (kinds[q] == WF_TOK_LBRACKET)
                 {
                     name_id = q + 2u < end_p && kinds[q + 1u] == WF_TOK_IDENT && kinds[q + 2u] == WF_TOK_RBRACKET ? tile->data[q + 1u] : 0u;
+                    bad = bad || name_id == 0u;
                     while (q < end_p && kinds[q] != WF_TOK_RBRACKET)
                     {
                         q += 1u;
@@ -11100,6 +11152,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             {
                 wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
             }
+        }
+        else if (wf_lower_ext_asm_cold(eng, (const char*)tmpl_raw, tlen, ops, n_outs, n_ops, clob_s, end_p))
+        {
+            // Handled as extended GNU inline assembly (#6802/#6803).
         }
         else
         {
