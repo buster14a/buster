@@ -77,6 +77,7 @@ values/asm_atomics	opt	plain_ctz	differs	what bsf and bsr leave of a zero, which
 values/asm_atomics	opt	plain_ctz_int	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_clz	differs	what bsf and bsr leave of a zero, which is open
 values/asm_atomics	opt	plain_log2	differs	what bsf and bsr leave of a zero, which is open
+values/atomic_builtin_args	both	aba_eval_args_1_to_8	differs	a runtime memory-order store uses xchg as seq_cst, while clang branches on the order and uses plain mov for relaxed
 values/atomic_exact	both	-	refused	clang refuses the += of an atomic pointer that ours take
 values/atomic_members	both	again_*320	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
 values/atomic_objects	both	update_*87	differs	clang writes an atomic pointer's step as a compare and exchange that is tried until it works, and ours as one locked addition
@@ -124,7 +125,6 @@ values/transparent_union	opt	floats	differs	clang converts a number to a transpa
 values/union_cast	both	uc_mix	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
 values/union_cast	both	uc_return_big	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing
 values/union_cast	cc	uc_take_big	order	a parameter in memory is read behind the stores to the callee's own frame, which lies below it
-values/vector_cast	both	symbol table	differs	clang converts constants to binary128 when it compiles, and our code when it runs
 values/volatile_unused	cc	vu_address	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_array_name	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile
 values/volatile_unused	cc	vu_cast_plain_members	differs	nobody uses the value, and clang's code leaves out the read of the pointer, which isn't volatile

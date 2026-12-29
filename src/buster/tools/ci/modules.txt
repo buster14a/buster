@@ -187,7 +187,7 @@ hooks compiler     opt_state cxx_state optimizer cxx
 # The compiler's definitions that stand in another module's file today. A line goes when they have moved.
 # What stands in the shared header today and belongs to one module. What WfEngine holds by value has to stay in front of it, with
 # fields that belong to their owner.
-moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_* wf_tags_known WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
+moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_* wf_tags_known wf_si_is_lazy WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
                    BUSTER_WF_LAST_PLAIN_KW wf_param_* BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_COUNT_NONE BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN \
                    BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \

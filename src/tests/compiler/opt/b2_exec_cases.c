@@ -706,6 +706,115 @@ static void b2x_gen_memory(B2xGen* g)
     b2x_def(g, B2X_ANY, "frame_end_call", "i64", "i64",
             "  %1:ptr = alloca size 8 align 8\n  %2:ptr = alloca size 16 align 8\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n  store %1, %0 align 8 alias 0\n"
             "  %5:i64 = call @h_apart(%4, %2)\n  %6:i64 = load %1 align 8 alias 0\n  %7:i64 = xor %5, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    // Ranked frame with >= 6 static locals (> 80 bytes) and frame-to-frame copies (#6314).
+    b2x_def(g, B2X_ANY, "frame_rank", "i64", "i64",
+            "  %1:ptr = alloca size 160 align 16\n  %2:ptr = alloca size 8 align 8\n  %3:ptr = alloca size 9 align 16\n"
+            "  %4:ptr = alloca size 8 align 8\n  %5:ptr = alloca size 32 align 8\n  %6:ptr = alloca size 8 align 8\n"
+            "  %7:i64 = iconst 8\n  %8:i64 = iconst 16\n  %9:i64 = iconst 24\n  %10:i64 = iconst 32\n"
+            "  %11:i64 = iconst 11\n  %12:i64 = iconst 23\n  %13:i64 = iconst 37\n  %14:i64 = iconst 53\n  %15:i64 = iconst 71\n"
+            "  %16:i64 = add %0, %11\n  %17:i64 = add %0, %12\n  %18:i64 = add %0, %13\n  %19:i64 = add %0, %14\n  %20:i64 = add %0, %15\n"
+            "  %21:ptr = ptradd %1, %7\n  %22:ptr = ptradd %1, %8\n  %23:ptr = ptradd %1, %9\n  %24:ptr = ptradd %1, %10\n"
+            "  store %1, %16 align 8 alias 0\n  store %21, %17 align 8 alias 0\n  store %22, %18 align 8 alias 0\n"
+            "  store %23, %19 align 8 alias 0\n  store %24, %20 align 8 alias 0\n"
+            "  memcpy %3, %1, %7\n  memcpy %6, %21, %7\n  memcpy %2, %22, %7\n  memcpy %4, %23, %7\n  memcpy %5, %24, %7\n"
+            "  %25:i64 = load %6 align 8 alias 0\n  %26:i64 = load %6 align 8 alias 0\n  %27:i64 = load %2 align 8 alias 0\n"
+            "  %28:i64 = load %4 align 8 alias 0\n  %29:i64 = load %3 align 8 alias 0\n  %30:i64 = load %5 align 8 alias 0\n"
+            "  %31:i64 = add %25, %26\n  %32:i64 = shl %31, %7\n  %33:i64 = add %32, %27\n"
+            "  %34:i64 = xor %33, %28\n  %35:i64 = add %34, %29\n  %36:i64 = xor %35, %30\n  ret %36\n", BUSTER_B2X_ARGS(""));
+    // Ranked frames across boundary local counts (5, 6, 16, 17, 64, 256, 257) and shapes (align 8/16, mixed, dyn, dead).
+    {
+        static const uint32_t counts[] = { 5u, 6u, 16u, 17u, 64u, 256u, 257u };
+        static const uint32_t sizes[] = { 1u, 7u, 8u, 9u, 15u, 16u, 17u, 24u, 32u, 64u, 96u, 128u, 129u, 160u };
+        uint32_t fseed = 6314u;
+        for (uint32_t ci = 0u; ci < sizeof(counts) / sizeof(counts[0]); ci += 1u)
+        {
+            const uint32_t n = counts[ci];
+            for (uint32_t shape = 0u; shape < 3u; shape += 1u)
+            {
+                char name[64];
+                snprintf(name, sizeof(name), "frame_rank_%u_%u", n, shape);
+                b2x_def(g, B2X_FEW, name, "i64", "i64", "", BUSTER_B2X_ARGS(""));
+                g->used -= 2u;
+                uint32_t sz[257];
+                for (uint32_t i = 0u; i < n; i += 1u)
+                {
+                    fseed = fseed * UINT32_C(1664525) + UINT32_C(1013904223);
+                    const uint32_t pick = (fseed >> 8) % (sizeof(sizes) / sizeof(sizes[0]));
+                    sz[i] = shape == 0u ? (i == 0u ? 160u : 8u) : shape == 1u ? (8u + (i & 1u) * 8u) : sizes[pick];
+                    fseed = fseed * UINT32_C(1664525) + UINT32_C(1013904223);
+                    const uint32_t al = shape == 0u ? 8u : shape == 1u ? 16u : (1u << ((fseed >> 8) % 5u));
+                    b2x_put(g, "  %%%u:ptr = alloca size %u align %u\n", 1u + i, sz[i], al);
+                    if (shape == 2u && (i % 7u) == 3u)
+                    {
+                        b2x_put(g, "  %%%u:ptr = alloca size 40 align 16\n", 400u + i);
+                    }
+                }
+                if (shape == 1u && n == 16u)
+                {
+                    b2x_put(g, "  %%800:i64 = iconst 48\n  %%801:ptr = alloca dyn %%800 size 0 align 16\n  store %%801, %%0 align 8 alias 0\n");
+                }
+                b2x_put(g, "  %%990:i8 = trunc %%0\n  %%991:i8 = add %%990, %%990\n  %%992:i8 = add %%991, %%990\n"
+                           "  %%993:i8 = add %%992, %%991\n  %%994:i8 = add %%993, %%991\n  %%995:i8 = iconst 1\n"
+                           "  %%996:i8 = add %%993, %%995\n  %%997:i8 = iconst 3\n  %%998:i8 = add %%994, %%997\n");
+                for (uint32_t i = 0u; i < n; i += 1u)
+                {
+                    const uint32_t j = 1000u + 10u * i;
+                    if (i < 256u)
+                    {
+                        b2x_put(g, "  %%%u:i8 = iconst %u\n  %%%u:i8 = xor %%990, %%%u\n  store %%%u, %%%u align 1 alias 0\n",
+                                j, i, j + 1u, j, i + 1u, j + 1u);
+                    }
+                    else
+                    {
+                        b2x_put(g, "  store %%%u, %%996 align 1 alias 0\n", i + 1u);
+                    }
+                    if (sz[i] > 1u)
+                    {
+                        b2x_put(g, "  %%%u:i64 = iconst %u\n  %%%u:ptr = ptradd %%%u, %%%u\n",
+                                j + 2u, sz[i] - 1u, j + 3u, i + 1u, j + 2u);
+                        if (i < 256u)
+                        {
+                            b2x_put(g, "  %%%u:i8 = iconst %u\n  %%%u:i8 = xor %%992, %%%u\n  store %%%u, %%%u align 1 alias 0\n",
+                                    j + 4u, (i ^ 0xA5u) & 255u, j + 5u, j + 4u, j + 3u, j + 5u);
+                        }
+                        else
+                        {
+                            b2x_put(g, "  store %%%u, %%998 align 1 alias 0\n", j + 3u);
+                        }
+                    }
+                }
+                uint32_t prev = 0u;
+                for (uint32_t i = 0u; i < n; i += 1u)
+                {
+                    const uint32_t j = 5000u + 10u * i;
+                    const uint32_t k = n - i - 1u;
+                    b2x_put(g, "  %%%u:i8 = load %%%u align 1 alias 0\n  %%%u:i64 = zext %%%u\n  %%%u:i64 = add %%%u, %%%u\n",
+                            j, k + 1u, j + 2u, j, j + 4u, prev, j + 2u);
+                    prev = j + 4u;
+                    if (sz[k] > 1u)
+                    {
+                        b2x_put(g, "  %%%u:i8 = load %%%u align 1 alias 0\n  %%%u:i64 = zext %%%u\n  %%%u:i64 = xor %%%u, %%%u\n",
+                                j + 1u, 1003u + 10u * k, j + 3u, j + 1u, j + 5u, prev, j + 3u);
+                        prev = j + 5u;
+                    }
+                }
+                if (shape == 1u && n == 16u)
+                {
+                    b2x_put(g, "  %%8500:i64 = load %%801 align 8 alias 0\n  %%8501:i64 = xor %%%u, %%8500\n", prev);
+                    prev = 8501u;
+                }
+                for (uint32_t r = 0u; r < 6u; r += 1u)
+                {
+                    const uint32_t j = 9000u + 3u * r;
+                    const uint32_t k = r < 2u ? n : (n >= 256u && r < 4u) ? 256u : 1u + (r % n);
+                    b2x_put(g, "  %%%u:i8 = load %%%u align 1 alias 0\n  %%%u:i64 = zext %%%u\n  %%%u:i64 = add %%%u, %%%u\n",
+                            j, k, j + 1u, j, j + 2u, prev, j + 1u);
+                    prev = j + 2u;
+                }
+                b2x_put(g, "  ret %%%u\n}\n", prev);
+            }
+        }
+    }
     // A vector that starts eight bytes in front of a local, in the one below it, with a mask of the lanes inside.
     g->isa = ", x86-64-v4";
     b2x_def(g, B2X_ANY, "frame_front_masked", "i64", "i64",
