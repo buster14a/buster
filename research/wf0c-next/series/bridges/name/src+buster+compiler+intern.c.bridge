@@ -1036,17 +1036,7 @@ static uint64_t wf_t1s_intern_8_slow_cold(WfEngine* restrict eng, uint32_t len, 
                 }
                 if (!exhausted)
                 {
-                    if (ew == 0u)
-                    {
-                        if (eng->t1s_dirty_count < 2048u && sidx <= 65535u)
-                        {
-                            eng->t1s_dirty_sets[eng->t1s_dirty_count++] = (uint16_t)sidx;
-                        }
-                        else
-                        {
-                            eng->t1s_dirty_count = 2049u;
-                        }
-                    }
+                    wf_note_t1s_set(eng, sidx, ew == 0u);
                     st->k[ew] = kstore;
                     st->dk[ew] = (uint64_t)id | ((uint64_t)kd << 32) | ((uint64_t)len << 40);
                     eng->t1s_used += 1u;

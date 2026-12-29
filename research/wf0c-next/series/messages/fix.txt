@@ -4,17 +4,20 @@ Wavefront: three mistakes in directives and headers
   conditions gave a `!` to the comparison or the sum behind it, where C gives
   it to the operand alone (C17 6.5.3). It reads an operand behind a `!` by
   itself now, and leaves a comparison or a sum that follows to the evaluator
-  that has C's precedence.
+  that has C's precedence. Fixture: values/condition_groups.c.
 - `#define A "//" /* a comment that goes on` left the comment's next lines in
   the text. The search for a comment that a directive's line leaves open took
   the `//` in the string for the line's end. It asks for quotes before a `//`
-  now.
+  now. Fixture: values/splice_comment.c.
 - A header without a guard that includes itself by `#include <x.h>` was entered
   again from the header cache without a look at how deep the includes are. The
   64th level wrote behind the include stack, over the engine: a crash, or a
   message about something else. The check stands where a cached header is
   entered. 63 levels compile as before, and 64 are refused with "include
-  nesting depth exceeded".
+  nesting depth exceeded". Fixture: wf_dr_nesting in the `driver` suite, with a
+  header that includes itself in each of three spellings; it crashed with the
+  second.
 
-The `driver` fixture wf_dr_nesting has a header that includes itself in each of
-three spellings; it crashed with the second.
+condition_groups.c also has names of directives in a skipped group that begin
+like `#else` and go on for 34 to 38 letters. main reads them right; the reader
+of directives that comes with a later commit has to, too.
