@@ -2665,7 +2665,8 @@ static void wf_promote_heavy_unity_cold(WfEngine* eng)
         }
         const uintptr_t ds_lo = (uintptr_t)eng->dense_slab.base;
         const uintptr_t b2_ptr = (uintptr_t)eng->ident_ty_extra;
-        if (c_incs >= 56u && b2_ptr >= ds_lo && b2_ptr < ds_lo + eng->dense_slab.size)
+        const bool last = (uintptr_t)(eng->relocs + eng->reloc_cap + 16u) + 63u >= ds_lo + eng->dense_slab.used; // relocs' slack of 16 included
+        if (c_incs >= 56u && b2_ptr >= ds_lo && last)
         {
             // The three tables are the last there, so that they start again in the same place.
             static const WfTableId tables[3] = { WF_TABLE_IDENT, WF_TABLE_MACRO, WF_TABLE_RELOC };

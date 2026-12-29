@@ -4052,6 +4052,33 @@ static void wf_dr_large_headers(WfFx* fx)
     (void)wf_fx_need(fx, ok ? 0 : 1, "the header that begins with a literal");
 }
 
+// A unity unit of 60 files with nearly as many names as there can be, the last of them macros, and long double constants. Such a unit's
+// tables of names and macros start again larger in their place before it is read, and what lies behind them must not be of another table.
+static void wf_dr_unity_names(WfFx* fx)
+{
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "un"));
+    FILE* const unit = fopen(wf_dr_at(fx, "un/unit.c"), "wb");
+    ok = ok && unit != NULL && fputs("#include <float.h>\nint printf(const char*, ...);\nlong double first = LDBL_MAX;\n", unit) >= 0;
+    for (uint32_t file = 0u; ok && file < 60u; file += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "un/part%u.c", file), "wb");
+        const bool macros = file >= 57u;
+        ok = fp != NULL && fprintf(unit, "#include \"part%u.c\"\n", file) > 0;
+        for (uint32_t i = 0u; ok && i < (macros ? 700u : 1080u); i += 1u)
+        {
+            ok = fprintf(fp, macros ? "#define un_macro%u_%u 7\n" : "extern int un_name%u_%u;\n", file, i) > 0;
+        }
+        ok = ok && fprintf(fp, "long double part%u = %u.25L + LDBL_MAX;\n", file, file) > 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    ok = ok && fputs("int main(void)\n{\n    long double half = 0.5L;\n    printf(\"%La %La %La %La %La\\n\", first, part3, part59, LDBL_MAX * half, LDBL_MIN + 1.5L);\n    return 0;\n}\n", unit) >= 0;
+    ok = (unit == NULL || fclose(unit) == 0) && ok;
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing un/"))
+    {
+        wf_dr_dense_compare(fx, "a unity unit with 64,000 names", "un_unit", "un/unit.c", "", "");
+    }
+}
+
 static void wf_dr_driver(WfFx* fx)
 {
     if (wf_dr_start(fx) && wf_fx_build_checker(fx, "src/tests/compiler/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
@@ -4086,6 +4113,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_unit_time_consistent(fx);
         wf_dr_nesting(fx);
         wf_dr_large_headers(fx);
+        wf_dr_unity_names(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

@@ -185,6 +185,7 @@ typedef enum WfPlan
     X(F64, f64_pool, sizeof(uint64_t), DENSE, 6)                                 \
     X(F64, f64_src, sizeof(uint64_t), DENSE, 6)                                  \
     X(F64, f64_kind, sizeof(uint8_t), DENSE, 6)                                  \
+    X(F64, f64_ld_hi, sizeof(uint16_t), DENSE, 6)                                \
     X(PATCH, patches, sizeof(WfBranchPatch), DENSE, 6)                           \
     X(SYM, syms, sizeof(WfObjSym), DENSE, 6)                                     \
     X(SYM, sym_remap, sizeof(uint32_t), DENSE, 6)                                \
@@ -260,7 +261,6 @@ typedef enum WfPlan
     X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
     X(RELOC, relocs, sizeof(WfObjReloc), DENSE, 6)                               \
     X(ENUM_CONST, enum_const_pool, sizeof(uint64_t), SLAB, 6)                    \
-    X(F64, f64_ld_hi, sizeof(uint16_t), DENSE, 6)                                \
     X(TYPES, types, 4096u, SLAB, 12)                                             \
     X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
     X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
