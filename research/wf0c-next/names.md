@@ -59,6 +59,7 @@ a name can be. The tables are in `predefs.h`, made by `buster-wf --dump-baked-pr
 | 256-bit instead of 512-bit multiplications | no difference |
 | the predefined tables for single names | 0.1% at most, for 50 lines |
 | a set of short names read whole, as 512 bits | llvm-mca for Zen 5: 20 instead of 24 cycles for 8 names, a third slower on the Intel model. Not timed; 0.1% of a row at best |
+| a new name in two loops (64 names prepared, then placed; found or new chosen by a compress; the slow ways outside the loop) | see "The first meeting of a name" |
 | number and kind through a general register | 16 more instructions for 8 names, 28 instead of 24 cycles |
 
 llvm-mca's limit of the short look-up is the port pair for stores and moves out of vectors: 3 cycles a name. So the hot loop for short names gained nothing
@@ -95,6 +96,24 @@ With `research/wf0c-next/tools/bignames.py` it finds fault 2 in one of 200 batch
 - Where the difference between the model and the 9700X comes from: 2 to 3.5% on the single files in the model, 1.0 to 2.2% measured.
 - Whether short names' look-up gains from the 512-bit set on Zen 5. It would take a run of its own, for 0.1%.
 - One thing where main is wrong and this is right: after a file with `#define __float128 int`, main refuses `__float128` as a type in the batch's next file.
+
+## The first meeting of a name in a small process
+
+`#include <stdio.h>` alone: 1.153 M instructions, 177,000 of them (15%) for names, 78,000 in the two lists of missed names (271 short ones at 125, 304 medium ones at 146). Of the
+131 on a medium name's common path 31 move values to and from the stack. By hand I count some 66 that a short name needs, 16 before and 50 at its set. If both lists got there, the
+process would have 3% fewer instructions, 1.8% of its user cycles at the prices of `h24` and later (0.235 an instruction, 29 a misprediction, 10.5 an L1I miss).
+
+It doesn't get there. Three versions for the short names, each with the one before:
+
+| version | instructions a list of 271 names | the process, new prices |
+|---|---|---|
+| now | 34,032 | 445,847 |
+| 64 names prepared before the first is placed | 33,746 | 448,917 |
+| and the entry chosen by a compress | 34,085 | 448,965 |
+| and the slow ways outside the loop | 31,042 | 448,321 |
+
+The groups aren't full (six of eight names), and preparing them costs 30 instructions a name. What the last one saves, 0.2 to 0.3% of the instructions with one process a file, it loses in L1I misses,
+and in large files its loop takes 14% more. So a third isn't in sight, and this stays as it is. The misses were counted without a new layout for each version.
 
 ## `--wf-pipe`
 
