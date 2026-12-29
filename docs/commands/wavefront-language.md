@@ -86,7 +86,7 @@ real operand's conversion or a library call uses, which save and restore them). 
   as an lvalue of the element type (`__real__ z = x`, `&__imag__ z`, `__imag__ p->d`, `__real__ arr[i]`); on an
   arithmetic value `__imag__` yields a +0 of its type and `__real__` the value itself. `wf_emit_cx_part_cold` emits
   those, constant initializers fold them and their addresses in `compiler/lower_constant.c`, integer
-  constant expressions in `wf_eval_const_expr_typed_cold`;
+  constant expressions there or in `wf_eval_const_expr_named_cold`;
   pointers and other aggregates fail with a diagnostic.
 - **Conversions:** to a complex type takes a real value and +0, or the parts converted through one correctly rounded
   x87 store. A complex value converted to a real type gives its real part, to `_Bool` whether either part is nonzero.
@@ -128,12 +128,15 @@ where it is called, and one count of arguments.
   The first use of one declares it (`wf_library_builtin_bind_cold`), at file scope and with the function's name as its asm label. From there
   on both drivers have an ordinary declared function: its arguments convert, `printf` is variadic and nothing comes behind `abort`. To add one,
   write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
-  taken, which clang refuses. A call is no constant expression ([#6162](https://github.com/buster14a/buster/issues/6162)).
+  taken, which clang refuses. A call is a constant expression only if the reader
+  of constants folds it, as `strlen` of a literal, `abs` and `copysign` (`wf_ce_builtins`).
 - **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
-- **`__builtin_constant_p`** has no type for the typer: its value decides whether a cast of it is a null pointer constant
-  ([#6123](https://github.com/buster14a/buster/issues/6123)).
+- **`__builtin_constant_p`, `__builtin_types_compatible_p` and `__builtin_choose_expr`** are read by the reader of constants
+  (`compiler/lower_constant.c`), in code too ([#6123](https://github.com/buster14a/buster/issues/6123)). The first is 1 for what
+  that reader finds constant, as clang's is without its optimizer, and its operand is never evaluated. The last is the operand
+  that it takes, an lvalue too, and the other one isn't read. B1 leaves functions with the last two to `-O0`'s code.
 - **`va_start`, `va_arg`, `va_end` and `va_copy`** take a `va_list`, or the pointer that a parameter of that type is. Any other operand is an
   error, and so is a second operand of `va_arg` that isn't a type name alone (`wf_check_va_list_cold`, [#5637](https://github.com/buster14a/buster/issues/5637)).
 - **Refused:** too many or too few arguments, an operand that can't convert, a vector of another size, two different vectors in a
@@ -294,12 +297,12 @@ clang's object or stop the compile with a diagnostic naming them:
   definition, which clang ignores with a warning, or an alias of a less aligned function. The bodies of deferred inline
   functions, and all bodies under `--wf-opt`, are lowered at the end of the unit, so an `aligned` that only a block in
   one of them gives comes too late for a file-scope `__alignof__`. The 1,025th entry in a unit fails.
-- **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` copies each object
+- **`section("name")` on objects** (file-scope and static local, `sec_objs`): `wf_extra_layout_cold` moves each object
   out of `.data`, `.rodata` or `.bss` into its section in declaration order, at its `aligned` attribute's alignment or
   else the largest power of two up to 16 that divides its size (at least its type's alignment, and no padding between
   objects of one type, which `__start_NAME`/`__stop_NAME` walks need). The symbol moves with it (pseudo section
-  index `BUSTER_WF_SH_EXTRA | n`) and so do the `.rela.data` entries inside it, to `.relaNAME`; the bytes left in
-  `.data` are not referenced. Flags follow clang: `A` for a const object without relocations unless the name is
+  index `BUSTER_WF_SH_EXTRA | n`), `.rela.data` entries inside it move to `.relaNAME` in a single pass, and the moved
+  ranges are compacted out of `.data`, `.rodata` and `.bss` so payloads are not duplicated (#6590). Flags follow clang: `A` for a const object without relocations unless the name is
   `.data*` or `.bss*`, `WA` otherwise; `NOBITS` for a zero object in a `.bss*` section. `section` on a function
   (even a `.text.*` one: functions stay in `.text`, whose calls and `.eh_frame` entries are resolved in place) and on
   a thread-local object fails.
@@ -428,11 +431,25 @@ the compile stops with exit 1, a `fatal error: wavefront compile failed` message
 | An array dimension | below 2^31 | `array dimension reaches 2^31` |
 | A function's frame below `%rbp` | below 2^31 - 16 bytes | `local frame reaches 2^31 bytes` |
 | `.bss`, `.tbss` | at most 2^32 - 16 bytes each | `.bss or .tbss passes 2^32 - 16 bytes` |
-| Array dimensions in a row, in one declarator | 8 | `a declarator with more than eight array dimensions in a row is not supported` |
+| Array dimensions in a row, in one declarator | 16 | `a declarator with more than sixteen array dimensions in a row is not supported` |
 
-Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the ninth
+Every reader of a declarator adds a dimension with `wf_dim_add`, which refuses the seventeenth
 ([#6078](https://github.com/buster14a/buster/issues/6078)). buster-opt's capture of signatures drops it: `-O0`'s reader refuses the
 prototype when something names it.
+
+**C17 5.2.4.1's counts** ([#5607](https://github.com/buster14a/buster/issues/5607)). `limits.c` has each at C17's number, and the rows
+`wf_vl_limits` the last that is taken and the first that isn't:
+
+| What | C17 | Accepted | Message |
+| --- | ---: | ---: | --- |
+| Pointers, arrays and functions in a declarator | 12 | any number of pointers, 16 dimensions in a row | as above |
+| Parameters of a function | 127 | 128 | `function parameter count exceeds BUSTER_WF_MAX_PARAMS` |
+| Arguments of a call | 127 | 128 | `call argument count exceeds BUSTER_WF_MAX_PARAMS` |
+| Parameters of a macro, `...` included | 127 | 128, in C++ 256 | `a macro has more than 128 parameters`, where it is first used |
+| Struct and union definitions inside another | 63 | 63 | `struct nesting depth exceeded` |
+
+An array for each parameter has `BUSTER_WF_MAX_PARAMS` entries, or `BUSTER_WF_IR_MAX_ARGS` where only the IR is known, never a number of its own: `buster-opt`'s calls had 64, 72 and 80, and
+one of them would have been written past its end.
 
 C17 requires 65,535 bytes in an object. Before the checks, structs from 512 MiB and arrays from 2 GiB compiled with
 exit 0 to wrong sizes and offsets. The checks are `wf_checked_size`, `wf_array_dim`, `wf_frame_sub` and

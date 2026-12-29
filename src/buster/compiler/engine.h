@@ -32,6 +32,7 @@
 
 // After every system header: its macros carry glibc's names.
 #include <buster/os.h>
+#include <buster/compiler/parameters.h>
 #include <buster/compiler/type_target.h>
 
 // The floating literal pool stores the ten bytes of a long double literal: the significand in f64_pool and the sign and
@@ -255,9 +256,8 @@ __asm__(
 #define BUSTER_WF_MAX_UNDO 2048u
 #define BUSTER_WF_MAX_TAG_UNDO 2048u
 #define BUSTER_WF_MAX_CONTROL 512u
-#define BUSTER_WF_MAX_PARAMS 64u
 #define BUSTER_WF_MAX_QFN 512u
-#define BUSTER_WF_MAX_QFN_PARAMS 2112u
+#define BUSTER_WF_MAX_QFN_PARAMS (2048u + BUSTER_WF_MAX_PARAMS)
 
 // One byte per f64_pool entry: a double, a float, or an 80-bit long double (whose sign and exponent are in f64_ld_hi).
 enum WfFloatLitKind
@@ -607,6 +607,11 @@ _Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PARAM_ID_MASK + 1u, "a paramete
 // the marker to scalar types and plain scalar pointers. An atomic pointer is a pointer to a struct number that stands for
 // what it points to, with BUSTER_WF_TY_PUNSIGNED, which no other pointer to a struct number has (wf_ty_is_atomic_pointer),
 // and an atomic struct, union, complex or vector type has a struct number of its own (wf_ty_is_atomic_record, #5754).
+// Half-precision floating types (`_Float16` and `__bf16`, #6028) use bit 16 in the same scalar/plain-pointer id bits as
+// BUSTER_WF_TY_ATOMIC, with size_log2 == 1 (2 bytes) and BUSTER_WF_TY_UNSIGNED distinguishing `__bf16` from `_Float16`.
+// Keeping BUSTER_WF_TY_FLOAT clear avoids colliding with long double / binary128 predicates while letting headers'
+// vector typedefs and deferred static inline functions parse without treating used values as integers.
+#define BUSTER_WF_TY_HALF_FLOAT (UINT32_C(1) << 16)
 #define BUSTER_WF_TY_ATOMIC (UINT32_C(1) << 17)
 #define BUSTER_WF_TY_MASK 0x00ffffffu
 
@@ -835,6 +840,23 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_promote_bitfield(uin
         }
     }
     return result;
+}
+
+static inline __attribute__((always_inline)) uint32_t wf_ty_half_float(bool is_bf16)
+{
+    return 1u | (is_bf16 ? BUSTER_WF_TY_UNSIGNED : 0u) | BUSTER_WF_TY_HALF_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_half_float(uint32_t t)
+{
+    return (t & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID |
+                 BUSTER_WF_TY_BITFIELD | BUSTER_WF_TY_HALF_FLOAT)) == BUSTER_WF_TY_HALF_FLOAT;
+}
+
+static inline __attribute__((always_inline)) bool wf_ty_is_half_float_pointee_ptr(uint32_t t)
+{
+    return (t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & BUSTER_WF_TY_HALF_FLOAT) != 0u &&
+           (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) == 0u;
 }
 
 static inline __attribute__((always_inline)) bool wf_ty_is_atomic(uint32_t t)
@@ -1201,9 +1223,10 @@ static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
         const uint32_t pelem_bits = (base & BUSTER_WF_TY_STRUCT) != 0u ? 0u : (plog << BUSTER_WF_TY_PELEM_SHIFT);
         const uint32_t pfloat = base_i128 ? BUSTER_WF_TY_FLOAT : ((base & BUSTER_WF_TY_STRUCT) == 0u ? (base & BUSTER_WF_TY_FLOAT) : 0u);
         const bool atomic_pointee = wf_ty_is_atomic(base) || wf_ty_is_atomic_pointee_ptr(base);
+        const bool half_pointee = wf_ty_is_half_float(base) || wf_ty_is_half_float_pointee_ptr(base);
         result = 3u | ((bool_pointee || void_pointee) ? 0u : BUSTER_WF_TY_UNSIGNED) | pfloat | (depth << BUSTER_WF_TY_PTR_SHIFT) |
                  (base & BUSTER_WF_TY_STRUCT) | sid_bits | pelem_bits | punsigned |
-                 (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u);
+                 (atomic_pointee ? BUSTER_WF_TY_ATOMIC : 0u) | (half_pointee ? BUSTER_WF_TY_HALF_FLOAT : 0u);
     }
     return result;
 }
@@ -1271,6 +1294,10 @@ static inline __attribute__((always_inline)) uint32_t wf_ty_deref(uint32_t t)
             if (wf_ty_is_atomic_pointee_ptr(t))
             {
                 out |= BUSTER_WF_TY_ATOMIC;
+            }
+            if (wf_ty_is_half_float_pointee_ptr(t))
+            {
+                out |= BUSTER_WF_TY_HALF_FLOAT;
             }
         }
         result = out;
@@ -2082,6 +2109,11 @@ struct WfFnSymFixup
 // Both: what an `_Atomic` pointer points to. vec_elem_ty is the word of that pointer without `_Atomic` (#5754).
 #define BUSTER_WF_STRUCT_STANDS_IN (BUSTER_WF_STRUCT_IS_POINTER | BUSTER_WF_STRUCT_IS_ENUM)
 
+#define BUSTER_WF_STRUCT_LAZY UINT8_C(0x01)
+// Half-precision containment kind stored in lazy_flags[2:1]: 0 = none, 1 = _Float16, 2 = __bf16 (#6028).
+#define BUSTER_WF_STRUCT_HF_SHIFT 1u
+#define BUSTER_WF_STRUCT_HF_MASK UINT8_C(0x06)
+
 typedef struct WfStructInfo WfStructInfo;
 struct WfStructInfo
 {
@@ -2092,10 +2124,15 @@ struct WfStructInfo
     uint32_t vec_elem_ty;
     uint8_t complete; // bit 0 = complete, bit 1 = x87 16B long-double struct
     bool is_vector;
-    bool has_lazy;
+    uint8_t lazy_flags; // bit 0 = deferred body (BUSTER_WF_STRUCT_LAZY), bits 1..2 = half-float kind
     uint8_t overlap_flags;
 };
 _Static_assert(sizeof(WfStructInfo) == 24u, "WfStructInfo must stay 24 bytes to match wf_baked_struct1_raw");
+
+static inline __attribute__((always_inline)) bool wf_si_is_lazy(const WfStructInfo* si)
+{
+    return (si->lazy_flags & BUSTER_WF_STRUCT_LAZY) != 0u;
+}
 
 enum WfMacroKind
 {
@@ -2142,10 +2179,11 @@ enum WfMacroKind
 #else
 #define BUSTER_WF_MAX_HDR_CACHE 1024u
 #define BUSTER_WF_HDR_HT_SIZE 2048u
-#define BUSTER_WF_PP_MAX_PARAMS 64u
+#define BUSTER_WF_PP_MAX_PARAMS 128u // C17 5.2.4.1 asks for 127
 #define BUSTER_WF_PP_HS_CAP 131072u
 #define BUSTER_WF_PP_WORK_CAP 524288u
 #endif
+_Static_assert((BUSTER_WF_PP_MAX_PARAMS & (BUSTER_WF_PP_MAX_PARAMS - 1u)) == 0u && BUSTER_WF_PP_MAX_PARAMS % 64u == 0u, "a frame masks a parameter's number, and has a bit for each");
 _Static_assert(BUSTER_WF_HDR_HT_SIZE == 2u * BUSTER_WF_MAX_HDR_CACHE, "the header tables stay at most half full");
 #define BUSTER_WF_MAX_DEP_EXTRA 4096u
 #define BUSTER_WF_DEP_SEEN_SLOTS 8192u
@@ -2808,6 +2846,9 @@ struct WfArrayInfo
 #define BUSTER_WF_ARRAY_SLOTS 4096u // of arr_ht
 // `int [0]`, whose size is known, as no `int []`'s is. Both have the count 0 in arr_info, and each has a number of its own.
 #define BUSTER_WF_ARRAY_NONE 0x8000u
+// Half-precision containment kind stored in arr_ht_slots[aid][13:12]: 0 = none, 1 = _Float16, 2 = __bf16 (#6028).
+#define BUSTER_WF_ARRAY_HF_SHIFT 12u
+#define BUSTER_WF_ARRAY_HF_MASK UINT16_C(0x3000)
 #define BUSTER_WF_FN_TYPE_MARK UINT32_C(0x80000000)
 #define BUSTER_WF_FN_NO_PROTOTYPE 1u // total_bytes of a function type that `int ()` declares; 0 for `int (void)`'s and any other
 
@@ -2843,8 +2884,9 @@ static inline int32_t wf_count_slot(uint32_t count)
 #define BUSTER_WF_MAX_FN_SIGS 16384u
 #define BUSTER_WF_SIG_INLINE_PARAMS 8u
 _Static_assert(BUSTER_WF_MAX_FN_SIGS < 0x8000u, "plain function signature marker must exceed every fn_sigs index");
-_Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
-               "plain function signatures store nparams - 1 in six bits");
+#define BUSTER_WF_PLAIN_SIG_MAX_PARAMS 64u // its binding has six bits for them; a longer list has a signature
+_Static_assert(BUSTER_WF_MAX_PARAMS % 64u == 0u && BUSTER_WF_MAX_PARAMS < 256u,
+               "WfParamMask has whole words, and a signature, a function's flags and a call's leaves have a byte for the count");
 #define BUSTER_WF_FN_SIG_EXT_CAP 65536u
 // Frames of the macro expander: one per macro invocation whose arguments are being prescanned, so the depth of
 // nested invocations in arguments (#5378). The first are on the stack; deeper nesting runs the expansion again on an
@@ -2858,6 +2900,7 @@ _Static_assert(BUSTER_WF_MAX_PARAMS >= 1u && BUSTER_WF_MAX_PARAMS <= 64u,
 #define BUSTER_WF_SIG_META_PLAN_OK UINT8_C(0x02)
 #define BUSTER_WF_SIG_META_PLAN_BAD UINT8_C(0x04)
 #define BUSTER_WF_SIG_META_NFP_SHIFT 3u
+#define BUSTER_WF_SIG_META_HALF_FLOAT UINT8_C(0x80)
 
 typedef struct WfFnSig WfFnSig;
 struct WfFnSig
@@ -3092,7 +3135,7 @@ struct WfFnJob
     uint8_t is_variadic;
     uint8_t is_weak;
     uint32_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
-    uint64_t kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
+    WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
 #define BUSTER_WF_ATTR_MEMOS 32u
@@ -3243,6 +3286,59 @@ struct WfDeadMark
     uint8_t fn_peak_callee;
 };
 
+// Static-initializer string-literal storage reuse pool (#6591): deduplicates identical decoded string literals
+// (same element width, full byte length including embedded NULs and terminator, and decoded bytes) in .rodata.
+// Small units (< 64 literals and < 2 KiB .rodata) stay in deferred mode (append-only raw_off/raw_lw log, zero
+// hashing/probing/slab faults) and lazily backfill into the slab Swiss table upon reaching the threshold.
+#define BUSTER_WF_RO_STR_DEFER 64u
+#define BUSTER_WF_RO_STR_ACTIVATE_BYTES 2048u
+#define BUSTER_WF_RO_STR_SLAB_CAP 4096u
+#define BUSTER_WF_RO_STR_SLAB_ENTS 3072u
+#define BUSTER_WF_RO_STR_SLAB_BYTES (BUSTER_WF_RO_STR_SLAB_CAP + BUSTER_WF_RO_STR_SLAB_CAP * sizeof(uint16_t) + BUSTER_WF_RO_STR_SLAB_ENTS * sizeof(WfRoStrEntry))
+#define BUSTER_WF_RO_STR_MAX_HT_CAP (UINT32_C(1) << 22)
+#define BUSTER_WF_RO_STR_SRC_SLOTS 16u
+
+typedef struct WfRoStrEntry WfRoStrEntry;
+struct WfRoStrEntry
+{
+    uint32_t ro_off;
+    uint32_t len_width; // (total_len << 2) | (width >> 1): width 1=>0, 2=>1, 4=>2
+    uint32_t ht_pos;
+};
+
+typedef struct WfRoStrSrcSlot WfRoStrSrcSlot;
+struct WfRoStrSrcSlot
+{
+    uint32_t gen;
+    uint32_t src_off;
+    uint32_t ro_off;
+    uint32_t len_width;
+};
+
+typedef struct WfRoStrPool WfRoStrPool;
+struct WfRoStrPool
+{
+    uint32_t gen;
+    uint32_t count;
+    uint32_t ent_cap;
+    uint32_t ht_cap;
+    uint32_t ht_used;
+    uint32_t ht_tomb;
+    uint32_t min_off;
+    bool use_ht;
+    bool ht_mapped;
+    uint8_t pad[2];
+    uint8_t* slab_ctrl;
+    WfRoStrEntry* entries;
+    uint8_t* ht_ctrl;
+    uint16_t* ht_slot16;
+    uint32_t* ht_slot32;
+    size_t map_bytes;
+    uint32_t raw_off[BUSTER_WF_RO_STR_DEFER];
+    uint32_t raw_lw[BUSTER_WF_RO_STR_DEFER];
+    WfRoStrSrcSlot src_cache[BUSTER_WF_RO_STR_SRC_SLOTS];
+};
+
 // WfEngine.in_doubt: a name isn't enough to tell an input from an output. It is called like one or is no ordinary path, or it was
 // opened and is a symbolic link, or it didn't open. The names have to be read first.
 #define BUSTER_WF_IN_DOUBT 1u
@@ -3259,7 +3355,7 @@ struct WfOutput
     uint64_t size;
 };
 
-#define BUSTER_WF_ATOMIC_FNS 8u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
+#define BUSTER_WF_ATOMIC_FNS 11u // of libatomic, that the compiler's own code calls (compiler/lower_atomic.c)
 
 // C language edition, orthogonal to pp_strict_ansi (strict ISO vs GNU extensions).
 // Zero selects the default edition (C17, so GNU17 when !pp_strict_ansi).
@@ -3689,10 +3785,14 @@ struct WfEngine
     bool vfs_populate;
     uint64_t vfs_inc_hash;
     uint64_t* macro_def_hash;
+    uint64_t* macro_raw_span; // (after_name | (raw_len << 32)) saved when a lazy macro materializes (#6618)
+    uint32_t macro_raw_span_max;
+    bool pp_allow_redef; // true only while seeding built-in predefs and CLI -D defines (#6618)
     struct WfPredefSnap* predef_snap;
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
     const struct WfHdrVariant* hdr_replay_var;
+    uint32_t hdr_replay_dir_idx;
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     uint32_t warm_reset_count;
     uint32_t tile_target;
@@ -3748,6 +3848,7 @@ struct WfEngine
     bool multi_tile;
     bool inl_has_nonstatic;
     bool inl_has_c99;
+    bool has_half_float_typedef;
     struct WfLazyStruct* lazy_structs;
     struct WfLazyProto* lazy_protos;
     uint16_t* fn_proto_idx;
@@ -3794,6 +3895,8 @@ struct WfEngine
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
     bool pp_dyn_unit_bound;
+    time_t pp_unit_time;
+    bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     bool pre_pool_off;
@@ -3971,7 +4074,7 @@ struct WfEngine
     // #5614) or returns a function pointer: a flush of queued functions cannot clobber it.
     uint32_t def_param_ids[BUSTER_WF_MAX_PARAMS];
     uint32_t def_param_types[BUSTER_WF_MAX_PARAMS];
-    uint64_t cur_param_kr_promoted_mask;
+    WfParamMask cur_param_kr_promoted_mask;
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
@@ -4116,6 +4219,8 @@ struct WfEngine
     uint32_t const_wanted[16]; // const_locals that the initializer being evaluated needs, from 0 on
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression
+    bool const_undecided;      // a __builtin_constant_p that counts was 0, which an optimizer could still find to be 1
+    uint8_t const_asking;      // the calls of __builtin_constant_p around the operand that is being read apart (wf_ce_asks_apart_cold)
     bool const_locals_wait;    // one of const_locals may still have to be
     bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
     bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps
@@ -4205,6 +4310,8 @@ struct WfEngine
     uint32_t vfs_base;
     bool static_front;
     WfJumpFacts jumps;
+    // Static-initializer string-literal storage reuse pool (#6591). At the tail so no hot field moves.
+    WfRoStrPool ro_str;
     WfC23Nodiscard* c23_nodiscard;
     WfC23WarnBuf* c23_warns;
     bool suppress_warnings;
@@ -4337,7 +4444,7 @@ static bool wf_opt_capture_fn_cold(
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
-    bool c99_inline_only, bool kr_definition, uint64_t kr_promoted_mask);
+    bool c99_inline_only, bool kr_definition, WfParamMask kr_promoted_mask);
 #endif
 
 static inline uint8_t wf_c_std_effective(uint8_t c_std)
@@ -5476,7 +5583,7 @@ struct WfHdrMacEff
     uint32_t batch_id;
     uint16_t name_len;
     uint8_t eff_kind; // 0 = undef, 1 = def empty, 2 = def int(val_b), 3 = def lazy(vfs_off=val_a, len=val_b)
-    uint8_t pad;
+    uint8_t in_sys; // 1 if defined inside a nested system header below the recording's root (#6618)
     uint64_t def_hash;
 };
 
@@ -5516,6 +5623,9 @@ struct WfHdrF64Lit
 };
 _Static_assert(sizeof(WfHdrF64Lit) == 16u, "WfHdrF64Lit stays 16 bytes for the header cache format");
 
+#define BUSTER_WF_HV_INC_NEXT 1u
+#define BUSTER_WF_HV_IN_SYS 2u
+
 typedef struct WfHdrVariant WfHdrVariant;
 struct WfHdrVariant
 {
@@ -5540,7 +5650,7 @@ struct WfHdrVariant
     uint32_t f64_count;
     uint16_t next_var; // 0 = end, else (index + 1)
     uint8_t has_float;
-    uint8_t used_inc_next;
+    uint8_t used_inc_next; // BUSTER_WF_HV_INC_NEXT | BUSTER_WF_HV_IN_SYS (#6618)
     uint32_t ip_start;
     uint32_t ip_count;
     uint32_t batch_tok_epoch;
@@ -5605,6 +5715,7 @@ struct WfHdrRecorder
     bool aborted;
     bool has_float;
     bool used_inc_next;
+    bool in_sys;
     uint64_t dev;
     uint64_t ino;
     uint32_t dir_idx;
@@ -5974,6 +6085,7 @@ struct WfPreScalars
     bool decl_is_packed;
     bool inl_has_nonstatic;
     bool inl_has_c99;
+    bool has_half_float_typedef;
     uint64_t hdr_vfs_seen[16];
     uint64_t hdr_vfs_po[16];
 };
@@ -6579,6 +6691,53 @@ static bool wf_fn_sig_ext_ensure_cold(WfEngine* eng)
     return ok;
 }
 
+// O(1) half-precision containment kind of type word T (#6028): 0 = none, 1 = _Float16, 2 = __bf16.
+// Propagated at type creation into WfStructInfo.lazy_flags, arr_ht_slots, and WfFnSig.abi_meta so checks never walk types.
+static inline __attribute__((always_inline)) uint32_t wf_ty_hf_kind(const WfEngine* eng, uint32_t t)
+{
+    uint32_t kind = 0u;
+    if (wf_ty_is_half_float(t))
+    {
+        kind = (t & BUSTER_WF_TY_UNSIGNED) != 0u ? 2u : 1u;
+    }
+    else if (wf_ty_is_half_float_pointee_ptr(t))
+    {
+        kind = (t & BUSTER_WF_TY_PUNSIGNED) != 0u ? 2u : 1u;
+    }
+    else if (wf_ty_is_fnptr(t) || wf_ty_is_fn_type(t) ||
+             ((t & BUSTER_WF_TY_STRUCT) == 0u && (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_VOID)) != 0u && (t & BUSTER_WF_TY_PTR_MASK) != 0u))
+    {
+        const uint32_t aid = (t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        if (aid != 0u && aid <= eng->arr_count)
+        {
+            kind = (uint32_t)((eng->arr_ht_slots[aid] & BUSTER_WF_ARRAY_HF_MASK) >> BUSTER_WF_ARRAY_HF_SHIFT);
+        }
+    }
+    else if ((t & BUSTER_WF_TY_STRUCT) != 0u)
+    {
+        const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+        if (sid != 0u && sid <= eng->struct_count)
+        {
+            kind = (uint32_t)((eng->structs[sid].lazy_flags & BUSTER_WF_STRUCT_HF_MASK) >> BUSTER_WF_STRUCT_HF_SHIFT);
+        }
+    }
+    return kind;
+}
+
+BUSTER_WF_COLD
+static uint32_t wf_fn_sig_hf_kind_cold(const WfEngine* eng, const WfFnSig* sig)
+{
+    uint32_t kind = 0u;
+    if ((sig->abi_meta & BUSTER_WF_SIG_META_HALF_FLOAT) != 0u)
+    {
+        for (uint32_t pi = 0u; pi < sig->nparams && kind == 0u; pi += 1u)
+        {
+            kind = wf_ty_hf_kind(eng, wf_fn_sig_param_type(eng, sig, pi));
+        }
+    }
+    return kind;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_t* param_words, uint32_t nparams, bool is_variadic)
 {
@@ -6589,7 +6748,19 @@ static void wf_fn_sig_set_params_cold(WfEngine* eng, WfFnSig* sig, const uint32_
         nparams = BUSTER_WF_MAX_PARAMS;
     }
     sig->nparams = (uint8_t)nparams;
-    sig->abi_meta = is_variadic ? BUSTER_WF_SIG_META_VARIADIC : 0u;
+    uint8_t meta = is_variadic ? BUSTER_WF_SIG_META_VARIADIC : 0u;
+    if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+    {
+        for (uint32_t i = 0u; i < nparams; i += 1u)
+        {
+            if (wf_ty_hf_kind(eng, wf_param_word_type(eng, param_words[i])) != 0u)
+            {
+                meta |= BUSTER_WF_SIG_META_HALF_FLOAT;
+                break;
+            }
+        }
+    }
+    sig->abi_meta = meta;
     sig->ret_plan = 0u;
     sig->ext_off = 0u;
     const uint32_t n_in = nparams < BUSTER_WF_SIG_INLINE_PARAMS ? nparams : BUSTER_WF_SIG_INLINE_PARAMS;
@@ -7022,6 +7193,7 @@ struct WfCensus
     uint64_t jump_steps;
     uint64_t jump_lists;
     uint64_t jump_copies;
+    uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;
@@ -7098,8 +7270,8 @@ struct WfCensus
 #define BUSTER_WF_REC_MAGIC UINT32_C(0x31524657) // "WFR1"
 // A reader takes the version it was written for and refuses any other: the records are the structures below as they stand.
 // Change it with any of them. Version 4 (#6202) has the types that have rows in a section of their own, and the code of
-// each symbol's, member's and parameter's type.
-#define BUSTER_WF_REC_VERSION 4u
+// each symbol's, member's and parameter's type. Version 5 has room for 128 parameters in a function.
+#define BUSTER_WF_REC_VERSION 5u
 
 typedef struct WfRecFileHeader WfRecFileHeader;
 struct WfRecFileHeader

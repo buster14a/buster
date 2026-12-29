@@ -7,6 +7,8 @@
 #include <buster/compiler/engine.h>
 #include <buster/compiler/opt/ir.h>
 
+_Static_assert(BUSTER_WF_IR_MAX_ARGS == BUSTER_WF_MAX_PARAMS, "the IR takes every call and function that the engine does");
+
 #ifndef BUSTER_WF_B1_LOC_HAS_MFL
 #define BUSTER_WF_B1_LOC_VLA 1u
 #define BUSTER_WF_B1_LOC_STATIC 2u
