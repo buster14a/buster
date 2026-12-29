@@ -207,6 +207,49 @@ struct __attribute__((packed)) SpPtr1
     const void* p;
 };
 
+// _Atomic complex and vector members, unaligned: memory. (Around an aligned one gcc has registers and clang memory.)
+struct __attribute__((packed)) SpAtFc1
+{
+    char tag;
+    _Atomic(float _Complex) z;
+};
+struct __attribute__((packed)) SpAtVec4
+{
+    int tag;
+    _Atomic(SpV2i) v;
+};
+
+// One type 81 times at each of two offsets: past the 64 steps from which the classifier skips what it has seen.
+struct SpRep0
+{
+    float f;
+};
+union SpRep1
+{
+    struct SpRep0 a, b, c;
+};
+union SpRep2
+{
+    union SpRep1 a, b, c;
+};
+union SpRep3
+{
+    union SpRep2 a, b, c;
+};
+union SpRep4
+{
+    union SpRep3 a, b, c;
+};
+struct SpRepSse
+{
+    union SpRep4 a, b;
+};
+struct SpRepMixed
+{
+    union SpRep4 a, b, c;
+    int i;
+};
+
 // Buster-defined functions called by clang main (clang -> buster).
 int sp_b_fc0_p(int g0, double x0, struct SpFc0 s, int g1, double x1);
 struct SpFc0 sp_b_fc0_r(int g0, double x0, int g1);
@@ -239,6 +282,8 @@ int sp_b_zarr_p(int g0, struct SpZarrInt1 a, struct SpZarrInt4 b, struct SpZarrF
 struct SpZarrInt1 sp_b_zarr1_r(int g0, int g1);
 int sp_b_zarr_v(int g0, ...);
 int sp_b_scal_p(int g0, struct SpScal1 a, struct SpPtr1 b, int tail);
+int sp_b_atomic_p(struct SpAtFc1 a, struct SpAtVec4 b, int tail, double dtail);
+int sp_b_rep_p(struct SpRepSse a, struct SpRepMixed b, int tail, double dtail);
 int sp_b_run_to_clang(const void* marker);
 
 // Clang-defined functions called by Buster (buster -> clang).
@@ -255,3 +300,48 @@ int sp_c_bf64_p(int g0, struct SpBf64 s, int g1);
 int sp_c_vec2f1_p(int g0, double x0, struct SpVec2f1 a, int tail);
 struct SpVec2f1 sp_c_vec2f1_r(int g0, int g1);
 int sp_c_scal_p(int g0, struct SpScal1 a, struct SpPtr1 b, int tail);
+int sp_c_atomic_p(struct SpAtFc1 a, struct SpAtVec4 b, int tail, double dtail);
+int sp_c_rep_p(struct SpRepSse a, struct SpRepMixed b, int tail, double dtail);
+
+// Both sides fill and compare the bytes: an unaligned _Atomic member isn't to be read.
+static inline void sp_fill(void* at, unsigned size, unsigned char first)
+{
+    for (unsigned i = 0u; i < size; i += 1u)
+    {
+        ((unsigned char*)at)[i] = (unsigned char)(first + i);
+    }
+}
+
+static inline int sp_is_filled(const void* at, unsigned size, unsigned char first)
+{
+    int ok = 1;
+    for (unsigned i = 0u; i < size; i += 1u)
+    {
+        ok &= ((const unsigned char*)at)[i] == (unsigned char)(first + i);
+    }
+    return ok;
+}
+
+#define SP_DEFINE_ATOMIC_REP(SIDE)                                                                                            \
+    int sp_##SIDE##_atomic_p(struct SpAtFc1 a, struct SpAtVec4 b, int tail, double dtail)                                     \
+    {                                                                                                                         \
+        return sp_is_filled(&a, sizeof(a), 10u) & sp_is_filled(&b, sizeof(b), 40u) &                                          \
+               (tail == 66) & (dtail == 6.5);                                                                                 \
+    }                                                                                                                         \
+    int sp_##SIDE##_rep_p(struct SpRepSse a, struct SpRepMixed b, int tail, double dtail)                                     \
+    {                                                                                                                         \
+        return (a.a.a.a.a.a.f == 1.5f) & (a.b.c.c.c.c.f == 2.5f) & (b.a.b.b.b.b.f == 3.5f) & (b.b.a.b.c.a.f == 4.5f) &        \
+               (b.c.a.a.a.a.f == 5.5f) & (b.i == 44) & (tail == 55) & (dtail == 7.5);                                         \
+    }
+
+#define SP_CALL_ATOMIC_REP(SIDE, OK)                                                                                          \
+    do                                                                                                                        \
+    {                                                                                                                         \
+        struct SpAtFc1 a;                                                                                                     \
+        struct SpAtVec4 b;                                                                                                    \
+        sp_fill(&a, sizeof(a), 10u);                                                                                          \
+        sp_fill(&b, sizeof(b), 40u);                                                                                          \
+        struct SpRepSse r = { { { { { { 1.5f } } } } }, { { { { { 2.5f } } } } } };                                           \
+        struct SpRepMixed m = { { { { { { 3.5f } } } } }, { { { { { 4.5f } } } } }, { { { { { 5.5f } } } } }, 44 };           \
+        (OK) = sp_##SIDE##_atomic_p(a, b, 66, 6.5) + sp_##SIDE##_rep_p(r, m, 55, 7.5) * 2;                                    \
+    } while (0)

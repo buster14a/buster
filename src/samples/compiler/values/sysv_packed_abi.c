@@ -296,7 +296,16 @@ static int sp_b_call_clang_noncomplex(const void* marker)
     return ok;
 }
 
+SP_DEFINE_ATOMIC_REP(b)
+
+static int sp_b_call_clang_atomic_rep(void)
+{
+    int ok;
+    SP_CALL_ATOMIC_REP(c, ok);
+    return ok;
+}
+
 int sp_b_run_to_clang(const void* marker)
 {
-    return sp_b_call_clang_complex() + sp_b_call_clang_noncomplex(marker) * 2;
+    return sp_b_call_clang_complex() + sp_b_call_clang_noncomplex(marker) * 2 + sp_b_call_clang_atomic_rep() * 4;
 }

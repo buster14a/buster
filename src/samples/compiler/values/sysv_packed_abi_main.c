@@ -116,6 +116,8 @@ int sp_c_scal_p(int g0, struct SpScal1 a, struct SpPtr1 b, int tail)
     return (g0 == 11 && a.tag == 7 && a.d == 6.25 && b.tag == 8 && b.p != 0 && tail == 99) ? 1 : 0;
 }
 
+SP_DEFINE_ATOMIC_REP(c)
+
 int main(void)
 {
     int marker = 1;
@@ -193,6 +195,9 @@ int main(void)
            sp_b_bf64_p(11, bf64, 22), ok_rbf, sp_b_bf64_v(11, bf64, 22),
            sp_b_zarr_p(11, za, zb, zc, zd, ze, zf, 77), ok_rz, sp_b_zarr_v(11, za, zb, ze, 22),
            sp_b_scal_p(11, sc, sp, 99));
+    int ok_atomic_rep;
+    SP_CALL_ATOMIC_REP(b, ok_atomic_rep);
+    printf("atomic and repeated %d\n", ok_atomic_rep);
     printf("b2c %d %d %d\n", sp_b_run_to_clang(&marker), sp_b_fc1_tag_o2(f1, 11), sp_b_fc1_tag_o2_to_c(f1, 11));
     return 0;
 }
