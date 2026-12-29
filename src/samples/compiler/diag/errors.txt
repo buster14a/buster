@@ -983,3 +983,54 @@ break_stmt_expr_after_switch|'break' statement not in loop or switch statement||
 break_stmt_expr_in_while_cond|'break' statement not in loop or switch statement||int f(void) { while (({ break; 1; })) {} return 0; }
 break_stmt_expr_in_for_step|'break' statement not in loop or switch statement||int f(void) { for (int i = 0; i < 1; ({ break; i++; })) {} return 0; }
 break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static inline __attribute__((always_inline)) int g(void) { return ({ break; 1; }); } int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += g(); return s; }
+
+# The operand of a sizeof or _Alignof in an operand that isn't evaluated either (#6499, #5564).
+sizeof_inside_1|a member of what is no struct or union||struct S { int x; }; int f(struct S** ps) { return sizeof(**ps.x); }
+sizeof_inside_2|a member of what is no struct or union||struct S { int x; }; int f(struct S** ps) { return sizeof **ps.x; }
+sizeof_inside_3|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps) { return g(sizeof(**ps.x)); }
+sizeof_inside_5|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return a[sizeof(**ps.x)]; }
+sizeof_inside_6|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof a[sizeof(**ps.x)]; }
+sizeof_inside_7|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof a[sizeof(ps.x)]; }
+sizeof_inside_8|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(1 + sizeof(ps.x)); }
+sizeof_inside_9|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(sizeof(ps.x)); }
+sizeof_inside_12|use of undeclared identifier 'y'||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(sizeof(y)); }
+sizeof_inside_13|sizeof or _Alignof of an incomplete struct or union type||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(_Alignof(struct Q)); }
+sizeof_inside_14|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return _Generic(sizeof(ps.x), default: 1); }
+sizeof_inside_15|a member of what is no struct or union||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { __typeof__(sizeof(ps.x)) z = 1; return z; }
+sizeof_inside_right_1|ok||struct S { int x; }; int g(int); int f(struct S** ps, int* a) { return sizeof(sizeof((*ps)->x)) + sizeof(g(sizeof(**ps))) + sizeof(a[sizeof((*ps)->x)]); }
+sizeof_inside_16|a member of what is no struct or union||struct S { int x; }; int f(struct S* p) { return sizeof(sizeof(sizeof(sizeof(p.x)))); }
+sizeof_inside_right_2|ok||struct S { int x; }; int f(struct S* p) { return sizeof(sizeof(sizeof(sizeof(p->x)))); }
+sizeof_inside_right_3|ok||int f(int n) { int a[n]; return sizeof(sizeof a) + sizeof(int[sizeof(a[0])]); }
+sizeof_inside_17|use of undeclared identifier 'b'||int f(int n) { int a[n]; return sizeof(1 + sizeof(int[n + b])); }
+sizeof_inside_right_4|ok||int f(int n) { return sizeof(sizeof(struct Q { int a; })) + n; }
+sizeof_inside_right_5|ok||int f(int n) { return sizeof(n + _Alignof(int)) + sizeof(n + _Alignof n); }
+sizeof_inside_right_6|ok||int f(int n) { return sizeof(sizeof(void (int))); }
+sizeof_inside_19|sizeof or _Alignof of an array whose size is not known||extern int a[]; int f(int n) { return sizeof(1 + sizeof(a)); }
+sizeof_inside_right_7|ok||extern int a[]; int f(int n) { return sizeof(1 + sizeof(a[0])); }
+sizeof_inside_20|sizeof of a bit-field||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(s.v)); }
+sizeof_inside_right_8|ok||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(+s.v)); }
+sizeof_inside_right_9|ok||int g(int); int f(int n) { return sizeof(n ? g(1) : (int)sizeof(g(2))); }
+
+# A size in a parameter list that defines a type: the names in its body are its own (#6494, #6202).
+bound_defines_right_1|ok||int f(int (*p)[sizeof(struct S { int b; })]) { return sizeof *p; }
+bound_defines_right_2|ok||int f(int (*p)[sizeof(enum { A = 3 }) + A]) { return sizeof *p; }
+bound_defines_1|use of undeclared identifier 'A'||int f(int (*p)[A + sizeof(enum { A = 3 })]) { return sizeof *p; }
+bound_defines_right_3|ok||int f(int n, int (*p)[sizeof(struct S { int b; }) + sizeof(n)]) { return sizeof *p; }
+bound_defines_2|use of undeclared identifier 'm'||int f(int n, int (*p)[sizeof(m)]) { return sizeof *p; }
+bound_defines_3|use of undeclared identifier 'm'||int f(int n, int (*p)[sizeof(struct S { int b; }) + sizeof(m)]) { return sizeof *p; }
+bound_defines_right_4|ok||int g(int); int f(int n, int (*p)[g(1) + sizeof(struct S { int b; })]) { return sizeof(struct S) + sizeof *p; }
+bound_defines_4|use of undeclared identifier 'b'||int g(int); int f(int n, int (*p)[g(b) + sizeof(struct S { int b; })]) { return sizeof(struct S) + sizeof *p; }
+bound_defines_right_5|ok||int f(int (*p)[sizeof(struct S { int b; })], struct S* s) { return sizeof *p + s->b; }
+bound_defines_5|use of undeclared identifier 'n'||int f(int (*p)[sizeof(struct S { int b; }) * n]) { return 0; }
+
+# The operand of sizeof, _Alignof and __typeof__ is no bit-field (C17 6.5.3.4p1). A value made of one is fine.
+sizeof_bit_field|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof s.b; }
+sizeof_bit_field_parens|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S* s) { return sizeof((s->b)); }
+sizeof_bit_field_file|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int a[sizeof(((struct S*)0)->l)];
+sizeof_bit_field_unevaluated|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; struct S s; int g = sizeof(int[sizeof(s.b)]);
+alignof_bit_field|_Alignof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return _Alignof(s.b); }
+typeof_bit_field|typeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(s.b) x = 1; return x; }
+typeof_bit_field_parens|typeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S* s) { __typeof__((s->l)) x = 1; return (int)x; }
+sizeof_bit_field_right_1|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(+s.b) + sizeof(s.l + 1) + sizeof(0, s.b); }
+sizeof_bit_field_right_2|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(s.b = 1) + sizeof(s.b++) + sizeof(s.b ? s.b : 1); }
+typeof_bit_field_right|ok||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(+s.b) x = 1; __typeof__(s) t = s; return x + t.b; }

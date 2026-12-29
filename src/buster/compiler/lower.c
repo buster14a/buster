@@ -10160,6 +10160,11 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             uint32_t str_sz = 0u;
             const WfExprInfo x = wf_infer_expr_type_cold(eng, p, uend, &str_sz);
             const uint32_t ety = x.type.word;
+            if (BUSTER_UNLIKELY((x.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u) && wf_checks_on(eng))
+            {
+                // C17 6.5.3.4p1
+                wf_fail_cold(eng, is_align ? "_Alignof of a bit-field" : "sizeof of a bit-field");
+            }
             if (is_align)
             {
                 // An object or a member has its own, which its declaration can raise above its type's or lower (#6063).
@@ -20434,6 +20439,27 @@ static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_
     return sig;
 }
 
+// The `sizeof` or `_Alignof` at token P, whose operand ends at END at the latest, in an expression that is typed: its type is known, but what stands in the operand has to be
+// valid as well, `sizeof(1 + sizeof(p->x))`. An operand that defines a type is read where it is evaluated, since a second reading would define it again.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_check_inner_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    bool looks = eng->sizeof_depth < BUSTER_WF_SIZEOF_DEPTH && wf_checks_on(eng);
+    for (uint32_t q = p; q < end && looks; q += 1u)
+    {
+        looks = kinds[q] != WF_TOK_LBRACE;
+    }
+    if (looks)
+    {
+        const uint32_t vla = eng->sizeof_vla;
+        eng->sizeof_depth += 1u;
+        (void)wf_eval_sizeof_size_cold(eng, p, end, kinds[p] == WF_TOK_KW_ALIGNOF, NULL);
+        eng->sizeof_depth -= 1u;
+        eng->sizeof_vla = vla;
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes)
 {
@@ -20839,6 +20865,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
                 if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
                 {
+                    wf_check_inner_sizeof_cold(eng, cur_s, cur_e);
                     x = wf_expr_value(BUSTER_WF_TARGET_SIZE_T);
                     resolved_direct = true;
                     break;

@@ -9291,7 +9291,12 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
             else
             {
                 uint32_t str_bytes = 0u;
-                result = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes).type;
+                const WfExprInfo operand = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes);
+                result = operand.type;
+                if (BUSTER_UNLIKELY((operand.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u) && wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, "typeof of a bit-field");
+                }
                 const bool runs = walk.mode != WF_WALK_TYPE && wf_type_runs_cold(eng, inner_s, end_p, result.word);
                 if (BUSTER_UNLIKELY(runs && (walk.mode == WF_WALK_SIZES || !wf_ty_varies_cold(eng, result.word, true))))
                 {

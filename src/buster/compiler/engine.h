@@ -1395,6 +1395,8 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_STACK UINT64_C(0x40)
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
 
+#define BUSTER_WF_SIZEOF_DEPTH 8u // operands of `sizeof` in one another that are looked at where the outer one is typed
+
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
     return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
@@ -4571,6 +4573,7 @@ struct WfEngine
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
     uint32_t const_scope_gen;
     uint8_t const_val_count;
+    uint32_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading. At the tail so no hot field moves.
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

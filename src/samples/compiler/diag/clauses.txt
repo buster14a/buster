@@ -373,3 +373,4 @@
 6.10.8p4|define_defined|'defined' cannot be used as a macro name|#define defined 1\nint a;|#define defined_x 1\nint a;
 6.10.8p4|undef_defined|'defined' cannot be used as a macro name|#undef defined\nint a;|#undef defined_x\nint a;
 6.10.9p1|pragma_no_string|_Pragma takes a parenthesized string literal|_Pragma(1) int a;|_Pragma("x") int a;
+6.5.3.4p1|size_of_bit_field|sizeof of a bit-field|struct S { int b : 3; }; int f(struct S s) { return sizeof s.b; }|struct S { int b : 3; }; int f(struct S s) { return sizeof +s.b; }
