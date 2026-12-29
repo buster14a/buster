@@ -30086,6 +30086,9 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
         q = (uint32_t)(tr >> BUSTER_WF_FAST_TYPE_POS_SHIFT);
         saved_base_ex = (uint32_t)(tr >> 24) & BUSTER_WF_TYPE_CODE_MASK;
         base_ty = (uint32_t)tr & BUSTER_WF_TY_MASK;
+        // `int long x` is read by wf_lower_local_decl_cold, which finds no name behind the `int` below. That one writes other code than this.
+        const bool int_first = BUSTER_UNLIKELY(q != p + 1u) && kinds[p] == WF_TOK_KW_INT && (wf_role_lut[kinds[p + 1u]] & BUSTER_WF_ROLE_QUAL) == 0u;
+        q = int_first ? p + 1u : q;
     }
     uint32_t ty = base_ty;
     WfTypeCode dex = saved_base_ex;
