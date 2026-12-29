@@ -2551,8 +2551,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
     eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
+    eng->cur_cr_done = false;
     eng->inc_stack[0].src_start = src_start;
     eng->inc_stack[0].src_end = (uint32_t)eng->src_len;
+    eng->inc_stack[0].cr_done = 0u;
     eng->inc_stack[0].saved_pos = src_start;
     eng->inc_stack[0].line_off = src_start;
     eng->inc_stack[0].line_num = 1;
@@ -2802,28 +2804,26 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     sz = (uint64_t)start + length;
 #else
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
-    if (!eng->in_text_done)
+    if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->in_text_done))
     {
-        wf_normalize_lone_cr(eng, eng->src_arena + start, (uint32_t)sz - start, eng->src_mapped_len != 0u);
-        if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+        const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
+        if (length != sz)
         {
-            const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
-            if (length != sz)
-            {
-                // The file's own size no longer tells it from an output (wf_may_write_over).
-                eng->in_doubt |= BUSTER_WF_IN_DOUBT;
-                eng->src_len = length;
-                sz = length;
-            }
+            // The file's own size no longer tells it from an output (wf_may_write_over).
+            eng->in_doubt |= BUSTER_WF_IN_DOUBT;
+            eng->src_len = length;
+            sz = length;
         }
     }
 #endif
     eng->cur_src_start = start;
     eng->cur_src_end = (uint32_t)sz;
+    eng->cur_cr_done = BUSTER_WF_CXX ? true : false;
     eng->inc_depth = 0u;
     const uint32_t plen = (uint32_t)strlen(path);
     const uint32_t poff = wf_src_arena_copy_str_cold(eng, (const uint8_t*)path, plen);
     WfIncFrame* const f0 = &eng->inc_stack[0];
+    f0->cr_done = eng->cur_cr_done ? 1u : 0u;
     memset(f0, 0, sizeof(*f0));
     f0->src_start = start;
     f0->src_end = (uint32_t)sz;
@@ -3060,7 +3060,7 @@ static bool wf_batch_load_source_cold(WfEngine* eng, const char* path, const uin
             eng->src_len = sz;
             eng->src_mapped_len = 0u;
             eng->src_arena_used = (uint32_t)(map_len + 4096u);
-            eng->in_text_done = true; // wf_batch_read_one_cold has normalized lone CRs and trigraphs
+            eng->in_text_done = true; // wf_batch_read_one_cold has replaced its trigraphs
             wf_init_src_frame_0(eng, path, sz);
             eng->in_text_done = false;
             ok = true;
@@ -3888,6 +3888,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 if (eng->vfs_count != 0u)
                 {
                     eng->vfs_count = 0u;
+                    memset(eng->vfs_cr_done, 0, sizeof(eng->vfs_cr_done));
                     eng->vfs_used = eng->vfs_floor;
                     memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
                     memset(eng->vfs_ino_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
@@ -4609,6 +4610,7 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->lex_pos = fe->lex_pos;
     eng->cur_src_start = fe->cur_src_start;
     eng->cur_src_end = fe->cur_src_end;
+    eng->cur_cr_done = eng->inc_stack[eng->inc_depth].cr_done != 0u;
     memcpy(eng->is_macro_bits, fe->is_macro_bits, sizeof(eng->is_macro_bits));
     memcpy(eng->is_defined_bits, fe->is_defined_bits, sizeof(eng->is_defined_bits));
     memcpy(eng->defined_bloom, fe->defined_bloom, sizeof(eng->defined_bloom));
@@ -5657,22 +5659,32 @@ static uint32_t wf_pre_scan_line_tail(const uint8_t* s, uint32_t t, uint32_t lim
     bool tail = true;
     while (tail && t < lim && s[t] != '\n')
     {
-        if (s[t] == ' ' || s[t] == '\t' || s[t] == '\r')
+        if (s[t] == ' ' || s[t] == '\t')
         {
+            t += 1u;
+        }
+        else if (s[t] == '\r')
+        {
+            tail = t + 1u < lim && s[t + 1u] == '\n';
             t += 1u;
         }
         else if (s[t] == '/' && t + 1u < lim && s[t + 1u] == '/')
         {
-            while (t < lim && s[t] != '\n')
+            while (t < lim && s[t] != '\n' && s[t] != '\r')
             {
                 t += 1u;
             }
-            tail = t > 0u && !(t < lim && wf_newline_escaped(s, 0u, t + 1u));
+            if (t < lim && s[t] == '\r')
+            {
+                tail = t + 1u < lim && s[t + 1u] == '\n';
+                t += tail ? 1u : 0u;
+            }
+            tail = tail && t > 0u && !(t < lim && wf_newline_escaped(s, 0u, t + 1u));
         }
         else if (s[t] == '/' && t + 1u < lim && s[t + 1u] == '*')
         {
             uint32_t k = t + 2u;
-            while (k + 1u < lim && s[k] != '\n' && !(s[k] == '*' && s[k + 1u] == '/'))
+            while (k + 1u < lim && s[k] != '\n' && s[k] != '\r' && !(s[k] == '*' && s[k + 1u] == '/'))
             {
                 k += 1u;
             }
@@ -5713,28 +5725,40 @@ static uint32_t wf_pre_block_scan_ex(const WfEngine* eng, const WfPrePool* pool,
     while (more && pos < lim)
     {
         const uint8_t c = s[pos];
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v')
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\v')
         {
+            pos += 1u;
+        }
+        else if (c == '\r')
+        {
+            more = pos + 1u < lim && s[pos + 1u] == '\n';
             pos += 1u;
         }
         else if (c == '/' && pos + 1u < lim && s[pos + 1u] == '/')
         {
             uint32_t eol = pos + 2u;
-            while (eol < lim && s[eol] != '\n')
+            while (eol < lim && s[eol] != '\n' && s[eol] != '\r')
             {
                 eol += 1u;
             }
-            more = eol < lim && !wf_newline_escaped(s, 0u, eol + 1u);
+            if (eol < lim && s[eol] == '\r')
+            {
+                more = eol + 1u < lim && s[eol + 1u] == '\n';
+                eol += more ? 1u : 0u;
+            }
+            more = more && eol < lim && !wf_newline_escaped(s, 0u, eol + 1u);
             pos = eol + 1u;
         }
         else if (c == '/' && pos + 1u < lim && s[pos + 1u] == '*')
         {
             uint32_t q = pos + 2u;
+            bool bad_cr = false;
             while (q + 1u < lim && !(s[q] == '*' && (s[q + 1u] == '/' || s[q + 1u] == '\\')))
             {
+                bad_cr = bad_cr || (s[q] == '\r' && s[q + 1u] != '\n');
                 q += 1u;
             }
-            more = q + 1u < lim && s[q + 1u] == '/'; // a splice may cut the `*/` (#5969): the block ends there
+            more = !bad_cr && q + 1u < lim && s[q + 1u] == '/'; // a splice may cut the `*/` (#5969): the block ends there
             pos = q + 2u;
         }
         else if (c == '#')
@@ -7956,8 +7980,10 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     const uint32_t src_start = wf_source_bom_len(eng->src_arena, eng->src_len);
     eng->cur_src_start = src_start;
     eng->cur_src_end = (uint32_t)eng->src_len;
+    eng->cur_cr_done = false;
     eng->inc_stack[0].src_start = src_start;
     eng->inc_stack[0].src_end = (uint32_t)eng->src_len;
+    eng->inc_stack[0].cr_done = 0u;
     eng->inc_stack[0].saved_pos = src_start;
     eng->inc_stack[0].line_off = src_start;
     eng->inc_stack[0].line_num = 1;
@@ -8751,20 +8777,16 @@ static bool wf_batch_read_one_cold(WfEngine* eng, const char* path, uint8_t* dst
                     ok = wf_read_input_at(fd, dst + first_cap, sz - first_cap, first_cap) == (long)(sz - first_cap);
                 }
             }
-            if (ok)
+#if !BUSTER_WF_CXX
+            if (BUSTER_UNLIKELY(ok && eng->pp_strict_ansi))
             {
                 // Here already, since the preamble's place in the text is noted before the text is loaded.
                 memset(dst + sz, 0, BUSTER_WF_SRC_PAD);
-                wf_normalize_lone_cr(eng, dst, sz, false);
-#if !BUSTER_WF_CXX
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
-                {
-                    const uint32_t length = wf_replace_trigraphs_cold(eng, dst, sz);
-                    eng->in_doubt |= length != sz ? BUSTER_WF_IN_DOUBT : 0u;
-                    sz = length;
-                }
-#endif
+                const uint32_t length = wf_replace_trigraphs_cold(eng, dst, sz);
+                eng->in_doubt |= length != sz ? BUSTER_WF_IN_DOUBT : 0u;
+                sz = length;
             }
+#endif
             if (BUSTER_UNLIKELY(raw == -ESPIPE))
             {
                 // Its writer may wait for the object of a unit before it, and what it writes can be read once. So it stays open for

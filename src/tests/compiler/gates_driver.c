@@ -3196,6 +3196,13 @@ static void wf_dr_lone_cr(WfFx* fx)
                          "int get(void) { struct P { int x; int y; } p = (struct P){ 1, 2 }; __typeof__(p.x) t = late(p.x + p.y); return t + __LINE__; }\r" },
         { "cr/lines.c", "int l1 = __LINE__;\rint l2 = __LINE__;\r\nint l3 = __LINE__;\r\rint l4 = __LINE__;\n\rint l5 = __LINE__;\n"
                         "int get(void) { return l1 + l2 * 10 + l3 * 100 + l4 * 1000 + l5 * 10000; }\n" },
+        { "cr/lfcr.c", "#define LFCR_A 1\\\n\r2\n#define LFCR_B (10 + \\\n\r20)\n"
+                       "int get(void) { return LFCR_A + LFCR_B; }\n" },
+        { "cr/blocks.c", "                                                          /* c1\r\rc2 *\\\r/ "
+                         "int c = '\\\rn';\n/* long comment ................................................................\r"
+                         "second line */\n#if 0\nignored\r#endif\n"
+                         "#define D1 1\n#define D2 2\n#define D3 3\n#define D4 4\r#define D5 5\n"
+                         "int get(void) { return c + D1 + D2 + D3 + D4 + D5 + __LINE__; }\n" },
         { "cr/tri_splice.c", "#define T (5 + \?\?/\r6)\rint get(void) { return T + __LINE__; }\r" },
         { "cr/h.h", "#define H_CR 17 // hdr\r#define H_LN __LINE__\rstatic inline int h_use(int v) { return v + H_CR + H_LN; }\r" },
         { "cr/header.c", "#include \"h.h\"\rint get(void) { return h_use(4) + __LINE__; }\r" },
@@ -3212,6 +3219,8 @@ static void wf_dr_lone_cr(WfFx* fx)
         "-w -std=gnu17 cr/splice.c",
         "-w -std=c17 cr/splice.c",
         "-w -std=gnu17 cr/lines.c",
+        "-w -std=gnu17 cr/lfcr.c",
+        "-w -std=gnu17 cr/blocks.c",
         "-w -std=c17 cr/tri_splice.c",
         "-w -std=gnu17 cr/header.c",
         "-w -std=gnu17 -include cr/h.h cr/plain.c",

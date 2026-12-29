@@ -69,31 +69,34 @@ static bool wf_test_no_trigraph_memory;
 #endif
 
 // Rewrites lone carriage returns ('\r' not followed by '\n') to '\n' in place in the N bytes at S, starting at the
-// 256-byte block FIRST where a '\r' was seen (#6654). Leaves '\r\n' intact so CRLF-only files (such as RAD) do zero
-// writes and zero mprotect calls. S needs BUSTER_WF_SRC_PAD zero bytes past N.
+// 64-byte-aligned offset FIRST where a '\r' was seen (#6654). Restores `\<LF><CR>` as `\<CR><LF>` (matching main and
+// clang inside #define). Leaves '\r\n' intact so CRLF-only files (such as RAD) do zero writes and zero mprotect calls.
+// S needs BUSTER_WF_SRC_PAD zero bytes past N.
 BUSTER_WF_COLD
 static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uint32_t first, bool may_be_ro)
 {
     const __m512i v_cr = _mm512_set1_epi8('\r');
     const __m512i v_lf = _mm512_set1_epi8('\n');
     bool writable = !may_be_ro;
+    bool prev_was_cr = false;
     for (uint32_t i = first; i < n; i += 64u)
     {
         const uint32_t left = n - i;
         const uint64_t valid = left < 64u ? ((UINT64_C(1) << left) - 1u) : UINT64_MAX;
         const __m512i v = _mm512_loadu_si512(s + i);
         const uint64_t cr = (uint64_t)_mm512_cmpeq_epi8_mask(v, v_cr) & valid;
+        uint64_t lone = 0u;
         if (cr != 0u)
         {
             const uint64_t next_valid = left <= 64u ? (left > 1u ? (UINT64_C(1) << (left - 1u)) - 1u : 0u) : UINT64_MAX;
             const __m512i v1 = _mm512_loadu_si512(s + i + 1u);
             const uint64_t lf_next = (uint64_t)_mm512_cmpeq_epi8_mask(v1, v_lf) & next_valid;
-            const uint64_t lone = cr & ~lf_next;
+            lone = cr & ~lf_next;
             if (lone != 0u)
             {
                 if (!writable)
                 {
-                    const uintptr_t from = (uintptr_t)(s + i) & ~(uintptr_t)4095u;
+                    const uintptr_t from = (uintptr_t)(s + (i > 0u ? i - 1u : 0u)) & ~(uintptr_t)4095u;
                     writable = wf_sys_mprotect((void*)from, (uintptr_t)(s + n) - from, PROT_READ | PROT_WRITE) == 0;
                     if (!writable)
                     {
@@ -101,14 +104,69 @@ static void wf_normalize_lone_cr_cold(WfEngine* eng, uint8_t* s, uint32_t n, uin
                         break;
                     }
                 }
-                _mm512_mask_storeu_epi8(s + i, (__mmask64)lone, v_lf);
+                uint64_t rewrite = lone;
+                uint64_t m_check = lone;
+                while (m_check != 0u)
+                {
+                    const uint32_t bit = (uint32_t)__builtin_ctzll(m_check);
+                    m_check &= m_check - 1u;
+                    const uint32_t k = i + bit;
+                    if (k >= 2u && !(bit == 0u && prev_was_cr) && s[k - 1u] == '\n' &&
+                        wf_newline_maybe_escaped(s, (uint64_t)k) && wf_newline_escaped(s, 0u, (uint64_t)k))
+                    {
+                        s[k - 1u] = '\r';
+                        s[k] = '\n';
+                        rewrite &= ~(UINT64_C(1) << bit);
+                    }
+                }
+                if (rewrite != 0u)
+                {
+                    _mm512_mask_storeu_epi8(s + i, (__mmask64)rewrite, v_lf);
+                }
+            }
+        }
+        prev_was_cr = (lone >> 63) != 0u;
+    }
+}
+
+static inline bool wf_vfs_is_cr_done(const WfEngine* eng, int16_t vidx)
+{
+    return vidx >= 0 && (uint32_t)vidx < BUSTER_WF_MAX_VFS_HDRS &&
+           ((eng->vfs_cr_done[(uint32_t)vidx >> 6] >> ((uint32_t)vidx & 63u)) & 1u) != 0u;
+}
+
+// On-demand lone-CR normalizer called only when an in-register lexer or directive scan encounters a '\r' in a frame
+// not yet checked (#6654). Files without '\r' never call this and are never scanned a second time.
+BUSTER_WF_PRESERVE_COLD
+static void wf_on_cr_cold(WfEngine* eng, uint64_t at)
+{
+    if (!eng->cur_cr_done)
+    {
+        const uint32_t fstart = eng->cur_src_start;
+        const uint32_t fend = eng->cur_src_end;
+        const uint32_t len = fend > fstart ? fend - fstart : 0u;
+        const bool may_be_ro = eng->inc_depth == 0u ? (eng->src_mapped_len != 0u) : (fstart >= eng->src_map_limit);
+        (void)at;
+        wf_normalize_lone_cr_cold(eng, eng->src_arena + fstart, len, 0u, may_be_ro);
+        eng->cur_cr_done = true;
+        eng->inc_stack[eng->inc_depth].cr_done = 1u;
+        if (eng->inc_depth > 0u)
+        {
+            const int32_t hidx = eng->inc_stack[eng->inc_depth].hdr_idx;
+            if (hidx >= 0 && (uint32_t)hidx < eng->hdr_cache_count)
+            {
+                const int16_t vidx = eng->hdr_cache[hidx].vfs_idx;
+                if (vidx >= 0 && (uint32_t)vidx < BUSTER_WF_MAX_VFS_HDRS)
+                {
+                    eng->vfs_cr_done[(uint32_t)vidx >> 6] |= UINT64_C(1) << ((uint32_t)vidx & 63u);
+                }
             }
         }
     }
 }
 
-// Scans the N bytes at S (followed by BUSTER_WF_SRC_PAD = 256 zero bytes) for '\r' in 512-byte AVX-512
-// vpxorq + vpminub strides; only files containing at least one '\r' enter wf_normalize_lone_cr_cold (#6654).
+// Scans the N bytes at S (for small command-line -D / C++ command text) for '\r'; only inputs with '\r' enter
+// wf_normalize_lone_cr_cold (#6654).
 static inline void wf_normalize_lone_cr(WfEngine* eng, uint8_t* s, uint32_t n, bool may_be_ro)
 {
     const __m512i v_cr = _mm512_set1_epi8('\r');
@@ -825,39 +883,86 @@ static void wf_dep_note_reinclude_cold(WfEngine* eng, const WfHdrCacheEntry* ce,
     }
 }
 
-BUSTER_WF_WARM_FE
-static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_pp_count_newlines_cr_cold(const uint8_t* p, uint32_t len)
 {
     const __m512i vnl = _mm512_set1_epi8('\n');
-    uint32_t c0 = 0u;
-    uint32_t c1 = 0u;
-    uint32_t c2 = 0u;
-    uint32_t c3 = 0u;
+    const __m512i vcr = _mm512_set1_epi8('\r');
+    uint32_t cnt = 0u;
     uint32_t i = 0u;
-    while (i + 256u <= len)
-    {
-        const uint64_t m0 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i)), vnl);
-        const uint64_t m1 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i + 64u)), vnl);
-        const uint64_t m2 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i + 128u)), vnl);
-        const uint64_t m3 = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i + 192u)), vnl);
-        c0 += (uint32_t)__builtin_popcountll(m0);
-        c1 += (uint32_t)__builtin_popcountll(m1);
-        c2 += (uint32_t)__builtin_popcountll(m2);
-        c3 += (uint32_t)__builtin_popcountll(m3);
-        i += 256u;
-    }
-    uint32_t cnt = (c0 + c1) + (c2 + c3);
     while (i + 64u <= len)
     {
-        const uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(p + i)), vnl);
+        const __m512i v = _mm512_loadu_si512((const void*)(p + i));
+        uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(v, vnl);
+        const uint64_t r = (uint64_t)_mm512_cmpeq_epi8_mask(v, vcr);
+        if (r != 0u)
+        {
+            const uint64_t nx = (m >> 1) | ((uint64_t)(p[i + 64u] == '\n') << 63);
+            m |= r & ~nx;
+        }
         cnt += (uint32_t)__builtin_popcountll(m);
         i += 64u;
     }
     if (i < len)
     {
-        const __mmask64 km = (__mmask64)((UINT64_C(1) << (len - i)) - 1u);
-        const uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, _mm512_maskz_loadu_epi8(km, p + i), vnl);
+        const uint32_t rem = len - i;
+        const __mmask64 km = (__mmask64)((UINT64_C(1) << rem) - 1u);
+        const __m512i v = _mm512_maskz_loadu_epi8(km, p + i);
+        uint64_t m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vnl);
+        const uint64_t r = (uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vcr);
+        if (r != 0u)
+        {
+            const uint64_t nx = (m >> 1) | ((uint64_t)(p[len] == '\n') << (rem - 1u));
+            m |= r & ~nx;
+        }
         cnt += (uint32_t)__builtin_popcountll(m);
+    }
+    return cnt;
+}
+
+BUSTER_WF_WARM_FE
+static uint32_t wf_pp_count_newlines_avx512(const uint8_t* p, uint32_t len)
+{
+    const __m512i vnl = _mm512_set1_epi8('\n');
+    const __m512i vcr = _mm512_set1_epi8('\r');
+    uint32_t c0 = 0u;
+    uint32_t c1 = 0u;
+    uint32_t c2 = 0u;
+    uint32_t c3 = 0u;
+    __mmask64 cr_any = 0u;
+    uint32_t i = 0u;
+    while (i + 256u <= len)
+    {
+        const __m512i v0 = _mm512_loadu_si512((const void*)(p + i));
+        const __m512i v1 = _mm512_loadu_si512((const void*)(p + i + 64u));
+        const __m512i v2 = _mm512_loadu_si512((const void*)(p + i + 128u));
+        const __m512i v3 = _mm512_loadu_si512((const void*)(p + i + 192u));
+        c0 += (uint32_t)__builtin_popcountll((uint64_t)_mm512_cmpeq_epi8_mask(v0, vnl));
+        c1 += (uint32_t)__builtin_popcountll((uint64_t)_mm512_cmpeq_epi8_mask(v1, vnl));
+        c2 += (uint32_t)__builtin_popcountll((uint64_t)_mm512_cmpeq_epi8_mask(v2, vnl));
+        c3 += (uint32_t)__builtin_popcountll((uint64_t)_mm512_cmpeq_epi8_mask(v3, vnl));
+        cr_any = _kor_mask64(cr_any, _kor_mask64(_kor_mask64(_mm512_cmpeq_epi8_mask(v0, vcr), _mm512_cmpeq_epi8_mask(v1, vcr)),
+                                                 _kor_mask64(_mm512_cmpeq_epi8_mask(v2, vcr), _mm512_cmpeq_epi8_mask(v3, vcr))));
+        i += 256u;
+    }
+    uint32_t cnt = (c0 + c1) + (c2 + c3);
+    while (i + 64u <= len)
+    {
+        const __m512i v = _mm512_loadu_si512((const void*)(p + i));
+        cnt += (uint32_t)__builtin_popcountll((uint64_t)_mm512_cmpeq_epi8_mask(v, vnl));
+        cr_any = _kor_mask64(cr_any, _mm512_cmpeq_epi8_mask(v, vcr));
+        i += 64u;
+    }
+    if (i < len)
+    {
+        const __mmask64 km = (__mmask64)((UINT64_C(1) << (len - i)) - 1u);
+        const __m512i v = _mm512_maskz_loadu_epi8(km, p + i);
+        cnt += (uint32_t)__builtin_popcountll((uint64_t)_mm512_mask_cmpeq_epi8_mask(km, v, vnl));
+        cr_any = _kor_mask64(cr_any, _mm512_mask_cmpeq_epi8_mask(km, v, vcr));
+    }
+    if (BUSTER_UNLIKELY(cr_any != 0u))
+    {
+        cnt = wf_pp_count_newlines_cr_cold(p, len);
     }
     return cnt;
 }
@@ -5330,6 +5435,7 @@ static void wf_hdr_cont_fallback_cold(WfEngine* eng, const WfHdrVariant* v, uint
         eng->pp_if_depth = depth;
         eng->cur_src_start = fr->src_start;
         eng->cur_src_end = fr->src_end;
+        eng->cur_cr_done = fr->cr_done != 0u;
         eng->lex_pos = ip->next;
     }
     c->var_plus1 = 0u;
@@ -5423,8 +5529,10 @@ static uint32_t wf_hdr_cont_start_cold(
         nf->virt_file_len = ce->path_len;
         nf->if_depth_base = eng->pp_if_depth;
         nf->hdr_idx = -1;
+        nf->cr_done = 1u;
         eng->cur_src_start = 0u;
         eng->cur_src_end = 0u;
+        eng->cur_cr_done = true;
         eng->lex_pos = 0u;
         eng->inc_cont[d] = (WfHdrCont){
             .var_plus1 = (uint32_t)(v - eng->hdr_pool->vars) + 1u,
@@ -13567,8 +13675,10 @@ static bool wf_cond_hdr_try_cold(
                                             nf->quoted_file_len = 0u;
                                             nf->if_depth_base = eng->pp_if_depth;
                                             nf->hdr_idx = -1;
+                                            nf->cr_done = 1u;
                                             eng->cur_src_start = s0;
                                             eng->cur_src_end = cur;
+                                            eng->cur_cr_done = true;
                                             if (ch->du_count > 0u)
                                             {
                                                 eng->cond_active_cidx = (uint8_t)cidx;
@@ -13764,8 +13874,10 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 nf->quoted_file_len = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = hit;
+                nf->cr_done = wf_vfs_is_cr_done(eng, ce->vfs_idx) ? 1u : 0u;
                 eng->cur_src_start = ce->src_start;
                 eng->cur_src_end = ce->src_end;
+                eng->cur_cr_done = nf->cr_done != 0u;
                 if (allow_replay && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                     !eng->pp_deferred_macro && ce->src_start >= BUSTER_WF_VFS_BASE(eng))
                 {
@@ -14025,8 +14137,8 @@ static uint64_t wf_pp_push_fd_cold(
                             const uint32_t bom = wf_source_bom_len(eng->src_arena + start, got);
                             start += bom;
                             got -= bom;
-                            wf_normalize_lone_cr(eng, eng->src_arena + start, got, mapped_inc);
 #if BUSTER_WF_CXX
+                            wf_normalize_lone_cr(eng, eng->src_arena + start, got, mapped_inc);
                             cxx_normalise(eng, &start, &got);
 #else
                             if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
@@ -14095,8 +14207,10 @@ static uint64_t wf_pp_push_fd_cold(
                         nf->quoted_file_len = 0u;
                         nf->if_depth_base = eng->pp_if_depth;
                         nf->hdr_idx = cidx;
+                        nf->cr_done = (reused_vfs && wf_vfs_is_cr_done(eng, found_vidx)) ? 1u : 0u;
                         eng->cur_src_start = start;
                         eng->cur_src_end = start + got;
+                        eng->cur_cr_done = nf->cr_done != 0u;
                         result = (uint64_t)start;
                     }
                 }
@@ -14891,8 +15005,10 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->quoted_file_len = 0u;
                     nf->if_depth_base = eng->pp_if_depth;
                     nf->hdr_idx = cidx;
+                    nf->cr_done = wf_vfs_is_cr_done(eng, (int16_t)vidx) ? 1u : 0u;
                     eng->cur_src_start = ve->src_start;
                     eng->cur_src_end = ve->src_end;
+                    eng->cur_cr_done = nf->cr_done != 0u;
                     if (!is_next && wf_hdr_replay_on(eng) && eng->inc_depth >= 1u && eng->inc_depth <= BUSTER_WF_HR_REC_STACK &&
                         !eng->pp_deferred_macro && ve->src_start >= BUSTER_WF_VFS_BASE(eng))
                     {
@@ -15153,6 +15269,7 @@ static bool wf_pp_pop_include_cold(WfEngine* eng)
         const WfIncFrame* const fr = &eng->inc_stack[eng->inc_depth];
         eng->cur_src_start = fr->src_start;
         eng->cur_src_end = fr->src_end;
+        eng->cur_cr_done = fr->cr_done != 0u;
         eng->lex_pos = (uint64_t)fr->saved_pos;
         wf_hdr_rec_resume_check(eng);
         result = true;
