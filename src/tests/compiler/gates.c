@@ -5019,6 +5019,230 @@ static bool wf_gate_musl(const WfGateCfg* cfg)
     return result;
 }
 
+// Reads PATH completely into a malloc'd buffer, looping on short reads and EINTR (#6744).
+static bool wf_rad_read_all(const char* path, uint8_t** out_buf, size_t* out_size)
+{
+    bool ok = false;
+    uint8_t* buf = NULL;
+    size_t size = 0u;
+    const int fd = open(path, O_RDONLY);
+    if (fd >= 0)
+    {
+        struct stat st;
+        if (fstat(fd, &st) == 0 && st.st_size >= 0)
+        {
+            size = (size_t)st.st_size;
+            buf = malloc(size != 0u ? size : 1u);
+            if (buf != NULL)
+            {
+                size_t got = 0u;
+                ok = true;
+                while (got < size && ok)
+                {
+                    const ssize_t r = read(fd, buf + got, size - got);
+                    if (r > 0)
+                    {
+                        got += (size_t)r;
+                    }
+                    else if (r < 0 && errno == EINTR)
+                    {
+                        continue;
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
+                }
+            }
+        }
+        close(fd);
+    }
+    if (!ok)
+    {
+        free(buf);
+        buf = NULL;
+        size = 0u;
+    }
+    *out_buf = buf;
+    *out_size = size;
+    return ok;
+}
+
+static size_t wf_rad_first_diff(const uint8_t* a, size_t na, const uint8_t* b, size_t nb)
+{
+    const size_t lim = na < nb ? na : nb;
+    size_t i = 0u;
+    while (i < lim && a[i] == b[i])
+    {
+        i += 1u;
+    }
+    return i;
+}
+
+static void wf_rad_print_window(const char* label, const uint8_t* buf, size_t size, size_t start, size_t count)
+{
+    fprintf(stderr, "  [rad]   %-10s [+%zu]:", label, start);
+    if (start >= size)
+    {
+        fprintf(stderr, " <eof>\n");
+    }
+    else
+    {
+        const size_t end = start + count < size ? start + count : size;
+        for (size_t i = start; i < end; i += 1u)
+        {
+            fprintf(stderr, " %02x", buf[i]);
+        }
+        fprintf(stderr, "\n");
+    }
+}
+
+// Prints which builds differed, both sizes, both SHA-256 hashes, and the first differing offset with nearby bytes (#6744).
+static void wf_rad_report_mismatch(
+    const char* test_name, const char* build_a, const char* path_a, const char* build_b, const char* path_b)
+{
+    uint8_t* ba = NULL;
+    uint8_t* bb = NULL;
+    size_t na = 0u;
+    size_t nb = 0u;
+    const bool oa = wf_rad_read_all(path_a, &ba, &na);
+    const bool ob = wf_rad_read_all(path_b, &bb, &nb);
+    fprintf(stderr, "[rad] FAIL: %s output mismatch (%s vs %s)\n", test_name, build_a, build_b);
+    if (!oa || !ob)
+    {
+        fprintf(stderr, "  [rad]   could not read outputs (%s: %s, %s: %s)\n",
+                build_a, oa ? "ok" : "read error", build_b, ob ? "ok" : "read error");
+    }
+    else
+    {
+        char ha[65];
+        char hb[65];
+        wf_sha256_hex(ba, na, ha);
+        wf_sha256_hex(bb, nb, hb);
+        fprintf(stderr, "  [rad]   %-10s: %zu bytes, sha256 %s\n", build_a, na, ha);
+        fprintf(stderr, "  [rad]   %-10s: %zu bytes, sha256 %s\n", build_b, nb, hb);
+        const size_t off = wf_rad_first_diff(ba, na, bb, nb);
+        if (off < na || off < nb)
+        {
+            const size_t win_start = off >= 4u ? off - 4u : 0u;
+            fprintf(stderr, "  [rad]   first diff at offset %zu (0x%zx):\n", off, off);
+            wf_rad_print_window(build_a, ba, na, win_start, 16u);
+            wf_rad_print_window(build_b, bb, nb, win_start, 16u);
+        }
+        else
+        {
+            fprintf(stderr, "  [rad]   re-read matches byte-for-byte (initial comparison saw a short read or transient I/O error)\n");
+        }
+    }
+    free(ba);
+    free(bb);
+}
+
+// Compares a program's rerun output against its first output and prints whether it changed (#6744).
+// Returns 0 if unchanged, 1 if changed, -1 if the rerun or file read failed.
+static int wf_rad_report_rerun(const char* build_name, const char* prev_path, const char* rerun_path, bool run_ok)
+{
+    int state = -1;
+    if (!run_ok)
+    {
+        fprintf(stderr, "  [rad]   rerun %-10s: FAILED\n", build_name);
+    }
+    else
+    {
+        uint8_t* bp = NULL;
+        uint8_t* br = NULL;
+        size_t np = 0u;
+        size_t nr = 0u;
+        if (!wf_rad_read_all(prev_path, &bp, &np) || !wf_rad_read_all(rerun_path, &br, &nr))
+        {
+            fprintf(stderr, "  [rad]   rerun %-10s: read error\n", build_name);
+        }
+        else
+        {
+            char hr[65];
+            wf_sha256_hex(br, nr, hr);
+            const size_t off = wf_rad_first_diff(bp, np, br, nr);
+            if (off == np && np == nr)
+            {
+                fprintf(stderr, "  [rad]   rerun %-10s: unchanged (%zu bytes, sha256 %s)\n", build_name, nr, hr);
+                state = 0;
+            }
+            else
+            {
+                fprintf(stderr, "  [rad]   rerun %-10s: CHANGED (%zu -> %zu bytes, sha256 %s, first diff at offset %zu (0x%zx))\n",
+                        build_name, np, nr, hr, off, off);
+                state = 1;
+            }
+        }
+        free(bp);
+        free(br);
+    }
+    return state;
+}
+
+static void wf_rad_print_rerun_verdict(
+    const char* build_a, int state_a, const char* rerun_a, const char* build_b, int state_b, const char* rerun_b)
+{
+    const char* const who = state_a == 1 && state_b == 1   ? "both changed"
+                            : state_a == 1 && state_b == 0 ? build_a
+                            : state_a == 0 && state_b == 1 ? build_b
+                            : state_a == 0 && state_b == 0 ? "neither changed"
+                                                           : "inconclusive (rerun failed)";
+    if (state_a >= 0 && state_b >= 0)
+    {
+        const bool same_now = wf_files_equal(rerun_a, rerun_b);
+        fprintf(stderr, "  [rad]   rerun verdict: %s%s (%s)\n",
+                who, (state_a ^ state_b) == 1 ? " changed" : "",
+                same_now ? "reruns now match" : "reruns still differ");
+    }
+    else
+    {
+        fprintf(stderr, "  [rad]   rerun verdict: %s\n", who);
+    }
+}
+
+static bool wf_rad_run_rdi(
+    const char* exe, const char* a1, const char* a2, const char* inp, const char* out_arg, const char* run_out,
+    const char* dst_path, const char* run_dir, const char* log, const char* const* env_kv)
+{
+    unlink(run_out);
+    char* av[10];
+    uint32_t k = 0u;
+    av[k++] = (char*)exe;
+    av[k++] = (char*)a1;
+    if (a2 != NULL)
+    {
+        av[k++] = (char*)a2;
+    }
+    av[k++] = (char*)inp;
+    av[k++] = (char*)out_arg;
+    av[k++] = "--thread_count:1";
+    av[k] = NULL;
+    return wf_run_proc(av, run_dir, "/dev/null", log, log, env_kv, 1u, 60u) == 0 && wf_copy_file(run_out, dst_path);
+}
+
+static bool wf_rad_run_t7(
+    const char* radlink_exe, const char* radbin_exe, char* const* objs, const char* win_dir, const char* log,
+    const char* const* env_kv, const char* cur_pe, const char* cur_rdi, const char* cur_pdb, const char* cur_pdbr,
+    const char* dst_pe, const char* dst_rdi, const char* dst_pdbr, const char* dst_pdb)
+{
+    unlink(cur_pe);
+    unlink(cur_rdi);
+    unlink(cur_pdb);
+    unlink(cur_pdbr);
+    char* av[] = {
+        (char*)radlink_exe,
+        "/BREPRO", "/NODEFAULTLIB", "/ENTRY:mainCRTStartup", "/SUBSYSTEM:CONSOLE",
+        "/DEBUG:FULL", "/RAD_DEBUG", "/RAD_WORKERS:1", "/OUT:windows.exe",
+        objs[0], objs[1], objs[2], objs[3], objs[4], objs[5], objs[6], NULL,
+    };
+    char* conv[] = { (char*)radbin_exe, "--rdi", "windows.pdb", "--out:windows.pdb.rdi", "--thread_count:1", NULL };
+    return wf_run_proc(av, win_dir, "/dev/null", log, log, env_kv, 1u, 60u) == 0 &&
+           wf_run_proc(conv, win_dir, "/dev/null", log, log, env_kv, 1u, 60u) == 0 &&
+           wf_copy_file(cur_pe, dst_pe) && wf_copy_file(cur_rdi, dst_rdi) && wf_copy_file(cur_pdbr, dst_pdbr) &&
+           (dst_pdb == NULL || wf_copy_file(cur_pdb, dst_pdb));
+}
+
 // ---------------------------------------------------------------------------
 // Gate 8: RAD Debugger (5 unity builds + assets + 8 official tests byte-equal)
 // ---------------------------------------------------------------------------
@@ -5247,21 +5471,9 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                             snprintf(run_out, sizeof(run_out), "%s/%s", run_dir, rdi_tests[t].out);
                             for (uint32_t who = 0u; who < 2u; who += 1u)
                             {
-                                unlink(run_out);
-                                char* av[10];
-                                uint32_t k = 0u;
-                                av[k++] = who == 0u ? exe_c0[rdi_tests[t].prog] : exe_wf[rdi_tests[t].prog];
-                                av[k++] = (char*)rdi_tests[t].a1;
-                                if (rdi_tests[t].a2 != NULL)
-                                {
-                                    av[k++] = (char*)rdi_tests[t].a2;
-                                }
-                                av[k++] = exe_c0[rdi_tests[t].inp];
-                                av[k++] = out_arg;
-                                av[k++] = "--thread_count:1";
-                                av[k] = NULL;
-                                if (wf_run_proc(av, run_dir, "/dev/null", log, log, env_kv, 1u, 60u) != 0 ||
-                                    !wf_copy_file(run_out, who == 0u ? out_c : out_w))
+                                const char* const exe = who == 0u ? exe_c0[rdi_tests[t].prog] : exe_wf[rdi_tests[t].prog];
+                                if (!wf_rad_run_rdi(exe, rdi_tests[t].a1, rdi_tests[t].a2, exe_c0[rdi_tests[t].inp], out_arg, run_out,
+                                                    who == 0u ? out_c : out_w, run_dir, log, env_kv))
                                 {
                                     fprintf(stderr, "[rad] FAIL: %s failed (who=%u)\n", rdi_tests[t].name, who);
                                     wf_print_file_tail(log, 2048u);
@@ -5274,7 +5486,17 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                             {
                                 if (!wf_files_equal(out_c, out_w))
                                 {
-                                    fprintf(stderr, "[rad] FAIL: %s output mismatch\n", rdi_tests[t].name);
+                                    wf_rad_report_mismatch(rdi_tests[t].name, "clang -O0", out_c, "buster-cc", out_w);
+                                    char out_c2[PATH_MAX], out_w2[PATH_MAX];
+                                    snprintf(out_c2, sizeof(out_c2), "%s/rad_t%u_c0_rerun.bin", cfg->tmp_dir, t + 2u);
+                                    snprintf(out_w2, sizeof(out_w2), "%s/rad_t%u_wf_rerun.bin", cfg->tmp_dir, t + 2u);
+                                    const bool ok_c2 = wf_rad_run_rdi(exe_c0[rdi_tests[t].prog], rdi_tests[t].a1, rdi_tests[t].a2,
+                                                                      exe_c0[rdi_tests[t].inp], out_arg, run_out, out_c2, run_dir, log, env_kv);
+                                    const bool ok_w2 = wf_rad_run_rdi(exe_wf[rdi_tests[t].prog], rdi_tests[t].a1, rdi_tests[t].a2,
+                                                                      exe_c0[rdi_tests[t].inp], out_arg, run_out, out_w2, run_dir, log, env_kv);
+                                    const int sc = wf_rad_report_rerun("clang -O0", out_c, out_c2, ok_c2);
+                                    const int sw = wf_rad_report_rerun("buster-cc", out_w, out_w2, ok_w2);
+                                    wf_rad_print_rerun_verdict("clang -O0", sc, out_c2, "buster-cc", sw, out_w2);
                                     result = false;
                                     done = true;
                                     break;
@@ -5346,22 +5568,10 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
 
                                     for (uint32_t who = 0u; who < 2u; who += 1u)
                                     {
-                                        unlink(cur_pe);
-                                        unlink(cur_rdi);
-                                        unlink(cur_pdb);
-                                        unlink(cur_pdbr);
-                                        char* av[] = {
-                                            who == 0u ? exe_c0[3] : exe_wf[3],
-                                            "/BREPRO", "/NODEFAULTLIB", "/ENTRY:mainCRTStartup", "/SUBSYSTEM:CONSOLE",
-                                            "/DEBUG:FULL", "/RAD_DEBUG", "/RAD_WORKERS:1", "/OUT:windows.exe",
-                                            objs[0], objs[1], objs[2], objs[3], objs[4], objs[5], objs[6], NULL,
-                                        };
-                                        char* conv[] = { exe_c0[2], "--rdi", "windows.pdb", "--out:windows.pdb.rdi", "--thread_count:1", NULL };
-                                        if (wf_run_proc(av, win_dir, "/dev/null", log, log, env_kv, 1u, 60u) != 0 ||
-                                            wf_run_proc(conv, win_dir, "/dev/null", log, log, env_kv, 1u, 60u) != 0 ||
-                                            !wf_copy_file(cur_pe, who == 0u ? pe_c : pe_w) ||
-                                            !wf_copy_file(cur_rdi, who == 0u ? rdi_c : rdi_w) ||
-                                            !wf_copy_file(cur_pdbr, who == 0u ? pdbr_c : pdbr_w))
+                                        if (!wf_rad_run_t7(who == 0u ? exe_c0[3] : exe_wf[3], exe_c0[2], objs, win_dir, log, env_kv,
+                                                           cur_pe, cur_rdi, cur_pdb, cur_pdbr,
+                                                           who == 0u ? pe_c : pe_w, who == 0u ? rdi_c : rdi_w,
+                                                           who == 0u ? pdbr_c : pdbr_w, who == 0u ? pdb_c_copy : NULL))
                                         {
                                             fprintf(stderr, "[rad] FAIL: T7 radlink failed (who=%u)\n", who);
                                             wf_print_file_tail(log, 2048u);
@@ -5369,18 +5579,48 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                                             done = true;
                                             break;
                                         }
-                                        if (who == 0u && !wf_copy_file(cur_pdb, pdb_c_copy))
-                                        {
-                                            result = false;
-                                            done = true;
-                                            break;
-                                        }
                                     }
                                     if (!done)
                                     {
-                                        if (!wf_files_equal(pe_c, pe_w) || !wf_files_equal(rdi_c, rdi_w) || !wf_files_equal(pdbr_c, pdbr_w))
+                                        const bool pe_eq = wf_files_equal(pe_c, pe_w);
+                                        const bool rdi_eq = wf_files_equal(rdi_c, rdi_w);
+                                        const bool pdbr_eq = wf_files_equal(pdbr_c, pdbr_w);
+                                        if (!pe_eq || !rdi_eq || !pdbr_eq)
                                         {
-                                            fprintf(stderr, "[rad] FAIL: T7 radlink PE/RDI/PDB-RDI mismatch\n");
+                                            char pe_c2[PATH_MAX], pe_w2[PATH_MAX], rdi_c2[PATH_MAX], rdi_w2[PATH_MAX], pdbr_c2[PATH_MAX], pdbr_w2[PATH_MAX];
+                                            snprintf(pe_c2, sizeof(pe_c2), "%s/win_c0_rerun.exe", cfg->tmp_dir);
+                                            snprintf(pe_w2, sizeof(pe_w2), "%s/win_wf_rerun.exe", cfg->tmp_dir);
+                                            snprintf(rdi_c2, sizeof(rdi_c2), "%s/win_c0_rerun.rdi", cfg->tmp_dir);
+                                            snprintf(rdi_w2, sizeof(rdi_w2), "%s/win_wf_rerun.rdi", cfg->tmp_dir);
+                                            snprintf(pdbr_c2, sizeof(pdbr_c2), "%s/win_pdb_c0_rerun.rdi", cfg->tmp_dir);
+                                            snprintf(pdbr_w2, sizeof(pdbr_w2), "%s/win_pdb_wf_rerun.rdi", cfg->tmp_dir);
+                                            const bool ok_c2 = wf_rad_run_t7(exe_c0[3], exe_c0[2], objs, win_dir, log, env_kv,
+                                                                             cur_pe, cur_rdi, cur_pdb, cur_pdbr, pe_c2, rdi_c2, pdbr_c2, NULL);
+                                            const bool ok_w2 = wf_rad_run_t7(exe_wf[3], exe_c0[2], objs, win_dir, log, env_kv,
+                                                                             cur_pe, cur_rdi, cur_pdb, cur_pdbr, pe_w2, rdi_w2, pdbr_w2, NULL);
+                                            const struct
+                                            {
+                                                const char* label;
+                                                bool eq;
+                                                const char* c1;
+                                                const char* w1;
+                                                const char* c2;
+                                                const char* w2;
+                                            } parts[3] = {
+                                                { "T7 radlink PE", pe_eq, pe_c, pe_w, pe_c2, pe_w2 },
+                                                { "T7 radlink RDI", rdi_eq, rdi_c, rdi_w, rdi_c2, rdi_w2 },
+                                                { "T7 radlink PDB-RDI", pdbr_eq, pdbr_c, pdbr_w, pdbr_c2, pdbr_w2 },
+                                            };
+                                            for (uint32_t pi = 0u; pi < 3u; pi += 1u)
+                                            {
+                                                if (!parts[pi].eq)
+                                                {
+                                                    wf_rad_report_mismatch(parts[pi].label, "clang -O0", parts[pi].c1, "buster-cc", parts[pi].w1);
+                                                    const int sc = wf_rad_report_rerun("clang -O0", parts[pi].c1, parts[pi].c2, ok_c2);
+                                                    const int sw = wf_rad_report_rerun("buster-cc", parts[pi].w1, parts[pi].w2, ok_w2);
+                                                    wf_rad_print_rerun_verdict("clang -O0", sc, parts[pi].c2, "buster-cc", sw, parts[pi].w2);
+                                                }
+                                            }
                                             result = false;
                                             done = true;
                                         }
@@ -5393,10 +5633,8 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                                             snprintf(t8_out, sizeof(t8_out), "%s/pdb.rdi", win_dir);
                                             for (uint32_t who = 0u; who < 2u; who += 1u)
                                             {
-                                                unlink(t8_out);
-                                                char* av[] = { who == 0u ? exe_c0[2] : exe_wf[2], "--rdi", pdb_c_copy, "--out:pdb.rdi", "--thread_count:1", NULL };
-                                                if (wf_run_proc(av, win_dir, "/dev/null", log, log, env_kv, 1u, 60u) != 0 ||
-                                                    !wf_copy_file(t8_out, who == 0u ? t8_c : t8_w))
+                                                if (!wf_rad_run_rdi(who == 0u ? exe_c0[2] : exe_wf[2], "--rdi", NULL, pdb_c_copy,
+                                                                    "--out:pdb.rdi", t8_out, who == 0u ? t8_c : t8_w, win_dir, log, env_kv))
                                                 {
                                                     fprintf(stderr, "[rad] FAIL: T8 radbin --rdi PDB failed (who=%u)\n", who);
                                                     result = false;
@@ -5408,7 +5646,17 @@ static bool wf_gate_rad(const WfGateCfg* cfg)
                                             {
                                                 if (!wf_files_equal(t8_c, t8_w))
                                                 {
-                                                    fprintf(stderr, "[rad] FAIL: T8 radbin --rdi PDB mismatch\n");
+                                                    wf_rad_report_mismatch("T8 radbin --rdi PDB", "clang -O0", t8_c, "buster-cc", t8_w);
+                                                    char t8_c2[PATH_MAX], t8_w2[PATH_MAX];
+                                                    snprintf(t8_c2, sizeof(t8_c2), "%s/t8_c0_rerun.rdi", cfg->tmp_dir);
+                                                    snprintf(t8_w2, sizeof(t8_w2), "%s/t8_wf_rerun.rdi", cfg->tmp_dir);
+                                                    const bool ok_c2 = wf_rad_run_rdi(exe_c0[2], "--rdi", NULL, pdb_c_copy,
+                                                                                      "--out:pdb.rdi", t8_out, t8_c2, win_dir, log, env_kv);
+                                                    const bool ok_w2 = wf_rad_run_rdi(exe_wf[2], "--rdi", NULL, pdb_c_copy,
+                                                                                      "--out:pdb.rdi", t8_out, t8_w2, win_dir, log, env_kv);
+                                                    const int sc = wf_rad_report_rerun("clang -O0", t8_c, t8_c2, ok_c2);
+                                                    const int sw = wf_rad_report_rerun("buster-cc", t8_w, t8_w2, ok_w2);
+                                                    wf_rad_print_rerun_verdict("clang -O0", sc, t8_c2, "buster-cc", sw, t8_w2);
                                                     result = false;
                                                     done = true;
                                                 }
@@ -5689,6 +5937,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "complex_fold",
                                 "cond",
                                 "const_arith",
+                                "const_contexts",
                                 "const_values",
                                 "decl_phrase",
                                 "def_burst",

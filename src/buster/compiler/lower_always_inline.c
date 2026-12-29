@@ -1101,6 +1101,8 @@ static WfExprOut wf_eval_always_inline_call_cold(
     WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase)
 {
     WfExprOut result = { .v = 0u, .next_p = 0u, .cc = 1u };
+    wf_check_half_float_fn(eng, id);
+    bv = eng->binds[id];
 #if BUSTER_WF_ENABLE_TRACE
     // The trace census counts the calls and the tokens of the unit's own text.
     const bool traced = eng->trace_on != 0u;
