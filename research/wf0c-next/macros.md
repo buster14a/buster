@@ -400,13 +400,16 @@ file 3.7%: a use without a plan is expanded token by token. Six rules in the pla
 | the macro's own name may stand in front of a `(`: it stays | musl's `__syscall3` |
 | an alias of a function-like macro is called as that one | Lua's `setobj2t` |
 | what the text becomes is read again, with the names that a `##` or an argument brought as its macros (`wf_pp_plan_again`) | MD5 in radbin and lnk, musl's `__syscall ## 3` |
-| a long object-like macro is run with the plan, also in a call's argument | raddbg's `rd_regs_lit_init_top` |
+| an object-like macro whose plan is long is run with the plan, also in a call's argument | raddbg's `rd_regs_lit_init_top` |
 
 Plans have room for 1,024 tokens now (512 before), and dependencies are listed once if there would be more than 254.
 
-Faults on the way, all of them found by `cutfuzz.py` and `mfuzz.c` and none by the corpora: a name that is read again had lost what hides it (three kinds), and mistakes in the text of a macro
-in a call that never ends weren't reported. `values/pp_read_again.c` has the cases. In 120,000 programs of mfuzz 17 with two mistakes or more have another message than before, in two of
-these because clang and the build take what the first plan compiler had read and refused.
+Faults on the way, all of them found by `cutfuzz.py` and `mfuzz.c` and none by the corpora: a name that is read again had lost what hides it (three kinds), a macro that is run with the plan didn't
+know what is hidden there (only a macro with a plan of its own may be run now), a hidden name at a plan's end was called by the `(` behind it, and mistakes in the text of a macro
+in a call that never ends weren't reported. `values/pp_read_again.c` has the cases, but for the
+second one, which only the token printer shows. In 180,000 programs of mfuzz 31 that a compile refuses in any case name another mistake than before;
+the ones that were made small have a call that never ends and a second mistake. In 12 other programs the tokens differ, and the new ones are clang's: `f(, )##x` with an empty `x` left a
+`##` in main.
 
 Rejected:
 

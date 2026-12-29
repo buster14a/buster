@@ -57,6 +57,27 @@ int pp_again_hidden(void)
     return PP_A_HIDDEN * 10 + PP_A_BEFORE;
 }
 
+// Two macros that use each other: the one that is run with the plan of a third one doesn't know that the other one is hidden. And a macro's name that is
+// left at the end of what an argument became, behind a call of that macro: the `(` that comes to stand behind it calls nothing.
+#define pp_a_left(z, a) (pp_a_right)
+#define pp_a_right pp_a_left(4, 1)
+#define PP_A_OUTER pp_a_left(0, 0)
+#define pp_a_last(a, b) b
+#define PP_A_NAMED pp_a_last(, pp_a_last)
+#define PP_A_CALLS(m) m(5, 6)
+int (pp_a_left)(int z, int a)
+{
+    return z * 10 + a;
+}
+int (pp_a_last)(int a, int b)
+{
+    return a * 10 + b;
+}
+int pp_again_left(void)
+{
+    return (PP_A_OUTER + PP_A_OUTER + PP_A_OUTER) * 100 + PP_A_CALLS(PP_A_NAMED);
+}
+
 // A `##` whose other operand is empty leaves a macro's name, which is replaced; behind a call with an empty operand it leaves nothing.
 #define PP_A_EMPTY
 #define PP_A_LEFT(p, s) PP_A_EMPTY##s

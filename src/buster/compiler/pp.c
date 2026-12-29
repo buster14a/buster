@@ -18714,7 +18714,7 @@ static inline __attribute__((always_inline)) bool wf_pp_paste_ends_plan(WfEngine
 // Marks of a name while the plan is made: a `##` made it, and it is a macro's; or it can be one that a macro around it hides.
 #define BUSTER_WF_PP_PLAN_MADE BUSTER_WF_PP_PARAM_STR
 #define BUSTER_WF_PP_PLAN_DOUBT BUSTER_WF_PP_PARAM_STR_EXP
-// The length of an object-like macro's name in a plan that has it run then: it is too long to be written out, or has no plan.
+// The length of an object-like macro's name in a plan that has it run then: its own plan is too long to be written out.
 #define BUSTER_WF_PP_PLAN_RUN 0xffu
 
 #define BUSTER_WF_PP_PLAN_SPREAD 1u // cached_need of a macro without a plan (mode 3) that has one for each number of arguments
@@ -18980,6 +18980,7 @@ static inline __attribute__((always_inline)) void wf_pp_plan_made(WfPpPlan* p, u
             // With an empty operand it is the other operand itself, which a macro around it may have hidden.
             p->ok = is_name && (p->flags[at] & (BUSTER_WF_PP_NO_EXPAND | BUSTER_WF_PP_PLAN_DOUBT)) == 0u;
             p->flags[at] |= hidden ? BUSTER_WF_PP_NO_EXPAND : BUSTER_WF_PP_PLAN_MADE;
+            p->painted |= hidden;
             p->loose = true;
         }
         if (is_name)
@@ -19175,6 +19176,7 @@ static __attribute__((noinline)) void wf_pp_plan_settle(WfPpPlan* p, uint32_t fi
                                                  (at + 1u < p->count && p->kind[at + 1u] == WF_TOK_LPAREN && (p->flags[at + 1u] & BUSTER_WF_PP_APART) == 0u));
                 p->ok &= !(call && (name == id || other) && (p->flags[at] & BUSTER_WF_PP_NO_EXPAND) == 0u);
                 p->flags[at] |= name == id ? BUSTER_WF_PP_NO_EXPAND : other ? BUSTER_WF_PP_PLAN_DOUBT : 0u;
+                p->painted |= name == id;
             }
         }
     }
@@ -19550,9 +19552,10 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         {
             const bool ready = wf_pp_plan_ready(p, mid);
             mac = &eng->macros[mid];
-            if (ready && (mac->cached_mode == 3u || mac->cached_need > 128u) && kind == WF_MAC_OBJECT && p->inside == 0u && !p->calls)
+            if (ready && (mac->cached_mode == 5u || mac->cached_mode == 7u) && mac->cached_need > 128u && kind == WF_MAC_OBJECT && p->inside == 0u && !p->calls)
             {
-                // It is run when the plan is.
+                // It is run when the plan is. Nothing is hidden there but the macro that is used, so its plan mustn't have read another one of this text.
+                p->ok = !wf_pp_plan_add_deps(p, eng->macro_pdep[mid]) && p->ok;
                 wf_pp_plan_token(p, WF_TOK_MACRO_IDENT, BUSTER_WF_PP_PLAN_RUN, flags & BUSTER_WF_PP_SPACE, id);
                 continue;
             }
@@ -19948,6 +19951,7 @@ static __attribute__((noinline)) void wf_pp_plan_make(WfEngine* eng, uint32_t mi
             if (wf_pp_plan_hides(&p, datas[_tzcnt_u64(left)]))
             {
                 macros &= ~_blsi_u64(left);
+                p.painted = true;
                 eng->pp_tok_flags[p.text + block + (uint32_t)_tzcnt_u64(left)] |= BUSTER_WF_PP_NO_EXPAND; // of the copy
             }
         }

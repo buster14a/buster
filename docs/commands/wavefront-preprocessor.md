@@ -439,7 +439,7 @@ the call. That one works step by step and is right in all of these cases.
   ([#6635](https://github.com/buster14a/buster/issues/6635)).
 - **`...`** is one parameter while a text passes it on whole. A text that gives it to a call which takes it apart has a plan for each number of arguments that
   it is called with, up to eight (`wf_pp_prepare_va_spec_cold`), and so has a variadic macro that a text calls.
-- **A long object-like macro** in a text, one of more than 128 tokens or without a plan, is run when the plan runs (`BUSTER_WF_BC_CALL_OBJ`).
+- **A long object-like macro** in a text, one whose plan has more than 128 tokens, is run when the plan runs (`BUSTER_WF_BC_CALL_OBJ`).
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
