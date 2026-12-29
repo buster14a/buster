@@ -444,9 +444,14 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
   accepted, as gcc does.
 - **`__has_include` and `__has_include_next`** replace the macros of an operand that is neither a string nor starts with `<`, as an
   `#include` does (#6208). What comes out has to be a header's name (the `values` suite's `header operand` rows).
-- **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
-  (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
-  other macro that isn't defined can't be called, as under clang and gcc.
+- **`defined`** needs a name, and a query its operand. Built-in queries (`__has_feature`, `__has_extension`, `__has_attribute`,
+  `__has_builtin`, `__has_include`, `__has_include_next`, and C++'s queries) act as built-in operators only while they remain
+  defined and not shadowed by a user `#define` (#6418): `#define` makes the name an ordinary macro, `#undef` leaves it undefined,
+  `#pragma push_macro`/`pop_macro` restores a built-in query, and recorded headers depend on both `is_defined_bits` and `plain`
+  (`is_macro_bits == 0`) so batches re-read headers when a unit redefines or undefines a query. Clang's and gcc's queries that
+  this engine doesn't have (`wf_if_query_names`) are 0 while not redefined as macros, since headers ask
+  `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any other macro that isn't defined can't be
+  called, as under clang and gcc.
 - A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
 - **Fixtures:** `values/condition_groups.c` and the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
   compare the group taken too.

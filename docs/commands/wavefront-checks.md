@@ -329,7 +329,7 @@ build/wf_gates --fixture errors build/buster-cc clang build/buster-opt # or name
 - **`names`:** `names/names.txt` has units that need a name, a size or a member that only comes after the function (C17
   6.2.1p7, #6172), and programs that a later or an inner declaration must not change.
 - **`references`:** `references/references.txt` has a held-back function with an error in it, and 26 ways to name it or not to.
-  `references/dead_code.txt` has 133 programs with code that can't run (#6319). They name functions that don't exist there, so they
+  `references/dead_code.txt` has 165 programs with code that can't run (#6319, #6454). They name functions that don't exist there, so they
   link only if the code left no reference, and end with a status that shows what did run: also what a `goto` or a `case` can get
   to. `wf_er_pairs` compares the length of objects with and without such code, which would show data, strings and local symbols.
   `references/named.txt` has 53 programs that name a function or an object without needing its address, as `!f` or `if (f)` do

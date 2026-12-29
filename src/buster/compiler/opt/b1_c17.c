@@ -230,45 +230,9 @@ static inline uint32_t wf_b1d_quals(uint8_t quals)
 }
 
 // The optimizer's type of T if something in it is volatile, or else 0. The atomic part is in the type's word.
-BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1d_volatile_opt_type(WfB1FnCtx* fc, WfType t)
+static inline uint32_t wf_b1d_volatile_opt_type(WfB1FnCtx* fc, WfType t)
 {
-    WfEngine* const eng = fc->eng;
-    WfOptCtx* const opt = fc->opt;
-    uint32_t counts[16]; // from the outside in: an array's elements, or UINT32_MAX for a pointer, whose qualifiers are in QUALS
-    uint8_t quals[16];
-    const uint32_t most = (uint32_t)(sizeof(counts) / sizeof(counts[0]));
-    uint32_t depth = 0u;
-    bool is_volatile = false;
-    bool more = true;
-    while (more)
-    {
-        // An array's qualifiers are its elements'.
-        const bool array = wf_type_is_array(t);
-        const WfTypeCode own = array ? 0u : wf_type_own_quals(eng, t.code);
-        quals[depth] = (uint8_t)(((own & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) | ((own & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u));
-        const uint32_t count = array ? eng->arr_info[wf_ty_arr_id(t.word)].elem_count : UINT32_MAX;
-        counts[depth] = array && wf_count_varies(count) ? 0u : count;
-        is_volatile |= (own & BUSTER_WF_TYPE_VOLATILE) != 0u;
-        more = (array || wf_type_is_pointer(t)) && depth + 1u < most;
-        if (more)
-        {
-            t = wf_type_target(eng, t);
-            depth += 1u;
-        }
-    }
-    uint32_t type = 0u;
-    if (opt != NULL && is_volatile && !wf_ty_is_fn_type(t.word))
-    {
-        type = wf_opt_type_from_wftype(eng, opt, wf_ty_strip_atomic(t.word));
-        type = wf_opt_add_quals(opt, type, quals[depth], BUSTER_WF_OPT_TF_MAY_ALIAS, 0u);
-        while (depth > 0u)
-        {
-            depth -= 1u;
-            type = counts[depth] != UINT32_MAX ? wf_opt_make_array(opt, type, counts[depth]) : wf_opt_make_ptr(opt, type, quals[depth], 0u, 0u);
-        }
-    }
-    return type;
+    return wf_opt_volatile_type_cold(fc->eng, fc->opt, t);
 }
 
 typedef struct WfB1dDeclSpec WfB1dDeclSpec;
@@ -619,9 +583,8 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
     const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit, WF_SPEC_IN_TYPE_NAME);
     if (ds.seen)
     {
-        uint32_t wty = ds.wf_ty;
+        WfType type = wf_type_make(ds.wf_ty, ds.code);
         uint32_t oty = ds.opt_ty;
-        WfTypeCode code = ds.code;
         while (p < limit && kinds[p] == WF_TOK_STAR)
         {
             p += 1u;
@@ -660,22 +623,33 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                     break;
                 }
             }
-            wty = wf_ty_pointer_to(fc->eng, wty);
+            type = wf_type_qualify(fc->eng, wf_type_pointer_to(fc->eng, type), wf_b1d_quals(pq));
             oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
-            code = 0u;
         }
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
             // Pointers to functions, with their parameters, and to arrays: the engine's reader.
-            const bool returns_void = wty == wf_ty_void();
+            const bool returns_void = type.word == wf_ty_void();
             WfDeclItem item;
-            p = wf_parse_decl_item_cold(fc->eng, p, limit, wf_type_make(wty, code), WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
+            p = wf_parse_decl_item_cold(fc->eng, p, limit, type, WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
             wf_expect(fc->eng, item.ok, p);
-            const WfType grouped = item.ok ? wf_decl_item_type(fc->eng, &item, limit) : wf_type_make(wty, code);
-            wty = grouped.word;
-            code = grouped.code;
-            wf_b1_refuse_varying(fc, wty);
-            oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
+            if (item.ok)
+            {
+                type = wf_decl_item_type(fc->eng, &item, limit);
+            }
+            wf_b1_refuse_varying(fc, type.word);
+            if (returns_void && wf_ty_is_fnptr(type.word))
+            {
+                oty = wf_b1d_void_fn_opt_ty(fc->opt);
+            }
+            else if (item.ok)
+            {
+                const uint32_t voty = wf_b1d_volatile_opt_type(fc, type);
+                if (voty != 0u)
+                {
+                    oty = voty;
+                }
+            }
         }
         else if (p < limit && kinds[p] == WF_TOK_LBRACKET)
         {
@@ -700,25 +674,27 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 }
                 nd = wf_b1d_add_dim(fc->eng, dims, nd, sized, count);
             }
-            WfType arr = wf_type_make(wty, code);
             for (uint32_t di = nd; di > 0u; di -= 1u)
             {
-                arr = wf_type_array_of(fc->eng, arr, dims[di - 1u]);
+                type = wf_type_array_of(fc->eng, type, dims[di - 1u]);
+                if (oty != 0u && fc->opt != NULL)
+                {
+                    const uint32_t cnt = wf_count_varies(dims[di - 1u]) ? 0u : dims[di - 1u];
+                    oty = wf_opt_make_array(fc->opt, oty, cnt);
+                }
             }
-            wty = arr.word;
-            code = arr.code;
         }
         wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, p);
         if (BUSTER_UNLIKELY(fc->eng->has_half_float_typedef))
         {
-            (void)wf_type_byte_size(fc->eng, wty);
-            wf_check_half_float(fc->eng, wty);
+            (void)wf_type_byte_size(fc->eng, type.word);
+            wf_check_half_float(fc->eng, type.word);
         }
-        *out_wty = wty;
+        *out_wty = type.word;
         *out_oty = oty;
         if (out_code != NULL)
         {
-            *out_code = code;
+            *out_code = type.code;
         }
         *pos_io = p;
         ok = true;
@@ -785,10 +761,18 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         d->name_id = item.name_id;
         d->wf_ty = item.type.word;
         d->code = item.type.code;
-        d->opt_ty = returns_void ? wf_b1d_void_fn_opt_ty(fc->opt) : base_oty;
-        for (uint32_t k = 0u; returns_void && k < depth && fc->opt != NULL; k += 1u)
+        if (returns_void)
         {
-            d->opt_ty = wf_opt_make_array(fc->opt, d->opt_ty, 1u);
+            d->opt_ty = wf_b1d_void_fn_opt_ty(fc->opt);
+            for (uint32_t k = 0u; k < depth && fc->opt != NULL; k += 1u)
+            {
+                d->opt_ty = wf_opt_make_array(fc->opt, d->opt_ty, 1u);
+            }
+        }
+        else
+        {
+            const uint32_t voty = wf_b1d_volatile_opt_type(fc, item.type);
+            d->opt_ty = voty != 0u ? voty : base_oty;
         }
         d->is_fn_proto = item.is_function;
         if (item.is_function)
@@ -937,12 +921,21 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
         if (d.is_vla)
         {
             type = wf_type_pointer_to(fc->eng, type);
+            if (oty != 0u)
+            {
+                oty = wf_b1d_intern_opt_ptr(fc->opt, oty, 0u);
+            }
         }
         else
         {
             for (uint32_t di = nd; di > 0u; di -= 1u)
             {
                 type = wf_type_array_of(fc->eng, type, dims[di - 1u]);
+                if (oty != 0u && fc->opt != NULL)
+                {
+                    const uint32_t cnt = wf_count_varies(dims[di - 1u]) ? 0u : dims[di - 1u];
+                    oty = wf_opt_make_array(fc->opt, oty, cnt);
+                }
             }
         }
     }

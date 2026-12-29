@@ -5115,6 +5115,8 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
         .scope = cap->scope_imports ? BUSTER_EXECUTABLE_SCOPE_IMPORTS : cap->scope_static ? BUSTER_EXECUTABLE_SCOPE_STATIC : BUSTER_EXECUTABLE_SCOPE_SHARED,
         .pie = cap->pie,
         .symbolic_mode = cap->symbolic_mode,
+        .dynamic_list_bits = cap->dynamic_list_bits,
+        .dynamic_list_words = cap->dynamic_list_words,
         .relaxes_tls = cap->scope_static || cap->relaxed_symbol != 0,
         .dynamic_bits = cap->dynamic_bits,
         .tlsgd_slots = cap->tlsgd_slots,
