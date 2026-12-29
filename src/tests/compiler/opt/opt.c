@@ -1809,9 +1809,86 @@ static bool test_opt1_lazy_file_decls(void)
         ok = false;
     }
 
+    // Shared sibling typedefs in both parameter orderings (diamond dependency) must materialize C before B before A.
+    const char* const diamond_src =
+        "typedef volatile int C;\n"
+        "typedef C B;\n"
+        "typedef C (*A1)(B);\n"
+        "typedef B (*A2)(C);\n"
+        "extern void take1(A1 p);\n"
+        "extern void take2(A2 p);\n"
+        "int use_diamond(void) { take1(0); take2(0); return 0; }\n";
+    for (uint32_t pass = 0u; pass < 2u && ok; pass += 1u)
+    {
+        if (!wf_opt_test_compile_mem(diamond_src, &cfg, pass == 0u ? 0u : 32u))
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls diamond pass=%u]: compile failed\n", pass);
+            ok = false;
+        }
+        else
+        {
+            const uint32_t id_a1 = wf_opt_test_find_ident(&t_eng, "A1");
+            const uint32_t id_a2 = wf_opt_test_find_ident(&t_eng, "A2");
+            const uint32_t id_b = wf_opt_test_find_ident(&t_eng, "B");
+            wf_opt_ensure_ident_meta(&t_eng, id_a1);
+            wf_opt_ensure_ident_meta(&t_eng, id_a2);
+            const WfOptTypeId tb = t_opt.ident_meta[id_b].opt_ty;
+            const WfOptTypeId ta1 = t_opt.ident_meta[id_a1].opt_ty;
+            const WfOptTypeId ta2 = t_opt.ident_meta[id_a2].opt_ty;
+            const bool b_vol = tb != 0u && (t_opt.types[tb].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u;
+            const WfOptTypeId fn1 = ta1 != 0u && t_opt.types[ta1].kind == WF_OPT_TY_POINTER ? t_opt.types[ta1].target : 0u;
+            const WfOptTypeId fn2 = ta2 != 0u && t_opt.types[ta2].kind == WF_OPT_TY_POINTER ? t_opt.types[ta2].target : 0u;
+            const uint32_t s1 = fn1 != 0u && t_opt.types[fn1].kind == WF_OPT_TY_FUNC ? t_opt.types[fn1].target : 0u;
+            const uint32_t s2 = fn2 != 0u && t_opt.types[fn2].kind == WF_OPT_TY_FUNC ? t_opt.types[fn2].target : 0u;
+            const WfOptTypeId p1 = s1 != 0u && t_opt.fn_sigs[s1].nparams == 1u ? t_opt.fn_sig_params[t_opt.fn_sigs[s1].param_off] : 0u;
+            const WfOptTypeId r2 = s2 != 0u ? t_opt.fn_sigs[s2].ret_ty : 0u;
+            if (!b_vol || p1 == 0u || (t_opt.types[p1].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u ||
+                r2 == 0u || (t_opt.types[r2].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u)
+            {
+                fprintf(stderr, "FAIL [lazy_file_decls diamond pass=%u]: volatile lost across shared sibling typedefs\n", pass);
+                ok = false;
+            }
+        }
+    }
+
+    // Typedef chain deeper than the 256-entry DFS stack must peel across rounds without losing volatile.
+    static char deep_buf[16384];
+    size_t dpos = (size_t)snprintf(deep_buf, sizeof(deep_buf), "typedef volatile int T0;\n");
+    for (uint32_t k = 1u; k <= 300u && dpos + 64u < sizeof(deep_buf); k += 1u)
+    {
+        dpos += (size_t)snprintf(deep_buf + dpos, sizeof(deep_buf) - dpos, "typedef T%u T%u;\n", k - 1u, k);
+    }
+    (void)snprintf(deep_buf + dpos, sizeof(deep_buf) - dpos, "int g_deep(T300* p) { (void)*p; return *p - *p; }\n");
+    if (!wf_opt_test_compile_mem(deep_buf, &cfg, 0u))
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls deep]: compile failed\n");
+        ok = false;
+    }
+    else
+    {
+        const uint32_t id_t300 = wf_opt_test_find_ident(&t_eng, "T300");
+        wf_opt_ensure_ident_meta(&t_eng, id_t300);
+        const WfOptTypeId ty300 = t_opt.ident_meta[id_t300].opt_ty;
+        if (ty300 == 0u || (t_opt.types[ty300].quals & BUSTER_WF_OPT_Q_VOLATILE) == 0u)
+        {
+            fprintf(stderr, "FAIL [lazy_file_decls deep]: T300 lost volatile qualifier\n");
+            ok = false;
+        }
+    }
+
+    // --opt-eager-decls switch disables deferral completely.
+    WfOptCfg eager_cfg = cfg;
+    eager_cfg.eager_decls = true;
+    if (!wf_opt_test_compile_mem(src, &eager_cfg, 0u) || t_opt.pending_decl_count != 1u)
+    {
+        fprintf(stderr, "FAIL [lazy_file_decls eager]: expected 0 pending decls, got %u\n",
+                t_opt.pending_decl_count > 0u ? t_opt.pending_decl_count - 1u : 0u);
+        ok = false;
+    }
+
     if (ok)
     {
-        printf("  [opt1_lazy_file_decls] PASS (single-tile + multi-tile + shadow + redecl + unused error)\n");
+        printf("  [opt1_lazy_file_decls] PASS (single-tile + multi-tile + shadow + redecl + diamond + 300-deep + eager + unused error)\n");
     }
     return ok;
 }

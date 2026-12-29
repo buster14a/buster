@@ -68,6 +68,7 @@ struct WfOptCfg
     bool capture_stats;
     bool force_capture;
     bool capture_only;
+    bool eager_decls; // --opt-eager-decls: disable lazy file-scope declaration deferral (parity testing)
     uint32_t bisect_lo;
     uint32_t bisect_hi;
     uint64_t isa_on;
@@ -248,6 +249,7 @@ struct WfOptPendingDecl
     uint32_t tok_off; // bit 31 (BUSTER_WF_OPT_DECL_IN_TILE): offset in main_tile->kind_buf0/data_buf0; else store.tok_kind/data
     uint32_t tok_len;
     uint32_t prev; // 1-based earlier pending decl for the same ident_id, or 0
+    uint32_t ident_id;
 };
 
 // ---------------------------------------------------------------------------
