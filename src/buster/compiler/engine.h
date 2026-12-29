@@ -2341,12 +2341,12 @@ enum WfMacroKind
 #define BUSTER_WF_PP_PARAM_STR 0x04u
 #define BUSTER_WF_PP_PARAM_RAW 0x08u
 #define BUSTER_WF_PP_PARAM_STR_EXP 0x10u
-#define BUSTER_WF_PP_APART 0x20u // while a plan is made: a parenthesis that no name before it calls (wf_pp_flat_set_apart_cold)
+#define BUSTER_WF_PP_APART 0x20u // while a plan is made: a parenthesis that no name before it calls (wf_pp_plan_placed)
 // While a plan is made, of a parameter (the bit is a parenthesis' above): it begins or ends an argument of several tokens that `##`
 // takes. If nothing replaces it, `##` takes its neighbour.
 #define BUSTER_WF_PP_PARAM_EDGE 0x20u
 // While a plan is made, of a `##`: with its left operand begins, and with its right one ends, a chain that stands in an argument whose
-// macros are replaced (wf_flat_mark_arg_pastes).
+// macros are replaced (wf_pp_plan_mark_pastes).
 #define BUSTER_WF_PP_PASTE_OPENS 0x40u
 #define BUSTER_WF_PP_PASTE_CLOSES 0x80u
 
@@ -3397,6 +3397,7 @@ typedef enum WfInitUse
 
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
 // walk that starts inside this one begins.
+#define BUSTER_WF_INIT_NOTHING_LEFT UINT32_MAX
 typedef struct WfInitWalk WfInitWalk;
 struct WfInitWalk
 {
@@ -3409,7 +3410,7 @@ struct WfInitWalk
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
     uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
-    uint32_t left_at; // the value for which an element without a size was opened last in an array without one (wf_init_elide_cold)
+    uint32_t left_at; // the value in this tile for which an element of an array without a size was opened last, or none (wf_init_elide_cold)
     uint8_t use; // WfInitUse
     bool fresh; // nothing has been read: the next value is the object's own
     bool open; // the object is a static array without a size, whose bytes are cleared when a value first reaches them
@@ -3544,32 +3545,6 @@ struct WfInitStack
 // Flat engine-resident expression stacks (eliminates 768 B per-call frames and shrinks L1D working set!).
 #define BUSTER_WF_EXPR_STACK_CAP 512u
 #define BUSTER_WF_CAST_STACK_CAP 128u
-
-#define BUSTER_WF_FLAT_MAX 1024u
-#define BUSTER_WF_FLAT_PAD 64u
-#define BUSTER_WF_FLAT_CAP (BUSTER_WF_FLAT_MAX + BUSTER_WF_FLAT_PAD)
-
-typedef struct WfFlatTok WfFlatTok;
-struct WfFlatTok
-{
-    uint8_t kind;
-    uint8_t len;
-    uint8_t flags;
-    uint8_t pad;
-    uint32_t hs_mask;
-    uint32_t data;
-};
-
-typedef struct WfFlatSoA WfFlatSoA;
-struct WfFlatSoA
-{
-    uint8_t kind[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
-    uint8_t len[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
-    uint8_t flags[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
-    uint8_t pad[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
-    uint32_t data[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
-    uint32_t hs_mask[BUSTER_WF_FLAT_CAP] __attribute__((aligned(64)));
-};
 
 typedef struct WfPhase2State WfPhase2State;
 struct WfPhase2State
@@ -4255,7 +4230,6 @@ struct WfEngine
     uint32_t pp_bc_cap;
     uint32_t pp_bc_used;
     struct WfMacFast* mac_fast_id;
-    WfFlatSoA* pp_tmpl_buf;
     WfPhase2State pp_p2_state;
     bool hdr_rec_active;
     bool batch_mode;

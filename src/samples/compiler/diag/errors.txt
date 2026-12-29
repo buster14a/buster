@@ -599,6 +599,10 @@ alignof_typedef_not_closed_in_local|unexpected ']' after 'T'||typedef long T; in
 bracket_behind_last_argument|unexpected ']' after 'a'||struct S { int m; }; int h(int, int); int f(int a, struct S *q) { return h(q->m, a]); }
 bracket_behind_plain_argument|unexpected ']' after '1'||int h(int, int, int); int f(int a) { return h(a, 1], a); }
 brace_behind_argument|unexpected '}' after 'a'||int h(int, int); void f(int a) { if (a) { h(a} a); { a = 1; } }
+bracket_in_sizeof|unexpected ']' after 'a'||int f(int *a) { return sizeof(a]); }
+bracket_in_sizeof_operand|unexpected ']' after 'a'||int f(int *a) { return sizeof(a] + 1); }
+bracket_in_generic|unexpected ']' after 'a'||int f(int *a) { return _Generic(a], default: 1); }
+bracket_in_typeof|unexpected ']' after 'a'||int f(int *a) { __typeof(a]) b = a; return *b; }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
 va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
 va_arg_with_an_empty_type|unexpected ')' after ','||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, ); }

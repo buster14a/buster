@@ -76,7 +76,6 @@
     X(HDR_HT) \
     X(CUR_DIR) \
     X(ARRAY_HT) \
-    X(TMPL_BUF) \
     X(TILE) \
     X(TILE_RAW) \
     X(TILE_BLOCK) \
@@ -170,7 +169,6 @@ typedef enum WfPlan
     X(ARRAY_HT, arr_ht, sizeof(uint16_t), DENSE, 6)                              \
     X(ARRAY, arr_ht_slots, sizeof(uint16_t), DENSE, 6)                           \
     X(IDENT_WORD, pp_plan_dep_bits, sizeof(uint64_t), DENSE, 6)                  \
-    X(TMPL_BUF, pp_tmpl_buf, sizeof(WfFlatSoA), DENSE, 6)                        \
     X(TILE, tile_memory, 64u, SLAB, 6)                                           \
     X(FN_SIG, fn_sigs, sizeof(WfFnSig), DENSE, 6)                                \
     X(QFN, qfn, sizeof(WfFnJob), DENSE, 6)                                       \
@@ -341,7 +339,6 @@ static const WfMemoryMap wf_memory_map = {
     X(ARRAY, 16u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, 512u, BUSTER_WF_MAX_ARRAYS, 512u, 512u) \
     EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS) \
     X(IDENT_WORD, 8u, 40u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
-    EVERY(TMPL_BUF, 2u) \
     EVERY(TILE, sizeof(WfTileMemory) / 64u) \
     EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
     X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH_LARGE)) \
@@ -488,7 +485,6 @@ enum
     X(MEMBER_L1, member_l1)          \
     X(ARRAY_HT, arr_ht)              \
     X(IDENT_WORD, pp_plan_dep_bits)  \
-    X(TMPL_BUF, pp_tmpl_buf)         \
     X(VFS, vfs_entries)              \
     X(VFS_HT, vfs_ht)                \
     X(VFS_HT, vfs_ino_ht)            \
