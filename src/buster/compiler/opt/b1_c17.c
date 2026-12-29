@@ -1480,8 +1480,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
     uint32_t wty = *io_wty;
-    const uint32_t own_align = wf_b1_pow2_align(wf_type_align(fc->eng, wty));
-    const uint32_t al = req_align > own_align ? req_align : own_align;
+    uint32_t al = wf_b1_pow2_align(wf_obj_align(fc->eng, wty, req_align));
     if (fc->mc->statics.owner == 0u)
     {
         wf_b1d_mark_statics(fc);
@@ -1522,6 +1521,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
             }
             *io_wty = wty;
             sz = wf_type_byte_size(eng, wty);
+            al = wf_b1_pow2_align(wf_obj_align(eng, wty, req_align));
         }
         sz = sz == 0u ? 1u : sz;
         WfB1dStaticInit st = {
