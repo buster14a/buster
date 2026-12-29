@@ -101,7 +101,10 @@ next quote and the lines between were lost without a message.
   (`wf_pp_string_kind`), so an unused or discarded body compiles, and `#if "abc` fails even in an operand that isn't
   evaluated, as under clang. `#include` and `#line` keep their own messages for an open file name.
 - **`#`** spells an open string to the end of its line and keeps its backslashes, as clang and gcc do.
-- **Not covered:** a lone carriage return, which clang takes for a line's end and this engine takes for a blank everywhere.
+- **A lone carriage return** ends a line, as for clang ([#6654](https://github.com/buster14a/buster/issues/6654)). Whoever meets a `\r` while the text may have
+  lone ones (`cur_cr_done` is false) calls `wf_on_cr_cold`, which turns those of the whole text into newlines, and reads again; a text without
+  a `\r` is never searched. Behind that every `\r` stands in front of a newline and is a blank: the lexer's table of classes goes by that state
+  (`wf_ascii_lut_lo`), so CRLF files run through the same code as others. Entering another text has to set the state.
 - **Fixtures:** `open_string.c` (LF and CRLF, at every tile target from 16 to 80) holds what must compile, and
   The `values` suite's `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline
   on both sides of a 64-byte block edge.

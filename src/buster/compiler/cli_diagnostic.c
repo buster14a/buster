@@ -439,7 +439,7 @@ static WfDiagSite wf_diag_search(WfEngine* eng, const char* path, const WfDiagSo
     {
         site.start = hi == 0u ? 0u : ends[hi - 1u];
         site.end = ends[hi];
-        site.line = 1u + wf_pp_count_newlines_avx512(src, site.end - 1u);
+        site.line = 1u + wf_pp_count_newlines_avx512(src, site.end - 1u, false);
     }
     return site;
 }
@@ -482,7 +482,7 @@ static WfDiagSite wf_diag_locate(WfEngine* eng, const char* path, const WfDiagSo
         const uint32_t pos = wf_diag_separator(unit->view, site.start, *message);
         if (pos < site.start)
         {
-            site.line = 1u + wf_pp_count_newlines_avx512(src, pos);
+            site.line = 1u + wf_pp_count_newlines_avx512(src, pos, false);
             site.separator = pos + (src[pos] == unit->view[pos] ? 1u : 2u);
         }
     }
@@ -1027,7 +1027,7 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
     if (eng->failed && eng->in_file == path && eng->src_len != 0u && reason == eng->fail_reason && wf_diag_source_error(reason))
     {
         const uint32_t len = (uint32_t)eng->src_len;
-        const uint32_t lines = wf_pp_count_newlines_avx512(eng->src, len) + 1u;
+        const uint32_t lines = wf_pp_count_newlines_avx512(eng->src, len, false) + 1u;
         const size_t capacity = (size_t)len + BUSTER_WF_DIAG_RETRIES + BUSTER_WF_SRC_PAD;
         const size_t size = (size_t)lines * sizeof(uint32_t) + 3u * capacity + BUSTER_WF_DIAG_SUFFIX;
         uint32_t* const ends = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
