@@ -15608,7 +15608,7 @@ static inline void wf_init_made_cold(WfEngine* eng, int32_t slot, int32_t made, 
 }
 
 BUSTER_WF_PRESERVE_COLD_OZ
-static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cnext, uint32_t end, uint32_t* out_p)
+static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t align, uint32_t cnext, uint32_t end, uint32_t* out_p, int32_t* out_slot)
 {
     wf_check_object_type(eng, cty, BUSTER_WF_INCOMPLETE_OBJECT);
     if ((cty & BUSTER_WF_TY_ARRAY) != 0u && wf_ty_arr_id(cty) != 0u &&
@@ -15632,18 +15632,39 @@ static WfVal wf_expr_compound_lit_cold(WfEngine* eng, uint32_t cty, uint32_t cne
     }
     const uint32_t sz = wf_type_byte_size(eng, cty);
     const uint32_t alloc_sz = (sz + 15u) & ~15u;
+    const uint32_t slot_sz = alloc_sz > 0u ? alloc_sz : 16u;
+    const uint32_t extra = align > 16u ? align - 16u : 0u;
     eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
-    const int32_t slot = wf_frame_sub(eng, alloc_sz > 0u ? alloc_sz : 16u);
+    const int32_t slot = wf_frame_sub(eng, slot_sz + extra);
     uint32_t p = cnext;
     if (!eng->failed)
     {
         // Caller wf_expr_lparen_rare_cold already saved save_mask (outer_live | vstk volatile regs, including rdi/rcx/rax).
-        const int32_t made = wf_init_place_cold(eng, slot, alloc_sz, cty, p, end);
-        wf_emit_zero_slot_cold(eng, made, alloc_sz > 0u ? alloc_sz : 8u, 0u);
-        wf_init_local_mem_cold(eng, made, cty, &p, end);
-        wf_init_made_cold(eng, slot, made, cty);
+        if (BUSTER_UNLIKELY(align > 16u))
+        {
+            // Build in a 16-aligned rbp-relative scratch slot, then copy to the runtime-aligned address in `slot` (#6056).
+            // Keeps the frame at 16 (works in variadic and >96B stack-arg functions) and keeps goto re-entry (#6323) safe.
+            const int32_t made = wf_frame_sub(eng, slot_sz);
+            wf_emit_zero_slot_cold(eng, made, alloc_sz > 0u ? alloc_sz : 8u, 0u);
+            wf_init_local_mem_cold(eng, made, cty, &p, end);
+            if (!eng->failed && sz != 0u)
+            {
+                wf_maybe_flush_mops(eng);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, WF_REG_RDI, WF_REG_RBP, 0u, 0u, slot + (int32_t)align - 16));
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 3u, WF_REG_RDI, 0u, 0u, 0u, -(int32_t)align));
+                wf_emit_rep_movsb_cold(eng, WF_REG_RDI, 0, WF_REG_RBP, made, sz);
+            }
+        }
+        else
+        {
+            const int32_t made = wf_init_place_cold(eng, slot, alloc_sz, cty, p, end);
+            wf_emit_zero_slot_cold(eng, made, alloc_sz > 0u ? alloc_sz : 8u, 0u);
+            wf_init_local_mem_cold(eng, made, cty, &p, end);
+            wf_init_made_cold(eng, slot, made, cty);
+        }
     }
     *out_p = p;
+    *out_slot = slot;
     return wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
 }
 
@@ -17323,16 +17344,26 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
             }
             if (literal || union_member != 0u)
             {
+                const uint32_t lit_align = literal ? wf_type_alignment(eng, named) : 0u;
+                int32_t lit_slot = 0;
                 if (save_mask != 0u)
                 {
                     wf_call_save_regs_cold(eng, save_mask);
                 }
                 uint32_t tp = operand_end;
-                const WfVal v = literal ? wf_expr_compound_lit_cold(eng, cty, cnext, end, &tp)
-                                        : wf_expr_union_cast_cold(eng, cty, union_member, cnext, operand_end);
+                WfVal v = literal ? wf_expr_compound_lit_cold(eng, cty, lit_align, cnext, end, &tp, &lit_slot)
+                                  : wf_expr_union_cast_cold(eng, cty, union_member, cnext, operand_end);
                 if (save_mask != 0u)
                 {
                     wf_call_restore_regs_cold(eng, save_mask);
+                }
+                if (BUSTER_UNLIKELY(literal && lit_align > 16u && !eng->failed))
+                {
+                    wf_maybe_flush_mops(eng);
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_DISP, 3u, sreg_v, WF_REG_RBP, 0u, 0u, lit_slot + (int32_t)lit_align - 16));
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_AND_RI, 3u, sreg_v, 0u, 0u, 0u, -(int32_t)lit_align));
+                    const uint32_t lcty = wf_val_type(v);
+                    v = wf_val_pack(sreg_v, (lcty & BUSTER_WF_TY_ARRAY) != 0u ? 0u : BUSTER_WF_VAL_LVAL, lcty, 0);
                 }
                 eng->expr_io[0] = (uint64_t)tp;
                 eng->expr_io[1] = v;

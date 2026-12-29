@@ -1495,7 +1495,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             uint32_t q = p + 1u;
             uint32_t tw = 0u;
             uint32_t to = 0u;
-            is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) && q < limit &&
+            is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to, NULL) && q < limit &&
                       kinds[q] == WF_TOK_RPAREN && !(q + 1u < limit && kinds[q + 1u] == WF_TOK_LBRACE);
             wf_expect(eng, is_type || kinds[q] == WF_TOK_RPAREN, q);
             if (is_type)
@@ -1594,7 +1594,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             }
             uint32_t vw = wf_ty_scalar(2u, false);
             uint32_t vo = 0u;
-            const bool named = wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo);
+            const bool named = wf_b1d_parse_type_name(fc, kinds, datas, &p, limit, &vw, &vo, NULL);
             if (!named || p >= limit || kinds[p] != WF_TOK_RPAREN)
             {
                 wf_b1_error(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
@@ -1747,7 +1747,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
 
 // Forward declare initializer list lowerer and vector initializer list lowerer.
 static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty, uint32_t p, uint32_t limit);
-static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_io, uint32_t limit);
+static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint16_t align, uint32_t* p_io, uint32_t limit);
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* d_osp_io, uint32_t* otop_io,
@@ -1869,7 +1869,8 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
         uint32_t q = p + 1u;
         uint32_t tw = 0u;
         uint32_t to = 0u;
-        if (wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to) &&
+        WfTypeCode tc = 0u;
+        if (wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to, &tc) &&
             q < limit && kinds[q] == WF_TOK_RPAREN)
         {
             q += 1u;
@@ -1888,16 +1889,16 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 }
                 wf_check_object_type(eng, tw, BUSTER_WF_INCOMPLETE_OBJECT);
                 const uint32_t sz = wf_type_byte_size(eng, tw);
-                const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_align(eng, tw));
+                const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_alignment(eng, wf_type_make(tw, tc)));
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, tw);
-                // A vector literal is a value. One whose address is taken keeps -O0's code: `&` finds no object.
+                // A 16-byte vector literal is a value; wider ones live in a stack slot aligned to `al` (#6056).
                 const bool vector = wf_ty_is_vector(eng, tw);
                 const uint32_t vid = vector ? 0u : wf_opt_ssa_decl_local(fc->ssa, ir_ty, true, true, sz == 0u ? 1u : sz, al);
                 if (vector)
                 {
                     const uint32_t saved_ct = sink->cast_top;
                     sink->cast_top = saved_ct + ((*d_osp_io >> 20) & 15u);
-                    *out_val = wf_sink_vector_list(sink, tw, &q, limit);
+                    *out_val = wf_sink_vector_list(sink, tw, al, &q, limit);
                     sink->cast_top = saved_ct;
                 }
                 else if (vid == UINT32_MAX)
@@ -5527,7 +5528,7 @@ static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, uint32
 
 // The vector of type WTY with the lanes that the initializer list at *P_IO, a `{`, gives it.
 BUSTER_WF_OPT_B1_COLD_OZ
-static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_io, uint32_t limit)
+static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint16_t align, uint32_t* p_io, uint32_t limit)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     const uint8_t* const kinds = fc->eng->tok_kind;
@@ -5567,7 +5568,7 @@ static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint32_t* p_
     sink->live_depth -= 1u;
     sink->live_head = saved_head;
     *p_io = end;
-    return wf_b1_ok(fc) ? wf_b1_vec_from_lanes(fc, &t, lanes, count) : wf_b1_v_none();
+    return wf_b1_ok(fc) ? wf_b1_vec_from_lanes(fc, &t, lanes, count, align) : wf_b1_v_none();
 }
 
 #define BUSTER_WF_B1_CONST_RUN_MAX 65536u
@@ -5983,7 +5984,7 @@ static uint32_t wf_sink_lower_brace_init_ex(WfB1SinkCtx* sink, uint32_t base_ptr
     }
     else if (vector)
     {
-        const WfB1Val v = wf_sink_vector_list(sink, base_wty, &p, limit);
+        const WfB1Val v = wf_sink_vector_list(sink, base_wty, 0u, &p, limit);
         wf_sink_init_store(fc, base_ptr, base_wty, base_oty, v);
     }
     else if (!wf_sink_ty_is_aggregate(base_wty))
@@ -6864,7 +6865,7 @@ static uint32_t wf_sink_local_decl_agg_init_cold(WfB1SinkCtx* sink, uint32_t vid
     }
     else if (wf_b1_ir_ty_from_wfty(fc->eng, v_wty) == WF_IR_TY_V128)
     {
-        const WfB1Val iv = wf_sink_vector_list(sink, v_wty, &p, body_end);
+        const WfB1Val iv = wf_sink_vector_list(sink, v_wty, 0u, &p, body_end);
         (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(WF_B1_V_VAR, vid, 0, v_wty, v_oty, mfl), iv);
     }
     else

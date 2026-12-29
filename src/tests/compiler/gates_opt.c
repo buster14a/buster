@@ -260,6 +260,7 @@ struct WfOptFallback
 // The always_inline ones call functions that nothing defines but inline (C17 6.7.4p7). The inliner (#6090) takes the bodies that
 // the path compiles, and a caller of another takes -O0's code, which expands the call (#6080).
 static const WfOptFallback wf_opt_fallbacks[] = {
+    { "aligned_compound", 1u, "", 0u },
     { "always_inline", 1u, "", 0u },
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
