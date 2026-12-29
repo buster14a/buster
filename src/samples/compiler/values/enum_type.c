@@ -94,6 +94,26 @@ enum EtSum
     ET_S2 = ET_S1 + 1,
 };
 
+// The last value of a group sets the next implicit value. An old spelling
+// from another namespace can interrupt consecutive identifier numbers.
+struct EtField
+{
+    int ET_DOT;
+};
+
+enum EtRun
+{
+    ET_BEGIN = -6, ET_I0, ET_I1, ET_I2, ET_I3, ET_I4, ET_I5, ET_I6, ET_I7, ET_I8,
+    ET_R0 = 14, ET_R1 = 0, ET_R2 = 2147483647, ET_R3 = 3, ET_R4 = 8, ET_R5 = 5, ET_R6 = 1, ET_R7 = 2,
+    ET_R8, ET_R9, ET_DOT, ET_AFTER __attribute__((unused)), ET_RESULT = ET_AFTER + ET_I0 + (ET_R2 - ET_R2),
+};
+
+enum EtHigh
+{
+    ET_TOP = 2147483639, ET_H0, ET_H1, ET_H2, ET_H3, ET_H4, ET_H5, ET_H6, ET_H7,
+    ET_H8, ET_H9, ET_H10, ET_H11, ET_H12 = 0x80000000u, ET_H13 = 1ull << 52, ET_H14
+};
+
 typedef enum EtL EtLType;
 
 const long long et_global_l = ET_LBIG;
@@ -274,4 +294,19 @@ long et_local_constants(long* out)
     out[3] = (long)(ET_LOCAL_NEXT == 0x100000002ll);
     out[4] = (long)sizeof(ET_LOCAL);
     return 5;
+}
+
+unsigned long long et_columns(void)
+{
+    unsigned long long h = ET_H14 + ET_H12 + ET_H11 + ET_H8 + ET_H7 + ET_H0;
+    {
+        enum
+        {
+            ET_I0 = 10, ET_I1, ET_I2, ET_I3, ET_I4, ET_I5, ET_I6, ET_I7, ET_I8,
+        };
+        h = h * 31 + ET_I0 + ET_I3 + ET_I8;
+    }
+    h = h * 31 + ET_I0 + ET_I5 + ET_I8 + ET_R8 + ET_R9 + ET_DOT + ET_RESULT;
+    h = h * 31 + ((enum EtRun)-1 < 0) + 2 * sizeof(ET_R1) + 32 * sizeof(enum EtHigh);
+    return h;
 }

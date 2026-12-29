@@ -2113,7 +2113,9 @@ static bool wf_test_decl_phrase_parity(void)
         "static inline int g9(_Atomic(int)* a, int b) { return *a += b; }\n"
         "int f12(int a, int b, int c, int d, int e, int f, int g); typedef d6 d11; typedef d4 d12;\n"
         "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n"
-        "static d6 g10(d4, d6, ta*); static d6 g10(d4 a, d6 b, ta* c) { return a + b; }\n";
+        "static d6 g10(d4, d6, ta*); static d6 g10(d4 a, d6 b, ta* c) { return a + b; }\n"
+        "enum { e0 = -4, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10 = e1 + e9 };\n"
+        "enum { k1 = 2, k2 = 0, k3 = 5, k4 = 6, k5 = 4, k6 = 8, k7 = 11, k8 = 7, k9, k10 = 1ull << 40 };\n";
     static const uint32_t targets[] = { 0u, 16u, 37u, 80u };
     static WfTestNames ordinary;
     static WfTestNames by_phrase;

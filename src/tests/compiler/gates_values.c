@@ -1060,6 +1060,8 @@ struct WfVlGroup
 // Where C asks for an integer constant expression. A name in an operand that is not evaluated doesn't count.
 static const WfVlRow wf_vl_not_constant[] = {
     { "enum { V = n };", "'n'", false },
+    { "enum { A=1, B=2, C=3, D=4, E=5, F=6, G=7, H=8, I = n };", "'n'", false },
+    { "enum { A, B, C, D, E, F, G, H, I = 7 J = 8 };", "unexpected 'J' after '7'", false },
     { "enum { V = missing };", "undeclared identifier 'missing'", false },
     { "enum { V = 1 + n * 0 };", "'n'", false },
     { "enum { V = n ? 1 : 2 };", "'n'", false },

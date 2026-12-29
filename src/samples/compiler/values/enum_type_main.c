@@ -11,28 +11,31 @@ long et_values(long long* out);
 long et_unsigned_values(unsigned long long* out);
 long et_runtime_checks(long* out);
 long et_local_constants(long* out);
+unsigned long long et_columns(void);
 
 int main(void)
 {
     long sizes[8];
+    long constant_sizes[8];
+    long locals[8];
     long signed_checks[8];
     long checks[20];
     long long values[16];
     unsigned long long uvalues[16];
     const long ns = et_sizes(sizes);
-    const long nc = et_constant_sizes(checks);
+    const long nc = et_constant_sizes(constant_sizes);
     const long nsc = et_signed_checks(signed_checks);
     const long nv = et_values(values);
     const long nu = et_unsigned_values(uvalues);
     const long nr = et_runtime_checks(checks);
-    const long nl = et_local_constants(checks);
+    const long nl = et_local_constants(locals);
     for (long i = 0; i < ns; i += 1)
     {
         printf("size %ld %ld\n", i, sizes[i]);
     }
     for (long i = 0; i < nc; i += 1)
     {
-        printf("csize %ld %ld\n", i, checks[i]);
+        printf("csize %ld %ld\n", i, constant_sizes[i]);
     }
     for (long i = 0; i < nsc; i += 1)
     {
@@ -52,7 +55,8 @@ int main(void)
     }
     for (long i = 0; i < nl; i += 1)
     {
-        printf("local %ld %ld\n", i, checks[i]);
+        printf("local %ld %ld\n", i, locals[i]);
     }
+    printf("columns %llu\n", et_columns());
     return 0;
 }
