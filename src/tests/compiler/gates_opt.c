@@ -313,6 +313,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "list_names", 15u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "loop_return", 1u, "", 0u }, // a `const` object's value
+    { "one_reader", 15u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double

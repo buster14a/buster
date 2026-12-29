@@ -110,9 +110,11 @@ which decides a hosted cache's key seeds the new entry
 
   It takes its own run-id concurrency group. Like a pull request's run, it
   stops at its first failure (the owner's choice on 2026-11-12):
-  - its tests, fuzz items and Wavefront gates wait for both policy and
-    verified tool preparation. Preparation can start as soon as the selector
-    and evidence jobs admit hosted work;
+  - its tests, fuzz items and Wavefront gates wait for the selector, the
+    policy and verified tool preparation. All three start with the run. The
+    preparation used to follow the selector, and the gates of a candidate and
+    of a pull request began about 22 s later for it (30 runs each, December
+    2026);
   - its rows, shards, vector draws, Wavefront draws and fuzz items' draws fail
     fast, each within its own matrix, and a fuzz item stops at its first failed
     step;

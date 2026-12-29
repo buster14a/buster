@@ -727,13 +727,12 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
     if (!braced && wf_init_may_be_literal(eng, p))
     {
         uint32_t lbrace = 0u;
-        uint32_t word = 0u;
         uint8_t outer = 0u;
-        if (wf_match_compound_lit_cold(eng, p, limit, &lbrace, &outer, &word))
+        WfType literal = { 0 };
+        if (wf_match_compound_lit_cold(eng, p, limit, &lbrace, &outer, &literal))
         {
             // The count takes an array without a size as it is: counting inside each literal would take twice as long for each level.
-            const WfType type = counts ? wf_type_make(word, eng->last_type_code) : wf_literal_type_cold(eng, word, lbrace, limit);
-            const uint32_t list_ty = wf_init_literal_ty_cold(eng, type, item->ty);
+            const uint32_t list_ty = wf_init_literal_ty_cold(eng, counts ? literal : wf_literal_type_cold(eng, literal, lbrace, limit), item->ty);
             // For an array inside an object the literal is its first scalar's value in C (6.7.9p20), an address that a pointer or a _Bool may
             // hold. Where neither is there, GNU C reads the literal's list, as for a whole array.
             uint32_t scalar = 0u;
