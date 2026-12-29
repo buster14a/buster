@@ -17394,24 +17394,38 @@ static inline __attribute__((always_inline)) void wf_bind_push(WfEngine* eng, ui
     eng->binds[ident_id] = nb;
 }
 
+// Takes back what wf_bind_push did since the undo log had MARK entries, of which there is one at least.
+BUSTER_WF_WARM
+static void wf_bind_pop_warm(WfEngine* eng, uint32_t mark)
+{
+    WfBind* const binds = eng->binds;
+    const WfUndo* const oldest = eng->undo + mark;
+    uintptr_t next = (uintptr_t)(eng->undo + eng->undo_count) - sizeof(WfUndo);
+    // Four at a time, since how many names a block has is hard to predict. The four end at the oldest entry, which may be put back more than once. (The
+    // registers that this changes are missing in the statement loop: with the table and the name in one each, that got 30 instructions a call more.)
+    do
+    {
+#pragma clang loop unroll(full) vectorize(disable)
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            // A choice of pointers: of two numbers clang makes a maximum, for which it forgets that this can't be predicted, and branches.
+            const WfUndo* const u = __builtin_unpredictable(next > (uintptr_t)oldest) ? (const WfUndo*)next : oldest;
+            binds[u->ident_id] = u->prev;
+            (void)wf_swap_local_ex(eng, u->ident_id, u->prev_code);
+            next = (uintptr_t)u - sizeof(WfUndo);
+        }
+    } while (next >= (uintptr_t)oldest);
+    // Reuse block-local callee-saved registers on scope exit once no goto/label has been seen (#5300).
+    // Any label inside this block or goto targeting/leaving it sets fn_pad0 bit 1 before block close.
+    eng->fn_next_callee = (eng->fn_pad0 & 2u) == 0u ? (uint8_t)(oldest->prev_next_callee & 15u) : eng->fn_next_callee;
+    eng->undo_count = mark;
+}
+
 static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, uint32_t mark)
 {
-    uint32_t uc = eng->undo_count;
-    if (uc > mark)
+    if (eng->undo_count > mark)
     {
-        WfBind* const binds = eng->binds;
-        const WfUndo* const undo = eng->undo;
-#pragma clang loop unroll(disable) vectorize(disable)
-        while (uc > mark)
-        {
-            uc -= 1u;
-            binds[undo[uc].ident_id] = undo[uc].prev;
-            (void)wf_swap_local_ex(eng, undo[uc].ident_id, undo[uc].prev_code);
-        }
-        eng->undo_count = uc;
-        // Reuse block-local callee-saved registers on scope exit once no goto/label has been seen (#5300).
-        // Any label inside this block or goto targeting/leaving it sets fn_pad0 bit 1 before block close.
-        eng->fn_next_callee = (eng->fn_pad0 & 2u) == 0u ? (uint8_t)(undo[mark].prev_next_callee & 15u) : eng->fn_next_callee;
+        wf_bind_pop_warm(eng, mark);
     }
 }
 
