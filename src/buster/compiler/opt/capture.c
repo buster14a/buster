@@ -4628,6 +4628,96 @@ static uint32_t wf_opt_decl_item_end(const WfTile* tile, uint32_t from, uint32_t
     return item_end;
 }
 
+// Build an Opt-1 WfOptTypeId for a C23 `auto`-deduced object type across all pointer/array/qualifier layers,
+// preserving void-returning function pointers, nested/array `volatile`, atomic pointers/records, and distinct
+// `long long` / `unsigned long long` / `signed char` TBAA leaves (#6763).
+BUSTER_WF_PRESERVE_COLD
+static WfOptTypeId wf_opt_type_from_c23_auto_cold(WfEngine* eng, WfOptCtx* opt, WfType declared)
+{
+    uint32_t counts[16];
+    uint8_t quals[16];
+    const uint32_t most = (uint32_t)(sizeof(counts) / sizeof(counts[0]));
+    WfType t = declared;
+    uint32_t depth = 0u;
+    bool more = true;
+    while (more)
+    {
+        const bool array = wf_type_is_array(t);
+        const WfTypeCode own = array ? 0u : wf_type_own_quals(eng, t.code);
+        const bool level_atomic = !array && (wf_ty_is_atomic(t.word) || wf_ty_is_atomic_pointer(t.word) || wf_ty_is_atomic_record(eng, t.word));
+        quals[depth] = (uint8_t)(((own & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                                 ((own & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
+                                 ((own & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u) |
+                                 (level_atomic ? BUSTER_WF_OPT_Q_ATOMIC : 0u));
+        if (!array)
+        {
+            while ((t.code & BUSTER_WF_TYPE_ROW) != 0u)
+            {
+                const WfTypeRowKind rk = wf_type_kind(eng, t);
+                if (rk == WF_ROW_QUALIFIED || rk == WF_ROW_ALIGNED || rk == WF_ROW_ATOMIC)
+                {
+                    t = wf_type_row_part(eng, wf_type_row_of(eng, t.code));
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (level_atomic)
+            {
+                t.word = wf_ty_unatomic(eng, t.word);
+            }
+        }
+        const bool direct_fnptr = wf_ty_is_fnptr(t.word) && (t.word & BUSTER_WF_TY_PTR_MASK) == (1u << BUSTER_WF_TY_PTR_SHIFT);
+        const uint32_t elem_count = array ? eng->arr_info[wf_ty_arr_id(t.word)].elem_count : UINT32_MAX;
+        counts[depth] = array && wf_count_varies(elem_count) ? 0u : elem_count;
+        more = (array || (!direct_fnptr && wf_type_is_pointer(t))) && depth + 1u < most;
+        if (more)
+        {
+            t = wf_type_target(eng, t);
+            depth += 1u;
+        }
+    }
+
+    WfOptTypeId fty = 0u;
+    const bool leaf_fnptr = wf_ty_is_fnptr(t.word) && (t.word & BUSTER_WF_TY_PTR_MASK) == (1u << BUSTER_WF_TY_PTR_SHIFT);
+    const uint32_t fdid = leaf_fnptr ? wf_ty_fnptr_desc_id(t.word) : 0u;
+    if (fdid != 0u && fdid <= eng->arr_count &&
+        eng->arr_info[fdid].elem_count == BUSTER_WF_FN_TYPE_MARK &&
+        eng->arr_info[fdid].elem_type == wf_ty_void())
+    {
+        const WfOptType ft = {
+            .kind = WF_OPT_TY_FUNC,
+            .flags = BUSTER_WF_OPT_TF_RETURNS_VOID,
+            .tbaa_class = BUSTER_WF_TBAA_UNIVERSAL,
+        };
+        fty = wf_opt_intern_type(opt, ft);
+    }
+    else if ((t.code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_MARK)) == BUSTER_WF_TYPE_MARK &&
+             (t.word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
+                        BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
+    {
+        const uint32_t sz = t.word & 3u;
+        const bool uns = (t.word & BUSTER_WF_TY_UNSIGNED) != 0u;
+        const uint8_t pk = sz == 0u ? WF_OPT_TY_SCHAR : (uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG);
+        fty = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
+    }
+    else
+    {
+        fty = wf_opt_type_from_wftype(eng, opt, wf_ty_fresh(eng, t.word));
+    }
+    if (quals[depth] != 0u)
+    {
+        fty = wf_opt_add_quals(opt, fty, quals[depth], 0u, 0u);
+    }
+    while (depth > 0u)
+    {
+        depth -= 1u;
+        fty = counts[depth] != UINT32_MAX ? wf_opt_make_array(opt, fty, counts[depth]) : wf_opt_make_ptr(opt, fty, quals[depth], 0u, 0u);
+    }
+    return fty;
+}
+
 // Parse and record file-scope declaration(s) (typedef, global variables, or function prototypes) in [decl_start..decl_end).
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end)
 {
@@ -4656,40 +4746,12 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                 {
                     const uint32_t wty = wf_val_type(eng->binds[name_id]);
                     const WfTypeCode code = wf_ident_code(eng, name_id);
-                    const WfType declared = wf_type_make(wty, code);
-                    WfOptTypeId fty = wf_opt_type_from_wftype(eng, opt, wty);
-                    if ((code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_MARK)) == BUSTER_WF_TYPE_MARK &&
-                        (wty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
-                                BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
-                    {
-                        const uint32_t sz = wty & 3u;
-                        const bool uns = (wty & BUSTER_WF_TY_UNSIGNED) != 0u;
-                        const uint8_t pk = sz == 0u ? WF_OPT_TY_SCHAR : (uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG);
-                        fty = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
-                    }
-                    else if (wf_type_is_pointer(declared))
-                    {
-                        const WfType target = wf_type_target(eng, declared);
-                        const WfTypeCode tq = wf_type_own_quals(eng, target.code);
-                        if ((tq & (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)) != 0u)
-                        {
-                            const uint8_t ptq = (uint8_t)(((tq & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
-                                                          ((tq & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
-                                                          ((tq & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u));
-                            const WfOptTypeId tgt_opt = wf_opt_add_quals(opt, wf_opt_type_from_wftype(eng, opt, target.word), ptq, 0u, 0u);
-                            fty = wf_opt_make_ptr(opt, tgt_opt, 0u, 0u, 0u);
-                        }
-                    }
-                    const WfTypeCode own = wf_type_own_quals(eng, code);
-                    const uint8_t oq = (uint8_t)(((own & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
-                                                 ((own & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
-                                                 ((own & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u) |
-                                                 (wf_ty_is_atomic(wty) ? BUSTER_WF_OPT_Q_ATOMIC : 0u));
+                    WfOptTypeId fty = wf_opt_type_from_c23_auto_cold(eng, opt, wf_type_make(wty, code));
                     const uint8_t tflags = (uint8_t)(((sp.attr.flags & BUSTER_WF_OPT_ATTR_MAY_ALIAS) != 0u ? BUSTER_WF_OPT_TF_MAY_ALIAS : 0u) |
                                                      ((sp.attr.flags & BUSTER_WF_OPT_ATTR_PACKED) != 0u ? BUSTER_WF_OPT_TF_PACKED : 0u));
-                    if (oq != 0u || tflags != 0u || sp.attr.align != 0u)
+                    if (tflags != 0u || sp.attr.align != 0u)
                     {
-                        fty = wf_opt_add_quals(opt, fty, oq, tflags, sp.attr.align);
+                        fty = wf_opt_add_quals(opt, fty, 0u, tflags, sp.attr.align);
                     }
                     const uint32_t aidx = wf_opt_record_attr(opt, &sp.attr);
                     wf_opt_set_ident_meta(eng, name_id, fty, sp.attr.flags, aidx);

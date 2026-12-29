@@ -616,7 +616,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         wf_b1_invalid(eng, "type specifiers that don't go together");
     }
-    else if (ds.is_thread_local && !ds.is_static && !ds.is_extern)
+    else if (ds.is_thread_local && !ds.is_static && !ds.is_extern && !saw_auto)
     {
         wf_b1_error(eng, "a thread-local object in a function needs static or extern");
     }
@@ -659,24 +659,9 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
                 ds.code = deduced.code;
                 has_explicit_ty = true;
                 ds.is_auto_infer = true;
-                uint32_t ret_ty = 0u;
-                if (wf_ty_fnptr_desc_get(eng, deduced.word, &ret_ty) && ret_ty == wf_ty_void())
+                if (opt != NULL)
                 {
-                    ds.opt_ty = wf_b1d_void_fn_opt_ty(opt);
-                }
-                else
-                {
-                    ds.opt_ty = wf_b1d_volatile_opt_type(fc, deduced);
-                }
-                if (ds.opt_ty == 0u && opt != NULL &&
-                    (deduced.code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_MARK)) == BUSTER_WF_TYPE_MARK &&
-                    (deduced.word & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY |
-                                     BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_VOID)) == 0u)
-                {
-                    const uint32_t sz = deduced.word & 3u;
-                    const bool uns = (deduced.word & BUSTER_WF_TY_UNSIGNED) != 0u;
-                    const uint8_t pk = sz == 0u ? WF_OPT_TY_SCHAR : (uns ? WF_OPT_TY_ULLONG : WF_OPT_TY_LLONG);
-                    ds.opt_ty = wf_opt_make_prim(opt, pk, 0u, 0u, 0u);
+                    ds.opt_ty = wf_opt_type_from_c23_auto_cold(eng, opt, deduced);
                 }
             }
         }
@@ -1001,7 +986,7 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
     if (item.ok)
     {
-        uint32_t under = item.ty;
+        uint32_t under = wf_ty_unatomic(fc->eng, item.ty);
         uint32_t depth = 0u;
         while ((under & BUSTER_WF_TY_ARRAY) != 0u && depth < 8u)
         {
@@ -1013,7 +998,33 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         d->name_id = item.name_id;
         d->wf_ty = item.ty;
         d->code = item.code;
-        d->opt_ty = returns_void ? wf_b1d_void_fn_opt_ty(fc->opt) : base_oty;
+        if (returns_void)
+        {
+            uint32_t vfn_oty = wf_b1d_void_fn_opt_ty(fc->opt);
+            if (depth == 0u && fc->opt != NULL)
+            {
+                const WfTypeCode iq = wf_type_own_quals(fc->eng, item.code);
+                uint8_t vq = (uint8_t)(((iq & BUSTER_WF_TYPE_CONST) != 0u ? BUSTER_WF_OPT_Q_CONST : 0u) |
+                                       ((iq & BUSTER_WF_TYPE_VOLATILE) != 0u ? BUSTER_WF_OPT_Q_VOLATILE : 0u) |
+                                       ((iq & BUSTER_WF_TYPE_RESTRICT) != 0u ? BUSTER_WF_OPT_Q_RESTRICT : 0u) |
+                                       (wf_ty_is_atomic_pointer(item.ty) ? BUSTER_WF_OPT_Q_ATOMIC : 0u));
+                if (base_oty != 0u && base_oty < fc->opt->type_count &&
+                    fc->opt->types[base_oty].kind == WF_OPT_TY_FUNC &&
+                    (fc->opt->types[base_oty].flags & BUSTER_WF_OPT_TF_RETURNS_VOID) != 0u)
+                {
+                    vq |= fc->opt->types[base_oty].quals;
+                }
+                if (vq != 0u)
+                {
+                    vfn_oty = wf_opt_add_quals(fc->opt, vfn_oty, vq, 0u, 0u);
+                }
+            }
+            d->opt_ty = vfn_oty;
+        }
+        else
+        {
+            d->opt_ty = base_oty;
+        }
         for (uint32_t k = 0u; returns_void && k < depth && fc->opt != NULL; k += 1u)
         {
             d->opt_ty = wf_opt_make_array(fc->opt, d->opt_ty, 1u);
