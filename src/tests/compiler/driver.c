@@ -1023,7 +1023,7 @@ static bool wf_test_dense_front_alloc_failures(void)
         ok = false;
     }
 
-    // 8. Transactional wf_hr_grow_toks_cold: exercise all 3 allocation failure points (nk, nd, nb) -> rollback & preserve.
+    // 8. Transactional wf_hr_grow_toks_cold: exercise both allocation failure points -> rollback & preserve.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
     {
         WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
@@ -1032,34 +1032,29 @@ static bool wf_test_dense_front_alloc_failures(void)
         {
             uint8_t* const old_k = pool->tok_kind;
             uint32_t* const old_d = pool->tok_data;
-            uint32_t* const old_b = pool->tok_data_batch;
             const uint32_t old_cap = pool->tok_cap;
             const uint64_t orig_used = pool->arena_used;
             pool->tok_kind[0] = 0x5au;
             pool->tok_data[0] = 0x11223344u;
-            pool->tok_data_batch[0] = 0x55667788u;
-            pool->tok_used = 1u;
+            pool->used.tok = 1u;
             const uint64_t ncap = (uint64_t)old_cap * 2u;
             const uint64_t nk_sz = (ncap * sizeof(uint8_t) + 63u) & ~UINT64_C(63);
-            const uint64_t nd_sz = (ncap * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
-            const uint64_t cut_pts[3] = {
+            const uint64_t cut_pts[2] = {
                 (pool->arena_cap - 64u) & ~UINT64_C(63),
                 (pool->arena_cap - nk_sz - 128u) & ~UINT64_C(63),
-                (pool->arena_cap - nk_sz - nd_sz - 128u) & ~UINT64_C(63),
             };
-            for (uint32_t ci = 0u; ci < 3u && step_ok; ci += 1u)
+            for (uint32_t ci = 0u; ci < 2u && step_ok; ci += 1u)
             {
                 pool->arena_used = cut_pts[ci];
                 const bool partial = wf_hr_grow_toks_cold(pool, old_cap + 1u);
                 step_ok = !partial && pool->tok_kind == old_k && pool->tok_data == old_d &&
-                          pool->tok_data_batch == old_b && pool->tok_cap == old_cap &&
-                          pool->arena_used == cut_pts[ci] && pool->tok_kind[0] == 0x5au &&
-                          pool->tok_data[0] == 0x11223344u && pool->tok_data_batch[0] == 0x55667788u;
+                          pool->tok_cap == old_cap && pool->arena_used == cut_pts[ci] &&
+                          pool->tok_kind[0] == 0x5au && pool->tok_data[0] == 0x11223344u;
             }
             pool->arena_used = orig_used;
             const bool full = wf_hr_grow_toks_cold(pool, old_cap + 1u);
             step_ok = step_ok && full && pool->tok_cap == (uint32_t)ncap && pool->tok_kind[0] == 0x5au &&
-                      pool->tok_data[0] == 0x11223344u && pool->tok_data_batch[0] == 0x55667788u;
+                      pool->tok_data[0] == 0x11223344u;
         }
         if (!step_ok)
         {
@@ -1073,92 +1068,29 @@ static bool wf_test_dense_front_alloc_failures(void)
         ok = false;
     }
 
-    // 9. Transactional wf_hr_grow_baked_macs_cold: exercise all 4 allocation failure points (nm, nf, ndh, nid).
+    // 9. Generic wf_hr_grow_arr_cold OOM: preserves existing pointer, capacity, arena_used, and entries, then grows cleanly.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
     {
         WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
-        bool step_ok = pool != NULL && pool->baked_mac_cap > 0u;
+        bool step_ok = pool != NULL && pool->exact_cap > 0u;
         if (step_ok)
         {
-            WfMacro* const old_m = pool->baked_macs;
-            WfMacFast* const old_f = pool->baked_mf;
-            uint64_t* const old_dh = pool->baked_dh;
-            uint32_t* const old_id = pool->baked_ids;
-            const uint32_t old_cap = pool->baked_mac_cap;
+            WfBatchDep* const old_exact = pool->exact;
+            const uint32_t old_cap = pool->exact_cap;
             const uint64_t orig_used = pool->arena_used;
-            pool->baked_macs[0].tok_count = 19u;
-            pool->baked_mf[0].fast_tag = 3u;
-            pool->baked_dh[0] = UINT64_C(0xdeadbeefcafebabe);
-            pool->baked_ids[0] = 4242u;
-            pool->baked_mac_used = 1u;
-            const uint64_t ncap = (uint64_t)old_cap * 2u;
-            const uint64_t nm_sz = (ncap * sizeof(WfMacro) + 63u) & ~UINT64_C(63);
-            const uint64_t nf_sz = (ncap * sizeof(WfMacFast) + 63u) & ~UINT64_C(63);
-            const uint64_t ndh_sz = (ncap * sizeof(uint64_t) + 63u) & ~UINT64_C(63);
-            const uint64_t cut_pts[4] = {
-                (pool->arena_cap - 64u) & ~UINT64_C(63),
-                (pool->arena_cap - nm_sz - 128u) & ~UINT64_C(63),
-                (pool->arena_cap - nm_sz - nf_sz - 128u) & ~UINT64_C(63),
-                (pool->arena_cap - nm_sz - nf_sz - ndh_sz - 128u) & ~UINT64_C(63),
-            };
-            for (uint32_t ci = 0u; ci < 4u && step_ok; ci += 1u)
-            {
-                pool->arena_used = cut_pts[ci];
-                const bool partial = wf_hr_grow_baked_macs_cold(pool, old_cap + 1u);
-                step_ok = !partial && pool->baked_macs == old_m && pool->baked_mf == old_f &&
-                          pool->baked_dh == old_dh && pool->baked_ids == old_id && pool->baked_mac_cap == old_cap &&
-                          pool->arena_used == cut_pts[ci] && pool->baked_ids[0] == 4242u &&
-                          pool->baked_dh[0] == UINT64_C(0xdeadbeefcafebabe);
-            }
-            pool->arena_used = orig_used;
-            const bool full = wf_hr_grow_baked_macs_cold(pool, old_cap + 1u);
-            step_ok = step_ok && full && pool->baked_mac_cap == (uint32_t)ncap &&
-                      pool->baked_macs[0].tok_count == 19u && pool->baked_mf[0].fast_tag == 3u &&
-                      pool->baked_dh[0] == UINT64_C(0xdeadbeefcafebabe) && pool->baked_ids[0] == 4242u;
-        }
-        if (!step_ok)
-        {
-            fprintf(stderr, "FAIL: dense front transactional wf_hr_grow_baked_macs_cold\n");
-            ok = false;
-        }
-        wf_engine_destroy(&eng);
-    }
-    else
-    {
-        ok = false;
-    }
-
-    // 10. Generic wf_hr_grow_arr_cold OOM: preserves existing pointer, capacity, arena_used, and entries, then grows cleanly.
-    if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH))
-    {
-        WfHdrReplayPool* const pool = wf_hdr_pool_ensure_cold(&eng);
-        bool step_ok = pool != NULL && pool->dep_cap > 0u;
-        if (step_ok)
-        {
-            WfHdrDep* const old_deps = pool->deps;
-            const uint32_t old_cap = pool->dep_cap;
-            const uint64_t orig_used = pool->arena_used;
-            pool->deps[0] = (WfHdrDep){
-                .name_off = 99u,
-                .hash = 0xabcdef01u,
-                .batch_id = 77u,
-                .name_len = 5u,
-                .kind = 1u,
-                .pad = 0u,
-                .def_hash = UINT64_C(0x13579bdf2468ace0),
-            };
-            pool->dep_used = 1u;
+            pool->exact[0] = (WfBatchDep){ .dh = UINT64_C(0x13579bdf2468ace0), .id = 77u };
+            pool->used.exact = 1u;
             const uint64_t tight = (pool->arena_cap - 64u) & ~UINT64_C(63);
             pool->arena_used = tight;
             const bool fail_grow = wf_hr_grow_arr_cold(
-                pool, (void**)&pool->deps, &pool->dep_cap, pool->dep_used, old_cap + 1u, BUSTER_WF_HR_MAX_DEPS, sizeof(WfHdrDep));
-            step_ok = !fail_grow && pool->deps == old_deps && pool->dep_cap == old_cap &&
-                      pool->arena_used == tight && pool->deps[0].hash == 0xabcdef01u;
+                pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
+            step_ok = !fail_grow && pool->exact == old_exact && pool->exact_cap == old_cap &&
+                      pool->arena_used == tight && pool->exact[0].id == 77u;
             pool->arena_used = orig_used;
             const bool ok_grow = wf_hr_grow_arr_cold(
-                pool, (void**)&pool->deps, &pool->dep_cap, pool->dep_used, old_cap + 1u, BUSTER_WF_HR_MAX_DEPS, sizeof(WfHdrDep));
-            step_ok = step_ok && ok_grow && pool->dep_cap == old_cap * 2u &&
-                      pool->deps[0].hash == 0xabcdef01u && pool->deps[0].def_hash == UINT64_C(0x13579bdf2468ace0);
+                pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
+            step_ok = step_ok && ok_grow && pool->exact_cap == old_cap * 2u &&
+                      pool->exact[0].id == 77u && pool->exact[0].dh == UINT64_C(0x13579bdf2468ace0);
         }
         if (!step_ok)
         {
@@ -2561,7 +2493,7 @@ static bool wf_test_names_take(const char* first, const char* second, uint32_t t
             const bool in_tile = (kept.tok_off & BUSTER_WF_LAZY_IN_TILE_BIT) != 0u;
             const uint32_t raw_off = kept.tok_off & BUSTER_WF_LAZY_OFF_MASK;
             const uint8_t* const tk = in_tile ? eng.main_tile->kind_buf0 + raw_off : eng.lazy_tok_k + raw_off;
-            const uint32_t* const td = in_tile ? eng.main_tile->data_buf0 + raw_off : eng.lazy_tok_d + raw_off;
+            const uint32_t* const td = in_tile ? eng.main_tile->base_data + raw_off : eng.lazy_tok_d + raw_off;
             uint64_t sum = ((uint64_t)kept.ret_type << 32) | (kept.tok_len + 1u);
             for (uint32_t i = 0u; i < kept.tok_len; i += 1u)
             {
@@ -2863,7 +2795,7 @@ static bool wf_test_record_format(void)
 #endif
 
 // C edition / strictness / trigraph isolation across units in one reused WfEngine (#6740):
-// exercises VFS, hdr_pool, predef_snap, and pre_pool (including deferred_warm_reset and post-reset CLI changes).
+// exercises VFS, hdr_pool, predef_snap, and the batch header reader across CLI changes.
 static bool wf_test_c_std_isolation(void)
 {
     bool ok = false;
@@ -2940,7 +2872,7 @@ static bool wf_test_c_std_isolation(void)
                 const char* flag0;
                 const char* flag1;
                 bool reset_before_apply;
-                bool pooled;
+                bool batch_path;
                 int want;
             };
             // Code = def_len*1e6 + ver*1e5 + strict*1e4 + linux*1e3 + hosted*100 + hdr_len*10 + main_len.
@@ -2997,17 +2929,12 @@ static bool wf_test_c_std_isolation(void)
                     wf_cli_apply(&cli, &eng);
                     if (s != 0u && !steps[s].reset_before_apply)
                     {
-                        if (steps[s].pooled && wf_pre_pool_active(&eng))
-                        {
-                            eng.deferred_warm_reset = true;
-                        }
-                        else
-                        {
-                            wf_engine_reset_warm(&eng);
-                        }
+                        wf_engine_reset_warm(&eng);
                     }
-                    const bool built = steps[s].pooled
-                                           ? wf_compile_unit_pooled(&eng, unit_path, false)
+                    eng.dm_items = false;
+                    eng.dm_full = true;
+                    const bool built = steps[s].batch_path
+                                           ? wf_compile_unit(&eng, unit_path, false)
                                            : (wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false));
                     int got = -1;
                     if (built)
@@ -3047,7 +2974,7 @@ static bool wf_test_c_std_isolation(void)
 }
 
 // Cache soundness when callers mutate -D / -U string buffers in place at identical pointer addresses (#6740 review):
-// verifies preamble pool (wf_compile_unit_pooled + deferred_warm_reset), post-reset predef_snap invalidation,
+// verifies header replay (wf_compile_unit and the current header reader), post-reset predef_snap invalidation,
 // lazy macro bodies, hosted/freestanding flips, and zero-CLI-define fast-path edition/strictness switches.
 static bool wf_test_predef_reuse_same_ptr(void)
 {
@@ -3137,27 +3064,30 @@ static bool wf_test_predef_reuse_same_ptr(void)
                 bool strict;
                 const char* def_text;   // NULL => cli_define_count = 0
                 const char* undef_text; // NULL => cli_undef_count = 0
-                bool pooled;
+                bool batch_path;
                 bool reset_before_mutate;
-                bool check_pool_hit;
+                bool check_replay;
                 int want;
             };
             // Code = ver*1e6 + strict*1e5 + hosted*1e4 + hdr_tri*1e3 + hdr_branch*100 + val.
             static const WfPtrStep steps[] = {
-                // 1) Warm up the preamble pool with def_buf="WF_MUT_VAL=1", undef_buf="WF_NOOP_AAA".
-                { "pool_seed_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
-                { "pool_capture_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
-                { "pool_hit_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, true, 1112101 },
-                // Mutate ONLY 1 char in def_buf at the identical pointer address while preamble pool is hot.
-                { "pool_def_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
-                // Re-warm preamble pool with WF_MUT_VAL=2, then mutate undef_buf in place to undef WF_MUT_VAL.
-                { "pool_capture_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
-                { "pool_hit_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, true, 1112202 },
-                { "pool_undef_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
-                // Re-warm preamble pool again, then switch edition C17 -> C23 while pool is hot.
-                { "pool_capture_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
-                { "pool_hit_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, true, 1112000 },
-                { "pool_c23_switch", WF_C_STD_23, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 2114000 },
+                // Record the header, walk its items, record a repeatable edge, then require a hit.
+                { "batch_seed_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "batch_capture_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "batch_edge_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, false, 1112101 },
+                { "batch_hit_1", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", true, false, true, 1112101 },
+                // Mutate ONLY 1 char in def_buf at the identical pointer address while header replay is hot.
+                { "batch_def_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                // Re-warm header replay with WF_MUT_VAL=2, then mutate undef_buf in place to undef WF_MUT_VAL.
+                { "batch_capture_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                { "batch_edge_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, false, 1112202 },
+                { "batch_hit_2", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", true, false, true, 1112202 },
+                { "batch_undef_mut", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                // Re-warm header replay again, then switch edition C17 -> C23 while replay is active.
+                { "batch_capture_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                { "batch_edge_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 1112000 },
+                { "batch_hit_3", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, true, 1112000 },
+                { "batch_c23_switch", WF_C_STD_23, true, "WF_MUT_VAL=2", "WF_MUT_VAL", true, false, false, 2114000 },
                 // 2) Post-wf_engine_reset_warm in-place mutations (predef_snap restored BEFORE bytes change).
                 { "snap_seed", WF_C_STD_17, true, "WF_MUT_VAL=1", "WF_NOOP_AAA", false, false, false, 1112101 },
                 { "snap_post_reset_def", WF_C_STD_17, true, "WF_MUT_VAL=2", "WF_NOOP_AAA", false, true, false, 1112202 },
@@ -3174,9 +3104,6 @@ static bool wf_test_predef_reuse_same_ptr(void)
                 { "zero_cli_gnu17", WF_C_STD_17, false, NULL, NULL, false, true, false, 1014000 },
             };
             ok = true;
-            uint32_t prev_captured = 0u;
-            uint32_t prev_restored = 0u;
-            uint32_t prev_sticky = 0u;
             for (uint32_t s = 0u; ok && s < (uint32_t)(sizeof(steps) / sizeof(steps[0])); s += 1u)
             {
                 const WfPtrStep* const st = &steps[s];
@@ -3223,17 +3150,13 @@ static bool wf_test_predef_reuse_same_ptr(void)
                 {
                     if (s != 0u && !st->reset_before_mutate)
                     {
-                        if (st->pooled && wf_pre_pool_active(&eng))
-                        {
-                            eng.deferred_warm_reset = true;
-                        }
-                        else
-                        {
-                            wf_engine_reset_warm(&eng);
-                        }
+                        wf_engine_reset_warm(&eng);
                     }
-                    const bool built = st->pooled
-                                           ? wf_compile_unit_pooled(&eng, unit_path, false)
+                    const uint32_t hits = eng.dm != NULL ? eng.dm->stat_edge_hits : 0u;
+                    eng.dm_items = false;
+                    eng.dm_full = true;
+                    const bool built = st->batch_path
+                                           ? wf_compile_unit(&eng, unit_path, false)
                                            : (wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false));
                     int got = -1;
                     if (built)
@@ -3254,21 +3177,15 @@ static bool wf_test_predef_reuse_same_ptr(void)
                                 eng.fail_reason != NULL ? eng.fail_reason : "(none)");
                         ok = false;
                     }
-                    else if (st->check_pool_hit)
+                    else if (st->check_replay)
                     {
-                        const uint32_t cur_captured = eng.pre_pool != NULL ? eng.pre_pool->captured : 0u;
-                        const uint32_t cur_restored = eng.pre_pool != NULL ? eng.pre_pool->restored : 0u;
-                        const uint32_t cur_sticky = eng.pre_pool != NULL ? eng.pre_pool->sticky_hits : 0u;
-                        if (eng.pre_pool == NULL || cur_captured <= prev_captured || cur_restored <= prev_restored ||
-                            cur_sticky <= prev_sticky)
+                        const uint32_t now = eng.dm != NULL ? eng.dm->stat_edge_hits : 0u;
+                        if (eng.hdr_pool == NULL || eng.hdr_pool->var_count == 0u || now <= hits)
                         {
-                            fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s expected sticky preamble hit (captured=%u/%u restored=%u/%u sticky=%u/%u)\n",
-                                    st->label, cur_captured, prev_captured, cur_restored, prev_restored, cur_sticky, prev_sticky);
+                            fprintf(stderr, "FAIL: wf_test_predef_reuse_same_ptr step %s expected a recorded header hit (%u/%u)\n",
+                                    st->label, now, hits);
                             ok = false;
                         }
-                        prev_captured = cur_captured;
-                        prev_restored = cur_restored;
-                        prev_sticky = cur_sticky;
                     }
                 }
             }
@@ -3286,7 +3203,7 @@ static bool wf_test_predef_reuse_same_ptr(void)
     return ok;
 }
 
-// Cross-mode warm-reset and persistent-batch isolation for C23 typeof / typeof_unqual (#6765).
+// Cross-mode warm-reset and active batch header-reader isolation for C23 typeof / typeof_unqual (#6765).
 static bool wf_test_c23_typeof_isolation(void)
 {
     bool ok = false;
@@ -3298,19 +3215,23 @@ static bool wf_test_c23_typeof_isolation(void)
         char unit_gnu[PATH_MAX];
         char hdr_empty[PATH_MAX];
         char hdr_multi[PATH_MAX];
+        char hdr_decl[PATH_MAX];
         char unit_empty_rec[PATH_MAX];
         char unit_empty_use[PATH_MAX];
         char unit_multi_rec[PATH_MAX];
         char unit_multi_use[PATH_MAX];
+        char unit_decl_use[PATH_MAX];
         snprintf(unit_c23, sizeof(unit_c23), "%s/c23.c", dir);
         snprintf(unit_iso, sizeof(unit_iso), "%s/iso.c", dir);
         snprintf(unit_gnu, sizeof(unit_gnu), "%s/gnu.c", dir);
         snprintf(hdr_empty, sizeof(hdr_empty), "%s/hdr_empty.h", dir);
         snprintf(hdr_multi, sizeof(hdr_multi), "%s/hdr_multi.h", dir);
+        snprintf(hdr_decl, sizeof(hdr_decl), "%s/hdr_decl.h", dir);
         snprintf(unit_empty_rec, sizeof(unit_empty_rec), "%s/empty_rec.c", dir);
         snprintf(unit_empty_use, sizeof(unit_empty_use), "%s/empty_use.c", dir);
         snprintf(unit_multi_rec, sizeof(unit_multi_rec), "%s/multi_rec.c", dir);
         snprintf(unit_multi_use, sizeof(unit_multi_use), "%s/multi_use.c", dir);
+        snprintf(unit_decl_use, sizeof(unit_decl_use), "%s/decl_use.c", dir);
         static const char src_c23[] =
             "#define typeof_unqual(x) long\n"
             "#undef typeof_unqual\n"
@@ -3347,6 +3268,14 @@ static bool wf_test_c23_typeof_isolation(void)
             "#define WF_TY_HDR_MULTI_H\n"
             "#define typeof_unqual(x) long\n"
             "#endif\n";
+        static const char src_hdr_decl[] =
+            "#ifndef WF_TY_HDR_DECL_H\n"
+            "#define WF_TY_HDR_DECL_H\n"
+            "typedef const int WfHdrCInt;\n"
+            "typedef typeof_unqual(WfHdrCInt) WfHdrUInt;\n"
+            "extern typeof_unqual(const long) wf_hdr_unused_ext;\n"
+            "static inline typeof_unqual(WfHdrCInt) wf_hdr_inc(WfHdrUInt x) { return x + 1; }\n"
+            "#endif\n";
         static const char src_empty_rec[] =
             "#include \"hdr_empty.h\"\n"
             "enum { WF_TY_CODE = 31 };\n";
@@ -3363,6 +3292,10 @@ static bool wf_test_c23_typeof_isolation(void)
             "#include \"hdr_multi.h\"\n"
             "int wf_ty_hdr_m(void) { const int seed = 1; WRAP_M(seed) w = 2L; return (int)sizeof(w); }\n"
             "enum { WF_TY_CODE = _Generic((WRAP_M(1)*)0, long*: 42, default: 0) };\n";
+        static const char src_decl_use[] =
+            "#include \"hdr_decl.h\"\n"
+            "int wf_ty_hdr_d(void) { WfHdrUInt v = 5; v = wf_hdr_inc(v); return v; }\n"
+            "enum { WF_TY_CODE = _Generic((WfHdrUInt *)0, int *: 52, default: 0) };\n";
         const struct
         {
             const char* path;
@@ -3374,10 +3307,12 @@ static bool wf_test_c23_typeof_isolation(void)
             { unit_gnu, src_gnu, sizeof(src_gnu) - 1u },
             { hdr_empty, src_hdr_empty, sizeof(src_hdr_empty) - 1u },
             { hdr_multi, src_hdr_multi, sizeof(src_hdr_multi) - 1u },
+            { hdr_decl, src_hdr_decl, sizeof(src_hdr_decl) - 1u },
             { unit_empty_rec, src_empty_rec, sizeof(src_empty_rec) - 1u },
             { unit_empty_use, src_empty_use, sizeof(src_empty_use) - 1u },
             { unit_multi_rec, src_multi_rec, sizeof(src_multi_rec) - 1u },
             { unit_multi_use, src_multi_use, sizeof(src_multi_use) - 1u },
+            { unit_decl_use, src_decl_use, sizeof(src_decl_use) - 1u },
         };
         bool wrote = true;
         for (uint32_t wi = 0u; wi < (uint32_t)(sizeof(writes) / sizeof(writes[0])); wi += 1u)
@@ -3400,25 +3335,35 @@ static bool wf_test_c23_typeof_isolation(void)
                 uint8_t c_std;
                 bool strict;
                 const char* path;
+                uint8_t replay_check; // 0 = none, 1 = walk/edge hit without new variant, 2 = edge hit
                 int want;
             };
             const WfTypeofStep steps[] = {
-                { WF_C_STD_17, true, unit_iso, 17 },
-                { WF_C_STD_17, false, unit_gnu, 18 },
-                { WF_C_STD_23, true, unit_c23, 23 },
-                { WF_C_STD_23, true, unit_c23, 23 },
-                { WF_C_STD_23, false, unit_c23, 23 },
-                // Batch cached-header replay: single empty macro + multi-macro (baked-segment path) in C23 and GNU23.
-                { WF_C_STD_23, true, unit_empty_rec, 31 },
-                { WF_C_STD_23, true, unit_empty_use, 32 },
-                { WF_C_STD_23, false, unit_empty_use, 32 },
-                { WF_C_STD_23, true, unit_multi_rec, 41 },
-                { WF_C_STD_23, true, unit_multi_use, 42 },
-                { WF_C_STD_23, false, unit_multi_use, 42 },
-                { WF_C_STD_23, true, unit_c23, 23 },
-                { WF_C_STD_17, true, unit_iso, 17 },
-                { WF_C_STD_17, false, unit_gnu, 18 },
-                { WF_C_STD_23, true, unit_c23, 23 },
+                { WF_C_STD_17, true, unit_iso, 0u, 17 },
+                { WF_C_STD_17, false, unit_gnu, 0u, 18 },
+                { WF_C_STD_23, true, unit_c23, 0u, 23 },
+                { WF_C_STD_23, true, unit_c23, 0u, 23 },
+                // Active batch header reader in C23: empty macro, multi-macro, and on-demand typeof_unqual decls.
+                { WF_C_STD_23, true, unit_empty_rec, 0u, 31 },
+                { WF_C_STD_23, true, unit_empty_use, 1u, 32 },
+                { WF_C_STD_23, true, unit_empty_use, 1u, 32 },
+                { WF_C_STD_23, true, unit_multi_rec, 0u, 41 },
+                { WF_C_STD_23, true, unit_multi_use, 1u, 42 },
+                { WF_C_STD_23, true, unit_multi_use, 1u, 42 },
+                { WF_C_STD_23, true, unit_decl_use, 0u, 52 },
+                { WF_C_STD_23, true, unit_decl_use, 1u, 52 },
+                { WF_C_STD_23, true, unit_decl_use, 1u, 52 },
+                { WF_C_STD_23, true, unit_decl_use, 2u, 52 },
+                // Switch to GNU23: warm reset invalidates prior pool and replays headers cleanly in GNU23.
+                { WF_C_STD_23, false, unit_c23, 0u, 23 },
+                { WF_C_STD_23, false, unit_empty_rec, 0u, 31 },
+                { WF_C_STD_23, false, unit_empty_use, 1u, 32 },
+                { WF_C_STD_23, false, unit_multi_rec, 0u, 41 },
+                { WF_C_STD_23, false, unit_multi_use, 1u, 42 },
+                { WF_C_STD_23, true, unit_c23, 0u, 23 },
+                { WF_C_STD_17, true, unit_iso, 0u, 17 },
+                { WF_C_STD_17, false, unit_gnu, 0u, 18 },
+                { WF_C_STD_23, true, unit_c23, 0u, 23 },
             };
             eng.batch_mode = true;
             ok = true;
@@ -3430,7 +3375,10 @@ static bool wf_test_c23_typeof_isolation(void)
                 }
                 eng.pp_c_std = steps[s].c_std;
                 eng.pp_strict_ansi = steps[s].strict;
-                const bool built = wf_read_source_into_slab(&eng, steps[s].path) && wf_compile_memory(&eng, false);
+                const uint32_t prev_vars = eng.hdr_pool != NULL ? eng.hdr_pool->var_count : 0u;
+                const uint32_t prev_walks = eng.dm != NULL ? eng.dm->stat_walks : 0u;
+                const uint32_t prev_edges = eng.dm != NULL ? eng.dm->stat_edge_hits : 0u;
+                const bool built = wf_compile_unit(&eng, steps[s].path, false);
                 int got = -1;
                 if (built)
                 {
@@ -3449,6 +3397,20 @@ static bool wf_test_c23_typeof_isolation(void)
                             s, (int)built, got, steps[s].want,
                             eng.fail_reason != NULL ? eng.fail_reason : "(none)");
                     ok = false;
+                }
+                else if (steps[s].replay_check != 0u)
+                {
+                    const uint32_t cur_vars = eng.hdr_pool != NULL ? eng.hdr_pool->var_count : 0u;
+                    const uint32_t cur_walks = eng.dm != NULL ? eng.dm->stat_walks : 0u;
+                    const uint32_t cur_edges = eng.dm != NULL ? eng.dm->stat_edge_hits : 0u;
+                    const bool replayed = cur_vars != 0u && cur_vars == prev_vars &&
+                                          (steps[s].replay_check == 2u ? cur_edges > prev_edges : (cur_walks + cur_edges) > (prev_walks + prev_edges));
+                    if (!replayed)
+                    {
+                        fprintf(stderr, "FAIL: wf_test_c23_typeof_isolation step %u expected header replay (vars=%u/%u walks=%u/%u edges=%u/%u)\n",
+                                s, cur_vars, prev_vars, cur_walks, prev_walks, cur_edges, prev_edges);
+                        ok = false;
+                    }
                 }
             }
             wf_engine_destroy(&eng);
@@ -3484,7 +3446,7 @@ static bool wf_test_c23_typeof_isolation(void)
             }
             if (ok)
             {
-                printf("wf_test_c23_typeof_isolation: PASS (%u cross-mode, cached-header and cold steps)\n",
+                printf("wf_test_c23_typeof_isolation: PASS (%u cross-mode, batch header-reader and cold steps)\n",
                        (unsigned)(sizeof(steps) / sizeof(steps[0])) + 1u);
             }
         }
@@ -5059,12 +5021,17 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                         const uint8_t* const p = eng.str_pool + eng.ident_str_off[id];
                         const uint32_t len = (uint32_t)eng.ident_str_len[id];
                         const uint32_t hlo = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
-                        uint32_t slot = hlo & 1023u;
+                        const uint32_t home = hlo & 1023u;
+                        uint32_t slot = home;
                         while (id_ht[slot] != 0u)
                         {
                             slot = (slot + 1u) & 1023u;
                         }
                         id_ht[slot] = (uint16_t)id;
+                        // Each home carries the fingerprint of its first occupant.
+                        // A collision sets all tag bits so the full probe stays live.
+                        const uint32_t tag = slot == home ? ((hlo >> 10) & 127u) : 127u;
+                        id_ht[home] |= (uint16_t)(tag << 9);
                     }
                     fprintf(fp, "static const uint16_t wf_baked_id_ht[1024] = {");
                     for (uint32_t i = 0u; i < 1024u; i += 1u)
@@ -6295,543 +6262,124 @@ static int wf_run_perf_stages_cmd(int argc, char** argv)
 }
 
 // ---------------------------------------------------------------------------
-// --bench-restore (#4961 M2.6c): checks and times the batch preamble pool (compiler/unit.c).
-//
-// Compiles the units as a plain batch (pool off) for reference objects, then checks that pooled batches write the
-// same objects: a cold pool in the given order, a warm pool in reverse order, a cold pool in a shuffled order, and
-// units alternating between plain and pooled. Then diffs the engine struct after a preamble compile against reset
-// plus restore, times reset plus restore of the most used entry, and times plain against pooled batches.
+// --check-batch: a unit's object is the same whether the headers of its batch come on demand (compiler/demand.c) or in full, in any
+// order of the units and with only every other unit having them on demand. One process does it all, so that each batch starts with
+// what the one before left.
 // ---------------------------------------------------------------------------
-static uint32_t wf_br_compare(const uint8_t* const* ref, const uint32_t* ref_len, uint32_t u, const char* label, const char* path)
+typedef struct WfKeptObject WfKeptObject;
+struct WfKeptObject
 {
-    uint32_t bad = 0u;
-    if (eng.elf_out_size != ref_len[u] || memcmp(eng.elf_out, ref[u], ref_len[u]) != 0)
-    {
-        bad = 1u;
-        fprintf(stderr, "%s: object differs: %s (%u vs %u bytes)\n", label, path, eng.elf_out_size, ref_len[u]);
-    }
-    return bad;
-}
-
-static bool wf_br_batch(const char* const* units, const uint32_t* order, uint32_t n, uint32_t mode, const uint8_t* const* ref,
-                        const uint32_t* ref_len, const char* label, uint32_t* bad)
-{
-    // mode 0: pool off; 1: pool on; 2: alternate, starting with the pool on.
-    bool ok = true;
-    for (uint32_t k = 0u; ok && k < n; k += 1u)
-    {
-        const uint32_t u = order[k];
-        if (k == 0u || mode == 0u)
-        {
-            wf_engine_reset_warm(&eng);
-        }
-        else
-        {
-            eng.deferred_warm_reset = true;
-        }
-        eng.pre_pool_off = mode == 0u || (mode == 2u && (k & 1u) != 0u);
-        ok = wf_compile_unit_pooled(&eng, units[u], false);
-        if (!ok)
-        {
-            fprintf(stderr, "%s: compile failed on %s: %s\n", label, units[u], eng.fail_reason != NULL ? eng.fail_reason : "?");
-        }
-        else if (ref != NULL)
-        {
-            *bad += wf_br_compare(ref, ref_len, u, label, units[u]);
-        }
-    }
-    eng.pre_pool_off = false;
-    return ok;
-}
-
-static void wf_br_struct_diff(const char* path)
-{
-    WfPrePool* const pool = eng.pre_pool;
-    bool quoted = false;
-    uint8_t block[BUSTER_WF_PRE_MAX_BLOCK];
-    uint32_t blen = 0u;
-    wf_engine_reset_warm(&eng);
-    const bool rd = wf_read_source_into_slab(&eng, path);
-    const uint32_t skip = rd ? wf_pre_block_scan(eng.src, eng.src_len, block, &blen, &quoted, NULL) : 0u;
-    const WfPreEntry* ent = NULL;
-    for (uint32_t i = 0u; pool != NULL && skip != 0u && ent == NULL && i < pool->entry_count; i += 1u)
-    {
-        const WfPreEntry* const e = &pool->entries[i];
-        if (e->state == BUSTER_WF_PRE_READY && e->block_len == blen && memcmp(pool->store + e->block_off, block, blen) == 0)
-        {
-            ent = e;
-        }
-    }
-    if (ent != NULL)
-    {
-        WfEngine* const s1 = malloc(sizeof(WfEngine));
-        WfEngine* const s2 = malloc(sizeof(WfEngine));
-        wf_engine_reset_warm(&eng);
-        (void)wf_load_source_buf_into_slab(&eng, path, block, blen);
-        eng.src_arena_used = BUSTER_WF_PRE_SRC_BASE;
-        eng.pre_pool_off = true;
-        (void)wf_compile_memory(&eng, false);
-        memcpy(s1, &eng, sizeof(WfEngine));
-        wf_engine_reset_warm(&eng);
-        (void)wf_load_source_buf_into_slab(&eng, path, block, blen);
-        wf_pre_restore_cold(&eng, pool, ent, NULL);
-        memcpy(s2, &eng, sizeof(WfEngine));
-        eng.pre_pool_off = false;
-        const uint8_t* const a = (const uint8_t*)s1;
-        const uint8_t* const b = (const uint8_t*)s2;
-        size_t i = 0u;
-        uint32_t ranges = 0u;
-        printf("struct diff after a preamble compile against reset+restore (offset:length, sizeof(WfEngine)=%zu):", sizeof(WfEngine));
-        while (i < sizeof(WfEngine))
-        {
-            if (a[i] != b[i])
-            {
-                size_t j = i;
-                size_t last = i;
-                while (j < sizeof(WfEngine) && j - last < 8u)
-                {
-                    if (a[j] != b[j])
-                    {
-                        last = j;
-                    }
-                    j += 1u;
-                }
-                printf(" %zu:%zu", i, last - i + 1u);
-                ranges += 1u;
-                i = last + 1u;
-            }
-            else
-            {
-                i += 1u;
-            }
-        }
-        printf("\nstruct diff: %u ranges\n", ranges);
-        free(s1);
-        free(s2);
-    }
-}
-
-// Table names for the record report, by WF_PT_* number.
-static const char* const wf_br_table_names[WF_PT_COUNT] = {
-    [WF_PT_MACROS] = "macros",
-    [WF_PT_MAC_FAST] = "mac_fast",
-    [WF_PT_MACRO_DEF_HASH] = "macro_def_hash",
-    [WF_PT_MACRO_FLAT_DEP] = "macro_flat_dep",
-    [WF_PT_MACRO_IDENT_ID] = "macro_ident_id",
-    [WF_PT_MACRO_PDEP] = "macro_pdep",
-    [WF_PT_PP_TOK_KIND] = "pp_tok_kind",
-    [WF_PT_PP_TOK_LEN] = "pp_tok_len",
-    [WF_PT_PP_TOK_FLAGS] = "pp_tok_flags",
-    [WF_PT_PP_TOK_DATA] = "pp_tok_data",
-    [WF_PT_PP_PARAM_IDS] = "pp_param_ids",
-    [WF_PT_PP_HS_POOL] = "pp_hs_pool",
-    [WF_PT_PP_FLAT_DEPS] = "pp_flat_deps",
-    [WF_PT_PP_PLAN_DEPS] = "pp_plan_deps",
-    [WF_PT_I64_POOL] = "i64_pool",
-    [WF_PT_I64_TYPE] = "i64_type",
-    [WF_PT_I64_IS_LL] = "i64_is_ll",
-    [WF_PT_I64_SRC] = "i64_src",
-    [WF_PT_ENUM_POOL] = "enum_const_pool",
-    [WF_PT_F64_POOL] = "f64_pool",
-    [WF_PT_F64_KIND] = "f64_kind",
-    [WF_PT_F64_LD_HI] = "f64_ld_hi",
-    [WF_PT_F64_SRC] = "f64_src",
-    [WF_PT_STRUCTS] = "structs",
-    [WF_PT_LAZY_STRUCTS] = "lazy_structs",
-    [WF_PT_STRUCT_FIELDS] = "struct_fields",
-    [WF_PT_ARR_INFO] = "arr_info",
-    [WF_PT_ARR_HT_SLOTS] = "arr_ht_slots",
-    [WF_PT_FN_SIGS] = "fn_sigs",
-    [WF_PT_FN_SIG_EXT] = "fn_sig_ext",
-    [WF_PT_LAZY_PROTOS] = "lazy_protos",
-    [WF_PT_LAZY_TOK_K] = "lazy_tok_k",
-    [WF_PT_LAZY_TOK_D] = "lazy_tok_d",
-    [WF_PT_INL_DEFS] = "inl_defs",
-    [WF_PT_INL_PARAM_IDS] = "inl_param_ids",
-    [WF_PT_INL_PARAM_TYPES] = "inl_param_types",
-    [WF_PT_INL_KIND] = "inl_kind",
-    [WF_PT_INL_DATA] = "inl_data",
-    [WF_PT_HDR_CACHE] = "hdr_cache",
-    [WF_PT_SYM_DIRTY] = "sym_dirty",
-    [WF_PT_TAG_DIRTY] = "tag_dirty",
-    [WF_PT_SYMS] = "syms",
-    [WF_PT_DEFINED_BLOOM] = "defined_bloom",
-    [WF_PT_BINDS] = "binds",
-    [WF_PT_TY_EXTRA] = "ident_ty_extra",
-    [WF_PT_TAG_STRUCT] = "tag_struct_id",
-    [WF_PT_SYM_IDX] = "ident_sym_idx",
-    [WF_PT_ASM_OFF] = "ident_asm_off",
-    [WF_PT_MAC_OF_IDENT] = "macro_of_ident",
-    [WF_PT_MAC_VER] = "macro_versions",
-    [WF_PT_FN_PROTO] = "fn_proto_idx",
-    [WF_PT_IS_MACRO_BITS] = "is_macro_bits",
-    [WF_PT_IS_DEFINED_BITS] = "is_defined_bits",
-    [WF_PT_PLAN_DEP_BITS] = "plan_dep_bits",
-};
-
-typedef struct WfBrField WfBrField;
-struct WfBrField
-{
-    const char* name;
-    uint32_t off;
+    uint8_t* bytes;
     uint32_t size;
 };
 
-// An entry's record bytes: the whole entry, then the payload by record kind, by table (dense and sparse) and by the
-// larger engine fields, so that two builds' records can be compared table by table.
-static void wf_br_record_bytes(const WfPrePool* pool, const WfPreEntry* ent)
+// Compiles units[order[i]], n of them, and compares their objects with the kept ones, or keeps those that aren't there yet. PERIOD is 0
+// for headers in full in every unit, 1 for headers on demand in every unit, and 2 for every other one. False if a unit doesn't compile.
+static bool wf_check_batch_round(char* const* units, const uint32_t* order, uint32_t n, uint32_t period, WfKeptObject* kept, const char* what, uint32_t* differ)
 {
-    const WfBrField fields[] = {
-        {
-            .name = "defined_bloom",
-            .off = (uint32_t)offsetof(WfEngine, defined_bloom),
-            .size = (uint32_t)sizeof(eng.defined_bloom),
-        },
-        {
-            .name = "cond_ran_du_hash",
-            .off = (uint32_t)offsetof(WfEngine, cond_ran_du_hash),
-            .size = (uint32_t)sizeof(eng.cond_ran_du_hash),
-        },
-        {
-            .name = "cond_ran_du_def_mask",
-            .off = (uint32_t)offsetof(WfEngine, cond_ran_du_def_mask),
-            .size = (uint32_t)sizeof(eng.cond_ran_du_def_mask),
-        },
-        {
-            .name = "memb_dirty_sets",
-            .off = (uint32_t)offsetof(WfEngine, memb_dirty_sets),
-            .size = (uint32_t)sizeof(eng.memb_dirty_sets),
-        },
-        {
-            .name = "vec_type_cache",
-            .off = (uint32_t)offsetof(WfEngine, vec_type_cache),
-            .size = (uint32_t)sizeof(eng.vec_type_cache),
-        },
-    };
-    const uint32_t nfields = (uint32_t)(sizeof(fields) / sizeof(fields[0]));
-    uint32_t dense[WF_PT_COUNT] = { 0 };
-    uint32_t sparse[WF_PT_COUNT] = { 0 };
-    uint32_t by_field[sizeof(fields) / sizeof(fields[0])] = { 0 };
-    uint32_t by_kind[8] = { 0 };
-    uint32_t records = 0u;
-    uint32_t payload = 0u;
-    const uint8_t* p = pool->store + ent->snap_off;
-    const uint8_t* const end = p + ent->snap_len;
-    while (p < end)
+    bool ok = true;
+    for (uint32_t i = 0u; i < n && ok; i += 1u)
     {
-        const WfPreRec* const r = (const WfPreRec*)p;
-        const uint32_t tab = r->tab < WF_PT_COUNT ? r->tab : 0u;
-        if (r->kind == WF_PRE_K_SPARSE)
+        const uint32_t u = order[i];
+        wf_engine_reset_warm(&eng);
+        eng.demand_off = period == 0u || i % period != 0u;
+        ok = wf_compile_unit(&eng, units[u], false);
+        if (!ok)
         {
-            sparse[tab] += r->len;
+            fprintf(stderr, "%s: %s: %s\n", what, units[u], eng.fail_reason != NULL ? eng.fail_reason : "?");
         }
-        else if (r->kind == WF_PRE_K_TABLE || r->kind == WF_PRE_K_ARR)
+        else if (kept[u].bytes == NULL)
         {
-            dense[tab] += r->len;
-        }
-        else if (r->kind == WF_PRE_K_FIELD)
-        {
-            for (uint32_t f = 0u; f < nfields; f += 1u)
+            kept[u].size = eng.elf_out_size;
+            kept[u].bytes = malloc((size_t)eng.elf_out_size + 1u);
+            ok = kept[u].bytes != NULL;
+            if (ok)
             {
-                if (r->arg >= fields[f].off && r->arg < fields[f].off + fields[f].size)
-                {
-                    by_field[f] += r->len;
-                }
+                memcpy(kept[u].bytes, eng.elf_out, eng.elf_out_size);
             }
         }
-        by_kind[r->kind & 7u] += r->len;
-        records += 1u;
-        payload += r->len;
-        p = (const uint8_t*)(r + 1) + ((r->len + 15u) & ~15u);
-    }
-    printf("record bytes: %u in %u records, payload %u (tables %u, fields %u, sparse %u, member sets %u, source %u)\n", ent->snap_len, records,
-           payload, by_kind[WF_PRE_K_TABLE] + by_kind[WF_PRE_K_ARR], by_kind[WF_PRE_K_FIELD] + by_kind[WF_PRE_K_SCALARS], by_kind[WF_PRE_K_SPARSE],
-           by_kind[WF_PRE_K_SET], by_kind[WF_PRE_K_SRC]);
-    printf("record tables (dense+sparse payload):");
-    for (uint32_t t = 0u; t < WF_PT_COUNT; t += 1u)
-    {
-        if (dense[t] + sparse[t] != 0u)
+        else if (eng.elf_out_size != kept[u].size || memcmp(eng.elf_out, kept[u].bytes, kept[u].size) != 0)
         {
-            printf(" %s=%u+%u", wf_br_table_names[t] != NULL ? wf_br_table_names[t] : "?", dense[t], sparse[t]);
+            *differ += 1u;
+            fprintf(stderr, "%s: the object of %s differs (%u bytes, not %u)\n", what, units[u], eng.elf_out_size, kept[u].size);
         }
     }
-    printf("\nrecord fields:");
-    for (uint32_t f = 0u; f < nfields; f += 1u)
-    {
-        printf(" %s=%u", fields[f].name, by_field[f]);
-    }
-    printf("\n");
+    return ok;
 }
 
-static int wf_bench_restore_cmd(int argc, char** argv)
+static bool wf_check_batch(char* const* units, uint32_t n)
 {
-    int result;
-    const uint32_t rounds = (uint32_t)strtoul(argv[2], NULL, 10);
-    if (!wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES))
+    uint32_t* const order = malloc(((size_t)n + 1u) * sizeof(uint32_t));
+    WfKeptObject* const kept = calloc((size_t)n + 1u, sizeof(WfKeptObject));
+    bool ok = order != NULL && kept != NULL && n > 1u;
+    uint32_t differ = 0u;
+    for (uint32_t i = 0u; i < n && ok; i += 1u)
     {
-        result = 1;
+        order[i] = i;
     }
-    else
+    ok = ok && wf_check_batch_round(units, order, n, 0u, kept, "in full", &differ);
+    ok = ok && wf_check_batch_round(units, order, n, 1u, kept, "on demand", &differ);
+    ok = ok && wf_check_batch_round(units, order, n, 1u, kept, "on demand, the second time", &differ);
+    ok = ok && wf_check_batch_round(units, order, n, 2u, kept, "on demand in every other unit", &differ);
+    for (uint32_t i = 0u; i < n && ok; i += 1u)
     {
-        static const char* files[4096];
-        uint32_t file_count = 0u;
-        uint32_t reps = 20u;
-        bool after_sep = false;
-        bool expect = false;
-        uint32_t expect_restored = 0u;
-        uint32_t expect_captured = 0u;
-        uint32_t expect_refused = 0u;
-        for (int i = 3; i < argc; i += 1)
+        order[i] = n - 1u - i;
+    }
+    ok = ok && wf_check_batch_round(units, order, n, 1u, kept, "on demand, in reverse", &differ);
+    // From nothing, in an order without a pattern.
+    uint64_t random = UINT64_C(0x9e3779b97f4a7c15);
+    for (uint32_t i = n - 1u; i > 0u && ok; i -= 1u)
+    {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        const uint32_t other = (uint32_t)(random % (uint64_t)(i + 1u));
+        const uint32_t unit = order[i];
+        order[i] = order[other];
+        order[other] = unit;
+    }
+    wf_hdr_pool_reset_cold(&eng);
+    ok = ok && wf_check_batch_round(units, order, n, 1u, kept, "on demand, shuffled", &differ);
+    printf("check-batch: %s, %u objects of %u units differ in five batches\n", ok ? "all compiled" : "a unit failed", differ, n);
+    for (uint32_t i = 0u; i < n && kept != NULL; i += 1u)
+    {
+        free(kept[i].bytes);
+    }
+    free(kept);
+    free(order);
+    return ok && differ == 0u;
+}
+
+// `--check-batch [--demand-stats] FLAGS... -c UNIT...`, with the production driver's flags.
+static int wf_check_batch_cmd(int argc, char** argv)
+{
+    WfCli* const cli = &wf_driver_cli;
+    bool stats = false;
+    cli->tool = "buster-wf";
+    for (int i = 2; i < argc; i += 1)
+    {
+        if (strcmp(argv[i], "--demand-stats") == 0)
         {
-            const char* const a = argv[i];
-            if (!after_sep && strcmp(a, "--") == 0)
-            {
-                after_sep = true;
-            }
-            else if (after_sep)
-            {
-                if (file_count < 4096u)
-                {
-                    files[file_count++] = a;
-                }
-            }
-            else if (strcmp(a, "--reps") == 0 && i + 1 < argc)
-            {
-                reps = (uint32_t)strtoul(argv[++i], NULL, 10);
-            }
-            else if (strcmp(a, "--expect") == 0 && i + 1 < argc)
-            {
-                // restored,captured,refused after the first pooled batch
-                expect = sscanf(argv[++i], "%u,%u,%u", &expect_restored, &expect_captured, &expect_refused) == 3;
-            }
-            else if (strncmp(a, "-I", 2u) == 0)
-            {
-                const char* dir = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                if (dir != NULL && eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
-                {
-                    eng.inc_dirs[eng.inc_dir_count++] = dir;
-                }
-            }
-            else if ((strcmp(a, "-isystem") == 0 || strcmp(a, "-iquote") == 0) && i + 1 < argc)
-            {
-                if (eng.inc_dir_count < BUSTER_WF_MAX_INC_DIRS)
-                {
-                    eng.inc_dirs[eng.inc_dir_count++] = argv[++i];
-                }
-            }
-            else if (strncmp(a, "-D", 2u) == 0)
-            {
-                const char* def = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                if (def != NULL && eng.cli_define_count < BUSTER_WF_MAX_CLI_DEFS)
-                {
-                    eng.cli_defines[eng.cli_define_count++] = def;
-                }
-            }
-            else if (strncmp(a, "-U", 2u) == 0)
-            {
-                const char* ud = a[2] != '\0' ? (a + 2) : (i + 1 < argc ? argv[++i] : NULL);
-                if (ud != NULL && eng.cli_undef_count < 64u)
-                {
-                    eng.cli_undefs[eng.cli_undef_count++] = ud;
-                }
-            }
-            else if (strcmp(a, "-include") == 0 && i + 1 < argc)
-            {
-                if (eng.cli_include_count < 16u)
-                {
-                    eng.cli_includes[eng.cli_include_count++] = argv[++i];
-                }
-            }
-            else if (strcmp(a, "-nostdinc") == 0)
-            {
-                eng.pp_nostdinc = true;
-            }
-            else if (strcmp(a, "-ansi") == 0)
-            {
-                eng.pp_c_std = WF_C_STD_90;
-                eng.pp_strict_ansi = true;
-            }
-            else if (strncmp(a, "-std=", 5u) == 0)
-            {
-                (void)wf_cli_lookup_std(a + 5, &eng.pp_c_std, &eng.pp_strict_ansi);
-            }
-        }
-        if (file_count < 2u || rounds == 0u || reps == 0u)
-        {
-            fprintf(stderr, "usage: --bench-restore ROUNDS [--reps N] [-I dir] [-D def] ... -- unit.c...\n");
-            result = 2;
+            stats = true;
         }
         else
         {
-            eng.batch_mode = true;
-            uint32_t* const order = malloc(file_count * sizeof(uint32_t));
-            uint8_t** const ref = calloc(file_count, sizeof(uint8_t*));
-            uint32_t* const ref_len = calloc(file_count, sizeof(uint32_t));
-            for (uint32_t u = 0u; u < file_count; u += 1u)
-            {
-                order[u] = u;
-            }
-
-            // Reference objects: a plain batch.
-            bool ok = true;
-            for (uint32_t u = 0u; ok && u < file_count; u += 1u)
-            {
-                if (u != 0u)
-                {
-                    wf_engine_reset_warm(&eng);
-                }
-                eng.pre_pool_off = true;
-                ok = wf_compile_unit_pooled(&eng, files[u], false);
-                if (ok)
-                {
-                    ref[u] = malloc(eng.elf_out_size);
-                    memcpy(ref[u], eng.elf_out, eng.elf_out_size);
-                    ref_len[u] = eng.elf_out_size;
-                }
-                else
-                {
-                    fprintf(stderr, "reference compile failed on %s: %s\n", files[u], eng.fail_reason != NULL ? eng.fail_reason : "?");
-                }
-            }
-            eng.pre_pool_off = false;
-            uint32_t bad = 0u;
-            const uint8_t* const* const cref = (const uint8_t* const*)ref;
-            if (ok)
-            {
-                ok = wf_br_batch(files, order, file_count, 1u, cref, ref_len, "pooled, cold, given order", &bad);
-                printf("after the first pooled batch: ");
-                fflush(stdout);
-                wf_pre_pool_report(&eng, stdout);
-                const WfPrePool* const p0 = eng.pre_pool;
-                if (expect && (p0 == NULL || p0->restored != expect_restored || p0->captured != expect_captured || p0->refused != expect_refused))
-                {
-                    fprintf(stderr, "expected restored=%u captured=%u refused=%u after the first pooled batch\n", expect_restored, expect_captured,
-                            expect_refused);
-                    ok = false;
-                }
-            }
-            uint32_t plain_bad = 0u;
-            if (ok)
-            {
-                // The plain path in the same orders, so an order dependence the engine has without the pool reads as such.
-                for (uint32_t k = 0u; k < file_count; k += 1u)
-                {
-                    order[k] = file_count - 1u - k;
-                }
-                ok = wf_br_batch(files, order, file_count, 0u, cref, ref_len, "plain, reverse order", &plain_bad);
-            }
-            if (ok)
-            {
-                for (uint32_t k = 0u; k < file_count; k += 1u)
-                {
-                    order[k] = file_count - 1u - k;
-                }
-                ok = wf_br_batch(files, order, file_count, 1u, cref, ref_len, "pooled, warm, reverse order", &bad);
-            }
-            if (ok)
-            {
-                uint64_t x = UINT64_C(0x9e3779b97f4a7c15);
-                for (uint32_t k = 0u; k < file_count; k += 1u)
-                {
-                    order[k] = k;
-                }
-                for (uint32_t k = file_count - 1u; k > 0u; k -= 1u)
-                {
-                    x ^= x << 13;
-                    x ^= x >> 7;
-                    x ^= x << 17;
-                    const uint32_t j = (uint32_t)(x % (uint64_t)(k + 1u));
-                    const uint32_t t = order[k];
-                    order[k] = order[j];
-                    order[j] = t;
-                }
-                ok = wf_br_batch(files, order, file_count, 0u, cref, ref_len, "plain, shuffled order", &plain_bad);
-                wf_pre_pool_clear_cold(eng.pre_pool);
-                ok = ok && wf_br_batch(files, order, file_count, 1u, cref, ref_len, "pooled, cold, shuffled order", &bad);
-            }
-            if (ok)
-            {
-                for (uint32_t k = 0u; k < file_count; k += 1u)
-                {
-                    order[k] = k;
-                }
-                ok = wf_br_batch(files, order, file_count, 2u, cref, ref_len, "alternating plain and pooled", &bad);
-            }
-            printf("check: %s, %u object differences over four pooled batches of %u units; %u over two plain batches in the same orders\n",
-                   ok ? "all compiled" : "a compile failed", bad, file_count, plain_bad);
-            wf_pre_pool_report(&eng, stdout);
-            fflush(stdout);
-            if (!ok)
-            {
-                _exit(1);
-            }
-
-            wf_br_struct_diff(files[file_count > 1u ? 1u : 0u]);
-
-            // Kernel: reset plus restore of the most used entry.
-            const WfPrePool* const pool = eng.pre_pool;
-            const WfPreEntry* best = NULL;
-            for (uint32_t i = 0u; pool != NULL && i < pool->entry_count; i += 1u)
-            {
-                const WfPreEntry* const e = &pool->entries[i];
-                if (e->state == BUSTER_WF_PRE_READY && (best == NULL || e->hits > best->hits))
-                {
-                    best = e;
-                }
-            }
-            if (best != NULL)
-            {
-                uint64_t t0 = wf_now_ns();
-                for (uint32_t r = 0u; r < rounds; r += 1u)
-                {
-                    wf_engine_reset_warm(&eng);
-                    wf_pre_restore_cold(&eng, pool, best, NULL);
-                }
-                uint64_t t1 = wf_now_ns();
-                const double ns_rr = (double)(t1 - t0) / (double)rounds;
-                wf_engine_reset_warm(&eng);
-                t0 = wf_now_ns();
-                for (uint32_t r = 0u; r < rounds; r += 1u)
-                {
-                    wf_engine_reset_warm(&eng);
-                }
-                t1 = wf_now_ns();
-                const double ns_r = (double)(t1 - t0) / (double)rounds;
-                printf("kernel (%u rounds, entry with %u hits, %u record bytes): reset+restore %.3f us, reset alone %.3f us\n", rounds, best->hits,
-                       best->snap_len, ns_rr / 1e3, ns_r / 1e3);
-                wf_br_record_bytes(pool, best);
-            }
-
-            // Batches end to end, in process: pool off against pool on (warm pool), interleaved, best of reps.
-            for (uint32_t k = 0u; k < file_count; k += 1u)
-            {
-                order[k] = k;
-            }
-            uint64_t best_t[2] = { UINT64_MAX, UINT64_MAX };
-            uint64_t sum_t[2] = { 0u, 0u };
-            for (uint32_t k = 0u; ok && k < reps; k += 1u)
-            {
-                for (uint32_t arm = 0u; ok && arm < 2u; arm += 1u)
-                {
-                    const uint32_t pooled = (k + arm) & 1u;
-                    const uint64_t b0 = wf_now_ns();
-                    ok = wf_br_batch(files, order, file_count, pooled, NULL, NULL, "timed", &bad);
-                    const uint64_t b1 = wf_now_ns() - b0;
-                    sum_t[pooled] += b1;
-                    if (b1 < best_t[pooled])
-                    {
-                        best_t[pooled] = b1;
-                    }
-                }
-            }
-            printf("batch of %u units (%u reps each, interleaved): pool off best %.3f ms mean %.3f ms; pool on best %.3f ms mean %.3f ms\n",
-                   file_count, reps, (double)best_t[0] / 1e6, (double)sum_t[0] / (double)reps / 1e6, (double)best_t[1] / 1e6,
-                   (double)sum_t[1] / (double)reps / 1e6);
-            fflush(stdout);
-            _exit(ok && bad == 0u ? 0 : 3);
+            wf_cli_take(cli, argc, argv, &i);
         }
     }
-    return result;
+    bool ok = wf_cli_check(cli) && cli->manifest_path == NULL && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    if (ok)
+    {
+        wf_cli_apply(cli, &eng);
+        eng.batch_mode = true;
+        eng.batch_large = cli->in_count >= BUSTER_WF_BATCH_LARGE;
+        ok = wf_check_batch(cli->in_files, cli->in_count);
+        if (stats)
+        {
+            wf_dm_report_cold(eng.dm);
+        }
+    }
+    return ok ? 0 : 1;
 }
 
 int main(int argc, char** argv)
@@ -6844,9 +6392,9 @@ int main(int argc, char** argv)
     }
     else
     {
-        if (argc >= 4 && strcmp(argv[1], "--bench-restore") == 0)
+        if (argc >= 4 && strcmp(argv[1], "--check-batch") == 0)
         {
-            result = wf_bench_restore_cmd(argc, argv);
+            result = wf_check_batch_cmd(argc, argv);
         }
         else
         {
@@ -7179,9 +6727,9 @@ int main(int argc, char** argv)
                                                                     eng.tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
                                                                     continue;
                                                                 }
-                                                                if (strcmp(a, "--no-preamble-pool") == 0)
+                                                                if (strcmp(a, "--no-demand") == 0)
                                                                 {
-                                                                    eng.pre_pool_off = true;
+                                                                    eng.demand_off = true;
                                                                     continue;
                                                                 }
                                                                 if (strcmp(a, "-nostdinc") == 0)
@@ -7260,7 +6808,7 @@ int main(int argc, char** argv)
                                                         else
                                                         {
                                                             eng.batch_mode = file_count > 1u;
-                                                            eng.batch_large = file_count >= 256u;
+                                                            eng.batch_large = file_count >= BUSTER_WF_BATCH_LARGE;
                                                             // 1 warmup pass across all files to pre-fault slab + include dir FDs.
                                                             uint64_t total_src_bytes = 0u;
                                                             char obuf[1024];
@@ -7268,17 +6816,9 @@ int main(int argc, char** argv)
                                                             {
                                                                 if (fi != 0u)
                                                                 {
-                                                                    if (wf_pre_pool_active(&eng))
-                                                                    {
-                                                                        eng.deferred_warm_reset = true;
-                                                                    }
-                                                                    else
-                                                                    {
-                                                                        wf_engine_reset_warm(&eng);
-                                                                    }
+                                                                    wf_engine_reset_warm(&eng);
                                                                 }
-                                                                eng.batch_rem_plus1 = file_count - fi;
-                                                                if (!wf_compile_unit_pooled(&eng, files[fi], false))
+                                                                if (!wf_compile_unit(&eng, files[fi], false))
                                                                 {
                                                                     fprintf(stderr, "batch warmup failed on %s: %s\n", files[fi], eng.fail_reason != NULL ? eng.fail_reason : "io");
                                                                     result = 1;
@@ -7311,22 +6851,10 @@ int main(int argc, char** argv)
                                                                 for (uint32_t r = 0u; !done && r < reps; r += 1u)
                                                                 {
                                                                     wf_hdr_pool_reset_cold(&eng);
-                                                                    if (eng.pre_pool != NULL)
-                                                                    {
-                                                                        wf_pre_pool_clear_cold(eng.pre_pool);
-                                                                    }
                                                                     for (uint32_t fi = 0u; fi < file_count; fi += 1u)
                                                                     {
-                                                                        if (fi == 0u || !wf_pre_pool_active(&eng))
-                                                                        {
-                                                                            wf_engine_reset_warm(&eng);
-                                                                        }
-                                                                        else
-                                                                        {
-                                                                            eng.deferred_warm_reset = true;
-                                                                        }
-                                                                        eng.batch_rem_plus1 = file_count - fi;
-                                                                        const bool ok = wf_compile_unit_pooled(&eng, files[fi], true);
+                                                                        wf_engine_reset_warm(&eng);
+                                                                        const bool ok = wf_compile_unit(&eng, files[fi], true);
                                                                         const uint64_t tw0 = wf_now_ns();
                                                                         bool wr = ok;
                                                                         if (wr && out_dir != NULL)
@@ -7371,7 +6899,7 @@ int main(int argc, char** argv)
                                                                     char lbl[96];
                                                                     snprintf(lbl, sizeof(lbl), "bench-batch (%u units, %u reps)", file_count, reps);
                                                                     wf_print_stage_report(lbl, total_src_bytes, &sum, t1 - t0, reps);
-                                                                    wf_pre_pool_report(&eng, stdout);
+                                                                    wf_dm_report_cold(eng.dm);
                                                                     fflush(stdout);
                                                                     _exit(0);
                                                                 }
@@ -7393,8 +6921,8 @@ int main(int argc, char** argv)
                                                         WfCli* const cli = &wf_driver_cli;
                                                         bool do_census = false;
                                                         bool no_write = false;
-                                                        bool preamble_pool = true;
-                                                        bool preamble_stats = false;
+                                                        bool demand = true;
+                                                        bool demand_stats = false;
                                                         const char* census_json_path = NULL;
                                                         const char* census_fns_path = NULL;
                                                         const char* census_skip_tsv_path = NULL;
@@ -7475,13 +7003,13 @@ int main(int argc, char** argv)
                                                                 eng.elf_direct_data = true;
 #endif
                                                             }
-                                                            else if (strcmp(a, "--no-preamble-pool") == 0)
+                                                            else if (strcmp(a, "--no-demand") == 0)
                                                             {
-                                                                preamble_pool = false;
+                                                                demand = false;
                                                             }
-                                                            else if (strcmp(a, "--preamble-stats") == 0)
+                                                            else if (strcmp(a, "--demand-stats") == 0)
                                                             {
-                                                                preamble_stats = true;
+                                                                demand_stats = true;
                                                             }
                                                             else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
                                                             {
@@ -7530,8 +7058,8 @@ int main(int argc, char** argv)
                                                                 else
                                                                 {
                                                                     eng.batch_mode = manifest.job_count > 1u;
-                                                                    eng.batch_large = manifest.job_count >= 256u;
-                                                                    eng.pre_pool_off = !preamble_pool;
+                                                                    eng.batch_large = manifest.job_count >= BUSTER_WF_BATCH_LARGE;
+                                                                    eng.demand_off = !demand;
                                                                     if (manifest.any_dep)
                                                                     {
                                                                         eng.dep_track = true;
@@ -7542,9 +7070,9 @@ int main(int argc, char** argv)
                                                                     }
                                                                     else
                                                                     {
-                                                                        if (preamble_stats)
+                                                                        if (demand_stats)
                                                                         {
-                                                                            wf_pre_pool_report(&eng, stderr);
+                                                                            wf_dm_report_cold(eng.dm);
                                                                         }
                                                                         wf_manifest_destroy(&manifest);
                                                                         fflush(stdout);
@@ -7557,9 +7085,9 @@ int main(int argc, char** argv)
                                                         else
                                                         {
                                                             eng.batch_mode = in_count > 1u;
-                                                            eng.batch_large = in_count >= 256u;
-                                                            // The census and the recorder observe header processing, which a restored unit skips.
-                                                            eng.pre_pool_off = !preamble_pool || do_census || record_path != NULL || dump_mops_path != NULL;
+                                                            eng.batch_large = in_count >= BUSTER_WF_BATCH_LARGE;
+                                                            // The census and the recorder observe how headers are read, all of them in each unit.
+                                                            eng.demand_off = !demand || do_census || record_path != NULL || dump_mops_path != NULL;
                                                             if (do_census)
                                                             {
                                                                 memset(&g_census, 0, sizeof(g_census));
@@ -7592,30 +7120,17 @@ int main(int argc, char** argv)
                                                                 eng.rec = &g_rec;
                                                             }
 
-                                                            WfBatchPlan batch_plan;
-                                                            const bool use_batch_plan = !done && in_count >= BUSTER_WF_BATCH_MIN_UNITS && !eng.pre_pool_off &&
-                                                                                        cli->include_count == 0u && out_path == NULL &&
-                                                                                        wf_batch_preread_cold(&eng, in_count, in_files, &batch_plan);
                                                             char obuf[1024];
-                                                            for (uint32_t idx = 0u; idx < in_count && !done; idx += 1u)
+                                                            for (uint32_t fi = 0u; fi < in_count && !done; fi += 1u)
                                                             {
-                                                                const uint32_t fi = use_batch_plan ? batch_plan.order[idx] : idx;
-                                                                if (idx != 0u)
+                                                                if (fi != 0u)
                                                                 {
-                                                                    if (wf_pre_pool_active(&eng))
-                                                                    {
-                                                                        eng.deferred_warm_reset = true;
-                                                                    }
-                                                                    else
-                                                                    {
-                                                                        wf_engine_reset_warm(&eng);
-                                                                    }
+                                                                    wf_engine_reset_warm(&eng);
                                                                 }
                                                                 if (do_census)
                                                                 {
                                                                     g_census.cur_unit_name = in_files[fi];
                                                                 }
-                                                                eng.batch_rem_plus1 = in_count - idx;
                                                                 const char* dst_o = out_path;
                                                                 if (dst_o == NULL && !no_write)
                                                                 {
@@ -7638,9 +7153,7 @@ int main(int argc, char** argv)
                                                                 {
                                                                     (void)wf_elf_map_begin_cold(&eng, dst_o, 4u << 20, true, false, 0u);
                                                                 }
-                                                                const bool built = use_batch_plan
-                                                                                       ? wf_batch_compile_unit_cold(&eng, &batch_plan, fi, in_files[fi])
-                                                                                       : wf_compile_unit_pooled(&eng, in_files[fi], false);
+                                                                const bool built = wf_compile_unit(&eng, in_files[fi], false);
                                                                 if (!built ||
                                                                     (dump_mops_path != NULL && !wf_mop_rec_write(dump_mops_path, &eng)) ||
                                                                     (!no_write && cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
@@ -7670,9 +7183,9 @@ int main(int argc, char** argv)
                                                             }
                                                             if (!done)
                                                             {
-                                                                if (preamble_stats)
+                                                                if (demand_stats)
                                                                 {
-                                                                    wf_pre_pool_report(&eng, stderr);
+                                                                    wf_dm_report_cold(eng.dm);
                                                                 }
                                                                 if (do_census)
                                                                 {
