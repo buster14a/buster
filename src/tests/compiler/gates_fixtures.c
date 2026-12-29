@@ -1061,12 +1061,19 @@ static void wf_fx_cond_trailing(WfFx* fx)
         { "trail/usr/bad_guard.h", "#ifndef BAD_G trailing\n#define BAD_G\nint bad_g = 1;\n#endif\n" },
         { "trail/usr/bad_wrap.h", "#ifdef OUTER trailing\n#ifdef INNER\nint bad_w = 1;\n#endif\n#endif\n" },
         { "trail/sys/sys_trail.h", "#ifdef SYS_KEY trailing\nint sys_k = 1;\n#endif\n#ifndef SYS_GUARD extra\n#define SYS_GUARD\nint sys_g = 2;\n#endif\n" },
+        { "trail/sys/redef.h", "#define REDEF_M 1\n#define REDEF_M 2\nint redef_v(void);\n" },
         { "trail/gnu_ok.c", "#define KEY 1\n#ifdef KEY trailing\nint a = 1;\n#endif\n#ifndef KEY trailing\nint b = 2;\n#endif\n" },
         { "trail/skip_ok.c",
           "#if 0\n#ifdef KEY trailing\n#ifndef KEY2 extra\n#endif\n#endif\n#ifdef\\\nx KEY\n#ifdef\\u00e9 KEY\n#endif\n"
           "#define K 1\n#ifdef /*a*/ K /*b*/ // c\nint ok1 = 1;\n#endif\n"
           "#ifdef K \\\n/* ok */\nint ok2 = 2;\n#endif\n" },
         { "trail/use_sys.c", "#include <sys_trail.h>\nint u_sys = 1;\n" },
+        { "trail/use_usr_q.c", "#include \"sys_trail.h\"\nint u_uq = 1;\n" },
+        { "trail/use_sys_usr.c", "#include <sys_trail.h>\n#include \"sys_trail.h\"\nint u_su = 1;\n" },
+        { "trail/use_usr_sys.c", "#include \"sys_trail.h\"\n#include <sys_trail.h>\nint u_us = 1;\n" },
+        { "trail/redef_sys.c", "#include <redef.h>\nint rs = 1;\n" },
+        { "trail/redef_usr.c", "#include \"redef.h\"\nint ru = 1;\n" },
+        { "trail/redef_sys_usr.c", "#include <redef.h>\n#include \"redef.h\"\nint rsu = 1;\n" },
         { "trail/use_guard_predef.c", "#define BAD_G 1\n#include \"bad_guard.h\"\nint u_gp = 1;\n" },
         { "trail/use_guard_twice.c", "#include \"bad_guard.h\"\n#include \"bad_guard.h\"\nint u_gt = 1;\n" },
         { "trail/use_wrap.c", "#include \"bad_wrap.h\"\n#include \"bad_wrap.h\"\nint u_w = 1;\n" },
@@ -1129,6 +1136,54 @@ static void wf_fx_cond_trailing(WfFx* fx)
             if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, hdr_cases[i].msg) || wf_path_exists(obj))
             {
                 wf_fx_fail(fx, "%s -std=c17: expected refusal with \"%s\" (exit %d)", hdr_cases[i].file, hdr_cases[i].msg, rc);
+            }
+        }
+        // One header included from both a system dir (-isystem) and a user dir (-iquote), with and without -w,
+        // in one unit and in a 1-lane batch: match clang -std=c17 -pedantic-errors and keep BUSTER_WF_HV_IN_SYS
+        // separate from -w so macro redefinition in a user include is never masked by a system variant (#6761).
+        char bdir[BUSTER_WF_FX_PATH], cl_obj[BUSTER_WF_FX_PATH];
+        wf_fx_out(fx, bdir, "trail/batch");
+        wf_fx_out(fx, cl_obj, "trail/cl.o");
+        if (wf_fx_need(fx, wf_mkdir_p(bdir) ? 0 : 1, "mkdir trail/batch"))
+        {
+            static const char* const one_unit[2] = { "trail/use_sys_usr.c", "trail/use_usr_sys.c" };
+            for (uint32_t i = 0u; i < 2u; i += 1u)
+            {
+                wf_fx_out(fx, p, "%s", one_unit[i]);
+                const int cl_strict = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-pedantic-errors", "-iquote", sys, "-isystem", sys, "-c", p, "-o", cl_obj);
+                const int cl_nowarn = BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-pedantic-errors", "-w", "-iquote", sys, "-isystem", sys, "-c", p, "-o", cl_obj);
+                (void)unlink(obj);
+                const int wf_strict = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-iquote", sys, "-isystem", sys, "-c", p, "-o", obj);
+                const int wf_nowarn = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-w", "-iquote", sys, "-isystem", sys, "-c", p, "-o", obj);
+                if (!wf_fx_exited_refusing(cl_strict) || !wf_fx_exited_refusing(wf_strict) || cl_nowarn != 0 || wf_nowarn != 0)
+                {
+                    wf_fx_fail(fx, "%s sys+usr parity failed (clang %d/%d, wf %d/%d)", one_unit[i], cl_strict, cl_nowarn, wf_strict, wf_nowarn);
+                }
+            }
+            char ps[BUSTER_WF_FX_PATH], pu[BUSTER_WF_FX_PATH];
+            wf_fx_out(fx, ps, "trail/use_sys.c");
+            wf_fx_out(fx, pu, "trail/use_usr_q.c");
+            for (uint32_t ord = 0u; ord < 2u; ord += 1u)
+            {
+                const char* const u0 = ord == 0u ? ps : pu;
+                const char* const u1 = ord == 0u ? pu : ps;
+                const int wf_bs = BUSTER_WF_FX_RUN(bdir, fx->log, fx->cc, "-std=c17", "-iquote", sys, "-isystem", sys, "-c", u0, u1);
+                const int wf_bw = BUSTER_WF_FX_RUN(bdir, fx->log, fx->cc, "-std=c17", "-w", "-iquote", sys, "-isystem", sys, "-c", u0, u1);
+                if (!wf_fx_exited_refusing(wf_bs) || wf_bw != 0)
+                {
+                    wf_fx_fail(fx, "trail batch ord=%u failed (strict=%d, -w=%d)", ord, wf_bs, wf_bw);
+                }
+            }
+            // Macro redefinition header: system include succeeds, user include refuses in one unit and batch even with -w.
+            wf_fx_out(fx, ps, "trail/redef_sys.c");
+            wf_fx_out(fx, pu, "trail/redef_usr.c");
+            wf_fx_out(fx, p, "trail/redef_sys_usr.c");
+            const int rs_ok = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-w", "-iquote", sys, "-isystem", sys, "-c", ps, "-o", obj);
+            const int rsu_no = BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-std=c17", "-w", "-iquote", sys, "-isystem", sys, "-c", p, "-o", obj);
+            const int rb_no = BUSTER_WF_FX_RUN(bdir, fx->log, fx->cc, "-std=c17", "-w", "-iquote", sys, "-isystem", sys, "-c", ps, pu);
+            if (rs_ok != 0 || !wf_fx_exited_refusing(rsu_no) || !wf_fx_exited_refusing(rb_no))
+            {
+                wf_fx_fail(fx, "redef sys/usr -w isolation failed (sys=%d, sys+usr=%d, batch=%d)", rs_ok, rsu_no, rb_no);
             }
         }
     }
