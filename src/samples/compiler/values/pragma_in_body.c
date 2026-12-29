@@ -222,7 +222,30 @@ int pb_dead(void)
 }
 PAIR(AfterDead);
 
+// This definition spans several 64-token blocks and the small tile targets. The
+// first push must survive a carry. The later _Pragma still changes the next record
+// even though this inline definition is never called (#6506).
+#define PB_STEP(n) n += 1; n += 2; n += 3; n += 4
+#define PB_RUN(n) PB_STEP(n); PB_STEP(n); PB_STEP(n); PB_STEP(n)
+static inline int pb_carried(int n)
+{
+#pragma pack(push, 1)
+    PB_RUN(n);
+    PB_RUN(n);
+    PB_RUN(n);
+    PB_RUN(n);
+    _Pragma("pack(push, 2)")
+    PB_RUN(n);
+    PB_RUN(n);
+    PB_RUN(n);
+    PB_RUN(n);
+    _Pragma("pack(pop)")
+    return n;
+}
+PAIR(AfterCarried);
+#pragma pack(pop)
+
 const int pb_after[13] = {
     SIZE(Start), SIZE(Opened), SIZE(Owned), SIZE(Shut), SIZE(AfterUnused), SIZE(AfterParameters), SIZE(AfterExpanded),
-    SIZE(AfterPlain), SIZE(AfterOldStyle), SIZE(AfterReturns), SIZE(AfterDead), sizeof(struct Owned), 1,
+    SIZE(AfterPlain), SIZE(AfterOldStyle), SIZE(AfterReturns), SIZE(AfterDead), sizeof(struct Owned), SIZE(AfterCarried),
 };
