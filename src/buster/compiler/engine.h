@@ -4275,6 +4275,12 @@ static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
     return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
 }
 
+// Digit separators (C23 6.4.4.1, 6.4.4.2, 6.4.8, 6.10.4) are enabled in C23 and GNU23 only.
+static inline bool wf_pp_digit_seps_enabled(const WfEngine* eng)
+{
+    return !BUSTER_WF_CXX && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+}
+
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
 {

@@ -7260,6 +7260,7 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
     bool ok = false;
     const uint8_t* const sp = wf_ident_ptr(eng, id);
     const uint32_t len = (uint32_t)eng->ident_str_len[id];
+    const bool has_sep = memchr(sp, '\'', len) != NULL;
     char buf[BUSTER_WF_FLOAT_SPELLING_MAX + 1u];
     uint32_t n = 0u;
     const bool is_hex = len > 1u && sp[0] == '0' && (sp[1] == 'x' || sp[1] == 'X');
@@ -7271,13 +7272,16 @@ static bool wf_cx_parse_imag_cold(WfEngine* eng, uint32_t id, uint32_t* out_kind
         {
             is_float = true;
         }
-        if (c != 'i' && c != 'I' && c != 'j' && c != 'J')
+        if (c != 'i' && c != 'I' && c != 'j' && c != 'J' && c != '\'')
         {
             buf[n++] = (char)c;
         }
     }
     buf[n] = '\0';
-    if (len > BUSTER_WF_FLOAT_SPELLING_MAX)
+    if (has_sep && wf_diagnose_numeric_cold(eng, sp, len))
+    {
+    }
+    else if (len > BUSTER_WF_FLOAT_SPELLING_MAX)
     {
         wf_fail_cold(eng, "imaginary constant is too long");
     }

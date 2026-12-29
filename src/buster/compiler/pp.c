@@ -259,55 +259,103 @@ static int64_t wf_pp_spell_lit_value_cold(WfEngine* eng, uint32_t off)
     }
     else
     {
-        // A SPELL integer is a suffixless leading-zero decimal, hex, octal or binary constant: its spelling is
-        // identifier characters only (no exponent sign or dot).
+        // A SPELL integer is a suffixless leading-zero or C23 digit-separated decimal, hex, octal or binary constant.
+        const bool digit_seps = wf_pp_digit_seps_enabled(eng);
         uint64_t end = off;
-        while (end < lim && wf_ident_char_lut[src[end]] != 0u)
+        while (end < lim)
         {
-            end += 1u;
+            if (wf_ident_char_lut[src[end]] != 0u)
+            {
+                end += 1u;
+            }
+            else if (digit_seps && src[end] == '\'' && end + 1u < lim && wf_is_digit_sep_next(src[end + 1u]))
+            {
+                end += 2u;
+            }
+            else
+            {
+                break;
+            }
         }
         const uint32_t n = (uint32_t)(end - off);
-        // An incomplete 0x/0b pp-number keeps its spelling for `#` and paste, but outside preprocessing it is
-        // not an integer constant (#5448): refuse it here, where a surviving token is evaluated or lowered.
-        if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'x' || src[off + 1u] == 'X'))
+        if (digit_seps && memchr(src + off, '\'', n) != NULL)
         {
-            if (n < 3u || wf_hex_lut[src[off + 2u]] == 0u)
+            uint32_t radix = 10u;
+            uint32_t i = 0u;
+            if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'x' || src[off + 1u] == 'X'))
             {
-                wf_fail_cold(eng, src[off + 1u] == 'x' ? "invalid suffix 'x' on integer constant"
-                                                       : "invalid suffix 'X' on integer constant");
+                radix = 16u;
+                i = 2u;
             }
-        }
-        else if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'b' || src[off + 1u] == 'B'))
-        {
-            if (n < 3u || (src[off + 2u] != '0' && src[off + 2u] != '1'))
+            else if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'b' || src[off + 1u] == 'B'))
             {
-                wf_fail_cold(eng, src[off + 1u] == 'b' ? "invalid digit 'b' in octal constant"
-                                                       : "invalid digit 'B' in octal constant");
+                radix = 2u;
+                i = 2u;
             }
-        }
-        uint32_t fast = 0u;
-        bool have = false;
-        if (n == 2u && src[off] == '0' && src[off + 1u] >= '0' && src[off + 1u] <= '7')
-        {
-            fast = (uint32_t)(src[off + 1u] - '0');
-            have = true;
-        }
-        else if (n >= 3u && n <= 10u && src[off] == '0' && (src[off + 1u] | 0x20u) == 'x')
-        {
-            uint32_t v = 0u;
-            uint32_t i = 2u;
-            while (i < n && wf_hex_lut[src[off + i]] != 0u)
+            else if (n >= 2u && src[off] == '0')
             {
-                v = (v << 4) | (uint32_t)(wf_hex_lut[src[off + i]] - 1u);
-                i += 1u;
+                radix = 8u;
+                i = 1u;
             }
-            if (i == n && (v & UINT32_C(0x80000000)) == 0u)
+            uint64_t val = 0u;
+            for (; i < n; i += 1u)
             {
-                fast = v;
+                const uint8_t c = src[off + i];
+                if (c != '\'')
+                {
+                    const uint32_t d = wf_num_digit(c) ? (uint32_t)(c - '0') : (uint32_t)((c | 32u) - 'a' + 10u);
+                    if (d < radix)
+                    {
+                        val = val * radix + (uint64_t)d;
+                    }
+                }
+            }
+            result = (int64_t)(int32_t)(uint32_t)val;
+        }
+        else
+        {
+            // An incomplete 0x/0b pp-number keeps its spelling for `#` and paste, but outside preprocessing it is
+            // not an integer constant (#5448): refuse it here, where a surviving token is evaluated or lowered.
+            if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'x' || src[off + 1u] == 'X'))
+            {
+                if (n < 3u || wf_hex_lut[src[off + 2u]] == 0u)
+                {
+                    wf_fail_cold(eng, src[off + 1u] == 'x' ? "invalid suffix 'x' on integer constant"
+                                                           : "invalid suffix 'X' on integer constant");
+                }
+            }
+            else if (n >= 2u && src[off] == '0' && (src[off + 1u] == 'b' || src[off + 1u] == 'B'))
+            {
+                if (n < 3u || (src[off + 2u] != '0' && src[off + 2u] != '1'))
+                {
+                    wf_fail_cold(eng, src[off + 1u] == 'b' ? "invalid digit 'b' in octal constant"
+                                                           : "invalid digit 'B' in octal constant");
+                }
+            }
+            uint32_t fast = 0u;
+            bool have = false;
+            if (n == 2u && src[off] == '0' && src[off + 1u] >= '0' && src[off + 1u] <= '7')
+            {
+                fast = (uint32_t)(src[off + 1u] - '0');
                 have = true;
             }
+            else if (n >= 3u && n <= 10u && src[off] == '0' && (src[off + 1u] | 0x20u) == 'x')
+            {
+                uint32_t v = 0u;
+                uint32_t i = 2u;
+                while (i < n && wf_hex_lut[src[off + i]] != 0u)
+                {
+                    v = (v << 4) | (uint32_t)(wf_hex_lut[src[off + i]] - 1u);
+                    i += 1u;
+                }
+                if (i == n && (v & UINT32_C(0x80000000)) == 0u)
+                {
+                    fast = v;
+                    have = true;
+                }
+            }
+            result = (int64_t)(int32_t)(have ? fast : wf_parse_int_slow(src + off, n));
         }
-        result = (int64_t)(int32_t)(have ? fast : wf_parse_int_slow(src + off, n));
     }
     return result;
 }
@@ -318,7 +366,7 @@ BUSTER_WF_COLD_END
 static uint32_t wf_spell_number_cold(WfEngine* eng, uint32_t off, uint8_t* out_kind)
 {
     *out_kind = WF_TOK_PP_NUMBER;
-    return wf_intern_one(eng, eng->src + off, (uint32_t)(wf_num_end(eng->src, (uint64_t)off + 1u) - off), NULL);
+    return wf_intern_one(eng, eng->src + off, (uint32_t)(wf_num_end_ext(eng->src, (uint64_t)off + 1u, wf_pp_digit_seps_enabled(eng)) - off), NULL);
 }
 
 #define BUSTER_WF_SPELL_BATCH 64u
@@ -366,10 +414,12 @@ static void wf_spell_decode_batch(WfEngine* eng, uint32_t* datas, const uint32_t
         // The digits before the first byte that is none: 0 to 8.
         const __m512i first = _mm512_and_si512(not_hex, _mm512_sub_epi64(_mm512_setzero_si512(), not_hex));
         const __m512i count = _mm512_srli_epi64(_mm512_popcnt_epi64(_mm512_sub_epi64(first, one)), 3);
-        // The byte after the digits is byte count - 1 of b: it has to be no identifier character.
+        // The byte after the digits is byte count - 1 of b: it has to be no identifier character and no C23 digit separator.
         const __m512i b_digit = _mm512_subs_epu8(_mm512_sub_epi8(b, _mm512_set1_epi8('0')), _mm512_set1_epi8(9));
         const __m512i b_alpha = _mm512_subs_epu8(_mm512_sub_epi8(_mm512_or_si512(b, _mm512_set1_epi8(0x20)), _mm512_set1_epi8('a')), _mm512_set1_epi8(25));
-        const __m512i not_ident = _mm512_min_epu8(_mm512_min_epu8(b_digit, b_alpha), _mm512_xor_si512(b, _mm512_set1_epi8('_')));
+        const __m512i not_ident = _mm512_min_epu8(
+            _mm512_min_epu8(_mm512_min_epu8(b_digit, b_alpha), _mm512_xor_si512(b, _mm512_set1_epi8('_'))),
+            _mm512_xor_si512(b, _mm512_set1_epi8('\'')));
         const __m512i end = _mm512_srlv_epi64(not_ident, _mm512_slli_epi64(_mm512_sub_epi64(count, one), 3));
         // The digits' values, those past the count zeroed; a pair a byte; the four bytes as the number, shifted down
         // by the digits that are missing from eight.
@@ -5437,9 +5487,16 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
     t.src_off = src_off;
     t.len = (uint8_t)(nlen < 255u ? nlen : 255u);
 
-    bool is_hex = (nlen >= 2u && buf[0] == '0' && (buf[1] == 'x' || buf[1] == 'X'));
+    if (BUSTER_UNLIKELY(wf_pp_digit_seps_enabled(eng) && memchr(buf, '\'', nlen) != NULL))
+    {
+        wf_parse_c23_num_cold(eng, buf, nlen, src_off, false, &t.kind, &t.len, &t.data);
+        result = t;
+        done = true;
+    }
+
+    bool is_hex = !done && (nlen >= 2u && buf[0] == '0' && (buf[1] == 'x' || buf[1] == 'X'));
     bool is_float = false;
-    for (uint32_t i = 0u; i < nlen; i += 1u)
+    for (uint32_t i = 0u; !done && i < nlen; i += 1u)
     {
         const uint8_t c = buf[i];
         if (c == '.')
@@ -6016,15 +6073,16 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
 
         if ((uint8_t)(c - '0') <= 9u)
         {
+            const bool digit_seps = wf_pp_digit_seps_enabled(eng);
             const uint32_t s = p;
             p += 1u;
-            if (BUSTER_LIKELY(p >= len || (wf_ident_char_lut[buf[p]] == 0u && buf[p] != '.')))
+            if (BUSTER_LIKELY(p >= len || (wf_ident_char_lut[buf[p]] == 0u && buf[p] != '.' && buf[p] != '\'')))
             {
                 out[n++] = (WfPpTok){ .kind = WF_TOK_INT, .len = 1u, .flags = fl, .hs_len = 0u, .data = (uint32_t)(c - '0'), .src_off = cur_off, .hs_off = 0u };
                 continue;
             }
             if (c != '0' && (uint8_t)(buf[p] - '0') <= 9u &&
-                (p + 1u >= len || (wf_ident_char_lut[buf[p + 1u]] == 0u && buf[p + 1u] != '.')))
+                (p + 1u >= len || (wf_ident_char_lut[buf[p + 1u]] == 0u && buf[p + 1u] != '.' && buf[p + 1u] != '\'')))
             {
                 const uint32_t val2 = (uint32_t)(c - '0') * 10u + (uint32_t)(buf[p] - '0');
                 p += 1u;
@@ -6037,6 +6095,10 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 if (wf_ident_char_lut[ch] != 0u || ch == '.')
                 {
                     p += 1u;
+                }
+                else if (digit_seps && ch == '\'' && p + 1u < len && wf_is_digit_sep_next(buf[p + 1u]))
+                {
+                    p += 2u;
                 }
                 else if ((ch == '+' || ch == '-') && p > s &&
                          (buf[p - 1u] == 'e' || buf[p - 1u] == 'E' || buf[p - 1u] == 'p' || buf[p - 1u] == 'P'))
@@ -6054,6 +6116,7 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
 
         if (c == '.' && p + 1u < len && (uint8_t)(buf[p + 1u] - '0') <= 9u)
         {
+            const bool digit_seps = wf_pp_digit_seps_enabled(eng);
             const uint32_t s = p;
             p += 1u;
             while (p < len)
@@ -6062,6 +6125,10 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
                 if (wf_ident_char_lut[ch] != 0u || ch == '.')
                 {
                     p += 1u;
+                }
+                else if (digit_seps && ch == '\'' && p + 1u < len && wf_is_digit_sep_next(buf[p + 1u]))
+                {
+                    p += 2u;
                 }
                 else if ((ch == '+' || ch == '-') && p > s &&
                     (buf[p - 1u] == 'e' || buf[p - 1u] == 'E' || buf[p - 1u] == 'p' || buf[p - 1u] == 'P'))
@@ -6250,11 +6317,27 @@ static uint64_t wf_pp_lit_src_end_cold(const WfEngine* eng, uint32_t off)
     }
     else
     {
-        while (end < lim && (wf_ident_char_lut[src[end]] != 0u || src[end] == '.' ||
-                             ((src[end] == '+' || src[end] == '-') && end > off &&
-                              (src[end - 1u] == 'e' || src[end - 1u] == 'E' || src[end - 1u] == 'p' || src[end - 1u] == 'P'))))
+        const bool digit_seps = wf_pp_digit_seps_enabled(eng);
+        while (end < lim)
         {
-            end += 1u;
+            const uint8_t ch = src[end];
+            if (wf_ident_char_lut[ch] != 0u || ch == '.')
+            {
+                end += 1u;
+            }
+            else if (digit_seps && ch == '\'' && end + 1u < lim && wf_is_digit_sep_next(src[end + 1u]))
+            {
+                end += 2u;
+            }
+            else if ((ch == '+' || ch == '-') && end > off &&
+                     (src[end - 1u] == 'e' || src[end - 1u] == 'E' || src[end - 1u] == 'p' || src[end - 1u] == 'P'))
+            {
+                end += 1u;
+            }
+            else
+            {
+                break;
+            }
         }
     }
     return end;
@@ -6531,16 +6614,17 @@ static uint32_t wf_pp_str_prefix_cold(const WfEngine* eng, uint32_t soff, uint8_
         const uint8_t c3 = src[soff - 3u];
         const bool id2 = wf_ident_char_lut[c2] != 0u;
         const bool id3 = wf_ident_char_lut[c3] != 0u;
+        const bool digit_seps = wf_pp_digit_seps_enabled(eng);
         if ((c1 == 'L' || c1 == 'U' || c1 == 'u') && !id2)
         {
             dst[0] = c1;
-            result = wf_num_covers_cold(src, (uint64_t)soff - 1u) ? 0u : 1u; // `1.L"a"`
+            result = wf_num_covers_ext_cold(src, (uint64_t)soff - 1u, digit_seps) ? 0u : 1u; // `1.L"a"`
         }
         else if (c1 == '8' && c2 == 'u' && !id3)
         {
             dst[0] = 'u';
             dst[1] = '8';
-            result = wf_num_covers_cold(src, (uint64_t)soff - 2u) ? 0u : 2u;
+            result = wf_num_covers_ext_cold(src, (uint64_t)soff - 2u, digit_seps) ? 0u : 2u;
         }
     }
     return result;
@@ -6713,6 +6797,10 @@ static bool wf_pp_paste_text_cold(WfEngine* eng, const WfPpTok* lhs, const WfPpT
         }
 #else
         const uint32_t nt = wf_pp_lex_buffer_cold(eng, buf, total, lhs->src_off, false, tmp, 4u);
+        if (BUSTER_UNLIKELY(nt != 1u && memchr(buf, '\'', total) != NULL))
+        {
+            wf_fail_cold(eng, "pasting formed an invalid preprocessing token");
+        }
 #endif
         if (nt > 0u)
         {
@@ -6790,9 +6878,18 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
                     if (rhs_id && rhs->data < BUSTER_WF_MAX_IDENTS)
                     {
                         l2 = (uint32_t)eng->ident_str_len[rhs->data];
-                        if (l2 <= 120u)
+                        const uint8_t* const p2 = wf_ident_ptr(eng, rhs->data);
+                        bool ident_bytes = true;
+                        if (rk == WF_TOK_PP_NUMBER)
                         {
-                            memcpy(buf + l1, wf_ident_ptr(eng, rhs->data), l2);
+                            for (uint32_t k = 0u; k < l2 && ident_bytes; k += 1u)
+                            {
+                                ident_bytes = wf_ident_char_lut[p2[k]] != 0u;
+                            }
+                        }
+                        if (ident_bytes && l2 <= 120u)
+                        {
+                            memcpy(buf + l1, p2, l2);
                             ok = true;
                         }
                     }
@@ -9912,9 +10009,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     aborted = true;
                     break;
                 }
+                const bool digit_seps = wf_pp_digit_seps_enabled(eng);
                 const uint32_t s = p;
                 p += 1u;
-                if (BUSTER_LIKELY(p >= body_bytes || (wf_ident_char_lut[bp[p]] == 0u && bp[p] != '.' && bp[p] != '$')))
+                if (BUSTER_LIKELY(p >= body_bytes || (wf_ident_char_lut[bp[p]] == 0u && bp[p] != '.' && bp[p] != '$' && bp[p] != '\'')))
                 {
                     tk[tw] = WF_TOK_INT;
                     tl[tw] = 1u;
@@ -9924,7 +10022,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     continue;
                 }
                 if (c != '0' && (uint8_t)(bp[p] - '0') <= 9u &&
-                    (p + 1u >= body_bytes || (wf_ident_char_lut[bp[p + 1u]] == 0u && bp[p + 1u] != '.' && bp[p + 1u] != '$')))
+                    (p + 1u >= body_bytes || (wf_ident_char_lut[bp[p + 1u]] == 0u && bp[p + 1u] != '.' && bp[p + 1u] != '$' && bp[p + 1u] != '\'')))
                 {
                     const uint32_t val2 = (uint32_t)(c - '0') * 10u + (uint32_t)(bp[p] - '0');
                     p += 1u;
@@ -9941,6 +10039,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     if (wf_ident_char_lut[ch] != 0u || ch == '.' || ch == '$')
                     {
                         p += 1u;
+                    }
+                    else if (digit_seps && ch == '\'' && p + 1u < body_bytes && wf_is_digit_sep_next(bp[p + 1u]))
+                    {
+                        p += 2u;
                     }
                     else if ((ch == '+' || ch == '-') && p > s &&
                         (bp[p - 1u] == 'e' || bp[p - 1u] == 'E' || bp[p - 1u] == 'p' || bp[p - 1u] == 'P'))
@@ -9969,6 +10071,7 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     aborted = true;
                     break;
                 }
+                const bool digit_seps = wf_pp_digit_seps_enabled(eng);
                 const uint32_t s = p;
                 p += 1u;
                 while (p < body_bytes)
@@ -9977,6 +10080,10 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                     if (wf_ident_char_lut[ch] != 0u || ch == '.' || ch == '$')
                     {
                         p += 1u;
+                    }
+                    else if (digit_seps && ch == '\'' && p + 1u < body_bytes && wf_is_digit_sep_next(bp[p + 1u]))
+                    {
+                        p += 2u;
                     }
                     else if ((ch == '+' || ch == '-') && p > s &&
                         (bp[p - 1u] == 'e' || bp[p - 1u] == 'E' || bp[p - 1u] == 'p' || bp[p - 1u] == 'P'))
@@ -11827,6 +11934,11 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             jumped = true;
                                             break;
                                         }
+                                        if (wf_pp_digit_seps_enabled(eng) && wf_is_c23_sep_at_cold(src, start, hpos, end))
+                                        {
+                                            remaining = ev & (ev - 1u);
+                                            continue;
+                                        }
                                         if (b <= 60u && src[hpos + 1u] != '\\' && src[hpos + 2u] == '\'')
                                         {
                                             remaining = UINT64_MAX << (b + 3u);
@@ -11867,7 +11979,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             continue;
                                         }
                                     }
-                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line))
+                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line, wf_pp_digit_seps_enabled(eng)))
                                     {
                                         continue;
                                     }
@@ -11938,7 +12050,14 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     }
                                     if (c == '"' || c == '\'')
                                     {
-                                        p = (uint32_t)wf_spl_literal(src, (uint64_t)p, (uint64_t)end).end;
+                                        if (c == '\'' && wf_pp_digit_seps_enabled(eng) && wf_is_c23_sep_at_cold(src, start, p, end))
+                                        {
+                                            p += 1u;
+                                        }
+                                        else
+                                        {
+                                            p = (uint32_t)wf_spl_literal(src, (uint64_t)p, (uint64_t)end).end;
+                                        }
                                         continue;
                                     }
                                     if (c == '%' && p + 1u < end && (src[p + 1u] == ':' || src[p + 1u] == '\\'))
@@ -11947,7 +12066,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         done = true;
                                         break;
                                     }
-                                    if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
+                                    if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line, wf_pp_digit_seps_enabled(eng)))
                                     {
                                         uint32_t q = p + 1u;
                                         while (q < end && (src[q] == ' ' || src[q] == '\t'))
@@ -15179,20 +15298,27 @@ static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next)
     }
 }
 
-// Parses text[0..len) as a nonempty decimal digit sequence into *out (#5448).
+// Parses text[0..len) as a nonempty decimal digit sequence into *out (#5448), with C23 digit separators when enabled.
 BUSTER_WF_COLD
-static bool wf_pp_line_digits_cold(const uint8_t* text, uint32_t len, int32_t* out)
+static bool wf_pp_line_digits_cold(const uint8_t* text, uint32_t len, bool allow_seps, int32_t* out)
 {
-    bool ok = len != 0u;
+    bool ok = len != 0u && (uint8_t)(text[0] - '0') <= 9u;
     uint64_t val = 0u;
+    bool prev_sep = false;
     for (uint32_t i = 0u; ok && i < len; i += 1u)
     {
-        if ((uint8_t)(text[i] - '0') > 9u)
+        if (allow_seps && text[i] == '\'')
+        {
+            ok = !prev_sep && i + 1u < len;
+            prev_sep = true;
+        }
+        else if ((uint8_t)(text[i] - '0') > 9u)
         {
             ok = false;
         }
         else
         {
+            prev_sep = false;
             val = val * 10u + (uint64_t)(text[i] - '0');
             if (val > (uint64_t)INT32_MAX)
             {
@@ -15212,6 +15338,7 @@ static bool wf_pp_line_digits_cold(const uint8_t* text, uint32_t len, int32_t* o
 BUSTER_WF_COLD
 static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out)
 {
+    const bool allow_seps = wf_pp_digit_seps_enabled(eng);
     bool ok = false;
     if (t->kind == WF_TOK_SPELL)
     {
@@ -15219,14 +15346,8 @@ static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out
         const uint64_t lim = eng->src_arena_cap;
         if (t->data < lim)
         {
-            uint64_t p = t->data;
-            while (p < lim && (uint8_t)(src[p] - '0') <= 9u)
-            {
-                p += 1u;
-            }
-            const uint32_t len = (uint32_t)(p - t->data);
-            const bool whole = p >= lim || (wf_ident_char_lut[src[p]] == 0u && src[p] != '.');
-            ok = whole && wf_pp_line_digits_cold(src + t->data, len, out);
+            const uint64_t end = wf_pp_lit_src_end_cold(eng, t->data);
+            ok = end > t->data && wf_pp_line_digits_cold(src + t->data, (uint32_t)(end - t->data), allow_seps, out);
         }
     }
     else if (t->kind == WF_TOK_PP_NUMBER)
@@ -15234,14 +15355,14 @@ static bool wf_pp_line_number_cold(WfEngine* eng, const WfPpTok* t, int32_t* out
         const uint32_t id = t->data;
         if (id != 0u && id < BUSTER_WF_MAX_IDENTS)
         {
-            ok = wf_pp_line_digits_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], out);
+            ok = wf_pp_line_digits_cold(wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], allow_seps, out);
         }
     }
     else if (t->kind == WF_TOK_INT || t->kind == WF_TOK_INT64)
     {
         uint8_t sp[64];
         const uint32_t sl = wf_pp_spell_tok_cold(eng, t, sp, (uint32_t)sizeof(sp) - 1u);
-        ok = sl != 0u && sl < sizeof(sp) - 1u && wf_pp_line_digits_cold(sp, sl, out);
+        ok = sl != 0u && sl < sizeof(sp) - 1u && wf_pp_line_digits_cold(sp, sl, allow_seps, out);
     }
     return ok;
 }
@@ -15340,7 +15461,11 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next)
         {
             wf_fail_cold(eng, "#line directive requires a simple digit sequence"); // `#1x`, `#line X` (#6340)
         }
-        if (ne >= 2u && exp[1].kind == WF_TOK_STR)
+        if (ne >= 2u && exp[1].kind != WF_TOK_STR)
+        {
+            wf_fail_cold(eng, "invalid filename for #line directive");
+        }
+        else if (ne >= 2u)
         {
             const uint32_t soff = exp[1].data;
             const uint64_t send = wf_pp_line_string_end_cold(eng, soff);
@@ -19156,12 +19281,9 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                     {
                         WfPpTok tl = { .kind = prev->kind, .len = prev->len, .flags = 0u, .hs_len = 0u, .data = prev->data, .src_off = 0u, .hs_off = 0u };
                         WfPpTok tr = { .kind = cur.kind, .len = cur.len, .flags = 0u, .hs_len = 0u, .data = cur.data, .src_off = 0u, .hs_off = 0u };
-#if BUSTER_WF_CXX
                         const bool had_failed = eng->failed;
                         const char* const had_reason = eng->fail_reason;
-#endif
                         const WfPpTok tp = wf_pp_paste_pair_cold(eng, &tl, &tr);
-#if BUSTER_WF_CXX
                         if (eng->failed && !had_failed)
                         {
                             // Nothing may ever call the macro that this invalid paste is in. If something does, the general expander refuses it.
@@ -19170,7 +19292,6 @@ static __attribute__((noinline)) bool wf_pp_fold_paste_flat(
                             ok = false;
                             break;
                         }
-#endif
                         pk = tp.kind;
                         pl = tp.len;
                         pd = tp.data;
