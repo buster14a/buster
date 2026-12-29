@@ -243,7 +243,7 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
             if (BUSTER_UNLIKELY(!built) && wf_hx_waited(eng))
             {
                 // With every declaration of its headers, for its diagnostic.
-                if (run->demand_stats) { fprintf(stderr, "HX again: %s (%.*s); %u items, %u functions, %u stay, %u unknown, %u taken, %u runs\n", eng->fail_reason, (int)eng->ident_str_len[eng->hx->change], (const char*)wf_ident_ptr(eng, eng->hx->change), eng->hx->count, eng->hx->functions, eng->hx->stat_stays, eng->hx->stat_unknown, eng->hx->stat_taken, eng->hx->run_count); }
+                if (run->demand_stats) { fprintf(stderr, "HX again: %s; %u items, %u functions, %u stay, %u taken, %u learned, %u runs\n", eng->fail_reason, eng->hx->count, eng->hx->functions, eng->hx->stat_stays, eng->hx->stat_taken, eng->hx->stat_learned, eng->hx->run_count); }
                 eng->hx_off = true;
                 eng->hx_on = false;
                 wf_engine_reset_warm(eng);
@@ -266,7 +266,10 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
             {
                 wf_dm_report_cold(eng->dm);
             }
-            if (run->demand_stats && eng->hx != NULL) { fprintf(stderr, "HX %u items, %u functions, %u stay, %u unknown, %u taken, %u runs, %u past\n", eng->hx->count, eng->hx->functions, eng->hx->stat_stays, eng->hx->stat_unknown, eng->hx->stat_taken, eng->hx->run_count, eng->hx->past_count); }
+#ifdef WF_HX_DEBUG
+            for (uint32_t i = 1u; run->demand_stats && eng->hx != NULL && i <= eng->hx->count; i += 1u) { if (((eng->hx->taken[i >> 6] >> (i & 63u)) & 1u) != 0u) { fprintf(stderr, "\x01T%u\x03", i); } }
+#endif
+            if (run->demand_stats && eng->hx != NULL) { fprintf(stderr, "HX %u items, %u functions, %u stay, %u taken, %u learned, %u runs, %u past, %u forms\n", eng->hx->count, eng->hx->functions, eng->hx->stat_stays, eng->hx->stat_taken, eng->hx->stat_learned, eng->hx->run_count, eng->hx->past_count, eng->hx->form_count); }
             _exit(0);
         }
     }
@@ -368,7 +371,6 @@ static int wf_cc_main(int argc, char** argv)
         else if (strcmp(a, "--demand-stats") == 0)
         {
             run.demand_stats = true;
-            wf_hx_debug = true;
         }
         else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
         {

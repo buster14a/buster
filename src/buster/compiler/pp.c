@@ -1088,6 +1088,8 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
     {
         wf_dm_touch(eng, id);
         uint32_t mid = wf_mid_of(eng, id);
+        mid = wf_hx_keeps_macro(eng, id, mid) ? 0u : mid;
+        const bool first = mid == 0u;
         if (mid == 0u)
         {
             if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
@@ -1132,8 +1134,7 @@ static inline __attribute__((always_inline)) void wf_pp_install_macro_hashed(
             eng->macros[mid] = mm;
             wf_pp_sync_mac_fast(eng, mid, &mm);
             eng->macro_pdep[mid] = 0u;
-            wf_hx_note_change(eng, id);
-            wf_hx_note_macro(eng, name, len);
+            wf_hx_note_macro(eng, id, first ? mid : 0u, name, len);
             BUSTER_UNUSED(is_new_ident);
             wf_pp_bump_macro_ver(eng, id);
             eng->is_macro_bits[id >> 6] |= UINT64_C(1) << (id & 63u);
@@ -5095,6 +5096,10 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
                 }
             }
         }
+    }
+    if (result.kind == WF_TOK_IDENT || result.kind == WF_TOK_MACRO_IDENT || (result.kind >= WF_TOK_KW_FIRST && result.kind <= WF_TOK_KW_LAST))
+    {
+        wf_hx_note_paste(eng, result.data);
     }
     return result;
 }

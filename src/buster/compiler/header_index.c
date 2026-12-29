@@ -4,168 +4,153 @@
 //
 // A unit names few of the declarations that its headers hold: 88 of the 5,173 functions that <immintrin.h> gives radbin, 139 of the
 // 2,205 prototypes of its other system headers. So the tokens of a header are split into declarations right behind the lexer, before one
-// of their names is interned (wf_hx_stretch). A prototype, an inline function, a typedef or an `extern` object leaves the stream there. A
-// note in the table of waiting #defines (intern.c) says which name it declares, and an item where its text stands. The first use of the
-// name asks for an identifier that isn't there yet, which finds the note (wf_hx_claim_cold). Before a tile is lowered, the declarations
-// that were named are read from their text, with those that they name in turn, and join the tile where the header had them (wf_hx_fill_cold).
-// So the lowering sees the tokens that it always saw, less the declarations whose names occur nowhere.
+// of their names is interned (wf_hx_stretch). A prototype, an inline function, or the call of a macro that stands for prototypes, like
+// `__MATHCALL (acos,, (_Mdouble_ __x));`, leaves the stream there. Notes in the table of waiting #defines (intern.c) say which names it
+// declares, and an item where its text stands. The first use of such a name asks for an identifier that isn't there yet, which finds the
+// note (wf_hx_claim_cold). Before a tile is lowered, the declarations that were named are read from their text, with those that they name in
+// turn, and join the tile where the header had them (wf_hx_fill_cold). So the lowering sees the tokens that it always saw, less the
+// declarations whose names occur nowhere.
 //
 // What the reading of a header would have refused has to be refused still:
-// - A declaration waits only in a form that surely compiles. The tokens in front of its name are read strictly (wf_hx_head). Those behind
-//   it, which nothing reads until the name is used, have to pass the check of neighbours (lower_token_pairs.c), as in wf_structure_tile.
+// - A declaration waits only in a form that surely compiles. The text in front of its name is read strictly once (wf_hx_learn_head_cold), and so
+//   is the one behind its parameters. A header has few different ones, and the next declaration with the same text needs no look at them.
+// - The parameters and the body, which nothing reads until the name is used, have to pass the check of neighbours (lower_token_pairs.c),
+//   as in wf_structure_tile, and their brackets have to match.
 // - Its type's name has to be a typedef where the declaration stands. The first use of each such name puts a token into the stream that
 //   checks this when the lowering comes to it.
 // - A unit that fails is compiled again with every declaration, so its messages are those that it always had.
 //
-// Macros can change behind a declaration. A name that was no macro there and is one when the text is read is known by the macro's number,
-// which is higher than the item's. A macro that a waiting declaration uses, like __THROW, is expanded once to see that it stands for
-// attributes or for one token (wf_hx_class_cold). If one of the names in it is defined or undefined later, the unit is compiled again.
+// What a macro stands for is found out by expanding it once, with names that no program has for its arguments (wf_hx_class_cold,
+// wf_hx_learn_form_cold). It holds until one of the names in it is defined or undefined (wf_hx_note_known_cold). A declaration is read
+// later than it stood, so the macros of those names have to be again what they were there: past_id lists each of them with the time in
+// which it held, and wf_hx_travel_cold goes back to an item's time and returns.
 //
 // A place in the stream is a token of the kind of `#pragma pack`, which can stand between any two declarations. BUSTER_WF_HX_* are its codes.
 #pragma once
 
 #include <buster/compiler/engine.h>
 
-
-static const WfHxWord wf_hx_words[512u] __attribute__((aligned(64))) = {
-    [8] = { UINT64_C(0x676e6f6c), UINT64_C(0x676e6f6c) }, // long
-    [9] = { UINT64_C(0x746375727473), UINT64_C(0x746375727473) }, // struct
-    [10] = { UINT64_C(0x74736e6f635f5f), UINT64_C(0x74736e6f635f5f) }, // __const
-    [20] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x323370617773625f) }, // __builtin_bswap32
-    [21] = { UINT64_C(0x656c62756f64), UINT64_C(0x656c62756f64) }, // double
-    [38] = { UINT64_C(0x64656e6769735f5f), UINT64_C(0x64656e6769735f5f) }, // __signed
-    [44] = { UINT64_C(0x726f66), UINT64_C(0x726f66) }, // for
-    [51] = { UINT64_C(0x6e7275746572), UINT64_C(0x6e7275746572) }, // return
-    [76] = { UINT64_C(0x5f74736e6f635f5f), UINT64_C(0x5f5f74736e6f635f) }, // __const__
-    [77] = { UINT64_C(0x636974617473), UINT64_C(0x636974617473) }, // static
-    [78] = { UINT64_C(0x6b61657262), UINT64_C(0x6b61657262) }, // break
-    [80] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x666e695f6e69746c) }, // __builtin_inf
-    [86] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x68637465665f6464) }, // __atomic_add_fetch
-    [88] = { UINT64_C(0x656e696c6e695f5f), UINT64_C(0x5f5f656e696c6e69) }, // __inline__
-    [89] = { UINT64_C(0x66656465707974), UINT64_C(0x66656465707974) }, // typedef
-    [92] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x7a6c635f6e69746c) }, // __builtin_clz
-    [93] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x6c6c7a6c635f6e69) }, // __builtin_clzll
-    [107] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x363170617773625f) }, // __builtin_bswap16
-    [112] = { UINT64_C(0x736e657478655f5f), UINT64_C(0x5f5f6e6f69736e65) }, // __extension__
-    [114] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x646e655f61765f6e) }, // __builtin_va_end
-    [115] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x6e5f65726f74735f) }, // __atomic_store_n
-    [116] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x7463657078655f6e) }, // __builtin_expect
-    [123] = { UINT64_C(0x666f657079745f5f), UINT64_C(0x5f5f666f65707974) }, // __typeof__
-    [128] = { UINT64_C(0x6d756e65), UINT64_C(0x6d756e65) }, // enum
-    [135] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x79706f635f61765f) }, // __builtin_va_copy
-    [143] = { UINT64_C(0x656e696c6e69), UINT64_C(0x656e696c6e69) }, // inline
-    [144] = { UINT64_C(0x72757465726f4e5f), UINT64_C(0x6e72757465726f4e) }, // _Noreturn
-    [147] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x74726174735f6176) }, // __builtin_va_start
-    [150] = { UINT64_C(0x656e696c6e695f5f), UINT64_C(0x656e696c6e695f5f) }, // __inline
-    [153] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x68637465665f6275) }, // __atomic_sub_fetch
-    [154] = { UINT64_C(0x78656c706d6f435f), UINT64_C(0x78656c706d6f435f) }, // _Complex
-    [159] = { UINT64_C(0x666f657079745f5f), UINT64_C(0x666f657079745f5f) }, // __typeof
-    [160] = { UINT64_C(0x666f657a6973), UINT64_C(0x666f657a6973) }, // sizeof
-    [177] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x6e5f65676e616863) }, // __atomic_exchange_n
-    [179] = { UINT64_C(0x7265747369676572), UINT64_C(0x7265747369676572) }, // register
-    [195] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x66666e695f6e6974) }, // __builtin_inff
-    [196] = { UINT64_C(0x6e6f696e75), UINT64_C(0x6e6f696e75) }, // union
-    [206] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x6c61765f65677568) }, // __builtin_huge_val
-    [226] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x666e616e5f6e6974) }, // __builtin_nanf
-    [227] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x726f785f68637465) }, // __atomic_fetch_xor
-    [234] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x726f6f6c665f6e69) }, // __builtin_floor
-    [238] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x726f5f6863746566) }, // __atomic_fetch_or
-    [239] = { UINT64_C(0x65756e69746e6f63), UINT64_C(0x65756e69746e6f63) }, // continue
-    [241] = { UINT64_C(0x74736e6f63), UINT64_C(0x74736e6f63) }, // const
-    [245] = { UINT64_C(0x6c6f6f425f), UINT64_C(0x6c6f6f425f) }, // _Bool
-    [248] = { UINT64_C(0x65736c65), UINT64_C(0x65736c65) }, // else
-    [255] = { UINT64_C(0x6f746f67), UINT64_C(0x6f746f67) }, // goto
-    [256] = { UINT64_C(0x686374697773), UINT64_C(0x686374697773) }, // switch
-    [263] = { UINT64_C(0x65736163), UINT64_C(0x65736163) }, // case
-    [265] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x6e5f64616f6c5f63) }, // __atomic_load_n
-    [279] = { UINT64_C(0x6f64), UINT64_C(0x6f64) }, // do
-    [280] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x6e5f65676e616863) }, // __atomic_compare_exchange_n
-    [283] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x7a74635f6e69746c) }, // __builtin_ctz
-    [284] = { UINT64_C(0x64656e6769736e75), UINT64_C(0x64656e6769736e75) }, // unsigned
-    [303] = { UINT64_C(0x383231746e695f5f), UINT64_C(0x383231746e695f5f) }, // __int128
-    [304] = { UINT64_C(0x666f6e67696c415f), UINT64_C(0x666f6e67696c415f) }, // _Alignof
-    [317] = { UINT64_C(0x6f747561), UINT64_C(0x6f747561) }, // auto
-    [319] = { UINT64_C(0x73616e67696c415f), UINT64_C(0x73616e67696c415f) }, // _Alignas
-    [322] = { UINT64_C(0x6669), UINT64_C(0x6669) }, // if
-    [329] = { UINT64_C(0x74616f6c66), UINT64_C(0x74616f6c66) }, // float
-    [332] = { UINT64_C(0x6974616c6f765f5f), UINT64_C(0x656c6974616c6f76) }, // __volatile
-    [341] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x343670617773625f) }, // __builtin_bswap64
-    [355] = { UINT64_C(0x6269727474615f5f), UINT64_C(0x5f5f657475626972) }, // __attribute__
-    [361] = { UINT64_C(0x6461657268745f5f), UINT64_C(0x6461657268745f5f) }, // __thread
-    [369] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x6275735f68637465) }, // __atomic_fetch_sub
-    [370] = { UINT64_C(0x5f6461657268545f), UINT64_C(0x6c61636f6c5f6461) }, // _Thread_local
-    [387] = { UINT64_C(0x5f5f6d73615f5f), UINT64_C(0x5f5f6d73615f5f) }, // __asm__
-    [388] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x666f74657366666f) }, // __builtin_offsetof
-    [393] = { UINT64_C(0x64656e676973), UINT64_C(0x64656e676973) }, // signed
-    [404] = { UINT64_C(0x735f636e79735f5f), UINT64_C(0x657a696e6f726863) }, // __sync_synchronize
-    [409] = { UINT64_C(0x6f6e67696c615f5f), UINT64_C(0x5f5f666f6e67696c) }, // __alignof__
-    [419] = { UINT64_C(0x64696f76), UINT64_C(0x64696f76) }, // void
-    [428] = { UINT64_C(0x5f6369746174535f), UINT64_C(0x7472657373615f63) }, // _Static_assert
-    [430] = { UINT64_C(0x656c696877), UINT64_C(0x656c696877) }, // while
-    [431] = { UINT64_C(0x746c7561666564), UINT64_C(0x746c7561666564) }, // default
-    [437] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x6c6c7a74635f6e69) }, // __builtin_ctzll
-    [447] = { UINT64_C(0x6d73615f5f), UINT64_C(0x6d73615f5f) }, // __asm
-    [455] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x6772615f61765f6e) }, // __builtin_va_arg
-    [459] = { UINT64_C(0x69746c6975625f5f), UINT64_C(0x6c6965635f6e6974) }, // __builtin_ceil
-    [460] = { UINT64_C(0x746e69), UINT64_C(0x746e69) }, // int
-    [465] = { UINT64_C(0x64656e6769735f5f), UINT64_C(0x5f5f64656e676973) }, // __signed__
-    [466] = { UINT64_C(0x636972656e65475f), UINT64_C(0x636972656e65475f) }, // _Generic
-    [474] = { UINT64_C(0x6974616c6f765f5f), UINT64_C(0x5f5f656c6974616c) }, // __volatile__
-    [477] = { UINT64_C(0x6972747365725f5f), UINT64_C(0x7463697274736572) }, // __restrict
-    [478] = { UINT64_C(0x72616863), UINT64_C(0x72616863) }, // char
-    [484] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x646e615f68637465) }, // __atomic_fetch_and
-    [487] = { UINT64_C(0x6e7265747865), UINT64_C(0x6e7265747865) }, // extern
-    [498] = { UINT64_C(0x6269727474615f5f), UINT64_C(0x6574756269727474) }, // __attribute
-    [499] = { UINT64_C(0x74726f6873), UINT64_C(0x74726f6873) }, // short
-    [501] = { UINT64_C(0x63696d6f74615f5f), UINT64_C(0x6464615f68637465) }, // __atomic_fetch_add
-    [505] = { UINT64_C(0x6972747365725f5f), UINT64_C(0x5f5f746369727473) }, // __restrict__
-    [507] = { UINT64_C(0x7463697274736572), UINT64_C(0x7463697274736572) }, // restrict
-    [508] = { UINT64_C(0x656c6974616c6f76), UINT64_C(0x656c6974616c6f76) }, // volatile
-};
-
-static const uint8_t wf_hx_word_len[512u] __attribute__((aligned(64))) = {
-    [8] = 4u, [9] = 6u, [10] = 7u, [20] = 17u, [21] = 6u, [38] = 8u, [44] = 3u, [51] = 6u, [76] = 9u, [77] = 6u, [78] = 5u, [80] = 13u,
-    [86] = 18u, [88] = 10u, [89] = 7u, [92] = 13u, [93] = 15u, [107] = 17u, [112] = 13u, [114] = 16u, [115] = 16u, [116] = 16u, [123] = 10u,
-    [128] = 4u, [135] = 17u, [143] = 6u, [144] = 9u, [147] = 18u, [150] = 8u, [153] = 18u, [154] = 8u, [159] = 8u, [160] = 6u, [177] = 19u,
-    [179] = 8u, [195] = 14u, [196] = 5u, [206] = 18u, [226] = 14u, [227] = 18u, [234] = 15u, [238] = 17u, [239] = 8u, [241] = 5u, [245] = 5u,
-    [248] = 4u, [255] = 4u, [256] = 6u, [263] = 4u, [265] = 15u, [279] = 2u, [280] = 27u, [283] = 13u, [284] = 8u, [303] = 8u, [304] = 8u,
-    [317] = 4u, [319] = 8u, [322] = 2u, [329] = 5u, [332] = 10u, [341] = 17u, [355] = 13u, [361] = 8u, [369] = 18u, [370] = 13u, [387] = 7u,
-    [388] = 18u, [393] = 6u, [404] = 18u, [409] = 11u, [419] = 4u, [428] = 14u, [430] = 5u, [431] = 7u, [437] = 15u, [447] = 5u, [455] = 16u,
-    [459] = 14u, [460] = 3u, [465] = 10u, [466] = 8u, [474] = 12u, [477] = 10u, [478] = 4u, [484] = 18u, [487] = 6u, [498] = 11u, [499] = 5u,
-    [501] = 18u, [505] = 12u, [507] = 8u, [508] = 8u,
+// C's keywords of up to eight bytes, by the upper bits of their hash. Place 0 is for the names that are none.
+static const uint64_t wf_hx_word_key[512u] __attribute__((aligned(64))) = {
+    [1] = UINT64_C(0x656c696872), // while
+    [13] = UINT64_C(0x6b61657267), // break
+    [22] = UINT64_C(0x64656e6769735f57), // __signed
+    [28] = UINT64_C(0x656c6974616c6f7e), // volatile
+    [41] = UINT64_C(0x666b), // if
+    [46] = UINT64_C(0x6461657268745f57), // __thread
+    [48] = UINT64_C(0x65736167), // case
+    [55] = UINT64_C(0x636972656e654757), // _Generic
+    [67] = UINT64_C(0x656e696c6e695f57), // __inline
+    [82] = UINT64_C(0x746369727473657a), // restrict
+    [96] = UINT64_C(0x6c6f6f425a), // _Bool
+    [114] = UINT64_C(0x6f66), // do
+    [129] = UINT64_C(0x656e696c6e6f), // inline
+    [139] = UINT64_C(0x74616f6c63), // float
+    [140] = UINT64_C(0x746c7561666563), // default
+    [176] = UINT64_C(0x746375727475), // struct
+    [188] = UINT64_C(0x5f5f6d73615f58), // __asm__
+    [220] = UINT64_C(0x656c62756f62), // double
+    [231] = UINT64_C(0x66656465707973), // typedef
+    [232] = UINT64_C(0x676e6f68), // long
+    [252] = UINT64_C(0x6f747565), // auto
+    [277] = UINT64_C(0x74736e6f635f58), // __const
+    [301] = UINT64_C(0x666f657a6975), // sizeof
+    [305] = UINT64_C(0x65736c61), // else
+    [316] = UINT64_C(0x6e6f696e70), // union
+    [331] = UINT64_C(0x6d756e61), // enum
+    [334] = UINT64_C(0x6e7275746574), // return
+    [336] = UINT64_C(0x746e6a), // int
+    [337] = UINT64_C(0x78656c706d6f4357), // _Complex
+    [345] = UINT64_C(0x6f746f63), // goto
+    [351] = UINT64_C(0x6e7265747863), // extern
+    [376] = UINT64_C(0x64696f72), // void
+    [395] = UINT64_C(0x6d73615f5a), // __asm
+    [402] = UINT64_C(0x72616867), // char
+    [405] = UINT64_C(0x666f6e67696c4157), // _Alignof
+    [406] = UINT64_C(0x64656e676975), // signed
+    [422] = UINT64_C(0x74736e6f66), // const
+    [424] = UINT64_C(0x74726f6876), // short
+    [425] = UINT64_C(0x73616e67696c4157), // _Alignas
+    [440] = UINT64_C(0x686374697775), // switch
+    [442] = UINT64_C(0x64656e6769736e7d), // unsigned
+    [450] = UINT64_C(0x65756e69746e6f6b), // continue
+    [460] = UINT64_C(0x726574736967657a), // register
+    [462] = UINT64_C(0x636974617475), // static
+    [464] = UINT64_C(0x666f657079745f57), // __typeof
+    [492] = UINT64_C(0x726f65), // for
+    [510] = UINT64_C(0x383231746e695f57), // __int128
 };
 
 static const uint8_t wf_hx_word_kind[512u] __attribute__((aligned(64))) = {
-    [8] = WF_TOK_KW_LONG, [9] = WF_TOK_KW_STRUCT, [10] = WF_TOK_KW_CONST, [20] = WF_TOK_KW_BUILTIN_BSWAP32, [21] = WF_TOK_KW_DOUBLE,
-    [38] = WF_TOK_KW_SIGNED, [44] = WF_TOK_KW_FOR, [51] = WF_TOK_KW_RETURN, [76] = WF_TOK_KW_CONST, [77] = WF_TOK_KW_STATIC,
-    [78] = WF_TOK_KW_BREAK, [80] = WF_TOK_KW_BUILTIN_INF, [86] = WF_TOK_KW_ATOMIC_ADD_FETCH, [88] = WF_TOK_KW_INLINE, [89] = WF_TOK_KW_TYPEDEF,
-    [92] = WF_TOK_KW_BUILTIN_CLZ, [93] = WF_TOK_KW_BUILTIN_CLZLL, [107] = WF_TOK_KW_BUILTIN_BSWAP16, [112] = WF_TOK_KW_EXTENSION,
-    [114] = WF_TOK_KW_BUILTIN_VA_END, [115] = WF_TOK_KW_ATOMIC_STORE_N, [116] = WF_TOK_KW_BUILTIN_EXPECT, [123] = WF_TOK_KW_TYPEOF,
-    [128] = WF_TOK_KW_ENUM, [135] = WF_TOK_KW_BUILTIN_VA_COPY, [143] = WF_TOK_KW_INLINE, [144] = WF_TOK_KW_NORETURN,
-    [147] = WF_TOK_KW_BUILTIN_VA_START, [150] = WF_TOK_KW_INLINE, [153] = WF_TOK_KW_ATOMIC_SUB_FETCH, [154] = WF_TOK_KW_COMPLEX,
-    [159] = WF_TOK_KW_TYPEOF, [160] = WF_TOK_KW_SIZEOF, [177] = WF_TOK_KW_ATOMIC_EXCHANGE_N, [179] = WF_TOK_KW_REGISTER,
-    [195] = WF_TOK_KW_BUILTIN_INFF, [196] = WF_TOK_KW_UNION, [206] = WF_TOK_KW_BUILTIN_INF, [226] = WF_TOK_KW_BUILTIN_NANF,
-    [227] = WF_TOK_KW_ATOMIC_FETCH_XOR, [234] = WF_TOK_KW_BUILTIN_FLOOR, [238] = WF_TOK_KW_ATOMIC_FETCH_OR, [239] = WF_TOK_KW_CONTINUE,
-    [241] = WF_TOK_KW_CONST, [245] = WF_TOK_KW_BOOL, [248] = WF_TOK_KW_ELSE, [255] = WF_TOK_KW_GOTO, [256] = WF_TOK_KW_SWITCH,
-    [263] = WF_TOK_KW_CASE, [265] = WF_TOK_KW_ATOMIC_LOAD_N, [279] = WF_TOK_KW_DO, [280] = WF_TOK_KW_ATOMIC_CMPXCHG_N,
-    [283] = WF_TOK_KW_BUILTIN_CTZ, [284] = WF_TOK_KW_UNSIGNED, [303] = WF_TOK_KW_INT128, [304] = WF_TOK_KW_ALIGNOF, [317] = WF_TOK_KW_AUTO,
-    [319] = WF_TOK_KW_ALIGNAS, [322] = WF_TOK_KW_IF, [329] = WF_TOK_KW_FLOAT, [332] = WF_TOK_KW_VOLATILE, [341] = WF_TOK_KW_BUILTIN_BSWAP64,
-    [355] = WF_TOK_KW_ATTRIBUTE, [361] = WF_TOK_KW_THREAD_LOCAL, [369] = WF_TOK_KW_ATOMIC_FETCH_SUB, [370] = WF_TOK_KW_THREAD_LOCAL,
-    [387] = WF_TOK_KW_ASM, [388] = WF_TOK_KW_BUILTIN_OFFSETOF, [393] = WF_TOK_KW_SIGNED, [404] = WF_TOK_KW_SYNC_SYNCHRONIZE,
-    [409] = WF_TOK_KW_ALIGNOF, [419] = WF_TOK_KW_VOID, [428] = WF_TOK_KW_STATIC_ASSERT, [430] = WF_TOK_KW_WHILE, [431] = WF_TOK_KW_DEFAULT,
-    [437] = WF_TOK_KW_BUILTIN_CTZLL, [447] = WF_TOK_KW_ASM, [455] = WF_TOK_KW_BUILTIN_VA_ARG, [459] = WF_TOK_KW_BUILTIN_CEIL,
-    [460] = WF_TOK_KW_INT, [465] = WF_TOK_KW_SIGNED, [466] = WF_TOK_KW_GENERIC, [474] = WF_TOK_KW_VOLATILE, [477] = WF_TOK_KW_RESTRICT,
-    [478] = WF_TOK_KW_CHAR, [484] = WF_TOK_KW_ATOMIC_FETCH_AND, [487] = WF_TOK_KW_EXTERN, [498] = WF_TOK_KW_ATTRIBUTE, [499] = WF_TOK_KW_SHORT,
-    [501] = WF_TOK_KW_ATOMIC_FETCH_ADD, [505] = WF_TOK_KW_RESTRICT, [507] = WF_TOK_KW_RESTRICT, [508] = WF_TOK_KW_VOLATILE,
+    [0] = WF_TOK_IDENT, [1] = WF_TOK_KW_WHILE, [13] = WF_TOK_KW_BREAK, [22] = WF_TOK_KW_SIGNED, [28] = WF_TOK_KW_VOLATILE, [41] = WF_TOK_KW_IF,
+    [46] = WF_TOK_KW_THREAD_LOCAL, [48] = WF_TOK_KW_CASE, [55] = WF_TOK_KW_GENERIC, [67] = WF_TOK_KW_INLINE, [82] = WF_TOK_KW_RESTRICT,
+    [96] = WF_TOK_KW_BOOL, [114] = WF_TOK_KW_DO, [129] = WF_TOK_KW_INLINE, [139] = WF_TOK_KW_FLOAT, [140] = WF_TOK_KW_DEFAULT,
+    [176] = WF_TOK_KW_STRUCT, [188] = WF_TOK_KW_ASM, [220] = WF_TOK_KW_DOUBLE, [231] = WF_TOK_KW_TYPEDEF, [232] = WF_TOK_KW_LONG,
+    [252] = WF_TOK_KW_AUTO, [277] = WF_TOK_KW_CONST, [301] = WF_TOK_KW_SIZEOF, [305] = WF_TOK_KW_ELSE, [316] = WF_TOK_KW_UNION,
+    [331] = WF_TOK_KW_ENUM, [334] = WF_TOK_KW_RETURN, [336] = WF_TOK_KW_INT, [337] = WF_TOK_KW_COMPLEX, [345] = WF_TOK_KW_GOTO,
+    [351] = WF_TOK_KW_EXTERN, [376] = WF_TOK_KW_VOID, [395] = WF_TOK_KW_ASM, [402] = WF_TOK_KW_CHAR, [405] = WF_TOK_KW_ALIGNOF,
+    [406] = WF_TOK_KW_SIGNED, [422] = WF_TOK_KW_CONST, [424] = WF_TOK_KW_SHORT, [425] = WF_TOK_KW_ALIGNAS, [440] = WF_TOK_KW_SWITCH,
+    [442] = WF_TOK_KW_UNSIGNED, [450] = WF_TOK_KW_CONTINUE, [460] = WF_TOK_KW_REGISTER, [462] = WF_TOK_KW_STATIC, [464] = WF_TOK_KW_TYPEOF,
+    [492] = WF_TOK_KW_FOR, [510] = WF_TOK_KW_INT128,
 };
 
-static bool wf_hx_debug;
+// The keywords of more than eight bytes.
+static const char* const wf_hx_long_words[] = {
+    "_Static_assert", "__attribute__", "__extension__", "_Noreturn", "_Thread_local", "__builtin_va_start", "__builtin_va_arg",
+    "__builtin_va_end", "__builtin_va_copy", "__builtin_offsetof", "__builtin_clzll", "__builtin_clz", "__builtin_ctz", "__builtin_ctzll",
+    "__builtin_inff", "__builtin_inf", "__builtin_nanf", "__builtin_expect", "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64",
+    "__atomic_load_n", "__atomic_store_n", "__sync_synchronize", "__builtin_floor", "__builtin_ceil", "__atomic_exchange_n",
+    "__atomic_compare_exchange_n", "__atomic_add_fetch", "__atomic_sub_fetch", "__atomic_fetch_add", "__atomic_fetch_sub", "__atomic_fetch_or",
+    "__atomic_fetch_and", "__atomic_fetch_xor", "__restrict", "__restrict__", "__inline__", "__const__", "__signed__", "__volatile__",
+    "__attribute", "__alignof__", "__volatile", "__builtin_huge_val", "__typeof__",
+};
 
 // Names that mean more than the token table says, or that the reader refuses. A declaration with one of them doesn't wait.
 static const char* const wf_hx_stop_words[] = {
     "asm", "typeof", "_Atomic", "__auto_type", "_BitInt", "_Float16", "_Float128", "__float128", "_Decimal32", "_Decimal64", "_Decimal128",
     "__complex__", "__complex", "__real__", "__real", "__imag__", "__imag", "_Pragma", "__builtin_signbit", "__builtin_signbitf", "__builtin_signbitl",
 };
+
+#define BUSTER_WF_HX_NOW (UINT32_MAX - 1u) // at_clock while the macros are the present ones
+#define BUSTER_WF_HX_STAND_IN 1u           // the first byte of a name that stands for a macro's argument: no program has one like it
+
+static inline bool wf_hx_is_macro(const WfEngine* eng, uint32_t id)
+{
+    return ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+}
+
+static inline void wf_hx_add_known(WfHx* hx, uint64_t hash)
+{
+    *wf_hx_known_word(hx, hash) |= wf_hx_known_bits(hash);
+}
+
+static inline void wf_hx_add_known_id(WfEngine* eng, uint32_t id)
+{
+    wf_hx_add_known(eng->hx, wf_hx_key(wf_ident_ptr(eng, id), eng->ident_str_len[id]).hash);
+}
+
+// Whether NAME, which stands for itself, is no identifier yet. wf_name_is_new says no where a table would have to be searched further.
+BUSTER_WF_WARM_FE
+static bool wf_hx_is_absent_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t hash)
+{
+    return wf_lookup_ident_ro_len_hash(eng, name, len, hash) == 0u;
+}
+
+static inline __attribute__((always_inline)) bool wf_hx_is_new(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t* hash)
+{
+    return BUSTER_LIKELY(wf_name_is_new(eng, name, len, hash)) || wf_hx_is_absent_cold(eng, name, len, *hash);
+}
+
+static void wf_hx_filter_words(WfHx* hx, const char* const* words, uint32_t count)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        uint8_t word[48] = { 0 };
+        const uint32_t len = (uint32_t)strlen(words[i]);
+        memcpy(word + 8u, words[i], len);
+        hx->filter[wf_hx_key(word + 8u, len).hash >> 53] |= wf_hx_filter_bits(wf_hx_key(word + 8u, len).hash);
+    }
+}
 
 BUSTER_WF_WARM_FE
 static void wf_hx_filter_all_cold(WfEngine* eng)
@@ -178,100 +163,226 @@ static void wf_hx_filter_all_cold(WfEngine* eng)
     for (uint32_t mid = 1u; mid <= eng->macro_count; mid += 1u)
     {
         const uint32_t id = eng->macro_ident_id[mid];
-        wf_hx_filter_add(hx, wf_ident_ptr(eng, id), eng->ident_str_len[id]);
+        const uint64_t hash = wf_hx_key(wf_ident_ptr(eng, id), eng->ident_str_len[id]).hash;
+        hx->filter[hash >> 53] |= wf_hx_filter_bits(hash);
     }
     for (uint32_t number = 1u; number <= eng->late_count; number += 1u)
     {
         const WfLateDef* const def = &eng->late_defs[number];
         if (def->len != 0u && (def->len & BUSTER_WF_HX_NOTE) == 0u)
         {
-            wf_hx_filter_add(hx, eng->src + def->name, def->len);
+            const uint64_t hash = wf_hx_key(eng->src + def->name, def->len).hash;
+            hx->filter[hash >> 53] |= wf_hx_filter_bits(hash);
         }
     }
-    for (uint32_t i = 0u; i < sizeof(wf_hx_stop_words) / sizeof(wf_hx_stop_words[0]); i += 1u)
-    {
-        uint8_t word[32] = { 0 };
-        const uint32_t len = (uint32_t)strlen(wf_hx_stop_words[i]);
-        memcpy(word, wf_hx_stop_words[i], len);
-        wf_hx_filter_add(hx, word, len);
-    }
+    wf_hx_filter_words(hx, wf_hx_stop_words, sizeof(wf_hx_stop_words) / sizeof(wf_hx_stop_words[0]));
+    wf_hx_filter_words(hx, wf_hx_long_words, sizeof(wf_hx_long_words) / sizeof(wf_hx_long_words[0]));
+    hx->at_clock = BUSTER_WF_HX_NOW;
     hx->filtered = true;
 }
 
-// Writes the kinds of the names among the tokens at DATA and LENS that NAMES has the bits of. Returns those that may be macros.
+// Writes the kinds of the names among the tokens at DATA and LENS that NAMES has the bits of. Returns those that may be macros or longer keywords,
+// which are written as names. Four names a round, the last of them again and again when there are fewer: a header's lists of parameters differ in
+// length, and a branch on it would be guessed wrong more often than not.
 static inline __attribute__((always_inline)) uint64_t wf_hx_names(const WfHx* restrict hx, const uint8_t* restrict src, const uint32_t* restrict data,
                                                                  const uint8_t* restrict lens, uint64_t names, uint8_t* restrict kinds)
 {
     uint64_t maybe = 0u;
-    while (names != 0u)
+    if (BUSTER_LIKELY(names != 0u))
     {
-        const uint32_t t = (uint32_t)_tzcnt_u64(names);
-        names &= names - 1u;
-        const uint32_t len = lens[t];
-        const WfHxKey key = wf_hx_key(src + data[t], len);
-        const uint32_t slot = (uint32_t)(key.hash >> 55);
-        const WfHxWord* const word = &wf_hx_words[slot];
-        const bool same = (word->first == key.word.first) & (word->last == key.word.last) & (wf_hx_word_len[slot] == len);
-        const uint64_t bits = hx->filter[(key.hash >> 44) & (BUSTER_WF_HX_FILTER_WORDS - 1u)];
-        kinds[t] = same ? wf_hx_word_kind[slot] : (uint8_t)WF_TOK_IDENT;
-        maybe |= ((bits >> ((key.hash >> 38) & 63u)) & (bits >> ((key.hash >> 32) & 63u)) & 1u) << t;
+        const uint64_t last = UINT64_C(1) << (63u - (uint32_t)__builtin_clzll(names));
+        do
+        {
+            for (uint32_t k = 0u; k < 4u; k += 1u)
+            {
+                const uint32_t t = (uint32_t)_tzcnt_u64(names | last);
+                names &= names - 1u;
+                const uint32_t len = lens[t];
+                const WfHxKey key = wf_hx_key(src + data[t], len);
+                const uint32_t slot = (uint32_t)(key.hash >> 55);
+                const uint32_t word = ((wf_hx_word_key[slot] == key.key) & (len <= 8u)) ? slot : 0u;
+                kinds[t] = wf_hx_word_kind[word];
+                maybe |= (uint64_t)wf_hx_filter_has(hx, key.hash) << t;
+            }
+        }
+        while (names != 0u);
     }
     return maybe;
+}
+
+// ---------------------------------------------------------------------------
+// Neighbours and brackets
+// ---------------------------------------------------------------------------
+
+// The place behind the bracket that closes the one at P, with the masks of the opening and the closing ones, or 64.
+static inline __attribute__((always_inline)) uint32_t wf_hx_group_end(uint64_t open, uint64_t close, uint32_t p)
+{
+    const uint64_t behind = ~_bzhi_u64(~UINT64_C(0), p + 1u);
+    uint64_t closes = close & behind;
+    const uint64_t opens = open & behind;
+    // The close that has as many closes before it as opens. Mostly it is the first one.
+    while (closes != 0u && __builtin_popcountll(opens & (_blsi_u64(closes) - 1u)) != __builtin_popcountll(close & behind & (_blsi_u64(closes) - 1u)))
+    {
+        closes &= closes - 1u;
+    }
+    return closes != 0u ? (uint32_t)_tzcnt_u64(closes) + 1u : 64u;
+}
+
+// Whether the brackets among the N tokens match. Those that stand next to each other and match go, until none are left.
+static inline __attribute__((always_inline)) bool wf_hx_nested(const uint8_t* kinds, uint32_t n)
+{
+    uint8_t brackets[BUSTER_WF_HX_ITEM_TOKENS + 128u];
+    uint32_t m = 0u;
+    for (uint32_t i = 0u; i < n; i += 64u)
+    {
+        const __m512i v = _mm512_loadu_si512((const void*)(kinds + i));
+        // The six brackets have the kinds 16 to 21, the opening ones even.
+        const uint64_t some = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)), _mm512_set1_epi8(6)) & _bzhi_u64(~UINT64_C(0), n - i < 64u ? n - i : 64u);
+        _mm512_storeu_si512((void*)(brackets + m), _mm512_maskz_compress_epi8((__mmask64)some, v));
+        m += (uint32_t)__builtin_popcountll(some);
+    }
+    const __m512i one = _mm512_set1_epi8(1);
+    const __m512i step = _mm512_load_si512((const void*)wf_shift1_64);
+    __m512i v = _mm512_loadu_si512((const void*)brackets);
+    bool more = m <= 64u && m != 0u;
+    while (more)
+    {
+        const uint64_t in = _bzhi_u64(~UINT64_C(0), m);
+        const uint64_t opens = (uint64_t)_mm512_testn_epi8_mask(v, one) & in;
+        const uint64_t pairs = opens & (in >> 1) & (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_or_si512(v, one), _mm512_permutexvar_epi8(step, v));
+        v = _mm512_maskz_compress_epi8((__mmask64)(in & ~(pairs | (pairs << 1))), v);
+        m -= 2u * (uint32_t)__builtin_popcountll(pairs);
+        more = pairs != 0u && m != 0u;
+    }
+    return m == 0u;
+}
+
+// Whether no neighbours among the N tokens at KINDS are a pair that no program holds, and none is a token that needs a check of its own. DATA and
+// LENS are the lexer's, or NULL for tokens whose numbers are read.
+static inline __attribute__((always_inline)) bool wf_hx_neighbours(const uint8_t* src, const uint8_t* kinds, const uint32_t* data, const uint8_t* lens, uint32_t n)
+{
+    uint64_t before = 0u;
+    uint64_t bad = 0u;
+    for (uint32_t c = 0u; c < n; c += 64u)
+    {
+        const uint32_t left = n - c;
+        const uint64_t in = _bzhi_u64(~UINT64_C(0), left < 64u ? left : 64u);
+        const uint64_t behind = _bzhi_u64(~UINT64_C(0), left - 1u < 64u ? left - 1u : 64u);
+        const __m512i v0 = _mm512_maskz_loadu_epi8((__mmask64)in, (const void*)(kinds + c));
+        const __m512i v1 = _mm512_maskz_loadu_epi8((__mmask64)behind, (const void*)(kinds + c + 1u));
+        bad |= wf_pair_scan(v0, v1, &before) & behind;
+        bad |= (uint64_t)_mm512_cmpge_epu8_mask(v0, _mm512_set1_epi8((char)0x80)) | (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_STR)) |
+               (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_CHAR)) | (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_SPELL)) |
+               (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_KW_ASM));
+        const uint64_t numbers = (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_INT));
+        if (data != NULL && numbers != 0u)
+        {
+            // The pieces of `1.5` are put together later. A number with a point waits when it has digits on both sides, and one with a sign in it
+            // doesn't.
+            const __m512i v2 = _mm512_loadu_si512((const void*)(kinds + c + 2u)); // behind the last token stand others, and nothing depends on them
+            const uint64_t dots = (uint64_t)_mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)WF_TOK_DOT));
+            const uint64_t tails = (uint64_t)_mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8((char)WF_TOK_INT));
+            const uint64_t signs = (uint64_t)(_mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)WF_TOK_PLUS)) | _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)WF_TOK_MINUS)));
+            bad |= (numbers ^ tails) & dots;
+            for (uint64_t m = numbers & signs; m != 0u; m &= m - 1u)
+            {
+                const uint32_t t = c + (uint32_t)_tzcnt_u64(m);
+                const uint8_t letter = src[data[t] + lens[t] - 1u] | 0x20u;
+                bad |= letter == 'e' || letter == 'p' ? 1u : 0u;
+            }
+        }
+    }
+    return bad == 0u;
 }
 
 // ---------------------------------------------------------------------------
 // Macros
 // ---------------------------------------------------------------------------
 
-// Collects the identifiers that macro MID has or stands for, itself among them: when one of them changes, so may what it means. Returns their
-// number, or 0 when that isn't known.
+// Adds identifier ID, and all that it has or stands for when it is a macro, to the known names, and a bit for each to *uses. False when that can't
+// be told.
 BUSTER_WF_WARM_FE
-static uint32_t wf_hx_depends_cold(WfEngine* eng, uint32_t mid, uint32_t* ids)
+static bool wf_hx_uses_cold(WfEngine* eng, uint32_t id, uint64_t* uses)
 {
-    uint32_t left[BUSTER_WF_HX_DEPENDS];
-    uint32_t n = 1u;
+    uint32_t ids[BUSTER_WF_HX_USES];
     uint32_t count = 1u;
     bool ok = true;
-    left[0] = mid;
-    ids[0] = eng->macros[mid].ident_id;
-    while (ok && n != 0u)
+    ids[0] = id;
+    for (uint32_t next = 0u; next < count && ok; next += 1u)
     {
-        n -= 1u;
-        const WfMacro* const m = &eng->macros[left[n]];
-        ok = m->mac_kind != WF_MAC_LAZY && m->mac_kind != WF_MAC_DYNAMIC && m->mac_kind != WF_MAC_NONE && (m->flags & BUSTER_WF_MAC_HAS_PASTE) == 0u;
+        const uint32_t d = ids[next];
+        const uint32_t mid = wf_hx_is_macro(eng, d) ? wf_mid_of(eng, d) : 0u;
+        wf_hx_add_known_id(eng, d);
+        *uses |= UINT64_C(1) << (d & 63u);
+        if (mid != 0u && eng->macros[mid].mac_kind == WF_MAC_LAZY)
+        {
+            wf_pp_parse_macro_body_cold(eng, mid, false);
+        }
+        const WfMacro* const m = &eng->macros[mid];
         const bool single = m->mac_kind == WF_MAC_SINGLE;
-        const uint32_t tokens = single ? 1u : (m->mac_kind == WF_MAC_EMPTY ? 0u : m->tok_count);
+        const uint32_t tokens = mid == 0u || m->mac_kind == WF_MAC_EMPTY ? 0u : (single ? 1u : m->tok_count);
+        ok = !eng->failed && (mid == 0u || (m->mac_kind != WF_MAC_LAZY && m->mac_kind != WF_MAC_DYNAMIC && m->mac_kind != WF_MAC_NONE));
         for (uint32_t i = 0u; i < tokens && ok; i += 1u)
         {
             const uint8_t kind = single ? m->single_kind : eng->pp_tok_kind[m->tok_start + i];
             const uint32_t data = single ? m->single_data : eng->pp_tok_data[m->tok_start + i];
             bool name = kind == WF_TOK_IDENT || kind == WF_TOK_MACRO_IDENT;
-            ok = kind < 128u || name || kind == WF_TOK_PP_PARAM;
+            ok = kind <= WF_TOK_KW_LAST || name || kind == WF_TOK_PP_PARAM || kind == WF_TOK_PP_PASTE || kind == WF_TOK_PP_STR;
             for (uint32_t k = 0u; k < count && name; k += 1u)
             {
                 name = ids[k] != data;
             }
             if (name && ok)
             {
-                const uint32_t inner = ((eng->is_macro_bits[data >> 6] >> (data & 63u)) & 1u) != 0u ? wf_mid_of(eng, data) : 0u;
-                ok = count < BUSTER_WF_HX_DEPENDS;
-                if (ok)
-                {
-                    ids[count] = data;
-                    count += 1u;
-                    left[n] = inner;
-                    n += inner != 0u ? 1u : 0u;
-                }
+                ok = count < BUSTER_WF_HX_USES;
+                ids[count & (BUSTER_WF_HX_USES - 1u)] = data;
+                count += 1u;
             }
         }
     }
-    return ok ? count : 0u;
+    return ok;
 }
 
-// Whether the N tokens are attributes that only advise, and nothing else. ARGUMENT is an identifier that stands for a macro's argument, which
-// has to be inside of their parentheses.
+// The identifier that stands for a macro's argument number A. In an expansion it can be told from all others.
 BUSTER_WF_WARM_FE
-static bool wf_hx_only_attributes_cold(const WfEngine* eng, const WfPpTok* toks, uint32_t n, uint32_t argument)
+static uint32_t wf_hx_stand_in_cold(WfEngine* eng, uint32_t a)
+{
+    WfHx* const hx = eng->hx;
+    if (hx->stand_ins == 0u)
+    {
+        for (uint32_t i = 0u; i < BUSTER_WF_HX_ARGS; i += 1u)
+        {
+            uint8_t name[64] = { 0 };
+            name[8] = BUSTER_WF_HX_STAND_IN;
+            name[9] = (uint8_t)(BUSTER_WF_HX_STAND_IN + 1u + i);
+            const uint32_t id = wf_intern_one(eng, name + 8u, 2u, NULL);
+            hx->stand_ins = i == 0u ? id : hx->stand_ins;
+        }
+    }
+    return hx->stand_ins + a;
+}
+
+static inline bool wf_hx_is_stand_in(const WfHx* hx, uint32_t id)
+{
+    return id - hx->stand_ins < BUSTER_WF_HX_ARGS;
+}
+
+// Expands the N tokens. Returns how many there are then, or UINT32_MAX. hx->pasted has the names that were pasted.
+BUSTER_WF_WARM_FE
+static uint32_t wf_hx_expand_cold(WfEngine* eng, const WfPpTok* in, uint32_t n, WfPpTok* out, uint32_t cap)
+{
+    WfHx* const hx = eng->hx;
+    bool cut = false;
+    hx->pasted_count = 0u;
+    hx->learning = true;
+    const uint32_t count = wf_pp_expand_stream_cold(eng, in, n, out, cap, false, NULL, &cut);
+    hx->learning = false;
+    return cut || eng->failed || hx->pasted_count > BUSTER_WF_HX_PASTED ? UINT32_MAX : count;
+}
+
+// Whether the N tokens are attributes that only advise, and nothing else. A stand-in has to be inside of their parentheses.
+BUSTER_WF_WARM_FE
+static bool wf_hx_only_attributes_cold(const WfEngine* eng, const WfPpTok* toks, uint32_t n)
 {
     bool ok = true;
     uint32_t depth = 0u;
@@ -295,7 +406,7 @@ static bool wf_hx_only_attributes_cold(const WfEngine* eng, const WfPpTok* toks,
         else if (kind == WF_TOK_IDENT)
         {
             const uint32_t id = toks[i].data;
-            const uint32_t acts = id == argument ? (uint32_t)WF_ATTR_NONE : wf_attr_kind(wf_ident_ptr(eng, id), eng->ident_str_len[id]);
+            const uint32_t acts = wf_hx_is_stand_in(eng->hx, id) ? (uint32_t)WF_ATTR_NONE : wf_attr_kind(wf_ident_ptr(eng, id), eng->ident_str_len[id]);
             ok = acts == WF_ATTR_NONE || acts == WF_ATTR_ALWAYS_INLINE || acts == WF_ATTR_NORETURN;
         }
         else
@@ -306,89 +417,114 @@ static bool wf_hx_only_attributes_cold(const WfEngine* eng, const WfPpTok* toks,
     return ok && depth == 0u;
 }
 
-// What NAME, which may be a macro, means for a declaration that has it.
+// Whether the N tokens are an expression in parentheses, which can stand wherever the call of a function can, whatever its arguments are: each
+// of them is between brackets and commas, as in the call.
+BUSTER_WF_WARM_FE
+static bool wf_hx_is_expression_cold(const WfEngine* eng, const WfPpTok* toks, uint32_t n)
+{
+    uint8_t kinds[BUSTER_WF_HX_ITEM_TOKENS + 64u];
+    bool ok = n >= 2u && n <= BUSTER_WF_HX_ITEM_TOKENS && eng->hx->pasted_count == 0u && toks[0].kind == WF_TOK_LPAREN && toks[n - 1u].kind == WF_TOK_RPAREN;
+    for (uint32_t i = 0u; i < n && ok; i += 1u)
+    {
+        kinds[i] = toks[i].kind;
+        if (toks[i].kind == WF_TOK_IDENT && wf_hx_is_stand_in(eng->hx, toks[i].data))
+        {
+            const uint8_t a = toks[i - 1u].kind;
+            const uint8_t b = toks[i + 1u].kind;
+            ok = (a == WF_TOK_LPAREN || a == WF_TOK_COMMA) && (b == WF_TOK_RPAREN || b == WF_TOK_COMMA);
+        }
+        ok = ok && toks[i].kind != WF_TOK_SEMI;
+    }
+    if (ok)
+    {
+        memset(kinds + n, 0, 64u);
+        ok = wf_hx_nested(kinds, n) && wf_hx_neighbours(eng->src, kinds, NULL, NULL, n);
+    }
+    return ok;
+}
+
+// What the name of LEN bytes at AT, which may be a macro, means for a declaration that has it.
 BUSTER_WF_WARM_FE __attribute__((noinline))
-static const WfHxClass* wf_hx_class_cold(WfEngine* eng, const uint8_t* name, uint32_t len, const WfHxKey* key)
+static const WfHxClass* wf_hx_class_cold(WfEngine* eng, uint32_t at, uint32_t len, const WfHxKey* key)
 {
     WfHx* const hx = eng->hx;
-    WfHxClass c = { .word = key->word, .len = len, .at = (uint32_t)(name - eng->src), .kind = WF_HX_NAME };
+    const uint8_t* const name = eng->src + at;
+    WfHxClass c = { .key = key->key, .at = at, .len = len, .kind = WF_HX_NAME };
+    hx->stat_learned += 1u;
     for (uint32_t i = 0u; i < sizeof(wf_hx_stop_words) / sizeof(wf_hx_stop_words[0]); i += 1u)
     {
         c.kind = strlen(wf_hx_stop_words[i]) == len && memcmp(wf_hx_stop_words[i], name, len) == 0 ? WF_HX_STOP : c.kind;
     }
     uint32_t hash = 0u;
     const uint32_t id = c.kind == WF_HX_NAME ? wf_lookup_ident_claim_src(eng, name, len, &hash) : 0u;
-    const uint32_t mid = id != 0u && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u ? wf_mid_of(eng, id) : 0u;
+    const uint32_t mid = id != 0u && wf_hx_is_macro(eng, id) ? wf_mid_of(eng, id) : 0u;
     if (mid != 0u)
     {
         c.kind = WF_HX_STOP;
-        if (eng->macros[mid].mac_kind != WF_MAC_DYNAMIC && !eng->failed)
+        if (eng->macros[mid].mac_kind == WF_MAC_LAZY && !eng->failed)
         {
-            if (eng->macros[mid].mac_kind == WF_MAC_LAZY)
-            {
-                wf_pp_parse_macro_body_cold(eng, mid, false);
-            }
-            const WfMacro* const m = &eng->macros[mid];
-            const bool call = m->mac_kind == WF_MAC_FUNC;
-            c.call = call;
-            const uint32_t args = call ? m->param_count : 0u;
+            wf_pp_parse_macro_body_cold(eng, mid, false);
+        }
+        const WfMacro* const m = &eng->macros[mid];
+        const bool call = m->mac_kind == WF_MAC_FUNC;
+        const uint32_t args = call ? m->param_count : 0u;
+        const bool more = (m->flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_GNU_VA)) != 0u;
+        c.call = call;
+        if (m->mac_kind != WF_MAC_DYNAMIC && args <= BUSTER_WF_HX_ARGS && !eng->failed)
+        {
             WfPpTok in[24];
-            WfPpTok out[96];
-            if (args <= 8u && !eng->failed)
+            WfPpTok out[256];
+            uint32_t n = 0u;
+            in[n++] = (WfPpTok){ .kind = WF_TOK_MACRO_IDENT, .data = id };
+            if (call)
             {
-                if (hx->stand_in == 0u)
+                in[n++] = (WfPpTok){ .kind = WF_TOK_LPAREN, .len = 1u };
+                for (uint32_t a = 0u; a < args; a += 1u)
                 {
-                    hx->stand_in = wf_intern_one(eng, (const uint8_t*)" ", 1u, NULL); // no name of C
+                    in[n] = (WfPpTok){ .kind = WF_TOK_COMMA, .len = 1u };
+                    n += a != 0u ? 1u : 0u;
+                    in[n++] = (WfPpTok){ .kind = WF_TOK_IDENT, .data = wf_hx_stand_in_cold(eng, a) };
                 }
-                uint32_t n = 0u;
-                in[n++] = (WfPpTok){ .kind = WF_TOK_MACRO_IDENT, .data = id };
-                if (call)
+                in[n++] = (WfPpTok){ .kind = WF_TOK_RPAREN, .len = 1u };
+            }
+            const uint32_t count = wf_hx_expand_cold(eng, in, n, out, 256u);
+            if (count != UINT32_MAX && wf_hx_uses_cold(eng, id, &c.uses))
+            {
+                const uint8_t a = out[0].kind;
+                const uint8_t b = out[1].kind;
+                c.commas = (uint8_t)(args != 0u ? args - 1u : 0u);
+                c.more = more;
+                if (wf_hx_only_attributes_cold(eng, out, count))
                 {
-                    in[n++] = (WfPpTok){ .kind = WF_TOK_LPAREN, .len = 1u };
-                    for (uint32_t a = 0u; a < args; a += 1u)
-                    {
-                        in[n] = (WfPpTok){ .kind = WF_TOK_COMMA, .len = 1u };
-                        n += a != 0u ? 1u : 0u;
-                        in[n++] = (WfPpTok){ .kind = WF_TOK_IDENT, .data = hx->stand_in };
-                    }
-                    in[n++] = (WfPpTok){ .kind = WF_TOK_RPAREN, .len = 1u };
+                    c.kind = call ? WF_HX_CALL : (count == 0u ? WF_HX_EMPTY : WF_HX_GONE);
                 }
-                bool cut = false;
-                const uint32_t count = wf_pp_expand_stream_cold(eng, in, n, out, 96u, false, NULL, &cut);
-                uint32_t ids[BUSTER_WF_HX_DEPENDS];
-                const uint32_t depends = !cut && !eng->failed ? wf_hx_depends_cold(eng, mid, ids) : 0u;
-                if (depends != 0u)
+                else if (count == 1u && !call && a < 128u)
                 {
-                    if (wf_hx_only_attributes_cold(eng, out, count, hx->stand_in))
-                    {
-                        c.kind = call ? WF_HX_CALL : (count == 0u ? WF_HX_EMPTY : WF_HX_GONE);
-                        c.commas = (uint8_t)(args != 0u ? args - 1u : 0u);
-                        c.more = (eng->macros[mid].flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_GNU_VA)) != 0u;
-                    }
-                    else if (count == 1u && !call && out[0].kind < 128u)
-                    {
-                        c.kind = WF_HX_ONE;
-                        c.token = out[0].kind;
-                    }
-                    else if (count == 2u || count == 3u)
-                    {
-                        // `unsigned int`, `unsigned long int`: a whole type, like `_Bool`, next to which no other word may stand.
-                        const uint8_t a = out[0].kind;
-                        const uint8_t b = out[1].kind;
-                        const bool sign = a == WF_TOK_KW_UNSIGNED || a == WF_TOK_KW_SIGNED;
-                        const bool two = (sign && b >= WF_TOK_KW_CHAR && b <= WF_TOK_KW_LONG) || (a == WF_TOK_KW_LONG && b == WF_TOK_KW_INT);
-                        const bool three = sign && (b == WF_TOK_KW_LONG || b == WF_TOK_KW_SHORT) && out[2].kind == WF_TOK_KW_INT;
-                        c.kind = !call && (count == 2u ? two : three) ? WF_HX_ONE : c.kind;
-                        c.token = WF_TOK_KW_BOOL;
-                    }
-                    // Of a name that only stands for itself, that it has parameters is all that matters.
-                    const uint32_t matter = c.kind != WF_HX_STOP ? depends : (call ? 1u : 0u);
-                    for (uint32_t i = 0u; i < matter; i += 1u)
-                    {
-                        hx->watch[ids[i] >> 6] |= UINT64_C(1) << (ids[i] & 63u);
-                    }
+                    c.kind = WF_HX_ONE;
+                    c.token = a;
+                }
+                else if (call && args != 0u && !more && wf_hx_is_expression_cold(eng, out, count))
+                {
+                    c.kind = WF_HX_EXPR;
+                }
+                else if (!call && (count == 2u || count == 3u))
+                {
+                    // `unsigned int`, `unsigned long int`: a whole type, like `_Bool`, next to which no other word may stand.
+                    const bool sign = a == WF_TOK_KW_UNSIGNED || a == WF_TOK_KW_SIGNED;
+                    const bool two = (sign && b >= WF_TOK_KW_CHAR && b <= WF_TOK_KW_LONG) || (a == WF_TOK_KW_LONG && b == WF_TOK_KW_INT);
+                    const bool three = sign && (b == WF_TOK_KW_LONG || b == WF_TOK_KW_SHORT) && out[2].kind == WF_TOK_KW_INT;
+                    c.kind = (count == 2u ? two : three) ? WF_HX_ONE : c.kind;
+                    c.token = WF_TOK_KW_BOOL;
                 }
             }
+        }
+    }
+    for (uint32_t i = 0u; i < sizeof(wf_hx_long_words) / sizeof(wf_hx_long_words[0]) && c.kind == WF_HX_NAME; i += 1u)
+    {
+        if (strlen(wf_hx_long_words[i]) == len && memcmp(wf_hx_long_words[i], name, len) == 0)
+        {
+            c.kind = WF_HX_ONE;
+            c.token = wf_kw_kind_for_eng(eng, wf_intern_one(eng, name, len, NULL));
         }
     }
     WfHxClass* const slot = wf_hx_class_slot(hx, key->hash);
@@ -396,12 +532,156 @@ static const WfHxClass* wf_hx_class_cold(WfEngine* eng, const uint8_t* name, uin
     return slot;
 }
 
-static inline const WfHxClass* wf_hx_class(WfEngine* eng, const uint8_t* name, uint32_t len)
+static inline const WfHxClass* wf_hx_class(WfEngine* eng, uint32_t at, uint32_t len)
 {
+    const uint8_t* const name = eng->src + at;
     const WfHxKey key = wf_hx_key(name, len);
     const WfHxClass* const slot = wf_hx_class_slot(eng->hx, key.hash);
-    const bool same = slot->word.first == key.word.first && slot->word.last == key.word.last && slot->len == len && (len <= 16u || wf_eq_bytes(eng->src + slot->at, name, len));
-    return BUSTER_LIKELY(same) ? slot : wf_hx_class_cold(eng, name, len, &key);
+    const bool same = slot->key == key.key && slot->len == len && (len <= 8u || wf_eq_bytes(eng->src + slot->at, name, len));
+    return BUSTER_LIKELY(same) ? slot : wf_hx_class_cold(eng, at, len, &key);
+}
+
+// Something that depends on an identifier with one of the bits of USES may no longer hold.
+BUSTER_WF_WARM_FE
+static void wf_hx_drop_cold(WfHx* hx, uint64_t uses)
+{
+    const __m512i v = _mm512_set1_epi64((long long)uses);
+    for (uint32_t i = 0u; i < BUSTER_WF_HX_TEXTS; i += 8u)
+    {
+        const uint32_t some = _mm512_test_epi64_mask(_mm512_load_si512((const void*)(hx->text_uses + i)), v);
+        for (uint32_t m = some; m != 0u; m &= m - 1u)
+        {
+            hx->text_len[i + _tzcnt_u32(m)] = 0u;
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_HX_CLASSES; i += 1u)
+    {
+        hx->classes[i].len = (hx->classes[i].uses & uses) != 0u ? 0u : hx->classes[i].len;
+    }
+    for (uint32_t i = 0u; i < hx->form_count; i += 1u)
+    {
+        hx->form_key[i] = (hx->forms[i].uses & uses) != 0u ? 0u : hx->form_key[i];
+    }
+}
+
+// A name on which something here depends changes: identifier ID becomes macro MID, or loses it (UNDEFINED), or its macro gets another definition
+// (MID is 0). ID is 0 when a #define waits for the name.
+BUSTER_WF_WARM_FE
+static void wf_hx_note_known_cold(WfEngine* eng, uint32_t id, uint32_t mid, bool undefined)
+{
+    WfHx* const hx = eng->hx;
+    wf_hx_drop_cold(hx, id != 0u ? UINT64_C(1) << (id & 63u) : ~UINT64_C(0));
+    if (id == 0u)
+    {
+        memset(hx->text_len, 0, sizeof(hx->text_len));
+        memset(hx->form_key, 0, sizeof(hx->form_key));
+    }
+    else if (hx->count != 0u)
+    {
+        // The macro's entry, when it has one that goes on.
+        uint32_t i = hx->past_count;
+        bool found = false;
+        while (i != 0u && !found)
+        {
+            i -= 1u;
+            found = hx->past_mid[i] == mid && hx->past_until[i] == UINT32_MAX;
+        }
+        if (mid == 0u || (found && !undefined) || hx->past_count == BUSTER_WF_HX_PAST || hx->clock >= UINT16_MAX)
+        {
+            // A second definition took the place of the first one, which waiting declarations may have seen.
+#ifdef WF_HX_DEBUG
+            fprintf(stderr, "HXC %.*s mid %u found %d past %u\n", (int)eng->ident_str_len[id], (const char*)wf_ident_ptr(eng, id), mid, found, hx->past_count);
+#endif
+            wf_fail_cold(eng, "a macro of waiting declarations changed");
+        }
+        else
+        {
+            hx->clock += 1u;
+            if (!found)
+            {
+                i = hx->past_count;
+                hx->past_count = i + 1u;
+                hx->past_id[i] = id;
+                hx->past_mid[i] = mid;
+                hx->past_from[i] = undefined ? 0u : hx->clock;
+            }
+            hx->past_until[i] = undefined ? hx->clock : UINT32_MAX;
+        }
+    }
+}
+
+// Gives the known names the macros that they had at time CLOCK, or that they have now (BUSTER_WF_HX_NOW).
+BUSTER_WF_WARM_FE
+static void wf_hx_travel_cold(WfEngine* eng, uint32_t clock)
+{
+    WfHx* const hx = eng->hx;
+    const __m512i there = _mm512_set1_epi32((int)clock);
+    const __m512i here = _mm512_set1_epi32((int)hx->at_clock);
+    // First those go that don't hold there, since the same name may have had another one.
+    for (uint32_t back = 0u; back < 2u && clock != hx->at_clock; back += 1u)
+    {
+        for (uint32_t i = 0u; i < hx->past_count; i += 16u)
+        {
+            const uint32_t in = _bzhi_u32(0xffffu, hx->past_count - i < 16u ? hx->past_count - i : 16u);
+            const __m512i from = _mm512_load_si512((const void*)(hx->past_from + i));
+            const __m512i until = _mm512_load_si512((const void*)(hx->past_until + i));
+            const uint32_t held = ~(uint32_t)_mm512_cmpgt_epu32_mask(from, here) & _mm512_cmpgt_epu32_mask(until, here);
+            const uint32_t holds = ~(uint32_t)_mm512_cmpgt_epu32_mask(from, there) & _mm512_cmpgt_epu32_mask(until, there);
+            for (uint32_t m = (back == 0u ? held & ~holds : holds & ~held) & in; m != 0u; m &= m - 1u)
+            {
+                const uint32_t id = hx->past_id[i + _tzcnt_u32(m)];
+                const uint32_t mid = back == 0u ? 0u : hx->past_mid[i + _tzcnt_u32(m)];
+                const uint64_t bit = UINT64_C(1) << (id & 63u);
+                eng->macro_of_ident[id] = (uint16_t)mid;
+                eng->is_macro_bits[id >> 6] = mid != 0u ? eng->is_macro_bits[id >> 6] | bit : eng->is_macro_bits[id >> 6] & ~bit;
+                if (mid != 0u)
+                {
+                    wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
+                }
+                else
+                {
+                    wf_pp_mac_fast_id_clear_slot(eng, id);
+                }
+                wf_pp_bump_macro_ver(eng, id);
+            }
+        }
+    }
+    hx->at_clock = clock;
+}
+
+// A pragma that changes objects leaves CODE in the stream. A function waits only where no `#pragma pack` holds, and what waits has the default
+// visibility: where a pragma gives another one, the unit is compiled again.
+BUSTER_WF_WARM_FE
+static void wf_hx_note_pragma_cold(WfEngine* eng, uint32_t code)
+{
+    const uint32_t op = code >> 16;
+    const uint8_t value = (code & 0xffffu) != 0xffffu ? (uint8_t)code : eng->hx_pack;
+    if ((code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u)
+    {
+        eng->hx_on = eng->hx->count != 0u;
+        if (eng->hx_on)
+        {
+            wf_fail_cold(eng, "a visibility for waiting declarations");
+        }
+    }
+    else if ((code & BUSTER_WF_PRAGMA_WEAK_BIT) == 0u && op <= 2u)
+    {
+        if (op == 1u)
+        {
+            eng->hx_packs[eng->hx_pack_n & 15u] = eng->hx_pack;
+            eng->hx_pack_n += 1u;
+            eng->hx_pack = value;
+        }
+        else if (op == 2u)
+        {
+            eng->hx_pack_n -= eng->hx_pack_n != 0u ? 1u : 0u;
+            eng->hx_pack = (code & 0xffffu) != 0xffffu ? value : eng->hx_packs[eng->hx_pack_n & 15u];
+        }
+        else
+        {
+            eng->hx_pack = value;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -479,16 +759,18 @@ static inline __attribute__((always_inline)) WfHxHead wf_hx_head(__m512i v, uint
     bool ok = bad == 0u;
     if (BUSTER_UNLIKELY(three != 0u) && ok)
     {
-        // The words that three in a row can be: `unsigned long int` and `long long int`, `unsigned long long`, `long unsigned int`.
+        // The words that three or four in a row can be: `unsigned long int` and `long long int`, `unsigned long long`, `long unsigned int`,
+        // `unsigned long long int`.
         const uint32_t at = (uint32_t)_tzcnt_u64(three) - 2u;
-        const uint64_t text = _pext_u64(~UINT64_C(0), UINT64_C(0xffffff)) & ((uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_maskz_compress_epi8((__mmask64)(UINT64_C(7) << at), v))));
+        const uint64_t some = word & ~_bzhi_u64(~UINT64_C(0), at);
+        const uint64_t text = (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_maskz_compress_epi8((__mmask64)some, v)));
         const uint32_t a = (uint32_t)(text & 0xffu);
         const uint32_t b = (uint32_t)((text >> 8) & 0xffu);
         const uint32_t c = (uint32_t)((text >> 16) & 0xffu);
         const bool sign = a == WF_TOK_KW_UNSIGNED || a == WF_TOK_KW_SIGNED;
-        ok = (three & (three - 1u)) == 0u &&
-             ((sign && (b == WF_TOK_KW_LONG || b == WF_TOK_KW_SHORT) && c == WF_TOK_KW_INT) || (sign && b == WF_TOK_KW_LONG && c == WF_TOK_KW_LONG) ||
-              (a == WF_TOK_KW_LONG && b == WF_TOK_KW_LONG && c == WF_TOK_KW_INT) || (a == WF_TOK_KW_LONG && b == WF_TOK_KW_UNSIGNED && c == WF_TOK_KW_INT));
+        ok = (text >> 24) == 0u ? ((sign && (b == WF_TOK_KW_LONG || b == WF_TOK_KW_SHORT) && c == WF_TOK_KW_INT) || (sign && b == WF_TOK_KW_LONG && c == WF_TOK_KW_LONG) ||
+                                   (a == WF_TOK_KW_LONG && b == WF_TOK_KW_LONG && c == WF_TOK_KW_INT) || (a == WF_TOK_KW_LONG && b == WF_TOK_KW_UNSIGNED && c == WF_TOK_KW_INT))
+                                : sign && b == WF_TOK_KW_LONG && c == WF_TOK_KW_LONG && (text >> 24) == WF_TOK_KW_INT;
     }
     WfHxHead head;
     head.name = ok ? (uint32_t)_tzcnt_u64(name) : 64u;
@@ -500,112 +782,179 @@ static inline __attribute__((always_inline)) WfHxHead wf_hx_head(__m512i v, uint
     return head;
 }
 
-// The place behind the bracket that closes the one at P, with the masks of the opening and the closing ones, or 64.
-static inline __attribute__((always_inline)) uint32_t wf_hx_group_end(uint64_t open, uint64_t close, uint32_t p)
-{
-    const uint64_t behind = ~_bzhi_u64(~UINT64_C(0), p + 1u);
-    uint64_t closes = close & behind;
-    const uint64_t opens = open & behind;
-    // The close that has as many closes before it as opens. Mostly it is the first one.
-    while (closes != 0u && __builtin_popcountll(opens & (_blsi_u64(closes) - 1u)) != __builtin_popcountll(close & behind & (_blsi_u64(closes) - 1u)))
-    {
-        closes &= closes - 1u;
-    }
-    return closes != 0u ? (uint32_t)_tzcnt_u64(closes) + 1u : 64u;
-}
-
-// ---------------------------------------------------------------------------
-// Behind the lexer
-// ---------------------------------------------------------------------------
-
-typedef struct WfHxMasks WfHxMasks;
-struct WfHxMasks
-{
-    uint64_t names;
-    uint64_t lparen;
-    uint64_t rparen;
-    uint64_t lbrace;
-    uint64_t rbrace;
-    uint64_t semi;
-};
-
-static inline __attribute__((always_inline)) WfHxMasks wf_hx_masks(const uint8_t* kinds, uint32_t n)
-{
-    const uint64_t in = n < 64u ? _bzhi_u64(~UINT64_C(0), n) : ~UINT64_C(0);
-    const __m512i v = _mm512_loadu_si512((const void*)kinds);
-    WfHxMasks m;
-    m.names = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_IDENT)) & in;
-    m.lparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)) & in;
-    m.rparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_RPAREN)) & in;
-    m.lbrace = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LBRACE)) & in;
-    m.rbrace = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_RBRACE)) & in;
-    m.semi = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_SEMI)) & in;
-    return m;
-}
-
 enum WfHxVerdict : uint32_t
 {
     WF_HX_WAITS,
     WF_HX_STAYS,   // it stays in the stream, and its brackets are its own
-    WF_HX_UNKNOWN, // nothing is known of the tokens from here on
-    WF_HX_PARTLY,  // its end isn't among the tokens
+    WF_HX_UNKNOWN, // its form and its end aren't known, or the end isn't among the tokens
 };
 
 // A declaration as the splitter found it.
 typedef struct WfHxFound WfHxFound;
 struct WfHxFound
 {
-    uint32_t end;    // the first token behind it
-    uint32_t name;   // the token of its name
-    uint32_t type;   // that of its type's name, or UINT32_MAX
-    uint32_t flags;  // BUSTER_WF_HX_IS_FUNCTION, BUSTER_WF_HX_IS_TYPE
+    uint32_t end;       // the first token behind it
+    bool function;
+    uint32_t notes;     // the names that it declares: their hashes and lengths
+    uint32_t hash[BUSTER_WF_HX_NAMES];
+    uint32_t len[BUSTER_WF_HX_NAMES];
+    uint32_t types;     // the identifiers that have to be typedefs' names here
+    uint32_t type[BUSTER_WF_HX_NAMES];
 };
 
-// Whether the tokens [at, end) behind a declarator stand for attributes that only advise, or for an assembler name. kinds has their kinds with the
-// keywords', and MAYBE those that may be macros.
-BUSTER_WF_WARM_FE
-static bool wf_hx_tail(WfEngine* eng, const uint8_t* kinds, const uint32_t* data, const uint8_t* lens, const WfHxMasks* m, uint64_t maybe, uint32_t at, uint32_t end, bool* renamed)
+// What is known of a text: a bit for the two places where it was read, and for what it is there.
+#define BUSTER_WF_HX_HEAD 1u     // it was read as what stands in front of a function's name
+#define BUSTER_WF_HX_PROTOTYPE 2u
+#define BUSTER_WF_HX_INLINE 4u   // ... and a body may follow
+#define BUSTER_WF_HX_BEHIND_CALL 8u // it was read as what stands behind the parameters
+#define BUSTER_WF_HX_TAIL 16u
+
+// The place of TEXT, of up to 64 bytes with zeros behind them, among those that were read.
+static inline __attribute__((always_inline)) uint32_t wf_hx_text_slot(__m512i text, uint32_t len)
 {
+    const __m512i a = _mm512_aesenc_epi128(text, _mm512_set1_epi64((long long)BUSTER_WF_HX_MULTIPLIER));
+    const __m256i b = _mm256_xor_si256(_mm512_castsi512_si256(a), _mm512_extracti64x4_epi64(a, 1));
+    const __m128i c = _mm_xor_si128(_mm256_castsi256_si128(b), _mm256_extracti128_si256(b, 1));
+    return ((uint32_t)_mm_cvtsi128_si32(_mm_aesenc_si128(c, c)) + len) & (BUSTER_WF_HX_TEXTS - 1u);
+}
+
+// What is known of the LEN bytes at TEXT, or 0.
+static inline __attribute__((always_inline)) uint32_t wf_hx_text_says(const WfHx* hx, const uint8_t* text, uint32_t len)
+{
+    const __m512i t = _mm512_maskz_loadu_epi8((__mmask64)_bzhi_u64(~UINT64_C(0), len < 64u ? len : 64u), (const void*)text);
+    const uint32_t slot = wf_hx_text_slot(t, len);
+    const bool same = (hx->text_len[slot] == len + 1u) & (_mm512_cmpneq_epi8_mask(t, _mm512_load_si512((const void*)hx->texts[slot])) == 0u);
+    return same ? hx->text_says[slot] : 0u;
+}
+
+BUSTER_WF_WARM_FE
+static void wf_hx_text_keep_cold(WfHx* hx, const uint8_t* text, uint32_t len, uint32_t says, uint64_t uses)
+{
+    if (len <= 64u)
+    {
+        const __m512i t = _mm512_maskz_loadu_epi8((__mmask64)_bzhi_u64(~UINT64_C(0), len), (const void*)text);
+        const uint32_t slot = wf_hx_text_slot(t, len);
+        const uint32_t known = wf_hx_text_says(hx, text, len);
+        hx->text_len[slot] = (uint8_t)(len + 1u);
+        hx->text_says[slot] = (uint8_t)(says | known);
+        hx->text_uses[slot] = uses | (known != 0u ? hx->text_uses[slot] : 0u);
+        _mm512_store_si512((void*)hx->texts[slot], t);
+    }
+}
+
+// Reads the tokens [0, NAME] of a declaration, up to its function's name.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static uint32_t wf_hx_learn_head_cold(WfEngine* eng, const uint8_t* raw, const uint32_t* data, const uint8_t* lens, uint32_t name, WfHxFound* found)
+{
+    WfHx* const hx = eng->hx;
     const uint8_t* const src = eng->src;
+    uint8_t kinds[128];
+    uint64_t uses = 0u;
+    uint64_t gone = 0u;
+    uint32_t says = BUSTER_WF_HX_HEAD;
+    const __m512i v = _mm512_loadu_si512((const void*)raw);
+    const uint64_t names = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_IDENT)) & _bzhi_u64(~UINT64_C(0), name);
+    _mm512_storeu_si512((void*)kinds, v);
+    memset(kinds + 64u, 0, 64u);
+    const uint64_t maybe = wf_hx_names(hx, src, data, lens, names, kinds);
     bool ok = true;
+    hx->stat_learned += 1u;
+    for (uint64_t m = names; m != 0u && ok; m &= m - 1u)
+    {
+        const uint32_t t = (uint32_t)_tzcnt_u64(m);
+        if (((maybe >> t) & 1u) != 0u)
+        {
+            const WfHxClass* const c = wf_hx_class(eng, data[t], lens[t]);
+            ok = c->kind <= WF_HX_GONE || (c->call && raw[t + 1u] != WF_TOK_LPAREN);
+            kinds[t] = c->kind == WF_HX_ONE ? c->token : kinds[t];
+            gone |= c->kind == WF_HX_GONE || c->kind == WF_HX_EMPTY ? UINT64_C(1) << t : 0u;
+            uses |= c->uses;
+        }
+        wf_hx_add_known(hx, wf_hx_key(src + data[t], lens[t]).hash);
+    }
+    if (ok)
+    {
+        const uint64_t keep = _bzhi_u64(~gone, name + 1u);
+        const uint32_t n = (uint32_t)__builtin_popcountll(keep);
+        const __m512i w = _mm512_maskz_compress_epi8((__mmask64)keep, _mm512_loadu_si512((const void*)kinds));
+        const WfHxHead head = wf_hx_head(w, n);
+        _mm512_storeu_si512((void*)kinds, w);
+        ok = head.name == n - 1u && !head.typedefs && wf_hx_neighbours(src, kinds, NULL, NULL, n);
+        says |= ok ? BUSTER_WF_HX_PROTOTYPE | (head.statics && head.inlines ? BUSTER_WF_HX_INLINE : 0u) : 0u;
+        if (ok && head.type < 64u)
+        {
+            const uint32_t t = (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << head.type, keep));
+            found->type[found->types] = wf_intern_one(eng, src + data[t], lens[t], NULL);
+            found->types += 1u;
+        }
+    }
+    wf_hx_text_keep_cold(hx, src + data[0], data[name] - data[0], says, uses);
+    return says;
+}
+
+// Reads the tokens [AT, END) between a function's parameters and its `;`: attributes that only advise.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static uint32_t wf_hx_learn_tail_cold(WfEngine* eng, const uint8_t* raw, const uint32_t* data, const uint8_t* lens, uint32_t at, uint32_t end)
+{
+    WfHx* const hx = eng->hx;
+    const uint8_t* const src = eng->src;
+    uint8_t kinds[128];
+    uint64_t uses = 0u;
+    const uint32_t start = data[at - 1u] + 1u;
+    const uint64_t in = _bzhi_u64(~UINT64_C(0), end) & ~_bzhi_u64(~UINT64_C(0), at);
+    const __m512i v = _mm512_loadu_si512((const void*)raw);
+    const uint64_t names = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_IDENT)) & in;
+    const uint64_t lparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)) & in;
+    const uint64_t rparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_RPAREN)) & in;
+    _mm512_storeu_si512((void*)kinds, v);
+    memset(kinds + 64u, 0, 64u);
+    const uint64_t maybe = wf_hx_names(hx, src, data, lens, names, kinds);
+    bool ok = true;
+    hx->stat_learned += 1u;
     while (at < end && ok)
     {
-        const uint8_t kind = kinds[at];
-        const WfHxClass* const c = ((maybe >> at) & 1u) != 0u ? wf_hx_class(eng, src + data[at], lens[at]) : NULL;
+        const WfHxClass* const c = ((maybe >> at) & 1u) != 0u ? wf_hx_class(eng, data[at], lens[at]) : NULL;
+        const uint8_t kind = c != NULL && c->kind == WF_HX_ONE ? c->token : kinds[at];
         const bool call = c != NULL && c->kind == WF_HX_CALL;
+        const uint32_t commas_of = call ? c->commas : 0u;
+        const bool more = call && c->more;
+        uses |= c != NULL ? c->uses : 0u;
+        if (raw[at] == WF_TOK_IDENT)
+        {
+            wf_hx_add_known(hx, wf_hx_key(src + data[at], lens[at]).hash);
+        }
         if (c != NULL && (c->kind == WF_HX_GONE || c->kind == WF_HX_EMPTY))
         {
             at += 1u;
         }
-        else if ((call || kind == WF_TOK_KW_ATTRIBUTE || kind == WF_TOK_KW_ASM) && kinds[at + 1u] == WF_TOK_LPAREN && (c == NULL || call))
+        else if ((call || kind == WF_TOK_KW_ATTRIBUTE) && raw[at + 1u] == WF_TOK_LPAREN)
         {
-            const uint32_t e = wf_hx_group_end(m->lparen, m->rparen, at + 1u);
-            ok = e <= end;
+            const uint32_t e = wf_hx_group_end(lparen, rparen, at + 1u);
             uint32_t commas = 0u;
             uint32_t depth = 0u;
+            ok = e <= end;
             for (uint32_t i = at + 1u; i < e && ok; i += 1u)
             {
-                const uint8_t k = kinds[i];
+                uint8_t k = kinds[i];
+                if (((maybe >> i) & 1u) != 0u)
+                {
+                    const WfHxClass* const inner = wf_hx_class(eng, data[i], lens[i]);
+                    ok = inner->kind == WF_HX_NAME || inner->kind == WF_HX_ONE;
+                    k = inner->kind == WF_HX_ONE ? inner->token : k;
+                    uses |= inner->uses;
+                }
                 depth += k == WF_TOK_LPAREN ? 1u : (k == WF_TOK_RPAREN ? UINT32_MAX : 0u);
                 commas += k == WF_TOK_COMMA && depth == 1u ? 1u : 0u;
-                ok = k == WF_TOK_LPAREN || k == WF_TOK_RPAREN || k == WF_TOK_COMMA || k == WF_TOK_INT || k == WF_TOK_STR || k == WF_TOK_IDENT || k == WF_TOK_KW_CONST;
+                ok = ok && (k == WF_TOK_LPAREN || k == WF_TOK_RPAREN || k == WF_TOK_COMMA || k == WF_TOK_INT || k == WF_TOK_STR || k == WF_TOK_IDENT || k == WF_TOK_KW_CONST);
                 if (k == WF_TOK_IDENT && ok)
                 {
                     const uint32_t acts = call ? (uint32_t)WF_ATTR_NONE : wf_attr_kind(src + data[i], lens[i]);
-                    ok = (((maybe >> i) & 1u) == 0u || wf_hx_class(eng, src + data[i], lens[i])->kind == WF_HX_NAME) &&
-                         (acts == WF_ATTR_NONE || acts == WF_ATTR_ALWAYS_INLINE || acts == WF_ATTR_NORETURN) && kind != WF_TOK_KW_ASM;
+                    ok = acts == WF_ATTR_NONE || acts == WF_ATTR_ALWAYS_INLINE || acts == WF_ATTR_NORETURN;
+                    wf_hx_add_known(hx, wf_hx_key(src + data[i], lens[i]).hash);
                 }
             }
-            if (call && ok)
-            {
-                // The arguments go where the stand-in went. Only their number has to be right.
-                ok = commas == c->commas || (c->more && commas > c->commas);
-            }
-            else if (kind == WF_TOK_KW_ATTRIBUTE)
-            {
-                ok = ok && kinds[at + 2u] == WF_TOK_LPAREN && kinds[e - 2u] == WF_TOK_RPAREN;
-            }
-            *renamed = *renamed || kind == WF_TOK_KW_ASM;
+            // A macro's arguments go where the stand-ins went. Only their number has to be right.
+            ok = ok && (call ? commas == commas_of || (more && commas > commas_of) : raw[at + 2u] == WF_TOK_LPAREN && raw[e - 2u] == WF_TOK_RPAREN);
             at = e;
         }
         else
@@ -613,190 +962,581 @@ static bool wf_hx_tail(WfEngine* eng, const uint8_t* kinds, const uint32_t* data
             ok = false;
         }
     }
-    return ok;
+    const uint32_t says = BUSTER_WF_HX_BEHIND_CALL | (ok ? BUSTER_WF_HX_TAIL : 0u);
+    wf_hx_text_keep_cold(hx, src + start, data[end] - start, says, uses);
+    return says;
 }
 
-// The kinds of the names [at, n) go to KINDS. False when one of them is a macro that isn't one plain token. Those that are nothing get the kind 0.
-static inline __attribute__((always_inline)) bool wf_hx_plain_names(WfEngine* eng, const uint8_t* raw, const uint32_t* data, const uint8_t* lens, uint64_t maybe, uint8_t* kinds, uint64_t* gone)
+// Whether the call of a macro at token T, before END, gives COMMAS + 1 arguments that an expression can hold.
+BUSTER_WF_WARM_FE
+static bool wf_hx_call_fits_cold(const uint8_t* raw, uint32_t t, uint32_t end, uint32_t commas)
+{
+    uint32_t depth = 0u;
+    uint32_t p = t + 1u;
+    bool ok = p < end && raw[p] == WF_TOK_LPAREN && raw[p + 1u] != WF_TOK_RPAREN;
+    do
+    {
+        const uint8_t k = raw[p];
+        depth += k == WF_TOK_LPAREN ? 1u : (k == WF_TOK_RPAREN ? UINT32_MAX : 0u);
+        commas -= k == WF_TOK_COMMA && depth == 1u ? 1u : 0u;
+        ok = ok && k != WF_TOK_LBRACE && k != WF_TOK_RBRACE && k != WF_TOK_SEMI;
+        p += 1u;
+    }
+    while (ok && depth != 0u && p < end);
+    return ok && depth == 0u && commas == 0u;
+}
+
+// The names MAYBE among the tokens from C on, of the parameters or the body before token END, may be macros. Writes the kinds of those that stand for
+// one token. False when one of them stands for more, other than an expression.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static bool wf_hx_resolve_cold(WfEngine* eng, const uint8_t* raw, const uint32_t* data, const uint8_t* lens, uint64_t maybe, uint32_t c, uint32_t end, uint8_t* kinds)
 {
     bool ok = true;
-    while (BUSTER_UNLIKELY(maybe != 0u) && ok)
+    while (maybe != 0u && ok)
     {
-        const uint32_t t = (uint32_t)_tzcnt_u64(maybe);
+        const uint32_t t = c + (uint32_t)_tzcnt_u64(maybe);
         maybe &= maybe - 1u;
-        const WfHxClass* const c = wf_hx_class(eng, eng->src + data[t], lens[t]);
-        ok = c->kind <= WF_HX_ONE || (c->call && raw[t + 1u] != WF_TOK_LPAREN);
-        kinds[t] = c->kind == WF_HX_ONE ? c->token : kinds[t];
-        *gone |= c->kind == WF_HX_GONE || c->kind == WF_HX_EMPTY ? UINT64_C(1) << t : 0u;
+        const WfHxClass* const s = wf_hx_class(eng, data[t], lens[t]);
+        ok = s->kind <= WF_HX_ONE || (s->call && raw[t + 1u] != WF_TOK_LPAREN) || (s->kind == WF_HX_EXPR && wf_hx_call_fits_cold(raw, t, end, s->commas));
+        kinds[t] = s->kind == WF_HX_ONE ? s->token : kinds[t];
     }
     return ok;
 }
 
-// Whether no neighbours among the N tokens of V are a pair that no program holds. *before is wf_pair_scan's.
-static inline __attribute__((always_inline)) bool wf_hx_pairs(__m512i v, __m512i next, uint32_t n, uint64_t* before)
+// Whether the tokens [FROM, END) of a declaration, from its name or its parameters' `(` on, pass what is asked of a function that is never used. The first
+// one has to stand for itself.
+static inline __attribute__((always_inline)) bool wf_hx_inside(WfEngine* eng, const uint8_t* raw, const uint32_t* data, const uint8_t* lens, uint32_t from, uint32_t end)
 {
-    return (wf_pair_scan(v, next, before) & _bzhi_u64(~UINT64_C(0), n)) == 0u;
+    const uint8_t* const src = eng->src;
+    uint8_t kinds[BUSTER_WF_HX_ITEM_TOKENS + 256u];
+    bool ok = true;
+    uint32_t c = from;
+    do
+    {
+        const uint32_t left = end - c;
+        const __m512i v = _mm512_loadu_si512((const void*)(raw + c));
+        const uint64_t names = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_IDENT)) & _bzhi_u64(~UINT64_C(0), left < 64u ? left : 64u);
+        _mm512_storeu_si512((void*)(kinds + c), v);
+        const uint64_t maybe = wf_hx_names(eng->hx, src, data + c, lens + c, names, kinds + c);
+        if (BUSTER_UNLIKELY(maybe != 0u))
+        {
+            ok = ok && wf_hx_resolve_cold(eng, raw, data, lens, maybe, c, end, kinds) && (c != from || (maybe & 1u) == 0u || wf_hx_class(eng, data[from], lens[from])->kind == WF_HX_NAME);
+        }
+        c += 64u;
+    }
+    while (c < end);
+    return ok && kinds[from] == raw[from] && wf_hx_nested(kinds + from, end - from) && wf_hx_neighbours(src, kinds + from, data + from, lens + from, end - from);
 }
 
-// Reads the declaration that starts at token I of COUNT: a prototype, an inline function, a typedef or an `extern` object.
+// The place behind the `}` that closes the `{` at token AT, or 0 when it isn't among the LEFT tokens or too far away.
+static inline __attribute__((always_inline)) uint32_t wf_hx_body_end(const uint8_t* raw, uint32_t at, uint32_t left)
+{
+    const uint32_t most = left < BUSTER_WF_HX_ITEM_TOKENS ? left : BUSTER_WF_HX_ITEM_TOKENS;
+    uint32_t depth = 0u;
+    uint32_t end = 0u;
+    for (uint32_t t = at; t < most && end == 0u; t += 64u)
+    {
+        const __m512i v = _mm512_loadu_si512((const void*)(raw + t));
+        const uint64_t in = _bzhi_u64(~UINT64_C(0), most - t < 64u ? most - t : 64u);
+        const uint64_t opens = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LBRACE)) & in;
+        uint64_t closes = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_RBRACE)) & in;
+        uint32_t passed = 0u;
+        while (closes != 0u && end == 0u)
+        {
+            const uint32_t p = (uint32_t)_tzcnt_u64(closes);
+            passed += 1u;
+            end = depth + (uint32_t)__builtin_popcountll(_bzhi_u64(opens, p)) == passed ? t + p + 1u : 0u;
+            closes &= closes - 1u;
+        }
+        depth += (uint32_t)__builtin_popcountll(opens) - passed;
+    }
+    return end;
+}
+
+// ---------------------------------------------------------------------------
+// Calls of macros that stand for declarations
+// ---------------------------------------------------------------------------
+
+// `M (a,, (int __x)) __wur;` as its tokens say.
+typedef struct WfHxCall WfHxCall;
+struct WfHxCall
+{
+    uint32_t args;
+    uint32_t close; // the first token behind the `)`
+    uint32_t stop;  // the `;`
+    uint8_t kind[BUSTER_WF_HX_ARGS];
+    uint8_t from[BUSTER_WF_HX_ARGS];
+    uint8_t to[BUSTER_WF_HX_ARGS];
+};
+
+// Splits the call that starts with token 0. False when its end isn't among the first 64 of the LEFT tokens, or it has too many arguments.
+static inline __attribute__((always_inline)) bool wf_hx_split_call(const uint8_t* raw, uint32_t left, WfHxCall* call)
+{
+    const uint64_t in = _bzhi_u64(~UINT64_C(0), left < 64u ? left : 64u);
+    const __m512i v = _mm512_loadu_si512((const void*)raw);
+    const uint64_t lparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)) & in;
+    const uint64_t rparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_RPAREN)) & in;
+    const uint64_t semi = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_SEMI)) & in;
+    const uint64_t comma = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_COMMA)) & in;
+    const uint32_t close = wf_hx_group_end(lparen, rparen, 1u);
+    const uint32_t stop = close < 64u ? (uint32_t)_tzcnt_u64(semi & ~_bzhi_u64(~UINT64_C(0), close)) : 64u;
+    bool ok = stop < 64u && (semi & _bzhi_u64(~UINT64_C(0), close)) == 0u;
+    call->args = 0u;
+    call->close = close;
+    call->stop = stop;
+    if (ok)
+    {
+        uint64_t groups = lparen & _bzhi_u64(~UINT64_C(0), close) & ~UINT64_C(3);
+        uint64_t inner = 0u;
+        while (groups != 0u)
+        {
+            const uint32_t p = (uint32_t)_tzcnt_u64(groups);
+            const uint64_t group = _bzhi_u64(~UINT64_C(0), wf_hx_group_end(lparen, rparen, p)) & ~_bzhi_u64(~UINT64_C(0), p);
+            inner |= group;
+            groups &= ~group;
+        }
+        uint64_t ends = (comma & _bzhi_u64(~UINT64_C(0), close - 1u) & ~inner) | (UINT64_C(1) << (close - 1u));
+        uint32_t from = 2u;
+        ok = (uint32_t)__builtin_popcountll(ends) <= BUSTER_WF_HX_ARGS;
+        for (uint32_t a = 0u; ends != 0u && ok; a += 1u)
+        {
+            const uint32_t to = (uint32_t)_tzcnt_u64(ends);
+            ends &= ends - 1u;
+            const bool group = to > from && raw[from] == WF_TOK_LPAREN && wf_hx_group_end(lparen, rparen, from) == to;
+            const uint32_t kind = group ? WF_HX_ARG_GROUP : (to == from + 1u && raw[from] == WF_TOK_IDENT ? WF_HX_ARG_NAME : WF_HX_ARG_TEXT);
+            call->kind[a] = (uint8_t)(to == from ? WF_HX_ARG_NONE : kind);
+            call->from[a] = (uint8_t)from;
+            call->to[a] = (uint8_t)to;
+            call->args = a + 1u;
+            from = to + 1u;
+        }
+    }
+    return ok;
+}
+
+// The text of an argument, or of what stands between the call and its `;`.
+static inline uint32_t wf_hx_text_end(const uint32_t* data, const uint8_t* lens, uint32_t token)
+{
+    return data[token] + lens[token];
+}
+
+// Whether the tokens' call is one like F's.
+static inline __attribute__((always_inline)) bool wf_hx_form_fits(const WfEngine* eng, const WfHxForm* f, const WfHxCall* call, const uint32_t* data, const uint8_t* lens)
+{
+    const uint8_t* const src = eng->src;
+    const uint32_t tail = data[call->close - 1u] + 1u;
+    bool ok = f->args == call->args && f->len == lens[0] && wf_eq_bytes(src + f->at, src + data[0], f->len) && f->tail_len == data[call->stop] - tail &&
+              wf_eq_bytes(src + f->tail_at, src + tail, f->tail_len);
+    for (uint32_t a = 0u; a < f->args && ok; a += 1u)
+    {
+        ok = f->arg_kind[a] == call->kind[a];
+        if (f->arg_kind[a] == WF_HX_ARG_TEXT)
+        {
+            const uint32_t at = data[call->from[a]];
+            ok = call->kind[a] != WF_HX_ARG_NONE && f->arg_len[a] == wf_hx_text_end(data, lens, call->to[a] - 1u) - at && wf_eq_bytes(src + f->arg_at[a], src + at, f->arg_len[a]);
+        }
+    }
+    return ok;
+}
+
+// Whether the name at token T is no keyword and no macro's.
+static inline bool wf_hx_is_plain(WfEngine* eng, const uint32_t* data, const uint8_t* lens, uint32_t t)
+{
+    uint8_t kind = WF_TOK_IDENT;
+    const uint64_t maybe = wf_hx_names(eng->hx, eng->src, data + t, lens + t, 1u, &kind);
+    return kind == WF_TOK_IDENT && (maybe == 0u || wf_hx_class(eng, data[t], lens[t])->kind == WF_HX_NAME);
+}
+
+// Puts N's name for the argument of LEN bytes at ARG to OUT, which has room for 80 bytes. Returns its length.
+static inline __attribute__((always_inline)) uint32_t wf_hx_make_name(const WfHxName* n, const uint8_t* arg, uint32_t len, uint8_t* out)
+{
+    _mm_storeu_si128((__m128i*)out, _mm_loadu_si128((const __m128i*)n->before));
+    _mm256_storeu_si256((__m256i*)(out + n->before_len), _mm256_loadu_si256((const __m256i*)arg));
+    _mm_storeu_si128((__m128i*)(out + n->before_len + len), _mm_loadu_si128((const __m128i*)n->behind));
+    return n->before_len + len + n->behind_len;
+}
+
+// Whether NAME is a macro that stands for nothing.
+BUSTER_WF_WARM_FE
+static bool wf_hx_is_empty_cold(WfEngine* eng, const uint8_t* name, uint32_t len)
+{
+    uint32_t hash = 0u;
+    const uint32_t id = wf_lookup_ident_claim_src(eng, name, len, &hash);
+    return id != 0u && wf_hx_is_macro(eng, id) && eng->macros[wf_mid_of(eng, id)].mac_kind == WF_MAC_EMPTY;
+}
+
+// Splits the name of identifier ID, which was pasted of a stand-in, at that. False when it has none, or two.
+BUSTER_WF_WARM_FE
+static bool wf_hx_split_name_cold(const WfEngine* eng, uint32_t id, WfHxName* n)
+{
+    const uint8_t* const name = wf_ident_ptr(eng, id);
+    const uint32_t len = eng->ident_str_len[id];
+    uint32_t at = 0u;
+    while (at < len && name[at] != BUSTER_WF_HX_STAND_IN)
+    {
+        at += 1u;
+    }
+    const uint32_t behind = at + 2u;
+    bool ok = behind <= len && at <= BUSTER_WF_HX_AFFIX && len - behind <= BUSTER_WF_HX_AFFIX;
+    for (uint32_t i = behind; i < len && ok; i += 1u)
+    {
+        ok = name[i] != BUSTER_WF_HX_STAND_IN;
+    }
+    memset(n, 0, sizeof(*n));
+    if (ok)
+    {
+        n->before_len = (uint8_t)at;
+        n->behind_len = (uint8_t)(len - behind);
+        n->arg = (uint8_t)(name[at + 1u] - BUSTER_WF_HX_STAND_IN - 1u);
+        memcpy(n->before, name, at);
+        memcpy(n->behind, name + behind, len - behind);
+    }
+    return ok;
+}
+
+// Reads the N tokens that a call and what stands behind it stand for, up to its `;`. ids has the identifiers of F's names. Returns the number of the
+// argument that has to be the same text each time, or BUSTER_WF_HX_ARGS. Without a name in F the call stays.
+BUSTER_WF_WARM_FE
+static uint32_t wf_hx_read_form_cold(WfEngine* eng, WfHxForm* f, uint32_t* ids, const WfPpTok* toks, uint32_t n, WfHxFound* found)
+{
+    const WfHx* const hx = eng->hx;
+    uint8_t kinds[512 + 128];
+    uint32_t text = BUSTER_WF_HX_ARGS;
+    uint32_t declared = 0u;
+    bool ok = n != 0u && n <= 512u;
+    memset(kinds, 0, sizeof(kinds));
+    for (uint32_t i = 0u; i < n && ok; i += 1u)
+    {
+        kinds[i] = toks[i].kind;
+        const uint32_t a = kinds[i] == WF_TOK_IDENT ? toks[i].data - hx->stand_ins : BUSTER_WF_HX_ARGS;
+        // A list of parameters stands behind a name, in parentheses. An argument that goes elsewhere is a text.
+        if (a < BUSTER_WF_HX_ARGS && f->arg_kind[a] == WF_HX_ARG_GROUP)
+        {
+            text = !(i >= 2u && toks[i - 2u].kind == WF_TOK_IDENT && toks[i - 1u].kind == WF_TOK_LPAREN && toks[i + 1u].kind == WF_TOK_RPAREN) ? a : text;
+        }
+    }
+    uint32_t t = 0u;
+    while (t < n && ok && text == BUSTER_WF_HX_ARGS)
+    {
+        uint32_t p = t;
+        while (p < n && kinds[p] != WF_TOK_LPAREN && kinds[p] != WF_TOK_SEMI)
+        {
+            p += 1u;
+        }
+        ok = p < n && kinds[p] == WF_TOK_LPAREN && p - t >= 2u && p - t <= 64u;
+        uint32_t e = p;
+        uint32_t depth = 0u;
+        do
+        {
+            depth += kinds[e] == WF_TOK_LPAREN ? 1u : (kinds[e] == WF_TOK_RPAREN ? UINT32_MAX : 0u);
+            e += 1u;
+        }
+        while (ok && depth != 0u && e < n);
+        uint32_t q = e;
+        while (q < n && kinds[q] != WF_TOK_SEMI)
+        {
+            q += 1u;
+        }
+        ok = ok && depth == 0u && q < n;
+        if (ok)
+        {
+            const uint32_t words = p - t;
+            const WfHxHead head = wf_hx_head(_mm512_maskz_loadu_epi8((__mmask64)_bzhi_u64(~UINT64_C(0), words), (const void*)(kinds + t)), words);
+            uint32_t name = 0u;
+            while (name < f->names && (f->name[name].made == WF_HX_MADE_EMPTY || ids[name] != toks[p - 1u].data))
+            {
+                name += 1u;
+            }
+            ok = head.name == words - 1u && !head.typedefs && name < f->names && found->types < BUSTER_WF_HX_NAMES && wf_hx_neighbours(eng->src, kinds + t, NULL, NULL, words) &&
+                 wf_hx_nested(kinds + p, e - p) && wf_hx_neighbours(eng->src, kinds + p, NULL, NULL, e - p) && wf_hx_only_attributes_cold(eng, toks + e, q - e);
+            if (ok)
+            {
+                f->name[name].made = WF_HX_MADE_DECLARED;
+                declared += 1u;
+                if (head.type < 64u)
+                {
+                    const uint32_t type = toks[t + head.type].data;
+                    text = wf_hx_is_stand_in(hx, type) ? type - hx->stand_ins : text;
+                    found->type[found->types] = type;
+                    found->types += 1u;
+                }
+            }
+        }
+        t = q + 1u;
+    }
+    f->names = ok && declared != 0u ? f->names : 0u;
+    return ok ? text : BUSTER_WF_HX_ARGS;
+}
+
+// Finds out what a call like the one at token 0 stands for, by expanding it with stand-ins for its names and lists of parameters.
 BUSTER_WF_WARM_FE __attribute__((noinline))
-static enum WfHxVerdict wf_hx_declaration(WfEngine* eng, const uint8_t* all_kinds, const uint32_t* all_data, const uint8_t* all_lens, uint32_t i, uint32_t count, WfHxFound* found)
+static WfHxForm* wf_hx_learn_form_cold(WfEngine* eng, const uint32_t* data, const uint8_t* lens, const WfHxCall* call, uint64_t key, WfHxFound* found)
+{
+    WfHx* const hx = eng->hx;
+    const uint8_t* const src = eng->src;
+    const uint32_t tail = data[call->close - 1u] + 1u;
+    WfHxForm f = { .at = data[0], .len = lens[0], .args = call->args, .tail_at = tail, .tail_len = data[call->stop] - tail };
+    uint32_t hash = 0u;
+    uint32_t text = BUSTER_WF_HX_ARGS;
+    const uint32_t id = wf_lookup_ident_claim_src(eng, src + data[0], lens[0], &hash);
+    bool ok = id != 0u && wf_hx_is_macro(eng, id) && wf_hx_uses_cold(eng, id, &f.uses) && eng->macros[wf_mid_of(eng, id)].mac_kind == WF_MAC_FUNC;
+    hx->stat_learned += 1u;
+    for (uint32_t a = 0u; a < f.args; a += 1u)
+    {
+        const uint32_t from = call->from[a];
+        const bool none = call->kind[a] == WF_HX_ARG_NONE;
+        f.arg_kind[a] = call->kind[a] == WF_HX_ARG_NAME && !wf_hx_is_plain(eng, data, lens, from) ? (uint8_t)WF_HX_ARG_TEXT : call->kind[a];
+        f.arg_at[a] = none ? 0u : data[from];
+        f.arg_len[a] = none ? 0u : wf_hx_text_end(data, lens, call->to[a] - 1u) - data[from];
+    }
+    do
+    {
+        WfPpTok in[256];
+        WfPpTok out[512];
+        uint32_t ids[BUSTER_WF_HX_NAMES] = { 0 };
+        uint32_t n = 2u;
+        if (text < BUSTER_WF_HX_ARGS)
+        {
+            f.arg_kind[text] = WF_HX_ARG_TEXT;
+            text = BUSTER_WF_HX_ARGS;
+        }
+        f.names = 0u;
+        found->types = 0u;
+        in[0] = (WfPpTok){ .kind = WF_TOK_MACRO_IDENT, .data = id };
+        in[1] = (WfPpTok){ .kind = WF_TOK_LPAREN, .len = 1u };
+        for (uint32_t a = 0u; a <= f.args && ok; a += 1u)
+        {
+            // The last round is for what stands behind the call.
+            const bool last = a == f.args;
+            const uint32_t kind = last ? (uint32_t)WF_HX_ARG_TEXT : f.arg_kind[a];
+            if (a != 0u)
+            {
+                in[n++] = (WfPpTok){ .kind = last ? WF_TOK_RPAREN : WF_TOK_COMMA, .len = 1u };
+            }
+            if (kind == WF_HX_ARG_NAME)
+            {
+                in[n++] = (WfPpTok){ .kind = WF_TOK_IDENT, .data = wf_hx_stand_in_cold(eng, a) };
+            }
+            else if (kind == WF_HX_ARG_GROUP)
+            {
+                in[n++] = (WfPpTok){ .kind = WF_TOK_LPAREN, .len = 1u };
+                in[n++] = (WfPpTok){ .kind = WF_TOK_IDENT, .data = wf_hx_stand_in_cold(eng, a) };
+                in[n++] = (WfPpTok){ .kind = WF_TOK_RPAREN, .len = 1u };
+            }
+            else if (kind == WF_HX_ARG_TEXT && (last ? f.tail_len : f.arg_len[a]) != 0u)
+            {
+                const uint32_t at = last ? f.tail_at : f.arg_at[a];
+                const uint32_t room = 200u - n;
+                const uint32_t some = wf_pp_lex_buffer_cold(eng, src + at, last ? f.tail_len : f.arg_len[a], at, false, in + n, room);
+                ok = some < room && !eng->failed;
+                for (uint32_t i = 0u; i < some && ok; i += 1u)
+                {
+                    const uint8_t k = in[n + i].kind;
+                    ok = k != WF_TOK_IDENT && k != WF_TOK_MACRO_IDENT ? k <= WF_TOK_KW_LAST : wf_hx_uses_cold(eng, in[n + i].data, &f.uses);
+                }
+                n += some;
+            }
+            ok = ok && n < 180u;
+        }
+        (void)wf_hx_stand_in_cold(eng, 0u);
+        in[n++] = (WfPpTok){ .kind = WF_TOK_SEMI, .len = 1u };
+        uint32_t count = ok ? wf_hx_expand_cold(eng, in, n, out, 500u) : UINT32_MAX;
+        ok = count != UINT32_MAX;
+        // The names that it makes: of a stand-in alone, and those that it pastes.
+        const uint32_t pasted = ok ? hx->pasted_count : 0u;
+        for (uint32_t i = 0u; i < f.args + pasted && ok; i += 1u)
+        {
+            const uint32_t made = i < f.args ? hx->stand_ins + i : hx->pasted[i - f.args];
+            uint32_t same = 0u;
+            while (same < f.names && ids[same] != made)
+            {
+                same += 1u;
+            }
+            if ((i >= f.args || f.arg_kind[i] == WF_HX_ARG_NAME) && same == f.names)
+            {
+                WfHxName name;
+                const bool split = wf_hx_split_name_cold(eng, made, &name);
+                if (split && f.names < BUSTER_WF_HX_NAMES && f.arg_kind[name.arg] == WF_HX_ARG_NAME && f.arg_len[name.arg] <= 32u)
+                {
+                    // Of this call's argument it may make a macro's name, like the __DECL_SIMD_acos of <math.h>.
+                    uint8_t real[96] = { 0 };
+                    const uint32_t len = wf_hx_make_name(&name, src + f.arg_at[name.arg], f.arg_len[name.arg], real + 8u);
+                    const WfHxKey k = wf_hx_key(real + 8u, len);
+                    name.made = WF_HX_MADE_PLAIN;
+                    if (wf_hx_filter_has(hx, k.hash))
+                    {
+                        name.made = wf_hx_is_empty_cold(eng, real + 8u, len) ? (uint8_t)WF_HX_MADE_EMPTY : name.made;
+                    }
+                    ids[f.names] = made;
+                    f.name[f.names] = name;
+                    f.names += 1u;
+                }
+                else
+                {
+                    ok = !split && memchr(wf_ident_ptr(eng, made), BUSTER_WF_HX_STAND_IN, eng->ident_str_len[made]) == NULL && wf_hx_uses_cold(eng, made, &f.uses);
+                }
+            }
+        }
+        // What is a macro that stands for nothing isn't there.
+        uint32_t w = 0u;
+        for (uint32_t i = 0u; i < count && ok; i += 1u)
+        {
+            bool gone = false;
+            for (uint32_t k = 0u; k < f.names && out[i].kind == WF_TOK_IDENT; k += 1u)
+            {
+                gone = gone || (ids[k] == out[i].data && f.name[k].made == WF_HX_MADE_EMPTY);
+            }
+            out[w] = out[i];
+            w += gone ? 0u : 1u;
+        }
+        out[w] = (WfPpTok){ .kind = 0u };
+        text = ok ? wf_hx_read_form_cold(eng, &f, ids, out, w, found) : BUSTER_WF_HX_ARGS;
+        f.names = ok ? f.names : 0u;
+    }
+    while (text < BUSTER_WF_HX_ARGS && !eng->failed);
+    uint32_t slot = 0u;
+    while (slot < hx->form_count && hx->form_key[slot] != 0u)
+    {
+        slot += 1u;
+    }
+    if (slot == hx->form_count)
+    {
+        slot = hx->form_count < BUSTER_WF_HX_FORMS ? slot : hx->stat_learned & (BUSTER_WF_HX_FORMS - 1u);
+        hx->form_count += hx->form_count < BUSTER_WF_HX_FORMS ? 1u : 0u;
+    }
+    hx->forms[slot] = f;
+    hx->form_key[slot] = key;
+    found->types = f.names != 0u ? found->types : 0u;
+    return &hx->forms[slot];
+}
+
+// Reads a declaration that is the call of a macro, `__MATHCALL (acos,, (_Mdouble_ __x));`.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static enum WfHxVerdict wf_hx_call(WfEngine* eng, const uint8_t* raw, const uint32_t* data, const uint8_t* lens, uint32_t left, WfHxFound* found)
+{
+    WfHx* const hx = eng->hx;
+    const uint8_t* const src = eng->src;
+    enum WfHxVerdict verdict = WF_HX_UNKNOWN;
+    WfHxCall call;
+    const WfHxKey key = wf_hx_key(src + data[0], lens[0]);
+    if (wf_hx_filter_has(hx, key.hash) && wf_hx_split_call(raw, left, &call))
+    {
+        const __m512i v = _mm512_set1_epi64((long long)key.key);
+        const WfHxForm* f = NULL;
+        for (uint32_t i = 0u; i < hx->form_count && f == NULL; i += 8u)
+        {
+            for (uint32_t m = _mm512_cmpeq_epi64_mask(_mm512_load_si512((const void*)(hx->form_key + i)), v); m != 0u && f == NULL; m &= m - 1u)
+            {
+                const WfHxForm* const some = &hx->forms[i + _tzcnt_u32(m)];
+                f = wf_hx_form_fits(eng, some, &call, data, lens) ? some : NULL;
+            }
+        }
+        f = f != NULL ? f : wf_hx_learn_form_cold(eng, data, lens, &call, key.key, found);
+        bool ok = f->names != 0u && !eng->failed;
+        for (uint32_t a = 0u; a < f->args && ok; a += 1u)
+        {
+            const uint32_t from = call.from[a];
+            ok = f->arg_kind[a] == WF_HX_ARG_NAME ? lens[from] <= 32u && wf_hx_is_plain(eng, data, lens, from) : ok;
+            ok = f->arg_kind[a] == WF_HX_ARG_GROUP ? wf_hx_inside(eng, raw, data, lens, from, call.to[a]) : ok;
+        }
+        for (uint32_t i = 0u; i < f->names && ok; i += 1u)
+        {
+            const WfHxName* const n = &f->name[i];
+            const uint32_t arg = call.from[n->arg];
+            uint8_t name[96];
+            _mm_storeu_si128((__m128i*)name, _mm_setzero_si128());
+            const uint32_t len = wf_hx_make_name(n, src + data[arg], lens[arg], name + 8u);
+            const WfHxKey k = wf_hx_key(name + 8u, len);
+            wf_hx_add_known(hx, k.hash);
+            if (n->made == WF_HX_MADE_EMPTY)
+            {
+                ok = wf_hx_is_empty_cold(eng, name + 8u, len);
+            }
+            else
+            {
+                ok = !wf_hx_filter_has(hx, k.hash);
+                if (n->made == WF_HX_MADE_DECLARED && ok)
+                {
+                    ok = wf_hx_is_new(eng, name + 8u, len, &found->hash[found->notes]);
+                    found->len[found->notes] = len;
+                    found->notes += 1u;
+                }
+            }
+#ifdef WF_HX_DEBUG
+            if (!ok) { fprintf(stderr, "HXN %.*s made %u filter %d\n", (int)len, (const char*)name + 8, n->made, wf_hx_filter_has(hx, k.hash)); }
+#endif
+        }
+#ifdef WF_HX_DEBUG
+        fprintf(stderr, "HXF %.*s names %u ok %d", (int)(data[call.stop] - data[0]), (const char*)src + data[0], f->names, ok);
+        for (uint32_t i = 0u; i < f->names; i += 1u) { fprintf(stderr, " [%.*s|%u|%.*s %u]", f->name[i].before_len, (const char*)f->name[i].before, f->name[i].arg, f->name[i].behind_len, (const char*)f->name[i].behind, f->name[i].made); }
+        fprintf(stderr, " .\n");
+#endif
+        found->end = call.stop + 1u;
+        verdict = ok ? WF_HX_WAITS : WF_HX_STAYS;
+    }
+    return verdict;
+}
+
+// ---------------------------------------------------------------------------
+// Behind the lexer
+// ---------------------------------------------------------------------------
+
+// Reads the declaration that starts at token 0 of LEFT: a prototype, an inline function, or a macro's call.
+BUSTER_WF_WARM_FE __attribute__((noinline))
+static enum WfHxVerdict wf_hx_declaration(WfEngine* eng, const uint8_t* raw, const uint32_t* data, const uint8_t* lens, uint32_t left, WfHxFound* found)
 {
     const WfHx* const hx = eng->hx;
     const uint8_t* const src = eng->src;
-    const uint8_t* const raw = all_kinds + i;
-    const uint32_t* const data = all_data + i;
-    const uint8_t* const lens = all_lens + i;
-    const uint32_t left = count - i;
-    const WfHxMasks m = wf_hx_masks(raw, left);
+    const uint64_t in = _bzhi_u64(~UINT64_C(0), left < 64u ? left : 64u);
+    const __m512i v = _mm512_loadu_si512((const void*)raw);
+    const uint64_t lparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LPAREN)) & in;
+    const uint64_t rparen = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_RPAREN)) & in;
+    const uint64_t bodies = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_LBRACE)) & in;
+    const uint64_t stops = ((uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_SEMI)) & in) | bodies;
+    const uint32_t open = (uint32_t)_tzcnt_u64(lparen | stops);
     enum WfHxVerdict verdict = WF_HX_UNKNOWN;
-    uint8_t kinds[BUSTER_WF_HX_ITEM_TOKENS + 64u] __attribute__((aligned(64)));
-    _mm512_store_si512((void*)kinds, _mm512_loadu_si512((const void*)raw));
-    const uint64_t turn = m.lparen | m.lbrace | m.semi;
-    const uint32_t first = (uint32_t)_tzcnt_u64(turn);
-    const bool call = ((m.lparen >> (first & 63u)) & 1u) != 0u && first < 64u;
-    const bool object = ((m.semi >> (first & 63u)) & 1u) != 0u && first < 64u;
-    if (raw[0] != WF_TOK_IDENT)
+    found->notes = 0u;
+    found->types = 0u;
+    found->function = false;
+    if (raw[0] != WF_TOK_IDENT || open - 1u >= 63u || ((lparen >> open) & 1u) == 0u || raw[open - 1u] != WF_TOK_IDENT)
     {
-        // `;` alone, or something that no declaration starts with.
+        // No function's.
     }
-    else if (first == 64u)
+    else if (open == 1u)
     {
-        verdict = left < 64u ? WF_HX_PARTLY : WF_HX_UNKNOWN;
+        verdict = wf_hx_call(eng, raw, data, lens, left, found);
     }
-    else if (call || object)
+    else
     {
-        // `(name)(` is how a name is kept from being a macro's.
-        const bool wrapped = call && first + 3u < left && first < 60u && raw[first + 1u] == WF_TOK_IDENT && raw[first + 2u] == WF_TOK_RPAREN && raw[first + 3u] == WF_TOK_LPAREN;
-        const uint32_t open = wrapped ? first + 3u : first;
-        const uint32_t close = call ? wf_hx_group_end(m.lparen, m.rparen, open) : first;
-        const uint64_t ends = close < 64u ? (m.semi | m.lbrace) & ~_bzhi_u64(~UINT64_C(0), close) : 0u;
-        const uint32_t stop = (uint32_t)_tzcnt_u64(ends);
-        const bool body = stop < 64u && raw[stop] == WF_TOK_LBRACE;
-        // What stands in front of the name, first: most functions are no inline ones, and end the search here.
-        uint64_t maybe = wf_hx_names(hx, src, data, lens, _bzhi_u64(m.names, stop < 64u ? (body ? open : stop) : 0u), kinds);
-        uint64_t gone = wrapped ? (UINT64_C(1) << first) | (UINT64_C(1) << (first + 2u)) : 0u;
-        const uint32_t name = wrapped ? first + 1u : first - 1u; // a call's
-        bool ok = stop < 64u;
-        if (!ok)
+        const uint32_t name = open - 1u;
+        const uint32_t close = wf_hx_group_end(lparen, rparen, open);
+        const uint32_t stop = close < 64u ? (uint32_t)_tzcnt_u64(stops & ~_bzhi_u64(~UINT64_C(0), close)) : 64u;
+        if (BUSTER_LIKELY(stop < 64u))
         {
-            verdict = left < 64u ? WF_HX_PARTLY : WF_HX_UNKNOWN;
-        }
-        // The declared name itself must be none that is replaced. In parentheses a function-like macro's isn't.
-        ok = ok && first != 0u && (!call || wrapped || ((maybe >> name) & 1u) == 0u || wf_hx_class(eng, src + data[name], lens[name])->kind == WF_HX_NAME);
-        ok = ok && wf_hx_plain_names(eng, raw, data, lens, _bzhi_u64(maybe, open) & ~(call ? UINT64_C(1) << name : 0u), kinds, &gone);
-        if (ok)
-        {
-            const uint64_t keep = _bzhi_u64(~gone, wrapped ? first + 3u : first);
-            const __m512i v = _mm512_maskz_compress_epi8((__mmask64)keep, _mm512_load_si512((const void*)kinds));
-            const WfHxHead head = wf_hx_head(v, (uint32_t)__builtin_popcountll(keep));
-            uint32_t end = stop + 1u;
-            bool renamed = false;
-            uint64_t before = 0u;
-            const uint32_t at = head.name < 64u ? (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << head.name, keep)) : 64u;
-            ok = head.name < 64u && (call ? at == name && !head.typedefs : head.typedefs) && (!body || (head.statics && head.inlines && eng->hx_pack == 0u));
-            ok = ok && wf_hx_pairs(v, _mm512_maskz_permutexvar_epi8((__mmask64)(~UINT64_C(0) >> 1), _mm512_load_si512((const void*)wf_shift1_64), v), (uint32_t)__builtin_popcountll(keep), &before);
-            if (ok && body)
+            const uint32_t behind = data[close - 1u] + 1u;
+            uint32_t head = wf_hx_text_says(hx, src + data[0], data[name] - data[0]);
+            uint32_t tail = wf_hx_text_says(hx, src + behind, data[stop] - behind);
+            if (BUSTER_UNLIKELY((head & BUSTER_WF_HX_HEAD) == 0u))
             {
-                maybe = wf_hx_names(hx, src, data, lens, _bzhi_u64(m.names, stop) & ~_bzhi_u64(~UINT64_C(0), open), kinds);
+                head = wf_hx_learn_head_cold(eng, raw, data, lens, name, found);
             }
-            if (ok && call)
+            if (BUSTER_UNLIKELY((tail & BUSTER_WF_HX_BEHIND_CALL) == 0u))
             {
-                // The parameters, up to the `)`.
-                uint64_t none = 0u;
-                ok = wf_hx_plain_names(eng, raw, data, lens, _bzhi_u64(maybe, close) & ~_bzhi_u64(~UINT64_C(0), open), kinds, &none) &&
-                     wf_hx_tail(eng, kinds, data, lens, &m, maybe, close, stop, &renamed);
-                gone |= none;
-                const uint64_t inside = _bzhi_u64(~none, close) & ~_bzhi_u64(~UINT64_C(0), open);
-                const __m512i p = _mm512_maskz_compress_epi8((__mmask64)inside, _mm512_load_si512((const void*)kinds));
-                const uint32_t n = (uint32_t)__builtin_popcountll(inside);
-                before = 0u;
-                ok = ok && wf_hx_pairs(p, _mm512_maskz_permutexvar_epi8((__mmask64)(~UINT64_C(0) >> 1), _mm512_load_si512((const void*)wf_shift1_64), p), n - 1u, &before);
-                // `static inline` functions in an assembler name's list aren't looked for.
-                ok = ok && !(renamed && body);
+                tail = wf_hx_learn_tail_cold(eng, raw, data, lens, close, stop);
             }
-            if (ok && body)
+            const bool function = ((bodies >> stop) & 1u) != 0u;
+            const uint32_t end = function ? wf_hx_body_end(raw, stop, left) : stop + 1u;
+            const bool form = function ? (head & BUSTER_WF_HX_INLINE) != 0u && stop == close && eng->hx_pack == 0u && end != 0u : (head & BUSTER_WF_HX_PROTOTYPE) != 0u;
+#ifdef WF_HX_DEBUG
+            fprintf(stderr, "HXD %.*s head %u tail %u form %d inside %d new %d\n", (int)(data[stop] - data[0]), (const char*)src + data[0], head, tail, form, form && wf_hx_inside(eng, raw, data, lens, name, function ? end : close), (int)wf_name_is_new(eng, src + data[name], lens[name], &found->hash[0]));
+#endif
+            if (form && (tail & BUSTER_WF_HX_TAIL) != 0u && wf_hx_inside(eng, raw, data, lens, name, function ? end : close) && !eng->failed)
             {
-                // The body, with as many tokens as the buffer has room for.
-                uint32_t depth = 0u;
-                uint32_t t = stop;
-                uint32_t e = 0u;
-                const uint32_t most = left < BUSTER_WF_HX_ITEM_TOKENS ? left : BUSTER_WF_HX_ITEM_TOKENS;
-                while (t < most && e == 0u)
-                {
-                    const WfHxMasks b = wf_hx_masks(raw + t, most - t);
-                    uint64_t braces = b.lbrace | b.rbrace;
-                    while (braces != 0u && e == 0u)
-                    {
-                        const uint32_t p = (uint32_t)_tzcnt_u64(braces);
-                        depth += ((b.lbrace >> p) & 1u) != 0u ? 1u : UINT32_MAX;
-                        e = depth == 0u ? t + p + 1u : 0u;
-                        braces &= braces - 1u;
-                    }
-                    t += 64u;
-                }
-                verdict = e == 0u && left < BUSTER_WF_HX_ITEM_TOKENS ? WF_HX_PARTLY : verdict;
-                ok = e != 0u;
-                int32_t parens = 0;
-                int32_t squares = 0;
-                before = 0u;
-                for (uint32_t c = stop; c < e && ok; c += 64u)
-                {
-                    const uint32_t n = e - c < 64u ? e - c : 64u;
-                    const WfHxMasks b = wf_hx_masks(raw + c, n);
-                    uint64_t none = 0u;
-                    _mm512_storeu_si512((void*)(kinds + c), _mm512_loadu_si512((const void*)(raw + c)));
-                    ok = wf_hx_plain_names(eng, raw + c, data + c, lens + c, wf_hx_names(hx, src, data + c, lens + c, b.names, kinds + c), kinds + c, &none) && none == 0u;
-                }
-                for (uint32_t c = stop; c < e && ok; c += 64u)
-                {
-                    const uint32_t n = e - c < 64u ? e - c : 64u;
-                    const uint64_t in = _bzhi_u64(~UINT64_C(0), n);
-                    const __m512i v0 = _mm512_maskz_loadu_epi8((__mmask64)in, (const void*)(kinds + c));
-                    const uint32_t after = e - c - 1u;
-                    const __m512i v1 = _mm512_maskz_loadu_epi8((__mmask64)(after < 64u ? _bzhi_u64(~UINT64_C(0), after) : ~UINT64_C(0)), (const void*)(kinds + c + 1u));
-                    const __m512i v2 = _mm512_loadu_si512((const void*)(kinds + c + 2u)); // behind the body's `}` nothing matters
-                    const uint64_t numbers = (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_INT));
-                    const uint64_t dots = (uint64_t)_mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)WF_TOK_DOT));
-                    const uint64_t tails = (uint64_t)_mm512_cmpeq_epi8_mask(v2, _mm512_set1_epi8((char)WF_TOK_INT));
-                    const uint64_t signs = (uint64_t)(_mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)WF_TOK_PLUS)) | _mm512_cmpeq_epi8_mask(v1, _mm512_set1_epi8((char)WF_TOK_MINUS)));
-                    // The pieces of `1.5` are put together later. A number with a point waits when it has digits on both sides, and one with a sign in
-                    // it doesn't. Characters and strings have checks of their own, and so has what has a kind that a name can't have here.
-                    uint64_t odd = (uint64_t)_mm512_cmpge_epu8_mask(v0, _mm512_set1_epi8((char)0x80)) | (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_STR)) |
-                                   (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_CHAR)) | (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_SPELL)) |
-                                   (uint64_t)_mm512_cmpeq_epi8_mask(v0, _mm512_set1_epi8((char)WF_TOK_KW_ASM)) | ((numbers ^ tails) & dots);
-                    for (uint64_t m1 = numbers & signs; m1 != 0u; m1 &= m1 - 1u)
-                    {
-                        const uint32_t t = c + (uint32_t)_tzcnt_u64(m1);
-                        const uint8_t letter = src[data[t] + lens[t] - 1u] | 0x20u;
-                        odd |= letter == 'e' || letter == 'p' ? 1u : 0u;
-                    }
-                    ok = odd == 0u && wf_hx_pairs(v0, v1, after < 64u ? after : 64u, &before);
-                    uint64_t brackets = (uint64_t)_mm512_cmplt_epu8_mask(_mm512_sub_epi8(v0, _mm512_set1_epi8((char)WF_TOK_LPAREN)), _mm512_set1_epi8(6)) & in;
-                    while (brackets != 0u && ok)
-                    {
-                        const uint8_t k = kinds[c + (uint32_t)_tzcnt_u64(brackets)];
-                        brackets &= brackets - 1u;
-                        parens += k == WF_TOK_LPAREN ? 1 : (k == WF_TOK_RPAREN ? -1 : 0);
-                        squares += k == WF_TOK_LBRACKET ? 1 : (k == WF_TOK_RBRACKET ? -1 : 0);
-                        ok = parens >= 0 && squares >= 0;
-                    }
-                }
-                ok = ok && parens == 0 && squares == 0;
-                end = e;
-            }
-            if (ok)
-            {
-                const uint32_t type = head.type < 64u ? (uint32_t)_tzcnt_u64(_pdep_u64(UINT64_C(1) << head.type, keep)) : UINT32_MAX;
-                found->end = i + end;
-                found->name = i + at;
-                found->type = type != UINT32_MAX ? i + type : UINT32_MAX;
-                found->flags = (body ? BUSTER_WF_HX_IS_FUNCTION : 0u) | (head.typedefs ? BUSTER_WF_HX_IS_TYPE : 0u);
-                verdict = WF_HX_WAITS;
-                if (renamed && wf_library_function_find_cold((const char*)src + data[at], lens[at]) != NULL)
-                {
-                    verdict = WF_HX_STAYS; // the compiler calls some of these without their names in the unit
-                }
+                verdict = wf_hx_is_new(eng, src + data[name], lens[name], &found->hash[0]) ? WF_HX_WAITS : WF_HX_STAYS;
+                found->len[0] = lens[name];
+                found->notes = 1u;
+                found->function = function;
+                found->end = end;
             }
         }
     }
@@ -931,60 +1671,6 @@ static inline uint32_t wf_hx_put(WfEngine* eng, uint32_t out, uint32_t code)
     return out;
 }
 
-// The item of a waiting typedef of a name, or 0.
-BUSTER_WF_WARM_FE
-static uint32_t wf_hx_find_type(const WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t hash)
-{
-    const __m512i tag = _mm512_set1_epi32((int)(hash & 0xffff0000u));
-    uint32_t row = hash & eng->late_row_mask;
-    uint32_t found = 0u;
-    bool more = true;
-    while (more)
-    {
-        const uint32_t* const words = eng->late_rows + (size_t)row * 16u;
-        const __m512i v = _mm512_load_si512((const void*)words);
-        const __mmask16 used = _mm512_test_epi32_mask(v, v);
-        uint32_t same = _mm512_mask_cmpeq_epi32_mask(used, _mm512_and_si512(v, _mm512_set1_epi32((int)0xffff0000)), tag);
-        while (same != 0u && found == 0u)
-        {
-            const WfLateDef* const def = &eng->late_defs[words[_tzcnt_u32(same)] & 0xffffu];
-            found = def->hash == hash && def->len == (len | BUSTER_WF_HX_NOTE) && wf_eq_bytes(eng->src + def->name, name, len) &&
-                            (eng->hx->items[def->end].macros & BUSTER_WF_HX_IS_TYPE) != 0u
-                        ? def->end : 0u;
-            same &= same - 1u;
-        }
-        more = used == 0xffffu && found == 0u;
-        row = (row + 1u) & eng->late_row_mask;
-    }
-    return found;
-}
-
-// NAME stands for the type of a declaration that waits. The first time, unless it is known to be a typedef's, a code goes into the stream that
-// checks it there.
-static inline uint32_t wf_hx_type(WfEngine* eng, uint32_t out, uint32_t at, uint32_t len)
-{
-    WfHx* const hx = eng->hx;
-    const uint8_t* const name = eng->src + at;
-    const WfHxKey key = wf_hx_key(name, len);
-    WfHxClass* const slot = &hx->types[(key.hash >> 24) & (BUSTER_WF_HX_TYPES - 1u)];
-    if (BUSTER_UNLIKELY(slot->word.first != key.word.first || slot->word.last != key.word.last || slot->len != len || (len > 16u && !wf_eq_bytes(eng->src + slot->at, name, len))))
-    {
-        uint32_t hash = 0u;
-        *slot = (WfHxClass){ .word = key.word, .len = len, .at = at };
-        if (!wf_name_is_new(eng, name, len, &hash) || wf_hx_find_type(eng, name, len, hash) == 0u)
-        {
-            const uint32_t id = wf_intern_one(eng, name, len, NULL);
-            if (wf_bind_sym_kind(eng->binds[id]) != WF_SYM_TYPEDEF)
-            {
-                out = wf_hx_put(eng, out, BUSTER_WF_HX_TYPE | id);
-                hx->open = false;
-            }
-        }
-    }
-    return out;
-}
-
-
 // Takes the declarations that can wait out of the lexer's COUNT tokens, those behind eng->hx_from. PARTS: the last one may go on in the text that
 // follows, which the lexer then reads again from its start. Returns how many tokens are left.
 BUSTER_WF_WARM_FE __attribute__((noinline))
@@ -1009,62 +1695,60 @@ static uint32_t wf_hx_stretch(WfEngine* eng, uint32_t count, bool parts)
     bool more = eng->hx_state != 3u;
     while (i < count && more)
     {
-        WfHxFound f = { .end = 0u };
-        enum WfHxVerdict verdict = WF_HX_UNKNOWN;
-        if (eng->hx_state == 1u)
+        WfHxFound f;
+        enum WfHxVerdict verdict = eng->hx_state == 1u ? wf_hx_declaration(eng, kinds + i, data + i, lens + i, count - i, &f) : WF_HX_UNKNOWN;
+        const uint32_t start = data[i];
+        const uint32_t number = hx->count + 1u;
+        if (verdict == WF_HX_WAITS)
         {
-            // A macro that stands for nothing, like __BEGIN_DECLS, goes where it stands before a declaration.
-            const uint32_t len = lens[i];
-            while (i < count && kinds[i] == WF_TOK_IDENT && data[i] + len <= eng->cur_src_end && wf_hx_may_be_macro(hx, eng->src + data[i], lens[i]) &&
-                   wf_hx_class(eng, eng->src + data[i], lens[i])->kind == WF_HX_EMPTY)
+            const uint32_t end = data[i + f.end - 1u] + 1u;
+            verdict = start >= eng->cur_src_start && start < end && end <= eng->cur_src_end && number < BUSTER_WF_HX_MAX_ITEMS ? WF_HX_WAITS : WF_HX_STAYS;
+            for (uint32_t k = 0u; k < f.types && verdict == WF_HX_WAITS; k += 1u)
             {
-                i += 1u;
-            }
-            verdict = i < count ? wf_hx_declaration(eng, kinds, data, lens, i, count, &f) : WF_HX_WAITS;
-            f.end = i < count ? f.end : count;
-        }
-        if (verdict == WF_HX_WAITS && i < count)
-        {
-            uint32_t hash = 0u;
-            const uint32_t name = data[f.name];
-            const uint32_t len = lens[f.name];
-            const uint32_t start = data[i];
-            const uint32_t end = data[f.end - 1u] + 1u;
-            const uint32_t number = hx->count + 1u;
-            const bool fits = len <= 56u && start >= eng->cur_src_start && start < end && end <= eng->cur_src_end && number < BUSTER_WF_HX_MAX_ITEMS;
-            verdict = WF_HX_STAYS;
-            if (fits && wf_name_is_new(eng, eng->src + name, len, &hash))
-            {
-                out = f.type != UINT32_MAX ? wf_hx_type(eng, out, data[f.type], lens[f.type]) : out;
-                if (wf_late_note(eng, name, len | BUSTER_WF_HX_NOTE, hash, number))
+                if (wf_bind_sym_kind(eng->binds[f.type[k]]) != WF_SYM_TYPEDEF)
                 {
-                    if (!hx->open)
-                    {
-                        out = wf_hx_put(eng, out, BUSTER_WF_HX_PLACE | number);
-                        hx->open = true;
-                    }
-                    hx->items[number] = (WfHxItem){ .start = start, .end = end, .macros = eng->macro_count | f.flags, .functions = hx->functions };
-                    hx->functions += (f.flags & BUSTER_WF_HX_IS_FUNCTION) != 0u ? 1u : 0u;
-                    hx->count = number;
-                    verdict = WF_HX_WAITS;
+                    out = wf_hx_put(eng, out, BUSTER_WF_HX_TYPE | f.type[k]);
+                    hx->open = false;
                 }
             }
+            if (BUSTER_LIKELY(verdict == WF_HX_WAITS))
+            {
+                if (!hx->open)
+                {
+                    out = wf_hx_put(eng, out, BUSTER_WF_HX_PLACE | number);
+                    hx->open = true;
+                }
+                hx->items[number] = (WfHxItem){ .start = start, .end = end, .macros = (uint16_t)eng->macro_count, .clock = (uint16_t)hx->clock, .functions = 2u * hx->functions + (f.function ? 1u : 0u) };
+                hx->functions += f.function ? 1u : 0u;
+#ifdef WF_HX_DEBUG
+                fprintf(stderr, "\x01I%u\x02%.*s\x03", number, (int)(end - start), (const char*)eng->src + start);
+#endif
+                hx->count = number;
+                for (uint32_t k = 0u; k < f.notes; k += 1u)
+                {
+                    if (BUSTER_UNLIKELY(!wf_late_note(eng, 0u, f.len[k] | BUSTER_WF_HX_NOTE, f.hash[k], number)))
+                    {
+                        wf_fail_cold(eng, "too many waiting declarations");
+                    }
+                }
+                i += f.end;
+            }
         }
-        if (verdict != WF_HX_WAITS)
+        if (verdict == WF_HX_UNKNOWN && eng->hx_state == 1u && kinds[i] == WF_TOK_IDENT && wf_hx_filter_has(hx, wf_hx_key(eng->src + data[i], lens[i]).hash) &&
+            wf_hx_class(eng, data[i], lens[i])->kind == WF_HX_EMPTY)
+        {
+            // A macro that stands for nothing, like __BEGIN_DECLS, is gone where it stands before a declaration.
+            i += 1u;
+        }
+        else if (verdict != WF_HX_WAITS)
         {
             // With its form known, its end is too. Else it is looked for, and may lie behind the lexer's tokens.
-            uint32_t end = verdict == WF_HX_STAYS ? f.end : wf_hx_other(kinds, i, count, &eng->hx_open);
+            uint32_t end = verdict == WF_HX_STAYS ? i + f.end : wf_hx_other(kinds, i, count, &eng->hx_open);
             const bool again = end == 0u && parts && i > from;
-            hx->stat_stays += verdict == WF_HX_STAYS ? 1u : 0u;
-            hx->stat_unknown += verdict != WF_HX_STAYS ? 1u : 0u;
-            if (wf_hx_debug && !again)
-            {
-                const uint32_t last = i + 24u < count ? i + 24u : count;
-                fprintf(stderr, "HXU %u %u %.*s\n", (unsigned)verdict, eng->hx_state, (int)(data[last - 1u] + lens[last - 1u] - data[i]), (const char*)eng->src + data[i]);
-            }
+            hx->stat_stays += again ? 0u : 1u;
             if (BUSTER_UNLIKELY(again))
             {
-                eng->lex_pos = data[i];
+                eng->lex_pos = start;
                 eng->hx_open = 0u;
                 eng->hx_state = 1u;
                 more = false;
@@ -1082,10 +1766,9 @@ static uint32_t wf_hx_stretch(WfEngine* eng, uint32_t count, bool parts)
                 }
                 out += n;
                 hx->open = false;
-                f.end = end;
+                i = end;
             }
         }
-        i = f.end;
         more = more && !eng->failed;
     }
     if (i < count && eng->hx_state == 3u)
@@ -1098,9 +1781,10 @@ static uint32_t wf_hx_stretch(WfEngine* eng, uint32_t count, bool parts)
     return out;
 }
 
-// A name that is no identifier yet is used: the declarations that wait under it are needed.
+// A name that is no identifier yet is used: the declarations that wait under it are needed. Another name with the same hash and length brings one
+// that isn't, which changes nothing.
 BUSTER_WF_WARM_FE
-static void wf_hx_claim_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t hash)
+static void wf_hx_claim_cold(WfEngine* eng, uint32_t len, uint32_t hash)
 {
     WfHx* const hx = eng->hx;
     const __m512i tag = _mm512_set1_epi32((int)(hash & 0xffff0000u));
@@ -1115,19 +1799,16 @@ static void wf_hx_claim_cold(WfEngine* eng, const uint8_t* name, uint32_t len, u
         while (same != 0u)
         {
             WfLateDef* const def = &eng->late_defs[words[_tzcnt_u32(same)] & 0xffffu];
-            if (def->hash == hash && def->len == (len | BUSTER_WF_HX_NOTE) && wf_eq_bytes(eng->src + def->name, name, len))
+            if (def->hash == hash && def->len == (len | BUSTER_WF_HX_NOTE))
             {
+                const uint32_t number = def->end;
+                const uint64_t bit = UINT64_C(1) << (number & 63u);
+                const bool first = (hx->taken[number >> 6] & bit) == 0u;
                 def->len = 0u;
                 eng->late_live -= 1u;
-                if (hx->need_count < BUSTER_WF_HX_MAX_NEED)
-                {
-                    hx->need[hx->need_count] = def->end;
-                    hx->need_count += 1u;
-                }
-                else
-                {
-                    wf_fail_cold(eng, "too many waiting declarations are named");
-                }
+                hx->taken[number >> 6] |= bit;
+                hx->asked[number >> 6] |= first ? bit : 0u;
+                hx->need_count += first ? 1u : 0u;
             }
             same &= same - 1u;
         }
@@ -1150,67 +1831,22 @@ static void wf_hx_builtins_cold(WfEngine* eng)
     {
         const uint8_t* const name = wf_ident_ptr(eng, id);
         const uint32_t len = eng->ident_str_len[id];
-        if (BUSTER_UNLIKELY(len > 10u && len <= 66u && memcmp(name, "__builtin_", 10u) == 0))
+        uint64_t first;
+        memcpy(&first, name, sizeof(first));
+        if (BUSTER_UNLIKELY(first == UINT64_C(0x69746c6975625f5f)) && len > 10u && len <= 66u && name[8] == 'n' && name[9] == '_')
         {
             uint32_t hash = 0u;
-            if (wf_name_is_new(eng, name + 10u, len - 10u, &hash) && wf_bloom_has(eng, hash))
+            if (wf_hx_is_new(eng, name + 10u, len - 10u, &hash) && wf_bloom_has(eng, hash))
             {
-                wf_hx_claim_cold(eng, name + 10u, len - 10u, hash);
+                wf_hx_claim_cold(eng, len - 10u, hash);
             }
         }
     }
     hx->named = end;
 }
 
-// Whether the declarations with MACROS macros before them saw one that was undefined since.
-static inline bool wf_hx_saw(const WfHxPast* p, uint32_t macros)
-{
-    return p->mid <= macros && macros <= p->until;
-}
-
-// Which macros item NUMBER saw that were undefined since: 0 for none, and the same number for the same ones.
-static inline uint64_t wf_hx_past_of(const WfHx* hx, uint32_t number)
-{
-    const uint32_t macros = hx->items[number].macros & BUSTER_WF_HX_MACROS;
-    uint64_t result = 0u;
-    for (uint32_t i = 0u; i < hx->past_count; i += 1u)
-    {
-        result += wf_hx_saw(&hx->past[i], macros) ? (uint64_t)(i + 1u) * UINT64_C(0x9e3779b97f4a7c15) : 0u;
-    }
-    return result;
-}
-
-// Gives the identifiers their macros back that the declarations with MACROS macros before them saw, or takes them away again (BACK).
-BUSTER_WF_WARM_FE
-static void wf_hx_swap_past_cold(WfEngine* eng, uint32_t macros, bool back)
-{
-    WfHx* const hx = eng->hx;
-    for (uint32_t i = 0u; i < hx->past_count; i += 1u)
-    {
-        WfHxPast* const p = &hx->past[i];
-        if (wf_hx_saw(p, macros))
-        {
-            const uint32_t id = p->id;
-            const uint64_t bit = UINT64_C(1) << (id & 63u);
-            const uint32_t mid = back ? p->now : p->mid;
-            p->now = back ? 0u : eng->macro_of_ident[id];
-            eng->macro_of_ident[id] = (uint16_t)mid;
-            eng->is_macro_bits[id >> 6] = mid != 0u ? eng->is_macro_bits[id >> 6] | bit : eng->is_macro_bits[id >> 6] & ~bit;
-            if (mid != 0u)
-            {
-                wf_pp_sync_mac_fast(eng, mid, &eng->macros[mid]);
-            }
-            else
-            {
-                wf_pp_mac_fast_id_clear_slot(eng, id);
-            }
-            wf_pp_bump_macro_ver(eng, id);
-        }
-    }
-}
-
-// Reads the text of the declarations in need, and of those that they name in turn, into hx->kinds and hx->data, with the macros that there were
-// where each stands. Each item then has its tokens' place there and their number.
+// Reads the text of the declarations that were asked for, and of those that they name in turn, into hx->kinds and hx->data, with the macros that
+// there were where each stands. Each item then has its tokens' place there and their number.
 BUSTER_WF_WARM_FE
 static void wf_hx_read_cold(WfEngine* eng)
 {
@@ -1230,115 +1866,130 @@ static void wf_hx_read_cold(WfEngine* eng)
     uint32_t* const own_data = tile->data;
     const uint32_t own_count = tile->count;
     const uint32_t room = (tile->raw_cap < cap ? tile->raw_cap : cap) - 128u;
-    uint32_t done = 0u;
+    const uint32_t words = (hx->count >> 6) + 1u;
+    uint32_t asked = hx->need_count;
     uint32_t total = 0u;
-    while (done < hx->need_count && !eng->failed)
+    while (asked != 0u && !eng->failed)
     {
-        bool chars = false;
-        uint32_t n = 0u;
-        bool more = true;
-        const uint32_t before = done;
-        tile->kind = tile->alt_kind;
-        tile->data = tile->alt_data;
-        eng->lex_start_count = 0u;
-        eng->lex_in_raw_init = false;
-        eng->lex_raw_need_comma = false;
-        const uint64_t past = wf_hx_past_of(hx, hx->need[done]);
-        const uint32_t saw = hx->items[hx->need[done]].macros & BUSTER_WF_HX_MACROS;
-        while (more)
+        // In the order of the text, in which the macros change little from one to the next.
+        uint32_t count = 0u;
+        const uint32_t before = hx->need_count;
+        if (asked > BUSTER_WF_HX_MAX_NEED)
         {
-            const WfHxItem* const item = &hx->items[hx->need[done]];
-            const uint32_t len = item->end - item->start;
-            more = n + len / 2u + 32u < room && (hx->past_count == 0u || wf_hx_past_of(hx, hx->need[done]) == past);
-            if (more)
+            wf_fail_cold(eng, "too many waiting declarations are named");
+        }
+        for (uint32_t w = 0u; w < words && !eng->failed; w += 1u)
+        {
+            uint64_t m = hx->asked[w];
+            hx->asked[w] = 0u;
+            hx->needed[w] |= m;
+            while (m != 0u)
             {
-                // The lexer reads on behind the end, where zeros have to be. The next text goes over them.
-                const uint32_t at = wf_src_arena_alloc_cold(eng, len + 384u);
-                if (!eng->failed)
-                {
-                    memcpy(eng->src_arena + at, eng->src + item->start, len);
-                    memset(eng->src_arena + at + len, 0, 384u);
-                    eng->src_arena_used = at + len;
-                    eng->cur_src_start = at;
-                    eng->cur_src_end = at + len;
-                    eng->lex_pos = at;
-                    eng->lex_stopped_at_dir = false;
-                    tile->count = n;
-                    n = wf_lex_tile_core(eng, n, room, &chars);
-                    if (eng->lex_pos < eng->cur_src_end)
-                    {
-                        wf_fail_cold(eng, "a waiting declaration has too many tokens");
-                    }
-                    tile->kind[n] = WF_TOK_PRAGMA_PACK;
-                    tile->tok_len[n] = 0u;
-                    tile->data[n] = BUSTER_WF_HX_PLACE | hx->need[done];
-                    n += 1u;
-                }
-                done += 1u;
-                more = done < hx->need_count && !eng->failed;
+                hx->need[count] = (w << 6) + (uint32_t)_tzcnt_u64(m);
+                count += 1u;
+                m &= m - 1u;
             }
         }
-        if (done == before && !eng->failed)
+        uint32_t done = 0u;
+        while (done < count && !eng->failed)
         {
-            wf_fail_cold(eng, "a waiting declaration is too long");
-        }
-        if (!eng->failed)
-        {
-            tile->count = n;
-            tile->saw_char = chars;
-            memset(tile->kind + n, 0, BUSTER_WF_TILE_PAD);
-            wf_intern_tile(eng, 0u);
-            n = tile->count;
-            if (BUSTER_UNLIKELY(past != 0u))
+            bool chars = false;
+            uint32_t n = 0u;
+            bool more = true;
+            const uint32_t first = done;
+            const uint32_t clock = hx->items[hx->need[done]].clock;
+            tile->kind = tile->alt_kind;
+            tile->data = tile->alt_data;
+            eng->lex_start_count = 0u;
+            eng->lex_in_raw_init = false;
+            eng->lex_raw_need_comma = false;
+            while (more)
             {
-                // The names of the macros that were undefined since are identifiers now.
-                wf_hx_swap_past_cold(eng, saw, false);
-                for (uint32_t i = 0u; i < n; i += 1u)
+                const WfHxItem* const item = &hx->items[hx->need[done]];
+                const uint32_t len = item->end - item->start;
+                more = n + len / 2u + 32u < room && item->clock == clock;
+                if (more)
                 {
-                    const uint32_t id = tile->data[i];
-                    tile->kind[i] = tile->kind[i] == WF_TOK_IDENT && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u ? (uint8_t)WF_TOK_MACRO_IDENT : tile->kind[i];
+                    // The lexer reads on behind the end, where zeros have to be. The next text goes over them.
+                    const uint32_t at = wf_src_arena_alloc_cold(eng, len + 384u);
+                    if (!eng->failed)
+                    {
+                        memcpy(eng->src_arena + at, eng->src + item->start, len);
+                        memset(eng->src_arena + at + len, 0, 384u);
+                        eng->src_arena_used = at + len;
+                        eng->cur_src_start = at;
+                        eng->cur_src_end = at + len;
+                        eng->lex_pos = at;
+                        eng->lex_stopped_at_dir = false;
+                        tile->count = n;
+                        n = wf_lex_tile_core(eng, n, room, &chars);
+                        if (eng->lex_pos < eng->cur_src_end)
+                        {
+                            wf_fail_cold(eng, "a waiting declaration has too many tokens");
+                        }
+                        tile->kind[n] = WF_TOK_PRAGMA_PACK;
+                        tile->tok_len[n] = 0u;
+                        tile->data[n] = BUSTER_WF_HX_PLACE | hx->need[done];
+                        n += 1u;
+                    }
+                    done += 1u;
+                    more = done < count && !eng->failed;
                 }
             }
-            // A macro with a higher number than the item's came behind it.
-            uint32_t macros = UINT32_MAX;
-            for (uint32_t w = (n + 63u) >> 6; w > 0u;)
+            if (done == first && !eng->failed)
             {
-                w -= 1u;
-                const uint32_t base = w << 6;
-                const uint32_t in = n - base < 64u ? n - base : 64u;
-                const __m512i v = _mm512_loadu_si512((const void*)(tile->kind + base));
-                uint64_t m = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK))) & _bzhi_u64(~UINT64_C(0), in);
-                while (m != 0u)
+                wf_fail_cold(eng, "a waiting declaration is too long");
+            }
+            if (!eng->failed)
+            {
+                tile->count = n;
+                tile->saw_char = chars;
+                memset(tile->kind + n, 0, BUSTER_WF_TILE_PAD);
+                wf_intern_tile(eng, 0u);
+                n = tile->count;
+                wf_hx_travel_cold(eng, clock);
+                // A name is a macro's when it has one there, and one that didn't come behind the item: those have higher numbers.
+                uint32_t macros = UINT32_MAX;
+                for (uint32_t w = (n + 63u) >> 6; w > 0u;)
                 {
-                    const uint32_t t = base + 63u - (uint32_t)__builtin_clzll(m);
-                    m &= ~(UINT64_C(1) << (t - base));
-                    if (tile->kind[t] == WF_TOK_PRAGMA_PACK)
+                    w -= 1u;
+                    const uint32_t base = w << 6;
+                    const __m512i v = _mm512_loadu_si512((const void*)(tile->kind + base));
+                    uint64_t m = (uint64_t)(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT)) | _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_IDENT)) |
+                                            _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK))) &
+                                 _bzhi_u64(~UINT64_C(0), n - base < 64u ? n - base : 64u);
+                    while (m != 0u)
                     {
-                        macros = hx->items[tile->data[t] & BUSTER_WF_HX_NUMBER].macros & BUSTER_WF_HX_MACROS;
-                    }
-                    else if (wf_mid_of(eng, tile->data[t]) > macros)
-                    {
-                        tile->kind[t] = wf_kw_kind_for_eng(eng, tile->data[t]);
+                        const uint32_t t = base + 63u - (uint32_t)__builtin_clzll(m);
+                        const uint32_t id = tile->data[t];
+                        m &= ~(UINT64_C(1) << (t - base));
+                        if (tile->kind[t] == WF_TOK_PRAGMA_PACK)
+                        {
+                            macros = hx->items[id & BUSTER_WF_HX_NUMBER].macros;
+                        }
+                        else
+                        {
+                            const bool macro = wf_hx_is_macro(eng, id) && wf_mid_of(eng, id) <= macros;
+                            tile->kind[t] = macro ? (uint8_t)WF_TOK_MACRO_IDENT : (tile->kind[t] == WF_TOK_MACRO_IDENT ? wf_kw_kind_for_eng(eng, id) : tile->kind[t]);
+                        }
                     }
                 }
-            }
-            uint8_t* const raw_kind = tile->kind;
-            uint32_t* const raw_data = tile->data;
-            tile->kind = hx->kinds;
-            tile->data = hx->data;
-            tile->cap = BUSTER_WF_HX_TOKENS;
-            total = wf_pp_expand_raw_to_tile(eng, raw_kind, raw_data, n, 0u, total, total, true);
-            tile->cap = cap;
-            if (BUSTER_UNLIKELY(past != 0u))
-            {
-                wf_hx_swap_past_cold(eng, saw, true);
-            }
-            if (eng->pp_spill_tail != spill || eng->pp_deferred_macro)
-            {
-                wf_fail_cold(eng, "waiting declarations have too many tokens");
+                uint8_t* const raw_kind = tile->kind;
+                uint32_t* const raw_data = tile->data;
+                tile->kind = hx->kinds;
+                tile->data = hx->data;
+                tile->cap = BUSTER_WF_HX_TOKENS;
+                total = wf_pp_expand_raw_to_tile(eng, raw_kind, raw_data, n, 0u, total, total, true);
+                tile->cap = cap;
+                if (eng->pp_spill_tail != spill || eng->pp_deferred_macro)
+                {
+                    wf_fail_cold(eng, "waiting declarations have too many tokens");
+                }
             }
         }
+        asked = hx->need_count - before;
     }
+    wf_hx_travel_cold(eng, BUSTER_WF_HX_NOW);
     hx->tokens = total;
     uint32_t start = 0u;
     for (uint32_t i = 0u; i < total && !eng->failed; i += 64u)
@@ -1351,7 +2002,6 @@ static void wf_hx_read_cold(WfEngine* eng)
             const uint32_t number = hx->data[t] & BUSTER_WF_HX_NUMBER;
             hx->items[number].start = start;
             hx->items[number].end = t - start;
-            hx->needed[number >> 6] |= UINT64_C(1) << (number & 63u);
             hx->stat_taken += 1u;
             start = t + 1u;
         }
@@ -1416,16 +2066,13 @@ static void wf_hx_check_places_cold(WfEngine* eng, uint32_t n)
     }
 }
 
-
-BUSTER_WF_WARM_FE static void wf_hx_apply_cold(WfEngine* eng, uint32_t code);
-
 // Writes the needed items of [FIRST, LAST) behind each other. NUMBERED: a function gets the place among the kept ones that its header gave it.
 static uint32_t wf_hx_write_items(const WfHx* hx, uint8_t* kinds, uint32_t* data, uint32_t at, uint32_t first, uint32_t last, bool numbered)
 {
     for (uint32_t k = wf_hx_next_needed(hx, first, last); k < last; k = wf_hx_next_needed(hx, k + 1u, last))
     {
         const WfHxItem* const item = &hx->items[k];
-        const bool function = numbered && (item->macros & BUSTER_WF_HX_IS_FUNCTION) != 0u;
+        const bool function = numbered && (item->functions & 1u) != 0u;
         if (function)
         {
             kinds[at] = WF_TOK_PRAGMA_PACK;
@@ -1451,7 +2098,7 @@ static uint32_t wf_hx_count_items(const WfHx* hx, uint32_t first, uint32_t last,
     uint32_t n = 0u;
     for (uint32_t k = wf_hx_next_needed(hx, first, last); k < last; k = wf_hx_next_needed(hx, k + 1u, last))
     {
-        n += hx->items[k].end + (numbered && (hx->items[k].macros & BUSTER_WF_HX_IS_FUNCTION) != 0u ? 2u : 0u);
+        n += hx->items[k].end + (numbered && (hx->items[k].functions & 1u) != 0u ? 2u : 0u);
     }
     return n;
 }
@@ -1564,7 +2211,7 @@ static uint32_t wf_hx_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
             const uint32_t place = hx->place_at[j];
             const uint32_t first = tile->data[place] & BUSTER_WF_HX_NUMBER;
             const uint32_t last = j + 1u < n ? tile->data[hx->place_at[j + 1u]] & BUSTER_WF_HX_NUMBER : items;
-            const uint32_t functions = (last < items ? hx->items[last].functions : hx->functions) - hx->items[first].functions;
+            const uint32_t functions = (last < items ? hx->items[last].functions >> 1 : hx->functions) - (hx->items[first].functions >> 1);
             const bool numbered = goes_on && functions != 0u;
             WfHxPlan* const plan = &hx->plans[plans];
             plans += 1u;
@@ -1580,7 +2227,7 @@ static uint32_t wf_hx_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
             if (numbered)
             {
                 plan->run = hx->run_count;
-                hx->runs[hx->run_count] = (WfHxRun){ .item = first, .items = last, .function = hx->items[first].functions, .functions = functions };
+                hx->runs[hx->run_count] = (WfHxRun){ .item = first, .items = last, .function = hx->items[first].functions >> 1, .functions = functions };
                 hx->run_count += 1u;
                 if (hx->run_count == BUSTER_WF_HX_MAX_RUNS)
                 {
@@ -1676,7 +2323,7 @@ static void wf_hx_apply_cold(WfEngine* eng, uint32_t code)
         hx->kept = eng->inl_def_count;
         hx->pack = eng->pragma_pack;
         eng->pragma_pack = 0u;
-        eng->inl_def_count = hx->runs[low].base + hx->items[number].functions - hx->runs[low].function;
+        eng->inl_def_count = hx->runs[low].base + (hx->items[number].functions >> 1) - hx->runs[low].function;
     }
     else if (kind == BUSTER_WF_HX_BEHIND)
     {
@@ -1685,7 +2332,9 @@ static void wf_hx_apply_cold(WfEngine* eng, uint32_t code)
     }
     else if (kind == BUSTER_WF_HX_TYPE && wf_bind_sym_kind(eng->binds[number]) != WF_SYM_TYPEDEF)
     {
-        hx->change = number;
+#ifdef WF_HX_DEBUG
+        fprintf(stderr, "HXT type %.*s\n", (int)eng->ident_str_len[number], (const char*)wf_ident_ptr(eng, number));
+#endif
         wf_fail_cold(eng, "the type of a waiting declaration isn't known");
     }
 }

@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// What the lexer and the interner need of compiler/header_index.c: the declarations of headers that wait for their names.
+// What the lexer, the interner and the preprocessor need of compiler/header_index.c: the declarations of headers that wait for their names.
 #pragma once
 
 #include <buster/compiler/engine.h>
 
 #define BUSTER_WF_HX_FILTER_WORDS 2048u
-#define BUSTER_WF_HX_CLASSES 256u
-#define BUSTER_WF_HX_TYPES 512u
+#define BUSTER_WF_HX_KNOWN_WORDS 256u
+#define BUSTER_WF_HX_CLASSES 128u
+#define BUSTER_WF_HX_TEXTS 128u
+#define BUSTER_WF_HX_FORMS 32u
+#define BUSTER_WF_HX_ARGS 6u
+#define BUSTER_WF_HX_NAMES 6u
+#define BUSTER_WF_HX_AFFIX 16u
+#define BUSTER_WF_HX_PASTED 32u
+#define BUSTER_WF_HX_USES 64u
+#define BUSTER_WF_HX_PAST 2048u
 #define BUSTER_WF_HX_MAX_ITEMS 65535u
 #define BUSTER_WF_HX_MAX_RUNS 8192u
-#define BUSTER_WF_HX_MAX_NEED 32768u
+#define BUSTER_WF_HX_MAX_NEED 8192u
 #define BUSTER_WF_HX_ITEM_TOKENS 448u
 #define BUSTER_WF_HX_TOKENS 65536u
-#define BUSTER_WF_HX_PAST 1024u
-#define BUSTER_WF_HX_DEPENDS 48u
 
 #define BUSTER_WF_HX_CODE 0x20000000u    // a code of this file (engine.h has those of the pragmas)
 #define BUSTER_WF_HX_CODE_KIND 0x3c000000u
@@ -25,9 +31,6 @@
 #define BUSTER_WF_HX_TYPE 0x30000000u    // this identifier has to be a typedef's name
 #define BUSTER_WF_HX_NUMBER 0x03ffffffu
 
-#define BUSTER_WF_HX_IS_FUNCTION 0x80000000u // in WfHxItem.macros
-#define BUSTER_WF_HX_IS_TYPE 0x40000000u
-#define BUSTER_WF_HX_MACROS 0x000fffffu
 #define BUSTER_WF_HX_NOTE 0x80000000u    // in WfLateDef.len: the note is a declaration's, and end is its item
 
 typedef struct WfHxItem WfHxItem;
@@ -35,8 +38,9 @@ struct WfHxItem
 {
     uint32_t start;     // its text, and once it was read its tokens in WfHx.kinds and how many
     uint32_t end;
-    uint32_t macros;    // how many macros there were
-    uint32_t functions; // the waiting functions before it
+    uint16_t macros;    // how many macros there were
+    uint16_t clock;     // the names that macros depend on had changed so often
+    uint32_t functions; // the waiting functions before it, twice, and 1 for a function
 };
 
 typedef struct WfHxRun WfHxRun;
@@ -62,44 +66,75 @@ struct WfHxPlan
     uint32_t run;
 };
 
-typedef struct WfHxWord WfHxWord;
-struct WfHxWord
-{
-    uint64_t first; // eight bytes from a name's start, zeros behind a shorter one
-    uint64_t last;  // the eight bytes before its end
-};
-
+// What a name means that may be a macro's.
 enum WfHxClassKind : uint8_t
 {
     WF_HX_NAME,  // no macro
+    WF_HX_ONE,   // one token
     WF_HX_EMPTY, // nothing
     WF_HX_GONE,  // attributes: as if it weren't there
-    WF_HX_ONE,   // one token
     WF_HX_CALL,  // attributes, behind which its list of arguments goes, too
+    WF_HX_EXPR,  // an expression in parentheses around its arguments
     WF_HX_STOP,  // what uses it can't wait
 };
 
 typedef struct WfHxClass WfHxClass;
 struct WfHxClass
 {
-    WfHxWord word;
-    uint32_t len;
+    uint64_t key;
+    uint64_t uses;    // the identifiers that it depends on, a bit each by the low six bits of their numbers
     uint32_t at;      // where the name stands
+    uint32_t len;
     uint8_t kind;
     uint8_t token;    // WF_HX_ONE's
-    uint8_t commas;   // WF_HX_CALL's
+    uint8_t commas;   // WF_HX_CALL's and WF_HX_EXPR's
     bool more;        // ... or as many more as there are
     bool call;        // a macro with parameters: without a `(` behind it the name stands for itself
 };
 
-// A macro that a waiting declaration may use and that was undefined: the declarations from its number on up to this one saw it.
-typedef struct WfHxPast WfHxPast;
-struct WfHxPast
+// The kinds of a macro call's arguments.
+enum WfHxArg : uint8_t
 {
-    uint32_t id;
-    uint32_t mid;
-    uint32_t until;
-    uint32_t now; // what the identifier has while it has this one back
+    WF_HX_ARG_NONE,  // it has no token
+    WF_HX_ARG_NAME,  // a name
+    WF_HX_ARG_GROUP, // parentheses with a function's parameters
+    WF_HX_ARG_TEXT,  // something else, which has to be the same text each time
+};
+
+// A name that a macro makes of one of its arguments.
+enum WfHxMade : uint8_t
+{
+    WF_HX_MADE_DECLARED,
+    WF_HX_MADE_PLAIN, // it only comes up on the way, and must be no macro's
+    WF_HX_MADE_EMPTY, // ... and has to be a macro that stands for nothing
+};
+
+typedef struct WfHxName WfHxName;
+struct WfHxName
+{
+    uint8_t before[BUSTER_WF_HX_AFFIX];
+    uint8_t behind[BUSTER_WF_HX_AFFIX];
+    uint8_t before_len;
+    uint8_t behind_len;
+    uint8_t arg;
+    uint8_t made;
+};
+
+// How a macro is used that stands for declarations: what it was given, and which names it made of that.
+typedef struct WfHxForm WfHxForm;
+struct WfHxForm
+{
+    uint64_t uses;
+    uint32_t len;  // the macro's name
+    uint32_t at;
+    uint32_t args;
+    uint32_t names; // 0: what it stands for can't wait
+    uint32_t tail_at; // the text between the call and its `;`
+    uint32_t tail_len;
+    uint32_t arg_at[BUSTER_WF_HX_ARGS]; // a text's
+    uint32_t arg_len[BUSTER_WF_HX_ARGS];
+    uint8_t arg_kind[BUSTER_WF_HX_ARGS];
+    WfHxName name[BUSTER_WF_HX_NAMES];
 };
 
 typedef struct WfHx WfHx;
@@ -113,22 +148,37 @@ struct WfHx
     uint32_t named;      // identifiers up to it were asked whether they are `__builtin_f`
     uint32_t kept;       // eng->inl_def_count behind BUSTER_WF_HX_FUNCTION
     uint8_t pack;        // ... and eng->pragma_pack
-    uint32_t stand_in;   // the identifier that stands for an argument (wf_hx_class_cold)
-    uint32_t stat_stays;
-    uint32_t stat_unknown;
-    uint32_t stat_taken;
     bool filtered;       // filter has every macro
     bool open;           // the stream's last token is a place
-    bool again;          // a name that a waiting declaration depends on changed
-    uint32_t change;
+    bool learning;       // the names that are pasted are kept
+    uint32_t stand_ins;  // the identifiers that stand for arguments, one behind the other
+    uint32_t pasted_count;
+    uint32_t pasted[BUSTER_WF_HX_PASTED];
+    uint32_t clock;
+    uint32_t at_clock;   // the macros of the names in past_id are those of this time
     uint32_t past_count;
+    uint32_t form_count;
     uint32_t tokens;     // in kinds and data
-    WfHxPast past[BUSTER_WF_HX_PAST];
+    uint32_t stat_stays;
+    uint32_t stat_taken;
+    uint32_t stat_learned;
+    uint64_t form_key[BUSTER_WF_HX_FORMS] __attribute__((aligned(64)));
+    uint64_t text_uses[BUSTER_WF_HX_TEXTS] __attribute__((aligned(64)));
+    uint8_t text_len[BUSTER_WF_HX_TEXTS] __attribute__((aligned(64))); // the length and 1
+    uint8_t text_says[BUSTER_WF_HX_TEXTS] __attribute__((aligned(64)));
+    uint64_t known[BUSTER_WF_HX_KNOWN_WORDS]; // the names on which something here depends, two bits in a word each
+    uint8_t texts[BUSTER_WF_HX_TEXTS][64] __attribute__((aligned(64)));
     WfHxClass classes[BUSTER_WF_HX_CLASSES];
-    WfHxClass types[BUSTER_WF_HX_TYPES];
-    uint64_t filter[BUSTER_WF_HX_FILTER_WORDS]; // the names that are or were macros, two bits in a word each, and wf_hx_stop_words
-    uint64_t watch[BUSTER_WF_MAX_IDENTS / 64u]; // identifiers that a macro of a waiting declaration has or stands for
-    uint64_t needed[(BUSTER_WF_HX_MAX_ITEMS + 1u) / 64u];
+    WfHxForm forms[BUSTER_WF_HX_FORMS];
+    uint64_t filter[BUSTER_WF_HX_FILTER_WORDS]; // the names that are or were macros, and those of wf_hx_stop_words
+    // The macros of known names, each from one time up to another.
+    uint32_t past_id[BUSTER_WF_HX_PAST] __attribute__((aligned(64)));
+    uint32_t past_mid[BUSTER_WF_HX_PAST] __attribute__((aligned(64)));
+    uint32_t past_from[BUSTER_WF_HX_PAST] __attribute__((aligned(64)));
+    uint32_t past_until[BUSTER_WF_HX_PAST] __attribute__((aligned(64)));
+    uint64_t asked[(BUSTER_WF_HX_MAX_ITEMS + 1u) / 64u];  // items that were named and not read yet
+    uint64_t taken[(BUSTER_WF_HX_MAX_ITEMS + 1u) / 64u];  // ... and all that were named
+    uint64_t needed[(BUSTER_WF_HX_MAX_ITEMS + 1u) / 64u]; // those that go into the next tile
     uint32_t need[BUSTER_WF_HX_MAX_NEED];
     WfHxRun runs[BUSTER_WF_HX_MAX_RUNS];
     uint32_t place_at[BUSTER_WF_HX_MAX_RUNS];
@@ -138,7 +188,7 @@ struct WfHx
     uint32_t data[BUSTER_WF_HX_TOKENS + BUSTER_WF_TILE_SLACK] __attribute__((aligned(64)));
 };
 
-#define BUSTER_WF_HX_MULTIPLIER UINT64_C(0xa6681e7b0bd57f47)
+#define BUSTER_WF_HX_MULTIPLIER UINT64_C(0xf2a74de452e6b439)
 
 // ---------------------------------------------------------------------------
 // Names
@@ -147,122 +197,126 @@ struct WfHx
 typedef struct WfHxKey WfHxKey;
 struct WfHxKey
 {
-    WfHxWord word;
+    uint64_t key;  // a name's last eight bytes, or all of a shorter one, with its length: up to eight bytes no two names have the same
     uint64_t hash;
 };
 
-// A name's first and last eight bytes, which with its length are all of a name of up to 16.
+// What a word of eight bytes before a name's end has to be shifted by, to lose the bytes in front of the name.
+static const uint8_t wf_hx_shift[256] = { 0u, 56u, 48u, 40u, 32u, 24u, 16u, 8u };
+
 static inline __attribute__((always_inline)) WfHxKey wf_hx_key(const uint8_t* name, uint32_t len)
 {
-    const uint32_t head = len < 8u ? len : 8u;
-    const uint64_t keep = _bzhi_u64(~UINT64_C(0), head * 8u);
+    uint64_t last;
+    memcpy(&last, name + len - 8, sizeof(last));
     WfHxKey key;
-    memcpy(&key.word.first, name, 8u);
-    memcpy(&key.word.last, name + len - head, 8u);
-    key.word.first &= keep;
-    key.word.last &= keep;
-    key.hash = ((key.word.first ^ ((key.word.last << 23) | (key.word.last >> 41))) + len) * BUSTER_WF_HX_MULTIPLIER;
+    key.key = (last >> wf_hx_shift[len & 255u]) ^ len;
+    key.hash = key.key * BUSTER_WF_HX_MULTIPLIER;
     return key;
+}
+
+static inline __attribute__((always_inline)) uint64_t wf_hx_filter_bits(uint64_t hash)
+{
+    return (UINT64_C(1) << ((hash >> 47) & 63u)) | (UINT64_C(1) << ((hash >> 41) & 63u));
+}
+
+static inline __attribute__((always_inline)) bool wf_hx_filter_has(const WfHx* hx, uint64_t hash)
+{
+    const uint64_t bits = hx->filter[hash >> 53];
+    return ((bits >> ((hash >> 47) & 63u)) & (bits >> ((hash >> 41) & 63u)) & 1u) != 0u;
+}
+
+static inline __attribute__((always_inline)) uint64_t* wf_hx_known_word(WfHx* hx, uint64_t hash)
+{
+    return &hx->known[(hash >> 33) & (BUSTER_WF_HX_KNOWN_WORDS - 1u)];
+}
+
+static inline __attribute__((always_inline)) uint64_t wf_hx_known_bits(uint64_t hash)
+{
+    return (UINT64_C(1) << ((hash >> 27) & 63u)) | (UINT64_C(1) << ((hash >> 21) & 63u));
+}
+
+static inline __attribute__((always_inline)) bool wf_hx_is_known(WfHx* hx, uint64_t hash)
+{
+    const uint64_t bits = wf_hx_known_bits(hash);
+    return (*wf_hx_known_word(hx, hash) & bits) == bits;
 }
 
 static inline __attribute__((always_inline)) WfHxClass* wf_hx_class_slot(WfHx* hx, uint64_t hash)
 {
-    return &hx->classes[(hash >> 24) & (BUSTER_WF_HX_CLASSES - 1u)];
+    return &hx->classes[(hash >> 34) & (BUSTER_WF_HX_CLASSES - 1u)];
 }
 
-static inline __attribute__((always_inline)) void wf_hx_filter_add(WfHx* hx, const uint8_t* name, uint32_t len)
+static inline __attribute__((always_inline)) void wf_hx_filter_add(WfHx* hx, uint64_t hash)
 {
-    const WfHxKey key = wf_hx_key(name, len);
-    hx->filter[(key.hash >> 44) & (BUSTER_WF_HX_FILTER_WORDS - 1u)] |= (UINT64_C(1) << ((key.hash >> 38) & 63u)) | (UINT64_C(1) << ((key.hash >> 32) & 63u));
-    wf_hx_class_slot(hx, key.hash)->len = 0u; // it may have said that the name is no macro
+    hx->filter[hash >> 53] |= wf_hx_filter_bits(hash);
+    wf_hx_class_slot(hx, hash)->len = 0u; // it may have said that the name is no macro
 }
 
-static inline __attribute__((always_inline)) bool wf_hx_may_be_macro(const WfHx* hx, const uint8_t* name, uint32_t len)
-{
-    const uint64_t hash = wf_hx_key(name, len).hash;
-    const uint64_t bits = hx->filter[(hash >> 44) & (BUSTER_WF_HX_FILTER_WORDS - 1u)];
-    return ((bits >> ((hash >> 38) & 63u)) & (bits >> ((hash >> 32) & 63u)) & 1u) != 0u;
-}
+BUSTER_WF_WARM_FE static void wf_hx_note_known_cold(WfEngine* eng, uint32_t id, uint32_t mid, bool undefined);
+BUSTER_WF_WARM_FE static void wf_hx_note_pragma_cold(WfEngine* eng, uint32_t code);
+BUSTER_WF_WARM_FE static uint32_t wf_hx_stretch(WfEngine* eng, uint32_t count, bool parts);
+BUSTER_WF_WARM_FE static void wf_hx_claim_cold(WfEngine* eng, uint32_t len, uint32_t hash);
+BUSTER_WF_WARM_FE static void wf_hx_apply_cold(WfEngine* eng, uint32_t code);
+static inline bool wf_hx_here(const WfEngine* eng);
 
-// NAME becomes a macro, now or when it is used.
-static inline __attribute__((always_inline)) void wf_hx_note_macro(WfEngine* eng, const uint8_t* name, uint32_t len)
+// NAME gets a #define that waits for its first use.
+static inline __attribute__((always_inline)) void wf_hx_note_late(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     if (eng->hx_on && eng->hx->filtered)
     {
-        wf_hx_filter_add(eng->hx, name, len);
-    }
-}
-
-// Identifier ID gets a definition. When a macro of a waiting declaration depends on it, the unit is compiled again.
-static inline void wf_hx_note_change(WfEngine* eng, uint32_t id)
-{
-    if (eng->hx_on && BUSTER_UNLIKELY(((eng->hx->watch[id >> 6] >> (id & 63u)) & 1u) != 0u))
-    {
-        eng->hx->again = true;
-        eng->hx->change = id;
-        wf_fail_cold(eng, "a macro of waiting declarations changed");
-    }
-}
-
-// Identifier ID loses its definition. The declarations that waited before may need it.
-BUSTER_WF_WARM_FE
-static void wf_hx_note_undef_cold(WfEngine* eng, uint32_t id)
-{
-    WfHx* const hx = eng->hx;
-    if (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u)
-    {
-        if (hx->past_count < BUSTER_WF_HX_PAST)
+        const uint64_t hash = wf_hx_key(name, len).hash;
+        wf_hx_filter_add(eng->hx, hash);
+        if (BUSTER_UNLIKELY(wf_hx_is_known(eng->hx, hash)))
         {
-            hx->past[hx->past_count] = (WfHxPast){ .id = id, .mid = eng->macro_of_ident[id], .until = eng->macro_count };
-            hx->past_count += 1u;
-            hx->watch[id >> 6] &= ~(UINT64_C(1) << (id & 63u)); // a new definition is another macro
-            memset(hx->classes, 0, sizeof(hx->classes));
-        }
-        else
-        {
-            hx->again = true;
-            wf_fail_cold(eng, "too many macros of waiting declarations changed");
+            wf_hx_note_known_cold(eng, 0u, 0u, false);
         }
     }
 }
 
+// Identifier ID, NAME, becomes macro MID, or its macro gets another definition (MID is 0).
+static inline __attribute__((always_inline)) void wf_hx_note_macro(WfEngine* eng, uint32_t id, uint32_t mid, const uint8_t* name, uint32_t len)
+{
+    if (eng->hx_on && eng->hx->filtered)
+    {
+        const uint64_t hash = wf_hx_key(name, len).hash;
+        wf_hx_filter_add(eng->hx, hash);
+        if (BUSTER_UNLIKELY(wf_hx_is_known(eng->hx, hash)))
+        {
+            wf_hx_note_known_cold(eng, id, mid, false);
+        }
+    }
+}
+
+// Whether identifier ID, whose macro MID gets another definition, is to take a new number: a declaration that waits may need the old one. A mode that
+// compares the two leaves them in one place.
+static inline bool wf_hx_keeps_macro(WfEngine* eng, uint32_t id, uint32_t mid)
+{
+    const bool keeps = mid != 0u && eng->hx_on && eng->hx->count != 0u && !eng->pp_strict_ansi && wf_hx_is_known(eng->hx, wf_hx_key(wf_ident_ptr(eng, id), eng->ident_str_len[id]).hash);
+    if (BUSTER_UNLIKELY(keeps))
+    {
+        wf_hx_note_known_cold(eng, id, mid, true);
+    }
+    return keeps;
+}
+
+// Identifier ID loses its definition.
 static inline void wf_hx_note_undef(WfEngine* eng, uint32_t id)
 {
-    if (eng->hx_on && BUSTER_UNLIKELY(((eng->hx->watch[id >> 6] >> (id & 63u)) & 1u) != 0u))
+    if (eng->hx_on && eng->hx->filtered && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u &&
+        wf_hx_is_known(eng->hx, wf_hx_key(wf_ident_ptr(eng, id), eng->ident_str_len[id]).hash))
     {
-        wf_hx_note_undef_cold(eng, id);
+        wf_hx_note_known_cold(eng, id, eng->macro_of_ident[id], true);
     }
 }
 
-// A pragma that changes objects leaves CODE in the stream. A function waits only where no `#pragma pack` holds, and what waits has the default
-// visibility: where a pragma gives another one, the unit is compiled again.
-BUSTER_WF_WARM_FE
-static void wf_hx_note_pragma_cold(WfEngine* eng, uint32_t code)
+// Two names were pasted to identifier ID.
+static inline void wf_hx_note_paste(WfEngine* eng, uint32_t id)
 {
-    const uint32_t op = code >> 16;
-    const uint8_t value = (code & 0xffffu) != 0xffffu ? (uint8_t)code : eng->hx_pack;
-    if ((code & BUSTER_WF_PRAGMA_VIS_BIT) != 0u)
+    if (BUSTER_UNLIKELY(eng->hx_on) && eng->hx->learning)
     {
-        eng->hx->again = true;
-        wf_fail_cold(eng, "a visibility for waiting declarations");
-    }
-    else if ((code & BUSTER_WF_PRAGMA_WEAK_BIT) == 0u && op <= 2u)
-    {
-        if (op == 1u)
-        {
-            eng->hx_packs[eng->hx_pack_n & 15u] = eng->hx_pack;
-            eng->hx_pack_n += 1u;
-            eng->hx_pack = value;
-        }
-        else if (op == 2u)
-        {
-            eng->hx_pack_n -= eng->hx_pack_n != 0u ? 1u : 0u;
-            eng->hx_pack = (code & 0xffffu) != 0xffffu ? value : eng->hx_packs[eng->hx_pack_n & 15u];
-        }
-        else
-        {
-            eng->hx_pack = value;
-        }
+        WfHx* const hx = eng->hx;
+        hx->pasted[hx->pasted_count < BUSTER_WF_HX_PASTED ? hx->pasted_count : 0u] = id;
+        hx->pasted_count += 1u;
     }
 }
 
@@ -273,8 +327,3 @@ static inline void wf_hx_note_pragma(WfEngine* eng, uint32_t code)
         wf_hx_note_pragma_cold(eng, code);
     }
 }
-
-BUSTER_WF_WARM_FE static uint32_t wf_hx_stretch(WfEngine* eng, uint32_t count, bool parts);
-BUSTER_WF_WARM_FE static void wf_hx_claim_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t hash);
-BUSTER_WF_WARM_FE static void wf_hx_apply_cold(WfEngine* eng, uint32_t code);
-static inline bool wf_hx_here(const WfEngine* eng);
