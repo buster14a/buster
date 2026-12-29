@@ -411,4 +411,4 @@ index](docs/commands/README.md#detailed-sections).
 - `parallel, test-parallel` — `parallel.c` — [guide](docs/commands/parallel.md).
 - `dev.c, ab, time-runs, test-profile, paired` — [guide](docs/commands/profiling.md).
 - `buster-cxx, wf_cxx_check` (C++) — `compiler/cxx/`, `tests/compiler/cxx/` — [guide](docs/commands/cxx.md).
-- `buster-wf, buster-cc, wf_gates, wf_fuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `compiler/`, `tests/compiler/`, `tools/dev/` — [guide](docs/commands/wavefront.md).
+- `buster-wf, buster-cc, wf_gates, wf_fuzz, wf_tokfuzz, wf_gen, wf_calls, wf_opt_diff, wf_pptok, wf_sema, wf_objcheck, wf_equiv, wf_number_test, wf_bench, wf_memtrace, wf_t3_trips` — `compiler/`, `tests/compiler/`, `tools/dev/` — [guide](docs/commands/wavefront.md).

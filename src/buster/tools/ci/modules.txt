@@ -98,6 +98,11 @@ moves converted    src/buster/linker/convert.c ForeignLink ForeignLinkError Fore
 moves converted    src/buster/linker/convert_unwind.c ForeignLinkUnwind
 
 # ---------------------------------------------------------------------------------------------------------------------
+# What the engine and opt/state.h, which is read without it too, both need.
+area compiler_base apart linker
+module parameters  src/buster/compiler/parameters.h
+
+# ---------------------------------------------------------------------------------------------------------------------
 # What the engine has of the optimizer and of C++. It comes before the engine, but belongs to them: each use is on the list.
 area opt_state apart linker
 module opt_isa     src/buster/compiler/opt/x86_64/isa.h
