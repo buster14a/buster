@@ -455,7 +455,6 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
         flags |= needed || (flags & (WF_AI_ONE | WF_AI_EARLY | WF_AI_LOOP)) == WF_AI_ONE ? 0u : WF_AI_REFUSE;
         if ((flags & WF_AI_REFUSE) == 0u && (d->inl_flags & BUSTER_WF_INL_PARAMS_LAZY) != 0u)
         {
-            const WfTypeCode saved_code = eng->last_type_code;
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, d->param_off, list);
             WfTile* const lt = eng->lazy_tile;
             const uint32_t rp = base + list;
@@ -474,11 +473,9 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tags_known = saved_known;
             eng->tile = saved_tile;
-            eng->last_type_code = saved_code;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
-            flags |= pr.is_variadic || eng->failed || eng->vm_params ? WF_AI_REFUSE : 0u;
-            eng->vm_params = false;
+            flags |= pr.is_variadic || eng->failed || pr.computes ? WF_AI_REFUSE : 0u;
         }
         else if ((flags & WF_AI_REFUSE) == 0u)
         {
@@ -524,17 +521,11 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
         (st->listed == wf_ai_def_count(eng) || wf_ai_list_defs_cold(eng, st)))
     {
         const uint32_t at = wf_ai_find(st->def_names, st->def_count, name_id);
-        *ok = at < st->def_count;
+        const WfHiddenScopes hidden = at < st->def_count ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+        *ok = at < st->def_count && !hidden.no_room;
         if (*ok)
         {
-            const uint32_t saved_undo = eng->undo_count;
-            const uint32_t saved_tag_undo = eng->tag_undo_count;
             const uint16_t saved_scope = eng->local_scope_depth;
-            WfBind* const saved_locals = eng->lazy_saved_locals;
-            if (saved_undo != 0u || saved_tag_undo != 0u)
-            {
-                wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-            }
             eng->local_scope_depth = 0u;
 #if BUSTER_WF_OPT
             const bool stored = wf_opt_should_capture(eng);
@@ -548,10 +539,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
             }
 #endif
             eng->local_scope_depth = saved_scope;
-            if (saved_undo != 0u || saved_tag_undo != 0u)
-            {
-                wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-            }
+            wf_show_scopes(eng, hidden);
         }
     }
     return result;
@@ -1009,7 +997,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint8_t saved_fenv = eng->pragma_fenv_access;
     const uint8_t saved_link = eng->decl_link_attrs;
     const bool saved_packed = eng->decl_is_packed;
-    const WfTypeCode saved_code = eng->last_type_code;
     const uint32_t saved_clock = eng->late_clock;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
 #if BUSTER_WF_OPT
@@ -1128,7 +1115,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->pragma_fenv_access = saved_fenv;
     eng->decl_link_attrs = saved_link;
     eng->decl_is_packed = saved_packed;
-    eng->last_type_code = saved_code;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;

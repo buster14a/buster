@@ -219,7 +219,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             if (BUSTER_UNLIKELY(wf_bind_sym_kind(lb) == WF_SYM_TYPEDEF))
             {
                 // `F f;` through a function typedef declares a function: the cold path binds it (#5740).
-                next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p)
+                next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p, false)
                                                                                     : wf_stmt_local_decl_warm(eng, p);
             }
             else if (k1 == WF_TOK_LPAREN)
