@@ -1798,7 +1798,6 @@ static bool test_opt1_c23_keywords_isolation(void)
                 wf_opt_init_cold(&t_eng, &t_opt, &cfg))
             {
                 t_eng.batch_mode = true;
-                t_eng.pre_pool_off = true;
                 typedef struct OptKwStep OptKwStep;
                 struct OptKwStep
                 {
