@@ -169,6 +169,10 @@ struct ForeignLink
     // Whether the inputs have an R_X86_64_NONE, which makes no fixup but keeps what it refers to under section GC
     // (foreign_gc_link_holds).
     bool has_none;
+    // Deferred copy relocations and canonical PLT exports under --gc-sections (#6627): skipped in
+    // foreign_link_build_for_gc and resolved on surviving fixups inside foreign_gc_link_compact.
+    bool defer_copies;
+    bool has_shared_names;
     // The copy relocations' definitions (foreign_link_copies): every symbol defined at a copy, its aliases among them,
     // each exported at its version; and per copy the one symbol its R_X86_64_COPY names.
     SymbolId* copy_exports;
@@ -3873,7 +3877,7 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
             }
         }
         uint64_t* canonical = 0;
-        if (position_dependent)
+        if (position_dependent && !output->defer_copies)
         {
             // Canonical PLT entries (#4950): an imported function a PC32, PC64, ABS32, ABS32S or ABS64 fixup reaches
             // is exported at its stub, so however the library or the executable refers to it, it binds there too.
@@ -3938,6 +3942,7 @@ struct ForeignLinkBuild
     RuntimeKind kind;
     String8 interpreter;
     bool defer_undefined;
+    bool defer_copies;
     ForeignLinkOptions options;
     // The calling thread's scratch, from foreign_link_build_begin to foreign_link_build_finish: the input order, the
     // __start_ and __stop_ plan and the names the link requires live there.
@@ -3995,6 +4000,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->version_node_count = build->options.version_node_count;
     output->version_base = build->options.version_base;
     output->allow_multiple = build->options.allow_multiple;
+    output->defer_copies = build->defer_copies;
     output->exclude_libs = build->options.exclude_libs;
     output->exclude_lib_count = build->options.exclude_lib_count;
     output->no_undefined = build->options.no_undefined;
@@ -4050,6 +4056,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     {
         result.error = FOREIGN_LINK_ERROR_CAPACITY;
     }
+    output->has_shared_names = build->has_shared_names;
     output->rare = 0;
     output->crt_first = UINT32_MAX;
     output->crt_last = UINT32_MAX;
@@ -5536,6 +5543,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         .kind = kind,
         .interpreter = interpreter,
         .defer_undefined = defer_undefined || options.relink,
+        .defer_copies = defer_undefined && !options.relink && runtime_kind_is_dynamic_executable(kind),
         .options = options,
         .prune_orphans = *orphans,
         .start = foreign_now(),
@@ -5700,7 +5708,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         all_checked = all_checked &&
                       (build.result.error != FOREIGN_LINK_ERROR_NONE || output->link.fixups.count == pre_bounds_fixups ||
                        foreign_link_check_bound_fixups(&output->link, &build.bounds, pre_bounds_fixups, copied));
-        if (build.result.error == FOREIGN_LINK_ERROR_NONE && runtime_kind_is_dynamic_executable(kind))
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && !build.defer_copies && runtime_kind_is_dynamic_executable(kind))
         {
             if (all_checked)
             {
@@ -5732,7 +5740,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
             }
             all_checked = post_ok;
         }
-        if (build.result.error == FOREIGN_LINK_ERROR_NONE && !all_checked && link_check(&output->link) != LINK_ERROR_NONE)
+        if (build.result.error == FOREIGN_LINK_ERROR_NONE && !all_checked && !build.defer_copies && link_check(&output->link) != LINK_ERROR_NONE)
         {
             build.result.error = FOREIGN_LINK_ERROR_LINK;
         }

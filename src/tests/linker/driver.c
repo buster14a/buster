@@ -12095,6 +12095,218 @@ static void foreign_driver_test_shared_dynamic_list(ForeignTestTally* tally, con
     }
 }
 
+// Whether `bytes` (ET_DYN or ET_EXEC) has an R_X86_64_COPY relocation in .rela.dyn (for `name`, or any when `name` is 0).
+static bool foreign_driver_test_has_copy_reloc(String8 bytes, const char* name)
+{
+    ExecutableTestImage image = executable_test_image_of(bytes, ET_DYN);
+    if (!image.valid)
+    {
+        image = executable_test_image_of(bytes, ET_EXEC);
+    }
+    const Elf64_Shdr* rela = image.valid ? executable_test_section(&image, ".rela.dyn") : 0;
+    const Elf64_Shdr* dynsym = image.valid ? executable_test_section(&image, ".dynsym") : 0;
+    const Elf64_Shdr* dynstr = image.valid ? executable_test_section(&image, ".dynstr") : 0;
+    const uint64_t rela_count = rela != 0 && rela->sh_entsize == sizeof(Elf64_Rela) ? rela->sh_size / sizeof(Elf64_Rela) : 0;
+    const uint64_t sym_count = dynsym != 0 && dynsym->sh_entsize == sizeof(Elf64_Sym) ? dynsym->sh_size / sizeof(Elf64_Sym) : 0;
+    bool found = false;
+    for (uint64_t i = 0; !found && dynsym != 0 && dynstr != 0 && i < rela_count; i += 1)
+    {
+        Elf64_Rela entry;
+        memcpy(&entry, bytes.pointer + rela->sh_offset + i * sizeof(entry), sizeof(entry));
+        if (ELF64_R_TYPE(entry.r_info) == R_X86_64_COPY)
+        {
+            const uint64_t sym_idx = ELF64_R_SYM(entry.r_info);
+            if (name == 0)
+            {
+                found = true;
+            }
+            else if (sym_idx < sym_count)
+            {
+                Elf64_Sym sym;
+                memcpy(&sym, bytes.pointer + dynsym->sh_offset + sym_idx * sizeof(sym), sizeof(sym));
+                found = sym.st_name < dynstr->sh_size && strcmp(bytes.pointer + dynstr->sh_offset + sym.st_name, name) == 0;
+            }
+        }
+    }
+    return found;
+}
+
+// --gc-sections defers copy relocations and -no-pie canonical PLT exports until after section GC marks surviving
+// fixups (#6627): dropped references never trigger copy relocations, bogus canonical PLT entries, or protected /
+// zero-size / -z nocopyreloc refusals, while live references still create copies (with DSO aliases) or refuse by name.
+static void foreign_driver_test_gc_copies(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+{
+    static const char library_text[] =
+        "__attribute__((visibility(\"protected\"))) int gc_protected = 5;\n"
+        "int gc_copied = 6;\n"
+        "extern int gc_copied_alias __attribute__((alias(\"gc_copied\")));\n"
+        "int gc_live = 11;\n"
+        "extern int gc_live_alias __attribute__((alias(\"gc_live\")));\n"
+        "__attribute__((noinline)) int gc_func(void) { return 17; }\n"
+        "__attribute__((noinline)) int gc_live_func(void) { return 23; }\n"
+        "int gc_lib_inc_copied(void) { gc_copied += 10; return gc_copied; }\n"
+        "__asm__(\".data\\n.globl gc_empty\\n.type gc_empty, @object\\n.size gc_empty, 0\\ngc_empty: .long 0\\n\");\n";
+    static const char got_reader_text[] =
+        "extern int gc_copied;\n"
+        "extern int gc_lib_inc_copied(void);\n"
+        "int gc_read_via_got(void)\n"
+        "{\n"
+        "    int lib_val = gc_lib_inc_copied();\n"
+        "    return lib_val == gc_copied && lib_val == 16;\n"
+        "}\n";
+    static const char dropped_only_text[] =
+        "extern int gc_protected, gc_copied, gc_empty;\n"
+        "extern int gc_func(void);\n"
+        "extern int gc_read_via_got(void);\n"
+        "int unused_protected(void) { return gc_protected; }\n"
+        "int unused_copied(void) { return gc_copied; }\n"
+        "int unused_empty(void) { return gc_empty; }\n"
+        "void* unused_func_ptr(void) { return (void*)&gc_func; }\n"
+        "void _start(void)\n"
+        "{\n"
+        "    int status = gc_read_via_got() ? 42 : 1;\n"
+        "    __asm__ volatile(\"syscall\" : : \"a\"(231), \"D\"(status) : \"rcx\", \"r11\", \"memory\");\n"
+        "}\n";
+    static const char live_copy_text[] =
+        "extern int gc_protected, gc_copied, gc_empty, gc_live, gc_live_alias;\n"
+        "extern int gc_func(void), gc_live_func(void);\n"
+        "int unused_protected(void) { return gc_protected; }\n"
+        "int unused_copied(void) { return gc_copied; }\n"
+        "int unused_empty(void) { return gc_empty; }\n"
+        "void* unused_func_ptr(void) { return (void*)&gc_func; }\n"
+        "int (*volatile live_fp)(void) = gc_live_func;\n"
+        "void _start(void)\n"
+        "{\n"
+        "    int ok = gc_live == 11 && gc_live_alias == 11 && live_fp() == 23;\n"
+        "    int status = ok ? 42 : 1;\n"
+        "    __asm__ volatile(\"syscall\" : : \"a\"(231), \"D\"(status) : \"rcx\", \"r11\", \"memory\");\n"
+        "}\n";
+    static const char live_protected_text[] =
+        "extern int gc_protected;\n"
+        "void _start(void)\n"
+        "{\n"
+        "    int status = gc_protected;\n"
+        "    __asm__ volatile(\"syscall\" : : \"a\"(231), \"D\"(status) : \"rcx\", \"r11\", \"memory\");\n"
+        "}\n";
+    static const char live_empty_text[] =
+        "extern int gc_empty;\n"
+        "void _start(void)\n"
+        "{\n"
+        "    int status = gc_empty;\n"
+        "    __asm__ volatile(\"syscall\" : : \"a\"(231), \"D\"(status) : \"rcx\", \"r11\", \"memory\");\n"
+        "}\n";
+    static const char* const pic_flags[] = { "-O1", "-fPIC", "-fno-stack-protector", "-ffunction-sections", "-fdata-sections" };
+    static const char* const nopie_flags[] = { "-O1", "-fno-pie", "-fno-stack-protector", "-ffunction-sections", "-fdata-sections" };
+    static const char* const pie_flags[] = { "-O1", "-fPIE", "-fno-stack-protector", "-ffunction-sections", "-fdata-sections" };
+    ForeignTestPath lib_src;
+    ForeignTestPath lib_obj;
+    ForeignTestPath lib_so;
+    ForeignTestPath got_src;
+    ForeignTestPath got_obj;
+    ForeignTestPath dropped_nopie_src;
+    ForeignTestPath dropped_nopie_obj;
+    ForeignTestPath dropped_pie_src;
+    ForeignTestPath dropped_pie_obj;
+    ForeignTestPath live_src;
+    ForeignTestPath live_obj;
+    ForeignTestPath prot_src;
+    ForeignTestPath prot_obj;
+    ForeignTestPath empty_src;
+    ForeignTestPath empty_obj;
+    snprintf(lib_src, sizeof(lib_src), "%s/fdriver_gccopy_lib.c", directory);
+    snprintf(lib_obj, sizeof(lib_obj), "%s/fdriver_gccopy_lib.o", directory);
+    snprintf(lib_so, sizeof(lib_so), "%s/libfdriver_gccopy.so", directory);
+    snprintf(got_src, sizeof(got_src), "%s/fdriver_gccopy_got.c", directory);
+    snprintf(got_obj, sizeof(got_obj), "%s/fdriver_gccopy_got.o", directory);
+    snprintf(dropped_nopie_src, sizeof(dropped_nopie_src), "%s/fdriver_gccopy_drop_nopie.c", directory);
+    snprintf(dropped_nopie_obj, sizeof(dropped_nopie_obj), "%s/fdriver_gccopy_drop_nopie.o", directory);
+    snprintf(dropped_pie_src, sizeof(dropped_pie_src), "%s/fdriver_gccopy_drop_pie.c", directory);
+    snprintf(dropped_pie_obj, sizeof(dropped_pie_obj), "%s/fdriver_gccopy_drop_pie.o", directory);
+    snprintf(live_src, sizeof(live_src), "%s/fdriver_gccopy_live.c", directory);
+    snprintf(live_obj, sizeof(live_obj), "%s/fdriver_gccopy_live.o", directory);
+    snprintf(prot_src, sizeof(prot_src), "%s/fdriver_gccopy_prot.c", directory);
+    snprintf(prot_obj, sizeof(prot_obj), "%s/fdriver_gccopy_prot.o", directory);
+    snprintf(empty_src, sizeof(empty_src), "%s/fdriver_gccopy_empty.c", directory);
+    snprintf(empty_obj, sizeof(empty_obj), "%s/fdriver_gccopy_empty.o", directory);
+    char* lib_inputs[] = { (char*)"-Bsymbolic", lib_obj };
+    const bool ready =
+        foreign_driver_test_compile_c(tally, "compile gc-copy library", lib_src, lib_obj, library_text, pic_flags, BUSTER_ARRAY_LENGTH(pic_flags)) &&
+        foreign_driver_test_link_shared(tally, directory, "gccopy_lib", lib_so, lib_inputs, BUSTER_ARRAY_LENGTH(lib_inputs)) &&
+        foreign_driver_test_compile_c(tally, "compile gc-copy GOT reader", got_src, got_obj, got_reader_text, pic_flags, BUSTER_ARRAY_LENGTH(pic_flags)) &&
+        foreign_driver_test_compile_c(tally, "compile gc-copy dropped no-pie", dropped_nopie_src, dropped_nopie_obj, dropped_only_text, nopie_flags, BUSTER_ARRAY_LENGTH(nopie_flags)) &&
+        foreign_driver_test_compile_c(tally, "compile gc-copy dropped pie", dropped_pie_src, dropped_pie_obj, dropped_only_text, pie_flags, BUSTER_ARRAY_LENGTH(pie_flags)) &&
+        foreign_driver_test_compile_c(tally, "compile gc-copy live", live_src, live_obj, live_copy_text, nopie_flags, BUSTER_ARRAY_LENGTH(nopie_flags)) &&
+        foreign_driver_test_compile_c(tally, "compile gc-copy live protected", prot_src, prot_obj, live_protected_text, nopie_flags, BUSTER_ARRAY_LENGTH(nopie_flags)) &&
+        foreign_driver_test_compile_c(tally, "compile gc-copy live empty", empty_src, empty_obj, live_empty_text, nopie_flags, BUSTER_ARRAY_LENGTH(nopie_flags));
+    if (ready)
+    {
+        // Dropped protected/copied/empty/canonical-PLT in -no-pie (with and without -z nocopyreloc) and -pie, on 1 & 3 lanes.
+        String8 nopie_lane1 = { 0 };
+        String8 live_lane1 = { 0 };
+        for (uint32_t lanes = 1; lanes <= 3; lanes += 2)
+        {
+            char lane_opt[] = "--lanes=1";
+            lane_opt[sizeof(lane_opt) - 2] = (char)('0' + lanes);
+            char name[48];
+            snprintf(name, sizeof(name), "gccopy_drop_nopie_l%u", lanes);
+            char* args_nopie[] = { lane_opt, (char*)"-no-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"--gc-sections", dropped_nopie_obj, got_obj, lib_so };
+            const String8 nopie_bytes = foreign_driver_test_invoke(tally, directory, name, "-o", args_nopie, BUSTER_ARRAY_LENGTH(args_nopie), true, 42, arena);
+            foreign_test_expect(tally, !foreign_driver_test_has_copy_reloc(nopie_bytes, 0) && !foreign_driver_test_dynamic_exported(nopie_bytes, "gc_func"),
+                                "--gc-sections -no-pie drops unused copies and unused canonical PLT exports", name);
+            if (lanes == 1)
+            {
+                nopie_lane1 = nopie_bytes;
+            }
+            else
+            {
+                foreign_test_expect(tally, nopie_bytes.length == nopie_lane1.length && memcmp(nopie_bytes.pointer, nopie_lane1.pointer, nopie_lane1.length) == 0,
+                                    "--gc-sections deferred-copy output is byte-identical across lane counts", name);
+            }
+            snprintf(name, sizeof(name), "gccopy_drop_nocopy_l%u", lanes);
+            char* args_nocopy[] = { lane_opt, (char*)"-no-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"--gc-sections", (char*)"-z", (char*)"nocopyreloc", dropped_nopie_obj, got_obj, lib_so };
+            const String8 nocopy_bytes = foreign_driver_test_invoke(tally, directory, name, "-o", args_nocopy, BUSTER_ARRAY_LENGTH(args_nocopy), true, 42, arena);
+            foreign_test_expect(tally, !foreign_driver_test_has_copy_reloc(nocopy_bytes, 0),
+                                "--gc-sections -z nocopyreloc allows dropped direct references", name);
+            snprintf(name, sizeof(name), "gccopy_drop_pie_l%u", lanes);
+            char* args_pie[] = { lane_opt, (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"--gc-sections", dropped_pie_obj, got_obj, lib_so };
+            const String8 pie_bytes = foreign_driver_test_invoke(tally, directory, name, "-o", args_pie, BUSTER_ARRAY_LENGTH(args_pie), true, 42, arena);
+            foreign_test_expect(tally, !foreign_driver_test_has_copy_reloc(pie_bytes, 0),
+                                "--gc-sections -pie drops unused PC32 copy references", name);
+            snprintf(name, sizeof(name), "gccopy_live_l%u", lanes);
+            char* args_live[] = { lane_opt, (char*)"-no-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"--gc-sections", (char*)"--icf=all", live_obj, lib_so };
+            const String8 live_bytes = foreign_driver_test_invoke(tally, directory, name, "-o", args_live, BUSTER_ARRAY_LENGTH(args_live), true, 42, arena);
+            foreign_test_expect(tally, foreign_driver_test_has_copy_reloc(live_bytes, "gc_live") &&
+                                           !foreign_driver_test_has_copy_reloc(live_bytes, "gc_copied") &&
+                                           foreign_driver_test_dynamic_exported(live_bytes, "gc_live_alias") &&
+                                           foreign_driver_test_dynamic_exported(live_bytes, "gc_live_func") &&
+                                           !foreign_driver_test_dynamic_exported(live_bytes, "gc_func"),
+                                "--gc-sections keeps live copies, DSO aliases and canonical PLTs while dropping dead ones", name);
+            if (lanes == 1)
+            {
+                live_lane1 = live_bytes;
+            }
+            else
+            {
+                foreign_test_expect(tally, live_bytes.length == live_lane1.length && memcmp(live_bytes.pointer, live_lane1.pointer, live_lane1.length) == 0,
+                                    "--gc-sections live-copy output is byte-identical across lane counts", name);
+            }
+        }
+        // Live protected, zero-size, and -z nocopyreloc references are still refused, naming the symbol.
+        char* refuse_prot[] = { (char*)"-no-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"--gc-sections", prot_obj, lib_so };
+        const String8 diag_prot = foreign_driver_test_diagnostic(tally, directory, "gccopy_refuse_prot", refuse_prot, BUSTER_ARRAY_LENGTH(refuse_prot), arena);
+        foreign_test_expect(tally, diag_prot.pointer != 0 && strstr(diag_prot.pointer, "gc_protected") != 0,
+                            "--gc-sections still refuses live protected copy by name", diag_prot.pointer);
+        char* refuse_empty[] = { (char*)"-no-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"--gc-sections", empty_obj, lib_so };
+        const String8 diag_empty = foreign_driver_test_diagnostic(tally, directory, "gccopy_refuse_empty", refuse_empty, BUSTER_ARRAY_LENGTH(refuse_empty), arena);
+        foreign_test_expect(tally, diag_empty.pointer != 0 && strstr(diag_empty.pointer, "gc_empty") != 0,
+                            "--gc-sections still refuses live zero-size copy by name", diag_empty.pointer);
+        char* refuse_nocopy[] = { (char*)"-no-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"--gc-sections", (char*)"-z", (char*)"nocopyreloc", live_obj, lib_so };
+        const String8 diag_nocopy = foreign_driver_test_diagnostic(tally, directory, "gccopy_refuse_nocopy", refuse_nocopy, BUSTER_ARRAY_LENGTH(refuse_nocopy), arena);
+        foreign_test_expect(tally, diag_nocopy.pointer != 0 && strstr(diag_nocopy.pointer, "gc_live") != 0,
+                            "--gc-sections -z nocopyreloc still refuses live copy by name", diag_nocopy.pointer);
+    }
+}
+
 // Both dialects of TLS access in one link, to the same symbols and to others: __tls_get_addr's relax in an executable
 // whose descriptor for an import doesn't, a shared library gives a symbol that both reach a pair for each, and its
 // descriptor for a symbol that nothing preempts (hidden, or any with -Bsymbolic) has the symbol's offset. The dialects
@@ -13007,6 +13219,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
         foreign_driver_test_refusals(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_shared_names(tally, directory, arena, interpreter);
         foreign_driver_test_shared_dynamic_list(tally, directory, arena, interpreter);
+        foreign_driver_test_gc_copies(tally, directory, arena, interpreter);
         foreign_driver_test_tls_dialects(tally, directory, arena, interpreter, start_object, system);
         foreign_driver_test_default_version(tally, directory, arena, interpreter, start_object);
         foreign_driver_test_versions(tally, directory, interpreter, arena);
