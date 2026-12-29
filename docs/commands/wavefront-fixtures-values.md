@@ -98,6 +98,9 @@ Part of [the wavefront guide](wavefront.md).
   relocations to it plus the scaled index ([#5860](https://github.com/buster14a/buster/issues/5860)). `"XY"[1]`
   folds to the element's value; a pointer
   initializer that is one literal alone skips the reader.
+- `list_commas.c` ([#6717](https://github.com/buster14a/buster/issues/6717), [#6727](https://github.com/buster14a/buster/issues/6727)):
+  commas that belong to an element, an argument or a declarator's initializer: those in parentheses, which array literals without a size counted,
+  and those in a subscript and between a `?` and its `:`.
 - `const_contexts.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C3): what an initializer may read, in each
   [place that wants an integer constant expression](../c-types-and-constants.md#contexts): enumerators, widths, extents,
   designators, labels, assertions, alignments and null pointer constants, with calls and assignments that aren't evaluated. An
@@ -315,6 +318,19 @@ Part of [the wavefront guide](wavefront.md).
   null pointer in each place, taken or not, and calls through a function pointer without a prototype beside one with it ([#6148](https://github.com/buster14a/buster/issues/6148)).
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
+- `redeclare.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 43 values of names that are declared more than
+  once at file scope. An array behind a declaration with a size has that size, whatever its initializer holds, and
+  `redeclare_main.c`, which clang builds, reads such arrays to their end. A function can be declared through a typedef behind
+  another declarator, `F *p, f;`. A pointer to an array that one declaration counts, `gnu_inline` bodies, old-style
+  definitions on both sides of a prototype, and types that a constant defines, are the others. The units that have to be
+  refused are in `diag/clauses.txt` under 6.7 and 6.9, and in `wf_fx_diagnostics` as `again_*`.
+- `list_names.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 38 values of tags and enumerators that a parameter list
+  declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
+  a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
+  names on both sides of a call.
+- `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
+  enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
+  labels, widths, designators and initializers, and what the name means in the rest of the block.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
   `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
@@ -474,6 +490,13 @@ Part of [the wavefront guide](wavefront.md).
   bailouts, and qword/dword/word/byte-packed local `char[N] = "..."` across lengths `0..65` (exact fit without
   NUL, truncated, padded, embedded NUL overrides, high-bit bytes, braced and 2D arrays). Verified against clang,
   at every tile target from 16 to 80, and under ASan+UBSan in `san`.
+- `fenv_compare.c` ([#6796](https://github.com/buster14a/buster/issues/6796)): relational floating-point comparisons
+  (`<`, `<=`, `>`, `>=`) with NaN under `#pragma STDC FENV_ACCESS ON` raise `FE_INVALID` (`comiss`/`comisd`/
+  `fcomip`), while `==`, `!=`, truth conversions and `FENV_ACCESS OFF`/`DEFAULT` stay quiet (`ucomiss`/`ucomisd`/
+  `fucomip`), across `float`, `double`, `long double`, branches, `?:`, `!`, unused comparisons, barrier-separated
+  branches, folded constants, mixed file/body/nested `ON`/`OFF`/`DEFAULT` orders (per-function conservative rule:
+  `ON` at entry or anywhere in a function keeps `ON` for that function without leaking past it), and deferred
+  `static inline` / `always_inline`. Verified against clang and at every tile target from 16 to 80.
 - `atomic_family.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): GNU `__atomic_*` builtins outside the
   keyword set (`{and,or,xor,nand}_fetch`, `fetch_nand`, generic `load`/`store`/`exchange`/`compare_exchange`,
   `thread_fence`, `signal_fence`, `test_and_set`, `clear`, `always_lock_free`, `is_lock_free`), `__has_builtin`, and

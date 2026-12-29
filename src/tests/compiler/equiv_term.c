@@ -97,6 +97,7 @@ enum EqWordKind
     EQ_W_BYTE,      // a byte of memory
     EQ_W_READ,      // what a read of clang's found that C lets come at several times (eq_take_read)
     EQ_W_TEST,      // any value, for the CPU test
+    EQ_W_FENV,      // MXCSR / FP invalid-operation status at entry or after a call (#6796)
 };
 
 typedef struct EqNode EqNode;

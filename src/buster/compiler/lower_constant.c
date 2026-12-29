@@ -2508,6 +2508,7 @@ BUSTER_WF_COLD
 static bool wf_ce_block_folds_cold(const WfEngine* eng, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    end = wf_stmt_expr_value_end(kinds, p, end);
     bool folds = p < end && kinds[end - 1u] == WF_TOK_SEMI;
     while (p < end && folds)
     {
@@ -3157,6 +3158,7 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
     if (integer && (number || first == WF_TOK_LPAREN || first == WF_TOK_IDENT))
     {
         const WfFailure was = wf_failure_now(eng);
+        const WfNames names = wf_names_now(eng);
         uint32_t next = c->p;
         bool typed = false;
         const WfConst value = wf_const_by_integers_cold(eng, c->p, c->limit, &next, &typed);
@@ -3169,6 +3171,7 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
         else
         {
             wf_failure_take_back(eng, was);
+            wf_names_take_back(eng, names);
         }
     }
     return taken;
@@ -3341,12 +3344,14 @@ BUSTER_WF_COLD
 static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
     const WfFailure was = wf_failure_now(eng);
+    const WfNames names = wf_names_now(eng);
     uint32_t next = s;
     bool typed = false;
     WfConst c = wf_const_by_integers_cold(eng, s, e, &next, &typed);
     if (!wf_const_known(&c) || !typed || next != e || eng->failed != was.failed)
     {
         wf_failure_take_back(eng, was);
+        wf_names_take_back(eng, names);
         c = wf_ce_fold_cold(eng, s, e);
     }
     return c;
@@ -3397,6 +3402,7 @@ static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit
 {
     const uint8_t* const kinds = eng->tile->kind;
     const WfFailure was = wf_failure_now(eng);
+    const WfNames names = wf_names_now(eng);
     uint32_t next = p;
     bool typed = false;
     WfConst c = wf_const_by_integers_cold(eng, p, limit, &next, &typed);
@@ -3414,6 +3420,7 @@ static WfConst wf_const_read_long_cold(WfEngine* eng, uint32_t p, uint32_t limit
         const bool builtin = name != 0u && (eng->binds[name] == 0u ? wf_named_builtin_find_cold(eng, name) != NULL : wf_library_builtin_of(eng, name) != NULL);
         const bool named = name != 0u && !builtin;
         wf_failure_take_back(eng, was);
+        wf_names_take_back(eng, names);
         eng->const_undecided = false;
         const WfConst value = wf_ce_fold_cold(eng, p, end);
         const bool known = wf_const_known(&value) && (!eng->failed || was.failed);
@@ -3512,9 +3519,12 @@ static bool wf_folded_builtin_type_cold(WfEngine* eng, uint32_t p, WfType* out)
     return found;
 }
 
-// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN. The other one isn't read.
+// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN.
+// When out_other_s and out_other_e are non-null, writes the untaken operand's token span as well.
 BUSTER_WF_COLD
-static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e)
+static bool wf_choose_split_cold(
+    WfEngine* eng, uint32_t lparen, uint32_t rparen,
+    uint32_t* out_s, uint32_t* out_e, uint32_t* out_other_s, uint32_t* out_other_e)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t first = wf_find_comma(kinds, lparen + 1u, rparen);
@@ -3529,7 +3539,20 @@ static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen,
     {
         wf_fail_cold(eng, wf_const_reason_text(WF_REASON_CHOICE));
     }
-    *out_s = c.integer != 0 ? first + 1u : second + 1u;
-    *out_e = c.integer != 0 ? second : rparen;
+    const bool take_first = c.integer != 0;
+    *out_s = take_first ? first + 1u : second + 1u;
+    *out_e = take_first ? second : rparen;
+    if (out_other_s != NULL && out_other_e != NULL)
+    {
+        *out_other_s = take_first ? second + 1u : first + 1u;
+        *out_other_e = take_first ? rparen : second;
+    }
     return known && !eng->failed;
+}
+
+// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN. The other one isn't read.
+BUSTER_WF_COLD
+static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e)
+{
+    return wf_choose_split_cold(eng, lparen, rparen, out_s, out_e, NULL, NULL);
 }
