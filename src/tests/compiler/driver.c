@@ -6931,6 +6931,7 @@ int main(int argc, char** argv)
                                                                     done = true;
                                                                     break;
                                                                 }
+                                                                wf_cli_flush_warnings(&eng, in_files[fi], NULL);
                                                             }
                                                             if (!done)
                                                             {

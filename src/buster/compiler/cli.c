@@ -64,6 +64,7 @@ struct WfCli
     uint8_t c_std; // WfCStd
 #endif
     bool strict_ansi;
+    bool suppress_warnings;
     bool freestanding;
     bool pthread;
     bool dep_write;
@@ -86,7 +87,6 @@ struct WfCli
 static const char* const wf_cli_ignored_exact[] = {
     "-c",
     "-pipe",
-    "-w",
     "-pedantic",
     "-pedantic-errors",
     "-Qunused-arguments",
@@ -579,6 +579,10 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
         cli->no_rtti = a[2] == 'n';
     }
 #endif
+    else if (strcmp(a, "-w") == 0)
+    {
+        cli->suppress_warnings = true;
+    }
     else if (wf_cli_in_list(a, wf_cli_ignored_exact, (uint32_t)(sizeof(wf_cli_ignored_exact) / sizeof(wf_cli_ignored_exact[0])), false))
     {
         // Ignored: the object does not depend on it.
@@ -737,6 +741,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
     eng->in_doubt = cli->in_count > 1u ? BUSTER_WF_IN_NAMES_UNREAD | BUSTER_WF_IN_LINKS_UNKNOWN : BUSTER_WF_IN_NAMES_UNREAD;
     eng->pp_nostdinc = cli->nostdinc;
     eng->pp_strict_ansi = cli->strict_ansi;
+    eng->suppress_warnings = cli->suppress_warnings;
     eng->dep_track = cli->dep_write;
 #if BUSTER_WF_CXX
     eng->cxx.no_library_dirs = cli->no_library_dirs;

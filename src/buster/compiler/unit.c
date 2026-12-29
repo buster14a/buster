@@ -801,6 +801,7 @@ static void wf_restore_baked_scalars(WfEngine* eng)
     eng->defined_ident_id = BUSTER_WF_BAKED_DEFINED_ID;
     eng->has_builtin_id = BUSTER_WF_BAKED_HAS_BUILTIN_ID;
     eng->has_attribute_id = BUSTER_WF_BAKED_HAS_ATTRIBUTE_ID;
+    eng->has_c_attribute_id = 0u;
     eng->has_feature_id = BUSTER_WF_BAKED_HAS_FEATURE_ID;
     eng->has_extension_id = BUSTER_WF_BAKED_HAS_EXTENSION_ID;
     eng->has_include_id = BUSTER_WF_BAKED_HAS_INCLUDE_ID;
@@ -1729,6 +1730,16 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
     }
+    if (eng->c23_nodiscard != NULL)
+    {
+        (void)munmap(eng->c23_nodiscard, sizeof(*eng->c23_nodiscard));
+        eng->c23_nodiscard = NULL;
+    }
+    if (eng->c23_warns != NULL)
+    {
+        (void)munmap(eng->c23_warns, sizeof(*eng->c23_warns));
+        eng->c23_warns = NULL;
+    }
     free(eng->eh_events);
     eng->eh_events = NULL;
     eng->eh_event_count = 0u;
@@ -1837,6 +1848,7 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->defined_ident_id = eng->defined_ident_id;
                 snap->has_builtin_id = eng->has_builtin_id;
                 snap->has_attribute_id = eng->has_attribute_id;
+                snap->has_c_attribute_id = eng->has_c_attribute_id;
                 snap->has_feature_id = eng->has_feature_id;
                 snap->has_extension_id = eng->has_extension_id;
                 snap->has_include_id = eng->has_include_id;
@@ -2364,6 +2376,16 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->decl_alias_target_id = 0u;
     eng->inl_def_count = 0u;
     wf_reset_decl_link_attrs(eng);
+    if (eng->c23_nodiscard != NULL)
+    {
+        eng->c23_nodiscard->count = 0u;
+        eng->c23_nodiscard->msg_used = 0u;
+    }
+    if (eng->c23_warns != NULL)
+    {
+        eng->c23_warns->count = 0u;
+        eng->c23_warns->text_used = 0u;
+    }
     eng->attr_weak_count = 0u;
     eng->init_fn_count = 0u;
     eng->sec_obj_count = 0u;
@@ -2645,6 +2667,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->defined_ident_id = snap->defined_ident_id;
         eng->has_builtin_id = snap->has_builtin_id;
         eng->has_attribute_id = snap->has_attribute_id;
+        eng->has_c_attribute_id = snap->has_c_attribute_id;
         eng->has_feature_id = snap->has_feature_id;
         eng->has_extension_id = snap->has_extension_id;
         eng->has_include_id = snap->has_include_id;
@@ -2692,6 +2715,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->pp_macro_gen = 1u;
         eng->pp_base_seeded = false;
         eng->pp_predefs_seeded = false;
+        eng->has_c_attribute_id = 0u;
         eng->line_ident_id = 0u;
         eng->file_ident_id = 0u;
         eng->counter_ident_id = 0u;
@@ -6448,6 +6472,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     {
         why = "the preamble materialized a stray byte token";
     }
+    else if ((eng->c23_nodiscard != NULL && eng->c23_nodiscard->count != 0u) || (eng->c23_warns != NULL && eng->c23_warns->count != 0u))
+    {
+        why = "the preamble recorded C23 nodiscard declarations or warnings";
+    }
     else if (!eng->batch_ident_persist || eng->has_in_tile_lazy || eng->memb_dirty_count > 2048u || eng->sym_dirty_count > 2048u || eng->tag_dirty_count > 1024u)
     {
         why = "the engine was not in a reusable batch state";
@@ -7826,6 +7854,16 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->emitting_deferred = false;
     wf_reset_dead_code(eng);
     wf_reset_decl_link_attrs(eng);
+    if (eng->c23_nodiscard != NULL)
+    {
+        eng->c23_nodiscard->count = 0u;
+        eng->c23_nodiscard->msg_used = 0u;
+    }
+    if (eng->c23_warns != NULL)
+    {
+        eng->c23_warns->count = 0u;
+        eng->c23_warns->text_used = 0u;
+    }
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;

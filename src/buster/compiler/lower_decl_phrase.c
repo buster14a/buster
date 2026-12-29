@@ -590,15 +590,20 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_room(const WfEngine*
 }
 
 // The number of a function's parameter tokens from ps on, up to its `)`. 32 or more if there are too many to keep, or a
-// string or a brace among them, which wf_materialize_fn_proto_cold cannot read.
-static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfTile* tile, const uint8_t* kinds, uint32_t ps)
+// string or a brace among them, which wf_materialize_fn_proto_cold cannot read (or `[` in C23, where parameter attributes
+// must be validated immediately).
+static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfEngine* eng, const WfTile* tile, const uint8_t* kinds, uint32_t ps)
 {
     uint64_t closes;
     memcpy(&closes, (const uint8_t*)tile->rparen_p0_mask + (ps >> 3), sizeof(closes));
     const uint32_t np = (uint32_t)_tzcnt_u64(closes >> (ps & 7u));
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
-    const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
-                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
+    uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
+                   (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
+    if (BUSTER_UNLIKELY(wf_c23_attrs_enabled(eng)))
+    {
+        odd |= (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACKET));
+    }
     return _bzhi_u32(odd, np) == 0u ? np : 64u;
 }
 
@@ -815,7 +820,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
         else if (is_new && f->use == WF_PHRASE_FUNCTION && ((around ^ f->around) & f->around_mask) == 0u)
         {
             const uint32_t ps = q + f->params_at;
-            const uint32_t np = wf_fs_param_tokens(tile, kinds, ps);
+            const uint32_t np = wf_fs_param_tokens(eng, tile, kinds, ps);
             const uint32_t tail = ps + np + 1u;
             const uint64_t local = BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT;
             if (np < 32u && tail < count && wf_fs_room(eng) != 0u)
@@ -912,7 +917,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                 {
                     const uint32_t id = datas[p + plen];
                     const uint32_t ps = p + plen + 2u;
-                    const uint32_t np = wf_fs_param_tokens(tile, kinds, ps);
+                    const uint32_t np = wf_fs_param_tokens(eng, tile, kinds, ps);
                     const uint32_t tail = ps + np + 1u;
                     if (BUSTER_LIKELY(id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u && np < 32u &&
                                       kinds[tail] == WF_TOK_LBRACE && room != 0u && eng->inl_def_count < eng->inl_def_cap))
@@ -1010,7 +1015,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                     {
                         // A function's parameters and the lists behind them.
                         const uint32_t ps = at + f->params_at;
-                        const uint32_t close = wf_fs_param_tokens(tile, kinds, ps);
+                        const uint32_t close = wf_fs_param_tokens(eng, tile, kinds, ps);
                         const uint32_t tail = ps + close + 1u;
                         const uint32_t tail_len = end - tail;
                         // `noreturn` in a list behind it goes the longer way, too.

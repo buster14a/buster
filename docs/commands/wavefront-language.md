@@ -347,6 +347,34 @@ clang's object or stop the compile with a diagnostic naming them:
   and `attr_init.c` (constructor/destructor priorities, `__start_`/`__stop_` walks, local static and aligned sections,
   `mode` typedefs, an ifunc) print clang's values at every tile target.
 
+### Standard C23 attributes (#6773)
+
+In C23 and GNU23 modes (`wf_c23_attrs_enabled`), both `-O0` (`buster-cc`, `buster-wf`) and B1 (`buster-opt`) accept
+standard C23 attribute specifier sequences (`[[...]]`, spaced `[ [ ... ] ]`, digraph `<:<:...>:>`), keeping GNU
+`__attribute__((...))` rules distinct:
+
+- **Syntax and placement (`wf_parse_c23_attrs_cold`):** handles empty attribute items, optional `prefix::name` tokens
+  (`::` with no intervening whitespace, `WF_TOK_COLONCOLON` or adjacent `:` tokens), and balanced argument token
+  sequences (explicit 64-level delimiter stack). Enforces C23 placements on declarations, declarator-ids, `struct`/`union`
+  and `enum` tags/definitions, members, enumerators, parameters, typedefs, pointers (`* [[...]] const`, rejecting
+  `* const [[...]]`), arrays (`[N] [[...]]`), function types (`(params) [[...]]`), end-of-specifier types
+  (`int const [[...]] x`, rejecting `int [[...]] const x`, `static [[...]] int x`, and `__attribute__((...)) [[...]]`),
+  type names (`sizeof(int [[...]])`, rejecting `sizeof([[...]] int)`), statements, labels, `for`-init declarations, and
+  attribute-declarations (`[[...]];`, rejecting leading `[[...]]` on declarator-less tag definitions).
+- **`[[nodiscard]]` semantics:** `[[nodiscard]]`, `[[__nodiscard__]]` and `[[nodiscard("reason")]]` (with adjacent
+  string literal concatenation and a warning on ignored encoding prefixes) record functions (declarations, definitions,
+  redeclarations, local prototypes) and `struct`/`union`/`enum` definitions in a lazy unit-scoped table
+  (`WfC23Nodiscard`). Applying `nodiscard` to a `void`-returning function warns without marking it; applying it to
+  objects, typedefs, parameters, statements, or types fails. Discarded calls in expression statements, comma LHS,
+  `for` init/step, ternary branches, and discarded statement expressions emit a deduplicated warning (with the optional
+  reason) in both `-O0` and B1, suppressed by an explicit `(void)` cast or `-w`.
+- **Unknown, deferred and refused spellings:** known object/layout/linkage/ABI-changing `[[gnu::*]]` attributes
+  (`wf_attr_kind != WF_ATTR_NONE`) fail explicitly rather than being silently ignored. Valid unknown attributes and
+  not-yet-implemented C23 standard attributes (`maybe_unused`, `deprecated`, `fallthrough`, `noreturn`/`_Noreturn`,
+  `reproducible`, `unsequenced`) warn and are ignored. Malformed or misplaced attributes fail with exit 1 and leave no
+  `.o` or `.d`. Warnings buffer lazily (`WfC23WarnBuf`, flushed once per unit by `wf_cli_flush_warnings`, touching no
+  glibc symbols on clean or `-w` compiles).
+
 ## Record layout (#6117, #6118, #6119)
 
 `wf_parse_struct_body_cold` places each member as it reads it, by clang's rules (gcc's too except where noted):

@@ -347,6 +347,7 @@ static int wf_cc_main(int argc, char** argv)
                         done = true;
                         break;
                     }
+                    wf_cli_flush_warnings(&eng, in_files[fi], NULL);
                     if (eng.opt->stats.no_memory_fns != 0u)
                     {
                         // The one warning that the driver has (#6396). -w and the -W options, which it takes and ignores, don't change it.

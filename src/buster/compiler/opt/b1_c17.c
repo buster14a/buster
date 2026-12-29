@@ -191,6 +191,18 @@ static bool wf_b1d_is_type_start_tok(const WfB1FnCtx* fc, const uint8_t* kinds, 
 static inline bool wf_b1d_is_decl_stmt_start(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit)
 {
     bool yes = false;
+    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, p, limit)))
+    {
+        const uint32_t after = wf_skip_c23_attrs_balanced_cold(fc->eng, kinds, p, limit);
+        if (after > p)
+        {
+            p = wf_b1d_skip_attrs(kinds, after, limit);
+        }
+        else
+        {
+            p = limit;
+        }
+    }
     if (p < limit && kinds[p] == WF_TOK_KW_EXTENSION)
     {
         p += 1u;
@@ -286,6 +298,9 @@ struct WfB1dDeclSpec
     bool is_thread_local;
     bool seen;
     bool typed; // a type is among them, or __auto_type
+    bool has_c23_lead;
+    bool has_c23_nodiscard;
+    uint32_t c23_nodiscard_msg;
 };
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -315,6 +330,18 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     uint32_t shorts = 0u;
     bool has_explicit_ty = false;
     bool saw_auto = false;
+
+    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+    {
+        WfC23AttrRes lead_c23;
+        ds.has_c23_lead = true;
+        (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_DECL_LEAD, &lead_c23);
+        if (lead_c23.has_nodiscard)
+        {
+            ds.has_c23_nodiscard = true;
+            ds.c23_nodiscard_msg = lead_c23.nodiscard_msg_off;
+        }
+    }
 
     while (p < limit)
     {
@@ -486,7 +513,8 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         {
             uint32_t sid = 0u;
             if (p + 1u < limit && kinds[p + 1u] == WF_TOK_IDENT &&
-                (p + 2u >= limit || (kinds[p + 2u] != WF_TOK_LBRACE && kinds[p + 2u] != WF_TOK_SEMI)) &&
+                (p + 2u >= limit || (kinds[p + 2u] != WF_TOK_LBRACE && kinds[p + 2u] != WF_TOK_SEMI &&
+                                     !wf_is_c23_attr_open(eng, kinds, p + 2u, limit))) &&
                 datas[p + 1u] <= eng->ident_count && wf_tag_struct_sid(eng, datas[p + 1u]) != 0u)
             {
                 // Most of them name a type that is known. `struct T;` declares another one in its own scope (C17 6.7.2.3p7, #6299).
@@ -574,6 +602,28 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
             has_explicit_ty = true;
             bases += 1u;
             ds.seen = true;
+        }
+        else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+        {
+            const bool has_type_spec = has_explicit_ty || saw_void || saw_bool || saw_char || saw_short ||
+                                       saw_int || saw_float || saw_double || saw_i128 || saw_signed ||
+                                       saw_unsigned || long_cnt != 0u || ds.is_complex;
+            if (!has_type_spec)
+            {
+                if (ds.seen)
+                {
+                    wf_fail_cold(eng, "C23 attribute specifier sequence cannot appear here in declaration specifiers");
+                }
+            }
+            else
+            {
+                (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+                if (p < limit && (wf_tok_is_decl_spec_kw(kinds[p]) || wf_tok_is_atomic_kw(kinds[p], datas[p])))
+                {
+                    wf_fail_cold(eng, "C23 attribute specifier sequence must follow all declaration specifiers");
+                }
+            }
+            break;
         }
         else
         {
@@ -713,9 +763,20 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
             const uint32_t after = wf_unary_expr_end_cold(fc->eng, t + 1u, e);
             for (uint32_t u = t + 1u; u < after && !runtime; u += 1u)
             {
-                const bool member = kinds[u - 1u] == WF_TOK_DOT || kinds[u - 1u] == WF_TOK_ARROW;
-                runtime = kinds[u] == WF_TOK_IDENT && !member && wf_b1d_is_local_ident(fc->mc, datas[u]) &&
-                          (fc->mc->loc_fast[datas[u]].aux & BUSTER_WF_B1_LOC_VLA) != 0u;
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, u, after)))
+                {
+                    const uint32_t next_u = wf_skip_c23_attrs_balanced_cold(fc->eng, kinds, u, after);
+                    if (next_u > u)
+                    {
+                        u = next_u - 1u;
+                    }
+                }
+                else
+                {
+                    const bool member = kinds[u - 1u] == WF_TOK_DOT || kinds[u - 1u] == WF_TOK_ARROW;
+                    runtime = kinds[u] == WF_TOK_IDENT && !member && wf_b1d_is_local_ident(fc->mc, datas[u]) &&
+                              (fc->mc->loc_fast[datas[u]].aux & BUSTER_WF_B1_LOC_VLA) != 0u;
+                }
             }
             t = after - 1u;
         }
@@ -746,7 +807,15 @@ static void wf_b1d_refuse_runtime_extents(WfB1FnCtx* fc, const uint8_t* kinds, c
 {
     for (uint32_t t = s; t < e; t += 1u)
     {
-        if (kinds[t] == WF_TOK_LBRACKET)
+        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, t, e)))
+        {
+            const uint32_t next_t = wf_skip_c23_attrs_balanced_cold(fc->eng, kinds, t, e);
+            if (next_t > t)
+            {
+                t = next_t - 1u;
+            }
+        }
+        else if (kinds[t] == WF_TOK_LBRACKET)
         {
             const uint32_t after = wf_b1d_skip_balanced(kinds, t, e, WF_TOK_LBRACKET, WF_TOK_RBRACKET);
             if (wf_b1d_extent_is_runtime(fc, kinds, datas, t + 1u, after - 1u))
@@ -795,9 +864,9 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
     bool ok = false;
     uint32_t p = *pos_io;
     const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, kinds, datas, &p, limit);
-    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local))
+    if (BUSTER_UNLIKELY(ds.is_static || ds.is_extern || ds.is_typedef || ds.is_inline || ds.is_thread_local || ds.has_c23_lead))
     {
-        wf_b1_invalid(fc->eng, "a type name with a storage class");
+        wf_b1_invalid(fc->eng, ds.has_c23_lead ? "C23 attribute specifier sequence cannot precede a type name" : "a type name with a storage class");
     }
     if (ds.seen)
     {
@@ -806,6 +875,10 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
         while (p < limit && kinds[p] == WF_TOK_STAR)
         {
             p += 1u;
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, p, limit)))
+            {
+                (void)wf_parse_c23_attrs_cold(fc->eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+            }
             uint8_t pq = 0u;
             while (p < limit)
             {
@@ -853,11 +926,11 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             wty = type.word;
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
         }
-        else if (p < limit && kinds[p] == WF_TOK_LBRACKET)
+        else if (p < limit && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(fc->eng, kinds, p, limit))
         {
             uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
-            while (p < limit && kinds[p] == WF_TOK_LBRACKET)
+            while (p < limit && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(fc->eng, kinds, p, limit))
             {
                 // Refused before its extent is read as a constant.
                 wf_b1d_refuse_runtime_extents(fc, kinds, datas, p, wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACKET, WF_TOK_RBRACKET));
@@ -874,12 +947,20 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 {
                     p += 1u;
                 }
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, p, limit)))
+                {
+                    (void)wf_parse_c23_attrs_cold(fc->eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+                }
                 nd = wf_b1d_add_dim(fc->eng, dims, nd, sized, count);
             }
             for (uint32_t di = nd; di > 0u; di -= 1u)
             {
                 wty = wf_type_array_of(fc->eng, wf_type_make(wty, 0u), dims[di - 1u]).word;
             }
+        }
+        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, p, limit)))
+        {
+            wf_b1_invalid(fc->eng, "unexpected C23 attribute specifier sequence in type name");
         }
         wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, p);
         *out_wty = wty;
@@ -906,6 +987,8 @@ struct WfB1dDeclarator
     bool is_unsized_arr;
     bool no_size; // its first `[]` is empty, not a `[0]`
     bool is_fn_proto;
+    bool has_c23_nodiscard;
+    uint32_t c23_nodiscard_msg;
     bool ok;
 };
 
@@ -931,6 +1014,10 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
         }
         before = qualifier || k == WF_TOK_KW_ATTRIBUTE ? before : k;
         at = k == WF_TOK_KW_ATTRIBUTE ? wf_b1d_skip_attrs(kinds, at, limit) : at + 1u;
+        if (k == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, at, limit)))
+        {
+            at = wf_skip_c23_attrs_balanced_cold(fc->eng, kinds, at, limit);
+        }
     }
     const uint32_t end = wf_parse_decl_item_cold(fc->eng, *pos_io, limit, base_wty, base_code, WF_DECL_MODE_FILE, &item);
     wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, end);
@@ -954,6 +1041,8 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
             d->opt_ty = wf_opt_make_array(fc->opt, d->opt_ty, 1u);
         }
         d->is_fn_proto = item.is_function;
+        d->has_c23_nodiscard = item.has_nodiscard;
+        d->c23_nodiscard_msg = item.nodiscard_msg;
         if (item.is_function)
         {
             uint32_t next = item.fn_lparen;
@@ -978,13 +1067,26 @@ static bool wf_b1d_parse_grouped_declarator(WfB1FnCtx* fc, const uint8_t* kinds,
 }
 
 // Whether the declarator at P has parentheses, other than those of an array's extent or an attribute.
-static bool wf_b1d_declarator_is_grouped(const uint8_t* kinds, uint32_t p, uint32_t limit)
+static bool wf_b1d_declarator_is_grouped(const WfEngine* eng, const uint8_t* kinds, uint32_t p, uint32_t limit)
 {
     bool grouped = false;
     bool done = false;
     while (p < limit && !done)
     {
         const uint8_t k = kinds[p];
+        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+        {
+            const uint32_t next_p = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, limit);
+            if (next_p <= p)
+            {
+                done = true;
+            }
+            else
+            {
+                p = next_p;
+            }
+            continue;
+        }
         grouped = k == WF_TOK_LPAREN;
         done = grouped || k == WF_TOK_LBRACKET || k == WF_TOK_COMMA || k == WF_TOK_SEMI || k == WF_TOK_ASSIGN || k == WF_TOK_COLON;
         p = k == WF_TOK_KW_ATTRIBUTE ? wf_b1d_skip_attrs(kinds, p, limit) : p + 1u;
@@ -1006,6 +1108,10 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
     while (p < limit && kinds[p] == WF_TOK_STAR)
     {
         p += 1u;
+        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, p, limit)))
+        {
+            (void)wf_parse_c23_attrs_cold(fc->eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+        }
         uint8_t pq = 0u;
         while (p < limit)
         {
@@ -1046,16 +1152,26 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
     if (p < limit && kinds[p] == WF_TOK_IDENT)
     {
         d.name_id = datas[p++];
+        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, p, limit)))
+        {
+            WfC23AttrRes id_c23;
+            (void)wf_parse_c23_attrs_cold(fc->eng, &p, limit, WF_C23_ATTR_DECL_ID, &id_c23);
+            if (id_c23.has_nodiscard)
+            {
+                d.has_c23_nodiscard = true;
+                d.c23_nodiscard_msg = id_c23.nodiscard_msg_off;
+            }
+        }
         d.ok = true;
     }
 
     // A typedef of an array without a size gives this object its initializer's, as in typedef char T[]; T t = "abc";.
     d.is_unsized_arr = (type.word & BUSTER_WF_TY_ARRAY) != 0u && (p >= limit || kinds[p] != WF_TOK_LBRACKET) && wf_type_byte_size(fc->eng, type.word) == 0u;
-    if (p < limit && kinds[p] == WF_TOK_LBRACKET)
+    if (p < limit && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(fc->eng, kinds, p, limit))
     {
         uint32_t dims[BUSTER_WF_MAX_DIMS];
         uint32_t nd = 0u;
-        while (p < limit && kinds[p] == WF_TOK_LBRACKET)
+        while (p < limit && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(fc->eng, kinds, p, limit))
         {
             const uint32_t br_open = p;
             const uint32_t br_close = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACKET, WF_TOK_RBRACKET);
@@ -1093,6 +1209,10 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
                 }
             }
             p = br_close;
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(fc->eng, kinds, p, limit)))
+            {
+                (void)wf_parse_c23_attrs_cold(fc->eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+            }
         }
         if (d.is_vla)
         {
@@ -1119,7 +1239,7 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, const uint8_t* kin
 {
     WfB1dDeclarator d;
     memset(&d, 0, sizeof(d));
-    if (wf_b1d_declarator_is_grouped(kinds, wf_b1d_skip_attrs(kinds, *pos_io, limit), limit))
+    if (wf_b1d_declarator_is_grouped(fc->eng, kinds, wf_b1d_skip_attrs(kinds, *pos_io, limit), limit))
     {
         *pos_io = wf_b1d_decl_attrs(fc, kinds, datas, *pos_io, limit);
         (void)wf_b1d_parse_grouped_declarator(fc, kinds, datas, base_wty, base_oty, base_code, pos_io, limit, &d);

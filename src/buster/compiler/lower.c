@@ -144,15 +144,27 @@ static bool wf_group_is_plain_cold(const WfTile* tile, uint32_t p, uint32_t end)
         q += 1u;
     }
     return q + 2u < end && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_STAR && kinds[q] == WF_TOK_IDENT &&
-           kinds[q + 1u] == WF_TOK_RPAREN && (kinds[q + 2u] == WF_TOK_LPAREN || kinds[q + 2u] == WF_TOK_LBRACKET);
+           kinds[q + 1u] == WF_TOK_RPAREN &&
+           (kinds[q + 2u] == WF_TOK_LPAREN ||
+            (kinds[q + 2u] == WF_TOK_LBRACKET && !(q + 3u < end && kinds[q + 3u] == WF_TOK_LBRACKET)));
 }
 
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_skip_c23_attrs_balanced_cold(const WfEngine* eng, const uint8_t* kinds, uint32_t p, uint32_t limit);
+BUSTER_WF_PRESERVE_COLD static bool wf_parse_c23_attrs_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfC23AttrPlace place, WfC23AttrRes* out_res);
+BUSTER_WF_PRESERVE_COLD static void wf_c23_note_nodiscard_cold(WfEngine* eng, uint8_t kind, uint32_t key, uint32_t msg_off);
+BUSTER_WF_PRESERVE_COLD static void wf_c23_note_fn_nodiscard_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_ty, uint32_t msg_off, uint32_t warn_p);
+BUSTER_WF_PRESERVE_COLD static void wf_c23_check_discarded_expr_ty_cold(WfEngine* eng, uint32_t start, uint32_t end, uint32_t eval_ret_ty);
+BUSTER_WF_PRESERVE_COLD static void wf_c23_check_discarded_expr_cold(WfEngine* eng, uint32_t start, uint32_t end);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_fnptr_type_cold(WfEngine* eng, uint32_t ret_ty, uint32_t lp, uint32_t limit, uint32_t* out_next);
 
 // The type of the functions that return result and have the parameter list whose `(` is at lp.
 static WfType wf_parse_function_type_cold(WfEngine* eng, WfType result, uint32_t lp, uint32_t limit, uint32_t* out_next)
 {
     const uint32_t fnptr = wf_parse_fnptr_type_cold(eng, result.word, lp, limit, out_next);
+    if (out_next != NULL && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, eng->tile->kind, *out_next, limit)))
+    {
+        (void)wf_parse_c23_attrs_cold(eng, out_next, limit, WF_C23_ATTR_TYPE, NULL);
+    }
     return wf_type_function_of(eng, result, fnptr);
 }
 
@@ -1486,6 +1498,8 @@ struct WfDeclItem
     WfTypeCode code; // the type's, or for a function its return type's
     bool is_function;
     bool ok;
+    bool has_nodiscard;
+    uint32_t nodiscard_msg;
 };
 
 // What a declarator read by wf_parse_decl_item_cold declares. Both parameter modes read an array extent as a
@@ -4331,12 +4345,27 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     uint32_t p = *pos_io;
+    WfC23AttrRes tag_c23 = { 0 };
+    bool tag_c23_seen = false;
+    if (wf_is_c23_attr_open(eng, kinds, p, limit))
+    {
+        tag_c23_seen = true;
+        (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TAG_SPEC, &tag_c23);
+    }
     uint32_t tag_id = 0u;
     uint32_t tag_tok = UINT32_MAX;
     if (p < limit && kinds[p] == WF_TOK_IDENT)
     {
         tag_tok = p;
         tag_id = datas[p++];
+        if (wf_is_c23_attr_open(eng, kinds, p, limit))
+        {
+            const uint32_t after = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, limit);
+            if (after < limit && kinds[after] == WF_TOK_LBRACE)
+            {
+                wf_fail_cold(eng, "C23 attribute specifier must precede the enum tag name");
+            }
+        }
     }
     wf_expect(eng, tag_id != 0u || (p < limit && (kinds[p] == WF_TOK_LBRACE || wf_is_attr_tok(kinds[p]))), p);
     const bool was_failed = eng->failed;
@@ -4367,6 +4396,10 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         {
             number = wf_enum_new_cold(eng);
         }
+        if (tag_c23.has_nodiscard)
+        {
+            wf_c23_note_nodiscard_cold(eng, BUSTER_WF_C23_ND_KIND_ENUM, number, tag_c23.nodiscard_msg_off);
+        }
         p += 1u;
         const uint32_t enum_start = p;
         __int128 next_val = 0;
@@ -4380,6 +4413,10 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             if (kinds[p] == WF_TOK_IDENT)
             {
                 const uint32_t eid = datas[p++];
+                if (wf_is_c23_attr_open(eng, kinds, p, limit))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_ENUMERATOR, NULL);
+                }
                 if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
                 {
                     wf_skip_attr_cold(eng, &p, limit, NULL);
@@ -4538,6 +4575,14 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             {
                 wf_set_tag_struct_id(eng, tag_id, wf_tag_pack_enum(number));
             }
+        }
+        if (tag_c23_seen && (p >= limit || kinds[p] != WF_TOK_SEMI))
+        {
+            wf_fail_cold(eng, "C23 attribute specifier is not allowed on an elaborated enum reference");
+        }
+        else if (tag_c23.has_nodiscard)
+        {
+            wf_c23_note_nodiscard_cold(eng, BUSTER_WF_C23_ND_KIND_ENUM, number, tag_c23.nodiscard_msg_off);
         }
         result = wf_enum_type(eng, number);
         eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
@@ -5655,7 +5700,7 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
             {
                 uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t ndims = 0u;
-                while (p < limit && kinds[p] == WF_TOK_LBRACKET)
+                while (p < limit && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, limit))
                 {
                     p += 1u;
                     uint32_t dval = 0u;
@@ -5667,6 +5712,10 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
                     if (p < limit && kinds[p] == WF_TOK_RBRACKET)
                     {
                         p += 1u;
+                    }
+                    if (wf_is_c23_attr_open(eng, kinds, p, limit))
+                    {
+                        (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
                     }
                     ndims = wf_dim_add(eng, dims, ndims, dval);
                 }
@@ -5717,6 +5766,11 @@ static uint32_t wf_open_nested_cold(
     uint32_t nested_align = 0u;
     bool nested_packed = false;
     bool nested_transparent = false;
+    WfC23AttrRes nested_c23 = { 0 };
+    if (wf_is_c23_attr_open(eng, kinds, after_kw, limit))
+    {
+        (void)wf_parse_c23_attrs_cold(eng, &after_kw, limit, WF_C23_ATTR_TAG_SPEC, &nested_c23);
+    }
     if (BUSTER_UNLIKELY(after_kw < limit && wf_is_attr_tok(kinds[after_kw])))
     {
         eng->decl_is_transparent = false;
@@ -5765,6 +5819,10 @@ static uint32_t wf_open_nested_cold(
         else
         {
             nsid = wf_new_struct_sid(eng);
+        }
+        if (nested_c23.has_nodiscard)
+        {
+            wf_c23_note_nodiscard_cold(eng, BUSTER_WF_C23_ND_KIND_TAG, nsid, nested_c23.nodiscard_msg_off);
         }
         body = after_kw + 1u;
         nested_packed = nested_packed || wf_body_packed_after_cold(eng, body, limit);
@@ -5830,6 +5888,14 @@ static void wf_parse_struct_body_cold(
         uint32_t lead_align = 0u;
         bool lead_packed = false;
         eng->decl_is_packed = false;
+        if (wf_is_c23_attr_open(eng, kinds, p, limit))
+        {
+            (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_MEMBER_LEAD, NULL);
+            if (p >= limit)
+            {
+                break;
+            }
+        }
         if (BUSTER_UNLIKELY(wf_is_attr_tok(kinds[p])))
         {
             wf_skip_attr_cold(eng, &p, limit, &lead_align);
@@ -5927,10 +5993,15 @@ static void wf_parse_struct_body_cold(
             while (p < limit && (kinds[p] == WF_TOK_STAR || kinds[p] == WF_TOK_KW_CONST || kinds[p] == WF_TOK_KW_RESTRICT ||
                                  kinds[p] == WF_TOK_KW_VOLATILE || wf_tok_is_atomic_kw(kinds[p], datas[p])))
             {
-                const WfType read = wf_type_read(eng, wf_type_make(dty, field_ex), kinds[p]);
+                const uint8_t pk = kinds[p];
+                const WfType read = wf_type_read(eng, wf_type_make(dty, field_ex), pk);
                 dty = read.word;
                 field_ex = read.code;
                 p += 1u;
+                if (pk == WF_TOK_STAR && wf_is_c23_attr_open(eng, kinds, p, limit))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+                }
             }
             bool is_fp = false;
             bool is_ptr_arr = false;
@@ -5956,6 +6027,10 @@ static void wf_parse_struct_body_cold(
             else if (p < limit && kinds[p] == WF_TOK_IDENT)
             {
                 fid = datas[p++];
+                if (wf_is_c23_attr_open(eng, kinds, p, limit))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_MEMBER_LEAD, NULL);
+                }
             }
             else if (BUSTER_UNLIKELY(p < limit && (kinds[p] == WF_TOK_LPAREN || kinds[p] == WF_TOK_KW_ATTRIBUTE)))
             {
@@ -5976,7 +6051,7 @@ static void wf_parse_struct_body_cold(
             {
                 uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t ndims = 0u;
-                while (p < limit && kinds[p] == WF_TOK_LBRACKET)
+                while (p < limit && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, limit))
                 {
                     p += 1u;
                     uint32_t dval = 0u;
@@ -5988,6 +6063,10 @@ static void wf_parse_struct_body_cold(
                     if (p < limit && kinds[p] == WF_TOK_RBRACKET)
                     {
                         p += 1u;
+                    }
+                    if (wf_is_c23_attr_open(eng, kinds, p, limit))
+                    {
+                        (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
                     }
                     ndims = wf_dim_add(eng, dims, ndims, dval);
                 }
@@ -6168,6 +6247,13 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     const bool decl_transparent = eng->decl_is_transparent;
     eng->decl_is_transparent = false;
     const uint32_t decl_tok = p;
+    WfC23AttrRes tag_c23 = { 0 };
+    bool tag_c23_seen = false;
+    if (wf_is_c23_attr_open(eng, kinds, p, limit))
+    {
+        tag_c23_seen = true;
+        (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TAG_SPEC, &tag_c23);
+    }
     // The tag's attributes align the type, not the object the enclosing declaration declares (#5571).
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
     {
@@ -6183,6 +6269,14 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     {
         tag_tok_i = p;
         tid = datas[p++];
+        if (wf_is_c23_attr_open(eng, kinds, p, limit))
+        {
+            const uint32_t after = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, limit);
+            if (after < limit && kinds[after] == WF_TOK_LBRACE)
+            {
+                wf_fail_cold(eng, "C23 attribute specifier must precede the struct or union tag name");
+            }
+        }
     }
     if (BUSTER_UNLIKELY(p < limit && wf_is_attr_tok(kinds[p])))
     {
@@ -6271,6 +6365,15 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         }
     }
 
+    if (tag_c23_seen && !has_body && (p >= limit || kinds[p] != WF_TOK_SEMI))
+    {
+        wf_fail_cold(eng, "C23 attribute specifier is not allowed on an elaborated struct or union reference");
+    }
+    else if (tag_c23.has_nodiscard && sid != 0u)
+    {
+        wf_c23_note_nodiscard_cold(eng, BUSTER_WF_C23_ND_KIND_TAG, sid, tag_c23.nodiscard_msg_off);
+    }
+
     if (!has_body)
     {
         *pos_io = p;
@@ -6305,16 +6408,32 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                     const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
                     const __m512i v_complex = _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX);
                     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+                    const __m512i v_lbr = _mm512_set1_epi8((char)WF_TOK_LBRACKET);
+                    const bool check_c23_lbr = wf_c23_attrs_enabled(eng);
                     uint32_t si = p + 1u;
                     while (si < body_end)
                     {
                         const uint32_t rem = body_end - si;
                         const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
                         const __m512i vk = _mm512_maskz_loadu_epi8(rm, kinds + si);
-                        const uint64_t bad = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_enum) |
-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_ppack) |
-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str) |
-                                                        _mm512_mask_cmpeq_epi8_mask(rm, vk, v_complex));
+                        uint64_t bad = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_enum) |
+                                                  _mm512_mask_cmpeq_epi8_mask(rm, vk, v_ppack) |
+                                                  _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str) |
+                                                  _mm512_mask_cmpeq_epi8_mask(rm, vk, v_complex));
+                        if (BUSTER_UNLIKELY(check_c23_lbr))
+                        {
+                            uint64_t lbr_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lbr);
+                            while (lbr_m != 0u)
+                            {
+                                const uint32_t bp = si + (uint32_t)__builtin_ctzll(lbr_m);
+                                lbr_m &= lbr_m - 1u;
+                                if (bp + 1u < body_end && kinds[bp + 1u] == WF_TOK_LBRACKET)
+                                {
+                                    bad = 1u;
+                                    break;
+                                }
+                            }
+                        }
                         if (bad != 0u)
                         {
                             defer_ok = false;
@@ -6454,6 +6573,16 @@ static inline __attribute__((always_inline)) WfType wf_type_of_specs(WfEngine* e
         t = wf_type_unpack(wf_type_of_marked_specs_cold(named.word, named.code, size_log2, is_signed, long_count));
     }
     return wf_type_qualify(eng, t, quals);
+}
+
+// Whether token kind k is a declaration-specifier keyword that cannot follow a trailing C23 `[[...]]`.
+static inline bool wf_tok_is_decl_spec_kw(uint8_t k)
+{
+    return (k >= WF_TOK_KW_FLOAT128 && k <= WF_TOK_KW_RESTRICT) ||
+           k == WF_TOK_KW_AUTO || k == WF_TOK_KW_REGISTER || k == WF_TOK_KW_BOOL ||
+           k == WF_TOK_KW_FLOAT || k == WF_TOK_KW_DOUBLE || k == WF_TOK_KW_INT128 ||
+           k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL ||
+           k == WF_TOK_KW_TYPEOF;
 }
 
 BUSTER_WF_COLD_OZ
@@ -6686,6 +6815,28 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
                 break;
             }
         }
+        else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+        {
+            const bool has_type_spec = have_base || bases != 0u || is_unsigned || is_explicit_signed || is_void ||
+                                       is_bool || is_float || is_double || is_i128 || is_complex ||
+                                       long_count != 0u || size_log2 != 2u;
+            if (!has_type_spec)
+            {
+                if (seen)
+                {
+                    wf_fail_cold(eng, "C23 attribute specifier sequence cannot appear here in type specifiers");
+                }
+            }
+            else
+            {
+                (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+                if (p < limit && (wf_tok_is_decl_spec_kw(kinds[p]) || wf_tok_is_atomic_kw(kinds[p], datas[p])))
+                {
+                    wf_fail_cold(eng, "C23 attribute specifier sequence must follow all declaration specifiers");
+                }
+            }
+            break;
+        }
         else
         {
             break;
@@ -6738,8 +6889,13 @@ static bool wf_parse_type_flat_impl(WfEngine* eng, uint32_t* pos_io, uint32_t li
                     wf_skip_attr_cold(eng, &p, limit, NULL);
                     continue;
                 }
-                t = wf_type_read(eng, t, kinds[p]);
+                const uint8_t sk = kinds[p];
+                t = wf_type_read(eng, t, sk);
                 p += 1u;
+                if (sk == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+                }
             }
         }
         ty = t.word;
@@ -7067,6 +7223,20 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
         uint32_t long_count = 0u, size_log2 = 2u, ty = wf_ty_scalar(2u, false);
         uint32_t bases = 0u; // `void`, `char`, `int`, a tag, ...: a type has one at most
         WfTypeCode code = 0u;
+        if (out_static != NULL && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+        {
+            WfC23AttrRes lead_c23;
+            eng->decl_c23_lead = true;
+            (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_DECL_LEAD, &lead_c23);
+            if (lead_c23.has_nodiscard)
+            {
+                eng->decl_c23_nodiscard = true;
+                if (lead_c23.nodiscard_msg_off != 0u)
+                {
+                    eng->decl_c23_nodiscard_msg = lead_c23.nodiscard_msg_off;
+                }
+            }
+        }
         while (p < limit)
         {
             const uint8_t k = kinds[p];
@@ -7302,6 +7472,29 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         }
                     }
                     break;
+                case WF_TOK_LBRACKET:
+                    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+                    {
+                        const bool has_type_spec = have_base || bases != 0u || is_unsigned || is_explicit_signed || is_void ||
+                                                   is_bool || is_float || is_double || is_i128 || is_complex ||
+                                                   long_count != 0u || size_log2 != 2u;
+                        if (!has_type_spec)
+                        {
+                            if (seen)
+                            {
+                                wf_fail_cold(eng, "C23 attribute specifier sequence cannot appear here in declaration specifiers");
+                            }
+                        }
+                        else
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+                            if (p < limit && (wf_tok_is_decl_spec_kw(kinds[p]) || wf_tok_is_atomic_kw(kinds[p], datas[p])))
+                            {
+                                wf_fail_cold(eng, "C23 attribute specifier sequence must follow all declaration specifiers");
+                            }
+                        }
+                    }
+                    break;
                 default:
                     break;
             }
@@ -7366,8 +7559,13 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                         wf_skip_attr_cold(eng, &p, limit, NULL);
                         continue;
                     }
-                    t = wf_type_read(eng, t, kinds[p]);
+                    const uint8_t sk = kinds[p];
+                    t = wf_type_read(eng, t, sk);
                     p += 1u;
+                    if (sk == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+                    {
+                        (void)wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL);
+                    }
                 }
             }
             ty = t.word;
@@ -11772,6 +11970,10 @@ static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine*
 BUSTER_WF_WARM_OZ
 static void wf_lower_expr_unused(WfEngine* eng, uint32_t start, uint32_t end)
 {
+    if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+    {
+        wf_c23_check_discarded_expr_cold(eng, start, end);
+    }
     const WfVal v = wf_lower_expr_slice_ex(eng, start, end, WF_REG_RAX, BUSTER_WF_LIVE_UNUSED);
     if (BUSTER_UNLIKELY(wf_val_is_lval(v)))
     {
@@ -11902,6 +12104,31 @@ static uint32_t wf_next_label_cold(const uint8_t* kinds, WfLabelScan* scan)
             scan->in_case = scan->case_question > 0u;
             scan->start = !scan->in_case;
             scan->case_question -= scan->in_case ? 1u : 0u;
+        }
+        else if (at_start && k == WF_TOK_LBRACKET && t + 1u < scan->end && kinds[t + 1u] == WF_TOK_LBRACKET)
+        {
+            uint32_t q = t + 2u;
+            uint32_t bdepth = 0u;
+            uint32_t pdepth = 0u;
+            uint32_t cdepth = 0u;
+            while (q < scan->end)
+            {
+                const uint8_t qk = kinds[q];
+                if (bdepth == 0u && pdepth == 0u && cdepth == 0u && qk == WF_TOK_RBRACKET && q + 1u < scan->end && kinds[q + 1u] == WF_TOK_RBRACKET)
+                {
+                    q += 2u;
+                    break;
+                }
+                bdepth += qk == WF_TOK_LBRACKET ? 1u : 0u;
+                bdepth -= (qk == WF_TOK_RBRACKET && bdepth != 0u) ? 1u : 0u;
+                pdepth += qk == WF_TOK_LPAREN ? 1u : 0u;
+                pdepth -= (qk == WF_TOK_RPAREN && pdepth != 0u) ? 1u : 0u;
+                cdepth += qk == WF_TOK_LBRACE ? 1u : 0u;
+                cdepth -= (qk == WF_TOK_RBRACE && cdepth != 0u) ? 1u : 0u;
+                q += 1u;
+            }
+            scan->next = q;
+            scan->start = true;
         }
         else if (k == WF_TOK_LBRACE)
         {
@@ -13718,7 +13945,11 @@ static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end
         WfType type = wf_type_make(cty, eng->last_type_code);
         wf_parse_abstract_declarator_cold(eng, &cp, end, &type);
         eng->last_type_code = type.code;
-        if (cp < end && kinds[cp] == WF_TOK_RPAREN)
+        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, cp, end)))
+        {
+            wf_fail_cold(eng, "C23 attribute specifier sequence cannot appear here in type name");
+        }
+        else if (cp < end && kinds[cp] == WF_TOK_RPAREN)
         {
             if (out_ty != NULL)
             {
@@ -16037,6 +16268,10 @@ static bool wf_expr_tern_push_cold(WfEngine* eng)
     }
     else
     {
+        if (sc_kind == 5u && BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+        {
+            wf_c23_check_discarded_expr_cold(eng, wf_comma_left_cold(tile->kind, p - 1u), p - 1u);
+        }
         if (sc_kind == 5u && wf_val_is_lval(vtop))
         {
             wf_discard_rare(eng, vtop, wf_comma_left_cold(tile->kind, p - 1u), p - 1u, sreg[vsp]);
@@ -27420,6 +27655,11 @@ static uint32_t wf_whole_stmt_indexed_cold(WfEngine* eng, uint32_t p, uint32_t e
         {
             p = wf_stmt_group_end(kinds, p + 1u, end, scopes);
         }
+        else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, end)))
+        {
+            const uint32_t next_p = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, end);
+            p = next_p > p ? next_p : p + 1u;
+        }
         else if (k == WF_TOK_LBRACE)
         {
             p = scopes != NULL ? scopes[p].past : wf_block_end(eng->tile, p, end);
@@ -27895,6 +28135,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
     // `cleanup(fn)` before the declarators applies to each; after one, to that one (#5572). So do the attributes that concern a symbol.
     const uint32_t lead_cleanup = eng->decl_cleanup_fn;
     const uint8_t lead_link = eng->decl_link_attrs;
+    const bool lead_nodiscard = eng->decl_c23_nodiscard;
+    const uint32_t lead_nodiscard_msg = eng->decl_c23_nodiscard_msg;
     const uint32_t first_p = p;
     while (p < stmt_semi)
     {
@@ -27916,15 +28158,22 @@ static uint32_t wf_lower_local_decl_loop_cold(
             }
             else
             {
-                const WfType read = wf_type_read(eng, wf_type_make(dty, dex), kinds[p]);
+                const uint8_t sk = kinds[p];
+                const WfType read = wf_type_read(eng, wf_type_make(dty, dex), sk);
                 dty = read.word;
                 dex = read.code;
                 p += 1u;
+                if (sk == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
+                }
             }
         }
         uint32_t vid = 0u;
         bool is_fp = false;
         bool is_ptr_to_arr = false;
+        bool item_nodiscard = false;
+        uint32_t item_nodiscard_msg = 0u;
         // The parameter list of a function whose declarator is read whole, `(*f(int))(int)`.
         uint32_t item_params = 0u;
         if (p + 3u < stmt_semi && kinds[p] == WF_TOK_LPAREN && kinds[p + 1u] == WF_TOK_IDENT && kinds[p + 2u] == WF_TOK_RPAREN &&
@@ -27946,7 +28195,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 {
                     uint32_t dims[BUSTER_WF_MAX_DIMS];
                     uint32_t nd = 0u;
-                    while (p < stmt_semi && kinds[p] == WF_TOK_LBRACKET)
+                    while (p < stmt_semi && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, stmt_semi))
                     {
                         p += 1u;
                         uint32_t d = 0u;
@@ -27957,6 +28206,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         if (p < stmt_semi && kinds[p] == WF_TOK_RBRACKET)
                         {
                             p += 1u;
+                        }
+                        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
                         }
                         nd = wf_dim_add(eng, dims, nd, d);
                     }
@@ -27984,6 +28237,8 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     vid = item.name_id;
                     dty = item.ty;
                     dex = item.code;
+                    item_nodiscard = item.has_nodiscard;
+                    item_nodiscard_msg = item.nodiscard_msg;
                     if (item.is_function)
                     {
                         item_params = item.fn_lparen;
@@ -27994,6 +28249,19 @@ static uint32_t wf_lower_local_decl_loop_cold(
             else if (p < stmt_semi && kinds[p] == WF_TOK_IDENT)
             {
                 vid = datas[p++];
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                {
+                    WfC23AttrRes id_c23;
+                    (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_DECL_ID, &id_c23);
+                    if (id_c23.has_nodiscard)
+                    {
+                        item_nodiscard = true;
+                        if (id_c23.nodiscard_msg_off != 0u)
+                        {
+                            item_nodiscard_msg = id_c23.nodiscard_msg_off;
+                        }
+                    }
+                }
             }
             else if (BUSTER_UNLIKELY(p < stmt_semi && kinds[p] == WF_TOK_LPAREN))
             {
@@ -28045,6 +28313,11 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     }
                 }
                 wf_note_local_fn(eng, vid, req);
+                if (BUSTER_UNLIKELY(lead_nodiscard || item_nodiscard))
+                {
+                    const uint32_t nd_msg = item_nodiscard && item_nodiscard_msg != 0u ? item_nodiscard_msg : lead_nodiscard_msg;
+                    wf_c23_note_fn_nodiscard_cold(eng, vid, wf_type_result(eng, wf_type_make(dty, dex)).word, nd_msg, old_p);
+                }
                 if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                 {
                     p += 1u;
@@ -28081,20 +28354,37 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         }
                     }
                     eng->decl_req_align = lead_req;
+                    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                    {
+                        (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
+                    }
                     p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid, NULL);
+                    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                    {
+                        (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
+                    }
                     wf_note_local_fn(eng, vid, eng->decl_req_align);
+                    if (BUSTER_UNLIKELY(lead_nodiscard || item_nodiscard))
+                    {
+                        const uint32_t nd_msg = item_nodiscard && item_nodiscard_msg != 0u ? item_nodiscard_msg : lead_nodiscard_msg;
+                        wf_c23_note_fn_nodiscard_cold(eng, vid, dty, nd_msg, old_p);
+                    }
                     if (p < stmt_semi && kinds[p] == WF_TOK_COMMA)
                     {
                         p += 1u;
                     }
                     continue;
                 }
+                if (BUSTER_UNLIKELY(lead_nodiscard || item_nodiscard))
+                {
+                    wf_fail_cold(eng, "'nodiscard' attribute only applies to functions, structs, unions, and enums");
+                }
                 uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t nd = 0u;
                 bool unsized_arr = false;
                 if (!is_ptr_to_arr)
                 {
-                    while (p < stmt_semi && kinds[p] == WF_TOK_LBRACKET)
+                    while (p < stmt_semi && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, stmt_semi))
                     {
                         p += 1u;
                         uint32_t d = 0u;
@@ -28109,6 +28399,10 @@ static uint32_t wf_lower_local_decl_loop_cold(
                         if (p < stmt_semi && kinds[p] == WF_TOK_RBRACKET)
                         {
                             p += 1u;
+                        }
+                        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
                         }
                         nd = wf_dim_add(eng, dims, nd, d);
                     }
@@ -28594,6 +28888,9 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
     eng->decl_attr_mode = 0u;
     eng->decl_is_transparent = false;
     eng->decl_cleanup_fn = 0u;
+    eng->decl_c23_lead = false;
+    eng->decl_c23_nodiscard = false;
+    eng->decl_c23_nodiscard_msg = 0u;
     eng->vm_live = 0u;
     eng->vm_eval = true;
     const bool has_type = wf_parse_type_spec(eng, &dp, body_end, &base_ty, &is_static, &is_extern, &is_typedef);
@@ -28604,8 +28901,17 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
         const WfTypeCode base_ex = eng->last_type_code;
         const uint8_t decl_bd = bdepths[p];
         p = dp;
-        if (is_typedef)
+        if (BUSTER_UNLIKELY(eng->decl_c23_lead && p < body_end && kinds[p] == WF_TOK_SEMI))
         {
+            wf_fail_cold(eng, "C23 attribute specifier sequence cannot precede a declaration with no declarators");
+            result = p + 1u;
+        }
+        else if (is_typedef)
+        {
+            if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard))
+            {
+                wf_fail_cold(eng, "'nodiscard' attribute cannot be applied to a typedef");
+            }
             uint32_t stmt_semi = wf_next_bit(tile->semi_mask, p, body_end);
             while (stmt_semi < body_end && bdepths[stmt_semi] != decl_bd)
             {
@@ -28629,8 +28935,13 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                     }
                     else
                     {
-                        t = wf_type_read(eng, t, kinds[p]);
+                        const uint8_t sk = kinds[p];
+                        t = wf_type_read(eng, t, sk);
                         p += 1u;
+                        if (sk == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
+                        }
                     }
                 }
                 wf_expect(eng, p < stmt_semi, p);
@@ -28642,12 +28953,16 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                     if (kinds[p] == WF_TOK_IDENT)
                     {
                         tid = datas[p++];
+                        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_PARAM_LEAD, NULL);
+                        }
                     }
                     else
                     {
                         p = wf_parse_typedef_item_cold(eng, p, stmt_semi, &t, &tid);
                     }
-                    while (p < stmt_semi && kinds[p] == WF_TOK_LBRACKET)
+                    while (p < stmt_semi && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, stmt_semi))
                     {
                         p += 1u;
                         uint32_t d = 0u;
@@ -28658,6 +28973,10 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                         if (p < stmt_semi && kinds[p] == WF_TOK_RBRACKET)
                         {
                             p += 1u;
+                        }
+                        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
                         }
                         nd = wf_dim_add(eng, dims, nd, d);
                     }
@@ -28670,6 +28989,10 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p)
                         // `typedef int Fn(int);` names the function type (#5598), as at file scope.
                         const uint32_t params = p;
                         t = wf_parse_function_type_cold(eng, t, p, stmt_semi, &p);
+                        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, stmt_semi)))
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, stmt_semi, WF_C23_ATTR_TYPE, NULL);
+                        }
                         wf_local_fn_def_check_cold(eng, params, p, stmt_semi);
                     }
                     if (p < stmt_semi && kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -28863,7 +29186,8 @@ static uint32_t wf_lower_for_decl_cold(WfEngine* eng, uint32_t p)
     {
         first += 1u;
     }
-    if (wf_can_start_type(eng, tile->kind[first], tile->data[first]))
+    if (wf_can_start_type(eng, tile->kind[first], tile->data[first]) ||
+        BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, tile->kind, first, eng->fn_body_end)))
     {
         result = wf_lower_local_decl_cold(eng, p);
     }
@@ -28887,7 +29211,8 @@ static int32_t wf_lower_for_init_cold(WfEngine* eng, uint32_t init_s, uint32_t i
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     eng->fn_next_slot = next_slot;
-    if (wf_can_start_type(eng, kinds[init_s], datas[init_s]))
+    if (wf_can_start_type(eng, kinds[init_s], datas[init_s]) ||
+        BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, init_s, init_e)))
     {
         (void)wf_lower_for_decl_cold(eng, init_s);
     }
@@ -29391,6 +29716,48 @@ static uint32_t wf_lower_stmt_attribute(WfEngine* eng, uint32_t p, uint32_t body
     return p;
 }
 
+// C23 attribute specifier sequence `[[...]]` starting a block item (declaration or statement).
+BUSTER_WF_PRESERVE_END_COLD
+static uint32_t wf_lower_stmt_c23_attr_cold(WfEngine* eng, uint32_t p, uint32_t body_end)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    uint32_t behind = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, body_end);
+    bool looking = behind > p;
+    while (looking && behind < body_end)
+    {
+        if (kinds[behind] == WF_TOK_KW_EXTENSION)
+        {
+            behind += 1u;
+        }
+        else if (kinds[behind] == WF_TOK_KW_ATTRIBUTE && behind + 1u < body_end && kinds[behind + 1u] == WF_TOK_LPAREN)
+        {
+            behind = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, behind + 2u, body_end, tile->paren_depth[behind + 1u]) + 1u;
+        }
+        else
+        {
+            looking = false;
+        }
+    }
+    if (behind > p && behind < body_end &&
+        (wf_can_start_type(eng, kinds[behind], datas[behind]) || wf_tok_is_atomic_kw(kinds[behind], datas[behind])))
+    {
+        p = wf_lower_local_decl_cold(eng, p);
+    }
+    else
+    {
+        const uint32_t before = p;
+        (void)wf_parse_c23_attrs_cold(eng, &p, body_end, WF_C23_ATTR_STMT, NULL);
+        if (p == before && p < body_end)
+        {
+            p += 1u;
+        }
+    }
+    eng->decl_cleanup_fn = 0u;
+    return p;
+}
+
 // Outlined rare statement dispatcher (FOR/DO/SWITCH/CASE/DEFAULT/GOTO/BREAK/CONTINUE/general-decl/rare-expr-stmt).
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
@@ -29751,6 +30118,12 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                     const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
                                     result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
                                 }
+                                else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, body_end)))
+                                {
+                                    p = wf_lower_stmt_c23_attr_cold(eng, p, body_end);
+                                    const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
+                                    result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
+                                }
                                 else
                                 {
                                     if (k == WF_TOK_KW_ASM)
@@ -29853,6 +30226,10 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                                             eng->stmt_p = p;
                                             const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
                                             p = er.next_p;
+                                            if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+                                            {
+                                                wf_c23_check_discarded_expr_cold(eng, before, p);
+                                            }
                                             if (wf_val_is_lval(er.v))
                                             {
                                                 wf_discard_rare(eng, er.v, before, p, WF_REG_RAX);
@@ -30066,7 +30443,8 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
         }
         if (init_s < init_e)
         {
-            if (wf_can_start_type(eng, kinds[init_s], datas[init_s]))
+            if (wf_can_start_type(eng, kinds[init_s], datas[init_s]) ||
+                BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, init_s, init_e)))
             {
                 (void)wf_stmt_local_decl_impl_warm(eng, init_s, true);
             }
@@ -30765,7 +31143,8 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
 // Whether a statement, or a file-scope declaration, may start at p, by the token before it.
 static inline __attribute__((always_inline)) bool wf_stmt_can_start(const uint8_t* kinds, uint32_t p)
 {
-    return (wf_role_lut[kinds[p - 1u]] & BUSTER_WF_ROLE_STMT_PREV) != 0u;
+    return (wf_role_lut[kinds[p - 1u]] & BUSTER_WF_ROLE_STMT_PREV) != 0u ||
+           BUSTER_UNLIKELY(p >= 2u && kinds[p - 1u] == WF_TOK_RBRACKET && kinds[p - 2u] == WF_TOK_RBRACKET);
 }
 
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
@@ -31604,10 +31983,26 @@ static bool wf_paren_opens_param_list_cold(WfEngine* eng, uint32_t p, uint32_t l
 {
     const WfTile* const tile = eng->tile;
     uint32_t q = p + 1u;
-    while (q + 1u < limit && tile->kind[q] == WF_TOK_KW_ATTRIBUTE && tile->kind[q + 1u] == WF_TOK_LPAREN)
+    while (q < limit)
     {
-        // Only looked past: whoever reads the declarator takes the attribute.
-        q = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, q + 2u, limit, tile->paren_depth[q + 1u]) + 1u;
+        if (q + 1u < limit && tile->kind[q] == WF_TOK_KW_ATTRIBUTE && tile->kind[q + 1u] == WF_TOK_LPAREN)
+        {
+            // Only looked past: whoever reads the declarator takes the attribute.
+            q = wf_find_rparen_depth(tile->rparen_mask, tile->paren_depth, q + 2u, limit, tile->paren_depth[q + 1u]) + 1u;
+        }
+        else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, tile->kind, q, limit)))
+        {
+            const uint32_t next_q = wf_skip_c23_attrs_balanced_cold(eng, tile->kind, q, limit);
+            if (next_q == q)
+            {
+                break;
+            }
+            q = next_q;
+        }
+        else
+        {
+            break;
+        }
     }
     return q < limit && (tile->kind[q] == WF_TOK_RPAREN || tile->kind[q] == WF_TOK_DOT ||
                          wf_can_start_type(eng, tile->kind[q], tile->data[q]) ||
@@ -31628,6 +32023,8 @@ static uint32_t wf_parse_decl_item_cold(
     uint32_t L = 0u;
     uint32_t max_L = 0u;
     uint32_t name_id = 0u;
+    bool has_nodiscard = false;
+    uint32_t nodiscard_msg = 0u;
     bool ok = true;
     bool need_direct = true;
     while (ok)
@@ -31654,15 +32051,44 @@ static uint32_t wf_parse_decl_item_cold(
                 {
                     wf_stars_add(&lv[L].stars, k);
                     p += 1u;
+                    if (k == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+                    {
+                        if (!wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL))
+                        {
+                            ok = false;
+                            scanning = false;
+                        }
+                    }
                 }
                 else
                 {
                     scanning = false;
                 }
             }
+            if (!ok)
+            {
+                break;
+            }
             if (p < limit && kinds[p] == WF_TOK_IDENT && mode != WF_DECL_MODE_TYPE_NAME)
             {
                 name_id = datas[p++];
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+                {
+                    WfC23AttrRes id_c23;
+                    const WfC23AttrPlace id_place = mode == WF_DECL_MODE_FILE ? WF_C23_ATTR_DECL_ID : WF_C23_ATTR_PARAM_LEAD;
+                    if (!wf_parse_c23_attrs_cold(eng, &p, limit, id_place, &id_c23))
+                    {
+                        ok = false;
+                    }
+                    else if (id_c23.has_nodiscard)
+                    {
+                        has_nodiscard = true;
+                        if (id_c23.nodiscard_msg_off != 0u)
+                        {
+                            nodiscard_msg = id_c23.nodiscard_msg_off;
+                        }
+                    }
+                }
                 need_direct = false;
             }
             else if (may_be_abstract &&
@@ -31696,7 +32122,7 @@ static uint32_t wf_parse_decl_item_cold(
             bool suffixing = true;
             while (suffixing && p < limit)
             {
-                if (kinds[p] == WF_TOK_LBRACKET)
+                if (kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, limit))
                 {
                     p += 1u;
                     uint32_t d = 0u;
@@ -31716,6 +32142,14 @@ static uint32_t wf_parse_decl_item_cold(
                             p += 1u;
                         }
                     }
+                    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+                    {
+                        if (!wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL))
+                        {
+                            ok = false;
+                            suffixing = false;
+                        }
+                    }
                     lv[L].ndims = wf_dim_add(eng, lv[L].dims, lv[L].ndims, d);
                 }
                 else if (kinds[p] == WF_TOK_LPAREN)
@@ -31725,6 +32159,14 @@ static uint32_t wf_parse_decl_item_cold(
                     if (p < limit && kinds[p] == WF_TOK_RPAREN)
                     {
                         p += 1u;
+                    }
+                    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+                    {
+                        if (!wf_parse_c23_attrs_cold(eng, &p, limit, WF_C23_ATTR_TYPE, NULL))
+                        {
+                            ok = false;
+                            suffixing = false;
+                        }
                     }
                     if (!lv[L].has_fn)
                     {
@@ -31804,6 +32246,8 @@ static uint32_t wf_parse_decl_item_cold(
     out->code = t.code;
     out->is_function = is_function;
     out->ok = ok;
+    out->has_nodiscard = has_nodiscard;
+    out->nodiscard_msg = nodiscard_msg;
     return p;
 }
 
@@ -31912,13 +32356,17 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
     uint32_t cur_name = name_id;
     uint32_t cur_ty = first_ty;
     bool label_seen = false;
+    if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard))
+    {
+        wf_fail_cold(eng, "'nodiscard' attribute only applies to functions, structs, unions, and enums");
+    }
     for (;;)
     {
         wf_note_ident_vis(eng, cur_name, wf_decl_vis(eng));
         uint32_t dims[BUSTER_WF_MAX_DIMS];
         uint32_t nd = 0u;
         bool unsized_arr = false;
-        while (p < count && kinds[p] == WF_TOK_LBRACKET)
+        while (p < count && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, count))
         {
             p += 1u;
             uint32_t d = 0u;
@@ -31937,6 +32385,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
             if (p < count && kinds[p] == WF_TOK_RBRACKET)
             {
                 p += 1u;
+            }
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+            {
+                (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_TYPE, NULL);
             }
             nd = wf_dim_add(eng, dims, nd, d);
         }
@@ -32369,6 +32821,10 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                     }
                     else
                     {
+                        if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard || item.has_nodiscard))
+                        {
+                            wf_fail_cold(eng, "'nodiscard' attribute only applies to functions, structs, unions, and enums");
+                        }
                         cur_name = item.name_id;
                         cur_ty = item.ty;
                         have_next_object = true;
@@ -32600,6 +33056,10 @@ static uint32_t wf_parse_typedef_item_cold(WfEngine* eng, uint32_t p, uint32_t l
     wf_expect(eng, item.ok && item.name_id != 0u, next);
     if (item.ok)
     {
+        if (BUSTER_UNLIKELY(item.has_nodiscard))
+        {
+            wf_fail_cold(eng, "'nodiscard' attribute cannot be applied to a typedef");
+        }
         *type_io = wf_decl_item_type(eng, &item, limit);
         *out_id = item.name_id;
     }
@@ -32616,6 +33076,10 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     const uint32_t base_vec_sz = eng->decl_vec_size;
     const uint32_t base_vec_al = eng->decl_attr_align;
     const uint32_t base_req = eng->decl_req_align;
+    if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard))
+    {
+        wf_fail_cold(eng, "'nodiscard' attribute cannot be applied to a typedef");
+    }
     const uint32_t first_p = p;
     while (p < count && kinds[p] != WF_TOK_SEMI)
     {
@@ -32635,8 +33099,13 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             }
             else
             {
-                t = wf_type_read(eng, t, kinds[p]);
+                const uint8_t sk = kinds[p];
+                t = wf_type_read(eng, t, sk);
                 p += 1u;
+                if (sk == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_TYPE, NULL);
+                }
             }
         }
         uint32_t tid = 0u;
@@ -32654,7 +33123,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             {
                 uint32_t dims[BUSTER_WF_MAX_DIMS];
                 uint32_t nd = 0u;
-                while (p < count && kinds[p] == WF_TOK_LBRACKET)
+                while (p < count && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, count))
                 {
                     p += 1u;
                     uint32_t d = 0u;
@@ -32665,6 +33134,10 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                     if (p < count && kinds[p] == WF_TOK_RBRACKET)
                     {
                         p += 1u;
+                    }
+                    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+                    {
+                        (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_TYPE, NULL);
                     }
                     nd = wf_dim_add(eng, dims, nd, d);
                 }
@@ -32682,9 +33155,13 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         else if (p < count && kinds[p] == WF_TOK_IDENT)
         {
             tid = datas[p++];
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+            {
+                (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_PARAM_LEAD, NULL);
+            }
             uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
-            while (p < count && kinds[p] == WF_TOK_LBRACKET)
+            while (p < count && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, count))
             {
                 p += 1u;
                 uint32_t d = 0u;
@@ -32695,6 +33172,10 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                 if (p < count && kinds[p] == WF_TOK_RBRACKET)
                 {
                     p += 1u;
+                }
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_TYPE, NULL);
                 }
                 nd = wf_dim_add(eng, dims, nd, d);
             }
@@ -32707,6 +33188,10 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
                 // A function type typedef `typedef int Fn(int);` names the function type (#5598), so `Fn*` is
                 // `int (*)(int)` and a parameter `Fn f` is adjusted to that pointer.
                 t = wf_parse_function_type_cold(eng, t, p, count, &p);
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_TYPE, NULL);
+                }
             }
         }
         if (p < count && kinds[p] == WF_TOK_KW_ATTRIBUTE)
@@ -34272,7 +34757,11 @@ static uint32_t wf_parse_fn_param_slow_cold(
     uint32_t pid = 0u;
     uint32_t pty = 0u;
     WfTypeCode pex = 0u;
-    if (wf_parse_type(eng, &tp, count, &pty, NULL, NULL, NULL))
+    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, tp, count)))
+    {
+        (void)wf_parse_c23_attrs_cold(eng, &tp, count, WF_C23_ATTR_PARAM_LEAD, NULL);
+    }
+    if (!eng->failed && wf_parse_type(eng, &tp, count, &pty, NULL, NULL, NULL))
     {
         pex = eng->last_type_code;
         p = tp;
@@ -35383,7 +35872,8 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
     const uint32_t lead_req = eng->decl_req_align;
     const uint8_t lead_link = eng->decl_link_attrs;
     eng->decl_req_align = 0u;
-    while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION))
+    while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION ||
+                       wf_is_c23_attr_open(eng, kinds, p, end)))
     {
         if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
         {
@@ -35397,12 +35887,21 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
             }
             wf_parse_asm_rename_cold(eng, &p, end, name_id);
         }
-        else
+        else if (kinds[p] == WF_TOK_KW_EXTENSION)
         {
 #if BUSTER_WF_ENABLE_TRACE
             wf_census_skip(eng, WF_CSKIP_EXTENSION_TOK, 1u);
 #endif
             p += 1u;
+        }
+        else
+        {
+            const uint32_t before = p;
+            (void)wf_parse_c23_attrs_cold(eng, &p, end, WF_C23_ATTR_TYPE, NULL);
+            if (p == before)
+            {
+                break;
+            }
         }
     }
     wf_note_decl_link(eng, name_id);
@@ -35437,6 +35936,11 @@ static uint32_t wf_lower_global_fn_proto_cold(WfEngine* eng, uint32_t p, uint32_
     if (BUSTER_UNLIKELY(eng->decl_req_align != 0u))
     {
         wf_note_fn_align_cold(eng, name, eng->decl_req_align);
+    }
+    if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard || item->has_nodiscard))
+    {
+        const uint32_t nd_msg = item->has_nodiscard && item->nodiscard_msg != 0u ? item->nodiscard_msg : eng->decl_c23_nodiscard_msg;
+        wf_c23_note_fn_nodiscard_cold(eng, name, ret_ty, nd_msg, item->fn_lparen);
     }
     p = wf_apply_trailing_meta_cold(eng, p, count, name);
     if (eng->qfn_count != 0u)
@@ -35663,13 +36167,24 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
     const WfType function = wf_type_make(spec_ty, spec_ex);
     const uint32_t req = wf_decl_req_align(eng, function);
     const WfTypeCode result_code = wf_type_result(eng, function).code;
+    const uint32_t result_word = wf_type_result(eng, function).word;
     bool done = false;
     while (!done)
     {
         wf_next_declarator(eng);
         uint32_t peek = p + 1u;
+        uint32_t c23_end = peek;
         if (p < count && kinds[p] == WF_TOK_IDENT)
         {
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, peek, count)))
+            {
+                const uint32_t skipped = wf_skip_c23_attrs_balanced_cold(eng, kinds, peek, count);
+                if (skipped > peek)
+                {
+                    peek = skipped;
+                    c23_end = skipped;
+                }
+            }
             while (peek < count && (kinds[peek] == WF_TOK_KW_ATTRIBUTE || kinds[peek] == WF_TOK_KW_ASM || kinds[peek] == WF_TOK_KW_EXTENSION))
             {
                 peek += 1u;
@@ -35686,13 +36201,19 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
         if (p < count && kinds[p] == WF_TOK_IDENT && peek < count && (kinds[peek] == WF_TOK_SEMI || kinds[peek] == WF_TOK_COMMA))
         {
             const uint32_t name_id = datas[p];
-            if (BUSTER_UNLIKELY(peek > p + 1u))
+            WfC23AttrRes id_c23 = { 0 };
+            if (BUSTER_UNLIKELY(c23_end > p + 1u))
+            {
+                uint32_t ap = p + 1u;
+                (void)wf_parse_c23_attrs_cold(eng, &ap, c23_end, WF_C23_ATTR_DECL_ID, &id_c23);
+            }
+            if (BUSTER_UNLIKELY(peek > c23_end))
             {
                 if (eng->qfn_count != 0u)
                 {
                     wf_flush_queued_fns(eng);
                 }
-                (void)wf_apply_trailing_meta_cold(eng, p + 1u, peek, name_id);
+                (void)wf_apply_trailing_meta_cold(eng, c23_end, peek, name_id);
             }
             else
             {
@@ -35701,6 +36222,11 @@ static uint32_t wf_lower_fn_typedef_decls_cold(
             if (BUSTER_UNLIKELY(req != 0u))
             {
                 wf_note_fn_align_cold(eng, name_id, req);
+            }
+            if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard || id_c23.has_nodiscard))
+            {
+                const uint32_t nd_msg = id_c23.has_nodiscard && id_c23.nodiscard_msg_off != 0u ? id_c23.nodiscard_msg_off : eng->decl_c23_nodiscard_msg;
+                wf_c23_note_fn_nodiscard_cold(eng, name_id, result_word, nd_msg, p);
             }
             wf_bind_fn_typedef_decl_cold(eng, name_id, spec_ty, decl_flags, result_code);
             p = peek + 1u;
@@ -35801,6 +36327,8 @@ struct WfSlowDecl
     uint32_t name_id;
     WfTypeCode spec_ex;
     uint32_t item_end; // of a function whose declarator was read whole, `(*f(int))(int)`: past it, with p at the parameters
+    uint32_t id_nodiscard_msg;
+    bool id_nodiscard;
 };
 
 // Whether a declaration specifier token names an explicit type (not a storage class, qualifier,
@@ -36026,18 +36554,29 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
     }
     if (!has_type)
     {
-        // A file-scope declaration that starts `name name` or `name *`, where the first name is no type: an unknown
-        // type name (#5564), which used to be stepped over a token at a time.
-        if (BUSTER_UNLIKELY(tp == p && p + 1u < count && kinds[p] == WF_TOK_IDENT &&
-                            (kinds[p + 1u] == WF_TOK_IDENT || kinds[p + 1u] == WF_TOK_STAR)))
+        if (BUSTER_UNLIKELY(eng->decl_c23_lead && tp < count && kinds[tp] == WF_TOK_SEMI))
         {
-            wf_fail_undeclared_cold(eng, datas[p], "unknown type name");
+            if (eng->decl_c23_nodiscard)
+            {
+                wf_fail_cold(eng, "'nodiscard' attribute cannot appear on an empty declaration");
+            }
+            p = tp + 1u;
         }
-        p = tp + 1u;
+        else
+        {
+            // A file-scope declaration that starts `name name` or `name *`, where the first name is no type: an unknown
+            // type name (#5564), which used to be stepped over a token at a time.
+            if (BUSTER_UNLIKELY(tp == p && p + 1u < count && kinds[p] == WF_TOK_IDENT &&
+                                (kinds[p + 1u] == WF_TOK_IDENT || kinds[p + 1u] == WF_TOK_STAR)))
+            {
+                wf_fail_undeclared_cold(eng, datas[p], "unknown type name");
+            }
+            p = tp + 1u;
 #if BUSTER_WF_ENABLE_TRACE
-        wf_census_skip(eng, WF_CSKIP_FILE_BAD_TYPE, p - io->p);
+            wf_census_skip(eng, WF_CSKIP_FILE_BAD_TYPE, p - io->p);
 #endif
-        wf_expect(eng, false, tp);
+            wf_expect(eng, false, tp);
+        }
     }
     else
     {
@@ -36050,6 +36589,10 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
         p = tp;
         if (kinds[p] == WF_TOK_SEMI)
         {
+            if (BUSTER_UNLIKELY(eng->decl_c23_lead))
+            {
+                wf_fail_cold(eng, "C23 attribute specifier sequence cannot precede a declaration with no declarators");
+            }
             p += 1u;
         }
         else if (BUSTER_UNLIKELY(pt_td))
@@ -36078,13 +36621,22 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                     wf_skip_attr_cold(eng, &p, count, NULL);
                     continue;
                 }
-                const WfType read = wf_type_read(eng, wf_type_make(pt_ty, pt_decl_ex), kinds[p]);
+                const uint8_t sk = kinds[p];
+                const WfType read = wf_type_read(eng, wf_type_make(pt_ty, pt_decl_ex), sk);
                 pt_ty = read.word;
                 pt_decl_ex = read.code;
                 p += 1u;
+                if (sk == WF_TOK_STAR && BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+                {
+                    (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_TYPE, NULL);
+                }
             }
             if (kinds[p] == WF_TOK_LPAREN && wf_group_is_plain_cold(tile, p, count))
             {
+                if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard))
+                {
+                    wf_fail_cold(eng, "'nodiscard' attribute only applies to functions, structs, unions, and enums");
+                }
                 WfStars stars;
                 p = wf_star_group_cold(eng, p + 1u, &stars);
                 const uint32_t fp_id = datas[p];
@@ -36094,7 +36646,7 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                 {
                     uint32_t dims[BUSTER_WF_MAX_DIMS];
                     uint32_t nd = 0u;
-                    while (p < count && kinds[p] == WF_TOK_LBRACKET)
+                    while (p < count && kinds[p] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, p, count))
                     {
                         p += 1u;
                         uint32_t d = 0u;
@@ -36106,6 +36658,10 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                         if (p < count && kinds[p] == WF_TOK_RBRACKET)
                         {
                             p += 1u;
+                        }
+                        if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, count)))
+                        {
+                            (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_TYPE, NULL);
                         }
                         nd = wf_dim_add(eng, dims, nd, d);
                     }
@@ -36181,10 +36737,16 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
                     io->spec_ty = pt_spec;
                     io->decl_flags = (pt_st ? 1u : 0u) | (pt_ex ? 2u : 0u) | wf_decl_inline_flag(eng, pt_st, pt_inl) | ((pt_gnu_inl || eng->decl_is_gnu_inline) ? 8u : 0u);
                     io->item_end = pitem.p;
+                    io->id_nodiscard = pitem.has_nodiscard;
+                    io->id_nodiscard_msg = pitem.nodiscard_msg;
                     proceed = true;
                 }
                 else if (pitem.ok)
                 {
+                    if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard || pitem.has_nodiscard))
+                    {
+                        wf_fail_cold(eng, "'nodiscard' attribute only applies to functions, structs, unions, and enums");
+                    }
                     eng->last_type_code = pt_base_ex;
                     wf_declare_ty_extra(eng, pitem.name_id, pitem.code);
                     if (eng->qfn_count != 0u)
@@ -36459,6 +37021,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 // The other #5572 fields are read only under decl_link_attrs' bits.
                 eng->decl_link_attrs = 0u;
                 eng->decl_attr_mode = 0u;
+                eng->decl_c23_lead = false;
+                eng->decl_c23_nodiscard = false;
+                eng->decl_c23_nodiscard_msg = 0u;
+                bool id_nodiscard = false;
+                uint32_t id_nodiscard_msg = 0u;
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
                 {
@@ -36656,12 +37223,33 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     decl_spec_ex = sd.spec_ex;
                     name_id = sd.name_id;
                     item_end = sd.item_end;
+                    id_nodiscard = sd.id_nodiscard;
+                    id_nodiscard_msg = sd.id_nodiscard_msg;
                     wf_note_ident_vis(eng, name_id, wf_decl_vis(eng));
                     wf_note_decl_link(eng, name_id);
                 }
 
+                if (BUSTER_UNLIKELY(item_end == 0u && wf_is_c23_attr_open(eng, kinds, p, count)))
+                {
+                    WfC23AttrRes id_c23;
+                    (void)wf_parse_c23_attrs_cold(eng, &p, count, WF_C23_ATTR_DECL_ID, &id_c23);
+                    if (id_c23.has_nodiscard)
+                    {
+                        id_nodiscard = true;
+                        if (id_c23.nodiscard_msg_off != 0u)
+                        {
+                            id_nodiscard_msg = id_c23.nodiscard_msg_off;
+                        }
+                    }
+                }
+
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_LPAREN))
                 {
+                    if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard || id_nodiscard))
+                    {
+                        const uint32_t nd_msg = id_nodiscard && id_nodiscard_msg != 0u ? id_nodiscard_msg : eng->decl_c23_nodiscard_msg;
+                        wf_c23_note_fn_nodiscard_cold(eng, name_id, base_ty, nd_msg, p);
+                    }
                     const WfBind fn_prev_b = eng->binds[name_id];
                     const bool fn_prev_is_fn = (wf_bind_sym_kind(fn_prev_b) == WF_SYM_FUNC);
                     if (BUSTER_UNLIKELY(fn_prev_is_fn && wf_bind_fn_is_static(fn_prev_b)))
@@ -36690,9 +37278,20 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             uint32_t peek = rp + 1u;
                             bool has_trailing_meta = false;
                             bool has_trailing_asm = false;
-                            while (peek < count && (kinds[peek] == WF_TOK_KW_ATTRIBUTE || kinds[peek] == WF_TOK_KW_ASM || kinds[peek] == WF_TOK_KW_EXTENSION))
+                            while (peek < count && (kinds[peek] == WF_TOK_KW_ATTRIBUTE || kinds[peek] == WF_TOK_KW_ASM || kinds[peek] == WF_TOK_KW_EXTENSION ||
+                                                    wf_is_c23_attr_open(eng, kinds, peek, count)))
                             {
                                 has_trailing_meta = true;
+                                if (kinds[peek] == WF_TOK_LBRACKET)
+                                {
+                                    const uint32_t next_peek = wf_skip_c23_attrs_balanced_cold(eng, kinds, peek, count);
+                                    if (next_peek == peek)
+                                    {
+                                        break;
+                                    }
+                                    peek = next_peek;
+                                    continue;
+                                }
                                 if (kinds[peek] == WF_TOK_KW_ASM)
                                 {
                                     has_trailing_asm = true;
@@ -36728,12 +37327,15 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 {
                                     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
                                     const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
+                                    const __m512i v_lbr = _mm512_set1_epi8((char)WF_TOK_LBRACKET);
+                                    const bool check_c23_lbr = wf_c23_attrs_enabled(eng);
                                     if (BUSTER_LIKELY(plen <= 64u))
                                     {
                                         const __mmask64 rm = plen == 64u ? ~(__mmask64)0 : ((UINT64_C(1) << plen) - 1u);
                                         vk_first = _mm512_loadu_si512((const void*)(kinds + ps));
                                         has_brace_or_str = ((uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk_first, v_lb) |
-                                                                       _mm512_mask_cmpeq_epi8_mask(rm, vk_first, v_str)) != 0u);
+                                                                       _mm512_mask_cmpeq_epi8_mask(rm, vk_first, v_str) |
+                                                                       (check_c23_lbr ? _mm512_mask_cmpeq_epi8_mask(rm, vk_first, v_lbr) : 0u)) != 0u);
                                     }
                                     else
                                     {
@@ -36743,7 +37345,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                             const __mmask64 rm = rem >= 64u ? ~(__mmask64)0 : ((UINT64_C(1) << rem) - 1u);
                                             const __m512i vk = _mm512_loadu_si512((const void*)(kinds + ps + si));
                                             if ((uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_lb) |
-                                                           _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str)) != 0u)
+                                                           _mm512_mask_cmpeq_epi8_mask(rm, vk, v_str) |
+                                                           (check_c23_lbr ? _mm512_mask_cmpeq_epi8_mask(rm, vk, v_lbr) : 0u)) != 0u)
                                             {
                                                 has_brace_or_str = true;
                                                 break;
@@ -36964,7 +37567,8 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
 
                     if (BUSTER_UNLIKELY(kinds[p] != WF_TOK_LBRACE && kinds[p] != WF_TOK_SEMI && kinds[p] != WF_TOK_COMMA))
                     {
-                        if (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION)
+                        if (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION ||
+                            wf_is_c23_attr_open(eng, kinds, p, count))
                         {
                             p = wf_apply_trailing_meta_cold(eng, p, count, name_id);
                             fn_linkage_bits |= wf_decl_attr_bits(eng);
@@ -37230,6 +37834,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     }
                 }
 #endif
+                if (BUSTER_UNLIKELY(eng->decl_c23_nodiscard || id_nodiscard))
+                {
+                    wf_fail_cold(eng, "'nodiscard' attribute only applies to functions, structs, unions, and enums");
+                }
                 if (eng->qfn_count != 0u)
                 {
                     wf_flush_queued_fns(eng);

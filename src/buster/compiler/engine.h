@@ -294,6 +294,7 @@ enum WfTokKind
     WF_TOK_DOT = 26,
     WF_TOK_ARROW = 27,
     WF_TOK_BITNOT = 28,
+    WF_TOK_COLONCOLON = 29,
     WF_TOK_ASSIGN = 32,
     WF_TOK_ADD_ASSIGN = 33,
     WF_TOK_SUB_ASSIGN = 34,
@@ -3273,6 +3274,74 @@ typedef enum WfCStd
     WF_C_STD_23 = 6u, // ISO/IEC 9899:2024: 202311L
 } WfCStd;
 
+// Placement context of a C23 standard attribute-specifier-sequence (`[[...]]`, #6773).
+typedef enum WfC23AttrPlace
+{
+    WF_C23_ATTR_DECL_LEAD = 0u,   // leading a declaration (before specifiers)
+    WF_C23_ATTR_DECL_ID = 1u,     // after a declarator identifier
+    WF_C23_ATTR_TAG_SPEC = 2u,    // between struct/union/enum and tag or '{'
+    WF_C23_ATTR_ENUMERATOR = 3u,  // after an enumerator identifier
+    WF_C23_ATTR_TYPE = 4u,        // after type specifier, '*', '[...]' or '(params)'
+    WF_C23_ATTR_STMT = 5u,        // leading a statement, null statement or label
+    WF_C23_ATTR_MEMBER_LEAD = 6u, // leading a struct/union member declaration
+    WF_C23_ATTR_PARAM_LEAD = 7u,  // leading a parameter declaration
+} WfC23AttrPlace;
+
+typedef struct WfC23AttrRes WfC23AttrRes;
+struct WfC23AttrRes
+{
+    bool has_nodiscard;
+    uint32_t nodiscard_msg_off; // offset + 1 in c23_nodiscard->msg_pool, or 0 for none
+};
+
+// Lazy unit-scoped table of [[nodiscard]] functions and struct/union/enum tags (#6773).
+// Mapped on first [[nodiscard]] so units without it allocate 0 bytes.
+#define BUSTER_WF_C23_NODISCARD_MAX 1024u
+#define BUSTER_WF_C23_NODISCARD_MSG_CAP 32768u
+#define BUSTER_WF_C23_ND_KIND_FN 1u
+#define BUSTER_WF_C23_ND_KIND_TAG 2u
+#define BUSTER_WF_C23_ND_KIND_ENUM 3u
+
+typedef struct WfC23NodiscardEntry WfC23NodiscardEntry;
+struct WfC23NodiscardEntry
+{
+    uint32_t key;
+    uint32_t msg_off;
+    uint8_t kind;
+    uint8_t pad[3];
+};
+
+typedef struct WfC23Nodiscard WfC23Nodiscard;
+struct WfC23Nodiscard
+{
+    uint32_t count;
+    uint32_t msg_used;
+    WfC23NodiscardEntry entries[BUSTER_WF_C23_NODISCARD_MAX];
+    char msg_pool[BUSTER_WF_C23_NODISCARD_MSG_CAP];
+};
+
+// Lazy unit-scoped non-fatal warning buffer (#6773).
+// Mapped on first warning so clean units pay 0 bytes and 0 libc calls.
+#define BUSTER_WF_C23_WARN_MAX 256u
+#define BUSTER_WF_C23_WARN_TEXT_CAP 32768u
+
+typedef struct WfC23WarnEntry WfC23WarnEntry;
+struct WfC23WarnEntry
+{
+    uint32_t line;
+    uint32_t site_key;
+    uint32_t text_off;
+};
+
+typedef struct WfC23WarnBuf WfC23WarnBuf;
+struct WfC23WarnBuf
+{
+    uint32_t count;
+    uint32_t text_used;
+    WfC23WarnEntry entries[BUSTER_WF_C23_WARN_MAX];
+    char text_pool[BUSTER_WF_C23_WARN_TEXT_CAP];
+};
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -3511,6 +3580,7 @@ struct WfEngine
     uint32_t defined_ident_id;
     uint32_t has_builtin_id;
     uint32_t has_attribute_id;
+    uint32_t has_c_attribute_id;
     uint32_t has_feature_id;
     uint32_t has_extension_id;
     uint32_t has_include_id;
@@ -3978,6 +4048,9 @@ struct WfEngine
     uint32_t decl_dtor_prio;
     uint32_t decl_cleanup_fn;
     uint32_t decl_ifunc_id;
+    bool decl_c23_lead;
+    bool decl_c23_nodiscard;
+    uint32_t decl_c23_nodiscard_msg;
     // Per unit: declarations that made an identifier weak (bit 15 of ident_ty_extra), constructor and destructor
     // functions, and objects placed in named sections. Each count is in WfPreScalars and each list a captured field.
     uint32_t attr_weak_count;
@@ -4132,6 +4205,9 @@ struct WfEngine
     uint32_t vfs_base;
     bool static_front;
     WfJumpFacts jumps;
+    WfC23Nodiscard* c23_nodiscard;
+    WfC23WarnBuf* c23_warns;
+    bool suppress_warnings;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -4273,6 +4349,24 @@ static inline uint8_t wf_c_std_effective(uint8_t c_std)
 static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
 {
     return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
+}
+
+// Standard C23 attribute syntax (`[[...]]`), `::` punctuator and `__has_c_attribute` are enabled in C23/GNU23 (#6773).
+static inline bool wf_c23_attrs_enabled(const WfEngine* eng)
+{
+#if BUSTER_WF_CXX
+    BUSTER_UNUSED(eng);
+    return false;
+#else
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+#endif
+}
+
+// Whether token kinds[p..limit) begins a C23 attribute specifier `[ [` (enabled in C23/GNU23 only).
+static inline bool wf_is_c23_attr_open(const WfEngine* eng, const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    return BUSTER_UNLIKELY(wf_c23_attrs_enabled(eng) && p + 1u < limit &&
+                           kinds[p] == WF_TOK_LBRACKET && kinds[p + 1u] == WF_TOK_LBRACKET);
 }
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
@@ -4926,6 +5020,9 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
     eng->decl_dtor_prio = 0u;
     eng->decl_cleanup_fn = 0u;
     eng->decl_ifunc_id = 0u;
+    eng->decl_c23_lead = false;
+    eng->decl_c23_nodiscard = false;
+    eng->decl_c23_nodiscard_msg = 0u;
 }
 
 // Forgets a unit's code that can't run, in which the engine still is if the unit failed there.
@@ -5231,6 +5328,7 @@ struct WfPredefSnap
     uint32_t defined_ident_id;
     uint32_t has_builtin_id;
     uint32_t has_attribute_id;
+    uint32_t has_c_attribute_id;
     uint32_t has_feature_id;
     uint32_t has_extension_id;
     uint32_t has_include_id;

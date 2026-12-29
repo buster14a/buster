@@ -1118,6 +1118,7 @@ BUSTER_WF_COLD static bool wf_manifest_run(WfEngine* eng, WfCli* cli, WfManifest
             if (built && dep_ok && wrote)
             {
                 job->status = BUSTER_WF_MANIFEST_STATUS_OK;
+                wf_cli_flush_warnings(eng, job->source, job->request_id);
             }
             else
             {

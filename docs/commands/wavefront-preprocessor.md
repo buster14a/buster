@@ -441,8 +441,12 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
   accepted, as gcc does.
 - **`__has_include` and `__has_include_next`** replace the macros of an operand that is neither a string nor starts with `<`, as an
   `#include` does (#6208). What comes out has to be a header's name (the `values` suite's `header operand` rows).
-- **`defined`** needs a name, and a query its operand. Clang's and gcc's queries that this engine doesn't have
-  (`wf_if_query_names`) are 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
+- **`defined`** needs a name, and a query its operand. In C23 and GNU23 modes (#6773), `__has_c_attribute` is
+  predefined (`defined(__has_c_attribute)` is 1), macro-expands its operand, validates `name` or `prefix::name` (`::`
+  with no whitespace, including `:` `##` `:` pasting into `WF_TOK_COLONCOLON`), returns `202311` for
+  `nodiscard`/`__nodiscard__` and `0` for other valid spellings, and rejects malformed operands. In pre-C23 modes,
+  `defined(__has_c_attribute)` is 0 and clang's/gcc's queries that this engine doesn't have (`wf_if_query_names`)
+  evaluate to 0, since headers ask `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any
   other macro that isn't defined can't be called, as under clang and gcc.
 - A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
 - **Fixtures:** `values/condition_groups.c` and the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which

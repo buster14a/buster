@@ -16,7 +16,7 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     const uint32_t before = p;
     const WfB1Val ev = wf_sink_walk_expr(eng, p, 0x40u);
     uint32_t result = sink->expr_next_p;
-    wf_sink_stmt_value(sink, kinds, ev, start, result, body_end);
+    wf_sink_stmt_value(eng, sink, kinds, ev, start, result, body_end);
     wf_sink_end_no_return(sink);
     if (BUSTER_LIKELY(kinds[result] == WF_TOK_SEMI))
     {
@@ -37,6 +37,10 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     // A place that nobody uses may have to be read (#6230). Two tests, since one of both takes three instructions more.
     eng->stmt_p = p;
     const WfExprOut er = wf_eval_expr(eng, p, BUSTER_WF_EXPR_UNUSED);
+    if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+    {
+        wf_c23_check_discarded_expr_cold(eng, p, er.next_p);
+    }
     uint32_t result = er.next_p + 1u;
     if (BUSTER_UNLIKELY(wf_val_is_lval(er.v)) || BUSTER_UNLIKELY(kinds[er.next_p] != WF_TOK_SEMI))
     {
@@ -157,6 +161,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 const WfB1Val ev = wf_sink_eval_direct_call(sink, id, &p);
                 if (BUSTER_LIKELY(kinds[p] == WF_TOK_SEMI))
                 {
+                    if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL && (sink->stmt_depth == 0u || p + 1u < body_end)))
+                    {
+                        wf_c23_check_discarded_expr_cold(eng, start, p);
+                    }
                     if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
                     {
                         sink->stmt_last_val = ev;

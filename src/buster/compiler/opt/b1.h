@@ -263,6 +263,7 @@ static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB
 static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val rhs);
 static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Val v, uint32_t cty, uint32_t coty);
 static void wf_sink_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e);
+static void wf_sink_c23_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e);
 static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io, uint32_t* d_osp_io, uint32_t* otop_io,
                             uint32_t sb, WfB1Val vtop, uint32_t push_op);
 static WfB1Val wf_sink_sc_reduce(WfB1SinkCtx* sink, uint32_t op_packed, WfB1Val vtop, uint32_t* vsp_io, bool test);
@@ -279,7 +280,7 @@ static inline __attribute__((always_inline)) void wf_sink_discard(WfB1SinkCtx* s
 
 // The value V of the expression statement [s, semi) in a body that ends at BODY_END. The last one of a statement expression's block has that one's
 // value, unless it is the body of an `if` or a loop.
-static inline __attribute__((always_inline)) void wf_sink_stmt_value(WfB1SinkCtx* sink, const uint8_t* kinds, WfB1Val v, uint32_t s, uint32_t semi, uint32_t body_end)
+static inline __attribute__((always_inline)) void wf_sink_stmt_value(WfEngine* eng, WfB1SinkCtx* sink, const uint8_t* kinds, WfB1Val v, uint32_t s, uint32_t semi, uint32_t body_end)
 {
     bool last = false;
     if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
@@ -290,6 +291,10 @@ static inline __attribute__((always_inline)) void wf_sink_stmt_value(WfB1SinkCtx
     }
     if (!last)
     {
+        if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+        {
+            wf_sink_c23_discard_cold(sink, v, s, semi);
+        }
         wf_sink_discard(sink, v, s, semi);
     }
 }

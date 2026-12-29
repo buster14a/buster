@@ -2120,6 +2120,76 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+static bool test_opt1_c23_attrs_and_reset(void)
+{
+    bool ok = false;
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    memset(&t_opt, 0, sizeof(t_opt));
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+        wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+    {
+        t_eng.batch_mode = true;
+        t_eng.pre_pool_off = true;
+        static const char c23_repro[] =
+            "#if !defined(__has_c_attribute) || __has_c_attribute(nodiscard) != 202311\n"
+            "#error expected C23 __has_c_attribute(nodiscard)\n"
+            "#endif\n"
+            "[[nodiscard]] static int value(void) { return 8; }\n"
+            "int f(void) { return value(); }\n";
+        static const char c17_unit[] =
+            "#if defined(__has_c_attribute) || __has_c_attribute(nodiscard)\n"
+            "#error unexpected __has_c_attribute in C17\n"
+            "#endif\n"
+            "int g(void) { return 1; }\n";
+        static const char c23_warn_unit[] =
+            "[[nodiscard(\"reason\")]] static int k(void) { return 2; }\n"
+            "int h(void) { return k(); }\n";
+
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        const bool ok1 = wf_load_source_buf_into_slab(&t_eng, "c23_repro.c", (const uint8_t*)c23_repro, (uint64_t)(sizeof(c23_repro) - 1u)) &&
+                         wf_compile_memory(&t_eng, false) &&
+                         t_eng.c23_nodiscard != NULL && t_eng.c23_nodiscard->count == 1u &&
+                         (t_eng.c23_warns == NULL || t_eng.c23_warns->count == 0u) &&
+                         t_opt.store.fn_count == 2u;
+
+        wf_engine_reset_warm(&t_eng);
+        t_eng.pp_c_std = WF_C_STD_17;
+        t_eng.pp_strict_ansi = true;
+        const bool ok2 = ok1 && wf_load_source_buf_into_slab(&t_eng, "c17_unit.c", (const uint8_t*)c17_unit, (uint64_t)(sizeof(c17_unit) - 1u)) &&
+                         wf_compile_memory(&t_eng, false) &&
+                         t_eng.has_c_attribute_id == 0u &&
+                         (t_eng.c23_nodiscard == NULL || t_eng.c23_nodiscard->count == 0u) &&
+                         (t_eng.c23_warns == NULL || t_eng.c23_warns->count == 0u) &&
+                         t_opt.store.fn_count == 1u;
+
+        wf_engine_reset_warm(&t_eng);
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = false;
+        const bool ok3 = ok2 && wf_load_source_buf_into_slab(&t_eng, "c23_warn.c", (const uint8_t*)c23_warn_unit, (uint64_t)(sizeof(c23_warn_unit) - 1u)) &&
+                         wf_compile_memory(&t_eng, false) &&
+                         t_eng.has_c_attribute_id != 0u &&
+                         t_eng.c23_nodiscard != NULL && t_eng.c23_nodiscard->count == 1u &&
+                         t_opt.store.fn_count == 2u;
+
+        wf_engine_reset_warm(&t_eng);
+        ok = ok3 && (t_eng.c23_nodiscard == NULL || t_eng.c23_nodiscard->count == 0u) &&
+             (t_eng.c23_warns == NULL || t_eng.c23_warns->count == 0u);
+        if (ok)
+        {
+            printf("  [opt1_c23_attrs_and_reset] PASS (C23->C17->C23 warm-reset isolation + nodiscard table reset)\n");
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [opt1_c23_attrs_and_reset]: ok1=%d ok2=%d ok3=%d reason=%s\n",
+                    (int)ok1, (int)ok2, (int)ok3, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+        }
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -2139,10 +2209,11 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_attrs_and_reset() && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 15 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 16 TEST GROUPS PASS ===\n");
     }
     else
     {

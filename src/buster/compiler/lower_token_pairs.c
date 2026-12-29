@@ -539,17 +539,93 @@ static void wf_fail_unexpected_cold(WfEngine* eng, uint32_t p)
     wf_fail_after_cold(eng, p, what);
 }
 
-// Whether the pair at p and p + 1 is one of the valid ones that the scan reports: an empty item of an attribute's list,
-// `__attribute__((a,))` or `((__extension__))`, or one of the others after `__extension__` (#6422).
+// Whether closing `]]` at kinds[p - 1u] and kinds[p] matches an adjacent opening `[[` (#6773).
+// Rejects nested array subscripts such as `a[b[0]] int`, where the inner `[` is preceded by `b`.
 BUSTER_WF_COLD
-static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
+static bool wf_pair_closes_c23_attr_cold(const uint8_t* kinds, uint32_t p)
 {
+    bool closes = false;
+    if (p >= 3u && kinds[p] == WF_TOK_RBRACKET && kinds[p - 1u] == WF_TOK_RBRACKET)
+    {
+        uint32_t bdepth = 1u;
+        bool done = false;
+        for (uint32_t q = p - 1u; !done && q > 1u; q -= 1u)
+        {
+            const uint8_t k = kinds[q - 1u];
+            if (k == WF_TOK_RBRACKET)
+            {
+                bdepth += 1u;
+            }
+            else if (k == WF_TOK_LBRACKET)
+            {
+                bdepth -= 1u;
+                if (bdepth == 0u)
+                {
+                    closes = kinds[q - 2u] == WF_TOK_LBRACKET;
+                    done = true;
+                }
+            }
+        }
+    }
+    return closes;
+}
+
+// Whether token p lies inside an enclosing C23 attribute specifier `[[...]]` (#6773).
+// Lets empty items (`[[,]]`, `[[a,]]`) and arbitrary balanced argument tokens pass to wf_parse_c23_attrs_cold.
+BUSTER_WF_COLD
+static bool wf_pair_in_c23_attr_cold(const uint8_t* kinds, uint32_t p)
+{
+    bool in_attr = false;
+    uint32_t bdepth = 0u;
+    for (uint32_t q = p + 1u; !in_attr && q > 1u; q -= 1u)
+    {
+        const uint8_t k = kinds[q - 1u];
+        if (k == WF_TOK_RBRACKET)
+        {
+            bdepth += 1u;
+        }
+        else if (k == WF_TOK_LBRACKET)
+        {
+            if (bdepth != 0u)
+            {
+                bdepth -= 1u;
+            }
+            else if (kinds[q - 2u] == WF_TOK_LBRACKET)
+            {
+                in_attr = true;
+            }
+        }
+    }
+    return in_attr;
+}
+
+// Whether the pair at p and p + 1 is one of the valid ones that the scan reports: an empty item of an attribute's list,
+// `__attribute__((a,))` or `((__extension__))`, a C23 `[[...]]` specifier/argument pair (#6773), or one of the others after `__extension__` (#6422).
+BUSTER_WF_COLD
+static bool wf_pair_loose_cold(const WfEngine* eng, uint32_t p)
+{
+    const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint8_t a = kinds[p];
     const uint8_t b = kinds[p + 1u];
     bool result = a == WF_TOK_KW_EXTENSION && (b == WF_TOK_KW_STATIC_ASSERT || b == WF_TOK_STAR ||
                                                (b == WF_TOK_SEMI && tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u));
-    if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
+    if (!result && wf_c23_attrs_enabled(eng))
+    {
+        if (a == WF_TOK_KW_EXTENSION && b == WF_TOK_LBRACKET && p + 2u < tile->count && kinds[p + 2u] == WF_TOK_LBRACKET)
+        {
+            result = true;
+        }
+        else if (a == WF_TOK_RBRACKET && wf_pair_closes_c23_attr_cold(kinds, p))
+        {
+            result = true;
+        }
+        else if (wf_pair_in_c23_attr_cold(kinds, p))
+        {
+            result = true;
+        }
+    }
+    if (!result && (a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
     {
         // Out through the parentheses around p, to one that `__attribute__` opens.
         uint32_t closed = 0u;
@@ -599,7 +675,7 @@ static void wf_pair_fail_cold(WfEngine* eng, uint32_t count)
         {
             const uint32_t p = i + (uint32_t)__builtin_ctzll(bad);
             bad &= bad - 1u;
-            if (!wf_pair_loose_cold(eng->tile, p))
+            if (!wf_pair_loose_cold(eng, p))
             {
                 found = true;
                 // `1e+;` is a malformed number before it is a broken pair.

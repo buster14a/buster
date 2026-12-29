@@ -6017,7 +6017,7 @@ static inline uint32_t wf_punct_tok_len(uint8_t k)
         [WF_TOK_LPAREN] = 1u, [WF_TOK_RPAREN] = 1u, [WF_TOK_LBRACE] = 1u, [WF_TOK_RBRACE] = 1u,
         [WF_TOK_LBRACKET] = 1u, [WF_TOK_RBRACKET] = 1u, [WF_TOK_SEMI] = 1u, [WF_TOK_COMMA] = 1u,
         [WF_TOK_COLON] = 1u, [WF_TOK_QUESTION] = 1u, [WF_TOK_DOT] = 1u, [WF_TOK_ARROW] = 2u,
-        [WF_TOK_BITNOT] = 1u, [WF_TOK_ASSIGN] = 1u, [WF_TOK_ADD_ASSIGN] = 2u, [WF_TOK_SUB_ASSIGN] = 2u,
+        [WF_TOK_BITNOT] = 1u, [WF_TOK_COLONCOLON] = 2u, [WF_TOK_ASSIGN] = 1u, [WF_TOK_ADD_ASSIGN] = 2u, [WF_TOK_SUB_ASSIGN] = 2u,
         [WF_TOK_MUL_ASSIGN] = 2u, [WF_TOK_DIV_ASSIGN] = 2u, [WF_TOK_MOD_ASSIGN] = 2u, [WF_TOK_AND_ASSIGN] = 2u,
         [WF_TOK_OR_ASSIGN] = 2u, [WF_TOK_XOR_ASSIGN] = 2u, [WF_TOK_SHL_ASSIGN] = 3u, [WF_TOK_SHR_ASSIGN] = 3u,
         [WF_TOK_LOR] = 2u, [WF_TOK_LAND] = 2u, [WF_TOK_BITOR] = 1u, [WF_TOK_BITXOR] = 1u,

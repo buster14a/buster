@@ -2907,6 +2907,15 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             res.seen = true;
             wf_opt_parse_attrs(eng, &p, limit, &res.attr, &res.vec_bytes);
         }
+        else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+        {
+            const uint32_t next_p = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, limit);
+            if (next_p <= p)
+            {
+                break;
+            }
+            p = next_p;
+        }
         else if (k == WF_TOK_KW_TYPEDEF)
         {
             res.is_typedef = true;
@@ -3247,6 +3256,10 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         {
             res.seen = true;
             p += 1u;
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+            {
+                p = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, limit);
+            }
             uint32_t tag_id = 0u;
             if (p < limit && kinds[p] == WF_TOK_IDENT)
             {
@@ -3277,6 +3290,10 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
             p += 1u;
             WfOptDeclAttr sattr;
             memset(&sattr, 0, sizeof(sattr));
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, limit)))
+            {
+                p = wf_skip_c23_attrs_balanced_cold(eng, kinds, p, limit);
+            }
             if (p < limit && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ALIGNAS))
             {
                 wf_opt_parse_attrs(eng, &p, limit, &sattr, NULL);
@@ -3541,7 +3558,8 @@ static WfOptSpecRes wf_opt_parse_decl_spec(WfEngine* eng, uint32_t* pos_io, uint
         {
             const uint8_t nk = fp < limit ? kinds[fp] : WF_TOK_SEMI;
             const bool next_ok = wf_opt_tok_ends_simple_spec(nk) &&
-                                 !(nk == WF_TOK_IDENT && wf_opt_is_atomic_tok(eng, nk, datas[fp]));
+                                 !(nk == WF_TOK_IDENT && wf_opt_is_atomic_tok(eng, nk, datas[fp])) &&
+                                 !(nk == WF_TOK_LBRACKET && wf_is_c23_attr_open(eng, kinds, fp, limit));
             if (next_ok)
             {
                 if (fq != 0u)
@@ -3764,6 +3782,10 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
         while (at < end && kinds[at] == WF_TOK_STAR)
         {
             at += 1u;
+            if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, at, end)))
+            {
+                at = wf_skip_c23_attrs_balanced_cold(eng, kinds, at, end);
+            }
             const uint8_t quals = wf_opt_parse_ptr_quals(eng, &at, end);
             if (layer->star_count < 4u)
             {
@@ -3786,6 +3808,10 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
             {
                 *pid = datas[at];
                 at += 1u;
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, at, end)))
+                {
+                    at = wf_skip_c23_attrs_balanced_cold(eng, kinds, at, end);
+                }
             }
             layer->suffix = at;
             layer->end = end;
@@ -3804,7 +3830,7 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
     {
         const WfOptParamLayer* const layer = &layers[i];
         uint32_t q = layer->suffix;
-        const bool array = q < layer->end && kinds[q] == WF_TOK_LBRACKET;
+        const bool array = q < layer->end && kinds[q] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, q, layer->end);
         const bool func = q < layer->end && kinds[q] == WF_TOK_LPAREN;
         if (is_array && (layer->star_count != 0u || array || func))
         {
@@ -3820,12 +3846,16 @@ static WfOptTypeId wf_opt_param_declarator(WfEngine* eng, uint32_t lo, uint32_t 
         {
             uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t dim_count = 0u;
-            while (q < layer->end && kinds[q] == WF_TOK_LBRACKET)
+            while (q < layer->end && kinds[q] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, q, layer->end))
             {
                 uint32_t dim = 0u;
                 bool is_static = false;
                 uint8_t quals = 0u;
                 wf_opt_parse_bracket(eng, &q, layer->end, &dim, &is_static, &quals);
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, q, layer->end)))
+                {
+                    q = wf_skip_c23_attrs_balanced_cold(eng, kinds, q, layer->end);
+                }
                 first_static = dim_count == 0u ? is_static : first_static;
                 first_quals = dim_count == 0u ? quals : first_quals;
                 if (dim_count < BUSTER_WF_MAX_DIMS) // -O0's reader refuses one more where something names the function (#6078)
@@ -3927,6 +3957,10 @@ static uint32_t wf_opt_parse_param_slow_cold(WfEngine* eng, uint32_t p, uint32_t
                 {
                     uint8_t pq = 0u;
                     q += 1u;
+                    if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, q, seg_end)))
+                    {
+                        q = wf_skip_c23_attrs_balanced_cold(eng, kinds, q, seg_end);
+                    }
                     while (q < seg_end && (kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_VOLATILE ||
                                            kinds[q] == WF_TOK_KW_RESTRICT || wf_opt_is_atomic_tok(eng, kinds[q], datas[q])))
                     {
@@ -4106,6 +4140,10 @@ static void wf_opt_parse_declarator_slow_cold(
             {
                 uint8_t pq = 0u;
                 q += 1u;
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, q, cur_hi)))
+                {
+                    q = wf_skip_c23_attrs_balanced_cold(eng, kinds, q, cur_hi);
+                }
                 while (q < cur_hi && (kinds[q] == WF_TOK_KW_CONST || kinds[q] == WF_TOK_KW_VOLATILE ||
                                       kinds[q] == WF_TOK_KW_RESTRICT || wf_opt_is_atomic_tok(eng, kinds[q], datas[q])))
                 {
@@ -4152,6 +4190,10 @@ static void wf_opt_parse_declarator_slow_cold(
             if (q < cur_hi && kinds[q] == WF_TOK_IDENT)
             {
                 out->name_id = datas[q++];
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, q, cur_hi)))
+                {
+                    q = wf_skip_c23_attrs_balanced_cold(eng, kinds, q, cur_hi);
+                }
             }
             ly->suffix_start = q;
             ly->suffix_end = cur_hi;
@@ -4170,16 +4212,20 @@ static void wf_opt_parse_declarator_slow_cold(
         }
         uint32_t sq = ly->suffix_start;
         const uint32_t se = ly->suffix_end;
-        if (sq < se && kinds[sq] == WF_TOK_LBRACKET)
+        if (sq < se && kinds[sq] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, sq, se))
         {
             uint32_t dims[BUSTER_WF_MAX_DIMS];
             uint32_t nd = 0u;
-            while (sq < se && kinds[sq] == WF_TOK_LBRACKET)
+            while (sq < se && kinds[sq] == WF_TOK_LBRACKET && !wf_is_c23_attr_open(eng, kinds, sq, se))
             {
                 uint32_t d = 0u;
                 bool st = false;
                 uint8_t bq = 0u;
                 wf_opt_parse_bracket(eng, &sq, se, &d, &st, &bq);
+                if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, sq, se)))
+                {
+                    sq = wf_skip_c23_attrs_balanced_cold(eng, kinds, sq, se);
+                }
                 if (nd < BUSTER_WF_MAX_DIMS) // as in wf_opt_param_declarator
                 {
                     dims[nd++] = d;
@@ -4214,6 +4260,15 @@ static void wf_opt_parse_declarator_slow_cold(
             if (kinds[sq] == WF_TOK_KW_ATTRIBUTE || kinds[sq] == WF_TOK_KW_ALIGNAS || kinds[sq] == WF_TOK_KW_NORETURN)
             {
                 wf_opt_parse_attrs(eng, &sq, se, &out->attr, NULL);
+            }
+            else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, sq, se)))
+            {
+                const uint32_t next_sq = wf_skip_c23_attrs_balanced_cold(eng, kinds, sq, se);
+                if (next_sq <= sq)
+                {
+                    break;
+                }
+                sq = next_sq;
             }
             else if (kinds[sq] == WF_TOK_KW_ASM)
             {
@@ -4277,7 +4332,8 @@ static void wf_opt_parse_declarator_with_spec(
                                                              : BUSTER_WF_OPT_Q_VOLATILE);
                 fq += 1u;
             }
-            if (fq < limit && (kinds[fq] == WF_TOK_KW_ATTRIBUTE || wf_opt_is_atomic_tok(eng, kinds[fq], datas[fq])))
+            if (fq < limit && (kinds[fq] == WF_TOK_KW_ATTRIBUTE || wf_opt_is_atomic_tok(eng, kinds[fq], datas[fq]) ||
+                               wf_is_c23_attr_open(eng, kinds, fq, limit)))
             {
                 fty = 0u;
                 break;
@@ -4490,6 +4546,7 @@ static void wf_opt_record_struct_fields_cold(
                     // Trim bitfield `: width` before parsing the declarator.
                     uint32_t colon = dcur;
                     uint32_t cpd = 0u;
+                    uint32_t cbd = 0u;
                     while (colon < dlim)
                     {
                         if (kinds[colon] == WF_TOK_LPAREN)
@@ -4500,7 +4557,15 @@ static void wf_opt_record_struct_fields_cold(
                         {
                             cpd -= 1u;
                         }
-                        else if (kinds[colon] == WF_TOK_COLON && cpd == 0u)
+                        else if (kinds[colon] == WF_TOK_LBRACKET)
+                        {
+                            cbd += 1u;
+                        }
+                        else if (kinds[colon] == WF_TOK_RBRACKET && cbd > 0u)
+                        {
+                            cbd -= 1u;
+                        }
+                        else if (kinds[colon] == WF_TOK_COLON && cpd == 0u && cbd == 0u)
                         {
                             break;
                         }
@@ -4656,7 +4721,8 @@ static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uin
                                                                      : BUSTER_WF_OPT_Q_VOLATILE);
                         fq += 1u;
                     }
-                    if (fq < end && (kinds[fq] == WF_TOK_KW_ATTRIBUTE || wf_opt_is_atomic_tok(eng, kinds[fq], datas[fq])))
+                    if (fq < end && (kinds[fq] == WF_TOK_KW_ATTRIBUTE || wf_opt_is_atomic_tok(eng, kinds[fq], datas[fq]) ||
+                                     wf_is_c23_attr_open(eng, kinds, fq, end)))
                     {
                         fty = 0u;
                         break;

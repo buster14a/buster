@@ -247,8 +247,13 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                         }
                         if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                         {
-                            const WfB1Val v = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
-                            wf_sink_stmt_value(sink, kinds, v, p, q, body_end);
+                            const uint32_t rhs_s = q + 1u;
+                            const WfB1Val v = wf_sink_eval_expr_val(sink, rhs_s, 0x40u, &q);
+                            if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL && (sink->stmt_depth == 0u || q + 1u < body_end)))
+                            {
+                                wf_c23_check_discarded_expr_ty_cold(eng, rhs_s, q, v.wf_ty);
+                            }
+                            wf_sink_stmt_value(eng, sink, kinds, v, p, q, body_end);
                         }
                     }
                     next_p = wf_sink_semi(sink, q);
@@ -294,8 +299,13 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                     sink->stmt_last_val = wf_b1_store_to_lval(fc, mv, rv);
                     if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                     {
-                        const WfB1Val v = wf_sink_eval_expr_val(sink, q + 1u, 0x40u, &q);
-                        wf_sink_stmt_value(sink, kinds, v, p, q, body_end);
+                        const uint32_t rhs_s = q + 1u;
+                        const WfB1Val v = wf_sink_eval_expr_val(sink, rhs_s, 0x40u, &q);
+                        if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL && (sink->stmt_depth == 0u || q + 1u < body_end)))
+                        {
+                            wf_c23_check_discarded_expr_ty_cold(eng, rhs_s, q, v.wf_ty);
+                        }
+                        wf_sink_stmt_value(eng, sink, kinds, v, p, q, body_end);
                     }
                 }
                 next_p = wf_sink_semi(sink, q);
@@ -1955,6 +1965,12 @@ static void wf_sink_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint3
     }
 }
 
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_c23_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e)
+{
+    wf_c23_check_discarded_expr_ty_cold(wf_sink_fc(sink)->eng, s, e, v.wf_ty);
+}
+
 // An edge whose target isn't known yet: the way out of the jump or branch in ROW, of a branch the one for true or false. 0 is none. Until
 // the target is known, its place in the row has the next edge that goes to the same one. So lists need no storage, and no search.
 static inline uint32_t wf_sink_edge(uint32_t row, bool when_true)
@@ -2944,6 +2960,11 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
     if (sc_kind == 5u)
     {
         // Comma `,`: discard already-evaluated LHS vtop and parse RHS!
+        if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+        {
+            const uint32_t comma = *p_io - 1u;
+            wf_c23_check_discarded_expr_ty_cold(eng, wf_comma_left_cold(eng->tok_kind, comma), comma, vtop.wf_ty);
+        }
         if (BUSTER_UNLIKELY(wf_b1_v_kind(vtop) >= WF_B1_V_VAR && wf_b1_v_kind(vtop) <= WF_B1_V_BF_VAR))
         {
             const uint32_t comma = *p_io - 1u;
@@ -3691,6 +3712,10 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
             wf_b1_switch_bb(fc, sc.bb_step);
             uint32_t sp = sc.step_start;
             const WfB1Val v = wf_sink_eval_expr_val(sink, sp, 0x40u, &sp);
+            if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+            {
+                wf_c23_check_discarded_expr_cold(eng, sc.step_start, sp);
+            }
             wf_sink_discard(sink, v, sc.step_start, sp);
             wf_expect(eng, sp == sc.step_end, sp);
             if (!fc->cur_terminated)
@@ -3960,12 +3985,13 @@ static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t en
         else
         {
             const bool colon = kinds[q] == WF_TOK_COLON;
+            const bool cc = kinds[q] == WF_TOK_COLONCOLON;
             const bool comma = kinds[q] == WF_TOK_COMMA && !open && section != 0u;
             const bool clobber = kinds[q] == WF_TOK_STR && open && section == 3u;
-            const bool more = q + 2u < end && kinds[q + 1u] != WF_TOK_COLON; // after a comma
-            clean = clean && ((colon && section < 3u) || (comma && more) || clobber);
-            section += colon ? 1u : 0u;
-            open = colon || comma;
+            const bool more = q + 2u < end && kinds[q + 1u] != WF_TOK_COLON && kinds[q + 1u] != WF_TOK_COLONCOLON; // after a comma
+            clean = clean && ((colon && section < 3u) || (cc && section < 2u) || (comma && more) || clobber);
+            section += colon ? 1u : (cc ? 2u : 0u);
+            open = colon || cc || comma;
             q += 1u;
         }
     }
@@ -4684,6 +4710,10 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         {
             const uint32_t init_s = p;
             const WfB1Val v = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
+            if (BUSTER_UNLIKELY(eng->c23_nodiscard != NULL))
+            {
+                wf_c23_check_discarded_expr_cold(eng, init_s, p);
+            }
             wf_sink_discard(sink, v, init_s, p);
             wf_expect(eng, p == init_e, p);
         }
@@ -4990,6 +5020,24 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         p = wf_sink_asm_cold(sink, p + 1u, body_end);
         finished_stmt = true;
     }
+    else if (BUSTER_UNLIKELY(wf_is_c23_attr_open(eng, kinds, p, body_end)))
+    {
+        if (wf_b1d_is_decl_stmt_start(fc, kinds, datas, p, body_end))
+        {
+            wf_b1_ensure_open_bb(fc);
+            p = wf_sink_local_decl(sink, p, body_end, false);
+            finished_stmt = true;
+        }
+        else
+        {
+            const uint32_t before = p;
+            (void)wf_parse_c23_attrs_cold(eng, &p, body_end, WF_C23_ATTR_STMT, NULL);
+            if (p == before && p < body_end)
+            {
+                p += 1u;
+            }
+        }
+    }
     else if (wf_b1d_is_decl_spec_kw(k))
     {
         wf_b1_ensure_open_bb(fc);
@@ -5010,7 +5058,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         wf_b1_ensure_open_bb(fc);
         const uint32_t p0 = p;
         const WfB1Val ev = wf_sink_eval_expr_val(sink, p, 0x40u, &p);
-        wf_sink_stmt_value(sink, kinds, ev, p0, p, body_end);
+        wf_sink_stmt_value(eng, sink, kinds, ev, p0, p, body_end);
         wf_sink_end_no_return(sink);
         p = wf_sink_semi(sink, p);
         if (p == p0)
@@ -6118,6 +6166,23 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
         }
         const uint32_t v_oty = d.opt_ty;
         const uint32_t v_id = d.name_id;
+        if (BUSTER_UNLIKELY(ds->has_c23_nodiscard || d.has_c23_nodiscard))
+        {
+            if (ds->is_typedef)
+            {
+                wf_fail_cold(eng, "'nodiscard' attribute cannot be applied to a typedef");
+            }
+            else if (d.is_fn_proto || wf_ty_is_fn_type(v_wty))
+            {
+                const uint32_t nd_msg = d.has_c23_nodiscard && d.c23_nodiscard_msg != 0u ? d.c23_nodiscard_msg : ds->c23_nodiscard_msg;
+                const uint32_t rty = wf_ty_is_fn_type(v_wty) ? wf_type_result(eng, wf_type_make(v_wty, d.code)).word : v_wty;
+                wf_c23_note_fn_nodiscard_cold(eng, v_id, rty, nd_msg, p);
+            }
+            else
+            {
+                wf_fail_cold(eng, "'nodiscard' attribute only applies to functions, structs, unions, and enums");
+            }
+        }
         const bool has_init = (p < body_end && kinds[p] == WF_TOK_ASSIGN);
         if (has_init)
         {
@@ -6227,6 +6292,10 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
     {
         if (p < body_end && kinds[p] == WF_TOK_SEMI)
         {
+            if (BUSTER_UNLIKELY(ds.has_c23_lead))
+            {
+                wf_fail_cold(eng, "C23 attribute specifier sequence cannot precede a declaration with no declarators");
+            }
             p += 1u;
         }
         else

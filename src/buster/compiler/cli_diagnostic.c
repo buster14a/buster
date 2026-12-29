@@ -1088,3 +1088,46 @@ static inline __attribute__((always_inline)) BUSTER_MAYBE_UNUSED void wf_cli_rep
     wf_libc_need();
     wf_cli_write_error(stderr, eng, path, reason != NULL ? reason : "memory/io", request);
 }
+
+// Writes buffered non-fatal warnings for a unit (#6773). Called only when warnings were recorded and not suppressed.
+BUSTER_WF_DIAG_COLD BUSTER_MAYBE_UNUSED
+static void wf_cli_write_warnings(FILE* out, const WfEngine* eng, const char* path, const char* request)
+{
+    const WfC23WarnBuf* const wb = eng->c23_warns;
+    if (wb != NULL)
+    {
+        for (uint32_t i = 0u; i < wb->count; i += 1u)
+        {
+            const WfC23WarnEntry* const e = &wb->entries[i];
+            const char* const msg = wb->text_pool + e->text_off;
+            if (e->line != 0u)
+            {
+                if (request != NULL)
+                {
+                    fprintf(out, "%s:%u: warning: [request %s] %s\n", path, e->line, request, msg);
+                }
+                else
+                {
+                    fprintf(out, "%s:%u: warning: %s\n", path, e->line, msg);
+                }
+            }
+            else if (request != NULL)
+            {
+                fprintf(out, "%s: warning: [request %s] %s\n", path, request, msg);
+            }
+            else
+            {
+                fprintf(out, "%s: warning: %s\n", path, msg);
+            }
+        }
+    }
+}
+
+static inline __attribute__((always_inline)) BUSTER_MAYBE_UNUSED void wf_cli_flush_warnings(const WfEngine* eng, const char* path, const char* request)
+{
+    if (BUSTER_UNLIKELY(eng->c23_warns != NULL && eng->c23_warns->count != 0u && !eng->suppress_warnings))
+    {
+        wf_libc_need();
+        wf_cli_write_warnings(stderr, eng, path, request);
+    }
+}

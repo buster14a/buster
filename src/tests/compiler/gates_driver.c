@@ -1046,6 +1046,390 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// Standard C23 attribute specifier sequences, placement, `[[nodiscard]]` semantics and `__has_c_attribute` (#6773).
+static void wf_dr_c23_attributes(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "c23_attr/repro.c",
+          "[[nodiscard]] static int value(void) { return 8; }\n"
+          "int get(void) { return value(); }\n" },
+        { "c23_attr/valid_places.c",
+          "#define PASTE2(a, b) a##b\n"
+          "#define PASTE(a, b) PASTE2(a, b)\n"
+          "#define CC PASTE(:, :)\n"
+          "struct [[vendor::fwd]] Fwd;\n"
+          "struct [[nodiscard]] Box { [[vendor::fld(1, [2], {3})]] int v; int [[vendor::m]] w; };\n"
+          "union [[nodiscard(\"use union\")]] BoxU { int a; long b; };\n"
+          "enum [[nodiscard]] Kind { KIND_A [[vendor::e]] = 3, KIND_B = 4 };\n"
+          "[[]] [[,]] [[nodiscard,]] [[,__nodiscard__]] static int f_multi(void) { return 1; }\n"
+          "[ [nodiscard(\"msg \" \"joined\")] ] int f_spaced(void);\n"
+          "int f_spaced(void) { return 2; }\n"
+          "<:<:nodiscard:>:> static int f_digraph(void) { return 3; }\n"
+          "int f_decl_id [[nodiscard]] (void) { return 4; }\n"
+          "[[nodiscard]] int f_pair_a(void), f_pair_b(void);\n"
+          "int f_pair_a(void) { return 5; }\n"
+          "int f_pair_b(void) { return 6; }\n"
+          "int g_plain = 7, f_after_obj [[nodiscard]] (void);\n"
+          "int f_after_obj(void) { return g_plain; }\n"
+          "[[nodiscard]] __attribute__((unused)) static int f_c23_gnu(void) { return 8; }\n"
+          "[[nodiscard]] static inline int f_sinl(int x) { return x + 1; }\n"
+          "[[vendor CC pasted]] typedef int my_int_t [[vendor::td]];\n"
+          "static struct Box make_box(int x) { struct Box b = { x, x + 1 }; return b; }\n"
+          "static union BoxU make_u(int x) { union BoxU u; u.a = x; return u; }\n"
+          "static enum Kind make_k(void) { return KIND_A; }\n"
+          "static int helper([[vendor::p]] int a, int b [[vendor::p2]], int *[[vendor::ptr]] const p, int arr[2] [[vendor::arr]]) {\n"
+          "    int const [[vendor::ts]] c = a + b + *p + arr[0] + arr[1];\n"
+          "    return c;\n"
+          "}\n"
+          "int get(void) {\n"
+          "    [[nodiscard]] int f_pair_a(void);\n"
+          "    [[vendor::local]] my_int_t x = 1;\n"
+          "    int arr[2] [[vendor::la]] = { 2, 3 };\n"
+          "    int (*fp)(void) [[vendor::ft]] = f_multi;\n"
+          "    [[vendor::s1]] ;\n"
+          "    [[vendor::s2]] if (x == 1) { x += 1; }\n"
+          "    int acc = 0;\n"
+          "    for ([[vendor::fi]] int i = 0; i < 2; i += 1) { acc += i; }\n"
+          "    [[vendor::sw]] switch (x) {\n"
+          "        [[vendor::c]] case 2: acc += 10; break;\n"
+          "        [[vendor::d]] default: break;\n"
+          "    }\n"
+          "    [[vendor::lbl]] done_lbl:\n"
+          "    acc += (int [[vendor::cast]])sizeof(int [[vendor::tn]]) + (int)sizeof(int *[[vendor::tp]] const) +\n"
+          "           (int)sizeof(int *[2] [[vendor::ta]]) + (int)sizeof(int (*)(int) [[vendor::tf]]);\n"
+          "    acc += f_multi() + f_spaced() + f_digraph() + f_decl_id() + f_pair_a() + f_pair_b() + f_after_obj() + f_c23_gnu();\n"
+          "    acc += f_sinl(1) + make_box(2).v + make_u(3).a + (int)make_k() + helper(1, 2, &x, arr) + fp();\n"
+          "    return acc;\n"
+          "}\n" },
+        { "c23_attr/inline_asm.c",
+          "int get(void) {\n"
+          "    int x = 17;\n"
+          "    __asm__ __volatile__(\"\" ::: \"memory\");\n"
+          "    return x;\n"
+          "}\n" },
+        { "c23_attr/nodiscard_warn.c",
+          "struct [[nodiscard(\"keep box\")]] Box { int x; };\n"
+          "union [[nodiscard]] BoxU { int x; };\n"
+          "enum [[nodiscard(\"keep enum\")]] Kind { K_ONE = 1 };\n"
+          "[[nodiscard]] static int nd_plain(void) { return 1; }\n"
+          "[[__nodiscard__(\"check rc\")]] static int nd_reason(void) { return 2; }\n"
+          "static int nd_redecl(void);\n"
+          "[[nodiscard(\"late reason\")]] static int nd_redecl(void) { return 3; }\n"
+          "[[nodiscard]] static void nd_void(void) {}\n"
+          "static struct Box make_box(void) { struct Box b = { 4 }; return b; }\n"
+          "static union BoxU make_u(void) { union BoxU u = { 5 }; return u; }\n"
+          "static enum Kind make_k(void) { return K_ONE; }\n"
+          "[[nodiscard(L\"wide reason\")]] static int nd_wide(void) { return 6; }\n"
+          "[[vendor::custom_attr(1, 2)]] static int unknown_attr_fn(void) { return 7; }\n"
+          "int get(int c) {\n"
+          "    struct Box (*fp)(void) = make_box;\n"
+          "    nd_plain();\n"
+          "    nd_reason();\n"
+          "    nd_redecl();\n"
+          "    nd_void();\n"
+          "    make_box();\n"
+          "    make_u();\n"
+          "    make_k();\n"
+          "    fp();\n"
+          "    int a = (nd_plain(), 1);\n"
+          "    for (nd_reason(); a < 0; nd_redecl()) {}\n"
+          "    c ? nd_plain() : nd_reason();\n"
+          "    return a + nd_wide() + unknown_attr_fn();\n"
+          "}\n" },
+        { "c23_attr/nodiscard_gnu_stmt_expr.c",
+          "[[nodiscard(\"stmt expr reason\")]] static int nd_se(void) { return 9; }\n"
+          "int get(void) {\n"
+          "    ({ nd_se(); });\n"
+          "    int used = ({ nd_se(); });\n"
+          "    return used;\n"
+          "}\n" },
+        { "c23_attr/nodiscard_nowarn.c",
+          "typedef void void_t;\n"
+          "struct [[nodiscard]] Box { int x; };\n"
+          "[[nodiscard(\"unused\")]] static int nd_fn(void) { return 11; }\n"
+          "static struct Box g_box = { 5 };\n"
+          "static struct Box* make_box_ptr(void) { return &g_box; }\n"
+          "int get(void) {\n"
+          "    (void)nd_fn();\n"
+          "    ((void)nd_fn());\n"
+          "    (void_t)nd_fn();\n"
+          "    make_box_ptr();\n"
+          "    int s = (int)sizeof(nd_fn());\n"
+          "    int r = nd_fn();\n"
+          "    return r + s;\n"
+          "}\n" },
+        { "c23_attr/has_c_attr.c",
+          "#define ND nodiscard\n"
+          "#define ID(x) x\n"
+          "#define PREF vendor\n"
+          "#define NAME thing\n"
+          "#define DBL vendor::thing\n"
+          "#define HCA(x) __has_c_attribute(x)\n"
+          "#define PASTE2(a, b) a##b\n"
+          "#define PASTE(a, b) PASTE2(a, b)\n"
+          "int get(void) {\n"
+          "    int v = 0;\n"
+          "#if defined(__has_c_attribute)\n"
+          "    v += 1;\n"
+          "#if __has_c_attribute(nodiscard) == 202311\n"
+          "    v += 2;\n"
+          "#endif\n"
+          "#if __has_c_attribute(__nodiscard__) == 202311\n"
+          "    v += 4;\n"
+          "#endif\n"
+          "#if __has_c_attribute(ND) == 202311 && __has_c_attribute(ID(nodiscard)) == 202311\n"
+          "    v += 8;\n"
+          "#endif\n"
+          "#if HCA(nodiscard) == 202311\n"
+          "    v += 16;\n"
+          "#endif\n"
+          "#if __has_c_attribute(vendor::thing) == 0 && __has_c_attribute(PREF::NAME) == 0 && __has_c_attribute(DBL) == 0\n"
+          "    v += 32;\n"
+          "#endif\n"
+          "#if __has_c_attribute(PREF PASTE(:, :) NAME) == 0 && __has_c_attribute(gnu::packed) == 0\n"
+          "    v += 64;\n"
+          "#endif\n"
+          "#endif\n"
+          "    return v;\n"
+          "}\n" },
+        { "c23_attr/has_c_attr_pre23.c",
+          "int get(void) {\n"
+          "    int v = 0;\n"
+          "#if defined(__has_c_attribute)\n"
+          "    v += 100;\n"
+          "#endif\n"
+          "#if __has_c_attribute(nodiscard)\n"
+          "    v += 10;\n"
+          "#endif\n"
+          "    return v + 1;\n"
+          "}\n" },
+        { "c23_attr/batch/shared.h",
+          "#if !defined(__has_c_attribute) || !__has_c_attribute(nodiscard)\n"
+          "#error missing nodiscard\n"
+          "#endif\n"
+          "[[nodiscard]] static int shared_val(void) { return 13; }\n" },
+        { "c23_attr/batch/u0.c", "#include \"shared.h\"\nint get(void) { return shared_val(); }\n" },
+        { "c23_attr/batch/u1.c", "#include \"shared.h\"\nint u1_fn(void) { return shared_val() + 1; }\n" },
+        // Malformed / misplaced / refused forms (must all fail with exit 1 and no .o/.d).
+        { "c23_attr/bad_nd_empty_args.c", "[[nodiscard()]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_nd_int_arg.c", "[[nodiscard(123)]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_nd_two_args.c", "[[nodiscard(\"a\", \"b\")]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_spaced_cc.c", "[[gnu : : unused]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_lead_cc.c", "[[::nodiscard]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_trail_cc.c", "[[gnu::]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_num_name.c", "[[123]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_unclosed_arg.c", "[[unknown(]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_mismatch_arg.c", "[[unknown([)]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_single_close.c", "[[nodiscard] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_missing_comma.c", "[[nodiscard foo]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_after_static.c", "static [[nodiscard]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_after_const.c", "const [[vendor::a]] int x = 1;\n" },
+        { "c23_attr/bad_mid_spec.c", "int [[vendor::a]] const x = 1;\n" },
+        { "c23_attr/bad_nd_type.c", "int [[nodiscard]] f(void) { return 0; }\n" },
+        { "c23_attr/bad_nd_fn_type.c", "int f(void) [[nodiscard]];\n" },
+        { "c23_attr/bad_nd_ptr.c", "int *[[nodiscard]] p;\n" },
+        { "c23_attr/bad_after_ptr_const.c", "int *const [[vendor::a]] p;\n" },
+        { "c23_attr/bad_tag_after_name.c", "struct S [[vendor::a]] { int x; };\n" },
+        { "c23_attr/bad_tag_ref.c", "struct S { int x; };\nstruct [[vendor::a]] S x;\n" },
+        { "c23_attr/bad_lead_no_decl_nd.c", "[[nodiscard]] struct S { int x; };\n" },
+        { "c23_attr/bad_lead_no_decl_v.c", "[[vendor::a]] struct S { int x; };\n" },
+        { "c23_attr/bad_nd_var.c", "[[nodiscard]] int x = 1;\n" },
+        { "c23_attr/bad_nd_typedef.c", "[[nodiscard]] typedef int T;\n" },
+        { "c23_attr/bad_nd_empty_decl.c", "[[nodiscard]];\n" },
+        { "c23_attr/bad_nd_param.c", "int f([[nodiscard]] int x) { return x; }\n" },
+        { "c23_attr/bad_nd_local_var.c", "int f(void) { [[nodiscard]] int x = 1; return x; }\n" },
+        { "c23_attr/bad_nd_stmt.c", "int f(void) { [[nodiscard]]; return 0; }\n" },
+        { "c23_attr/bad_sizeof_lead.c", "int f(void) { return (int)sizeof([[vendor::a]] int); }\n" },
+        { "c23_attr/bad_sizeof_ptr_const.c", "int f(void) { return (int)sizeof(int *const [[vendor::a]]); }\n" },
+        { "c23_attr/bad_gnu_then_c23.c", "__attribute__((unused)) [[nodiscard]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_gnu_packed.c", "struct [[gnu::packed]] P { char a; int b; };\n" },
+        { "c23_attr/bad_gnu_aligned.c", "[[gnu::aligned(16)]] int g = 1;\n" },
+        { "c23_attr/bad_gnu_weak.c", "[[gnu::weak]] int f(void) { return 0; }\n" },
+        { "c23_attr/bad_hca_empty.c", "#if __has_c_attribute()\n#endif\nint x;\n" },
+        { "c23_attr/bad_hca_macro_empty.c", "#define E\n#if __has_c_attribute(E)\n#endif\nint x;\n" },
+        { "c23_attr/bad_hca_num.c", "#if __has_c_attribute(123)\n#endif\nint x;\n" },
+        { "c23_attr/bad_hca_spaced_cc.c", "#if __has_c_attribute(gnu : : unused)\n#endif\nint x;\n" },
+        { "c23_attr/bad_hca_trail_cc.c", "#if __has_c_attribute(gnu::)\n#endif\nint x;\n" },
+        { "c23_attr/bad_hca_lead_cc.c", "#if __has_c_attribute(::nodiscard)\n#endif\nint x;\n" },
+        { "c23_attr/bad_hca_comma.c", "#if __has_c_attribute(a, b)\n#endif\nint x;\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23 -pedantic-errors", "-std=gnu23" };
+    static const char* const pre23_modes[] = { "-std=c17", "-std=gnu17" };
+    static const char* const bad_files[] = {
+        "c23_attr/bad_nd_empty_args.c", "c23_attr/bad_nd_int_arg.c", "c23_attr/bad_nd_two_args.c",
+        "c23_attr/bad_spaced_cc.c", "c23_attr/bad_lead_cc.c", "c23_attr/bad_trail_cc.c",
+        "c23_attr/bad_num_name.c", "c23_attr/bad_unclosed_arg.c", "c23_attr/bad_mismatch_arg.c",
+        "c23_attr/bad_single_close.c", "c23_attr/bad_missing_comma.c",
+        "c23_attr/bad_after_static.c", "c23_attr/bad_after_const.c", "c23_attr/bad_mid_spec.c",
+        "c23_attr/bad_nd_type.c", "c23_attr/bad_nd_fn_type.c", "c23_attr/bad_nd_ptr.c",
+        "c23_attr/bad_after_ptr_const.c", "c23_attr/bad_tag_after_name.c", "c23_attr/bad_tag_ref.c",
+        "c23_attr/bad_lead_no_decl_nd.c", "c23_attr/bad_lead_no_decl_v.c",
+        "c23_attr/bad_nd_var.c", "c23_attr/bad_nd_typedef.c", "c23_attr/bad_nd_empty_decl.c",
+        "c23_attr/bad_nd_param.c", "c23_attr/bad_nd_local_var.c", "c23_attr/bad_nd_stmt.c",
+        "c23_attr/bad_sizeof_lead.c", "c23_attr/bad_sizeof_ptr_const.c",
+        "c23_attr/bad_gnu_then_c23.c", "c23_attr/bad_gnu_packed.c", "c23_attr/bad_gnu_aligned.c",
+        "c23_attr/bad_gnu_weak.c",
+        "c23_attr/bad_hca_empty.c", "c23_attr/bad_hca_macro_empty.c", "c23_attr/bad_hca_num.c",
+        "c23_attr/bad_hca_spaced_cc.c", "c23_attr/bad_hca_trail_cc.c", "c23_attr/bad_hca_lead_cc.c",
+        "c23_attr/bad_hca_comma.c",
+    };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    // 1. Representative #6773 translation & valid placements across buster-cc, buster-wf, buster-opt and clang.
+    char args[256];
+    char opt_args[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        snprintf(args, sizeof(args), "%s c23_attr/repro.c", c23_modes[m]);
+        wf_dr_same_value(fx, args, "8");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const r_opt = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(r_opt, "8") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 8", opt_args, r_opt);
+        }
+        (void)unlink(wf_dr_at(fx, "run/repro_opt.o"));
+        if (wf_dr_need(fx, "C23 repro opt-list", opt_driver, "", "-O2 --opt-list --opt-verify --opt-strict %s -c c23_attr/repro.c -o run/repro_opt.o", c23_modes[m]))
+        {
+            wf_dr_need_filled(fx, opt_driver, "run/repro_opt.o");
+            if (wf_file_has(fx->log, "warning:"))
+            {
+                wf_fx_fail(fx, "unexpected warning on C23 repro (%s)", c23_modes[m]);
+            }
+        }
+        snprintf(args, sizeof(args), "-w %s c23_attr/valid_places.c", c23_modes[m]);
+        wf_dr_same_value(fx, args, NULL);
+        const char* const want_v = wf_dr_value(fx, fx->cc, args);
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const got_v = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(want_v, got_v) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_args, got_v, want_v);
+        }
+        snprintf(args, sizeof(args), "%s c23_attr/inline_asm.c", c23_modes[m]);
+        wf_dr_same_value(fx, args, "17");
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const got_asm = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(got_asm, "17") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 17", opt_args, got_asm);
+        }
+        snprintf(args, sizeof(args), "%s c23_attr/has_c_attr.c", c23_modes[m]);
+        const char* const cc_hca = wf_dr_value(fx, fx->cc, args);
+        const char* const wf_hca = wf_dr_value(fx, fx->extra, args);
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const opt_hca = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(cc_hca, "127") != 0 || strcmp(wf_hca, "127") != 0 || strcmp(opt_hca, "127") != 0)
+        {
+            wf_fx_fail(fx, "__has_c_attribute (%s): cc=%s wf=%s opt=%s, want 127", c23_modes[m], cc_hca, wf_hca, opt_hca);
+        }
+    }
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre23_modes); m += 1u)
+    {
+        snprintf(args, sizeof(args), "%s c23_attr/has_c_attr_pre23.c", pre23_modes[m]);
+        const char* const cc_pre = wf_dr_value(fx, fx->cc, args);
+        const char* const wf_pre = wf_dr_value(fx, fx->extra, args);
+        snprintf(opt_args, sizeof(opt_args), "-O2 --opt-strict --opt-verify %s", args);
+        const char* const opt_pre = wf_dr_value(fx, opt_driver, opt_args);
+        if (strcmp(cc_pre, "1") != 0 || strcmp(wf_pre, "1") != 0 || strcmp(opt_pre, "1") != 0)
+        {
+            wf_fx_fail(fx, "pre-C23 __has_c_attribute (%s): cc=%s wf=%s opt=%s, want 1", pre23_modes[m], cc_pre, wf_pre, opt_pre);
+        }
+    }
+
+    // 2. Non-fatal warnings for discarded [[nodiscard]] calls, void-returning nodiscard, encoding prefix, unknown attrs; -w suppression.
+    static const char* const want_warns[] = {
+        "ignoring return value of function 'nd_plain' declared with 'nodiscard' attribute",
+        "ignoring return value of function 'nd_reason' declared with 'nodiscard' attribute: check rc",
+        "ignoring return value of function 'nd_redecl' declared with 'nodiscard' attribute: late reason",
+        "'nodiscard' attribute applied to function returning 'void'",
+        "ignoring return value of type declared with 'nodiscard' attribute: keep box",
+        "ignoring return value of type declared with 'nodiscard' attribute: keep enum",
+        "encoding prefix on 'nodiscard' attribute message is ignored",
+        "unknown attribute 'vendor::custom_attr' ignored",
+    };
+    const char* const warn_drivers[2] = { fx->cc, opt_driver };
+    static const char* const warn_flags[2] = { "", "-O2 --opt-strict --opt-verify" };
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        (void)unlink(wf_dr_at(fx, "run/nd_warn.o"));
+        if (wf_dr_need(fx, "C23 nodiscard warnings", warn_drivers[d], "", "%s -std=c23 -c c23_attr/nodiscard_warn.c -o run/nd_warn.o", warn_flags[d]))
+        {
+            wf_dr_need_filled(fx, warn_drivers[d], "run/nd_warn.o");
+            for (uint32_t wi = 0u; wi < BUSTER_WF_FX_COUNT(want_warns); wi += 1u)
+            {
+                if (!wf_file_has(fx->log, want_warns[wi]))
+                {
+                    wf_fx_fail(fx, "%s missing warning: %s", wf_dr_name(warn_drivers[d]), want_warns[wi]);
+                }
+            }
+        }
+        (void)unlink(wf_dr_at(fx, "run/nd_warn_w.o"));
+        if (wf_dr_need(fx, "C23 nodiscard -w", warn_drivers[d], "", "%s -w -std=c23 -c c23_attr/nodiscard_warn.c -o run/nd_warn_w.o", warn_flags[d]))
+        {
+            if (wf_file_has(fx->log, "warning:"))
+            {
+                wf_fx_fail(fx, "%s -w did not suppress warnings", wf_dr_name(warn_drivers[d]));
+            }
+        }
+        (void)unlink(wf_dr_at(fx, "run/nd_se.o"));
+        if (wf_dr_need(fx, "GNU23 stmt-expr nodiscard", warn_drivers[d], "", "%s -std=gnu23 -c c23_attr/nodiscard_gnu_stmt_expr.c -o run/nd_se.o", warn_flags[d]))
+        {
+            if (!wf_file_has(fx->log, "stmt expr reason"))
+            {
+                wf_fx_fail(fx, "%s missing stmt-expr nodiscard warning", wf_dr_name(warn_drivers[d]));
+            }
+        }
+        (void)unlink(wf_dr_at(fx, "run/nd_nowarn.o"));
+        if (wf_dr_need(fx, "C23 nodiscard suppression", warn_drivers[d], "", "%s -std=c23 -c c23_attr/nodiscard_nowarn.c -o run/nd_nowarn.o", warn_flags[d]))
+        {
+            if (wf_file_has(fx->log, "warning:"))
+            {
+                wf_fx_fail(fx, "%s emitted false nodiscard warning on suppressed/used calls", wf_dr_name(warn_drivers[d]));
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+
+    // 3. Multi-unit C23 batch with shared [[nodiscard]] header matches standalone object.
+    wf_dr_need(fx, "C23 batch", fx->cc, "c23_attr/batch", "-std=c23 -c u0.c u1.c");
+    wf_dr_need(fx, "C23 standalone", fx->cc, "c23_attr/batch", "-std=c23 -c u0.c -o u0_alone.o");
+    wf_dr_same(fx, fx->cc, "C23 batch vs alone", "c23_attr/batch/u0_alone.o", "c23_attr/batch/u0.o");
+
+    // 4. Malformed, misplaced and refused [[gnu::*]] forms fail with exit 1 and leave no .o/.d.
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(bad_files); c += 1u)
+    {
+        const bool check_dep = c == 0u || c == 11u || c == 31u || c == 34u;
+        const char* want_err = "error:";
+        if (strcmp(bad_files[c], "c23_attr/bad_gnu_packed.c") == 0)
+        {
+            want_err = "'gnu::packed' attribute is not supported";
+        }
+        else if (strcmp(bad_files[c], "c23_attr/bad_gnu_aligned.c") == 0)
+        {
+            want_err = "'gnu::aligned' attribute is not supported";
+        }
+        else if (strcmp(bad_files[c], "c23_attr/bad_gnu_weak.c") == 0)
+        {
+            want_err = "'gnu::weak' attribute is not supported";
+        }
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/c23_bad.o"));
+            (void)unlink(wf_dr_at(fx, "run/c23_bad.d"));
+            wf_dr_refuse(fx, want_err, drivers[d], "", "%s -std=c23 %s -c %s -o run/c23_bad.o",
+                         driver_flags[d], check_dep ? "-MD -MF run/c23_bad.d" : "", bad_files[c]);
+            wf_dr_need_absent(fx, bad_files[c], "run/c23_bad.o");
+            if (check_dep)
+            {
+                wf_dr_need_absent(fx, bad_files[c], "run/c23_bad.d");
+            }
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1199,6 +1583,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_attributes(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

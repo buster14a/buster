@@ -195,6 +195,7 @@ static bool wf_cc_try_batch_grouped_cold(WfEngine* e, WfCli* cli, uint32_t in_co
                 rc = 1;
                 break;
             }
+            wf_cli_flush_warnings(e, src_path, NULL);
         }
         *out_result = rc;
     }
@@ -558,6 +559,7 @@ static int wf_cc_main(int argc, char** argv)
                             done = true;
                             break;
                         }
+                        wf_cli_flush_warnings(eng, in_files[fi], NULL);
                     }
                 }
                 if (!done)

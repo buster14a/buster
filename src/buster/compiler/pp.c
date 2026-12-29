@@ -6160,18 +6160,26 @@ static uint32_t wf_pp_lex_buffer_cold(WfEngine* eng, const uint8_t* buf, uint32_
             }
             else if (c1 == c)
             {
-                const uint8_t dk = wf_pp_dup_tok[c];
-                if (dk != 0u)
+                if (c == ':' && wf_c23_attrs_enabled(eng))
                 {
-                    if ((c == '<' || c == '>') && c2 == '=')
+                    k = WF_TOK_COLONCOLON;
+                    step = 2u;
+                }
+                else
+                {
+                    const uint8_t dk = wf_pp_dup_tok[c];
+                    if (dk != 0u)
                     {
-                        k = (c == '<') ? WF_TOK_SHL_ASSIGN : WF_TOK_SHR_ASSIGN;
-                        step = 3u;
-                    }
-                    else
-                    {
-                        k = dk;
-                        step = 2u;
+                        if ((c == '<' || c == '>') && c2 == '=')
+                        {
+                            k = (c == '<') ? WF_TOK_SHL_ASSIGN : WF_TOK_SHR_ASSIGN;
+                            step = 3u;
+                        }
+                        else
+                        {
+                            k = dk;
+                            step = 2u;
+                        }
                     }
                 }
             }
@@ -6448,6 +6456,7 @@ static uint32_t wf_pp_spell_tok_cold(const WfEngine* eng, const WfPpTok* t, uint
                                 case WF_TOK_COMMA: s = ","; break;
                                 case WF_TOK_DOT: s = "."; break;
                                 case WF_TOK_COLON: s = ":"; break;
+                                case WF_TOK_COLONCOLON: s = "::"; break;
                                 case WF_TOK_QUESTION: s = "?"; break;
                                 case WF_TOK_BITNOT: s = "~"; break;
                                 case WF_TOK_LNOT: s = "!"; break;
@@ -10170,18 +10179,26 @@ static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_
                 }
                 else if (c1 == c)
                 {
-                    const uint8_t dk = wf_pp_dup_tok[c];
-                    if (dk != 0u)
+                    if (c == ':' && wf_c23_attrs_enabled(eng))
                     {
-                        if ((c == '<' || c == '>') && c2 == '=')
+                        k = WF_TOK_COLONCOLON;
+                        step = 2u;
+                    }
+                    else
+                    {
+                        const uint8_t dk = wf_pp_dup_tok[c];
+                        if (dk != 0u)
                         {
-                            k = (c == '<') ? WF_TOK_SHL_ASSIGN : WF_TOK_SHR_ASSIGN;
-                            step = 3u;
-                        }
-                        else
-                        {
-                            k = dk;
-                            step = 2u;
+                            if ((c == '<' || c == '>') && c2 == '=')
+                            {
+                                k = (c == '<') ? WF_TOK_SHL_ASSIGN : WF_TOK_SHR_ASSIGN;
+                                step = 3u;
+                            }
+                            else
+                            {
+                                k = dk;
+                                step = 2u;
+                            }
                         }
                     }
                 }
@@ -15389,6 +15406,90 @@ static inline bool wf_pp_if_name(uint8_t k)
 }
 
 #if !BUSTER_WF_CXX
+// Evaluates C23 `__has_c_attribute(pp-tokens)` (#6773, ISO C23 6.10.1p6): macro-expands the operand tokens,
+// requires a valid attribute-token (`identifier` or `identifier :: identifier` with no space between `:` and `:`),
+// and returns the C23 standard version constant (`202311`) for supported spellings (`nodiscard` / `__nodiscard__`)
+// and `0` for unsupported/unknown valid spellings. Sets `*out_ok` to false on malformed operands.
+BUSTER_WF_COLD_END
+static int64_t wf_pp_eval_has_c_attribute_cold(WfEngine* eng, const WfPpTok* toks, uint32_t start, uint32_t end, bool* out_ok)
+{
+    int64_t result = 0;
+    bool ok = false;
+    if (start < end)
+    {
+        bool has_mac = false;
+        for (uint32_t i = start; i < end; i += 1u)
+        {
+            if (toks[i].kind == WF_TOK_MACRO_IDENT)
+            {
+                has_mac = true;
+                if (BUSTER_UNLIKELY(eng->hdr_rec_active))
+                {
+                    const uint32_t mid = eng->macro_of_ident[toks[i].data];
+                    if (mid != 0u)
+                    {
+                        wf_hdr_rec_use_macro_cold(eng, mid);
+                    }
+                }
+            }
+        }
+        WfPpTok expanded[128];
+        const WfPpTok* src = toks + start;
+        uint32_t nsrc = end - start;
+        bool overflow = false;
+        if (has_mac)
+        {
+            nsrc = wf_pp_expand_stream_cold(eng, toks + start, end - start, expanded, 128u, false, NULL, NULL);
+            src = expanded;
+            overflow = nsrc >= 128u;
+        }
+        WfPpTok clean[8];
+        uint32_t nc = 0u;
+        bool stray = false;
+        for (uint32_t i = 0u; !overflow && i < nsrc; i += 1u)
+        {
+            const uint8_t k = src[i].kind;
+            if (k == WF_TOK_OTHER || k == WF_TOK_PP_EMPTY || k == WF_TOK_PP_PLACEMARKER)
+            {
+                continue;
+            }
+            if (wf_tok_is_stray(k))
+            {
+                stray = true;
+                break;
+            }
+            if (nc < 8u)
+            {
+                clean[nc] = src[i];
+            }
+            nc += 1u;
+        }
+        if (!overflow && !stray && !eng->failed)
+        {
+            if (nc == 1u && wf_pp_if_name(clean[0].kind))
+            {
+                uint8_t sbuf[128];
+                const uint32_t sl = wf_pp_spell_tok_cold(eng, &clean[0], sbuf, (uint32_t)sizeof(sbuf) - 1u);
+                sbuf[sl] = '\0';
+                const char* const s = (const char*)sbuf;
+                if (strcmp(s, "nodiscard") == 0 || strcmp(s, "__nodiscard__") == 0)
+                {
+                    result = 202311;
+                }
+                ok = true;
+            }
+            else if (nc == 3u && wf_pp_if_name(clean[0].kind) && clean[1].kind == WF_TOK_COLONCOLON && wf_pp_if_name(clean[2].kind))
+            {
+                // Valid prefixed C23 attribute token; no prefixed spellings are advertised yet.
+                result = 0;
+                ok = true;
+            }
+        }
+    }
+    *out_ok = ok;
+    return result;
+}
+
 // Whether toks[start, end) are an operand of the query qid: a header's name for __has_include and __has_include_next, or a macro
 // that may give one (#6208), and for the others a name, or two of them with `::` between.
 BUSTER_WF_COLD_END
@@ -15399,7 +15500,10 @@ static bool wf_pp_if_query_operand(const WfEngine* eng, uint32_t qid, const WfPp
     bool ok = false;
     if (qid != eng->has_include_id && qid != eng->has_include_next_id)
     {
-        ok = wf_pp_if_name(k) && (n == 1u || (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
+        ok = wf_pp_if_name(k) &&
+             (n == 1u ||
+              (n == 3u && toks[start + 1u].kind == WF_TOK_COLONCOLON && wf_pp_if_name(toks[start + 2u].kind)) ||
+              (n == 4u && toks[start + 1u].kind == WF_TOK_COLON && toks[start + 2u].kind == WF_TOK_COLON && wf_pp_if_name(toks[start + 3u].kind)));
     }
     else if (k == WF_TOK_LT)
     {
@@ -15653,8 +15757,10 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
             i = q;
             continue;
         }
+        const bool is_has_c_attr = !BUSTER_WF_CXX && k == WF_TOK_IDENT && eng->has_c_attribute_id != 0u &&
+                                   d == eng->has_c_attribute_id && wf_pp_id_is_defined(eng, d);
         if ((k == WF_TOK_IDENT || k == WF_TOK_MACRO_IDENT) &&
-            (d == eng->has_builtin_id || d == eng->has_attribute_id ||
+            (d == eng->has_builtin_id || d == eng->has_attribute_id || is_has_c_attr ||
              d == eng->has_feature_id || d == eng->has_extension_id ||
              d == eng->has_include_id || d == eng->has_include_next_id
 #if BUSTER_WF_CXX
@@ -15684,13 +15790,24 @@ static uint32_t wf_pp_rewrite_if_queries_cold(WfEngine* eng, const WfPpTok* in, 
                 }
                 q += 1u;
             }
-#if BUSTER_WF_CXX
-            const bool operand = as != q;
-#else
-            const bool operand = wf_pp_if_query_operand(eng, d, in, as, q) || (as != q && wf_pp_if_unknown_query(eng, d));
+            bool operand = false;
+            int64_t val = 0;
+#if !BUSTER_WF_CXX
+            if (is_has_c_attr)
+            {
+                val = wf_pp_eval_has_c_attribute_cold(eng, in, as, q <= nin ? q : nin, &operand);
+            }
+            else
 #endif
-            const int64_t val = wf_pp_eval_has_query_cold(eng, d, in, as, q); // names an open string itself (#5894)
-            if (BUSTER_UNLIKELY(!operand || q == nin))
+            {
+#if BUSTER_WF_CXX
+                operand = as != q;
+#else
+                operand = wf_pp_if_query_operand(eng, d, in, as, q <= nin ? q : nin) || (as != q && wf_pp_if_unknown_query(eng, d));
+#endif
+                val = wf_pp_eval_has_query_cold(eng, d, in, as, q <= nin ? q : nin); // names an open string itself (#5894)
+            }
+            if (BUSTER_UNLIKELY(!operand || q >= nin))
             {
                 (void)wf_pp_if_query_fail_cold(eng);
             }
@@ -15902,6 +16019,7 @@ static inline __attribute__((always_inline)) const WfPpTok* wf_pp_eval_if_lex(Wf
         {
             const uint32_t d = raw[i].data;
             if (d == eng->defined_ident_id || d == eng->has_builtin_id || d == eng->has_attribute_id ||
+                (!BUSTER_WF_CXX && k == WF_TOK_IDENT && eng->has_c_attribute_id != 0u && d == eng->has_c_attribute_id && wf_pp_id_is_defined(eng, d)) ||
                 d == eng->has_feature_id || d == eng->has_extension_id ||
                 d == eng->has_include_id || d == eng->has_include_next_id
 #if BUSTER_WF_CXX
@@ -16971,7 +17089,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
                 hash = t.u.s.len <= 24u ? wf_hash_24_u32(name, t.u.s.len) : wf_hash_long(name, t.u.s.len);
             }
         }
-        ok = id == 0u || (id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_feature_id &&
+        ok = id == 0u || (id != eng->has_builtin_id && id != eng->has_attribute_id && id != eng->has_c_attribute_id && id != eng->has_feature_id &&
                           id != eng->has_extension_id && id != eng->has_include_id && id != eng->has_include_next_id &&
 #if BUSTER_WF_CXX
                           !cxx_is_query(eng, id) &&
@@ -27429,6 +27547,19 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         else if (c_std == WF_C_STD_23)
         {
             wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
+#if !BUSTER_WF_CXX
+            const uint32_t qid = wf_pp_intern_raw(eng, (const uint8_t*)"__has_c_attribute", 17u);
+            eng->has_c_attribute_id = qid;
+            if (qid != 0u && qid < BUSTER_WF_MAX_IDENTS)
+            {
+                eng->is_defined_bits[qid >> 6] |= UINT64_C(1) << (qid & 63u);
+                const uint8_t* const qn = wf_ident_ptr(eng, qid);
+                const uint32_t ql = (uint32_t)eng->ident_str_len[qid];
+                const uint32_t qh = ql <= 24u ? wf_hash_24_u32(qn, ql) : wf_hash_long(qn, ql);
+                eng->defined_bloom[wf_bloom_word(qh)] |= wf_bloom_mask(qh);
+                eng->has_defines = true;
+            }
+#endif
         }
         if (eng->pp_strict_ansi)
         {
