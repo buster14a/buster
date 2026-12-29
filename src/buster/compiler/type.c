@@ -186,10 +186,12 @@ static uint32_t wf_ty_deep_pointer_cold(WfEngine* eng, uint32_t to)
         sid = wf_new_struct_sid(eng);
         if (sid != 0u)
         {
+            const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, to) : 0u;
             eng->structs[sid] = (WfStructInfo){
                 .size = 8u,
                 .align = 8u,
                 .vec_elem_ty = to,
+                .lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT),
                 .overlap_flags = BUSTER_WF_STRUCT_IS_POINTER,
                 .complete = true,
             };
@@ -257,10 +259,12 @@ static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
         sid = wf_new_struct_sid(eng);
         if (sid != 0u)
         {
+            const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, pointer) : 0u;
             eng->structs[sid] = (WfStructInfo){
                 .size = 8u,
                 .align = 8u,
                 .vec_elem_ty = pointer,
+                .lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT),
                 .overlap_flags = BUSTER_WF_STRUCT_STANDS_IN,
                 .complete = true,
             };
@@ -566,6 +570,8 @@ static WfType wf_type_target(WfEngine* eng, WfType t)
 // What a function of type t returns, without its own qualifiers (C17 6.7.6.3p5).
 static WfType wf_type_result(const WfEngine* eng, WfType t)
 {
+    // `typedef int F(int) __attribute__((aligned(64)));` is a variant of the function's type.
+    t = BUSTER_UNLIKELY(wf_type_kind(eng, t) == WF_ROW_ALIGNED) ? wf_type_row_part(eng, wf_type_row_of(eng, t.code)) : t;
     const uint32_t id = (t.word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     return wf_type_kind(eng, t) == WF_ROW_FUNCTION ? wf_type_row_part(eng, wf_type_row_of(eng, t.code))
                                                    : wf_type_make(id <= eng->arr_count ? wf_ty_fresh(eng, eng->arr_info[id].elem_type) : 2u, t.code);
@@ -756,7 +762,7 @@ static inline uint32_t wf_count_of_dim(uint32_t dim)
 }
 
 // How many array dimensions in a row a declarator may have. Every reader keeps them in an array of this size.
-#define BUSTER_WF_MAX_DIMS 8u
+#define BUSTER_WF_MAX_DIMS 16u // C17 5.2.4.1 asks for 12
 
 // Adds dim to the nd dimensions of a declarator that dims has, and returns how many there are then. One too many is refused: a type
 // without it would be too small (#6078).
@@ -769,7 +775,7 @@ static uint32_t wf_dim_add(WfEngine* eng, uint32_t* dims, uint32_t nd, uint32_t 
     }
     else
     {
-        wf_fail_cold(eng, "a declarator with more than eight array dimensions in a row is not supported");
+        wf_fail_cold(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }
@@ -997,6 +1003,8 @@ static uint32_t wf_type_with_lanes_cold(WfEngine* eng, WfStructInfo want)
     else if (sid == 0u)
     {
         sid = ++eng->struct_count;
+        const uint32_t hf = BUSTER_UNLIKELY(eng->has_half_float_typedef) ? wf_ty_hf_kind(eng, want.vec_elem_ty) : 0u;
+        want.lazy_flags = (uint8_t)(hf << BUSTER_WF_STRUCT_HF_SHIFT);
         eng->structs[sid] = want;
         if (cached < BUSTER_WF_MAX_VEC_TYPES)
         {
@@ -1559,7 +1567,7 @@ static bool wf_type_complete(WfEngine* eng, WfType t)
     {
         const uint32_t sid = (t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         complete = complete && sid != 0u && sid <= eng->struct_count && !wf_struct_is_late(eng, sid) &&
-                   (eng->structs[sid].has_lazy || (eng->structs[sid].complete & 1u) != 0u);
+                   (wf_si_is_lazy(&eng->structs[sid]) || (eng->structs[sid].complete & 1u) != 0u);
     }
     return complete;
 }

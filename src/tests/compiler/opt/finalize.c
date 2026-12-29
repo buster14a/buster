@@ -249,7 +249,9 @@ static void wf_fin_store(WfFin* f, const WfOptPhysMop* pm, uint8_t src, uint8_t 
 
 static uint8_t wf_fin_val_ty(const WfOptFunc* fn, uint32_t val)
 {
-    return val < fn->inst_count ? fn->insts[val].ty : (uint8_t)WF_IR_TY_VOID;
+    return val < fn->inst_count                  ? fn->insts[val].ty
+           : val - fn->inst_count < fn->home_count ? fn->home_tys[val - fn->inst_count]
+                                                   : (uint8_t)WF_IR_TY_VOID;
 }
 
 // Machine ops that are one instruction reg <- [vvvv op] rm, with a memory form of the same shape.
@@ -537,6 +539,14 @@ static void wf_fin_vec(WfFin* f, const WfOptPhysMop* pm)
     else if (what == WF_VEC_PMOVMSKB)
     {
         (void)wf_fin_put(f, WF_ENC_VPMOVMSKB, 4u, dst, wf_fin_lane(s0));
+    }
+    else if (what < WF_VEC_COUNT && wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT && (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u)
+    {
+        WfCorpusEncInsn* const in = wf_fin_put(f, (uint8_t)(WF_ENC_VPAND + (what - WF_VEC_PAND)), 16u,
+                                               BUSTER_WF_CORPUS_REG_NONE, wf_fin_lane(s0));
+        in->flags = BUSTER_WF_CORPUS_ENC_F_IMM;
+        in->vvvv = wf_fin_lane(dst);
+        in->imm = (int32_t)wf_ir_vec_imm((uint32_t)pm->imm32);
     }
     else if (what < WF_VEC_COUNT && wf_ir_vec_sse[what] != 0u)
     {
@@ -834,8 +844,19 @@ static void wf_fin_mop(WfFin* f, const WfOptPhysMop* pm, const WfOptPhysCert* ce
                 break;
             case WF_MOP2_RESULT:
             {
-                const uint8_t first = wf_ir_abi_part(pm->cc_scale, 0u) > 1u ? (uint8_t)BUSTER_WF_B2_XMM_BASE : (uint8_t)BUSTER_WF_B2_GPR_RAX;
-                wf_fin_store(f, pm, first, 8u, 0u, 0u, 0u);
+                if ((pm->flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && (pm->flags & BUSTER_WF_PMOP_F_HAS_MEM) == 0u)
+                {
+                    const uint8_t first = wf_ir_abi_part(pm->cc_scale, 0u) > 1u ? (uint8_t)BUSTER_WF_B2_XMM_BASE : (uint8_t)BUSTER_WF_B2_GPR_RAX;
+                    wf_fin_store(f, pm, first, 8u, 0u, 0u, 0u);
+                }
+                else if (dst != BUSTER_WF_B2_REG_NONE)
+                {
+                    wf_fin_copy(f, dst, pm->cc_scale, w);
+                }
+                else
+                {
+                    wf_fin_store(f, pm, pm->cc_scale, w, 0u, 0u, 0u);
+                }
                 break;
             }
             case WF_MOP2_ATOMIC_STORE:
