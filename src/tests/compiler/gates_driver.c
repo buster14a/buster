@@ -1551,12 +1551,14 @@ static void wf_dr_c23_keywords(WfFx* fx)
         { "c23/null_ptr_c23.c",
           "typedef const void *cvp;\n"
           "typedef void * const vpc;\n"
+          "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\n"
           "#define WK(e) _Generic((e), int *: 1, void *: 2, const void *: 3, volatile void *: 4, default: 5)\n"
           "static int g_vals[4] = { 11, 22, 33, 44 };\n"
           "static int check_deref(int c, int *p) {\n"
           "    return *(c ? p : (void *)false) + *(c ? p : (void *)0) +\n"
           "           *(c ? p : (void *)(false)) + *(c ? p : (void *)(+false)) +\n"
-          "           *(c ? p : (void * const)false) + *(c ? p : (vpc)false);\n"
+          "           *(c ? p : (void * const)false) + *(c ? p : (vpc)false) +\n"
+          "           *(c ? p : (void *)ZERO) + *(c ? p : (__typeof__(void * const))false);\n"
           "}\n"
           "int get(void) {\n"
           "    int c = 1, x = 0;\n"
@@ -1575,15 +1577,18 @@ static void wf_dr_c23_keywords(WfFx* fx)
           "    r += (WK(c ? p : (const void *)+false) == 3) << 10;\n"
           "    r += (WK(c ? p : (const void *)!true) == 3) << 11;\n"
           "    r += (WK(c ? p : (0 ? (const void *)p : false)) == 3) << 12;\n"
-          "    r += (check_deref(1, g_vals) == 66) << 13;\n"
+          "    r += (check_deref(1, g_vals) == 88) << 13;\n"
           "    r += (_Generic(+true, int: 1, default: 0) == 1 && _Generic(+false, int: 1, default: 0) == 1 &&\n"
           "          sizeof(+true) == sizeof(int) && sizeof(+false) == sizeof(int) && +true == 1 && +false == 0) << 14;\n"
-          "    r += (WK(c ? p : (void *)(x, 0)) == 2 && WK(c ? p : (const void *)0) == 3 && WK(c ? p : (void *)0) == 1) << 15;\n"
+          "    r += (WK(c ? p : (void *)(x, 0)) == 2 && WK(c ? p : (const void *)0) == 3 && WK(c ? p : (void *)0) == 1 &&\n"
+          "          WK(c ? p : (const void *)ZERO) == 3 && WK(c ? p : (__typeof__(const void *))false) == 3 &&\n"
+          "          WK(c ? p : (__typeof__(void * const))false) == 1) << 15;\n"
           "    return r;\n"
           "}\n" },
         { "c23/null_ptr_gnu23.c",
           "typedef const void *cvp;\n"
           "typedef void * const vpc;\n"
+          "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\n"
           "static int g_arr[4] = { 1, 2, 3, 4 };\n"
           "static const void *g_sel_p = (1 ? g_arr : (0 ? (const void *)g_arr : false)) + 1;\n"
           "static int check_steps(int cond, int x) {\n"
@@ -1608,10 +1613,26 @@ static void wf_dr_c23_keywords(WfFx* fx)
           "    r += (((const char *)g_sel_p - (const char *)g_arr == 1) &&\n"
           "          ((char *)((cond ? p : (void *)(x, 0)) + 1) - (char *)a == 1) &&\n"
           "          ((char *)((cond ? p : (const void *)0) + 1) - (char *)a == 1) &&\n"
-          "          ((char *)((cond ? p : (void *)0) + 1) - (char *)a == 4)) << 15;\n"
+          "          ((char *)((cond ? p : (void *)0) + 1) - (char *)a == 4) &&\n"
+          "          ((char *)((cond ? p : (const void *)ZERO) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (void *)ZERO) + 1) - (char *)a == 4) &&\n"
+          "          ((char *)((cond ? p : (__typeof__(const void *))false) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (__typeof__(void * const))false) + 1) - (char *)a == 4)) << 15;\n"
           "    return r;\n"
           "}\n"
           "int get(void) { return check_steps(1, 0); }\n" },
+        { "c23/vm_c23.c",
+          "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\n"
+          "static int vla_cast_eval(int n, int *p) {\n"
+          "    int side = 0;\n"
+          "    int (*a)[n + (int)true] = (int (*)[(++side, n + (int)true)])p;\n"
+          "    int (*b)[n + (int)sizeof(false)] = (int (*)[n + (int)sizeof(false)])p;\n"
+          "    int (*c)[n + (int)((const void *)false == (void *)0) + (int)((void *)ZERO == (void *)false)] = 0;\n"
+          "    int (*d)[n + 2] = (__typeof__((int (*)[(++side, n + 2)])p))p;\n"
+          "    bool (*bm)[n + 1] = (bool (*)[n + 1])p;\n"
+          "    return side * 1000 + (int)sizeof(*a) + (int)sizeof(*b) + (int)sizeof(*c) + (int)sizeof(*d) + (int)sizeof(*bm);\n"
+          "}\n"
+          "int get(void) { int buf[16] = { 0 }; return vla_cast_eval(3, buf); }\n" },
         { "c23/bad_bool.c", "int bool = 1;\n" },
         { "c23/bad_true.c", "int true = 1;\n" },
         { "c23/bad_false.c", "int false = 0;\n" },
@@ -1641,6 +1662,8 @@ static void wf_dr_c23_keywords(WfFx* fx)
         { "c23/bad_deref_plus.c", "int f(int c, int *p) { return *(c ? p : (const void *)+false); }\n" },
         { "c23/bad_deref_not.c", "int f(int c, int *p) { return *(c ? p : (const void *)!true); }\n" },
         { "c23/bad_deref_sel.c", "int f(int c, int *p) { return *(c ? p : (0 ? (const void *)p : false)); }\n" },
+        { "c23/bad_deref_cvoid_enum64.c", "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\nint f(int c, int *p) { return *(c ? p : (const void *)ZERO); }\n" },
+        { "c23/bad_deref_typeof_cvoid.c", "int f(int c, int *p) { return *(c ? p : (__typeof__(const void *))false); }\n" },
     };
     char arguments[256];
     char opt_driver[BUSTER_WF_FX_PATH];
@@ -1681,6 +1704,11 @@ static void wf_dr_c23_keywords(WfFx* fx)
         wf_dr_c23_check_both(fx, opt_driver, arguments, "65535");
     }
     wf_dr_c23_check_both(fx, opt_driver, "-w -std=gnu23 c23/null_ptr_gnu23.c", "65535");
+    wf_dr_same_value(fx, "-std=gnu23 c23/vm_c23.c", "2076");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=gnu23 c23/vm_c23.c"), "2076") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-verify -std=gnu23 c23/vm_c23.c: wrong value");
+    }
     static const char* const c17_pair[2] = { "-std=c17", "-std=gnu17" };
     for (uint32_t i = 0u; i < 2u; i += 1u)
     {
@@ -1747,6 +1775,8 @@ static void wf_dr_c23_keywords(WfFx* fx)
         "c23/bad_deref_plus.c",
         "c23/bad_deref_not.c",
         "c23/bad_deref_sel.c",
+        "c23/bad_deref_cvoid_enum64.c",
+        "c23/bad_deref_typeof_cvoid.c",
     };
     const char* const neg_drivers[3] = { fx->cc, opt_driver, opt_driver };
     static const char* const neg_flags[3] = { "", "-O2", "-O2 --opt-strict" };

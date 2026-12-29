@@ -17062,7 +17062,8 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
             const uint8_t nk = kinds[cp + 1u];
             if (BUSTER_UNLIKELY(cp > p + 3u || kinds[p + 1u] == WF_TOK_IDENT) && wf_ty_is_void_pointer(fty) &&
                 nk != WF_TOK_AMP && nk != WF_TOK_STAR && nk != WF_TOK_STR &&
-                (nk != WF_TOK_IDENT || wf_bind_is_imm(eng->binds[eng->tile->data[cp + 1u]])))
+                (nk != WF_TOK_IDENT || wf_bind_is_imm(eng->binds[eng->tile->data[cp + 1u]]) ||
+                 wf_bind_is_enum_const(eng->binds[eng->tile->data[cp + 1u]])))
             {
                 WfType named = { 0 };
                 (void)wf_parse_type_name_cold(eng, p + 1u, end, wf_walk_type(), &named);
