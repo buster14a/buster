@@ -147,7 +147,7 @@ static uint64_t eq_cpu_random(uint64_t* state)
 static uint64_t eq_cpu_form(const EqInsn* in)
 {
     uint64_t h = 14695981039346656037u;
-    bool ok = in->op != EQ_X_UNKNOWN && in->op != EQ_X_J && in->op != EQ_X_JMP && in->op != EQ_X_CALL && in->op != EQ_X_RET && in->op != EQ_X_UD1 && in->op != EQ_X_UD2 && in->op != EQ_X_SYSCALL && in->op != EQ_X_HLT && in->op != EQ_X_FENCE && in->rel == 0u && !in->lock;
+    bool ok = in->op != EQ_X_UNKNOWN && in->op != EQ_X_J && in->op != EQ_X_JMP && in->op != EQ_X_CALL && in->op != EQ_X_RET && in->op != EQ_X_UD1 && in->op != EQ_X_UD2 && in->op != EQ_X_SYSCALL && in->op != EQ_X_HLT && in->op != EQ_X_FENCE && in->op != EQ_X_STMXCSR && in->op != EQ_X_LDMXCSR && in->rel == 0u && !in->lock;
     for (const char* c = in->name; *c != '\0'; c += 1)
     {
         h = eq_mix(h, (uint8_t)*c);

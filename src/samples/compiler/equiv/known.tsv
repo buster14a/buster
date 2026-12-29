@@ -64,6 +64,7 @@ musl/fma	opt	a_clz_64	differs	what bsf and bsr leave of a zero, which is open
 rad/raddbg_main	cc	rd_regs_fill_slot_from_string	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	cc	cfg_target_rect_from_panel_node_child	order	the checker takes two locals for each other: their addresses are first used in another order
 rad/raddbg_main	cc	ui_scroll_list_begin	order	params->row_height_px is read before or after fmodf(), operands of one sum; the budget ends before the proof
+rad/raddbg_main	opt	msf_raw_stream_table_from_data	differs	AlignPow2 in inlined arena_alloc_ reads get_system_info()->large_page_size twice in one &; mode 1 gives clang's reads two values while ours share one (same on main, hidden by step budget)
 rad/raddbg_main	opt	rd_eval_space_write	differs	evaluates an initializer that a later one overrides, which C allows
 rad/raddbg_main	opt	wm_get_events	order	XQueryPointer(lnx_wm_state->display, XDefaultRootWindow()): the first argument is read before or after the call in the second one
 values/aligned_results_caller	both	ar_places	order	nests[ar_32(1).k].in[...].k += ar_32(n).k: the calls of either side come first
@@ -118,6 +119,7 @@ values/open_array_gnu	both	-	refused	clang refuses GNU C that ours take
 values/open_string	both	-	refused	clang refuses GNU C that ours take
 values/pointee_addr	both	pa_stack_inner_amp	order	p[pa_peek_ptr(&p, 1)]: p is read before or after the call
 values/prototypes	both	truth	differs	C converts the int that arrives to _Bool (6.9.1p10), and clang takes its low bit
+values/redeclare	both	symbol table	differs	a static function behind a gnu_inline body of its name is static in our object and gcc's, and external in clang's
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/stringize_escape	both	-	refused	clang refuses a string that ends in a backslash once it is preprocessed
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
