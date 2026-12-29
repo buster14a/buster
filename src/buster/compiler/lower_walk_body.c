@@ -457,7 +457,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             {
                 wf_cleanup_return_cold(eng);
             }
-            if (p < body_end || eng->fn_return_jumps || cleanups)
+            // The epilogue follows a body's last statement, unless that is the body of a loop without braces.
+            if (p < body_end || eng->fn_return_jumps || cleanups || ((uint8_t)ctrl_st == 255u && wf_loop_goes_on_cold(eng, ctrl_st >> 8)))
             {
                 if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                 {

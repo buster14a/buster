@@ -515,15 +515,20 @@ The other properties:
 C17 5.2.4.1 asks for 12 pointer, array and function declarators in any mix, 127 parameters and 63 struct definitions
 inside one another.
 
-| Limit | Today | After T1 and T2 | After T5 and C5 |
+| Limit | Before T1 | Now | After C5 |
 | --- | --- | --- | --- |
-| Pointers to an object | 7; the 8th gives wrong code | the 8th is refused by name | 12 or more |
-| Pointers to a function | 4; the 5th equals the 4th | the 5th is refused by name | 12 or more |
-| Array dimensions | 8; more is refused (#6078) | one answer at `-O0`, and no fewer than any reader takes today | 12 or more |
-| Parameters | 64, then refused | the same | 127 |
-| Struct definitions inside one another | 16, then refused | the same | 63 or more |
+| Pointers to an object | 7; the 8th gave wrong code | any number: T1's struct numbers stand for the deeper ones | |
+| Pointers to a function | 4; the 5th equalled the 4th | the same | |
+| Array dimensions in a row | 8, then refused or lost, by reader | 16, then refused by name | |
+| Array dimensions through typedefs | from 10 on a struct with one had another layout | any number | |
+| Parameters, arguments and macro parameters | 64, then refused; a macro's others were lost | 128, then refused by name | |
+| Struct definitions inside one another | 16, then refused | 64 with the outermost, then refused by name | |
 | Structs nested in an initializer, `{ 7 }` | automatic: 16, then wrong code, and 24 at `-O2`; static: 63 | the same | 64 for both, then refused by name |
 | the same with every brace | automatic: 16, wrong code at 17, then refused; static: 17, then refused | the same | 64 for both, then refused by name |
+
+T5 found that no row or wider word is needed for any of these. A mask with a bit for each parameter is a `WfParamMask`, and a
+function with more than `BUSTER_WF_PLAIN_SIG_MAX_PARAMS` parameters has a signature, because the short form in its binding has six
+bits for their count. buster-opt's capture of signatures still drops a 17th dimension (#6078), until O1.
 
 ## Contract 2: constant expressions
 
@@ -817,8 +822,9 @@ top.
 - **A range is evaluated once and its block repeated** (`[off, off + len)`, N times). So nested ranges work, and one
   compound literal serves every element ([#5760](https://github.com/buster14a/buster/issues/5760)). GNU C defines the
   once; clang can't compile a range with a side effect.
-- **An array takes a compound literal of its type** as its value, element by element, and an automatic one does so already
-  ([#6192](https://github.com/buster14a/buster/issues/6192)).
+- **An array takes a compound literal of its type** as its value, element by element, automatic
+  ([#6192](https://github.com/buster14a/buster/issues/6192)) or static ([#6664](https://github.com/buster14a/buster/issues/6664)). A literal's list is
+  always read as the literal's own type.
 
 ## Redeclarations
 
@@ -879,7 +885,7 @@ column adds holds.
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval` | the rest of #5784, #6156's two declarators, #6223, #6227 | #5560's fixtures pass |
 | **T3** | One specifier table, from the phrase reader's | the second specifier loop | | every keyword set of up to five agrees with clang |
 | **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | | #5564's redeclaration group, #6224 | the cost on prototypes is measured |
-| **T5** | 127 parameters (and so more than 64 bits in the three `kr_float_mask` fields), nested definitions | | #5607's pointers, parameters and definitions | 12 levels in any mix |
+| **T5** | **built.** 127 parameters (and so more than 64 bits in the three `kr_promoted_mask` fields), nested definitions, 16 dimensions on the readers that #6647 gave one limit | | #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | **built.** Random initializers that read random `const` objects agree with clang |
 | **C3** | The context table, and the proofs that typing asks for | `wf_eval_const_expr_typed_cold` | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | `(void *)(2 - 2)` is right through the old typer |
