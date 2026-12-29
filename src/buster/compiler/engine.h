@@ -2981,6 +2981,7 @@ _Static_assert(BUSTER_WF_MAX_PARAMS % 64u == 0u && BUSTER_WF_MAX_PARAMS < 256u,
 // engine mapping. Long before its cap, nesting fills the expander's scratch (each pending level keeps its argument,
 // about 2 * d * d tokens at depth d), which fails with a diagnostic.
 #define BUSTER_WF_PP_EXP_FRAMES_LOCAL 16u
+#define BUSTER_WF_PP_STREAM_FEW 512u // the tokens that the expander's own stack has room for, in each of its two buffers
 #define BUSTER_WF_PP_EXP_FRAMES_CAP 4096u
 #define BUSTER_WF_SIG_PLAN_MAX_PARAMS 13u
 #define BUSTER_WF_SIG_META_VARIADIC UINT8_C(0x01)
@@ -3672,6 +3673,8 @@ struct WfEngine
     bool pp_deferred_macro;
     bool pp_stream_saw_dynamic;
     bool pp_stream_saw_paste;
+    bool pp_stream_few;  // the expansion has the room for few tokens only,
+    bool pp_stream_full; // and has filled it
     uint32_t pp_deferred_pos;
     uint32_t pp_counter;
     uint32_t pp_macro_gen;
@@ -3703,7 +3706,8 @@ struct WfEngine
     uint32_t pp_param_cap;
     uint32_t pp_param_used;
     uint32_t* pp_param_ids;
-    uint32_t* pp_hs_pool;
+    uint32_t* pp_hs_memory; // with room for BUSTER_WF_PP_HS_CAP
+    uint32_t* pp_hs_pool;   // the one in use
     uint32_t pp_hs_cap;
     uint32_t pp_hs_used;
     uint32_t* pp_flat_deps;
@@ -3923,6 +3927,8 @@ struct WfEngine
     uint16_t* hdr_ang_ht;
     uint16_t* hdr_ang_slots;
     uint32_t hdr_ang_count;
+    uint32_t hdr_cap;
+    uint32_t vfs_ht_mask; // of vfs_ht and vfs_ino_ht
     uint16_t* vfs_ino_ht;
     WfCurDirBloom* cur_dir_blooms;
     char* cur_dir_paths;
@@ -4247,8 +4253,6 @@ struct WfEngine
     WfVal expr_vstk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t defined_bloom[512] __attribute__((aligned(64)));
     uint64_t is_defined_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
-    WfUndo undo[BUSTER_WF_MAX_UNDO];
-    // And what few units need.
     uint32_t expr_cast_tys[BUSTER_WF_CAST_STACK_CAP] __attribute__((aligned(64)));
     uint32_t param_ids_ext[BUSTER_WF_MAX_PARAMS];
     uint32_t param_types_ext[BUSTER_WF_MAX_PARAMS];
@@ -4272,42 +4276,45 @@ struct WfEngine
     uint8_t ctrl_leaves[BUSTER_WF_MAX_CONTROL]; // by control frame: BUSTER_WF_LEAVES_* of the jumps in its statement
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
-    uint16_t t1s_dirty_sets[2048];
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
-    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
-    // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
-    WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
-    // Local struct/union/enum tag bindings and their lexical scopes.
-    WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
-    WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
-    WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
-    uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
-    uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
     uint16_t l2_dirty_sets[4096];
     uint16_t memb_dirty_sets[2048];
     // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506).
     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
     uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
-    // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
-    // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
-    // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done.
-    WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
-    WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
-    WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
-    uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
-    char src_dir_path[8][256];
-    char out_dir_path[8][256];
     // The data of raw tokens (tile->buf1_data) is dead before the lowering can come to a constant expression.
     union
     {
         _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
         _Alignas(64) uint32_t raw_payload[BUSTER_WF_RAW_SPACE];
     };
+    // How far these are in use differs, but a unit with headers, whose first 2 MiB are one huge page, has all of them there. undo is the
+    // first of which it has only the start there (BUSTER_WF_ENGINE_HOT_BYTES), and few units need what comes behind it.
+    WfUndo undo[BUSTER_WF_MAX_UNDO];
+    WfLabelDataFixup label_data_fixups[BUSTER_WF_MAX_LABEL_DATA_FIXUPS];
+    // Local struct/union/enum tag bindings and their lexical scopes.
+    WfTagUndo tag_undo[BUSTER_WF_MAX_TAG_UNDO];
+    // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
+    WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
+    WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
+    // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
+    // its binding and symbol exist (`static const S s = { &s.f[1] }`, #5577): its identifier (0 for none), type,
+    // offset in data_sec, and whether it is a static local, which has no symbol until its initializer is done.
+    WfInitRep init_reps[BUSTER_WF_INIT_REPS]; // of the frames and scalars being initialized, the innermost last
+    WfRawReloc raw_relocs[BUSTER_WF_MAX_RAW_RELOCS];
+    uint32_t fn_align_vals[BUSTER_WF_MAX_FN_ALIGNS];
+    uint32_t fn_align_ids[BUSTER_WF_MAX_FN_ALIGNS];
+    WfSecObj sec_objs[BUSTER_WF_MAX_SEC_OBJS];
+    uint16_t t1s_dirty_sets[2048];
+    WfMacroSaved pp_macro_stack[BUSTER_WF_MAX_PUSH_MACROS];
+    uint64_t cond_ran_du_hash[BUSTER_WF_CH_MAX][BUSTER_WF_CH_DU_MAX];
+    char src_dir_path[8][256];
+    char out_dir_path[8][256];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -4564,7 +4571,7 @@ static inline int32_t wf_hdr_ang_find(const WfEngine* eng, const char* name, uin
 
 static inline void wf_hdr_ang_put(WfEngine* eng, uint32_t cidx, uint32_t nhash)
 {
-    if (BUSTER_LIKELY(eng->hdr_ang_count < BUSTER_WF_MAX_HDR_CACHE))
+    if (BUSTER_LIKELY(eng->hdr_ang_count < eng->hdr_cap))
     {
         uint16_t* const ht = eng->hdr_ang_ht;
         uint32_t slot = nhash & (BUSTER_WF_HDR_HT_SIZE - 1u);
@@ -4607,8 +4614,9 @@ static inline int32_t wf_vfs_ino_find(const WfEngine* eng, uint64_t dev, uint64_
     int32_t hit = -1;
     const uint16_t* const ht = eng->vfs_ino_ht;
     const WfVfsEntry* const ve = eng->vfs_entries;
-    uint32_t slot = wf_ino_hash(dev, ino) & (BUSTER_WF_VFS_HT_SIZE - 1u);
-    for (uint32_t pr = 0u; pr < BUSTER_WF_VFS_HT_SIZE; pr += 1u)
+    const uint32_t mask = eng->vfs_ht_mask;
+    uint32_t slot = wf_ino_hash(dev, ino) & mask;
+    for (uint32_t pr = 0u; pr <= mask; pr += 1u)
     {
         const uint16_t e = ht[slot];
         if (e == 0u)
@@ -4621,7 +4629,7 @@ static inline int32_t wf_vfs_ino_find(const WfEngine* eng, uint64_t dev, uint64_
             hit = (int32_t)idx;
             break;
         }
-        slot = (slot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+        slot = (slot + 1u) & mask;
     }
     return hit;
 }
@@ -4630,9 +4638,10 @@ static inline void wf_vfs_ino_put(WfEngine* eng, uint32_t vidx, uint64_t dev, ui
 {
     uint16_t* const ht = eng->vfs_ino_ht;
     const WfVfsEntry* const ve = eng->vfs_entries;
-    uint32_t slot = wf_ino_hash(dev, ino) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    const uint32_t mask = eng->vfs_ht_mask;
+    uint32_t slot = wf_ino_hash(dev, ino) & mask;
     bool exists = false;
-    for (uint32_t pr = 0u; pr < BUSTER_WF_VFS_HT_SIZE; pr += 1u)
+    for (uint32_t pr = 0u; pr <= mask; pr += 1u)
     {
         const uint16_t e = ht[slot];
         if (e == 0u)
@@ -4645,7 +4654,7 @@ static inline void wf_vfs_ino_put(WfEngine* eng, uint32_t vidx, uint64_t dev, ui
             exists = true;
             break;
         }
-        slot = (slot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+        slot = (slot + 1u) & mask;
     }
     if (!exists)
     {
@@ -5264,7 +5273,6 @@ static inline __attribute__((always_inline)) void wf_pp_bump_macro_ver(WfEngine*
 #define BUSTER_WF_INIT_UNITY 16u
 #define BUSTER_WF_INIT_DIRECT_ELF 32u
 #define BUSTER_WF_INIT_BATCH 64u
-#define BUSTER_WF_INIT_DENSE_TILE 128u
 #define BUSTER_WF_INIT_LARGE_4M 256u
 #define BUSTER_WF_INIT_STATIC_FRONT 512u
 #ifdef MAP_FIXED_NOREPLACE

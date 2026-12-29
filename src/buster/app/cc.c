@@ -39,40 +39,32 @@ void* __wrap___deregister_frame_info(const void* begin)
     BUSTER_UNUSED(begin);
     return NULL;
 }
-// The first read already lands in the final arena whenever the engine
-// uses the static front. Engine setup only writes above the source head.
-_Static_assert(sizeof(wf_cc_below.src_head) >= 65536u + BUSTER_WF_SRC_PAD, "source head holds the initial read");
+// The first read of a file, whose text stays here if it has no headers.
 static uint8_t* const wf_cc_prebuf = wf_cc_below.src_head;
+#define BUSTER_WF_CC_FIRST_READ 4096u
+#define BUSTER_WF_CC_SMALL_FILE 65536u // smaller files are read before the engine is set up
+_Static_assert(sizeof(wf_cc_below.src_head) >= BUSTER_WF_CC_SMALL_FILE + BUSTER_WF_SRC_PAD &&
+                   BUSTER_WF_FRONT_TEXT_BYTES >= BUSTER_WF_FRONT_TEXT_ROOM(BUSTER_WF_CC_SMALL_FILE - 1u), "each has room for one");
 
-// Scan leading source buffer in 64B AVX-512 steps:
-//   0 = no #include (SMALL_UNIT), 1 = header #include (MEDIUM_UNIT), 2 = unity build (wf_unit_is_unity).
-static uint32_t wf_cc_scan_unit_hint(const uint8_t* text, uint64_t size)
+// Whether TEXT may have an #include, looked for 64 bytes at a time.
+static bool wf_cc_may_include(const uint8_t* text, uint64_t size)
 {
-    uint32_t result;
-    if (wf_unit_is_unity(text, size))
+    const __m512i vi = _mm512_set1_epi8('i');
+    const __m512i vn = _mm512_set1_epi8('n');
+    const __m512i vc = _mm512_set1_epi8('c');
+    const __m512i vl = _mm512_set1_epi8('l');
+    bool has_inc = false;
+    for (uint64_t at = 0u; !has_inc && at < size; at += 64u)
     {
-        result = 2u;
+        const __m512i b0 = _mm512_loadu_si512((const void*)(text + at));
+        const __m512i b1 = _mm512_loadu_si512((const void*)(text + at + 1u));
+        const __m512i b2 = _mm512_loadu_si512((const void*)(text + at + 2u));
+        const __m512i b3 = _mm512_loadu_si512((const void*)(text + at + 3u));
+        const uint64_t m_inc = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vi) & _mm512_cmpeq_epi8_mask(b1, vn) &
+                                          _mm512_cmpeq_epi8_mask(b2, vc) & _mm512_cmpeq_epi8_mask(b3, vl));
+        has_inc = m_inc != 0u;
     }
-    else
-    {
-        const __m512i vi = _mm512_set1_epi8('i');
-        const __m512i vn = _mm512_set1_epi8('n');
-        const __m512i vc = _mm512_set1_epi8('c');
-        const __m512i vl = _mm512_set1_epi8('l');
-        bool has_inc = false;
-        for (uint64_t at = 0u; !has_inc && at < size; at += 64u)
-        {
-            const __m512i b0 = _mm512_loadu_si512((const void*)(text + at));
-            const __m512i b1 = _mm512_loadu_si512((const void*)(text + at + 1u));
-            const __m512i b2 = _mm512_loadu_si512((const void*)(text + at + 2u));
-            const __m512i b3 = _mm512_loadu_si512((const void*)(text + at + 3u));
-            const uint64_t m_inc = (uint64_t)(_mm512_cmpeq_epi8_mask(b0, vi) & _mm512_cmpeq_epi8_mask(b1, vn) &
-                                              _mm512_cmpeq_epi8_mask(b2, vc) & _mm512_cmpeq_epi8_mask(b3, vl));
-            has_inc = m_inc != 0u;
-        }
-        result = has_inc ? 1u : 0u;
-    }
-    return result;
+    return has_inc;
 }
 
 // Returns true iff an option consumes argv[i + 1] as a separate operand, matching wf_cc_main and wf_cli_take.
@@ -165,12 +157,13 @@ typedef struct WfCcRun WfCcRun;
 struct WfCcRun
 {
     WfCli* cli;
-    uint64_t size;    // the single file's, or UINT64_MAX for one that isn't regular
-    uint64_t pre_got; // how much of a larger one is in wf_cc_prebuf
-    int fd;           // it is still open, or -1
+    uint64_t size;       // the single file's, or UINT64_MAX for one that isn't regular
+    uint64_t pre_got;    // how much of a larger one is in wf_cc_prebuf
+    const uint8_t* text; // all of a smaller one, or NULL
+    int fd;              // it is still open, or -1
     uint32_t init_flags;
     uint32_t tile_target;
-    bool have_prebuf; // wf_cc_prebuf has all of it
+    bool has_front; // the front may have it to itself
     bool try_direct_elf;
     bool pipe_mode;
     bool demand;
@@ -235,9 +228,9 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
                 (void)wf_elf_map_begin_cold(eng, dst_o, init_res, is_unity, true, fallback_huge);
             }
             bool built = false;
-            if (fi == 0u && run->have_prebuf)
+            if (fi == 0u && run->text != NULL)
             {
-                built = wf_load_source_buf_into_slab(eng, in_files[fi], wf_cc_prebuf, run->size) && wf_compile_memory(eng, false);
+                built = wf_load_source_buf_into_slab(eng, in_files[fi], run->text, run->size) && wf_compile_memory(eng, false);
             }
             else if (fi == 0u && run->fd >= 0)
             {
@@ -268,6 +261,58 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
         }
     }
     return result;
+}
+
+// Opens the front for the single file, whose first HAVE bytes are in wf_cc_prebuf, if it isn't open. One that has headers goes on in the
+// front, which is a huge page then.
+static void wf_cc_open_front(WfCcRun* run, uint32_t plan, uint64_t have)
+{
+    if (run->has_front && (run->init_flags & BUSTER_WF_INIT_STATIC_FRONT) == 0u)
+    {
+        run->has_front = wf_static_front_open_cold(&wf_cc_front, &wf_cc_below, plan);
+        if (run->has_front)
+        {
+            run->init_flags |= BUSTER_WF_INIT_STATIC_FRONT;
+            if (plan == BUSTER_WF_INIT_MEDIUM_UNIT)
+            {
+                memcpy(wf_cc_front.low, wf_cc_prebuf, have);
+                run->text = wf_cc_front.low;
+            }
+        }
+    }
+}
+
+// Reads the rest of the single file, a smaller one whose first HAVE bytes are in wf_cc_prebuf, and chooses how the engine is set up for
+// it. False if there is less of it than there was.
+static bool wf_cc_read_small(WfCcRun* run, uint64_t have)
+{
+    const WfCli* const cli = run->cli;
+    run->text = wf_cc_prebuf;
+    if (cli->include_count != 0u || wf_cc_may_include(wf_cc_prebuf, have))
+    {
+        wf_cc_open_front(run, BUSTER_WF_INIT_MEDIUM_UNIT, have);
+    }
+    uint8_t* const text = run->text == wf_cc_prebuf ? wf_cc_prebuf : wf_cc_front.low;
+    const bool ok = have == run->size || wf_read_input_at(run->fd, text + have, run->size - have, have) == (long)(run->size - have);
+    (void)close(run->fd);
+    run->fd = -1;
+    if (ok)
+    {
+        memset(text + run->size, 0, BUSTER_WF_SRC_PAD);
+        if (wf_unit_is_unity(text, run->size))
+        {
+            run->init_flags = (run->init_flags & ~BUSTER_WF_INIT_STATIC_FRONT) | BUSTER_WF_INIT_UNITY;
+        }
+        else
+        {
+            const bool headers = cli->include_count != 0u || wf_cc_may_include(text, run->size);
+            const uint32_t plan = headers ? BUSTER_WF_INIT_MEDIUM_UNIT : BUSTER_WF_INIT_SMALL_UNIT;
+            wf_cc_open_front(run, plan, run->size);
+            run->init_flags |= plan;
+            wf_cc_front.eng.src_len = run->size; // from which the engine sees where its tables can start
+        }
+    }
+    return ok;
 }
 
 // The driver: entered by wf_cc_start before glibc has initialised, or by main after it has (app/cc_start.c).
@@ -390,8 +435,11 @@ static int wf_cc_main(int argc, char** argv)
             }
             else
             {
-                // #5247 Part 1: read up to 8 KiB without fstat; small single-TU compiles finish in one call.
-                const long pr = wf_read_input_at(run.fd, wf_cc_prebuf, 8192u, 0u);
+                // One read is all that a file of less than a page takes (#5247).
+                run.has_front = !run.pipe_mode && cli->define_count < 256u;
+                const long pr = wf_read_input_at(run.fd, wf_cc_prebuf, BUSTER_WF_CC_FIRST_READ, 0u);
+                const char* failure = NULL;
+                struct stat st;
                 if (pr == -ESPIPE)
                 {
                     // A pipe or the like, which a short read doesn't end (#6517): the engine reads it to its end.
@@ -399,112 +447,68 @@ static int wf_cc_main(int argc, char** argv)
                 }
                 else if (pr < 0)
                 {
-                    (void)close(run.fd);
-                    run.fd = -1;
-                    wf_cli_remove_failed_input(cli, in_files[0], out_path);
-                    fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot read source file\n", in_files[0]);
-                    result = 1;
-                    done = true;
+                    failure = "cannot read source file";
                 }
-                else if (pr < 8192)
+                else if (pr < (long)BUSTER_WF_CC_FIRST_READ)
                 {
-                    (void)close(run.fd);
-                    run.fd = -1;
                     run.size = (uint64_t)pr;
-                    memset(wf_cc_prebuf + run.size, 0, BUSTER_WF_SRC_PAD);
-                    run.have_prebuf = true;
+                    (void)wf_cc_read_small(&run, run.size);
+                }
+                else if (fstat(run.fd, &st) != 0 || st.st_size < 0)
+                {
+                    failure = "cannot stat source file";
+                }
+                else if (!S_ISREG(st.st_mode))
+                {
+                    // Not regular, but with offsets (a block device): read from its start.
+                    run.size = UINT64_MAX;
                 }
                 else
                 {
-                    struct stat st;
-                    if (fstat(run.fd, &st) != 0 || st.st_size < 0)
+                    // It can have been cut short since the read.
+                    run.size = (uint64_t)st.st_size > BUSTER_WF_CC_FIRST_READ ? (uint64_t)st.st_size : BUSTER_WF_CC_FIRST_READ;
+                    if (run.size < BUSTER_WF_CC_SMALL_FILE)
                     {
-                        (void)close(run.fd);
-                        run.fd = -1;
-                        wf_cli_remove_failed_input(cli, in_files[0], out_path);
-                        fprintf(stderr, "fatal error: wavefront compile failed (%s): cannot stat source file\n", in_files[0]);
-                        result = 1;
-                        done = true;
-                    }
-                    else if (!S_ISREG(st.st_mode))
-                    {
-                        // Not regular, but with offsets (a block device): read from its start.
-                        run.size = UINT64_MAX;
+                        failure = wf_cc_read_small(&run, BUSTER_WF_CC_FIRST_READ) ? NULL : "short read";
                     }
                     else
                     {
-                        run.size = (uint64_t)st.st_size > 8192u ? (uint64_t)st.st_size : 8192u; // cut short since the read
-                        if (run.size < 65536u)
+                        // Its first 8 KiB say whether it is a table, a unity unit or neither.
+                        run.pre_got = 8192u;
+                        const uint64_t more = run.pre_got - BUSTER_WF_CC_FIRST_READ;
+                        failure = wf_read_input_at(run.fd, wf_cc_prebuf + BUSTER_WF_CC_FIRST_READ, more, BUSTER_WF_CC_FIRST_READ) == (long)more ? NULL : "short read";
+                        memset(wf_cc_prebuf + run.pre_got, 0, BUSTER_WF_SRC_PAD);
+                        if (run.size < 1048576u && wf_unit_is_unity(wf_cc_prebuf, run.pre_got))
                         {
-                            if (run.size > 8192u)
-                            {
-                                (void)madvise(wf_cc_prebuf + 8192u,
-                                              (size_t)(((run.size - 8192u) + BUSTER_WF_SRC_PAD + 4095u) & ~UINT64_C(4095)),
-                                              BUSTER_WF_MADV_POPULATE_WRITE);
-                            }
-                            const long rest = wf_read_input_at(run.fd, wf_cc_prebuf + 8192u, run.size - 8192u, 8192u);
-                            (void)close(run.fd);
-                            run.fd = -1;
-                            if (rest != (long)(run.size - 8192u))
-                            {
-                                wf_cli_remove_failed_input(cli, in_files[0], out_path);
-                                fprintf(stderr, "fatal error: wavefront compile failed (%s): short read\n", in_files[0]);
-                                result = 1;
-                                done = true;
-                            }
-                            else
-                            {
-                                memset(wf_cc_prebuf + run.size, 0, BUSTER_WF_SRC_PAD);
-                                run.have_prebuf = true;
-                            }
+                            run.init_flags |= BUSTER_WF_INIT_UNITY;
                         }
-                        else
+                        uint32_t commas = 0u;
+                        for (uint32_t at = 0u; at < run.pre_got; at += 64u)
                         {
-                            // First 8 KiB is already in wf_cc_prebuf: classify density/unity.
-                            run.pre_got = 8192u;
-                            memset(wf_cc_prebuf + 8192u, 0, BUSTER_WF_SRC_PAD);
-                            if (run.size < 1048576u && wf_cc_scan_unit_hint(wf_cc_prebuf, 8192u) == 2u)
+                            const __m512i v = _mm512_loadu_si512(wf_cc_prebuf + at);
+                            commas += (uint32_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(',')));
+                        }
+                        const bool dense = commas * 8u >= run.pre_got;
+                        if (!dense && (run.init_flags & BUSTER_WF_INIT_UNITY) == 0u)
+                        {
+                            run.init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
+                            if (run.size >= (UINT64_C(4) << 20))
                             {
-                                run.init_flags |= BUSTER_WF_INIT_UNITY;
-                            }
-                            uint32_t commas = 0u;
-                            for (uint32_t at = 0u; at < 8192u; at += 64u)
-                            {
-                                const __m512i v = _mm512_loadu_si512(wf_cc_prebuf + at);
-                                commas += (uint32_t)__builtin_popcountll(_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(',')));
-                            }
-                            const bool dense = commas * 8u >= 8192u;
-                            if (!dense && (run.init_flags & BUSTER_WF_INIT_UNITY) == 0u)
-                            {
-                                run.init_flags |= BUSTER_WF_INIT_LARGE_SINGLE;
-                                if (run.size >= (UINT64_C(4) << 20))
-                                {
-                                    run.init_flags |= BUSTER_WF_INIT_LARGE_4M;
-                                }
+                                run.init_flags |= BUSTER_WF_INIT_LARGE_4M;
                             }
                         }
                     }
                 }
-                if (!done && run.have_prebuf)
+                if (failure != NULL)
                 {
-                    const uint32_t hint = wf_cc_scan_unit_hint(wf_cc_prebuf, run.size);
-                    if (hint == 2u)
+                    if (run.fd >= 0)
                     {
-                        run.init_flags |= BUSTER_WF_INIT_UNITY;
+                        (void)close(run.fd);
                     }
-                    else if (cli->include_count == 0u && hint == 0u)
-                    {
-                        run.init_flags |= BUSTER_WF_INIT_SMALL_UNIT;
-                    }
-                    else
-                    {
-                        run.init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
-                        // Larger units with headers touch enough of the tile to amortize a huge page.
-                        if (run.size >= 16384u)
-                        {
-                            run.init_flags |= BUSTER_WF_INIT_DENSE_TILE;
-                        }
-                    }
+                    wf_cli_remove_failed_input(cli, in_files[0], out_path);
+                    fprintf(stderr, "fatal error: wavefront compile failed (%s): %s\n", in_files[0], failure);
+                    result = 1;
+                    done = true;
                 }
             }
         }
@@ -516,11 +520,8 @@ static int wf_cc_main(int argc, char** argv)
                 run.init_flags |= BUSTER_WF_INIT_DIRECT_ELF;
             }
 
-            if (!run.pipe_mode && cli->define_count < 256u &&
-                (run.init_flags & (BUSTER_WF_INIT_MEDIUM_UNIT | BUSTER_WF_INIT_SMALL_UNIT)) != 0u &&
-                wf_static_front_open_cold(&wf_cc_front, &wf_cc_below, run.init_flags))
+            if ((run.init_flags & BUSTER_WF_INIT_STATIC_FRONT) != 0u)
             {
-                run.init_flags |= BUSTER_WF_INIT_STATIC_FRONT;
 #if BUSTER_WF_HAS_ASAN
                 result = wf_cc_compile(&run);
 #else

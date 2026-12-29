@@ -258,10 +258,6 @@ static int wf_cc_main(int argc, char** argv)
                     else
                     {
                         init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
-                        if (single_sz >= 16384u)
-                        {
-                            init_flags |= BUSTER_WF_INIT_DENSE_TILE;
-                        }
                     }
                 }
             }

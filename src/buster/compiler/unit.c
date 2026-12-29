@@ -249,11 +249,12 @@ static bool wf_static_front_open_cold(WfStaticFront* front, WfFrontBelow* below,
     const bool together = end == (uintptr_t)front;
     if (together)
     {
-        if ((init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u)
+        const bool headers = (init_flags & BUSTER_WF_INIT_MEDIUM_UNIT) != 0u;
+        if (headers)
         {
             (void)madvise(front->stack, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
         }
-        front->eng.src_arena = below->src_head;
+        front->eng.src_arena = headers ? front->low : below->src_head;
     }
     return together;
 }
@@ -261,7 +262,7 @@ static bool wf_static_front_open_cold(WfStaticFront* front, WfFrontBelow* below,
 static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_flags)
 {
     const WfPlan plan = wf_plan_of(init_flags);
-    const bool alone = plan <= WF_PLAN_MEDIUM_DENSE; // one file, whose tables start small
+    const bool alone = plan <= WF_PLAN_MEDIUM; // one file, whose tables start small
     const bool front = alone && (init_flags & BUSTER_WF_INIT_STATIC_FRONT) != 0u;
     if ((init_flags & BUSTER_WF_INIT_ALREADY_ZERO) == 0u)
     {
@@ -278,7 +279,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     eng->use_dense_huge = !alone;
     eng->grow_in_front = alone;
     eng->static_front = front;
-    const bool use_work_huge = !alone || (plan == WF_PLAN_MEDIUM_DENSE && !front);
     // The hot tables of a large unit in one huge page, those of a unity unit in two.
     const uint64_t hot_slab_bytes = alone ? 0u : (wf_region_bytes(plan, WF_REGION_HOT) + 4096u + BUSTER_WF_HUGE_PAGE - 1u) & ~(BUSTER_WF_HUGE_PAGE - 1u);
     const uint64_t dense_slab_bytes = is_unity ? (BUSTER_WF_HUGE_PAGE * 5u) : (plan == WF_PLAN_LARGE_4M ? (BUSTER_WF_HUGE_PAGE * 2u) : BUSTER_WF_HUGE_PAGE);
@@ -291,9 +291,14 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     eng->src_head_end = BUSTER_WF_VFS_ARENA_BASE;
     if (front)
     {
-        eng->vfs_base = (uint32_t)sizeof(WfFrontBelow);
-        eng->src_head_end = (uint32_t)sizeof(((WfFrontBelow*)0)->src_head);
-        eng->src_arena_cap = sizeof(WfFrontBelow) + BUSTER_WF_FRONT_BYTES;
+        // The offsets start with the main file's text, which has room for more behind it, and go on with the tables.
+        WfStaticFront* const f = wf_static_front_of(eng);
+        const uint32_t text = eng->src_arena == f->low ? BUSTER_WF_FRONT_TEXT_ROOM(eng->src_len) : 0u;
+        eng->vfs_base = (uint32_t)(f->low + text - eng->src_arena);
+        eng->src_head_end = text != 0u ? text : (uint32_t)sizeof(((WfFrontBelow*)0)->src_head);
+        eng->src_arena_cap = (uint64_t)((uint8_t*)&f->reserve - eng->src_arena);
+        eng->vfs_hole_start = wf_front_offset(eng, &f->eng);
+        eng->vfs_hole_end = wf_front_offset(eng, f->rest);
         eng->src_map_limit = (uint32_t)eng->src_arena_cap;
         eng->vfs_populate = plan != WF_PLAN_SMALL;
     }
@@ -335,7 +340,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     {
         shared.base = eng->src_arena + BUSTER_WF_VFS_BASE(eng);
         shared.size = shared_bytes - (is_batch ? (256u << 10) : 0u);
-        shared.used = front ? (offsetof(WfStaticFront, rest) + 63u) & ~UINT64_C(63) : 0u;
         if (!front && shared_huge != 0u)
         {
             (void)madvise(shared.base, is_batch ? BUSTER_WF_ELF_OUT_BYTES : shared_bytes, MADV_HUGEPAGE);
@@ -348,11 +352,11 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     bool ok = eng->src_arena != NULL &&
               (alone || wf_slab_init_ex(&eng->hot_slab, hot_slab_bytes, true)) &&
               (front || wf_slab_init_ex(&eng->slab, slab_bytes, false)) &&
-              (!use_work_huge || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 4u, false)) &&
+              (alone || wf_slab_init_ex(&eng->work_slab, BUSTER_WF_HUGE_PAGE * 4u, false)) &&
               (alone || wf_slab_init_ex(&eng->dense_slab, dense_slab_bytes, true));
     if (ok)
     {
-        if (use_work_huge)
+        if (!alone)
         {
             const uintptr_t wraw = (uintptr_t)eng->work_slab.base;
             const uintptr_t wal = (wraw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
@@ -373,10 +377,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                     .base = wf_static_front_of(eng)->slab,
                     .size = BUSTER_WF_FRONT_SLAB_BYTES,
                 };
-            }
-            if (ok && use_work_huge)
-            {
-                eng->tile_memory = (WfTileMemory*)wf_slab_alloc(&eng->work_slab, sizeof(WfTileMemory), 64u);
             }
         }
         else
@@ -400,6 +400,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->t1_mask = caps[WF_TABLE_T1] - 1u;
         eng->t1_grow_limit = (uint32_t)(((uint64_t)caps[WF_TABLE_T1] * 2u * BUSTER_WF_T1_GROW_PCT) / 100u);
         eng->l2_mask = caps[WF_TABLE_L2] - 1u;
+        eng->vfs_ht_mask = caps[WF_TABLE_VFS_HT] - 1u;
         eng->memb_rshift = 32u - (uint32_t)_tzcnt_u32(caps[WF_TABLE_MEMBERS]);
         eng->memb_mask = caps[WF_TABLE_MEMBERS] - 1u;
         eng->memb_grow_limit = caps[WF_TABLE_MEMBERS] < BUSTER_WF_MEMB_SETS ? caps[WF_TABLE_MEMBERS] * 3u : UINT32_MAX;
@@ -423,9 +424,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             .sec = eng->tdata,
             .cap = eng->tdata_cap,
         };
-        if (front)
+        if (alone)
         {
-            // Its columns start in the front, and the queues of its names in the place of the micro-ops, which come later.
+            // Its columns start among the tables, and the queues of its names in the place of the micro-ops, which come later.
             eng->tile = &eng->own_tile;
             wf_tile_point(eng->tile, eng->tile_memory);
             eng->tile->cap = 0u;
@@ -436,10 +437,13 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->lazy_tile = &eng->own_lazy_tile;
             wf_tile_point(eng->lazy_tile, eng->lazy_tile_memory);
             eng->lazy_tile->slices = eng->lazy_slices;
-            // Nothing clears the names of a unit after which no other comes, and wf_fs_note_dirty writes behind the full lists.
-            eng->bind_dirty_ids = (uint32_t*)((uintptr_t)&eng->dirty_sink - 4097u * sizeof(uint32_t));
-            eng->ty_extra_dirty_ids = eng->bind_dirty_ids;
-            eng->predef_snap = NULL;
+            if (front)
+            {
+                // Nothing clears the names of a unit after which no other comes, and wf_fs_note_dirty writes behind the full lists.
+                eng->bind_dirty_ids = (uint32_t*)((uintptr_t)&eng->dirty_sink - 4097u * sizeof(uint32_t));
+                eng->ty_extra_dirty_ids = eng->bind_dirty_ids;
+                eng->predef_snap = NULL;
+            }
         }
         else
         {
@@ -495,8 +499,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->slab.persistent_end = eng->slab.used;
         eng->vfs_floor = (uint32_t)shared.used;
         eng->vfs_used = eng->vfs_floor;
-        // The shared huge page needs no mapping ahead: a medium unit's 4 KiB pages start after it, a batch's after the ELF scratch.
-        eng->vfs_populated = is_batch ? eng->vfs_hole_end : (uint32_t)(shared_huge != 0u ? shared_huge : (shared.used + 4095u) & ~UINT64_C(4095));
+        // The shared huge page needs no mapping ahead: a medium unit's 4 KiB pages start after it or after the engine at its end, a batch's
+        // after the ELF scratch.
+        eng->vfs_populated = is_batch || front ? eng->vfs_hole_end : (uint32_t)(shared_huge != 0u ? shared_huge : (shared.used + 4095u) & ~UINT64_C(4095));
         if (is_unity)
         {
             (void)madvise(eng->inl_data, (uint64_t)eng->inl_tok_cap * 5u, MADV_HUGEPAGE);
@@ -532,24 +537,6 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
                 eng->vfs_used = text_off;
                 eng->vfs_hole_start = data_off;
                 eng->vfs_hole_end = data_off + BUSTER_WF_TILE_RAW_BYTES;
-            }
-            else if (alone && !front && plan != WF_PLAN_SMALL)
-            {
-                // The first pages of the columns that have no window.
-                const WfTile* const t = eng->tile;
-#define BUSTER_WF_FIRST(pointer) { (void*)((uintptr_t)(pointer) & ~(uintptr_t)4095u), 4096u }
-                const struct iovec first[] = {
-                    BUSTER_WF_FIRST(t->kind),
-                    BUSTER_WF_FIRST(t->tok_len),
-                    BUSTER_WF_FIRST(t->data),
-                    BUSTER_WF_FIRST(eng->lazy_tile),
-                    BUSTER_WF_FIRST(t->paren_depth),
-                    BUSTER_WF_FIRST(t->alt_data),
-                    BUSTER_WF_FIRST(t->semi_mask),
-                    BUSTER_WF_FIRST(t->top_end_mask),
-                };
-#undef BUSTER_WF_FIRST
-                wf_map_ranges_cold(first, (uint32_t)(sizeof(first) / sizeof(first[0])));
             }
             else if (is_unity)
             {
@@ -2766,8 +2753,8 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 {
                     eng->vfs_count = 0u;
                     eng->vfs_used = eng->grow_in_front ? eng->vfs_used : eng->vfs_floor; // tables may stand between the headers
-                    memset(eng->vfs_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
-                    memset(eng->vfs_ino_ht, 0, (size_t)BUSTER_WF_VFS_HT_SIZE * sizeof(uint16_t));
+                    memset(eng->vfs_ht, 0, ((size_t)eng->vfs_ht_mask + 1u) * sizeof(uint16_t));
+                    memset(eng->vfs_ino_ht, 0, ((size_t)eng->vfs_ht_mask + 1u) * sizeof(uint16_t));
                 }
                 if (eng->src_arena != NULL && eng->src_map_limit < (uint32_t)eng->src_arena_cap)
                 {

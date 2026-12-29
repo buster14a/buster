@@ -488,10 +488,10 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
 {
     bool mapped = false;
     const uint64_t spill_len = (UINT64_C(192) << 20) + BUSTER_WF_HUGE_PAGE;
-    uint8_t* const front = wf_static_front_of(eng)->stack;
+    WfStaticFront* const front = wf_static_front_of(eng);
     for (uint32_t hole = (uint32_t)BUSTER_WF_HUGE_PAGE; !mapped && hole <= 8u << 20; hole += (uint32_t)BUSTER_WF_HUGE_PAGE)
     {
-        uint8_t* const spill_addr = front + sizeof(WfStaticFront) + hole;
+        uint8_t* const spill_addr = (uint8_t*)(front + 1) + hole;
         void* const sp = mmap(spill_addr, spill_len, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | BUSTER_WF_MAP_FIXED_NOREPLACE, -1, 0);
         if (sp == spill_addr)
@@ -499,8 +499,8 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
             (void)madvise(spill_addr, spill_len, MADV_NOHUGEPAGE);
             eng->src_arena_raw = spill_addr;
             eng->src_arena_map_sz = spill_len;
-            eng->vfs_hole_start = BUSTER_WF_FRONT_BYTES;
-            eng->vfs_hole_end = (uint32_t)(spill_addr - front);
+            eng->vfs_hole_start = wf_front_offset(eng, &front->reserve);
+            eng->vfs_hole_end = wf_front_offset(eng, spill_addr);
             eng->src_arena_cap = (uint64_t)eng->vfs_base + eng->vfs_hole_end + spill_len;
             eng->src_map_limit = (uint32_t)eng->src_arena_cap;
             eng->vfs_populate = true;
@@ -515,6 +515,31 @@ static bool wf_static_front_map_spill_cold(WfEngine* eng)
     return mapped;
 }
 
+// Where the unit goes on that has filled the front up to vfs_hole_start: first behind the engine, in 4 KiB pages, and after
+// BUSTER_WF_FRONT_SMALL_BYTES of them in huge pages.
+BUSTER_WF_COLD
+static uint32_t wf_front_past_cold(WfEngine* eng, uint32_t bytes, uint32_t mask)
+{
+    const WfStaticFront* const front = wf_static_front_of(eng);
+    const uint32_t behind = wf_front_offset(eng, front->rest);
+    const uint32_t huge = wf_front_offset(eng, front->stack + 2u * BUSTER_WF_HUGE_PAGE);
+    uint32_t rel = behind;
+    if (eng->vfs_hole_end == behind && bytes + 256u <= BUSTER_WF_FRONT_SMALL_BYTES)
+    {
+        eng->vfs_hole_start = behind + BUSTER_WF_FRONT_SMALL_BYTES;
+        eng->vfs_hole_end = huge;
+    }
+    else
+    {
+        rel = huge;
+        eng->vfs_hole_start = 0u;
+        eng->vfs_hole_end = 0u;
+        eng->vfs_populate = false;
+        (void)madvise(eng->src_arena + BUSTER_WF_VFS_BASE(eng) + huge, BUSTER_WF_FRONT_BYTES - 2u * BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+    }
+    return (rel + mask) & ~mask;
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t align)
 {
@@ -523,7 +548,7 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     uint32_t rel = (eng->vfs_used + mask) & ~mask;
     if (rel < eng->vfs_hole_end && (uint64_t)rel + (uint64_t)bytes + 256u > (uint64_t)eng->vfs_hole_start)
     {
-        rel = (eng->vfs_hole_end + mask) & ~mask;
+        rel = eng->static_front && eng->src_arena_raw == NULL ? wf_front_past_cold(eng, bytes, mask) : (eng->vfs_hole_end + mask) & ~mask;
     }
     uint64_t abs_off = (uint64_t)BUSTER_WF_VFS_BASE(eng) + (uint64_t)rel;
     if (abs_off + (uint64_t)bytes + 256u > (uint64_t)eng->src_map_limit &&
@@ -2863,7 +2888,7 @@ static void wf_hdr_replay_guards_cold(WfEngine* eng, const WfHdrVariant* v)
         }
         else if (hvi < eng->vfs_count)
         {
-            if (BUSTER_UNLIKELY(eng->hdr_cache_count >= BUSTER_WF_MAX_HDR_CACHE))
+            if (BUSTER_UNLIKELY(!wf_hdr_has_room(eng)))
             {
                 wf_fail_cold(eng, "header cache capacity exceeded");
                 break;
@@ -2908,7 +2933,7 @@ static void wf_hdr_replay_guards_cold(WfEngine* eng, const WfHdrVariant* v)
         }
         else if (he->pragma_once != 0u)
         {
-            if (BUSTER_UNLIKELY(eng->hdr_cache_count >= BUSTER_WF_MAX_HDR_CACHE))
+            if (BUSTER_UNLIKELY(!wf_hdr_has_room(eng)))
             {
                 wf_fail_cold(eng, "header cache capacity exceeded");
                 break;
@@ -5031,6 +5056,21 @@ static WfPpTok wf_pp_paste_pair_cold(WfEngine* eng, const WfPpTok* lhs, const Wf
 // expansion shares the hide set around it and a chain of any depth costs a word a level (#5372).
 #define BUSTER_WF_HS_LONG 255u
 
+// An expansion that has filled what it has room for fails, or starts again where it has all the room that there is.
+BUSTER_WF_PRESERVE_COLD
+static void wf_pp_stream_full_cold(WfEngine* eng, const char* reason)
+{
+    if (eng->pp_stream_few && !eng->failed)
+    {
+        eng->failed = true;
+        eng->pp_stream_full = true;
+    }
+    else
+    {
+        wf_fail_cold(eng, reason);
+    }
+}
+
 static inline void wf_pp_hs_reset(WfEngine* eng)
 {
     eng->pp_hs_used = 0u;
@@ -5142,7 +5182,7 @@ static void wf_pp_hs_union_add(WfEngine* eng, uint32_t base_off, uint8_t base_le
         }
         if (BUSTER_UNLIKELY(!ok))
         {
-            wf_fail_cold(eng, "macro hide-set pool exhausted");
+            wf_pp_stream_full_cold(eng, "macro hide-set pool exhausted");
             *out_off = base_off;
             *out_len = base_len;
         }
@@ -5228,7 +5268,7 @@ static void wf_pp_hs_union_two(WfEngine* eng, uint32_t a_off, uint8_t a_len, uin
             }
             if (BUSTER_UNLIKELY(!ok))
             {
-                wf_fail_cold(eng, "macro hide-set pool exhausted");
+                wf_pp_stream_full_cold(eng, "macro hide-set pool exhausted");
                 *out_off = a_off;
                 *out_len = a_len;
             }
@@ -5281,7 +5321,7 @@ static void wf_pp_hs_intersect_add(WfEngine* eng, uint32_t a_off, uint8_t a_len,
         }
         if (BUSTER_UNLIKELY(!ok))
         {
-            wf_fail_cold(eng, "macro hide-set pool exhausted");
+            wf_pp_stream_full_cold(eng, "macro hide-set pool exhausted");
             *out_off = 0u;
             *out_len = 0u;
         }
@@ -5775,10 +5815,20 @@ static inline void wf_copy_pp_toks_small(WfPpTok* dst, const WfPpTok* src, uint3
     }
 }
 
+// Room for the tokens that wait, for the ones that are there, and for the hide sets of an expansion, as pp_work_in, pp_work_out and
+// pp_hs_memory have it.
+typedef struct WfPpStreamRoom WfPpStreamRoom;
+struct WfPpStreamRoom
+{
+    WfPpTok in[BUSTER_WF_PP_STREAM_FEW];
+    WfPpTok out[BUSTER_WF_PP_STREAM_FEW];
+    uint32_t hidden[2u * BUSTER_WF_PP_STREAM_FEW];
+};
+
 static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
     WfPpTok* out_toks, uint32_t out_cap, bool allow_defer, uint32_t* out_deferred_stk_cnt,
-    bool* out_truncated, WfPpExpFrame* frames, uint32_t frame_cap)
+    bool* out_truncated, WfPpExpFrame* frames, uint32_t frame_cap, WfPpStreamRoom* few)
 {
     const bool deep = frame_cap != BUSTER_WF_PP_EXP_FRAMES_LOCAL;
     if (out_deferred_stk_cnt != NULL)
@@ -5792,12 +5842,14 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     uint32_t result = 0u;
     if (in_count != 0u)
     {
-        WfPpTok* const stk = eng->pp_work_in;
-        const uint32_t stk_cap = eng->pp_work_cap;
-        WfPpTok* const scratch = eng->pp_work_out;
-        const uint32_t scr_cap = eng->pp_work_cap;
+        WfPpTok* const stk = deep ? eng->pp_work_in : few->in;
+        const uint32_t stk_cap = deep ? eng->pp_work_cap : BUSTER_WF_PP_STREAM_FEW;
+        WfPpTok* const scratch = deep ? eng->pp_work_out : few->out;
+        const uint32_t scr_cap = stk_cap;
 
         // Reset transient hide-set pool per top-level expansion call.
+        eng->pp_hs_pool = deep ? eng->pp_hs_memory : few->hidden;
+        eng->pp_hs_cap = deep ? BUSTER_WF_PP_HS_CAP : 2u * BUSTER_WF_PP_STREAM_FEW;
         wf_pp_hs_reset(eng);
         eng->pp_stream_saw_dynamic = false;
         eng->pp_stream_saw_paste = false;
@@ -5852,7 +5904,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
             work += 1u;
             if (BUSTER_UNLIKELY(overflow || work > work_limit || scr_used >= scr_cap || frames[fp].in_sp >= stk_cap))
             {
-                wf_fail_cold(eng, "macro expansion capacity exceeded");
+                wf_pp_stream_full_cold(eng, "macro expansion capacity exceeded");
                 break;
             }
             WfPpExpFrame* const fr = &frames[fp];
@@ -5972,7 +6024,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                             paused_for_prescan = true;
                                             break;
                                         }
-                                        wf_fail_cold(eng, "macro argument expansion capacity exceeded");
+                                        wf_pp_stream_full_cold(eng, "macro argument expansion capacity exceeded");
                                         break;
                                     }
                                 }
@@ -6191,7 +6243,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         paused_for_prescan = true;
                                         break;
                                     }
-                                    wf_fail_cold(eng, "macro argument expansion capacity exceeded");
+                                    wf_pp_stream_full_cold(eng, "macro argument expansion capacity exceeded");
                                 }
                             }
                             else if ((tfl & BUSTER_WF_PP_SPACE) != 0u)
@@ -6245,7 +6297,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                 work += (uint64_t)(cur_bi - body_i_start);
                 if (BUSTER_UNLIKELY(work > work_limit))
                 {
-                    wf_fail_cold(eng, "macro expansion capacity exceeded");
+                    wf_pp_stream_full_cold(eng, "macro expansion capacity exceeded");
                     break;
                 }
 
@@ -6333,7 +6385,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     work += (uint64_t)sub_cnt;
                     if (BUSTER_UNLIKELY(work > work_limit))
                     {
-                        wf_fail_cold(eng, "macro expansion capacity exceeded");
+                        wf_pp_stream_full_cold(eng, "macro expansion capacity exceeded");
                         break;
                     }
                     scratch[fr->subst_base].flags = (uint8_t)((scratch[fr->subst_base].flags & ~BUSTER_WF_PP_SPACE) | (fr->inv_flags & BUSTER_WF_PP_SPACE));
@@ -6673,7 +6725,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     work += (uint64_t)bcount;
                     if (BUSTER_UNLIKELY(work > work_limit))
                     {
-                        wf_fail_cold(eng, "macro expansion capacity exceeded");
+                        wf_pp_stream_full_cold(eng, "macro expansion capacity exceeded");
                         break;
                     }
                     if ((m->flags & BUSTER_WF_MAC_HAS_PASTE) == 0u)
@@ -6890,7 +6942,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     work += (uint64_t)(arg_scan_start - sp_a);
                     if (BUSTER_UNLIKELY(work > work_limit))
                     {
-                        wf_fail_cold(eng, "macro expansion capacity exceeded");
+                        wf_pp_stream_full_cold(eng, "macro expansion capacity exceeded");
                         break;
                     }
 
@@ -7018,7 +7070,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         }
         if (overflow || scr_used >= scr_cap || frames[fp].in_sp >= stk_cap)
         {
-            wf_fail_cold(eng, "macro expansion capacity exceeded");
+            wf_pp_stream_full_cold(eng, "macro expansion capacity exceeded");
         }
         if (out_truncated != NULL)
         {
@@ -7029,7 +7081,8 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
     return result;
 }
 
-// The expander on BUSTER_WF_PP_EXP_FRAMES_LOCAL frames of its own stack; UINT32_MAX when a prescan needs more.
+// The expander on BUSTER_WF_PP_EXP_FRAMES_LOCAL frames and room for few tokens on its own stack; UINT32_MAX when it needs more. The
+// tokens of a call that isn't complete are in pp_work_in in either case.
 BUSTER_WF_COLD
 static uint32_t wf_pp_expand_stream_local(
     WfEngine* eng, const WfPpTok* in_toks, uint32_t in_count,
@@ -7037,7 +7090,22 @@ static uint32_t wf_pp_expand_stream_local(
     bool* out_truncated)
 {
     WfPpExpFrame frames[BUSTER_WF_PP_EXP_FRAMES_LOCAL];
-    return wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, out_truncated, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL);
+    WfPpStreamRoom few;
+    const bool failed = eng->failed;
+    eng->pp_stream_few = true;
+    uint32_t result = wf_pp_expand_stream_run(eng, in_toks, in_count, out_toks, out_cap, allow_defer, out_deferred_stk_cnt, out_truncated, frames, BUSTER_WF_PP_EXP_FRAMES_LOCAL, &few);
+    eng->pp_stream_few = false;
+    if (BUSTER_UNLIKELY(eng->pp_stream_full))
+    {
+        eng->pp_stream_full = false;
+        eng->failed = failed;
+        result = UINT32_MAX;
+    }
+    else if (out_deferred_stk_cnt != NULL && *out_deferred_stk_cnt != 0u)
+    {
+        memcpy(eng->pp_work_in, few.in, (size_t)*out_deferred_stk_cnt * sizeof(WfPpTok));
+    }
+    return result;
 }
 
 // Runs the expansion stream eng->pp_stream_args again from its start on the engine's frames, reserved once and paged
@@ -7064,7 +7132,7 @@ static uint32_t wf_pp_expand_stream_deep_cold(WfEngine* eng, bool* out_truncated
     }
     else
     {
-        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.out_deferred_stk_cnt, out_truncated, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP);
+        result = wf_pp_expand_stream_run(eng, a.in_toks, a.in_count, a.out_toks, a.out_cap, a.allow_defer, a.out_deferred_stk_cnt, out_truncated, eng->pp_exp_frames, BUSTER_WF_PP_EXP_FRAMES_CAP, NULL);
     }
     return result;
 }
@@ -11483,7 +11551,7 @@ static uint64_t wf_pp_push_fd_cold(
                     if (!done)
                     {
                         int32_t cidx = -1;
-                        if (BUSTER_LIKELY(eng->hdr_cache_count < BUSTER_WF_MAX_HDR_CACHE))
+                        if (BUSTER_LIKELY(wf_hdr_has_room(eng)))
                         {
                             cidx = (int32_t)eng->hdr_cache_count++;
                             eng->hdr_cache[cidx] = (WfHdrCacheEntry){
@@ -11601,7 +11669,8 @@ static int32_t wf_vfs_ht_find_cold(
 {
     int32_t hit = -1;
     uint32_t empty_slot = UINT32_MAX;
-    uint32_t vslot = wf_vfs_key_hash(mode, dir_key, cdh, nhash) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+    const uint32_t mask = eng->vfs_ht_mask;
+    uint32_t vslot = wf_vfs_key_hash(mode, dir_key, cdh, nhash) & mask;
     const uint16_t* const ht = eng->vfs_ht;
     const WfVfsEntry* const entries = eng->vfs_entries;
     const uint8_t* const sa = eng->src_arena;
@@ -11632,13 +11701,42 @@ static int32_t wf_vfs_ht_find_cold(
                 break;
             }
         }
-        vslot = (vslot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+        vslot = (vslot + 1u) & mask;
     }
     if (out_slot != NULL)
     {
         *out_slot = empty_slot;
     }
     return hit;
+}
+
+// Gives the two hash tables of the headers' names and files twice the room.
+BUSTER_WF_COLD
+static void wf_vfs_ht_grow_cold(WfEngine* eng)
+{
+    const uint32_t slots = (eng->vfs_ht_mask + 1u) * 2u;
+    uint16_t* const names = (uint16_t*)wf_grow_alloc_cold(eng, (uint64_t)slots * 2u * sizeof(uint16_t));
+    if (names == NULL)
+    {
+        wf_fail_cold(eng, "header arena exhausted");
+    }
+    else
+    {
+        eng->vfs_ht = names;
+        eng->vfs_ino_ht = names + slots;
+        eng->vfs_ht_mask = slots - 1u;
+        for (uint32_t i = 0u; i < eng->vfs_count; i += 1u)
+        {
+            const WfVfsEntry* const ve = &eng->vfs_entries[i];
+            uint32_t slot = wf_vfs_key_hash(wf_vfs_key_mode(ve), ve->cur_dir_off, ve->cur_dir_hash, ve->req_hash) & eng->vfs_ht_mask;
+            while (names[slot] != 0u)
+            {
+                slot = (slot + 1u) & eng->vfs_ht_mask;
+            }
+            names[slot] = (uint16_t)(i + 1u);
+            wf_vfs_ino_put(eng, i, ve->dev, ve->ino);
+        }
+    }
 }
 
 BUSTER_WF_COLD
@@ -11686,6 +11784,10 @@ static int32_t wf_vfs_ht_put_cold(
             };
             eng->vfs_ht[slot] = (uint16_t)(vidx + 1u);
             wf_vfs_ino_put(eng, vidx, dev, ino);
+            if (eng->vfs_count * 2u > eng->vfs_ht_mask && eng->vfs_ht_mask < BUSTER_WF_VFS_HT_SIZE - 1u)
+            {
+                wf_vfs_ht_grow_cold(eng);
+            }
             result = (int32_t)vidx;
         }
     }
@@ -12513,7 +12615,8 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const uint32_t vkey = is_angled ? (nhash ^ UINT32_C(0x55555555))
                                                     : (cur->file_path_len > 0u ? (nhash ^ (cdh * UINT32_C(0x9e3779b1)))
                                                                                : (nhash ^ UINT32_C(0x22222222)));
-                    uint32_t vslot = vkey & (BUSTER_WF_VFS_HT_SIZE - 1u);
+                    const uint32_t mask = eng->vfs_ht_mask;
+                    uint32_t vslot = vkey & mask;
                     const uint16_t* const ht = eng->vfs_ht;
                     const WfVfsEntry* const entries = eng->vfs_entries;
                     const uint8_t* const sa = eng->src_arena;
@@ -12533,7 +12636,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                             vhit = (int32_t)(eidx - 1u);
                             break;
                         }
-                        vslot = (vslot + 1u) & (BUSTER_WF_VFS_HT_SIZE - 1u);
+                        vslot = (vslot + 1u) & mask;
                     }
                 }
                 else if (is_abs)
@@ -12665,7 +12768,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     const bool store_angled = is_angled && !is_next;
                     const uint32_t hc_base = eng->hdr_cache_count;
                     int32_t cidx = -1;
-                    if (BUSTER_LIKELY(eng->hdr_cache_count < BUSTER_WF_MAX_HDR_CACHE))
+                    if (BUSTER_LIKELY(wf_hdr_has_room(eng)))
                     {
                         const uint32_t bvidx = wf_vfs_base_vidx(ve);
                         const uint32_t ce_vidx = eng->vfs_entries[bvidx].dir_idx == ve->dir_idx ? bvidx : vidx;
@@ -21611,12 +21714,21 @@ struct WfSoaCtx
     uint32_t active_ids[16];
     uint32_t active_cnt;
     uint64_t active_bloom;
-    uint8_t* scr_base;
+    uint8_t* scr_first; // the buffers of the first level, on the stack,
+    uint8_t* scr_base;  // and where those of the deeper ones are
     uint32_t scr_depth;
     bool saw_float;
     bool kw_mac;
     bool need_defer;
 };
+
+#define BUSTER_WF_SOA_BUFFER_BYTES 81920u // the kinds of 16,384 tokens and their data
+
+// The buffers for the tokens of a level's arguments.
+static inline uint8_t* wf_soa_buffers(const WfSoaCtx* ctx)
+{
+    return BUSTER_LIKELY(ctx->scr_depth == 0u) ? ctx->scr_first : ctx->scr_base + ctx->scr_depth * BUSTER_WF_SOA_BUFFER_BYTES;
+}
 
 static inline uint32_t wf_pp_ctx_inv_soff(WfSoaCtx* ctx)
 {
@@ -22736,7 +22848,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                         }
                         else
                         {
-                            pk_buf = ctx->scr_base + ctx->scr_depth * 81920u;
+                            pk_buf = wf_soa_buffers(ctx);
                             pd_buf = (uint32_t*)(pk_buf + 16384u);
                             ctx->scr_depth += 1u;
                         }
@@ -23026,7 +23138,7 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
             }
             else if (ctx->scr_depth + 1u < 16u)
             {
-                uint8_t* const tkb = ctx->scr_base + ctx->scr_depth * 81920u;
+                uint8_t* const tkb = wf_soa_buffers(ctx);
                 uint32_t* const tdb = (uint32_t*)(tkb + 16384u);
                 ctx->scr_depth += 1u;
                 uint32_t ee = 0u;
@@ -23046,7 +23158,7 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
 
         if (have_single)
         {
-            uint8_t* const pk_buf = ctx->scr_base + ctx->scr_depth * 81920u;
+            uint8_t* const pk_buf = wf_soa_buffers(ctx);
             uint32_t* const pd_buf = (uint32_t*)(pk_buf + 16384u);
             ctx->scr_depth += 1u;
             const uint32_t bn = mac->tok_count;
@@ -23169,7 +23281,7 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
             }
             else
             {
-                pk_buf = ctx->scr_base + ctx->scr_depth * 81920u;
+                pk_buf = wf_soa_buffers(ctx);
                 pd_buf = (uint32_t*)(pk_buf + 16384u);
                 ctx->scr_depth += 1u;
             }
@@ -24362,6 +24474,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         const bool kw_mac = (((eng->is_macro_bits[0] & ~UINT64_C(1)) | (eng->is_macro_bits[1] & kw1_mask)) != 0u) ||
                             (((eng->is_macro_bits[BUSTER_WF_ASM_KW_ID >> 6] >> (BUSTER_WF_ASM_KW_ID & 63u)) & 1u) != 0u);
 #endif
+        _Alignas(64) uint8_t first[BUSTER_WF_SOA_BUFFER_BYTES];
         WfSoaCtx ctx;
         ctx.eng = eng;
         ctx.p2 = st;
@@ -24373,6 +24486,7 @@ static uint64_t wf_pp_phase2_slow_stop_cold(
         ctx.inv_soff = UINT32_MAX;
         ctx.active_cnt = 0u;
         ctx.active_bloom = 0u;
+        ctx.scr_first = first;
         ctx.scr_base = (uint8_t*)eng->pp_work_out;
         ctx.scr_depth = 0u;
         ctx.saw_float = false;
