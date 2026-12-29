@@ -343,7 +343,7 @@ static void b2x_gen_arith_form(B2xGen* g, const B2xArith* a, const B2xArithForm*
 
 static void b2x_gen_arith_forms(B2xGen* g)
 {
-    for (uint32_t i = 0u; i < (WF_VEC_COUNT - WF_VEC_SHLW) * BUSTER_B2X_COUNT(b2x_vecs); i += 1u)
+    for (uint32_t i = 0u; i < (WF_VEC_QUARTER + 1u - WF_VEC_SHLW) * BUSTER_B2X_COUNT(b2x_vecs); i += 1u)
     {
         B2xArith a;
         if (!b2x_arith(&a, WF_VEC_SHLW + i / BUSTER_B2X_COUNT(b2x_vecs), &b2x_vecs[i % BUSTER_B2X_COUNT(b2x_vecs)]))
@@ -371,7 +371,7 @@ static void b2x_gen_arith_forms(B2xGen* g)
 static void b2x_gen_arith_homes(B2xGen* g)
 {
     static const char letters[3] = { 'a', 'b', 'c' };
-    for (uint32_t i = 0u; i < (WF_VEC_COUNT - WF_VEC_SHLW) * BUSTER_B2X_COUNT(b2x_vecs) * 6u; i += 1u)
+    for (uint32_t i = 0u; i < (WF_VEC_QUARTER + 1u - WF_VEC_SHLW) * BUSTER_B2X_COUNT(b2x_vecs) * 6u; i += 1u)
     {
         const uint32_t k = i / 2u % 3u;
         const bool live = (i & 1u) != 0u;
@@ -536,7 +536,7 @@ static void b2x_gen_random_arith(B2xGen* g, uint32_t n)
             bool there = false;
             while (!there)
             {
-                there = b2x_arith(&a, WF_VEC_SHLW + b2x_pick(g, WF_VEC_COUNT - WF_VEC_SHLW), &v4[at]) && a.what != WF_VEC_PERMB && a.what != WF_VEC_PERM2B &&
+                there = b2x_arith(&a, WF_VEC_SHLW + b2x_pick(g, WF_VEC_QUARTER + 1u - WF_VEC_SHLW), &v4[at]) && a.what != WF_VEC_PERMB && a.what != WF_VEC_PERM2B &&
                         ((a.lanes != B2X_LANES_F32 && a.lanes != B2X_LANES_F64) || b2x_pick(g, 3u) == 0u);
             }
             const uint32_t source = a.from[1] == '1' ? 0u : a.from[1] == '2' ? 1u : 2u;

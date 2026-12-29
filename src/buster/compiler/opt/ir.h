@@ -603,7 +603,10 @@ enum WfOptX86
     X(PERM2D, "perm2.d", PERM2, 4u, 0u, PERM2T_D) \
     X(PERM2Q, "perm2.q", PERM2, 8u, 0u, PERM2T_Q) \
     X(JOIN, "join", JOIN, 0u, 0u, PUT_32) /* PUT_16 for halves of 16 bytes */ \
-    X(QUARTER, "quarter", HALF, 0u, 0u, GET_16)
+    X(QUARTER, "quarter", HALF, 0u, 0u, GET_16) \
+    X(PACKSSWB, "packsswb", PICK, 1u, 0x660063u, NONE) \
+    X(PACKSSDW, "packssdw", PICK, 2u, 0x66006Bu, NONE) \
+    X(PACKUSWB, "packuswb", PICK, 1u, 0x660067u, NONE)
 
 enum WfOptVec
 {

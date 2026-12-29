@@ -3043,6 +3043,18 @@ static __m128i wf_interp_vec(uint32_t word, uint32_t from, __m128i a, __m128i b,
             r = _mm_sra_epi64(a, count);
             s = counted ? _mm_sra_epi64(sa, count) : ones;
             break;
+        case WF_VEC_PACKSSWB:
+            r = _mm_packs_epi16(a, b);
+            s = _mm_packs_epi16(wf_interp_vec_smear(sa, 2u), wf_interp_vec_smear(sb, 2u));
+            break;
+        case WF_VEC_PACKSSDW:
+            r = _mm_packs_epi32(a, b);
+            s = _mm_packs_epi32(wf_interp_vec_smear(sa, 4u), wf_interp_vec_smear(sb, 4u));
+            break;
+        case WF_VEC_PACKUSWB:
+            r = _mm_packus_epi16(a, b);
+            s = _mm_packs_epi16(wf_interp_vec_smear(sa, 2u), wf_interp_vec_smear(sb, 2u));
+            break;
         default: break; // its shape has made it
     }
     *sr = s;
@@ -3454,7 +3466,7 @@ static void wf_interp_vec_bytes(uint32_t word, uint32_t from, uint32_t width, ui
         memcpy(out[0], in[0] + at, bytes);
         memcpy(out[1], in[1] + at, bytes);
     }
-    else if (what >= WF_VEC_SHLW)
+    else if (what >= WF_VEC_SHLW && wf_ir_vec_sse[what] == 0u)
     {
         wf_interp_vec_by_lane(word, from, width, in, out);
     }

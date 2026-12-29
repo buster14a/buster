@@ -229,11 +229,21 @@ static __attribute__((noinline)) void converted(I16* to, const int* from, int si
 static __attribute__((noinline)) void baseline(const void* p, const void* q, int count)
 {
     const I16 a = *(const I16*)p, b = *(const I16*)q;
+    const H16 c = (H16)a, d = (H16)b;
     KEEP(I16, __builtin_ia32_pshufd(a, 0));
     KEEP(I16, __builtin_ia32_pshufd(a, 27));
     KEEP(I16, __builtin_ia32_pshufd(a, (3 << 6) | (1 << 4) | 2));
     KEEP(I16, __builtin_ia32_pshufd(a, 255));
     KEEP(Q16, __builtin_ia32_pmuludq128(a, b));
+    KEEP(C16, __builtin_ia32_packsswb128(c, d));
+    KEEP(C16, __builtin_ia32_packsswb128(d, c));
+    KEEP(C16, __builtin_ia32_packsswb128(c, c));
+    KEEP(H16, __builtin_ia32_packssdw128(a, b));
+    KEEP(H16, __builtin_ia32_packssdw128(b, a));
+    KEEP(H16, __builtin_ia32_packssdw128(a, a));
+    KEEP(C16, __builtin_ia32_packuswb128(c, d));
+    KEEP(C16, __builtin_ia32_packuswb128(d, c));
+    KEEP(C16, __builtin_ia32_packuswb128(c, c));
     KEEP(Q16, __builtin_ia32_psllqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)b, 13));

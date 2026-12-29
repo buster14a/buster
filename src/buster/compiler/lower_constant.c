@@ -1868,6 +1868,9 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_PACKSSWB,
+    WF_CE_BUILTIN_PACKSSDW,
+    WF_CE_BUILTIN_PACKUSWB,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1922,6 +1925,9 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
+    { "ia32_packsswb128", WF_CE_BUILTIN_PACKSSWB, WF_BT_V8HI, WF_BT_V16QI, 2u },
+    { "ia32_packssdw128", WF_CE_BUILTIN_PACKSSDW, WF_BT_V4SI, WF_BT_V8HI, 2u },
+    { "ia32_packuswb128", WF_CE_BUILTIN_PACKUSWB, WF_BT_V8HI, WF_BT_V16QI, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2036,6 +2042,40 @@ static WfConst wf_ce_complex_cold(WfEngine* eng, const WfConst* re, const WfCons
     return r;
 }
 
+// Saturating SSE2 narrowing pack of two 16-byte constant vectors A and B: complete A in the low half, B in the high half (#6865).
+BUSTER_WF_COLD
+static WfConst wf_ce_pack_cold(WfEngine* eng, uint8_t builtin, WfType type, const WfConst* a, const WfConst* b)
+{
+    WfConst r = wf_const_lose(wf_const_known(a) ? *b : *a, type, WF_REASON_OPERANDS);
+    if (wf_const_known(a) && a->kind == WF_CONST_BYTES && wf_const_known(b) && b->kind == WF_CONST_BYTES)
+    {
+        const bool dw = builtin == WF_CE_BUILTIN_PACKSSDW;
+        const bool us = builtin == WF_CE_BUILTIN_PACKUSWB;
+        const uint32_t in_lane = wf_ty_scalar(dw ? 2u : 1u, false);
+        const uint32_t out_lane = wf_ty_scalar(dw ? 1u : 0u, us);
+        const uint32_t half = dw ? 4u : 8u;
+        const int64_t lo = dw ? -32768 : us ? 0 : -128;
+        const int64_t hi = dw ? 32767 : us ? 255 : 127;
+        uint8_t* lanes = NULL;
+        WfConst value = wf_ce_lanes_cold(eng, type.word, &lanes);
+        bool ok = lanes != NULL;
+        for (uint32_t i = 0u; i < 2u * half && ok; i += 1u)
+        {
+            const WfConst src = wf_ce_lane_cold(eng, i < half ? a : b, in_lane, i < half ? i : i - half);
+            ok = wf_const_is_integer(&src);
+            if (ok)
+            {
+                const int64_t v = (int64_t)src.integer;
+                const int64_t clamped = v < lo ? lo : v > hi ? hi : v;
+                const WfConst out = wf_const_integer(clamped, wf_type_of_word(out_lane));
+                wf_ce_put_lane(eng, lanes, out_lane, i, &out);
+            }
+        }
+        r = ok ? value : r;
+    }
+    return r;
+}
+
 // The value of a builtin for the operands a and b, which have their parameters' types; b is a again where there is one.
 BUSTER_WF_COLD
 static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfConst a, WfConst b)
@@ -2050,6 +2090,10 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
     else if (row->builtin == WF_CE_BUILTIN_COMPLEX)
     {
         r = wf_ce_complex_cold(eng, &a, &b);
+    }
+    else if (row->builtin >= WF_CE_BUILTIN_PACKSSWB && row->builtin <= WF_CE_BUILTIN_PACKUSWB)
+    {
+        r = wf_ce_pack_cold(eng, row->builtin, type, &a, &b);
     }
     else if (row->builtin == WF_CE_BUILTIN_SIGNBIT)
     {
@@ -2376,7 +2420,18 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        if (wf_builtin_type_is_vector(row->param))
+        {
+            wf_builtin_check_vector_cold(eng, row->param, x.c.type.word);
+            if (!eng->failed && wf_builtin_is_vector_cold(eng, row->param, x.c.type.word))
+            {
+                x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+            }
+        }
+        else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)
+        {
+            x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {
