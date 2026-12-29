@@ -5782,7 +5782,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         (void)wf_b1_refuse_type(fc, ret_wty);
 
         WfOptSsaBuilder* const ssa = fc->ssa;
-        if (BUSTER_UNLIKELY(nargs > 64u || ssa->call_arg_count + nargs > ssa->call_arg_cap))
+        if (BUSTER_UNLIKELY(nargs > BUSTER_WF_MAX_PARAMS || ssa->call_arg_count + nargs > ssa->call_arg_cap))
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "SSA call_args capacity exceeded");
         }
@@ -5790,7 +5790,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         {
             const uint32_t arg_off = ssa->call_arg_count;
             uint32_t* const dst_args = ssa->call_args + arg_off;
-            uint32_t passed[64]; // the type that says how an aggregate is passed: a vector parameter's own, whatever the argument's
+            uint32_t passed[BUSTER_WF_MAX_PARAMS]; // the type that says how an aggregate is passed: a vector parameter's own, whatever the argument's
             uint32_t signed_args = 0u;
             uint32_t narrow = 0u;
             bool any_agg = false;

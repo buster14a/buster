@@ -33,7 +33,7 @@
 #include <buster/compiler/opt/interp.c>
 
 #define BUSTER_WF_B2I_TAG_STACK UINT64_C(0x0005000000000000) // an address in the machine's stack
-#define BUSTER_WF_B2I_MAX_ARGS 64u
+#define BUSTER_WF_B2I_MAX_ARGS BUSTER_WF_IR_MAX_ARGS
 #define BUSTER_WF_B2I_OUT_CAP 65536u // bytes of one call's arguments in memory
 #define BUSTER_WF_B2I_SPILL_CAP (UINT32_C(4) << 20)
 #define BUSTER_WF_B2I_ARG_REGS 32u // the general and vector registers
@@ -3096,11 +3096,17 @@ static void wf_b2i_vec_op(WfB2iMachine* m, const WfOptPhysMop* pm, uint32_t row)
     else
     {
         // An operation that writes over an operand has that one first. IN has them in the row's order.
+        const bool shift_imm = shape == WF_VEC_SHAPE_SHIFT && (pm->flags & BUSTER_WF_PMOP_F_HAS_IMM) != 0u;
         const bool over = wf_ir_vec_overwrites(what);
         const uint32_t first = over && wf_ir_vec_imm(word) < 3u ? wf_ir_vec_imm(word) : 0u;
         const uint8_t sources[3] = { pm->src0_reg, pm->src1_reg, pm->idx_reg };
         wf_b2i_reg_bytes(m, sources[wf_ir_vec_place(first, 0u)], from, in[0], in[1]);
-        if (two)
+        if (shift_imm)
+        {
+            const uint64_t cnt = wf_ir_vec_imm(word);
+            memcpy(in[2], &cnt, sizeof(cnt));
+        }
+        else if (two)
         {
             const uint32_t lanes = shape == WF_VEC_SHAPE_PACK ? from / wf_ir_vec_lanes[what] : 0u;
             wf_b2i_reg_bytes(m, sources[wf_ir_vec_place(first, 1u)], shape != WF_VEC_SHAPE_PACK ? from : lanes < 8u ? 1u : lanes / 8u, in[2], in[3]);

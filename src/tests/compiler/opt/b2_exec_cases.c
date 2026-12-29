@@ -1791,6 +1791,38 @@ static void b2x_gen_vectors(B2xGen* g)
                     BUSTER_B2X_VECTOR("50", "0", "1") "  %51:v128 = fconst 0x5 0x8000000000000003\n  %60:v128 = vec.bin $a %50, %51 imm $b\n  %61:v128 = vec.bin $a %51, %60 imm $b\n  %62:v128 = vec.bin paddb %61, %50 imm 0\n" BUSTER_B2X_WIDE_OUT("62"), args);
         }
     }
+    for (uint32_t what = WF_VEC_PSLLW; what <= WF_VEC_PSRAD; what += 1u)
+    {
+        // Constant-count SSE2 shifts fold to 66 0F 71/72/73 ib, saturating counts above 255 without wrapping (#6150).
+        const uint32_t bits = 8u * wf_ir_vec_lanes[what];
+        const char* const op = wf_ir_vec_names[what];
+        const char* const counts[9] = {
+            "0x0", "0x1", bits == 16u ? "0xf" : bits == 32u ? "0x1f" : "0x3f",
+            bits == 16u ? "0x10" : bits == 32u ? "0x20" : "0x40",
+            bits == 16u ? "0x11" : bits == 32u ? "0x21" : "0x41",
+            "0xff", "0x100", "0x101", "0x100000003",
+        };
+        for (uint32_t c = 0u; c < 9u; c += 1u)
+        {
+            const char* const* const args = BUSTER_B2X_ARGS(op, counts[c], c == 1u ? "0xdeadbeefcafebabe" : "0x0");
+            b2x_def(g, B2X_ANY, "$a_imm_$b", "i64, i64", "void",
+                    BUSTER_B2X_VECTOR("50", "0", "1") "  %51:v128 = fconst $b $c\n  %60:v128 = vec.bin $a %50, %51 imm 0\n" BUSTER_B2X_WIDE_OUT("60"),
+                    args);
+        }
+        b2x_def(g, B2X_ANY, "$a_imm_live", "i64, i64", "void",
+                BUSTER_B2X_VECTOR("50", "0", "1") "  %51:v128 = fconst 0x3 0x0\n  %60:v128 = vec.bin $a %50, %51 imm 0\n"
+                "  %61:v128 = vec.bin paddd %60, %50 imm 0\n  %62:v128 = vec.bin pxor %61, %51 imm 0\n" BUSTER_B2X_WIDE_OUT("62"),
+                BUSTER_B2X_ARGS(op));
+        b2x_def(g, B2X_ANY, "$a_from_i32", "i64, i64", "void",
+                BUSTER_B2X_VECTOR("50", "0", "1") "  %51:i32 = iconst 7\n  %52:v128 = vec.un from.int %51 imm 0\n"
+                "  %60:v128 = vec.bin $a %50, %52 imm 0\n  %53:i32 = iconst 0xffffffff\n  %54:v128 = vec.un from.int %53 imm 0\n"
+                "  %61:v128 = vec.bin $a %50, %54 imm 0\n  %62:v128 = vec.bin pxor %60, %61 imm 0\n" BUSTER_B2X_WIDE_OUT("62"),
+                BUSTER_B2X_ARGS(op));
+        b2x_def(g, B2X_ANY, "$a_from_i64_hi", "i64, i64", "void",
+                BUSTER_B2X_VECTOR("50", "0", "1") "  %51:i64 = iconst 0x100000003\n  %52:v128 = vec.un from.int %51 imm 0\n"
+                "  %60:v128 = vec.bin $a %50, %52 imm 0\n" BUSTER_B2X_WIDE_OUT("60"),
+                BUSTER_B2X_ARGS(op));
+    }
     for (uint32_t s = 0u; s < BUSTER_B2X_COUNT(shuffles); s += 1u)
     {
         b2x_def(g, B2X_ANY, "pshufd_$a", "i64, i64", "void",

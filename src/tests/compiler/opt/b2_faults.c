@@ -117,6 +117,7 @@ enum B2FaultClass
     B2_FAULT_MATCH_FLOAT_ORDER,
     B2_FAULT_MATCH_WIDE,
     B2_FAULT_MATCH_ROTATE_DIR,
+    B2_FAULT_MATCH_VEC_SHIFT_IMM,
     B2_FAULT_MATCH_FRAME_ALIGN,
     B2_FAULT_MATCH_FRAME_OVERLAP,
     B2_FAULT_MATCH_FRAME_RANGE,
@@ -243,6 +244,7 @@ static const B2FaultRow b2_fault_rows[B2_FAULT_COUNT] = {
     [B2_FAULT_MATCH_FLOAT_ORDER] = { "K-Match: floating operands compared the other way round", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_WIDE] = { "K-Match: another __int128 or long double operation", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_ROTATE_DIR] = { "K-Match: rotate in the opposite direction", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
+    [B2_FAULT_MATCH_VEC_SHIFT_IMM] = { "K-Match: immediate vector shift count off by 1", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_FRAME_ALIGN] = { "K-Match: static alloca depth misaligned in frame map", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_FRAME_OVERLAP] = { "K-Match: static alloca overlaps another in frame map", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
     [B2_FAULT_MATCH_FRAME_RANGE] = { "K-Match: static alloca depth past static_alloca_bytes", WF_B2_K_MATCH, BUSTER_B2_FAULT_BUDGET },
@@ -1597,6 +1599,13 @@ static void b2_fault_vmop(B2Faults* f, uint32_t b, uint32_t k)
     {
         m->aux ^= 1u;
         b2_fault_try(f, B2_FAULT_MATCH_WIDE, b, k, false);
+        *m = m0;
+    }
+    if (op == WF_MOP2_VEC && (m0.flags & BUSTER_WF_VMOP_F_HAS_IMM) != 0u &&
+        wf_ir_vec_shapes[wf_ir_vec_what(m0.aux)] == WF_VEC_SHAPE_SHIFT && b2_fault_take(f, B2_FAULT_MATCH_VEC_SHIFT_IMM))
+    {
+        m->aux = wf_ir_vec_pack(wf_ir_vec_what(m0.aux), wf_ir_vec_imm(m0.aux) ^ 1u);
+        b2_fault_try(f, B2_FAULT_MATCH_VEC_SHIFT_IMM, b, k, false);
         *m = m0;
     }
     if (op == WF_MOP2_JCC && (uint32_t)m0.disp != m0.aux && b2_fault_take(f, B2_FAULT_MATCH_BRANCH))

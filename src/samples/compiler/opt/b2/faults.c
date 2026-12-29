@@ -179,6 +179,17 @@ unsigned long rotates(unsigned int x, unsigned long y, unsigned int n)
     return (unsigned long)c ^ __builtin_rotateright64(d, n);
 }
 
+typedef int v4si __attribute__((vector_size(16)));
+typedef unsigned long long v2du __attribute__((vector_size(16)));
+
+v4si vec_shifts(v4si a, v2du b)
+{
+    v4si l = a << 3;
+    v4si r = a >> 5;
+    v2du q = b >> 7;
+    return l + r + (v4si)q;
+}
+
 // Ranked frame with >= 6 live static locals (> 80 bytes) and a frame-to-frame copy (#6314).
 long ranked_frame(long x, long y)
 {

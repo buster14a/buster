@@ -2528,6 +2528,40 @@ static inline bool wf_b2_soa_is_every_lane(const WfOptSoAFunc* sf, uint32_t v, u
     return v < sf->inst_count && sf->op[v] == WF_IR_OP_ICONST && (~sf->imm_u64[v] & (UINT64_MAX >> (64u - lanes))) == 0u;
 }
 
+// Whether V is a constant vector shift count (fconst or vec.un from.int of iconst), returning its low 64 bits.
+static BUSTER_B2_COLD bool wf_b2_soa_vec_shift_const(const WfOptSoAFunc* sf, uint32_t v, uint64_t* cnt, bool* from_int)
+{
+    bool ok = false;
+    uint64_t val = 0u;
+    bool via_int = false;
+    if (v < sf->inst_count)
+    {
+        const uint8_t op = sf->op[v];
+        if (op == WF_IR_OP_FCONST)
+        {
+            const uint32_t idx = wf_ir_aux_lo(sf->imm_u64[v]);
+            if (idx < sf->base_fn->const_pool_count)
+            {
+                val = sf->base_fn->const_pool[idx].lo;
+                ok = true;
+            }
+        }
+        else if (op == WF_IR_OP_VEC_UN && wf_ir_vec_what(wf_ir_aux_lo(sf->imm_u64[v])) == WF_VEC_FROM_INT)
+        {
+            const uint32_t k = sf->op0[v];
+            if (k < sf->inst_count && sf->op[k] == WF_IR_OP_ICONST)
+            {
+                val = sf->ty[k] == WF_IR_TY_I32 ? (uint32_t)sf->imm_u64[k] : sf->imm_u64[k];
+                via_int = true;
+                ok = true;
+            }
+        }
+    }
+    *cnt = val;
+    *from_int = via_int;
+    return ok;
+}
+
 // One fewer use of C, since an instruction doesn't need it.
 static BUSTER_B2_COLD void wf_b2_soa_leave_out(const WfB2SoaCtx* ctx, uint8_t* folded, uint64_t* match_bits, uint32_t c)
 {
@@ -2963,6 +2997,22 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_rare(const WfOptSoAFunc* sf, con
                 wf_b2_soa_leave_out(ctx, folded, match_bits, s2);
                 s2 = ni;
             }
+            if (op == WF_IR_OP_VEC_BIN && w == 16u && wf_ir_vec_shapes[what] == WF_VEC_SHAPE_SHIFT)
+            {
+                uint64_t cnt = 0u;
+                bool from_int = false;
+                if (wf_b2_soa_vec_shift_const(sf, s1, &cnt, &from_int))
+                {
+                    if (from_int && ctx->use_cnt[s1] == 1u)
+                    {
+                        wf_b2_soa_leave_out(ctx, folded, match_bits, sf->op0[s1]);
+                    }
+                    wf_b2_soa_leave_out(ctx, folded, match_bits, s1);
+                    s1 = ni;
+                    fl |= BUSTER_WF_VMOP_F_HAS_IMM;
+                    ma = wf_ir_vec_pack(what, cnt > 255u ? 255u : (uint32_t)cnt);
+                }
+            }
         }
         else if (op >= WF_IR_OP_VA_START && op <= WF_IR_OP_VA_END)
         {
@@ -3212,8 +3262,8 @@ static BUSTER_B2_COLD WfOptMop* wf_b2_soa_match_call_abi(const WfOptSoAFunc* sf,
     const bool lands = returns_agg && ctx->has_any_alloca && ctx->alloca_off[i] != 0u; // in the variable that takes it
     const int32_t result = lands ? -(int32_t)ctx->alloca_off[i] : returns_agg ? wf_b2_soa_frame_object(frame_off, ret_size) : 0;
     next += returns_agg ? 1 : 0;
-    WfOptMop regs[80];
-    WfOptMop stack[72];
+    WfOptMop regs[24]; // six general and eight vector registers, each written from the entry behind it
+    WfOptMop stack[BUSTER_WF_IR_MAX_ARGS + 8u];
     uint32_t nregs = 0u;
     uint32_t nstack = 0u;
     uint32_t gprs = 0u;
