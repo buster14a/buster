@@ -4760,87 +4760,138 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_block_homes(
     const uint32_t body_cnt = (uint32_t)(term_m - cur_m);
     const uint32_t total_cnt = (uint32_t)(end_m - cur_m);
 
-    for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
-    {
-        const uint32_t hwi = blk->hw_off + k;
-        if (ctx->hw_live[hwi] != 0u)
-        {
-            const WfOptHomeWrite hw = fn->home_writes[hwi];
-            home_last_read[hw.home] = 0u;
-            if (hw.val < ni)
-            {
-                def_vmop[hw.val] = UINT32_MAX;
-            }
-        }
-    }
-    for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
-    {
-        const uint32_t hwi = blk->hw_off + k;
-        if (ctx->hw_live[hwi] != 0u)
-        {
-            const uint32_t sv = fn->home_writes[hwi].val;
-            if (sv >= ni && sv < home_end && hw_written_bb[sv - ni] != 0u)
-            {
-                home_last_read[sv - ni] = UINT32_MAX;
-            }
-        }
-    }
-
+    bool reader = false;
     uint32_t last_call_idx = 0u;
     uint32_t term_hv = UINT32_MAX;
-    for (uint32_t idx = 0u; idx < total_cnt; idx += 1u)
+    if (blk->hw_count == 1u)
     {
-        const WfOptMop* const m = cur_m + idx;
-        if (idx < body_cnt)
+        const WfOptHomeWrite hw = fn->home_writes[blk->hw_off];
+        const uint32_t hv = hw.home + ni;
+        // A definition takes its home only after the last read and last call.
+        // Look back to the first of those three events. Bit zero is its definition,
+        // bits 1..3 the sources. A read by the definition itself goes to the ordinary
+        // tie check. Remember any reader that will need the new name.
+        _Static_assert(offsetof(WfOptMop, v_src0) == offsetof(WfOptMop, v_dst) + 4u &&
+                       offsetof(WfOptMop, v_src1) == offsetof(WfOptMop, v_dst) + 8u &&
+                       offsetof(WfOptMop, v_src2) == offsetof(WfOptMop, v_dst) + 12u,
+                       "K5 loads v_dst..v_src2 as one 128-bit vector");
+        const __m128i events = _mm_setr_epi32((int)hw.val, (int)hv, (int)hv, (int)hv);
+        const __m128i value = _mm_set1_epi32((int)hw.val);
+        uint32_t last = 0u;
+        uint32_t def = UINT32_MAX;
+        uint32_t users = 0u;
+        for (const WfOptMop* m = term_m; m < end_m; m += 1)
         {
-            if (m->v_dst < ni)
+            const __m128i operands = _mm_loadu_si128((const __m128i*)&m->v_dst);
+            term_hv = (_mm_cmpeq_epi32_mask(operands, events) & 14u) != 0u ? hv : term_hv;
+            users |= _mm_cmpeq_epi32_mask(operands, value);
+        }
+        if (term_hv == UINT32_MAX && hw.val < ni && ctx->inst_bb[hw.val] == b)
+        {
+            for (uint32_t end = body_cnt; end != 0u; end -= 1u)
             {
-                def_vmop[m->v_dst] = idx;
-            }
-            // wf_b2_soa_over_calls relies on this: no home is written in front of a call in its block.
-            if ((wf_b2_soa_mop_info[m->op].haz & 0xFFFFu) != 0u)
-            {
-                last_call_idx = idx;
+                const WfOptMop* const m = cur_m + end - 1u;
+                const __m128i operands = _mm_loadu_si128((const __m128i*)&m->v_dst);
+                const uint32_t hit = _mm_cmpeq_epi32_mask(operands, events);
+                users |= _mm_cmpeq_epi32_mask(operands, value);
+                if ((hit | (wf_b2_soa_mop_info[m->op].haz & 0xFFFFu)) != 0u)
+                {
+                    def = (hit & 1u) != 0u ? end - 1u : UINT32_MAX;
+                    last = (hit & 14u) != 0u ? end : 0u;
+                    break;
+                }
             }
         }
-        const uint32_t s0 = m->v_src0;
-        const uint32_t s1 = m->v_src1;
-        const uint32_t s2 = m->v_src2;
-        if (s0 >= ni && s0 < home_end && hw_written_bb[s0 - ni] != 0u)
+        reader = (users & 14u) != 0u;
+        home_last_read[hw.home] = last;
+        if (hw.val < ni)
         {
-            if (home_last_read[s0 - ni] < idx + 1u)
+            def_vmop[hw.val] = def;
+        }
+    }
+    else
+    {
+        for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
+        {
+            const uint32_t hwi = blk->hw_off + k;
+            if (ctx->hw_live[hwi] != 0u)
             {
-                home_last_read[s0 - ni] = idx + 1u;
-            }
-            if (idx >= body_cnt)
-            {
-                term_hv = s0;
+                const WfOptHomeWrite hw = fn->home_writes[hwi];
+                home_last_read[hw.home] = 0u;
+                if (hw.val < ni)
+                {
+                    def_vmop[hw.val] = UINT32_MAX;
+                }
             }
         }
-        if (s1 >= ni && s1 < home_end && hw_written_bb[s1 - ni] != 0u)
+        for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
         {
-            if (home_last_read[s1 - ni] < idx + 1u)
+            const uint32_t hwi = blk->hw_off + k;
+            if (ctx->hw_live[hwi] != 0u)
             {
-                home_last_read[s1 - ni] = idx + 1u;
-            }
-            if (idx >= body_cnt)
-            {
-                term_hv = s1;
+                const uint32_t sv = fn->home_writes[hwi].val;
+                if (sv >= ni && sv < home_end && hw_written_bb[sv - ni] != 0u)
+                {
+                    home_last_read[sv - ni] = UINT32_MAX;
+                }
             }
         }
-        if (s2 >= ni && s2 < home_end && hw_written_bb[s2 - ni] != 0u)
+
+        for (uint32_t idx = 0u; idx < total_cnt; idx += 1u)
         {
-            if (home_last_read[s2 - ni] < idx + 1u)
+            const WfOptMop* const m = cur_m + idx;
+            if (idx < body_cnt)
             {
-                home_last_read[s2 - ni] = idx + 1u;
+                if (m->v_dst < ni)
+                {
+                    def_vmop[m->v_dst] = idx;
+                }
+                // wf_b2_soa_over_calls relies on this: no home is written in front of a call in its block.
+                if ((wf_b2_soa_mop_info[m->op].haz & 0xFFFFu) != 0u)
+                {
+                    last_call_idx = idx;
+                }
             }
-            if (idx >= body_cnt)
+            const uint32_t s0 = m->v_src0;
+            const uint32_t s1 = m->v_src1;
+            const uint32_t s2 = m->v_src2;
+            if (s0 >= ni && s0 < home_end && hw_written_bb[s0 - ni] != 0u)
             {
-                term_hv = s2;
+                if (home_last_read[s0 - ni] < idx + 1u)
+                {
+                    home_last_read[s0 - ni] = idx + 1u;
+                }
+                if (idx >= body_cnt)
+                {
+                    term_hv = s0;
+                }
+            }
+            if (s1 >= ni && s1 < home_end && hw_written_bb[s1 - ni] != 0u)
+            {
+                if (home_last_read[s1 - ni] < idx + 1u)
+                {
+                    home_last_read[s1 - ni] = idx + 1u;
+                }
+                if (idx >= body_cnt)
+                {
+                    term_hv = s1;
+                }
+            }
+            if (s2 >= ni && s2 < home_end && hw_written_bb[s2 - ni] != 0u)
+            {
+                if (home_last_read[s2 - ni] < idx + 1u)
+                {
+                    home_last_read[s2 - ni] = idx + 1u;
+                }
+                if (idx >= body_cnt)
+                {
+                    term_hv = s2;
+                }
             }
         }
     }
 
+    uint32_t remap = total_cnt;
     uint32_t ncoal = 0u;
     uint32_t n_mov = 0u;
     for (uint32_t k = 0u; k < blk->hw_count; k += 1u)
@@ -4887,6 +4938,10 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_block_homes(
                     }
                     if (!conflict)
                     {
+                        if ((blk->hw_count != 1u || reader) && didx < remap)
+                        {
+                            remap = didx + 1u;
+                        }
                         dm->v_dst = hv;
                         coal_alias[val] = hv;
                         coal_list[ncoal] = val;
@@ -4904,9 +4959,9 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_block_homes(
         }
     }
 
-    if (ncoal > 0u)
+    if (remap < total_cnt)
     {
-        for (uint32_t idx = 0u; idx < total_cnt; idx += 1u)
+        for (uint32_t idx = remap; idx < total_cnt; idx += 1u)
         {
             WfOptMop* const m = cur_m + idx;
             if (m->v_src0 < ni && coal_alias[m->v_src0] != UINT32_MAX)
