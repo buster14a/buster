@@ -87,7 +87,7 @@
 #define BUSTER_WF_VFS_POPULATE_STEP 65536u
 
 // Opt-in intra-page hot-section placement knob (#5237): 0 (default) leaves production binaries bit-for-bit identical
-// with 4096-byte-aligned hot section heads. A positive plain integer N shifts .text.wf_hot_be, .text.wf_hot_enc and
+// with 4096-byte-aligned hot section heads. A positive plain integer N shifts .text.wf_hot_be*, .text.wf_hot_enc and
 // .text.wf_hot_fe within their 4 KiB pages: module-level asm anchors each section at 4096 and emits (N & ~63) bytes
 // of 0xcc padding before any hot function while head alignment drops to 64, and when (N & 63) != 0 each hot function
 // takes (N & 63) pre-entry NOPs so non-64-byte shifts (16, 32, 48, 1040, ...) also vary addr[5:0] without collapsing
@@ -113,9 +113,13 @@
 #define BUSTER_WF_HOT_PAD_SPACE ""
 #endif
 __asm__(
-    ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
+    ".pushsection .text.wf_hot_be_head,\"ax\",@progbits\n"
     ".balign 4096\n"
     BUSTER_WF_HOT_PAD_SPACE
+    ".popsection\n"
+    ".pushsection .text.wf_hot_be_walk,\"ax\",@progbits\n"
+    ".popsection\n"
+    ".pushsection .text.wf_hot_be,\"ax\",@progbits\n"
     ".popsection\n"
     ".pushsection .text.wf_hot_enc,\"ax\",@progbits\n"
     ".balign 4096\n"
@@ -185,7 +189,10 @@ __asm__(
 #endif
 #define BUSTER_WF_HOT_FE __attribute__((noinline, aligned(64), section(".text.wf_hot_fe"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_BE __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
-#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
+// wf_lower_function and then its walk stand in front of the rest, in sections of their own (lower.c has their order). The compiler puts the
+// functions of one section in the order of its call graph's cycles, and a new call can make the page-aligned one the last.
+#define BUSTER_WF_HOT_BE_HEAD __attribute__((noinline, minsize, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_be_head"))) BUSTER_WF_HOT_SUBLINE
+#define BUSTER_WF_HOT_BE_WALK __attribute__((noinline, minsize, aligned(64), section(".text.wf_hot_be_walk"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_HOT_ENC __attribute__((noinline, aligned(BUSTER_WF_HOT_HEAD_ALIGN), section(".text.wf_hot_enc"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM_BE_HEAD __attribute__((noinline, aligned(4096), section(".text.wf_warm_be")))
 
@@ -2093,6 +2100,7 @@ struct WfConstTables
     _Alignas(4096) uint32_t const_not_null[BUSTER_WF_MAX_CONST_NOT_NULL]; // the names whose address a constant took for one that isn't null (#6163)
     _Alignas(4096) WfUndo const_aside[BUSTER_WF_MAX_UNDO]; // the bindings that came after an object, while its initializer is read
     _Alignas(4096) WfTagUndo const_aside_tags[BUSTER_WF_MAX_TAG_UNDO];
+    _Alignas(4096) uint32_t const_aside_at[BUSTER_WF_MAX_UNDO]; // undo_at of const_aside
 };
 
 // An object at file scope that the end of the unit may have to place again (wf_place_late_objects_cold).
@@ -3854,6 +3862,8 @@ struct WfEngine
     uint32_t pre_skip;
     uint32_t eof_unconsumed;
     bool pp_dyn_unit_bound;
+    time_t pp_unit_time;
+    bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     bool pre_pool_off;
@@ -4186,6 +4196,8 @@ struct WfEngine
     uint32_t const_wanted[16]; // const_locals that the initializer being evaluated needs, from 0 on
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression
+    bool const_undecided;      // a __builtin_constant_p that counts was 0, which an optimizer could still find to be 1
+    uint8_t const_asking;      // the calls of __builtin_constant_p around the operand that is being read apart (wf_ce_asks_apart_cold)
     bool const_locals_wait;    // one of const_locals may still have to be
     bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
     bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps

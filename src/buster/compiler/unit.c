@@ -2076,16 +2076,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
             uint64_t* const restrict idb = eng->is_defined_bits;
             if (old_mac_cnt >= m_start)
             {
+                // Each macro has an identifier. No identifier is 0, whose entries stay 0.
+                _Static_assert((BUSTER_WF_MAX_IDENTS & (BUSTER_WF_MAX_IDENTS - 1u)) == 0u, "a mask keeps an identifier in range");
                 WfMacFast* const restrict mfid = eng->mac_fast_id;
                 if (BUSTER_UNLIKELY(need_imv))
                 {
                     for (uint32_t m = m_start; m <= old_mac_cnt; m += 1u)
                     {
-                        const uint32_t mid_id = mac_ids[m];
-                        if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
-                        {
-                            continue;
-                        }
+                        const uint32_t mid_id = mac_ids[m] & (BUSTER_WF_MAX_IDENTS - 1u);
                         moi[mid_id] = 0u;
                         imv[mid_id] = 0u;
                         memset(&mfid[mid_id], 0, sizeof(WfMacFast));
@@ -2095,11 +2093,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
                 {
                     for (uint32_t m = m_start; m <= old_mac_cnt; m += 1u)
                     {
-                        const uint32_t mid_id = mac_ids[m];
-                        if (mid_id == 0u || mid_id >= BUSTER_WF_MAX_IDENTS)
-                        {
-                            continue;
-                        }
+                        const uint32_t mid_id = mac_ids[m] & (BUSTER_WF_MAX_IDENTS - 1u);
                         moi[mid_id] = 0u;
                         memset(&mfid[mid_id], 0, sizeof(WfMacFast));
                     }
@@ -3934,6 +3928,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->pp_has_unit_time = false;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -4585,6 +4580,8 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_has_line_macros = fe->pp_has_line_macros;
     eng->pp_has_split_parens = eng->pp_has_split_parens || fe->pp_has_split_parens;
     eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
+    eng->pp_unit_time = fe->pp_unit_time;
+    eng->pp_has_unit_time = fe->pp_has_unit_time;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
     eng->inc_depth = fe->inc_depth;
     eng->lex_pos = fe->lex_pos;

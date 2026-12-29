@@ -482,6 +482,7 @@ static const uint8_t wf_param_words_of_kind[128] __attribute__((aligned(64))) = 
     [WF_TOK_KW_BOOL] = BUSTER_WF_PW_TYPE,
     [WF_TOK_KW_FLOAT] = BUSTER_WF_PW_TYPE,
     [WF_TOK_KW_DOUBLE] = BUSTER_WF_PW_TYPE,
+    [WF_TOK_KW_COMPLEX] = BUSTER_WF_PW_TYPE,
     [WF_TOK_KW_CONST] = BUSTER_WF_PW_OTHER,
     [WF_TOK_KW_VOLATILE] = BUSTER_WF_PW_OTHER,
     [WF_TOK_COMMA] = BUSTER_WF_PW_STOP,
@@ -729,9 +730,6 @@ static inline __attribute__((always_inline)) bool wf_fn_result_is_same(const WfE
            !((flags & 1u) != 0u && wf_bind_fn_needs_extdef(known));
 }
 
-// With wf_lower_tile's flags: the tokens of the parameters are the same, and there are tags among them.
-#define BUSTER_WF_FN_ALIKE_TAGS UINT32_C(0x80000000)
-
 // The function whose list opens at p is declared once that is read (wf_declare_read_fn_cold).
 static inline WfFnAgain wf_declare_fn_later(WfEngine* eng, uint32_t p)
 {
@@ -749,27 +747,18 @@ static WfFnAgain wf_declare_fn_by_types_cold(WfEngine* eng, uint32_t id, uint32_
     const WfBind known = eng->binds[id];
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    const bool waits = eng->fn_proto_idx[id] != 0u;
     // An old-style definition, which starts with a name that is no type, can only be compared once its parameters are read. So is any other
     // definition, since its list is read anyway, but for an inline function's.
     const bool old_style = kinds[d.at] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[d.at]]) != WF_SYM_TYPEDEF;
     const bool is_inline = (flags & 4u) != 0u || wf_bind_fn_is_static_inline(known);
     const bool later = wf_bind_sym_kind(known) == WF_SYM_FUNC && (old_style || (d.defines && !is_inline && d.count > 1u));
-    if ((flags & BUSTER_WF_FN_ALIKE_TAGS) != 0u && !wf_params_declare_tag(eng, kinds + d.at, datas + d.at, d.count))
-    {
-        again = WF_FN_SAME;
-    }
-    else if (later)
+    if (later)
     {
         if (!old_style)
         {
             wf_materialize_fn_proto_cold(eng, id);
         }
         again = wf_declare_fn_later(eng, p);
-    }
-    else if (!waits && d.count == 1u && kinds[d.at] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known) && wf_fn_result_is_same(eng, id, known, result, flags))
-    {
-        again = WF_FN_SAME;
     }
     else
     {
@@ -807,7 +796,10 @@ static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t re
     }
     else if (BUSTER_UNLIKELY(alike != WF_ALIKE))
     {
-        again = wf_declare_fn_by_types_cold(eng, id, result, p, flags | (alike == WF_ALIKE_TAGS ? BUSTER_WF_FN_ALIKE_TAGS : 0u));
+        // `(void)` twice, or the same words, whose tags have been declared.
+        const bool same = alike == WF_ALIKE_TAGS ? !wf_params_declare_tag(eng, eng->tile->kind + list, eng->tile->data + list, count)
+                                                 : (waits | differs) == 0u && count == 1u && eng->tile->kind[list] == WF_TOK_KW_VOID && wf_bind_fn_takes_none(known);
+        again = same ? WF_FN_SAME : wf_declare_fn_by_types_cold(eng, id, result, p, flags);
     }
     return again;
 }
