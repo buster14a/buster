@@ -207,46 +207,93 @@ static inline WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars
     return BUSTER_LIKELY(one) ? wf_type_pointer_to(eng, t) : stars.count == 0u ? t : wf_type_behind_stars_cold(eng, t, stars);
 }
 
-// Temporarily restores file-scope bindings and tags while parsing a deferred file-scope declaration from inside a
-// function body; saved_locals has one WfBind per active bind undo entry, and tag slots after those.
+// Restores the file's bindings and tags for a declaration of the file that is read from inside of a function, or of another such declaration.
+// The logs are empty then, since a parameter list in it declares names, too, and so the rows go aside. Without room for them the unit fails,
+// and everything stays as it is.
 BUSTER_WF_PRESERVE_COLD
-static void wf_undo_suspend_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo, WfBind* saved_locals)
+static WfHiddenScopes wf_hide_scopes_cold(WfEngine* eng)
 {
-    for (int t = (int)saved_tag_undo - 1; t >= 0; t -= 1)
+    const uint32_t names = eng->hidden_name_count;
+    const uint32_t tags = eng->hidden_tag_count;
+    WfHiddenScopes was = {
+        .names = eng->undo_count,
+        .tags = eng->tag_undo_count,
+    };
+    if (names + was.names > BUSTER_WF_MAX_HIDDEN || tags + was.tags > BUSTER_WF_MAX_HIDDEN)
     {
-        const uint32_t tid = eng->tag_undo[t].ident_id;
-        saved_locals[BUSTER_WF_MAX_UNDO + (uint32_t)t] = (WfBind)eng->tag_struct_id[tid];
-        eng->tag_struct_id[tid] = eng->tag_undo[t].prev;
+        wf_fail_cold(eng, "too many names are hidden by declarations that need each other");
+        was = (WfHiddenScopes){ .no_room = true };
     }
-    for (int u = (int)saved_undo - 1; u >= 0; u -= 1)
+    for (uint32_t t = was.tags; t > 0u; t -= 1u)
     {
-        const uint32_t uid = eng->undo[u].ident_id;
-        saved_locals[u] = eng->binds[uid];
-        eng->binds[uid] = eng->undo[u].prev;
-        wf_undo_swap_ex(eng, &eng->undo[u]);
+        WfTagUndo row = eng->tag_undo[t - 1u];
+        const uint32_t outer = row.prev;
+        row.prev = eng->tag_struct_id[row.ident_id];
+        eng->tag_struct_id[row.ident_id] = outer;
+        eng->hidden_tags[tags + t - 1u] = row;
     }
-    eng->undo_count = 0u;
-    eng->tag_undo_count = 0u;
+    for (uint32_t u = was.names; u > 0u; u -= 1u)
+    {
+        WfUndo row = eng->undo[u - 1u];
+        const WfBind outer = row.prev;
+        row.prev = eng->binds[row.ident_id];
+        eng->binds[row.ident_id] = outer;
+        wf_undo_swap_ex(eng, &row);
+        eng->hidden_names[names + u - 1u] = row;
+    }
+    eng->hidden_name_count = names + was.names;
+    eng->hidden_tag_count = tags + was.tags;
+    eng->undo_count -= was.names;
+    eng->tag_undo_count = (uint16_t)(eng->tag_undo_count - was.tags);
+    return was;
 }
 
-BUSTER_WF_PRESERVE_COLD
-static void wf_undo_resume_scopes(WfEngine* eng, uint32_t saved_undo, uint32_t saved_tag_undo, const WfBind* saved_locals)
+static inline WfHiddenScopes wf_hide_scopes(WfEngine* eng)
 {
-    for (uint32_t t = 0u; t < saved_tag_undo; t += 1u)
+    WfHiddenScopes was = { 0 };
+    if (BUSTER_UNLIKELY((eng->undo_count | eng->tag_undo_count) != 0u))
     {
-        const uint32_t tid = eng->tag_undo[t].ident_id;
-        eng->tag_undo[t].prev = eng->tag_struct_id[tid];
-        eng->tag_struct_id[tid] = (uint32_t)saved_locals[BUSTER_WF_MAX_UNDO + t];
+        was = wf_hide_scopes_cold(eng);
     }
-    for (uint32_t u = 0u; u < saved_undo; u += 1u)
+    return was;
+}
+
+// Takes wf_hide_scopes back, which returned WAS.
+BUSTER_WF_PRESERVE_COLD
+static void wf_show_scopes_cold(WfEngine* eng, WfHiddenScopes was)
+{
+    const uint32_t names = eng->hidden_name_count - was.names;
+    const uint32_t tags = eng->hidden_tag_count - was.tags;
+    wf_forget_names_cold(eng, 0u, 0u); // of a declaration that wasn't read to its end
+    for (uint32_t t = 0u; t < was.tags; t += 1u)
     {
-        const uint32_t uid = eng->undo[u].ident_id;
-        eng->undo[u].prev = eng->binds[uid];
-        eng->binds[uid] = saved_locals[u];
-        wf_undo_swap_ex(eng, &eng->undo[u]);
+        WfTagUndo row = eng->hidden_tags[tags + t];
+        const uint32_t here = row.prev;
+        row.prev = eng->tag_struct_id[row.ident_id];
+        eng->tag_struct_id[row.ident_id] = here;
+        eng->tag_undo[t] = row;
     }
-    eng->undo_count = saved_undo;
-    eng->tag_undo_count = (uint16_t)saved_tag_undo;
+    for (uint32_t u = 0u; u < was.names; u += 1u)
+    {
+        WfUndo row = eng->hidden_names[names + u];
+        const WfBind here = row.prev;
+        row.prev = eng->binds[row.ident_id];
+        eng->binds[row.ident_id] = here;
+        wf_undo_swap_ex(eng, &row);
+        eng->undo[u] = row;
+    }
+    eng->hidden_name_count = names;
+    eng->hidden_tag_count = tags;
+    eng->undo_count = was.names;
+    eng->tag_undo_count = (uint16_t)was.tags;
+}
+
+static inline void wf_show_scopes(WfEngine* eng, WfHiddenScopes was)
+{
+    if (BUSTER_UNLIKELY((was.names | was.tags) != 0u))
+    {
+        wf_show_scopes_cold(eng, was);
+    }
 }
 
 // Creates a fresh empty struct/union id, refusing past the table capacity.
@@ -6582,7 +6629,9 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
 #if BUSTER_WF_OPT
     parse = parse && !wf_struct_is_late(eng, sid); // the names in it may be declared later, too
 #endif
-    if (parse)
+    // Inside of a function's body the file's names and tags are the ones that count.
+    const WfHiddenScopes hidden = parse ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (parse && !hidden.no_room)
     {
         const uintptr_t stack_used = stack_now < eng->stack_base ? eng->stack_base - stack_now : 0u;
         if (BUSTER_UNLIKELY(stack_used > eng->stack_room && !wf_stack_room_cold(eng, stack_used)))
@@ -6596,14 +6645,6 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->structs[sid].lazy_flags &= (uint8_t)~BUSTER_WF_STRUCT_LAZY;
         const WfLazyStruct ls = eng->lazy_structs[sid];
 
-        // If materialized from inside a function body, temporarily expose file-scope typedefs and tags.
-        const uint32_t saved_undo = eng->undo_count;
-        const uint32_t saved_tag_undo = eng->tag_undo_count;
-        WfBind* const saved_locals = eng->lazy_saved_locals;
-        if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
-        {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-        }
         const uint16_t prev_local_scope = eng->local_scope_depth;
         WfTile* const prev_tile = eng->tile;
         const uint8_t prev_pack = eng->pragma_pack;
@@ -6635,10 +6676,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
         eng->lazy_tile_used = prev_lused;
 
         eng->local_scope_depth = prev_local_scope;
-        if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
-        {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-        }
+        wf_show_scopes(eng, hidden);
     }
 }
 
@@ -35017,20 +35055,14 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 {
     const uint16_t pidx = eng->fn_proto_idx[name_id];
-    if (pidx != 0u)
+    const WfHiddenScopes hidden = pidx != 0u ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
+    if (pidx != 0u && !hidden.no_room)
     {
         wf_set_fn_proto_idx(eng, name_id, 0u);
         const WfLazyProto lp = eng->lazy_protos[pidx];
         const uint32_t prev_proto = eng->late_proto;
         eng->late_proto = pidx;
 
-        const uint32_t saved_undo = eng->undo_count;
-        const uint32_t saved_tag_undo = eng->tag_undo_count;
-        WfBind* const saved_locals = eng->lazy_saved_locals;
-        if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
-        {
-            wf_undo_suspend_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-        }
         const uint16_t prev_local_scope = eng->local_scope_depth;
         eng->local_scope_depth = 0u;
 
@@ -35073,10 +35105,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
         eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
         eng->local_scope_depth = prev_local_scope;
 
-        if (BUSTER_UNLIKELY(saved_undo > 0u || saved_tag_undo > 0u))
-        {
-            wf_undo_resume_scopes(eng, saved_undo, saved_tag_undo, saved_locals);
-        }
+        wf_show_scopes(eng, hidden);
 
         wf_bind_fn_proto_params_cold(eng, name_id, lp.ret_type, &pr);
         eng->late_proto = prev_proto;

@@ -1112,6 +1112,7 @@ speed/generated-programs
 - drawn.yml draw-1: Run the wavefront gates
 - drawn.yml draw-1: Run the wavefront gates under MemorySanitizer
 - drawn.yml draw-1: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
+- 9700x.yml prepare-early
 - 9700x.yml prepare-hosted-tools
 - 9700x.yml test
 - 9700x.yml fuzz
