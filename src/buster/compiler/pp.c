@@ -16871,11 +16871,15 @@ static inline __attribute__((always_inline)) bool wf_ifx_plain_name(const WfEngi
 
 // Match the scalar cases of wf_ifx_expand, including integer-valued lazy
 // definitions. A missing name has value zero unless it denotes a builtin.
-// The caller has already checked that dependency recording is inactive.
+// A header that is recorded notes the name.
 static inline __attribute__((always_inline)) bool wf_ifx_one(
     WfEngine* eng, uint32_t hidden, uint32_t id, int64_t* value)
 {
     bool ok = id == 0u || wf_ifx_plain_name(eng, id);
+    if (BUSTER_UNLIKELY(id != 0u && wf_pp_if_notes_names(eng)))
+    {
+        wf_pp_if_note_name_cold(eng, wf_ident_ptr(eng, id), (uint32_t)eng->ident_str_len[id], id);
+    }
     if (ok)
     {
         const uint32_t other = id != 0u && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u ? wf_mid_of(eng, id) : 0u;
@@ -16914,7 +16918,7 @@ static bool wf_ifx_join(
     const uint32_t n = m->tok_count;
     bool ok = (m->flags & (BUSTER_WF_MAC_VARIADIC | BUSTER_WF_MAC_GNU_VA)) == 0u &&
               n >= 3u && n <= 31u && (n & 1u) != 0u && na <= 16u &&
-              wf_ifx_plain_name(eng, id) && !wf_pp_if_notes_names(eng);
+              wf_ifx_plain_name(eng, id);
     uint32_t starts[16];
     uint32_t lens[16];
     uint32_t p = at + 1u;
@@ -16969,7 +16973,7 @@ static bool wf_ifx_join(
     {
         _mm512_storeu_si512(name + len, _mm512_setzero_si512());
         uint32_t hash = 0u;
-        const uint32_t result = wf_lookup_ident_claim(eng, name, len, &hash);
+        const uint32_t result = wf_pp_if_notes_names(eng) ? wf_pp_if_lookup(eng, name, len) : wf_lookup_ident_claim(eng, name, len, &hash);
         ok = wf_ifx_one(eng, mid, result, out);
         if (ok)
         {
@@ -17209,7 +17213,7 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
                 end = j;
             }
 #if !BUSTER_WF_CXX
-            else if (!wf_pp_if_notes_names(eng) && wf_ifx_one(eng, 0u, id, out_val))
+            else if (wf_ifx_one(eng, 0u, id, out_val))
             {
                 *io_i = end;
                 direct = true;
@@ -17231,10 +17235,9 @@ static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t
 #if !BUSTER_WF_CXX
     if (eng->has_defines)
     {
-        // A header that is recorded notes each name that decides (wf_pp_if_note_name_cold): of a macro's text, the general reader does that.
-        const bool notes = wf_pp_if_notes_names(eng);
+        // A header that is recorded notes each name that decides, the macro's here.
         uint32_t hash = 0u;
-        const uint32_t id = notes ? wf_pp_if_lookup(eng, s + at, len) : wf_lookup_ident_claim(eng, s + at, len, &hash);
+        const uint32_t id = wf_pp_if_notes_names(eng) ? wf_pp_if_lookup(eng, s + at, len) : wf_lookup_ident_claim(eng, s + at, len, &hash);
         const uint32_t mid = id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u ? wf_mid_of(eng, id) : 0u;
         const WfIfCall* const call = mid != 0u ? wf_pp_if_call_of(eng, mid, id) : NULL;
         const uint32_t query = call == NULL ? wf_if_query(s + at, len) : (call->how == WF_IF_CALL_QUERY ? call->query : UINT32_MAX);
@@ -17242,11 +17245,11 @@ static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t
         {
             result = wf_pp_if_query_answer(eng, query, s, open, n, counts, out);
         }
-        else if (call != NULL && call->how == WF_IF_CALL_NUMBERS && !notes)
+        else if (call != NULL && call->how == WF_IF_CALL_NUMBERS)
         {
             result = wf_pp_if_numbers(eng, call, s, open, n, counts, out);
         }
-        else if (call != NULL && call->how == WF_IF_CALL_NAME && counts && !notes)
+        else if (call != NULL && call->how == WF_IF_CALL_NAME && counts)
         {
             result = wf_ifx_join(eng, mid, id, s, open, n, &result, out) ? result : 0u;
         }

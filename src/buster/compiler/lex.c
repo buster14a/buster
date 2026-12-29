@@ -5697,13 +5697,13 @@ static bool wf_if_tree(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_tr
     return ok;
 }
 
-// The value of a #if's or an #elif's condition, the n bytes at s, if one of the two readers above takes it. A header that is being recorded
-// notes the names that they look up. The shorter one looks up a name that doesn't count, too, so it isn't asked there.
+// The value of a #if's or an #elif's condition, the n bytes at s, if one of the readers above takes it. A header that is being recorded
+// notes the names that they look up.
 BUSTER_WF_WARM_FE
 static bool wf_try_eval_if_flat(WfEngine* eng, const uint8_t* s, uint32_t n, bool* out_true)
 {
     bool ok = false;
-    ok = wf_if_one_defined(eng, s, n, out_true) || (BUSTER_LIKELY(n <= BUSTER_WF_IF_SHORT && !eng->hdr_rec_active) && wf_if_short(eng, s, n, out_true));
+    ok = wf_if_one_defined(eng, s, n, out_true) || (BUSTER_LIKELY(n <= BUSTER_WF_IF_SHORT) && wf_if_short(eng, s, n, out_true));
     return ok || wf_if_tree(eng, s, n, out_true);
 }
 
