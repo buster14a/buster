@@ -2855,6 +2855,7 @@ static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 static WfConst wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_COLD static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e);
+BUSTER_WF_COLD static WfConst wf_ce_types_cold(WfEngine* eng, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static bool wf_const_is_not_null_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static WfConst wf_const_by_integers_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, bool* typed);
 BUSTER_WF_WARM_FE static uint32_t wf_parse_fn_params_cold(WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfFnParamRes* io);
@@ -10277,6 +10278,10 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             if (p + 1u < rp && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
             {
                 cn = wf_parse_type_name_cold(eng, p + 1u, q, wf_walk_type(), &named);
+                if (BUSTER_UNLIKELY(cn == 0u && kinds[p + 1u] != WF_TOK_KW_EXTENSION) && wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, "the operand of sizeof or _Alignof begins with a type and is no type name"); // `sizeof(int, int)`
+                }
             }
             if (cn == q && !(q < end && kinds[q] == WF_TOK_LBRACE))
             {
@@ -10308,6 +10313,11 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             uint32_t str_sz = 0u;
             const WfExprInfo x = wf_infer_expr_type_cold(eng, p, uend, &str_sz);
             const uint32_t ety = x.type.word;
+            if (BUSTER_UNLIKELY((x.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u) && wf_checks_on(eng))
+            {
+                // C17 6.5.3.4p1
+                wf_fail_cold(eng, is_align ? "_Alignof of a bit-field" : "sizeof of a bit-field");
+            }
             if (is_align)
             {
                 // An object or a member has its own, which its declaration can raise above its type's or lower (#6063).
@@ -19870,6 +19880,11 @@ static WfInitFrame wf_make_init_frame_cold(WfEngine* eng, int32_t base_off, uint
             fr.count = eng->arr_info[aid].elem_count;
             fr.stride = eng->arr_info[aid].elem_stride;
             fr.elem_ty = eng->arr_info[aid].elem_type;
+            if (BUSTER_UNLIKELY(fr.count == 0u) && wf_type_array_has_none(eng, wf_type_make(ty, 0u)))
+            {
+                fr.count = BUSTER_WF_COUNT_NONE; // `[0]` takes no value, and `[]` any number of them
+                fr.idx = BUSTER_WF_COUNT_NONE;
+            }
         }
         else
         {
@@ -20819,6 +20834,31 @@ static inline const WfBuiltinSig* wf_builtin_sig_at(const WfEngine* eng, uint32_
     return sig;
 }
 
+// The `sizeof` or `_Alignof` at token P, whose operand ends at END at the latest, in an expression that is typed: its type is known, but what stands in the operand has to be
+// valid as well, `sizeof(1 + sizeof(p->x))`. An operand that defines a type is read where it is evaluated, since a second reading would define it again.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_check_inner_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    bool looks = wf_checks_on(eng);
+    for (uint32_t q = p; q < end && looks; q += 1u)
+    {
+        looks = kinds[q] != WF_TOK_LBRACE;
+    }
+    if (looks && eng->sizeof_depth == BUSTER_WF_SIZEOF_DEPTH)
+    {
+        wf_fail_cold(eng, "`sizeof` nested 256 or more levels deep");
+    }
+    else if (looks)
+    {
+        const uint32_t vla = eng->sizeof_vla;
+        eng->sizeof_depth += 1u;
+        (void)wf_eval_sizeof_size_cold(eng, p, end, kinds[p] == WF_TOK_KW_ALIGNOF, NULL);
+        eng->sizeof_depth -= 1u;
+        eng->sizeof_vla = vla;
+    }
+}
+
 BUSTER_WF_PRESERVE_COLD
 static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes)
 {
@@ -21224,6 +21264,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
                 if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
                 {
+                    wf_check_inner_sizeof_cold(eng, cur_s, cur_e);
                     x = wf_expr_value(BUSTER_WF_TARGET_SIZE_T);
                     resolved_direct = true;
                     break;
@@ -21338,6 +21379,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             {
                 x = wf_expr_value(x.type);
                 post_start = wf_group_end(kinds, cur_s + 1u, cur_e);
+                if (wf_is_named_builtin(eng, cur_s, WF_BUILTIN_TYPES_COMPATIBLE_P))
+                {
+                    (void)wf_ce_types_cold(eng, cur_s + 2u, post_start - 1u); // for its errors
+                }
             }
             else if (BUSTER_UNLIKELY(sig != NULL))
             {
