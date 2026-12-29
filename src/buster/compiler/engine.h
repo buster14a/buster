@@ -3779,6 +3779,9 @@ struct WfEngine
     bool vfs_populate;
     uint64_t vfs_inc_hash;
     uint64_t* macro_def_hash;
+    uint64_t* macro_raw_span; // (after_name | (raw_len << 32)) saved when a lazy macro materializes (#6618)
+    uint32_t macro_raw_span_max;
+    bool pp_allow_redef; // true only while seeding built-in predefs and CLI -D defines (#6618)
     struct WfPredefSnap* predef_snap;
     struct WfHdrReplayPool* hdr_pool;
     struct WfHdrRecorder* hdr_rec;
@@ -4173,6 +4176,8 @@ struct WfEngine
     uint32_t const_wanted[16]; // const_locals that the initializer being evaluated needs, from 0 on
     uint32_t const_wanted_count;
     bool const_resolving;      // an initializer is being evaluated for a constant expression
+    bool const_undecided;      // a __builtin_constant_p that counts was 0, which an optimizer could still find to be 1
+    uint8_t const_asking;      // the calls of __builtin_constant_p around the operand that is being read apart (wf_ce_asks_apart_cold)
     bool const_locals_wait;    // one of const_locals may still have to be
     bool const_unsure;         // the evaluator of integers met what it doesn't check the type of (wf_const_by_integers_cold)
     bool const_image_open;     // a `const` object of a function is evaluated, whose bytes no section keeps
@@ -5565,6 +5570,7 @@ struct WfHdrRecorder
     uint32_t if_depth_base;
     uint32_t hdr_cache_base;
     uint32_t seg_no;   // the number of the segment that is being recorded, among all
+    uint32_t number;   // the recording's, among all
     WfHdrEnds n;
     uint32_t i64_count;
     uint32_t f64_count;
@@ -6468,6 +6474,7 @@ struct WfCensus
     uint64_t jump_steps;
     uint64_t jump_lists;
     uint64_t jump_copies;
+    uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;

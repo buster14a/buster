@@ -15,6 +15,10 @@ long fs_nested_for(void);
 long fs_long_and_unsigned(void);
 long fs_after_loop_scope(void);
 long fs_extension(void);
+long fs_do_variable(int n);
+long fs_do_enumerator_and_tag(int n);
+long fs_do_continue(int n);
+long fs_do_nested(int n);
 
 int main(void)
 {
@@ -29,5 +33,9 @@ int main(void)
     printf("long_unsigned %ld\n", fs_long_and_unsigned());
     printf("after_loop %ld\n", fs_after_loop_scope());
     printf("extension %ld\n", fs_extension());
+    printf("do_variable %ld\n", fs_do_variable(3));
+    printf("do_enumerator_and_tag %ld\n", fs_do_enumerator_and_tag(2));
+    printf("do_continue %ld\n", fs_do_continue(4));
+    printf("do_nested %ld\n", fs_do_nested(7));
     return 0;
 }
