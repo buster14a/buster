@@ -9072,7 +9072,7 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                     uint32_t expr_s = inner_s;
                     uint32_t expr_e = end_p;
                     while (expr_s + 1u < expr_e && kinds[expr_s] == WF_TOK_LPAREN && kinds[expr_s + 1u] != WF_TOK_LBRACE &&
-                           wf_find_rparen_depth(tile->rparen_mask, pdepths, expr_s + 1u, expr_e, pdepths[expr_s]) == expr_e - 1u)
+                           wf_find_rparen_depth(tile->kind, pdepths, expr_s + 1u, expr_e, pdepths[expr_s]) == expr_e - 1u)
                     {
                         expr_s += 1u;
                         expr_e -= 1u;
