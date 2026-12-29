@@ -5253,7 +5253,8 @@ static bool wf_opt_body_names_weak_cold(const WfEngine* eng, const uint8_t* kind
     return found;
 }
 
-// Whether a body may contain a block-scope declaration with an asm label (as opposed to an inline asm statement) (#6659).
+// Whether a body may contain a block-scope declaration with linkage and an asm label (excluding register locals like
+// `register long r10 __asm__("r10")` and inline asm statements) (#6659).
 BUSTER_WF_COLD
 static bool wf_opt_body_has_asm_label_cold(const uint8_t* kinds, uint32_t count)
 {
@@ -5263,7 +5264,26 @@ static bool wf_opt_body_has_asm_label_cold(const uint8_t* kinds, uint32_t count)
         if (kinds[i] == WF_TOK_KW_ASM)
         {
             const uint8_t prev = kinds[i - 1u];
-            found = prev == WF_TOK_IDENT || prev == WF_TOK_RPAREN || prev == WF_TOK_RBRACKET;
+            if (prev == WF_TOK_IDENT || prev == WF_TOK_RPAREN || prev == WF_TOK_RBRACKET)
+            {
+                bool has_extern = false;
+                bool has_register = false;
+                bool has_ctrl = false;
+                uint32_t j = i;
+                while (j > 0u)
+                {
+                    j -= 1u;
+                    const uint8_t k = kinds[j];
+                    if (k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_RBRACE)
+                    {
+                        break;
+                    }
+                    has_extern = has_extern || k == WF_TOK_KW_EXTERN;
+                    has_register = has_register || k == WF_TOK_KW_REGISTER;
+                    has_ctrl = has_ctrl || k == WF_TOK_KW_IF || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_FOR || k == WF_TOK_KW_SWITCH;
+                }
+                found = !has_register && !has_ctrl && (has_extern || prev == WF_TOK_RPAREN);
+            }
         }
     }
     return found;
