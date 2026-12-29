@@ -82,6 +82,7 @@ if old in s:
     const uint32_t sv_top = ctx->top_in_i;
     const uint32_t sv_soff = ctx->inv_soff;
     const uint32_t sv_cursor = ctx->p2->dl_cursor;
+    const uint32_t sv_last = ctx->p2->last_soff;
     ctx->top_in_i = own_line ? in_i : sv_top;
     ctx->inv_soff = own_line ? UINT32_MAX : sv_soff;
     const uint32_t next_i = wf_pp_exec_mac_soa(ctx, mid, src_k,""")
@@ -90,6 +91,7 @@ if old in s:
     ctx->out_n = sv_n;""", """    ctx->top_in_i = sv_top;
     ctx->inv_soff = own_line ? sv_soff : ctx->inv_soff;
     ctx->p2->dl_cursor = own_line ? sv_cursor : ctx->p2->dl_cursor;
+    ctx->p2->last_soff = own_line ? sv_last : ctx->p2->last_soff;
     ctx->out_k = sv_k;
     ctx->out_d = sv_d;
     ctx->out_n = sv_n;""")
@@ -116,6 +118,11 @@ if old in s:
     st->out_n = out_n; // where wf_pp_resolve_inv_soff looks for the last token with a place
     if (BUSTER_UNLIKELY(!st->inited))
 """)
+    # And they forget what a parameter becomes in an argument that a nested call drops: its mistakes, and the parentheses that it brings.
+    rep("""                if (BUSTER_UNLIKELY(va_out != NULL) && wf_pp_mark_nested_params_cold(""", """                for (uint32_t ck = i + 2u; ck + 1u < ai; ck += 1u) ok = ok && !(cur->kind[ck] == WF_TOK_PP_PARAM && cur->kind[ck + 1u] == WF_TOK_LPAREN);
+                if (!ok) break;
+                if (wf_pp_mark_nested_params_cold(""")
+    rep("va_out == NULL) && n == 0u && is_func)", "va_out == NULL) && n == 0u && is_func && nested_pmask == 0u)")
     open(p,'w').write(s)
 p=t+'/src/buster/app/drivers.flags'; s=open(p).read().split('\n')
 s=[l.replace(' -Wl,-e,wf_cc_start','') if l.startswith('buster-cc link') else l for l in s]

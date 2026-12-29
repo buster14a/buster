@@ -5110,7 +5110,7 @@ struct WfPpTmpl
     uint16_t exp_pmask;
     uint8_t param_count;
     uint8_t flags;
-    uint64_t patch_info;
+    uint64_t params; // the parameters among the first 64 tokens
     uint64_t dep_bloom;
 };
 _Static_assert(sizeof(WfPpTmpl) == 32u, "WfPpTmpl must be 32 bytes");
@@ -5118,8 +5118,8 @@ _Static_assert(sizeof(WfPpTmpl) == 32u, "WfPpTmpl must be 32 bytes");
 typedef struct WfMacFast WfMacFast;
 struct WfMacFast
 {
-    uint8_t fast_tag;  // 0=slow, 1=EMPTY, 2=SINGLE_PLAIN, 3=SINGLE_ID, 4=FUNC_EMPTY, 5=FUNC_D1B_PLAIN, 6=OBJ_PLAIN_OR_FLAT, 7=FUNC_1P_PREF, 8=FUNC_FAST_PATCH
-    uint8_t tok_kind;  // tag 2/3/7: single/prefix kind; tag 5/6: (tok_count & 0x7fu) | (has_flt ? 0x80u : 0u); tag 8: (tbn & 0x3fu) | ((np==2)<<6) | (has_flt<<7)
+    uint8_t fast_tag;  // 0=slow, 1=EMPTY, 2=SINGLE_PLAIN, 3=SINGLE_ID, 4=FUNC_EMPTY, 5=FUNC_D1B_PLAIN, 6=OBJ_PLAIN_OR_FLAT, 7=FUNC_1P_PREF, 8=FUNC_PLAIN (wf_pp_call_plain)
+    uint8_t tok_kind;  // tag 2/3/7: single/prefix kind; tag 5/6: (tok_count & 0x7fu) | (has_flt ? 0x80u : 0u); tag 8: has_flt<<7
     uint16_t aux;      // tag 2/3: single_len; tag 5/6/7/8: (uint16_t)cached_gen (valid iff mac_gen < 65535u && aux == (uint16_t)mac_gen)
     uint32_t tok_data; // tag 2/3/7: single/prefix data; tag 5/6: tok_start/param_start; tag 8: tmpl_idx in eng->pp_tmpls[]
 };

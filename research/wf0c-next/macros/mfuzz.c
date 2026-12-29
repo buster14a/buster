@@ -30,6 +30,7 @@ typedef struct Macro
     int params; // -1: object-like
     int kind;   // 0 none, 1 ..., 2 args...
     char param[8][32];
+    uint32_t pasted; // bit p: `##` takes parameter p, here or in a macro that it is given to
 } Macro;
 
 static uint64_t state;
@@ -85,11 +86,26 @@ static void blank(void)
     put("%s", whole && strchr(b, '\\') != NULL ? " " : b);
 }
 
-static void tokens(const Macro* in, int depth, int count, int level);
+static void tokens(Macro* in, int depth, int count, int level);
 
 static int calls; // that one macro's text may still hold: with many in each, a program's expansions grow without end
 
-static void call(const Macro* in, int depth, int level)
+// What `##` can take: a word, a number, a parameter that gets one of them, or, if it may be empty, nothing.
+static void operand(Macro* in, bool empty)
+{
+    if (in != NULL && in->params > 0 && one_in(2))
+    {
+        const uint32_t p = rnd((uint32_t)in->params);
+        put("%s", in->param[p]);
+        in->pasted |= 1u << p;
+    }
+    else if (!empty || !one_in(6))
+    {
+        put("%s", empty && one_in(3) ? PICK(numbers) : PICK(words));
+    }
+}
+
+static void call(Macro* in, int depth, int level)
 {
     if (calls == 0)
     {
@@ -110,7 +126,11 @@ static void call(const Macro* in, int depth, int level)
         for (int i = 0; i < args; i += 1)
         {
             put(i != 0 ? (one_in(3) ? "," : ", ") : "");
-            if (one_in(5))
+            if (!wild && i < 8 && ((macros[m].pasted >> i) & 1u) != 0u)
+            {
+                operand(in, true);
+            }
+            else if (one_in(5))
             {
                 put("%s", macros[level > 0 && !one_in(9) ? rnd((uint32_t)level) : rnd(MACROS)].name);
             }
@@ -124,7 +144,7 @@ static void call(const Macro* in, int depth, int level)
 }
 
 // count tokens or so; in: the macro whose body this is, or NULL
-static void tokens(const Macro* in, int depth, int count, int level)
+static void tokens(Macro* in, int depth, int count, int level)
 {
     for (int i = 0; i < count; i += 1)
     {
@@ -158,10 +178,13 @@ static void tokens(const Macro* in, int depth, int count, int level)
         else if (in != NULL && depth == 0 && kind < 50 && i + 1 < count && i != 0 && !wild)
         {
             // Two operands that make a token, or so: what is left of an invalid paste depends on the way it was expanded.
-            put("%s%s", in->params > 0 && !one_in(3) ? in->param[rnd((uint32_t)in->params)] : PICK(words), one_in(3) ? " " : "");
+            put(" ");
+            operand(in, false);
+            put(one_in(3) ? " " : "");
             put(one_in(9) ? "%%:%%:" : "##");
             blank();
-            put("%s ", in->params > 0 && !one_in(3) ? in->param[rnd((uint32_t)in->params)] : one_in(3) ? PICK(numbers) : PICK(words));
+            operand(in, false);
+            put(" ");
         }
         else if (wild && in != NULL && depth == 0 && kind < 50 && i + 1 < count && i != 0)
         {
@@ -256,6 +279,7 @@ static void define(int m, bool again)
         put(")");
         d->params -= d->kind == 2 ? 1 : 0;
     }
+    d->pasted = 0;
     calls = m < 4 ? 1 : (one_in(6) ? 5 : 2);
     const int size = one_in(6) ? 0 : (one_in(4) ? 1 : (one_in(12) ? 20 + (int)rnd(60) : 1 + (int)rnd(9)));
     put(d->params < 0 || one_in(2) ? " " : "");
