@@ -96,6 +96,8 @@ Part of [the wavefront guide](wavefront.md).
   converts it to its parameter's type, and `__builtin_expect` is a `long`.
 - `sse_shift.c` ([#6787](https://github.com/buster14a/buster/issues/6787)): SSE2 scalar-count dword shifts, `<emmintrin.h>`
   wrappers, queries, static initializers and ABI.
+- `sse_shift_q.c` ([#6832](https://github.com/buster14a/buster/issues/6832)): SSE2 scalar-count qword shifts, wrappers,
+  queries, 64-bit boundaries, static initializers and ABI.
 - `two_phase.c`: two-phase tile lowering (`bdepth==0` `FILE_SCOPE` sweep then continuous `FUNC_BODY`
   sweep), C17 ordering flush guards (`#pragma pack`, forward struct completion, K&R prototypes, globals
   and weak functions), lazy `static inline` deferral (unused, direct, transitive, address-taken and

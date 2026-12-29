@@ -503,7 +503,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         {
             if (!wf_builtin_is_vector_cold(eng, params[k], arg_ty))
             {
-                if (wf_builtin_is_sse_dword_shift(which))
+                if (wf_builtin_is_sse_shift(which))
                 {
                     wf_b1_invalid(eng, "a builtin's argument is no vector of its parameter's size");
                 }
@@ -513,7 +513,7 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 }
             }
         }
-        else if (wf_builtin_is_sse_dword_shift(which) && k == 1u)
+        else if (wf_builtin_is_sse_shift(which) && k == 1u)
         {
             if (wf_ty_is_vector(eng, arg_ty))
             {

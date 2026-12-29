@@ -15533,7 +15533,8 @@ static int64_t wf_pp_eval_has_query_cold(WfEngine* eng, uint32_t qid, const WfPp
                           strcmp(s, "__builtin_ceil") == 0 || strcmp(s, "__sync_synchronize") == 0 ||
                           strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 ||
                           strcmp(s, "__builtin_ia32_pslldi128") == 0 || strcmp(s, "__builtin_ia32_psrldi128") == 0 ||
-                          strcmp(s, "__builtin_ia32_psradi128") == 0 || wf_library_builtin_find_cold(s, sl) != NULL)
+                          strcmp(s, "__builtin_ia32_psradi128") == 0 || strcmp(s, "__builtin_ia32_psllqi128") == 0 ||
+                          strcmp(s, "__builtin_ia32_psrlqi128") == 0 || wf_library_builtin_find_cold(s, sl) != NULL)
                              ? 1
                              : 0;
             }

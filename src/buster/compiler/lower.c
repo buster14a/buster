@@ -2859,15 +2859,16 @@ static const WfNamedBuiltinRow* wf_named_builtin_find_cold(const WfEngine* eng, 
     return result;
 }
 
-static inline bool wf_builtin_is_sse_dword_shift(WfNamedBuiltin which)
+static inline bool wf_builtin_is_sse_shift(WfNamedBuiltin which)
 {
-    return which >= WF_BUILTIN_PSLLDI128 && which <= WF_BUILTIN_PSRADI128;
+    return which >= WF_BUILTIN_PSLLDI128 && which <= WF_BUILTIN_PSRLQI128;
 }
 
-static inline bool wf_sig_is_sse_dword_shift(const WfBuiltinSig* sig)
+static inline bool wf_sig_is_sse_shift(const WfBuiltinSig* sig)
 {
     return sig == &wf_named_builtins[WF_BUILTIN_PSLLDI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSRLDI128].sig ||
-           sig == &wf_named_builtins[WF_BUILTIN_PSRADI128].sig;
+           sig == &wf_named_builtins[WF_BUILTIN_PSRADI128].sig || sig == &wf_named_builtins[WF_BUILTIN_PSLLQI128].sig ||
+           sig == &wf_named_builtins[WF_BUILTIN_PSRLQI128].sig;
 }
 
 // Whether identifier ID is a supported non-keyword compiler builtin (#6723).
@@ -3586,13 +3587,13 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             {
                 const uint32_t id = datas[p++];
                 const WfNamedBuiltinRow* const row = eng->binds[id] == 0u ? wf_named_builtin_find_cold(eng, id) : NULL;
-                const bool sse_dword_shift = row != NULL && wf_builtin_is_sse_dword_shift((WfNamedBuiltin)(row - wf_named_builtins));
-                if (!sse_dword_shift)
+                const bool sse_shift = row != NULL && wf_builtin_is_sse_shift((WfNamedBuiltin)(row - wf_named_builtins));
+                if (!sse_shift)
                 {
                     wf_check_unknown_builtin_cold(eng, id);
                 }
                 const WfBind b = eng->binds[id];
-                if (sse_dword_shift)
+                if (sse_shift)
                 {
                     top = wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_CALL);
                     eng->const_unsure = true;
@@ -8045,7 +8046,7 @@ static inline uint32_t wf_vec_elem_ty(const WfEngine* eng, uint32_t ty)
 #define BUSTER_WF_VEC_CAST_ERROR "a vector converts only to and from a vector or an integer of its size"
 #define BUSTER_WF_VEC_SHIFT_COUNT_ERROR "a vector shift count must be an arithmetic scalar, not a pointer"
 
-// Refuses a vector or pointer count operand for scalar-count SSE2 vector shift builtins (#6787).
+// Refuses a vector or pointer count operand for scalar-count SSE2 vector shift builtins (#6787, #6832).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_builtin_shift_count_invalid_cold(WfEngine* eng, uint32_t ty)
 {
@@ -19475,7 +19476,7 @@ static void wf_builtin_check_arg_cold(WfEngine* eng, const WfBuiltinSig* sig, ui
     {
         wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
     }
-    else if (k == 1u && wf_sig_is_sse_dword_shift(sig) && wf_builtin_shift_count_invalid_cold(eng, ty))
+    else if (k == 1u && wf_sig_is_sse_shift(sig) && wf_builtin_shift_count_invalid_cold(eng, ty))
     {
         // Diagnosed by wf_builtin_shift_count_invalid_cold.
     }
