@@ -38638,9 +38638,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         // compact uint16_t hash table inside the dead, pre-populated tile->buf1_data buffer (zero extra page faults,
         // <= 32 KiB L1D-resident on raddbg) and walk only ready bitset words in exact pass order (#6506).
         const bool use_buf1 = tile->buf1_data != NULL && saved_data != tile->buf1_data && !eng->pipe_active;
-        void* const ht_buf = use_buf1 ? (void*)tile->buf1_data : (void*)eng->pp_work_out;
-        const size_t avail = use_buf1 ? ((size_t)BUSTER_WF_TILE_MAX * sizeof(uint32_t))
-                                      : ((size_t)eng->pp_work_cap * sizeof(WfPpTok));
+        void* ht_buf = use_buf1 ? (void*)tile->buf1_data : (void*)eng->pp_work_out;
+        size_t avail = use_buf1 ? (size_t)tile->raw_cap * sizeof(uint32_t) : (size_t)eng->pp_work_cap * sizeof(WfPpTok);
         bool use_ht = ndefs >= 64u && ndefs < 65535u && !eng->inl_has_c99 && ht_buf != NULL;
         bool need_scalar = !use_ht;
         if (use_ht)
@@ -38653,6 +38652,12 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             const uint32_t nwords = (ndefs + 63u) >> 6;
             const size_t ht_bytes = (size_t)ht_cap * sizeof(uint16_t);
             const size_t bm_bytes = (size_t)nwords * 2u * sizeof(uint64_t);
+            if (use_buf1 && ht_bytes + bm_bytes > avail)
+            {
+                wf_tile_raw_grow_cold(eng, (uint32_t)((ht_bytes + bm_bytes) / sizeof(uint32_t)));
+                ht_buf = (void*)tile->buf1_data;
+                avail = (size_t)tile->raw_cap * sizeof(uint32_t);
+            }
             if (ht_cap < ndefs * 2u || ht_bytes + bm_bytes > avail)
             {
                 need_scalar = true;

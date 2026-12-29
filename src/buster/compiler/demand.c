@@ -2759,8 +2759,8 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
     WfDemand* const dm = eng->dm;
     const WfHdrReplayPool* const pool = eng->hdr_pool;
     WfTile* const tile = eng->tile;
-    uint8_t* const tk = tile->kind;
-    uint32_t* const td = tile->data;
+    uint8_t* tk = tile->kind;
+    uint32_t* td = tile->data;
     uint32_t added = 0u;
     dm->filled = true;
     dm->whole = goes_on;
@@ -2838,6 +2838,10 @@ static uint32_t wf_dm_fill_cold(WfEngine* eng, uint32_t end, bool goes_on)
         }
         else
         {
+            // The tile starts shorter than it may get, and moves when it gets longer.
+            wf_tile_need(eng, end + added + 1024u);
+            tk = tile->kind;
+            td = tile->data;
             uint32_t src_end = end;
             uint32_t dst = end + added;
             for (uint32_t w = (dm->unit_items + 63u) >> 6; w > 0u;)
