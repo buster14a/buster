@@ -3434,6 +3434,398 @@ static bool wf_opt_frame_rank(const WfGateCfg* cfg)
     return ok;
 }
 
+// Reads an ELF64 relocatable object's size and section header sizes/types for zero-init BSS tests (#6588).
+typedef struct
+{
+    uint64_t file_size;
+    uint64_t data_size;
+    uint64_t bss_size;
+    uint64_t tdata_size;
+    uint64_t tbss_size;
+    uint32_t bss_type;
+    uint32_t tbss_type;
+    uint32_t custom_bss_type;
+    uint32_t custom_data_type;
+    bool ok;
+} WfZeroElfInfo;
+
+static WfZeroElfInfo wf_zero_elf_inspect(const char* path)
+{
+    WfZeroElfInfo info = { 0 };
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        if (fseek(fp, 0, SEEK_END) == 0)
+        {
+            const long sz = ftell(fp);
+            if (sz >= (long)sizeof(Elf64_Ehdr) && fseek(fp, 0, SEEK_SET) == 0)
+            {
+                uint8_t* const buf = (uint8_t*)malloc((size_t)sz);
+                if (buf != NULL && fread(buf, 1u, (size_t)sz, fp) == (size_t)sz)
+                {
+                    Elf64_Ehdr eh;
+                    memcpy(&eh, buf, sizeof(eh));
+                    const uint64_t sht_end = eh.e_shoff + (uint64_t)eh.e_shnum * eh.e_shentsize;
+                    if (eh.e_ident[0] == 0x7fu && eh.e_ident[1] == 'E' && eh.e_ident[2] == 'L' && eh.e_ident[3] == 'F' &&
+                        eh.e_shnum > 0u && eh.e_shstrndx < eh.e_shnum && eh.e_shentsize == sizeof(Elf64_Shdr) &&
+                        sht_end <= (uint64_t)sz)
+                    {
+                        const Elf64_Shdr* const sh = (const Elf64_Shdr*)(buf + eh.e_shoff);
+                        const Elf64_Shdr str_sh = sh[eh.e_shstrndx];
+                        if (str_sh.sh_offset + str_sh.sh_size <= (uint64_t)sz)
+                        {
+                            const char* const strs = (const char*)(buf + str_sh.sh_offset);
+                            info.file_size = (uint64_t)sz;
+                            info.ok = true;
+                            for (uint32_t i = 0u; i < eh.e_shnum; i += 1u)
+                            {
+                                if (sh[i].sh_name < str_sh.sh_size)
+                                {
+                                    const char* const nm = strs + sh[i].sh_name;
+                                    if (strcmp(nm, ".data") == 0)
+                                    {
+                                        info.data_size = sh[i].sh_size;
+                                    }
+                                    else if (strcmp(nm, ".bss") == 0)
+                                    {
+                                        info.bss_size = sh[i].sh_size;
+                                        info.bss_type = sh[i].sh_type;
+                                    }
+                                    else if (strcmp(nm, ".tdata") == 0)
+                                    {
+                                        info.tdata_size = sh[i].sh_size;
+                                    }
+                                    else if (strcmp(nm, ".tbss") == 0)
+                                    {
+                                        info.tbss_size = sh[i].sh_size;
+                                        info.tbss_type = sh[i].sh_type;
+                                    }
+                                    else if (strcmp(nm, ".bss.zsec") == 0)
+                                    {
+                                        info.custom_bss_type = sh[i].sh_type;
+                                    }
+                                    else if (strcmp(nm, "zdata") == 0)
+                                    {
+                                        info.custom_data_type = sh[i].sh_type;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                free(buf);
+            }
+        }
+        fclose(fp);
+    }
+    return info;
+}
+
+static uint32_t wf_zero_rng_next(uint64_t* state)
+{
+    *state = *state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+    return (uint32_t)(*state >> 32);
+}
+
+static bool wf_zero_check_obj(const WfGateCfg* cfg, const char* obj, const char* log)
+{
+    bool ok = true;
+    if (access(cfg->wf_objcheck_bin, X_OK) == 0)
+    {
+        char* av[] = { (char*)cfg->wf_objcheck_bin, (char*)obj, NULL };
+        ok = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0;
+    }
+    return ok;
+}
+
+// Verifies zero-initialized static/global/TLS objects go to SHT_NOBITS .bss/.tbss without hitting .data/.tdata caps,
+// preserves negative floating zero in .data/.tdata, handles complex zero expressions and attributes, keeps diagnostics,
+// and matches clang across 32 deterministic random translation units (#6588).
+static bool wf_opt_zero_init_bss(const WfGateCfg* cfg)
+{
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/zero_bss.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/zero_bss.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/zero_bss", cfg->tmp_dir);
+    snprintf(want, sizeof(want), "%s/zero_bss.want", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/zero_bss.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/zero_bss.log", cfg->tmp_dir);
+
+    const char* const main_cases[] = {
+        // 0: 4 MiB + >16 MiB file-scope, block-scope static, const, struct, unsized, and >256 KiB TLS zero-init.
+        "#include <stdio.h>\n"
+        "#include <stddef.h>\n"
+        "int a4m[1048576] = { 0 };\n"
+        "int a16m[4194305] = { 0 };\n"
+        "const int ca16m[4194305] = { 0 };\n"
+        "struct Big { int hdr; int buf[4194305]; } gbig = { { 0 } };\n"
+        "int unsz[] = { 0, 0, 0, 0 };\n"
+        "_Thread_local int tls_big[65537] = { 0 };\n"
+        "int expr_z = 1 - 1;\n"
+        "struct Mix { int a; double b; void *p; } cmix = { .a = 0, .b = +0.0, .p = (void*)0 };\n"
+        "int zlist[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };\n"
+        "int __attribute__((aligned(64))) al_z[4] = { 0 };\n"
+        "int __attribute__((weak)) wk_z[4] = { 0 };\n"
+        "static int st_z[4] = { 0 };\n"
+        "int sec_bss[4] __attribute__((section(\".bss.zsec\"))) = { 0 };\n"
+        "int sec_dat[4] __attribute__((section(\"zdata\"))) = { 0 };\n"
+        "int main(void)\n"
+        "{\n"
+        "    static int loc_big[4194305] = { 0 };\n"
+        "    static _Thread_local int loc_tls[65537] = { 0 };\n"
+        "    a16m[4194304] = 7;\n"
+        "    loc_big[4194304] = 9;\n"
+        "    tls_big[65536] = 11;\n"
+        "    loc_tls[65536] = 13;\n"
+        "    printf(\"%d %d %d %d %d %zu %d %d %d %d %d %d %d %d %d\\n\",\n"
+        "           a4m[0], a4m[1048575], a16m[0], a16m[4194304], ca16m[0] + ca16m[4194304],\n"
+        "           sizeof(unsz), gbig.hdr + gbig.buf[4194304], tls_big[0] + tls_big[65536],\n"
+        "           loc_big[0] + loc_big[4194304], loc_tls[0] + loc_tls[65536], expr_z,\n"
+        "           cmix.a + (cmix.b == 0.0) + (cmix.p == 0), zlist[7] + al_z[3] + wk_z[3] + st_z[3],\n"
+        "           sec_bss[3], sec_dat[3]);\n"
+        "    return 0;\n"
+        "}\n",
+        // 1: Negative floating zero must stay in .data/.tdata and preserve IEEE-754 sign bit.
+        "#include <stdio.h>\n"
+        "#include <string.h>\n"
+        "#include <stdint.h>\n"
+        "float nf = -0.0f;\n"
+        "double nd = -0.0;\n"
+        "long double nld = -0.0L;\n"
+        "double narr[4] = { -0.0, 0.0, -0.0, 0.0 };\n"
+        "struct NS { int a; double d; } ns = { 0, -0.0 };\n"
+        "_Thread_local double tnd = -0.0;\n"
+        "static unsigned fbits(float x) { uint32_t u = 0; memcpy(&u, &x, 4); return u; }\n"
+        "static unsigned long long dbits(double x) { uint64_t u = 0; memcpy(&u, &x, 8); return u; }\n"
+        "static unsigned ldsign(long double x) { unsigned char b[16] = { 0 }; memcpy(b, &x, 10); return (b[9] >> 7) & 1u; }\n"
+        "int main(void)\n"
+        "{\n"
+        "    static double loc_nd = -0.0;\n"
+        "    printf(\"%08x %016llx %u %016llx %016llx %016llx %016llx %016llx\\n\",\n"
+        "           fbits(nf), dbits(nd), ldsign(nld), dbits(narr[0]), dbits(narr[1]),\n"
+        "           dbits(ns.d), dbits(tnd), dbits(loc_nd));\n"
+        "    return 0;\n"
+        "}\n",
+        // 2: Relocation stays in .data while zero-initialized target goes to .bss.
+        "#include <stdio.h>\n"
+        "int target[1024] = { 0 };\n"
+        "int *ptr = &target[512];\n"
+        "int main(void)\n"
+        "{\n"
+        "    target[512] = 42;\n"
+        "    printf(\"%d %td\\n\", *ptr, ptr - target);\n"
+        "    return 0;\n"
+        "}\n",
+    };
+
+    bool ok = wf_build_wait(cfg, 1u) && wf_build_wait(cfg, 6u);
+    (void)wf_build_wait(cfg, 17u);
+    for (uint32_t ci = 0u; ci < 3u && ok; ci += 1u)
+    {
+        ok = wf_write_text(src, main_cases[ci]);
+        char* cc_ref[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O2", "-c", src, "-o", obj, NULL };
+        char* ld[] = { obj, "-o", exe, NULL };
+        ok = ok && wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+             wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+        for (uint32_t drv = 0u; drv < 2u && ok; drv += 1u)
+        {
+            char* cc_wf[] = { (char*)(drv == 0u ? cfg->wf_cc_bin : cfg->wf_opt_cc_bin), "-std=gnu17",
+                              drv == 0u ? "-O0" : "-O2", "-c", src, "-o", obj, NULL };
+            (void)unlink(obj);
+            ok = wf_run_proc(cc_wf, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+                 wf_zero_check_obj(cfg, obj, log);
+            const WfZeroElfInfo info = ok ? wf_zero_elf_inspect(obj) : (WfZeroElfInfo){ 0 };
+            ok = ok && info.ok;
+            if (ok && ci == 0u)
+            {
+                ok = info.data_size == 0u && info.tdata_size == 0u && info.bss_type == SHT_NOBITS &&
+                     info.tbss_type == SHT_NOBITS && info.bss_size >= 4u * 16777220u &&
+                     info.tbss_size >= 2u * 262148u && info.file_size < 32768u &&
+                     info.custom_bss_type == SHT_NOBITS && info.custom_data_type == SHT_PROGBITS;
+            }
+            else if (ok && ci == 1u)
+            {
+                ok = info.data_size > 0u && info.tdata_size > 0u;
+            }
+            else if (ok && ci == 2u)
+            {
+                ok = info.data_size == 8u && info.bss_size >= 4096u && info.bss_type == SHT_NOBITS;
+            }
+            ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+                 wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: #6588 zero-init case %u (%s): data=%llu bss=%llu tdata=%llu tbss=%llu file=%llu\n",
+                        ci, drv == 0u ? "buster-cc" : "buster-opt -O2", (unsigned long long)info.data_size,
+                        (unsigned long long)info.bss_size, (unsigned long long)info.tdata_size,
+                        (unsigned long long)info.tbss_size, (unsigned long long)info.file_size);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+
+    // Invalid zero-like initializer shapes must still fail to compile.
+    if (ok)
+    {
+        static const char* const bad_cases[] = {
+            "int bad_syntax[2] = { 0, , 0 };\n",
+            "int x; int bad_nonconst = x;\n",
+            "int bad_desig[2] = { .x = 0 };\n",
+            "int bad_undecl[2] = { 0, nope };\n",
+            "void *bad_ptr = 0.0;\n",
+        };
+        for (uint32_t bi = 0u; bi < sizeof(bad_cases) / sizeof(bad_cases[0]) && ok; bi += 1u)
+        {
+            ok = wf_write_text(src, bad_cases[bi]);
+            char* cc_bad[] = { (char*)cfg->wf_cc_bin, "-std=gnu17", "-c", src, "-o", obj, NULL };
+            const int rc = ok ? wf_run_proc(cc_bad, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) : 0;
+            if (rc == 0)
+            {
+                ok = false;
+                fprintf(stderr, "[self] FAIL: #6588 invalid case %u unexpectedly compiled\n", bi);
+            }
+        }
+    }
+
+    // 32 deterministic random translation units compared against clang -O2.
+    uint64_t rng = UINT64_C(0x6588cafe12345678);
+    char* const prog = (char*)malloc(65536u);
+    ok = ok && prog != NULL;
+    for (uint32_t u = 0u; u < 32u && ok; u += 1u)
+    {
+        size_t pos = 0u;
+        pos += (size_t)snprintf(prog + pos, 65536u - pos,
+                                "#include <stdio.h>\n#include <stdint.h>\n#include <string.h>\n"
+                                "static uint64_t h64(uint64_t a, uint64_t b) { return (a ^ b) * 1099511628211ULL; }\n"
+                                "static uint64_t db(double d) { uint64_t u = 0; memcpy(&u, &d, 8); return u; }\n"
+                                "struct S { int x; double d; short s[3]; };\n");
+        const bool all_zero_unit = (u & 3u) == 0u;
+        const uint32_t nglob = 6u + (wf_zero_rng_next(&rng) % 6u);
+        uint32_t kinds_g[16] = { 0 };
+        uint32_t lens_g[16] = { 0 };
+        for (uint32_t g = 0u; g < nglob; g += 1u)
+        {
+            const uint32_t r = wf_zero_rng_next(&rng);
+            const bool make_nz = !all_zero_unit && (r & 3u) == 0u;
+            const uint32_t shape = (r >> 2) % 6u;
+            const bool is_tls = (r & 256u) != 0u && shape != 5u;
+            const char* const qual = is_tls ? "_Thread_local " : ((r & 512u) != 0u ? "static " : "");
+            kinds_g[g] = shape;
+            if (shape == 0u)
+            {
+                const uint32_t n = (g == 0u && all_zero_unit) ? (is_tls ? 70000u : 4194305u) : (1u + (r >> 8) % 64u);
+                lens_g[g] = n;
+                if (make_nz)
+                {
+                    pos += (size_t)snprintf(prog + pos, 65536u - pos, "%sint g%u[%u] = { %d, 0 };\n", qual, g, n, (int)(r % 97u) + 1);
+                }
+                else
+                {
+                    pos += (size_t)snprintf(prog + pos, 65536u - pos, "%sint g%u[%u] = %s;\n", qual, g, n,
+                                            (r & 1024u) != 0u ? "{ 0 }" : "{ 0, }");
+                }
+            }
+            else if (shape == 1u)
+            {
+                const uint32_t n = 1u + ((r >> 8) % 8u);
+                lens_g[g] = n;
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "%sdouble g%u[%u] = { %s };\n", qual, g, n,
+                                        make_nz ? ((r & 1024u) != 0u ? "-0.0" : "1.25") : "+0.0");
+            }
+            else if (shape == 2u)
+            {
+                lens_g[g] = 1u;
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "%sstruct S g%u = %s;\n", qual, g,
+                                        make_nz ? "{ 3, -0.0, { 1, 2, 3 } }" : ((r & 1024u) != 0u ? "{ 0 }" : "{ { 0 } }"));
+            }
+            else if (shape == 3u)
+            {
+                lens_g[g] = 4u;
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "%sint g%u[] = { %d, 0, %d, 0 };\n", qual, g,
+                                        make_nz ? 5 : 0, make_nz ? -7 : 0);
+            }
+            else if (shape == 4u)
+            {
+                lens_g[g] = 1u;
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "%svoid *g%u = %s;\n", qual, g,
+                                        make_nz ? "(void*)0" : "0");
+            }
+            else
+            {
+                lens_g[g] = 1u;
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "%sint g%u = %s;\n", qual, g,
+                                        make_nz ? "42" : "(7 - 7)");
+            }
+        }
+        pos += (size_t)snprintf(prog + pos, 65536u - pos,
+                                "int main(void)\n{\n"
+                                "    static int loc_z[%u] = { 0 };\n"
+                                "    static double loc_d = %s;\n"
+                                "    uint64_t acc = 14695981039346656037ULL;\n"
+                                "    acc = h64(acc, (uint64_t)loc_z[%u]);\n"
+                                "    acc = h64(acc, db(loc_d));\n",
+                                all_zero_unit ? 4194305u : 16u, all_zero_unit ? "0.0" : "-0.0",
+                                all_zero_unit ? 4194304u : 15u);
+        for (uint32_t g = 0u; g < nglob; g += 1u)
+        {
+            const uint32_t last = lens_g[g] > 0u ? lens_g[g] - 1u : 0u;
+            if (kinds_g[g] == 0u || kinds_g[g] == 3u)
+            {
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "    acc = h64(acc, (uint64_t)(unsigned)g%u[0]); acc = h64(acc, (uint64_t)(unsigned)g%u[%u]);\n", g, g, last);
+            }
+            else if (kinds_g[g] == 1u)
+            {
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "    acc = h64(acc, db(g%u[0])); acc = h64(acc, db(g%u[%u]));\n", g, g, last);
+            }
+            else if (kinds_g[g] == 2u)
+            {
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "    acc = h64(acc, (uint64_t)(unsigned)g%u.x); acc = h64(acc, db(g%u.d)); acc = h64(acc, (uint64_t)(unsigned)g%u.s[2]);\n", g, g, g);
+            }
+            else if (kinds_g[g] == 4u)
+            {
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "    acc = h64(acc, (uint64_t)(uintptr_t)g%u);\n", g);
+            }
+            else
+            {
+                pos += (size_t)snprintf(prog + pos, 65536u - pos, "    acc = h64(acc, (uint64_t)(unsigned)g%u);\n", g);
+            }
+        }
+        pos += (size_t)snprintf(prog + pos, 65536u - pos, "    printf(\"%%016llx\\n\", (unsigned long long)acc);\n    return 0;\n}\n");
+        ok = wf_write_text(src, prog);
+        char* cc_ref[] = { (char*)cfg->clang_bin, "-std=gnu17", "-O2", "-c", src, "-o", obj, NULL };
+        char* ld[] = { obj, "-o", exe, NULL };
+        ok = ok && wf_run_proc(cc_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+             wf_link(cfg, ld, true, cfg->tmp_dir, log, 60u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+        for (uint32_t drv = 0u; drv < 2u && ok; drv += 1u)
+        {
+            char* cc_wf[] = { (char*)(drv == 0u ? cfg->wf_cc_bin : cfg->wf_opt_cc_bin), "-std=gnu17",
+                              drv == 0u ? "-O0" : "-O2", "-c", src, "-o", obj, NULL };
+            (void)unlink(obj);
+            ok = wf_run_proc(cc_wf, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+                 wf_zero_check_obj(cfg, obj, log);
+            const WfZeroElfInfo info = ok ? wf_zero_elf_inspect(obj) : (WfZeroElfInfo){ 0 };
+            ok = ok && info.ok && (!all_zero_unit || (info.data_size == 0u && info.tdata_size == 0u && info.file_size < 32768u));
+            ok = ok && wf_link(cfg, ld, false, cfg->tmp_dir, log, 60u) &&
+                 wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out);
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: #6588 random unit %u (%s): all_zero=%u data=%llu tdata=%llu file=%llu\n",
+                        u, drv == 0u ? "buster-cc" : "buster-opt -O2", (unsigned)all_zero_unit,
+                        (unsigned long long)info.data_size, (unsigned long long)info.tdata_size,
+                        (unsigned long long)info.file_size);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    free(prog);
+
+    if (ok)
+    {
+        printf("  [self] zero-initialized static/global/TLS objects in .bss/.tbss, -0.0 preservation, and 32 random units (#6588) PASS\n");
+    }
+    return ok;
+}
+
 static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
 {
     const bool verifies = wf_opt_verifies(cfg);
@@ -3448,6 +3840,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool struct_copies = wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool tail = wf_opt_tail(cfg);
+    const bool zero_init_bss = wf_opt_zero_init_bss(cfg);
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg);
@@ -3466,7 +3859,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
     const bool values = wf_opt_values(cfg);
-    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && frame_rank && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
+    return verifies && records && room && diff && refusals && late && inline_only && inline_sizes && inline_small && struct_copies && periodic && tail && zero_init_bss && arena_reuse && isa && unseen && dead_locals && atomic && thread_pointer && abi && frame_rank && wide_abi && old_style && wide_local && thread_local_objects && sema && pragmas && values;
 }
 
 // ---------------------------------------------------------------------------
