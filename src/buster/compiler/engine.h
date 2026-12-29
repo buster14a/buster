@@ -2464,18 +2464,24 @@ union WfTileBacking
     };
 };
 
-// The raw tokens and the masks of a unit that a process compiles alone, while it is small: they stand behind the text of its headers, in
-// the page that this has anyway, and the raw tokens' data has the place of const_stack. wf_raw_full_cold goes on to the tile's own
-// arrays. The lexer writes at most 4,096 tokens at a time and, as in the full tile, up to 2,048 beyond.
+// A unit that a process compiles alone starts with columns for few tokens, which stand in the page that its other tables have, and
+// wf_tile_grow_cold makes them larger. The raw tokens' data has the place of const_stack at first. The lexer, the expansion and the
+// scans of a vector each reach at most this far behind what a column has room for.
+#define BUSTER_WF_TILE_SLACK 192u
 #define BUSTER_WF_RAW_WINDOW 8192u
-#define BUSTER_WF_RAW_SPACE (BUSTER_WF_RAW_WINDOW + 2048u + BUSTER_WF_TILE_PAD)
-typedef struct WfRawWindow WfRawWindow;
-struct WfRawWindow
+#define BUSTER_WF_RAW_SPACE (BUSTER_WF_RAW_WINDOW + BUSTER_WF_TILE_SLACK)
+
+// The lazy tile's columns while few tokens are in it, as most held-back bodies and lists of parameters have few (wf_slice_cursor).
+#define BUSTER_WF_SLICE_WINDOW 512u
+typedef struct WfTileSlices WfTileSlices;
+struct WfTileSlices
 {
-    uint8_t kinds[BUSTER_WF_RAW_SPACE] __attribute__((aligned(64)));
-    uint64_t semis[BUSTER_WF_RAW_WINDOW / 64u + 8u] __attribute__((aligned(64)));
-    uint64_t ends[BUSTER_WF_RAW_WINDOW / 64u + 8u] __attribute__((aligned(64)));
-    uint32_t* data;
+    uint8_t kind[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint8_t brace[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint8_t paren[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
+    uint64_t semis[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    uint64_t ends[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
 };
 
 typedef struct WfTile WfTile;
@@ -2509,26 +2515,56 @@ struct WfTile
     uint64_t* semi_mask;
     uint64_t* top_end_mask;
     WfTileWork* work;
-    WfRawWindow* raw_window;
+    uint32_t cap;     // how many tokens the columns have room for,
+    uint32_t raw_cap; // and buf1_data
     uint32_t* base_data; // where data starts for each tile
-    // The lazy tile's columns while few tokens are in it, as most held-back bodies and lists of parameters have few (wf_slice_cursor): they
-    // are in its first page.
-#define BUSTER_WF_SLICE_WINDOW 512u
-    uint8_t slice_k[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint8_t slice_b[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint8_t slice_p[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint32_t slice_d[BUSTER_WF_SLICE_WINDOW] __attribute__((aligned(64)));
-    uint64_t slice_semi[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
-    uint64_t slice_top[BUSTER_WF_SLICE_WINDOW / 64u + 8u] __attribute__((aligned(64)));
+    // Where the other columns are.
+    uint8_t* tok_len_buf0;
+    uint8_t* paren_buf0;
+    uint8_t* kind_buf0;
+    WfTileBacking* backing;
+    WfTileSlices* slices;
+    // The tokens whose line is needed, in order, and where they stand in the source.
+    uint32_t* dyn_line_idx;
+    uint32_t* dyn_line_off;
+};
+
+#define BUSTER_WF_TILE_FULL (BUSTER_WF_TILE_MAX - BUSTER_WF_TILE_PAD)
+
+// A tile with room for everything, in one piece. What few units touch comes last.
+typedef struct WfTileMemory WfTileMemory;
+struct WfTileMemory
+{
+    WfTile tile;
+    WfTileSlices slices;
     WfTileBacking backing;
-    uint8_t tok_len_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t paren_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint8_t kind_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    uint32_t data_buf0[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
-    // The tokens whose line is needed, in order, and where they stand in the source. Last: a page of these that no line needs is never touched.
+    uint8_t tok_len[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t paren[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint8_t kind[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
+    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD] __attribute__((aligned(64)));
     uint32_t dyn_line_idx[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
     uint32_t dyn_line_off[BUSTER_WF_MAX_DYN_LINE] __attribute__((aligned(64)));
 };
+
+static inline void wf_tile_point(WfTile* tile, WfTileMemory* memory)
+{
+    tile->base_data = memory->data;
+    tile->tok_len_buf0 = memory->tok_len;
+    tile->paren_buf0 = memory->paren;
+    tile->kind_buf0 = memory->kind;
+    tile->backing = &memory->backing;
+    tile->slices = &memory->slices;
+    tile->dyn_line_idx = memory->dyn_line_idx;
+    tile->dyn_line_off = memory->dyn_line_off;
+    tile->cap = BUSTER_WF_TILE_FULL;
+    tile->raw_cap = BUSTER_WF_TILE_FULL;
+}
+
+static inline WfTile* wf_tile_of(WfTileMemory* memory)
+{
+    wf_tile_point(&memory->tile, memory);
+    return &memory->tile;
+}
 
 typedef struct WfTimings WfTimings;
 struct WfTimings
@@ -3830,7 +3866,6 @@ struct WfEngine
     bool pp_has_line_macros;
     bool pp_has_split_parens; // a macro whose own parentheses don't match has been read (wf_pp_parens_split); it stays set, as hdr_pool's plans stay
     bool pp_baked_lazy;
-    bool small_unit;
     bool is_unity;
     struct WfRawBytes* raw_bytes;
     uint32_t raw_bytes_count;
@@ -3853,6 +3888,13 @@ struct WfEngine
     uint8_t* lazy_tok_k;
     uint32_t* lazy_tok_d;
     WfTile* lazy_tile;
+    WfTileMemory* tile_memory; // tile's and lazy_tile's
+    WfTileMemory* lazy_tile_memory;
+    uint8_t* tile_raw;         // of tile's second data buffer
+    uint8_t* tile_block;       // the columns that the tile of a unit compiled alone starts with
+    WfTileSlices* lazy_slices; // and its lazy tile's
+    uint8_t* elf_window;       // where a small object is made
+    uint8_t* ro_str_memory;
     WfBind* lazy_saved_locals;
     uint16_t* arr_ht;
     uint16_t* arr_ht_slots; // by an array's number: its place in arr_ht, and BUSTER_WF_ARRAY_NONE
@@ -3941,6 +3983,15 @@ struct WfEngine
     uint32_t struct_cap;
     uint32_t fn_sig_cap;
     uint32_t lazy_proto_cap;
+    uint32_t i64_cap;
+    uint32_t f64_cap;
+    uint32_t arr_cap;
+    uint32_t switch_case_cap;
+    uint32_t enum_const_cap;
+    uint32_t qfn_cap;
+    uint32_t qfn_param_cap;
+    uint32_t vfs_cap;
+    bool grow_in_front; // tables grow in the memory of the header text
     bool use_dense_huge;
     // Active local tag bindings on tag_undo; sits in use_dense_huge's padding next to ctrl[0].
     uint16_t tag_undo_count;
@@ -4194,7 +4245,7 @@ struct WfEngine
     // expression and those inside its types, `sizeof(int[sizeof(int[...` among them, whose readers call one another. At the
     // tail so no hot field moves.
     uint32_t const_waiting;
-    // The data of raw tokens (WfRawWindow) is dead before the lowering can come to a constant expression.
+    // The data of raw tokens (tile->buf1_data) is dead before the lowering can come to a constant expression.
     union
     {
         _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];
@@ -4212,6 +4263,9 @@ struct WfEngine
     bool in_stream; // the source that was read last is a pipe or the like, whose text can't be read again (#6517)
     // Main tile pointer for zero-copy in-tile lazy reads (#6506). Written once at init; stays at tail.
     WfTile* main_tile;
+    WfTile own_tile; // main_tile and lazy_tile of a unit that a process compiles alone
+    WfTile own_lazy_tile;
+    uint32_t dirty_sink; // the slot behind its lists of names to clear, which nothing clears
     // Extra per-instruction .eh_frame events (#6568, M5 of #6180). Lazy-allocated at the tail so no hot field moves.
     WfEhEvent* eh_events;
     uint32_t eh_event_count;
@@ -4229,9 +4283,9 @@ struct WfEngine
     void* memb_heap_raw;
     uint64_t memb_heap_sz;
     uint32_t vfs_base;
+    uint32_t src_head_end; // where the main file's text and the strings behind it have to end in src
     bool static_front;
     WfJumpFacts jumps;
-    struct WfLiteralPrefix* literal_prefix; // the first entries of the number pools while they stay together (unit.c), or NULL
     // Headers on demand in a batch (demand.c). wf_compile_unit sets dm_items and dm_full.
     bool demand_off; // their declarations always come in full (--no-demand)
     bool dm_items;   // the index has their declarations, for this unit or a later one
@@ -4292,21 +4346,6 @@ struct WfEngine
     CxxUnit cxx;
 #endif
 };
-
-// The last 20 KiB of the header page start a full-size expanded
-// token data column. Its suffix in .bss costs no pages until touched.
-#define BUSTER_WF_HEAD_DATA_BYTES 20480u
-typedef struct WfStaticFront WfStaticFront;
-struct WfStaticFront
-{
-    uint8_t src_head[BUSTER_WF_HUGE_PAGE];
-    WfEngine eng;
-    uint8_t vfs_tail[BUSTER_WF_HUGE_PAGE - sizeof(WfEngine) - BUSTER_WF_HEAD_DATA_BYTES];
-    uint32_t data[BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD];
-};
-_Static_assert(offsetof(WfStaticFront, eng) == BUSTER_WF_HUGE_PAGE, "WfEngine must be 2 MiB aligned in WfStaticFront");
-_Static_assert(offsetof(WfStaticFront, data) == BUSTER_WF_HUGE_PAGE * 2u - BUSTER_WF_HEAD_DATA_BYTES, "payload must begin at the hole");
-_Static_assert(sizeof(WfStaticFront) <= BUSTER_WF_HUGE_PAGE * 3u, "payload must end before the header spill");
 
 // The C17 type of a floating literal in the f64 pool: double, float, or long double.
 static inline uint32_t wf_f64_literal_type(const WfEngine* eng, uint32_t fid)

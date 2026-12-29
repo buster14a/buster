@@ -198,7 +198,7 @@ static bool wf_mop_replay(const char* path, WfEngine* e)
         bool room = true;
         while (e->sym_cap < h->sym_count && room)
         {
-            room = wf_grow_syms_cold(e);
+            room = wf_grow_cold(e, WF_TABLE_SYM, e->sym_count + 1u);
         }
         if (!room)
         {

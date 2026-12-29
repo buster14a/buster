@@ -649,7 +649,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         const WfObjReloc r_out = wf_opt_codegen_reloc(cg, eng, &relocs[i], consts);
         if (eng->reloc_count >= eng->reloc_cap)
         {
-            (void)wf_grow_relocs_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u);
         }
         if (eng->reloc_count >= eng->reloc_cap)
         {
