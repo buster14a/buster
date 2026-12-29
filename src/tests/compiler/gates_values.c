@@ -506,6 +506,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "array_static", true },
     { "array_param", true },
     { "array_typedef_ptr", false },
+    { "asm_arith", true },
     { "asm_atomics", true },
     { "assign_operand", true },
     { "attr_cleanup", true },
@@ -2906,6 +2907,50 @@ static const WfVlRow wf_vl_asm[] = {
     { "int f(int x, int y) { __asm__(\"\" : \"+a\"(x) : \"a\"(y)); return x; }", "''", false },
     { "int f(int x) { __asm__(\"\" : : \"p\"(&x)); return x; }", "''", false },
     { "int f(int x) { __asm__(\"\" : : \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"r\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x), \"m\"(x)); return x; }", "''", false },
+    // Out-of-scope add/sub forms (#6801): memory, carry/narrow/lea/multi-insn, extra/untied/clobbered/hard-reg forms stay diagnosed.
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+m\"(a) : \"r\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"m\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "void f(unsigned *p) { __asm__(\"addl $1, (%0)\" : : \"r\"(p) : \"cc\", \"memory\"); }", "addl $1, (%0)", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"adcl %1, %0\" : \"+r\"(a) : \"r\"(b) : \"cc\"); return a; }", "adcl %1, %0", false },
+    { "unsigned char f(unsigned char a, unsigned char b) { __asm__(\"addb %1, %0\" : \"+r\"(a) : \"r\"(b) : \"cc\"); return a; }", "addb %1, %0", false },
+    { "unsigned short f(unsigned short a, unsigned short b) { __asm__(\"addw %1, %0\" : \"+r\"(a) : \"r\"(b) : \"cc\"); return a; }", "addw %1, %0", false },
+    { "unsigned long f(unsigned long a, unsigned long b) { unsigned long r; __asm__(\"leaq (%1,%2), %0\" : \"=r\"(r) : \"r\"(a), \"r\"(b)); return r; }", "leaq (%1,%2), %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %2, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"cc\"); return r; }", "movl %1, %0; subl %2, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"r\"(b) : \"rbx\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b, unsigned c) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"r\"(b), \"r\"(c) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"addl %1, %0\" : \"=r\"(r) : \"r\"(b) : \"cc\"); return r; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { register unsigned v __asm__(\"ebx\") = a; __asm__(\"addl %1, %0\" : \"+r\"(v) : \"r\"(b) : \"cc\"); return v; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__ goto(\"addl %1, %0\" : : \"r\"(a), \"r\"(b) : \"cc\" : done); done: return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a) { __asm__(\"addl %%ebx, %0\" : \"+r\"(a) : : \"cc\"); return a; }", "addl %%ebx, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+a\"(a) : \"a\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"addl %2, %0\" : \"=&a\"(r) : \"a\"(a), \"r\"(b) : \"cc\"); return r; }", "addl %2, %0", false },
+};
+
+// Malformed AT&T add/sub inline asm forms (#6801) that both clang and buster reject.
+static const WfVlRow wf_vl_asm_arith_invalid[] = {
+    { "unsigned long f(unsigned long a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"r\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned long f(unsigned long a) { __asm__(\"addq $0x80000000, %0\" : \"+r\"(a) : : \"cc\"); return a; }", "addq $0x80000000, %0", false },
+    { "unsigned long f(unsigned long a) { __asm__(\"addq %1, %0\" : \"+r\"(a) : \"i\"(0xffffffffUL) : \"cc\"); return a; }", "addq %1, %0", false },
+    { "unsigned long f(unsigned long a) { __asm__(\"addq %1, %0\" : \"+r\"(a) : \"r\"(5) : \"cc\"); return a; }", "addq %1, %0", false },
+    { "unsigned f(unsigned a) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"I\"(32) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"J\"(64) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"K\"(128) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"N\"(256) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"N\"((unsigned char)0xff) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned long f(unsigned long a) { __asm__(\"addq %1, %0\" : \"+r\"(a) : \"e\"(2147483648L) : \"cc\"); return a; }", "addq %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"i\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"0\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %[x], %[x]\" : [x] \"+r\"(a) : [x] \"r\"(b) : \"cc\"); return a; }", "addl %[x], %[x]", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"r\"(b) : \"cc\",); return a; }", "unexpected ')' after ','", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"r\"(b) : \"bogus\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(const unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a) : \"r\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(const unsigned *p, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(*p) : \"r\"(b) : \"cc\"); return *p; }", "addl %1, %0", false },
+    { "struct S { int a; }; int f(const struct S *s, int b) { __asm__(\"addl %1, %0\" : \"+r\"(s->a) : \"r\"(b) : \"cc\"); return s->a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a, unsigned b) { __asm__(\"addl %1, %0\" : \"+r\"(a + 1) : \"r\"(b) : \"cc\"); return a; }", "addl %1, %0", false },
+    { "unsigned f(unsigned a) { unsigned z; __asm__(\"addl $1, %0\" : \"+r\"(a), \"=@ccpe\"(z)); return a + z; }", "addl $1, %0", false },
+    { "unsigned f(unsigned a) { unsigned z; __asm__(\"addl $1, %0\" : \"+r\"(a), \"=@ccpo\"(z)); return a + z; }", "addl $1, %0", false },
+    { "unsigned f(unsigned a) { __asm__(\"addl %q1, %0\" : \"+r\"(a) : \"r\"(a) : \"cc\"); return a; }", "addl %q1, %0", false },
+    { "unsigned f(unsigned a, unsigned long b) { unsigned r; __asm__(\"addl %2, %0\" : \"=r\"(r) : \"0\"(b), \"r\"(a) : \"cc\"); return r; }", "addl %2, %0", false },
 };
 
 // A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.
@@ -3402,6 +3447,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // held to the same rule (#5856): these forms used to compile to nothing. gcc refuses some of them or gives another
     // value for the rest.
     { "asm", BUSTER_WF_VL_ROWS(wf_vl_asm), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly" },
+    { "asm arith invalid", BUSTER_WF_VL_ROWS(wf_vl_asm_arith_invalid), .clang = WF_VL_CLANG_AGREES, .pattern = "unsupported inline assembly|unexpected '\\)' after ','" },
     { "file-scope register", BUSTER_WF_VL_ROWS(wf_vl_file_register), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "is a register variable at file scope", .defines = "f:T" },
     { "register variable scope", BUSTER_WF_VL_ROWS(wf_vl_register_scope), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "unsupported inline assembly", .defines = "f:T" },
     { "local label", BUSTER_WF_VL_ROWS(wf_vl_local_label), .clang = WF_VL_CLANG_ACCEPTS, .defines = "f:T x:D" },

@@ -10319,15 +10319,7 @@ static bool wf_asm_flag_cc_cold(const char* constr, uint8_t* out_cc)
             0xAu,
         },
         {
-            "pe",
-            0xAu,
-        },
-        {
             "np",
-            0xBu,
-        },
-        {
-            "po",
             0xBu,
         },
         {
@@ -10538,8 +10530,11 @@ BUSTER_WF_PRESERVE_COLD
 static bool wf_asm_arith_imm_fits_cold(uint32_t set, uint32_t op_width, __int128 cval, uint32_t cty, int64_t* out_imm)
 {
     const uint32_t csz = wf_ty_size_log2(wf_ty_strip_bitfield(cty));
-    const bool fits_i32_signed = csz <= 2u || (cval >= (__int128)INT32_MIN && cval <= (__int128)INT32_MAX);
-    const bool fits_i32_any = cval >= (__int128)INT32_MIN && cval <= (__int128)UINT32_MAX;
+    const __int128 s = csz == 0u ? (__int128)(int8_t)(uint8_t)cval
+                                 : (csz == 1u ? (__int128)(int16_t)(uint16_t)cval
+                                              : (csz == 2u ? (__int128)(int32_t)(uint32_t)cval : (__int128)(int64_t)(uint64_t)cval));
+    const bool fits_i32_signed = s >= (__int128)INT32_MIN && s <= (__int128)INT32_MAX;
+    const bool fits_i32_any = s >= (__int128)INT32_MIN && s <= (__int128)UINT32_MAX;
     const bool fits_insn = op_width == 3u ? fits_i32_signed : fits_i32_any;
     bool fits_constr = false;
     if ((set & BUSTER_WF_AA_IMM) != 0u)
@@ -10550,26 +10545,26 @@ static bool wf_asm_arith_imm_fits_cold(uint32_t set, uint32_t op_width, __int128
     {
         fits_constr = true;
     }
-    if ((set & BUSTER_WF_AA_IMMI) != 0u && cval >= 0 && cval <= 31)
+    if ((set & BUSTER_WF_AA_IMMI) != 0u && s >= 0 && s <= 31)
     {
         fits_constr = true;
     }
-    if ((set & BUSTER_WF_AA_IMMJ) != 0u && cval >= 0 && cval <= 63)
+    if ((set & BUSTER_WF_AA_IMMJ) != 0u && s >= 0 && s <= 63)
     {
         fits_constr = true;
     }
-    if ((set & BUSTER_WF_AA_IMMK) != 0u && cval >= -128 && cval <= 127)
+    if ((set & BUSTER_WF_AA_IMMK) != 0u && s >= -128 && s <= 127)
     {
         fits_constr = true;
     }
-    if ((set & BUSTER_WF_AA_IMMN) != 0u && cval >= 0 && cval <= 255)
+    if ((set & BUSTER_WF_AA_IMMN) != 0u && s >= 0 && s <= 255)
     {
         fits_constr = true;
     }
     const bool ok = fits_insn && fits_constr;
     if (ok)
     {
-        *out_imm = (int64_t)(int32_t)(uint32_t)cval;
+        *out_imm = (int64_t)(int32_t)(uint32_t)s;
     }
     return ok;
 }
