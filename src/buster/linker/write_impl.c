@@ -1921,9 +1921,11 @@ struct ExecutableSectionGroup
     AtomId last;
     uint8_t class;
     uint8_t alignment;
-    // An identifier-named section's run (#5069), not a note section's: symbol is 0 for both, so this
-    // tells them apart (the run takes its class's bucket, named after the section).
+    // An identifier-named section's run (#5069), or an allocated note section's run (#5920):
+    // gets its own section header after the fixed kinds'.
     bool named_run;
+    // An allocated note section's run (#5920), in its alignment's note bucket and PT_NOTE segment.
+    bool note_run;
     // A link-order run (#5049), not a note section's: symbol is 0 for both, so this tells them apart.
     bool ordered_run;
     // A non-alloc section's run (#5199, executable_atom_is_nonalloc): in BUSTER_EXECUTABLE_NONALLOC_BUCKET, after the
@@ -2591,11 +2593,15 @@ static bool executable_lay_out(ExecutableLayout* layout, const ExecutableCounts*
     layout->has_notes = false;
     for (uint32_t section = 0; section < EXECUTABLE_SECTION_COUNT; section += 1)
     {
-        const bool present = layout->sections[section].size != 0 && !executable_section_is_point(section);
-        if (present && section >= EXECUTABLE_SECTION_NOTE && section < EXECUTABLE_SECTION_DYNSYM)
+        const bool note_bucket = section >= EXECUTABLE_SECTION_NOTE && section < EXECUTABLE_SECTION_DYNSYM;
+        if (note_bucket && layout->sections[section].size != 0)
         {
             layout->has_notes = true;
+            layout->runs_apart = true;
         }
+        // Note buckets carry the bytes and PT_NOTE segments; each note name gets its own SHT_NOTE header
+        // among the named runs below (#5920).
+        const bool present = layout->sections[section].size != 0 && !executable_section_is_point(section) && !note_bucket;
         layout->section_index[section] = present ? layout->section_header_count - 1 : 0;
         layout->section_header_count += present ? 1 : 0;
         layout->shstrtab_size += present ? executable_section_label(layout, section).length + 1 : 0;
@@ -2674,12 +2680,18 @@ static bool executable_run_is_apart(const ExecutableLayout* layout, uint64_t add
         const ExecutableSectionLayout* section = &layout->sections[executable_point_sections[point]];
         result = result || (section->size != 0 && address >= section->address && address - section->address <= section->size);
     }
+    for (uint32_t section = EXECUTABLE_SECTION_NOTE; layout->has_notes && section < EXECUTABLE_SECTION_DYNSYM; section += 1)
+    {
+        const ExecutableSectionLayout* notes = &layout->sections[section];
+        result = result || (notes->size != 0 && address >= notes->address && address - notes->address <= notes->size);
+    }
     return result;
 }
 
-// The section header index of the non-alloc run (#5199) or inserted section (#5848) that holds `atom`, by its id, since
-// a run's atoms follow one another (an address at a run's end may be the next atom's); and in `start` what its symbols'
-// values are less: a non-alloc run's first address, 0 for a section with an address. SHN_UNDEF for an atom of neither.
+// The section header index of the non-alloc run (#5199), inserted section (#5848), or note section (#5920)
+// that holds `atom`, by its id, since a run's atoms follow one another (an address at a run's end may be the
+// next atom's); and in `start` what its symbols' values are less: a non-alloc run's first address, 0 for a
+// section with an address. SHN_UNDEF for an atom of none of these.
 // The named runs' headers follow the kinds' in group order (executable_write_headers), each with bytes.
 static __attribute__((noinline)) uint16_t executable_run_section(const ExecutableLayout* layout, const LinkAtoms* atoms, AtomId atom, uint64_t* start)
 {
@@ -2690,7 +2702,7 @@ static __attribute__((noinline)) uint16_t executable_run_section(const Executabl
     {
         const ExecutableSectionGroup* group = &sections->groups[g];
         const uint64_t extent = group->named_run ? executable_run_extent(atoms, group) : 0;
-        if (extent != 0 && (group->nonalloc || group->inserted) && atom >= group->first && atom <= group->last)
+        if (extent != 0 && (group->nonalloc || group->inserted || group->note_run) && atom >= group->first && atom <= group->last)
         {
             result = (uint16_t)index;
             *start = group->nonalloc ? atoms->address[group->first] : 0;
@@ -2882,7 +2894,7 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
     for (uint32_t section = 0; section < EXECUTABLE_SECTION_COUNT; section += 1)
     {
         const ExecutableSectionLayout* placed = &layout->sections[section];
-        if (placed->size != 0 && !executable_section_is_point(section))
+        if (layout->section_index[section] != 0)
         {
             const String8 section_name = executable_section_label(layout, section);
             const uint32_t length = (uint32_t)section_name.length;
@@ -2933,7 +2945,9 @@ static void executable_write_headers(ExecutableHeaders* headers, const Executabl
             const uint32_t length = (uint32_t)group_name.length;
             memcpy(headers->shstrtab + name, group_name.pointer, length);
             headers->shstrtab[name + length] = 0;
-            const uint8_t kind = group->inserted ? executable_point_sections[group->point] : executable_class_section(group->class, layout->crt);
+            const uint8_t kind = group->inserted ? executable_point_sections[group->point]
+                               : group->note_run ? (uint8_t)executable_note_section(group->alignment)
+                                                 : executable_class_section(group->class, layout->crt);
             // A non-alloc run (#5199) keeps its input section's flags but those a link resolves (its group's, and
             // SHF_ALLOC, which it hasn't), at its bucket's file offset; another, its class section's flags, at the
             // file offset of its image offset there.
@@ -4894,9 +4908,14 @@ static bool executable_bound_sections(Link* link, bool crt, Arena* arena, Execut
                 {
                     sections->inserted_note_log2[inserted_slot] = group.alignment;
                 }
-                if (note < BUSTER_EXECUTABLE_ALIGNMENTS && shared->note_names[note].length == 0)
+                if (note < BUSTER_EXECUTABLE_ALIGNMENTS)
                 {
-                    shared->note_names[note] = sections->names[g];
+                    sections->groups[g].note_run = true;
+                    sections->groups[g].named_run = true;
+                    if (shared->note_names[note].length == 0)
+                    {
+                        shared->note_names[note] = sections->names[g];
+                    }
                 }
             }
             for (AtomId atom = 1; atom < atoms->count; atom += 1)
@@ -11862,7 +11881,7 @@ static uint16_t executable_boundary_section(const ExecutableLayout* layout, uint
 static bool executable_has_section_symbol(const ExecutableLayout* layout, uint32_t section)
 {
     return section < EXECUTABLE_SECTION_RELA_RODATA && section != EXECUTABLE_SECTION_SYMTAB && section != EXECUTABLE_SECTION_STRTAB &&
-           layout->sections[section].size != 0;
+           layout->section_index[section] != 0;
 }
 
 static void executable_symbol_sections(const Link* link, const ExecutableLayout* layout, ExecutableShared* shared, const ExecutableSymbols* selected, uint32_t lane)

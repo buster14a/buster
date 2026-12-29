@@ -4308,10 +4308,10 @@ static void foreign_driver_test_describe_notes(String8 bytes, char* text, uint64
 }
 
 // The notes of a link without a build ID and with one, of the default layout and of -dT's inserted section (#5033,
-// #5848): each has a PT_NOTE that a reader can walk, and there are as many program headers as there is room for. The
-// expected text was read beside GNU ld 2.42's and lld 23's outputs of the same lines: the notes, and a PT_NOTE per run of
-// one alignment, are theirs. The order is the writer's, as each linker has its own, and so are the default layout's
-// one section for the notes of one alignment and the property note's PT_NOTE of its own.
+// #5848, #5920): each has a PT_NOTE that a reader can walk, and there are as many program headers as there is room for.
+// The expected text was read beside GNU ld 2.42's and lld 23's outputs of the same lines: one SHT_NOTE section per note
+// name, and a PT_NOTE per run of one alignment, are theirs. The order is the writer's, as each linker has its own, and
+// so is the property note's PT_NOTE of its own.
 static void foreign_driver_test_notes(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
     static const char script[] = "SECTIONS { .note.package : { *(.note.package) } } INSERT AFTER .note.gnu.build-id;\n";
@@ -4356,14 +4356,14 @@ static void foreign_driver_test_notes(ForeignTestTally* tally, const char* direc
             false,
             FOREIGN_DRIVER_TEST_NOTES_WORDS,
             5,
-            ".note.package@4:40 | .note.package@4=2",
+            ".note.package@4:20 .note.words@4:20 | .note.package+.note.words@4=2",
         },
         {
             "--build-id=sha1",
             false,
             FOREIGN_DRIVER_TEST_NOTES_WORDS,
             5,
-            ".note.gnu.build-id@4:36 .note.package@4:40 | .note.gnu.build-id+.note.package@4=3",
+            ".note.gnu.build-id@4:36 .note.package@4:20 .note.words@4:20 | .note.gnu.build-id+.note.package+.note.words@4=3",
         },
         {
             "--build-id=none",
@@ -4384,14 +4384,14 @@ static void foreign_driver_test_notes(ForeignTestTally* tally, const char* direc
             false,
             FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
             6,
-            ".note.aligned@8:24 .note.package@4:20 | .note.aligned@8=1 .note.package@4=1",
+            ".note.package@4:20 .note.aligned@8:24 | .note.aligned@8=1 .note.package@4=1",
         },
         {
             "--build-id=sha1",
             false,
             FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
             7,
-            ".note.gnu.build-id@4:36 .note.aligned@8:24 .note.package@4:20 | .note.gnu.build-id@4=1 .note.aligned@8=1 .note.package@4=1",
+            ".note.gnu.build-id@4:36 .note.package@4:20 .note.aligned@8:24 | .note.gnu.build-id@4=1 .note.aligned@8=1 .note.package@4=1",
         },
         {
             "--build-id=none",
@@ -4412,14 +4412,14 @@ static void foreign_driver_test_notes(ForeignTestTally* tally, const char* direc
             false,
             FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
             7,
-            ".note.gnu.property@8:32 .note.package@8:48 | .note.gnu.property@8=1 .note.package@8=2",
+            ".note.gnu.property@8:32 .note.package@8:24 .note.aligned@8:24 | .note.gnu.property@8=1 .note.package+.note.aligned@8=2",
         },
         {
             "--build-id=sha1",
             false,
             FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
             8,
-            ".note.gnu.build-id@4:36 .note.gnu.property@8:32 .note.package@8:48 | .note.gnu.build-id@4=1 .note.gnu.property@8=1 .note.package@8=2",
+            ".note.gnu.build-id@4:36 .note.gnu.property@8:32 .note.package@8:24 .note.aligned@8:24 | .note.gnu.build-id@4=1 .note.gnu.property@8=1 .note.package+.note.aligned@8=2",
         },
         {
             "--build-id=none",
@@ -6789,6 +6789,127 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 }
                 foreign_test_expect(tally, linked && header.e_ident[EI_CLASS] == ELFCLASS32 && header.e_machine == EM_386 && header.e_entry == 0x08048000,
                                     "a 32-bit link with a script's layout writes an ELF32 file", 0);
+            }
+        }
+        {
+            // Multiple allocated note sections of one alignment (#5920): each distinct .note.* name keeps
+            // its own SHT_NOTE section header while notes of one alignment share one PT_NOTE segment, matching
+            // GNU ld and lld.
+            ForeignTestPath src_a;
+            ForeignTestPath src_b;
+            ForeignTestPath obj_a;
+            ForeignTestPath obj_b;
+            ForeignTestPath out_none;
+            ForeignTestPath out_bid;
+            ForeignTestPath note_err;
+            snprintf(src_a, sizeof(src_a), "%s/fdriver_notes_a.s", directory);
+            snprintf(src_b, sizeof(src_b), "%s/fdriver_notes_b.s", directory);
+            snprintf(obj_a, sizeof(obj_a), "%s/fdriver_notes_a.o", directory);
+            snprintf(obj_b, sizeof(obj_b), "%s/fdriver_notes_b.o", directory);
+            snprintf(out_none, sizeof(out_none), "%s/fdriver_notes_none", directory);
+            snprintf(out_bid, sizeof(out_bid), "%s/fdriver_notes_bid", directory);
+            snprintf(note_err, sizeof(note_err), "%s/fdriver_notes.err", directory);
+            static const char notes_a[] =
+                ".text\n.globl _start\n_start:\nmov $60, %eax\nxor %edi, %edi\nsyscall\n"
+                ".section .note.package,\"a\",@note\n.p2align 2\n.long 4, 4, 1\n.asciz \"GNU\"\n.long 7\n"
+                ".section .note.words,\"a\",@note\n.p2align 2\n.globl words_note_sym\nwords_note_sym:\n"
+                ".long 4, 4, 2\n.asciz \"GNU\"\n.long 9\n"
+                ".section .note.wide,\"a\",@note\n.p2align 3\n.long 4, 8, 3\n.asciz \"GNU\"\n.quad 0x1122334455667788\n";
+            static const char notes_b[] =
+                ".section .note.package,\"a\",@note\n.p2align 2\n.long 4, 4, 1\n.asciz \"GNU\"\n.long 8\n";
+            char* asm_a[] = { (char*)BUSTER_TEST_CC, (char*)"-c", src_a, (char*)"-o", obj_a, 0 };
+            char* asm_b[] = { (char*)BUSTER_TEST_CC, (char*)"-c", src_b, (char*)"-o", obj_b, 0 };
+            const bool ready = foreign_test_write(src_a, notes_a, sizeof(notes_a) - 1) &&
+                               foreign_test_write(src_b, notes_b, sizeof(notes_b) - 1) &&
+                               test_run(asm_a, "/dev/null", note_err) == 0 && test_run(asm_b, "/dev/null", note_err) == 0;
+            foreign_test_expect(tally, ready, "assemble multi-note fixtures for #5920", note_err);
+            if (ready)
+            {
+                char* link_none[] = {
+                    (char*)"/proc/self/exe",
+                    (char*)"link-foreign",
+                    (char*)"-static",
+                    (char*)"--build-id=none",
+                    obj_a,
+                    obj_b,
+                    (char*)"-o",
+                    out_none,
+                    0,
+                };
+                char* link_bid[] = {
+                    (char*)"/proc/self/exe",
+                    (char*)"link-foreign",
+                    (char*)"-static",
+                    (char*)"--build-id=sha1",
+                    obj_a,
+                    obj_b,
+                    (char*)"-o",
+                    out_bid,
+                    0,
+                };
+                const bool ok_none = test_run(link_none, "/dev/null", note_err) == 0;
+                const bool ok_bid = test_run(link_bid, "/dev/null", note_err) == 0;
+                const String8 b_none = ok_none ? foreign_test_read(arena, out_none) : (String8){ 0 };
+                const String8 b_bid = ok_bid ? foreign_test_read(arena, out_bid) : (String8){ 0 };
+                const ExecutableTestImage img_none = executable_test_image(b_none);
+                const ExecutableTestImage img_bid = executable_test_image(b_bid);
+                const Elf64_Shdr* pkg = img_none.valid ? executable_test_section(&img_none, ".note.package") : 0;
+                const Elf64_Shdr* words = img_none.valid ? executable_test_section(&img_none, ".note.words") : 0;
+                const Elf64_Shdr* wide = img_none.valid ? executable_test_section(&img_none, ".note.wide") : 0;
+                bool sections_ok = pkg != 0 && words != 0 && wide != 0 &&
+                                   pkg->sh_type == SHT_NOTE && (pkg->sh_flags & SHF_ALLOC) != 0 && pkg->sh_size == 40 && pkg->sh_addralign == 4 &&
+                                   words->sh_type == SHT_NOTE && (words->sh_flags & SHF_ALLOC) != 0 && words->sh_size == 20 && words->sh_addralign == 4 &&
+                                   wide->sh_type == SHT_NOTE && (wide->sh_flags & SHF_ALLOC) != 0 && wide->sh_size == 24 && wide->sh_addralign == 8 &&
+                                   words->sh_offset == pkg->sh_offset + 40 && words->sh_addr == pkg->sh_addr + 40;
+                // Verify PT_NOTE segments cover both the 8-byte aligned note (24 bytes) and the 4-byte aligned pair (60 bytes).
+                bool phdr_ok = false;
+                if (sections_ok)
+                {
+                    bool saw_a4 = false;
+                    bool saw_a8 = false;
+                    for (uint32_t p = 0; p < img_none.header->e_phnum; p += 1)
+                    {
+                        const Elf64_Phdr* ph = &img_none.program_headers[p];
+                        if (ph->p_type == PT_NOTE)
+                        {
+                            saw_a4 = saw_a4 || (ph->p_align == 4 && ph->p_offset == pkg->sh_offset && ph->p_filesz == 60);
+                            saw_a8 = saw_a8 || (ph->p_align == 8 && ph->p_offset == wide->sh_offset && ph->p_filesz == 24);
+                        }
+                    }
+                    phdr_ok = saw_a4 && saw_a8;
+                }
+                // Verify a symbol in .note.words points to .note.words's own section header index and address.
+                bool sym_ok = false;
+                if (sections_ok)
+                {
+                    const uint32_t words_idx = (uint32_t)(words - img_none.section_headers);
+                    const Elf64_Shdr* symtab = executable_test_section(&img_none, ".symtab");
+                    const Elf64_Shdr* strtab = executable_test_section(&img_none, ".strtab");
+                    if (symtab != 0 && strtab != 0 && symtab->sh_offset + symtab->sh_size <= b_none.length &&
+                        strtab->sh_offset + strtab->sh_size <= b_none.length)
+                    {
+                        for (uint64_t off = 0; off + sizeof(Elf64_Sym) <= symtab->sh_size; off += sizeof(Elf64_Sym))
+                        {
+                            Elf64_Sym sym = { 0 };
+                            memcpy(&sym, b_none.pointer + symtab->sh_offset + off, sizeof(sym));
+                            if (sym.st_name < strtab->sh_size && strcmp(b_none.pointer + strtab->sh_offset + sym.st_name, "words_note_sym") == 0)
+                            {
+                                sym_ok = sym.st_shndx == words_idx && sym.st_value == words->sh_addr;
+                            }
+                        }
+                    }
+                }
+                // Verify --build-id=sha1 also preserves all three input note sections alongside .note.gnu.build-id.
+                const Elf64_Shdr* bid_id = img_bid.valid ? executable_test_section(&img_bid, ".note.gnu.build-id") : 0;
+                const Elf64_Shdr* bid_pkg = img_bid.valid ? executable_test_section(&img_bid, ".note.package") : 0;
+                const Elf64_Shdr* bid_words = img_bid.valid ? executable_test_section(&img_bid, ".note.words") : 0;
+                const Elf64_Shdr* bid_wide = img_bid.valid ? executable_test_section(&img_bid, ".note.wide") : 0;
+                const bool bid_ok = ok_bid && bid_id != 0 && bid_pkg != 0 && bid_words != 0 && bid_wide != 0 &&
+                                    bid_pkg->sh_size == 40 && bid_words->sh_size == 20 && bid_wide->sh_size == 24;
+                foreign_test_expect(tally, ok_none && sections_ok, "note sections of one alignment each keep their own SHT_NOTE header (#5920)", note_err);
+                foreign_test_expect(tally, phdr_ok, "PT_NOTE segments cover same-alignment note sections by alignment (#5920)", note_err);
+                foreign_test_expect(tally, sym_ok, "symbol in second note section carries its own section header index (#5920)", note_err);
+                foreign_test_expect(tally, bid_ok, "--build-id keeps distinct SHT_NOTE headers for all input note sections (#5920)", note_err);
             }
         }
         {
