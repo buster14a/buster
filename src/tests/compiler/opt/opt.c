@@ -2388,6 +2388,7 @@ static bool test_opt1_c23_typeof(void)
         "typeof(int (*)(int, long)) u_fp = add_fn;\n"
         "typeof_unqual(int (* const)(int, long)) u_fp_u = add_fn;\n"
         "extern typeof(int (int, long)) u_fn_decl;\n"
+        "extern int vm_param_proto(int n, typeof(int (*)[n]) a);\n"
         "int f(void)\n"
         "{\n"
         "    const int seed = 4;\n"

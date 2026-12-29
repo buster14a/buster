@@ -3603,7 +3603,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
                 else if (rp < limit && !opt->materializing_decl && !wf_has_kind(kinds, p + 1u, rp, WF_TOK_LBRACE))
                 {
                     uint32_t tp = kw_pos;
-                    const WfType named = wf_parse_typeof_cold(eng, &tp, limit, wf_walk_type());
+                    const WfType named = wf_parse_typeof_cold(eng, &tp, limit, (WfWalk){ .mode = WF_WALK_TYPE, .in_list = true });
                     explicit_base = wf_opt_type_from_full_type_cold(eng, opt, named);
                 }
                 else
