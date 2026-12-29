@@ -3196,44 +3196,254 @@ static bool wf_init_str_fits_cold(const WfEngine* eng, uint32_t s, uint32_t limi
     return result;
 }
 
-// Whether a string literal, in parentheses or not, is the whole initializer at token p of an array of ety and fits it;
-// *str_s is then its first piece, else p. One that doesn't fit is an error when `direct`, and in braces when no element
-// can take its address: a pointer or _Bool element can, and a row's or structure's first member may (#5977).
-BUSTER_WF_PRESERVE_COLD
-static bool wf_init_str_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t ety, bool direct, uint32_t* str_s)
+// A string literal that is the whole initializer value of an array: its adjacent WF_TOK_STR pieces [str_s, str_e)
+// and the token `end` right after the entire initializer expression (past any parentheses, `__extension__`, `_Generic`,
+// or `__builtin_choose_expr` wrappers).
+typedef struct WfInitStr WfInitStr;
+struct WfInitStr
+{
+    uint32_t str_s;
+    uint32_t str_e;
+    uint32_t end;
+    bool ok;
+};
+
+static inline bool wf_init_str_may_start(const WfEngine* eng, uint32_t p, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t s = wf_kind_run_end(kinds, p, limit, WF_TOK_LPAREN);
-    const uint32_t e = wf_kind_run_end(kinds, s, limit, WF_TOK_STR);
-    const uint32_t close = e + (s - p);
-    const bool closed = e > s && close <= limit && wf_kind_run_end(kinds, e, close, WF_TOK_RPAREN) == close;
-    const bool whole = closed && wf_init_value_ends(kinds, close, limit);
-    const bool fits = whole && wf_init_str_fits_cold(eng, s, limit, ety);
+    const uint8_t k = p < limit ? kinds[p] : (uint8_t)WF_TOK_EOF;
+    return k == WF_TOK_STR || k == WF_TOK_LPAREN || k == WF_TOK_KW_EXTENSION || k == WF_TOK_KW_GENERIC ||
+           (k == WF_TOK_IDENT && p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN &&
+            eng->tile->data[p] != 0u && eng->tile->data[p] <= eng->ident_count &&
+            eng->ident_str_len[eng->tile->data[p]] == 21u);
+}
+
+static inline bool wf_tok_is_choose_expr(const WfEngine* eng, uint32_t p, uint32_t limit)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t id = p < limit ? eng->tile->data[p] : 0u;
+    return p + 1u < limit && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_LPAREN &&
+           id != 0u && id <= eng->ident_count && eng->binds[id] == 0u && eng->ident_str_len[id] == 21u &&
+           memcmp(wf_ident_ptr(eng, id), "__builtin_choose_expr", 21u) == 0;
+}
+
+// Checks the untaken operand [s, e) of `__builtin_choose_expr` without evaluating it: names in it must be declared
+// and string literals well-formed, while nested `__builtin_choose_expr` forms are unwrapped so they don't hit #6162's
+// general-expression refusal.
+BUSTER_WF_PRESERVE_COLD
+static void wf_check_choose_untaken_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t stack_s[32];
+    uint32_t stack_e[32];
+    uint32_t sp = 0u;
+    stack_s[sp] = s;
+    stack_e[sp] = e;
+    sp += 1u;
+    while (sp > 0u && !eng->failed)
+    {
+        sp -= 1u;
+        uint32_t lo = stack_s[sp];
+        uint32_t hi = stack_e[sp];
+        bool unwrap = true;
+        while (unwrap && lo < hi)
+        {
+            if (kinds[lo] == WF_TOK_KW_EXTENSION)
+            {
+                lo += 1u;
+            }
+            else if (kinds[lo] == WF_TOK_LPAREN && wf_group_end(kinds, lo, hi) == hi && hi >= lo + 2u && kinds[hi - 1u] == WF_TOK_RPAREN)
+            {
+                lo += 1u;
+                hi -= 1u;
+            }
+            else
+            {
+                unwrap = false;
+            }
+        }
+        bool is_choose = false;
+        if (lo + 2u < hi && wf_tok_is_choose_expr(eng, lo, hi) && wf_group_end(kinds, lo + 1u, hi) == hi && kinds[hi - 1u] == WF_TOK_RPAREN)
+        {
+            const uint32_t arg_end = hi - 1u;
+            const uint32_t c1 = wf_find_comma(kinds, lo + 2u, arg_end);
+            const uint32_t c2 = c1 < arg_end ? wf_find_comma(kinds, c1 + 1u, arg_end) : arg_end;
+            const uint32_t c3 = c2 < arg_end ? wf_find_comma(kinds, c2 + 1u, arg_end) : arg_end;
+            if (lo + 2u < c1 && c1 + 1u < c2 && c2 + 1u < arg_end && c3 == arg_end && sp + 2u <= 32u)
+            {
+                is_choose = true;
+                const WfConst ucond = wf_const_expr_cold(eng, lo + 2u, c1);
+                if (!(wf_const_known(&ucond) && ucond.kind == WF_CONST_INT && wf_facts_accepted(ucond.facts) == WF_ANSWER_YES))
+                {
+                    wf_fail_cold(eng, "the first operand of __builtin_choose_expr is not an integer constant expression");
+                }
+                stack_s[sp] = c2 + 1u;
+                stack_e[sp] = arg_end;
+                sp += 1u;
+                stack_s[sp] = c1 + 1u;
+                stack_e[sp] = c2;
+                sp += 1u;
+            }
+        }
+        if (!is_choose && lo < hi)
+        {
+            wf_check_strs_cold(eng, lo, hi);
+            (void)wf_infer_expr_type_cold(eng, lo, hi, NULL);
+        }
+    }
+}
+
+// Unwraps a string literal that is the whole initializer value at token p within [p, limit): bare `"..."`, balanced
+// parentheses, `__extension__`, `_Generic(...)`, and `__builtin_choose_expr(...)`, nested in any order (#5892, #6722).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfInitStr* out)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const WfTypeCode saved_code = eng->last_type_code;
+    WfInitStr res = { .str_s = p, .str_e = p, .end = p, .ok = false };
+    uint32_t cur_s = p;
+    uint32_t cur_e = limit;
+    uint32_t outer_end = p;
+    bool outer = true;
+    bool keep_going = true;
+
+    while (keep_going && cur_s < cur_e && !eng->failed)
+    {
+        const uint8_t k = kinds[cur_s];
+        if (k == WF_TOK_STR)
+        {
+            const uint32_t e = wf_kind_run_end(kinds, cur_s, cur_e, WF_TOK_STR);
+            if (outer ? wf_init_value_ends(kinds, e, limit) : e == cur_e)
+            {
+                res = (WfInitStr){ .str_s = cur_s, .str_e = e, .end = outer ? e : outer_end, .ok = true };
+            }
+            keep_going = false;
+        }
+        else if (k == WF_TOK_KW_EXTENSION)
+        {
+            cur_s += 1u;
+        }
+        else if (k == WF_TOK_LPAREN)
+        {
+            const uint32_t close = wf_group_end(kinds, cur_s, cur_e);
+            const bool closed = close > cur_s + 1u && close <= cur_e && kinds[close - 1u] == WF_TOK_RPAREN;
+            if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e))
+            {
+                outer_end = outer ? close : outer_end;
+                outer = false;
+                cur_s += 1u;
+                cur_e = close - 1u;
+            }
+            else
+            {
+                keep_going = false;
+            }
+        }
+        else if (k == WF_TOK_KW_GENERIC)
+        {
+            const uint32_t close = cur_s + 1u < cur_e && kinds[cur_s + 1u] == WF_TOK_LPAREN
+                                       ? wf_group_end(kinds, cur_s + 1u, cur_e)
+                                       : cur_s;
+            const bool closed = close > cur_s + 2u && close <= cur_e && kinds[close - 1u] == WF_TOK_RPAREN;
+            uint32_t sel_s = 0u;
+            uint32_t sel_e = 0u;
+            uint32_t next = 0u;
+            if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e) &&
+                wf_generic_const_pick_cold(eng, cur_s, cur_e, &sel_s, &sel_e, &next) && next == close && sel_e > sel_s)
+            {
+                outer_end = outer ? close : outer_end;
+                outer = false;
+                cur_s = sel_s;
+                cur_e = sel_e;
+            }
+            else
+            {
+                keep_going = false;
+            }
+        }
+        else if (wf_tok_is_choose_expr(eng, cur_s, cur_e))
+        {
+            const uint32_t close = wf_group_end(kinds, cur_s + 1u, cur_e);
+            const bool closed = close > cur_s + 2u && close <= cur_e && kinds[close - 1u] == WF_TOK_RPAREN;
+            if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e))
+            {
+                const uint32_t arg_end = close - 1u;
+                const uint32_t c1 = wf_find_comma(kinds, cur_s + 2u, arg_end);
+                const uint32_t c2 = c1 < arg_end ? wf_find_comma(kinds, c1 + 1u, arg_end) : arg_end;
+                const uint32_t c3 = c2 < arg_end ? wf_find_comma(kinds, c2 + 1u, arg_end) : arg_end;
+                if (cur_s + 2u < c1 && c1 + 1u < c2 && c2 + 1u < arg_end && c3 == arg_end)
+                {
+                    const WfConst cond = wf_const_expr_cold(eng, cur_s + 2u, c1);
+                    if (wf_const_known(&cond) && cond.kind == WF_CONST_INT && wf_facts_accepted(cond.facts) == WF_ANSWER_YES)
+                    {
+                        const bool first = cond.integer != 0;
+                        if (wf_checks_on(eng))
+                        {
+                            wf_check_choose_untaken_cold(eng, first ? c2 + 1u : c1 + 1u, first ? arg_end : c2);
+                        }
+                        outer_end = outer ? close : outer_end;
+                        outer = false;
+                        cur_s = first ? c1 + 1u : c2 + 1u;
+                        cur_e = first ? c2 : arg_end;
+                    }
+                    else
+                    {
+                        keep_going = false;
+                    }
+                }
+                else
+                {
+                    keep_going = false;
+                }
+            }
+            else
+            {
+                keep_going = false;
+            }
+        }
+        else
+        {
+            keep_going = false;
+        }
+    }
+    eng->last_type_code = saved_code;
+    *out = res;
+    return res.ok;
+}
+
+// Whether a string literal (bare, parenthesized, or behind `__extension__`, `_Generic`, or `__builtin_choose_expr`)
+// is the whole initializer at token p of an array of ety and fits it. One that doesn't fit is an error when `direct`,
+// and in braces when no element can take its address: a pointer or _Bool element can, and a row's or structure's first
+// member may (#5977).
+BUSTER_WF_PRESERVE_COLD
+static bool wf_init_str_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t ety, bool direct, WfInitStr* out)
+{
+    WfInitStr u;
+    const bool whole = wf_init_str_unwrap_cold(eng, p, limit, &u);
+    const bool fits = whole && wf_init_str_fits_cold(eng, u.str_s, u.str_e, ety);
     const bool number = (ety & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) == 0u &&
                         !wf_ty_is_bool(ety);
     if (whole && !fits && (direct || number))
     {
         wf_fail_cold(eng, "array initialized from a string literal of another element type");
     }
-    *str_s = fits ? s : p;
+    *out = fits ? u : (WfInitStr){ .str_s = p, .str_e = p, .end = p, .ok = false };
     return fits;
 }
 
-// The first piece of the string literal that is the whole initializer at token p of an array of ety, in parentheses or
-// not, else p. C17 6.7.9p14 names only the bare literal, but clang and gcc take `("ab" "cd")` and `(("ab"))` as the
-// literal, and macros such as `#define NAME ("x")` produce them (#5892). Every `)` follows the last piece at once, so a
-// caller that has read the pieces passes them by adding the result's distance from p. Parentheses that are only part of
-// the value (`("ab")[0]`) are left to the expression, and so is a literal that doesn't fit ety, which may be a pointer's
-// value or a row's string. `direct` is an array's initializer outside braces, where a literal that doesn't fit is an
-// error, in parentheses or not.
-static inline uint32_t wf_init_str_pos(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t ety, bool direct)
+// The string literal that is the whole initializer at token p of an array of ety, wrapped in parentheses,
+// `__extension__`, `_Generic` or `__builtin_choose_expr` or bare (#5892, #6722), else `{ .ok = false }`. Expressions
+// where the literal is only part of the value (`("ab")[0]`) are left to expression lowering, and so is a literal that
+// doesn't fit ety when it may initialize a pointer, `_Bool`, or a row/struct member. `direct` is an array's initializer
+// outside braces, where a literal that doesn't fit is an error.
+static inline WfInitStr wf_init_str_pos(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t ety, bool direct)
 {
-    uint32_t result = p;
-    if (p < limit && (eng->tile->kind[p] == WF_TOK_LPAREN || (direct && eng->tile->kind[p] == WF_TOK_STR)))
+    WfInitStr res = { .str_s = p, .str_e = p, .end = p, .ok = false };
+    if (wf_init_str_may_start(eng, p, limit))
     {
-        (void)wf_init_str_cold(eng, p, limit, ety, direct, &result);
+        (void)wf_init_str_cold(eng, p, limit, ety, direct, &res);
     }
-    return result;
+    return res;
 }
 
 // The token after a string literal in balanced parentheses, or in none, that starts at token p: `"ab"`, `("a" "b")` or
@@ -18910,16 +19120,10 @@ static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t l
         (elem_ty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == 0u)
     {
         const uint32_t esz = wf_type_byte_size(eng, elem_ty);
-        uint32_t str_s = lbrace_pos + 1u;
-        if (str_s < limit && (kinds[str_s] == WF_TOK_STR || kinds[str_s] == WF_TOK_LPAREN) &&
-            wf_init_str_cold(eng, str_s, limit, elem_ty, false, &str_s))
+        WfInitStr ws;
+        if (wf_init_str_may_start(eng, lbrace_pos + 1u, limit) && wf_init_str_cold(eng, lbrace_pos + 1u, limit, elem_ty, false, &ws))
         {
-            uint32_t q = str_s;
-            while (q < limit && kinds[q] == WF_TOK_STR)
-            {
-                q += 1u;
-            }
-            uint32_t r = q + (str_s - (lbrace_pos + 1u));
+            uint32_t r = ws.end;
             if (r < limit && kinds[r] == WF_TOK_COMMA)
             {
                 r += 1u;
@@ -18927,7 +19131,7 @@ static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t l
             if (r < limit && kinds[r] == WF_TOK_RBRACE)
             {
                 uint32_t total = 0u;
-                for (uint32_t i = str_s; i < q; i += 1u)
+                for (uint32_t i = ws.str_s; i < ws.str_e; i += 1u)
                 {
                     const uint32_t d = datas[i];
                     const uint32_t rl = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
@@ -19547,18 +19751,21 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                     uint32_t count = dims[0];
                     if (count == 0u && dp + 1u < end && kinds[dp] == WF_TOK_ASSIGN)
                     {
-                        const uint32_t str_s = wf_init_str_pos(eng, dp + 1u, end, elem_ty, true);
                         if (kinds[dp + 1u] == WF_TOK_LBRACE)
                         {
                             count = wf_count_unsized_elems_cold(eng, elem_ty, dp + 1u, end);
                         }
-                        else if (kinds[str_s] == WF_TOK_STR)
+                        else
                         {
-                            uint32_t sp_tmp = str_s;
-                            uint8_t tmp[4096];
-                            const uint32_t blen = wf_unescape_adj_str_cold(eng, &sp_tmp, end, tmp, sizeof(tmp));
-                            const uint32_t esz = nd == 1u ? wf_str_adj_width(eng, str_s, end) : 1u;
-                            count = blen / esz + 1u;
+                            const WfInitStr ws = wf_init_str_pos(eng, dp + 1u, end, elem_ty, true);
+                            if (ws.ok)
+                            {
+                                uint32_t sp_tmp = ws.str_s;
+                                uint8_t tmp[4096];
+                                const uint32_t blen = wf_unescape_adj_str_cold(eng, &sp_tmp, ws.str_e, tmp, sizeof(tmp));
+                                const uint32_t esz = nd == 1u ? wf_str_adj_width(eng, ws.str_s, ws.str_e) : 1u;
+                                count = blen / esz + 1u;
+                            }
                         }
                     }
                     t = wf_type_array_of(eng, element, count != 0u ? count : 1u);
@@ -22793,14 +23000,13 @@ static inline uint32_t wf_init_str_elem_size(WfEngine* eng, uint32_t arr_ty)
     return esz == 1u || esz == 2u || esz == 4u ? esz : 0u;
 }
 
-// Whether a string literal, in parentheses or not, is the whole value at token p of the array arr_ty inside a braced
-// initializer and fits its elements; *str_s_out is then its first piece. A value that only starts with a literal
-// (`"abc"[2]`) is a character: brace elision gives it to the array's first element (#5939), and so it does with a literal
-// whose address a _Bool or pointer element takes (#5977).
-static inline bool wf_init_whole_str(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t arr_ty, uint32_t* str_s_out)
+// Whether a string literal (bare, parenthesized, or behind `__extension__`, `_Generic`, or `__builtin_choose_expr`)
+// is the whole value at token p of the array arr_ty inside a braced initializer and fits its elements. A value that
+// only starts with a literal (`"abc"[2]`) is a character: brace elision gives it to the array's first element (#5939),
+// and so it does with a literal whose address a _Bool or pointer element takes (#5977).
+static inline bool wf_init_whole_str(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t arr_ty, WfInitStr* out)
 {
-    const uint8_t k = p < limit ? eng->tile->kind[p] : WF_TOK_EOF;
-    return (k == WF_TOK_STR || k == WF_TOK_LPAREN) && wf_init_str_cold(eng, p, limit, wf_ty_deref_ext(eng, arr_ty), false, str_s_out);
+    return wf_init_str_may_start(eng, p, limit) && wf_init_str_cold(eng, p, limit, wf_ty_deref_ext(eng, arr_ty), false, out);
 }
 
 // Element count of an unsized array whose elements are aggregates, from the brace-enclosed initializer at
@@ -22938,7 +23144,7 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
             const bool braces = raw_left == 0u && kinds[p] == WF_TOK_LBRACE;
             const bool sub_agg = (sub_arr || (sub_st && (braces || !wf_ty_is_complex(eng, target_ty)))) && sp < 16u;
             uint32_t pe = 0u;
-            uint32_t str_s = 0u;
+            WfInitStr ws;
             if (raw_left != 0u)
             {
                 if (sub_agg)
@@ -22957,7 +23163,7 @@ static uint32_t wf_count_init_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32
                 sp += 1u;
                 p += 1u;
             }
-            else if (sub_agg && !(sub_arr && wf_init_whole_str(eng, p, limit, target_ty, &str_s)) && !wf_init_is_literal_of_cold(eng, p, limit, target_ty) &&
+            else if (sub_agg && !(sub_arr && wf_init_whole_str(eng, p, limit, target_ty, &ws)) && !wf_init_is_literal_of_cold(eng, p, limit, target_ty) &&
                      !(sub_st && (wf_init_is_matching_struct_expr_cold(eng, p, limit, target_ty, &pe) ||
                                   (wf_ty_is_vector(eng, target_ty) && wf_init_is_vector_expr_cold(eng, p, limit)))))
             {
@@ -23095,17 +23301,16 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
         if (kinds[p] != WF_TOK_LBRACE)
         {
             // Direct non-brace char/wchar_t array string init `char s[N] = "hello";` or `wchar_t s[] = L"...";`
-            const uint32_t str_s = wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), false);
-            if ((ty & BUSTER_WF_TY_ARRAY) != 0u && kinds[str_s] == WF_TOK_STR)
+            const WfInitStr ws = (ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), false) : (WfInitStr){ 0 };
+            if (ws.ok)
             {
                 const uint32_t esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
                 // A wide literal's elements come as their code units' bytes (#5345), stored as a narrow one's.
                 if (esz == 1u || esz == 2u || esz == 4u)
                 {
-                    const uint32_t parens = str_s - p;
-                    p = str_s;
-                    wf_emit_local_str_init_cold(eng, &p, limit, base_slot, wf_type_byte_size(eng, ty), true);
-                    *pos_io = p + parens;
+                    uint32_t sp = ws.str_s;
+                    wf_emit_local_str_init_cold(eng, &sp, ws.str_e, base_slot, wf_type_byte_size(eng, ty), true);
+                    *pos_io = ws.end;
                     done = true;
                 }
             }
@@ -23119,7 +23324,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
             // Fast path 1 (#5275): `{}` or `{ 0 }` / `{ 0L }` / `{ 0u }` / `{ '\0' }` / `{ 0.0 }` / `{ NULL }`
             // on a freshly zeroed stack slot skips WfInitFrame setup, descent, and redundant zero store completely.
             const uint32_t p0 = p + 1u;
-            uint32_t str_s = p0;
+            WfInitStr ws;
             uint32_t zero_end = 0u;
             if (p0 < limit && kinds[p0] == WF_TOK_RBRACE)
             {
@@ -23131,23 +23336,18 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                 *pos_io = zero_end;
                 done = true;
             }
-            else if ((ty & BUSTER_WF_TY_ARRAY) != 0u && wf_init_whole_str(eng, p0, limit, ty, &str_s))
+            else if ((ty & BUSTER_WF_TY_ARRAY) != 0u && wf_init_whole_str(eng, p0, limit, ty, &ws))
             {
                 // C17 6.7.9p14: top-level braced string literal initializing char/wchar_t array `char s[N] = { "abc" };`.
-                uint32_t sp_end = str_s;
-                while (sp_end < limit && kinds[sp_end] == WF_TOK_STR)
-                {
-                    sp_end += 1u;
-                }
-                uint32_t rb_pos = sp_end + (str_s - p0);
+                uint32_t rb_pos = ws.end;
                 if (rb_pos < limit && kinds[rb_pos] == WF_TOK_COMMA)
                 {
                     rb_pos += 1u;
                 }
                 if (rb_pos < limit && kinds[rb_pos] == WF_TOK_RBRACE)
                 {
-                    uint32_t sp_cur = str_s;
-                    wf_emit_local_str_init_cold(eng, &sp_cur, sp_end, base_slot, wf_type_byte_size(eng, ty), true);
+                    uint32_t sp_cur = ws.str_s;
+                    wf_emit_local_str_init_cold(eng, &sp_cur, ws.str_e, base_slot, wf_type_byte_size(eng, ty), true);
                     *pos_io = rb_pos + 1u;
                     done = true;
                 }
@@ -23514,22 +23714,22 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                         // String literal initializing char/wchar_t array (bare `"abc"` or `{"abc"}`):
                         const bool wrapped = (kinds[p] == WF_TOK_LBRACE);
                         const uint32_t str_p = p + (wrapped ? 1u : 0u);
-                        uint32_t str_s = str_p;
-                        if (t_is_arr && wf_init_whole_str(eng, str_p, limit, target_ty, &str_s))
+                        WfInitStr ws;
+                        if (t_is_arr && wf_init_whole_str(eng, str_p, limit, target_ty, &ws))
                         {
                             const uint32_t total = wf_type_byte_size(eng, target_ty);
-                            p = str_s;
+                            uint32_t str_cur = ws.str_s;
                             if (stale)
                             {
                                 wf_emit_zero_member_cold(eng, target_off, total);
                             }
                             // A wide literal's elements come as their code units' bytes (#5345).
-                            wf_emit_local_str_init_cold(eng, &p, limit, target_off, total, false);
+                            wf_emit_local_str_init_cold(eng, &str_cur, ws.str_e, target_off, total, false);
                             if (rep.n != 0u)
                             {
                                 wf_emit_init_rep_cold(eng, target_off, total, &rep);
                             }
-                            p += str_s - str_p;
+                            p = ws.end;
                             if (wrapped && p < limit && kinds[p] == WF_TOK_COMMA && p + 1u < limit && kinds[p + 1u] == WF_TOK_RBRACE)
                             {
                                 p += 1u;
@@ -24363,12 +24563,12 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
                 {
                     braced_str = true;
                     p += 1u; // consume outer `{`
-                    const uint32_t parens = wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), false) - p;
-                    p += parens;
+                    const WfInitStr ws = wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), false);
+                    uint32_t sp = ws.str_s;
                     const uint32_t cap = eng->data_cap > data_off ? eng->data_cap - data_off : 0u;
                     const uint32_t total = wf_type_byte_size(eng, ty);
                     const uint32_t lim = (total > 0u && total < cap) ? total : cap;
-                    const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + data_off, lim);
+                    const uint32_t ulen = wf_unescape_adj_str_cold(eng, &sp, ws.str_e, eng->data_sec + data_off, lim);
                     const bool nul = ulen + bstr_esz <= lim;
                     if (data_off + ulen > eng->data_cap || (total == 0u && data_off + ulen + bstr_esz > eng->data_cap))
                     {
@@ -24378,7 +24578,7 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
                     {
                         memset(eng->data_sec + data_off + ulen, 0, bstr_esz);
                     }
-                    p += parens;
+                    p = ws.end;
                     if (p < limit && kinds[p] == WF_TOK_COMMA)
                     {
                         p += 1u;
@@ -24570,8 +24770,9 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
             uint32_t cl_ty = 0u;
             uint8_t cl_outer_p = 0u;
             const bool is_arr = (ty & BUSTER_WF_TY_ARRAY) != 0u;
-            const uint32_t str_s = is_arr ? wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), true) : p;
-            const bool is_literal = wf_starts_literal(kinds[p]) && (is_arr || ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)) &&
+            const WfInitStr ws = is_arr ? wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, ty), true) : (WfInitStr){ 0 };
+            const bool is_literal = !ws.ok && wf_starts_literal(kinds[p]) &&
+                                    (is_arr || ((ty & BUSTER_WF_TY_STRUCT) != 0u && (ty & BUSTER_WF_TY_PTR_MASK) == 0u)) &&
                                     wf_match_compound_lit_cold(eng, p, limit, &cl_lbrace, &cl_outer_p, &cl_ty);
             const uint32_t list_ty = is_literal ? wf_init_literal_ty_cold(eng, wf_literal_type_cold(eng, cl_ty, cl_lbrace, limit), ty) : 0u;
             // A complex object converts the value of a literal of any other arithmetic type, as of another expression.
@@ -24585,18 +24786,17 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
                 p = cl_lbrace;
                 root_trailing_rparen = cl_outer_p;
             }
-            else if ((ty & BUSTER_WF_TY_ARRAY) != 0u && kinds[str_s] == WF_TOK_STR)
+            else if (ws.ok)
             {
                 const uint32_t esz = wf_type_byte_size(eng, wf_ty_deref_ext(eng, ty));
                 // A wide literal's elements come as their code units' bytes (#5345); the NUL is one element.
                 if (esz == 1u || esz == 2u || esz == 4u)
                 {
-                    const uint32_t parens = str_s - p;
-                    p = str_s;
+                    uint32_t sp = ws.str_s;
                     const uint32_t cap = eng->data_cap > data_off ? eng->data_cap - data_off : 0u;
                     const uint32_t total = wf_type_byte_size(eng, ty);
                     const uint32_t lim = (total > 0u && total < cap) ? total : cap;
-                    const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + data_off, lim);
+                    const uint32_t ulen = wf_unescape_adj_str_cold(eng, &sp, ws.str_e, eng->data_sec + data_off, lim);
                     const bool nul = ulen + esz <= lim;
                     if (data_off + ulen > eng->data_cap || (total == 0u && data_off + ulen + esz > eng->data_cap))
                     {
@@ -24606,7 +24806,7 @@ static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32
                     {
                         memset(eng->data_sec + data_off + ulen, 0, esz);
                     }
-                    *pos_io = p + parens;
+                    *pos_io = ws.end;
                     result = ulen + (nul ? esz : 0u);
                     done = true;
                 }
@@ -28123,14 +28323,18 @@ static uint32_t wf_init_global_step_cold(
         }
         const bool wrapped = t_is_arr && kinds[p] == WF_TOK_LBRACE;
         const uint32_t str_p = p + (wrapped ? 1u : 0u);
-        if (BUSTER_UNLIKELY(t_is_arr && str_p < limit && (kinds[str_p] == WF_TOK_STR || kinds[str_p] == WF_TOK_LPAREN)))
+        if (BUSTER_UNLIKELY(t_is_arr && wf_init_str_may_start(eng, str_p, limit)))
         {
-            uint32_t str_s = str_p;
-            if (wf_init_whole_str(eng, str_p, limit, target_ty, &str_s))
+            WfInitStr ws;
+            if (wf_init_whole_str(eng, str_p, limit, target_ty, &ws))
             {
                 const uint32_t gstr_esz = wf_init_str_elem_size(eng, target_ty);
-                p = str_s;
+                uint32_t str_cur = ws.str_s;
                 const uint32_t total = wf_type_byte_size_fast(eng, target_ty);
+                if (BUSTER_UNLIKELY(wf_label_data_ahead(eng, target_off)))
+                {
+                    wf_label_data_drop_cold(eng, target_off, total);
+                }
                 if (BUSTER_UNLIKELY(stale))
                 {
                     wf_init_global_clear_cold(eng, target_off, total, false);
@@ -28138,7 +28342,7 @@ static uint32_t wf_init_global_step_cold(
                 // A wide literal's elements come as their code units' bytes (#5345); the NUL is one element.
                 const uint32_t cap = eng->data_cap > target_off ? eng->data_cap - target_off : 0u;
                 const uint32_t lim = (total > 0u && total < cap) ? total : cap;
-                const uint32_t ulen = wf_unescape_adj_str_cold(eng, &p, limit, eng->data_sec + target_off, lim);
+                const uint32_t ulen = wf_unescape_adj_str_cold(eng, &str_cur, ws.str_e, eng->data_sec + target_off, lim);
                 if (target_off + ulen > eng->data_cap || (total == 0u && target_off + ulen + gstr_esz > eng->data_cap))
                 {
                     wf_fail_cold(eng, "data section capacity exceeded");
@@ -28147,7 +28351,7 @@ static uint32_t wf_init_global_step_cold(
                 {
                     memset(eng->data_sec + target_off + ulen, 0, gstr_esz);
                 }
-                p += str_s - str_p;
+                p = ws.end;
                 if (BUSTER_UNLIKELY(rep.n != 0u) && !eng->failed)
                 {
                     rep.relocs = eng->data_reloc_count; // a string has none
@@ -28843,7 +29047,7 @@ static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t l
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     uint32_t lbrace = 0u;
-    if (kinds[wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, declared->word), true)] != WF_TOK_STR)
+    if (!wf_init_str_pos(eng, p, limit, wf_ty_deref_ext(eng, declared->word), true).ok)
     {
         const uint32_t end = wf_init_find_elem_end_cold(kinds, tile->brace_depth, tile->paren_depth, p, limit);
         uint32_t lb = 0u;
@@ -29120,14 +29324,14 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 if (unsized_init)
                 {
                     const uint32_t str_ety = nd > 1u ? BUSTER_WF_TY_ARRAY : (pre_unsized ? eng->arr_info[wf_ty_arr_id(dty)].elem_type : dty);
-                    const uint32_t str_s = wf_init_str_pos(eng, p + 1u, stmt_semi, str_ety, true);
-                    unsized_str = kinds[str_s] == WF_TOK_STR;
+                    const WfInitStr ws = wf_init_str_pos(eng, p + 1u, stmt_semi, str_ety, true);
+                    unsized_str = ws.ok;
                     if (unsized_str)
                     {
                         // A typedef brings its array type whole, so dims is empty (#5938).
-                        const uint32_t blen = wf_adj_str_len_cold(eng, str_s, stmt_semi);
+                        const uint32_t blen = wf_adj_str_len_cold(eng, ws.str_s, ws.str_e);
                         // A wide literal's elements are code units of its width (#5345).
-                        const uint32_t esz = nd <= 1u ? wf_str_adj_width(eng, str_s, stmt_semi) : 1u;
+                        const uint32_t esz = nd <= 1u ? wf_str_adj_width(eng, ws.str_s, ws.str_e) : 1u;
                         dims[0] = blen / esz + 1u;
                     }
                     else if (!pre_unsized && !is_static && kinds[p + 1u] == WF_TOK_LBRACE)
@@ -29451,7 +29655,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     p += 1u;
                     if (p < stmt_semi &&
                         (kinds[p] == WF_TOK_LBRACE || array_lit != 0u ||
-                         (is_arr && kinds[wf_init_str_pos(eng, p, stmt_semi, wf_ty_deref_ext(eng, var_ty), true)] == WF_TOK_STR)))
+                         (is_arr && wf_init_str_pos(eng, p, stmt_semi, wf_ty_deref_ext(eng, var_ty), true).ok)))
                     {
                         if (!eng->failed)
                         {
@@ -32978,14 +33182,14 @@ static uint32_t wf_lower_global_decl_slow(WfEngine* eng, uint32_t p, uint32_t co
                                   kinds[p] == WF_TOK_ASSIGN;
         const bool unsized_brace = unsized_init && kinds[p + 1u] == WF_TOK_LBRACE;
         const uint32_t str_ety = nd > 1u ? BUSTER_WF_TY_ARRAY : (pre_unsized ? eng->arr_info[wf_ty_arr_id(cur_ty)].elem_type : cur_ty);
-        const uint32_t str_s = unsized_init ? wf_init_str_pos(eng, p + 1u, count, str_ety, true) : p + 1u;
-        const bool unsized_str = unsized_init && kinds[str_s] == WF_TOK_STR;
+        const WfInitStr ws = unsized_init ? wf_init_str_pos(eng, p + 1u, count, str_ety, true) : (WfInitStr){ 0 };
+        const bool unsized_str = unsized_init && ws.ok;
         if (unsized_str)
         {
             // A later declarator of the list, or a typedef, brings its array type whole, so dims is empty (#5938).
-            const uint32_t blen = wf_adj_str_len_cold(eng, str_s, count);
+            const uint32_t blen = wf_adj_str_len_cold(eng, ws.str_s, ws.str_e);
             // A wide literal's elements are code units of its width (#5345).
-            const uint32_t esz = nd <= 1u ? wf_str_adj_width(eng, str_s, count) : 1u;
+            const uint32_t esz = nd <= 1u ? wf_str_adj_width(eng, ws.str_s, ws.str_e) : 1u;
             dims[0] = blen / esz + 1u;
         }
         else if (unsized_arr && nd == 1u && dims[0] == 0u && p + 1u < count && kinds[p] == WF_TOK_ASSIGN &&

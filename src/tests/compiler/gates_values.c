@@ -1293,6 +1293,33 @@ static const WfVlRow wf_vl_paren_str[] = {
     { "void f(void) { (void)(float[]){\"ab\"}; }", NULL, false },
     { "void f(void) { (void)(char[4]){L\"ab\"}; }", NULL, false },
     { "void f(void) { for (int a[4] = \"ab\"; a[0];) a[0] = 0; }", NULL, false },
+    // Behind `__extension__`, `_Generic`, and `__builtin_choose_expr` (#6722).
+    { "int a[4] = __extension__ \"ab\";", NULL, false },
+    { "int a[4] = _Generic(0, int: \"ab\");", NULL, false },
+    { "int a[4] = __builtin_choose_expr(1, \"ab\", 0);", NULL, false },
+    { "int a[4] = { _Generic(0, int: \"ab\") };", NULL, false },
+    { "char a[8] = _Generic(0, int: L\"ab\", double: \"cd\");", NULL, false },
+    { "char a[8] = __builtin_choose_expr(1, L\"ab\", \"cd\");", NULL, false },
+    { "void f(void) { int a[4] = __extension__ \"ab\"; }", NULL, false },
+    { "void f(void) { int a[4] = _Generic(0, int: \"ab\"); }", NULL, false },
+    { "void f(void) { int a[4] = __builtin_choose_expr(1, \"ab\", 0); }", NULL, false },
+    { "void f(void) { char a[4] = { _Generic(0, int: L\"ab\") }; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } x = { _Generic(0, int: \"ab\") }; }", NULL, false },
+    { "void f(void) { struct { int s[4]; } x = { __builtin_choose_expr(1, \"ab\", 0) }; }", NULL, false },
+};
+
+// Non-literal or malformed `__extension__`, `_Generic`, and `__builtin_choose_expr` array initializers (#6722).
+static const WfVlRow wf_vl_wrapped_str[] = {
+    { "char a[8] = _Generic(0, double: \"ab\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __builtin_choose_expr(1.5, \"ab\", \"cd\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722);", "use of undeclared identifier 'undeclared_6722'", false },
+    { "char a[8] = __builtin_choose_expr(1, \"ab\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = __extension__ (char*)\"ab\";", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = _Generic(0, int: \"ab\" + 0);", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = (__extension__ \"ab\")[1];", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "void f(int x) { char a[8] = __builtin_choose_expr(x, \"ab\", \"cd\"); }", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "void f(void) { char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722); }", "use of undeclared identifier 'undeclared_6722'", false },
+    { "void f(int x) { char a[8] = __builtin_choose_expr(1, \"ab\", __builtin_choose_expr(x, \"c\", \"d\")); }", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
 };
 
 static const WfVlRow wf_vl_builtins[] = {
@@ -3275,6 +3302,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A string literal, in parentheses (#5892) or bare (#5977), that doesn't fit the array's element type: outside braces,
     // and in braces where its address doesn't fit the element.
     { "paren_str", BUSTER_WF_VL_ROWS(wf_vl_paren_str), .pattern = "array initialized from a string literal of another element type" },
+    { "wrapped_str", BUSTER_WF_VL_ROWS(wf_vl_wrapped_str), .clang = WF_VL_CLANG_AGREES },
     // Unknown ordinary __builtin_* names (#5565) instead of an undefined call. Supported builtins stay accepted (builtins.c,
     // prefetch.c), and so do extra/unknown_builtin_ok.c's.
     { "unknown_builtin", BUSTER_WF_VL_ROWS(wf_vl_builtins), .clang = WF_VL_CLANG_UNASKED, .pattern = "unknown builtin" },
@@ -3656,11 +3684,28 @@ static void wf_vl_accepted(WfFx* fx)
     wf_vl_compiles(fx, "predefines_absent.c", NULL, "predefines.o");
     // An unused macro body, skipped group, stringized name or explicitly declared user function named __builtin_* (#5565).
     wf_vl_compiles(fx, "unknown_builtin_ok.c", NULL, "unknown.o");
-    // A string literal in parentheses initializes a character array as the bare literal does (#5892): the same object, so the
-    // same section bytes, offsets and symbol sizes.
-    if (wf_vl_compiles(fx, "paren_str_same.c", "-DP(s)=(s)", "paren.o") && wf_vl_compiles(fx, "paren_str_same.c", "-DP(s)=s", "bare.o"))
+    // A string literal in parentheses (#5892) or behind `__extension__`, `_Generic`, or `__builtin_choose_expr` (#6722)
+    // initializes a character array as the bare literal does: the same object, so the same section bytes, offsets and symbol sizes.
+    if (wf_vl_compiles(fx, "paren_str_same.c", "-DP(s)=s", "bare.o"))
     {
-        wf_vl_same_object(fx, "paren_str: parentheses around a string literal initializer", wf_dr_at(fx, "bare.o"), wf_dr_at(fx, "paren.o"));
+        static const struct
+        {
+            const char* flag;
+            const char* obj;
+            const char* label;
+        } same_wraps[4] = {
+            { "-DP(s)=(s)", "paren.o", "paren_str: parentheses around a string literal initializer" },
+            { "-DP(s)=__extension__ s", "ext.o", "paren_str: __extension__ before a string literal initializer" },
+            { "-DP(s)=_Generic(0, int: s)", "gen.o", "paren_str: _Generic around a string literal initializer" },
+            { "-DP(s)=__builtin_choose_expr(1, s, 0)", "choose.o", "paren_str: __builtin_choose_expr around a string literal initializer" },
+        };
+        for (uint32_t i = 0u; i < 4u; i += 1u)
+        {
+            if (wf_vl_compiles(fx, "paren_str_same.c", same_wraps[i].flag, same_wraps[i].obj))
+            {
+                wf_vl_same_object(fx, same_wraps[i].label, wf_dr_at(fx, "bare.o"), wf_dr_at(fx, "%s", same_wraps[i].obj));
+            }
+        }
     }
     // __STDC_NO_COMPLEX__ stays undefined and <complex.h> compiles; dormant macro bodies, skipped groups, stringized and
     // unused macro arguments stay accepted (#5562); complex.c checks the values.
