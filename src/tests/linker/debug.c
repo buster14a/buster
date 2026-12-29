@@ -3686,6 +3686,7 @@ static void foreign_debug_test_comdat_macros(ForeignTestTally* tally, const char
         char* a3[] = { (char*)BUSTER_TEST_CC, (char*)"-c", p_s3, (char*)"-o", p_o3, 0 };
         asm_ok = test_run(a1, "/dev/null", errors) == 0 && test_run(a2, "/dev/null", errors) == 0 && test_run(a3, "/dev/null", errors) == 0;
     }
+    foreign_test_expect(tally, asm_ok, "write and assemble the COMDAT .debug_macro fixtures for #6447", errors);
     if (asm_ok)
     {
         char* l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-pie", (char*)"--lanes=1", p_o1, p_o2, p_o3, (char*)"-o", p_out1, 0 };
@@ -3733,6 +3734,7 @@ static void foreign_debug_test_comdat_macros(ForeignTestTally* tally, const char
     bool g3_ready = foreign_test_write(p_h, h_src, sizeof(h_src) - 1) &&
                     foreign_test_write(p_b, b_src, sizeof(b_src) - 1) &&
                     foreign_test_write(p_a, a_src, sizeof(a_src) - 1);
+    foreign_test_expect(tally, g3_ready, "write the gcc -g3 sources for #6447", errors);
     for (uint32_t gz = 0; g3_ready && gz < 2; gz += 1)
     {
         ForeignTestPath o_b;
