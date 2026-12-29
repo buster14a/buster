@@ -351,8 +351,13 @@ Part of [the wavefront guide](wavefront.md).
   begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
   one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
   6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
-- `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 9 values of a function's own tags, enumerators and
-  variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one.
+- `block_linkage.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 14 values about objects and functions that a block
+  declares: which one a name means behind names that hide it, the composite type inside the block and the file's outside, the
+  conversions of a call, and a name that is free again behind the block. The units that have to be refused are in
+  `diag/clauses.txt` under 6.5.1p2 and 6.7, and in `wf_fx_diagnostics` as `linked_*`.
+- `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 13 values of a function's own tags, enumerators and
+  variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one, of a variable
+  with the name of a function that a block declares, and of a call by such a declaration in front of the file's prototype.
 - `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
   enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
   labels, widths, designators and initializers, and what the name means in the rest of the block.

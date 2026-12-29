@@ -919,6 +919,8 @@ jobs:
       directory: ${{ steps.campaign_save.outputs.directory }}
       campaign: ${{ steps.campaign_save.outputs.campaign }}
       matrix: ${{ steps.campaign_save.outputs.matrix }}
+      idle: ${{ steps.campaign_save.outputs.idle }}
+      idle_artifact: idle-blocks-${{ github.run_attempt }}
       bundle_capture_digest: ${{ steps.zen5_capture.outputs.capture_digest }}
     defaults:
       run:
@@ -1170,6 +1172,18 @@ jobs:
         env:
           BUSTER_CAMPAIGN_HOST: ${{ steps.host.outputs.host }}
           BUSTER_CAMPAIGN_NATIVE: ${{ steps.native.outputs.native }}
+          BUSTER_CAMPAIGN_WINDOW: ${{ steps.window.outputs.window }}
+          # Whether each case has something to measure: the condition of its own step in benchmark-blocks (`changes --self-test` compares them).
+          # A backlog's block without such a case is sealed here and has its job in idle-blocks.
+          BUSTER_CAMPAIGN_CASE_c013: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',lanes,') }}
+          BUSTER_CAMPAIGN_CASE_c020: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',import,') }}
+          BUSTER_CAMPAIGN_CASE_c022: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',executable,') }}
+          BUSTER_CAMPAIGN_CASE_c024: ${{ needs.changes.outputs.foreign != 'false' }}
+          BUSTER_CAMPAIGN_CASE_c025: ${{ needs.changes.outputs.foreign == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',foreign,')) }}
+          BUSTER_CAMPAIGN_CASE_c027: ${{ needs.changes.outputs.baselines != 'false' }}
+          BUSTER_CAMPAIGN_CASE_c028: ${{ needs.changes.outputs.baselines == 'false' && (env.MEASURE == 'all' || contains(env.MEASURE, ',link,')) }}
+          BUSTER_CAMPAIGN_CASE_c029: ${{ needs.changes.outputs.baselines != 'false' }}
+          BUSTER_CAMPAIGN_CASE_c030: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',wavefront,') }}
         run: |
           clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o "$RUNNER_TEMP/campaign-worker"
           "$RUNNER_TEMP/campaign-worker" save
@@ -1183,14 +1197,26 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
+      - name: Retain the evidence of the blocks that have nothing to measure
+        if: steps.campaign_save.outputs.idle != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: idle-blocks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/campaign-idle/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Remove this job's installed measurement bundle
         if: ${{ always() && needs.evidence.outputs.bundle != 'host' }}
         run: rm -rf -- "$RUNNER_TEMP/zen5-installed" "$RUNNER_TEMP/zen5-download"
 
   benchmark-blocks:
-    name: Native measurement block (${{ matrix.block }})
+    # `Native measurement block (BLOCK)`. GitHub doesn't fill in the name of a skipped matrix job, and the nightly takes any job whose name begins
+    # like a block's for one, so the whole name comes from the matrix: a skipped one is called `matrix.name`. The jobs of a run need different
+    # names there, so idle-blocks, which is skipped beside this one in every run without the 9700X, has its own key.
+    name: ${{ matrix.name }}
     needs: [changes, evidence, benchmark-prepare]
-    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}
+    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}
     runs-on:
       group: buster-9700x-service-dispatch
       labels: [self-hosted, Linux, X64, buster-zen5, ryzen-9700x]
@@ -1455,11 +1481,49 @@ jobs:
         shell: campaign-step {0}
         run: ./build/wf_gates --only gen
 
+  idle-blocks:
+    # The blocks of a backlog's run that have nothing to measure: the preparation has sealed them, and these jobs hand its evidence to the collector as
+    # the block's own job would. Each had waited for the 9700X before, for minutes on a busy night, to find nothing to do.
+    name: ${{ matrix.idle_name }}
+    needs: [benchmark-prepare]
+    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.idle != '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.benchmark-prepare.outputs.idle) }}
+    steps:
+      - name: Check out the artifact reader
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/actions
+
+      - name: Retrieve what the preparation sealed
+        uses: ./.github/actions/download-artifact-retry
+        with:
+          name: ${{ needs.benchmark-prepare.outputs.idle_artifact }}
+          path: ${{ runner.temp }}/campaign-idle
+
+      - name: Require the block's receipt
+        env:
+          BLOCK: ${{ matrix.block }}
+        run: test -s "$RUNNER_TEMP/campaign-idle/$BLOCK/state/blocks/$BLOCK/complete.json"
+
+      - name: Retain it as the block's evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: campaign-block-${{ matrix.block }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/campaign-idle/${{ matrix.block }}/
+          if-no-files-found: error
+          retention-days: 90
+
   benchmarks:
     # This hosted aggregate preserves the coverage interface. It never acquires the machine;
     # only a verified exact set of complete block receipts can make it succeed.
     name: Native tests and benchmarks on Benchpress (Ryzen 7 9700X)
-    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]
+    needs: [changes, evidence, benchmark-prepare, benchmark-blocks, idle-blocks]
     if: ${{ always() && needs.evidence.outputs.hardware == 'admit' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -1471,7 +1535,9 @@ jobs:
     env:
       BUSTER_CAMPAIGN_ID: ${{ needs.benchmark-prepare.outputs.campaign }}
       BUSTER_CAMPAIGN_PREPARE_RESULT: ${{ needs.benchmark-prepare.result }}
-      BUSTER_CAMPAIGN_BLOCKS_RESULT: ${{ needs.benchmark-blocks.result }}
+      # One of the two is skipped if no block is its own, which the preparation says by an empty matrix.
+      BUSTER_CAMPAIGN_BLOCKS_RESULT: ${{ needs.benchmark-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.matrix == '' && 'success' || needs.benchmark-blocks.result }}
+      BUSTER_CAMPAIGN_IDLE_RESULT: ${{ needs.idle-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.idle == '' && 'success' || needs.idle-blocks.result }}
     steps:
       - name: Check out the campaign verifier
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3

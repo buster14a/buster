@@ -297,7 +297,8 @@ static const char* wf_fx_string(const uint8_t* file, size_t size, const Elf64_Sh
 static bool wf_fx_own_section(const char* name)
 {
     return strstr(name, "init_array") != NULL || strstr(name, "fini_array") != NULL || strncmp(name, "as_", 3u) == 0 || strncmp(name, ".relaas_", 8u) == 0 ||
-           strncmp(name, ".bss.as_", 8u) == 0 || strncmp(name, ".rodata.as_", 11u) == 0;
+           strncmp(name, ".bss.as_", 8u) == 0 || strncmp(name, ".rodata.as_", 11u) == 0 || strncmp(name, ".text.as_", 9u) == 0 ||
+           strncmp(name, ".rela.text.as_", 14u) == 0;
 }
 
 // nm's letter for a symbol: U, or T, B, D or R (W and V where weak), in lower case where it is local.
@@ -361,7 +362,7 @@ static void wf_fx_view_symbol(WfFxLines* lines, WfFxView view, const Elf64_Sym* 
     {
         wf_fx_add(lines, "%" PRIu64 " type %u %s %s %s %s", (uint64_t)sym->st_size, type, bind_name, visibilities[visibility], where, name);
     }
-    else if (view == WF_FX_FUNCTIONS && type == STT_FUNC && strncmp(name, "fa_", 3u) == 0)
+    else if (view == WF_FX_FUNCTIONS && type == STT_FUNC && (strncmp(name, "fa_", 3u) == 0 || strncmp(name, "fs_", 3u) == 0))
     {
         wf_fx_add(lines, "%" PRIx64 " %" PRIx64, (uint64_t)sym->st_value, (uint64_t)(sym->st_value + sym->st_size));
     }
@@ -1236,12 +1237,12 @@ static const char* const wf_fx_attribute_refused[] = {
     "typedef double ar_v __attribute__((mode(V2SI)));",
     "int ar_mv __attribute__((mode(QI)));",
     "typedef float ar_fm __attribute__((mode(DI)));",
-    "__attribute__((section(\"ar_text\"))) int ar_fn(void) { return 1; }",
-    "__attribute__((section(\".text.ar_hot\"))) int ar_hot(void) { return 1; }",
+    "__attribute__((section(\"ar_same\"))) int ar_fn(void) { return 1; }\n__attribute__((section(\"ar_same\"))) int ar_var = 2;",
+    "__attribute__((section(\".data\"))) int ar_bad_sec(void) { return 1; }",
     "static int ar_ws __attribute__((weak));\nint *ar_p(void) { return &ar_ws; }",
     "int ar_if(void) __attribute__((ifunc(\"ar_missing\")));",
     "void ar_f(int *p);\nint ar_g(void) { static int s __attribute__((cleanup(ar_f))) = 1; return s; }",
-    "void ar_f(int *p);\nint ar_g(int n) { int t = 0; for (int i __attribute__((cleanup(ar_f))) = 0; i < n; i++) t += i; return t; }",
+    "void ar_f(int *p);\nint ar_g(int n) { void *t[] = { &&a, &&out }; { int x __attribute__((cleanup(ar_f))) = 1; goto *t[n]; a: return x; } out: return 2; }",
     "void ar_f(int *p);\nint ar_g(void *l) { int x __attribute__((cleanup(ar_f))) = 1; goto *l; }",
     "int ar_tc(void) __attribute__((target_clones(\"avx2\", \"default\")));",
     "__attribute__((naked)) void ar_naked(void) {}",
@@ -1622,6 +1623,61 @@ static void wf_fx_linkage(WfFx* fx, const char* level)
     }
 }
 
+// fn_section.c's functions (#5792), linked with GNU ld and with buster-ld (both plain and --gc-sections), print clang's
+// values, carry .eh_frame records for every kept function, and drop fs_dead_gc under --gc-sections.
+static void wf_fx_fn_section(WfFx* fx)
+{
+    char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    char exe[BUSTER_WF_FX_PATH], want[BUSTER_WF_FX_PATH], got[BUSTER_WF_FX_PATH];
+    wf_fx_in(fx, src, "attributes/fn_section.c");
+    wf_fx_in(fx, main_c, "attributes/fn_section_main.c");
+    wf_fx_out(fx, clang_o, "fs_clang.o");
+    wf_fx_out(fx, main_o, "fs_main.o");
+    wf_fx_out(fx, wf_o, "fs.o");
+    wf_fx_out(fx, exe, "fs");
+    wf_fx_out(fx, want, "fs_want.txt");
+    wf_fx_out(fx, got, "fs_got.txt");
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-w", "-c", src, "-o", clang_o), "clang's fn_section.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=c17", "-c", main_c, "-o", main_o), "fn_section_main.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-no-pie", main_o, clang_o, "-o", exe), "linking clang's fn_section.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, "-c", "-w", src, "-o", wf_o), "fn_section.c"))
+    {
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, want, exe), "clang's fn_section program");
+        for (uint32_t l = 0u; l < (fx->extra[0] != '\0' ? 2u : 1u); l += 1u)
+        {
+            const char* const linker = l == 0u ? "GNU ld" : "buster-ld";
+            char use[BUSTER_WF_FX_PATH];
+            snprintf(use, sizeof(use), "%s%s", l == 0u ? "-fuse-ld=bfd" : "--ld-path=", l == 0u ? "" : fx->extra);
+            for (uint32_t gc = 0u; gc < 2u; gc += 1u)
+            {
+                const char* const gc_flag = gc != 0u ? "-Wl,--gc-sections" : NULL;
+                if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, use, "-no-pie", main_o, wf_o, "-o", exe, gc_flag), linker))
+                {
+                    const int rc = BUSTER_WF_FX_RUN(NULL, got, exe);
+                    if (rc != 0 || !wf_files_equal(want, got))
+                    {
+                        wf_fx_fail(fx, "fn_section.c linked with %s%s: exit %d, or other values than clang's", linker, gc != 0u ? " --gc-sections" : "", rc);
+                    }
+                    wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, got, exe, "aligned"), "fn_section.c's fs_far at a multiple of 4096");
+                    wf_fx_check_frames(fx, exe, linker);
+                    if (gc != 0u)
+                    {
+                        WfFxLines syms = wf_fx_view(exe, WF_FX_DEFINED);
+                        for (uint32_t i = 0u; i < syms.count; i += 1u)
+                        {
+                            if (strcmp(syms.line[i], "fs_dead_gc") == 0)
+                            {
+                                wf_fx_fail(fx, "fn_section.c linked with %s --gc-sections kept fs_dead_gc", linker);
+                            }
+                        }
+                        wf_fx_free(&syms);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // linkage.c, and sections.c adds clang's sections (name, type and flags of each .init_array/.fini_array[.N], named section
 // and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c alone.
 static void wf_fx_attributes(WfFx* fx)
@@ -1640,6 +1696,7 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_alias_batch(fx);
     wf_fx_fn_align(fx);
     wf_fx_align_batch(fx);
+    wf_fx_fn_section(fx);
     wf_fx_priority_batch(fx);
     static const char* const words[5] = { "attribute", "alias", "ifunc", "weak", "cleanup" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 5u);
@@ -1891,6 +1948,30 @@ static const WfFxUnit wf_fx_diagnostics[] = {
     { "block_object_beside_o0_ok", NULL, "long s;\nstatic void f(int x) { { extern signed char x; s = x; } }\nvoid g(int y) { { enum { x = 25 }; for (int x = 0; x < 2; x++) { { extern signed char x; } } short y(_Bool a, float b); } }\nint main(void) { f(6); return 0; }" },
     { "again_param_unnamed_ok", NULL, "typedef int T;\nint f(T, T a, const T, T b, int (*c)(T a, T b), char (*d)[sizeof(a)]);\nint f(T b, T a, T, const T, int (*)(T, T), char (*a1)[4]);\nint f(T a, T b, T c, T d, int (*e)(T, T), char (*g)[4]) { return a + b + c + d + e(1, 2) + (int)sizeof *g; }" },
     { "again_param_list", "'a' is the name of two parameters", "int f(a, a) int a; { return 0; }" },
+    { "linked_file_first", "'x' is declared again with another type", "int x;\nint f(void) { extern long x; return 0; }" },
+    { "linked_file_last", "'x' is declared again with another type", "int f(void) { extern long x; return 0; }\nint x;" },
+    { "linked_hidden", "'x' is declared again with another type", "int x;\nint f(long x) { { extern long x; } return 0; }" },
+    { "linked_two_functions", "'x' is declared again with another type", "int f(void) { extern int x[2]; return 0; }\nint g(void) { extern int x[3]; return 0; }" },
+    { "linked_open_between", "'x' is declared again with another type", "int f(void) { extern int x[2]; return 0; }\nint g(void) { extern int x[]; return 0; }\nint x[3];" },
+    { "linked_enclosing", "'x' is declared again with another type", "int f(void) { extern int *x; { extern char *x; } return 0; }" },
+    { "linked_static_last", "'x' is static here and was declared without static before", "int f(void) { extern int x; return x; }\nstatic int x;" },
+    { "linked_function", "'g' is declared again with another type", "int g(int);\nint f(void) { int g(long); return 0; }" },
+    { "linked_function_last", "'g' is declared again with another type", "int f(void) { int g(long); return 0; }\nint g(int a) { return a; }" },
+    { "linked_function_result", "'g' is declared again with another type", "int f(void) { int g(void); return 0; }\nvoid h(void) { long g(void); }" },
+    { "linked_function_open", "'g' is declared again with another type", "int f(void) { int g(int); return 0; }\nint h(void) { int g(); return 0; }\nint k(void) { int g(int *); return 0; }" },
+    { "linked_function_old_style", "'g' is declared again with another type", "int g(a) int a; { return a; }\nint f(void) { int g(double); return 0; }" },
+    { "linked_function_unread", "'g' is declared again with another type", "int f(void) { int g(int); return 0; }\nint g(char *);" },
+    { "linked_function_and_object", "'g' is declared again as another kind of symbol", "int g;\nint f(void) { int g(void); return 0; }" },
+    { "linked_tag", "'x' is declared again with another type", "struct S { int a; };\nextern struct S x;\nint f(void) { struct S { int a; }; extern struct S x; return 0; }" },
+    { "linked_count", "'x' is declared again with another type", "int f(void) { extern int x[4]; return 1; }\nint x[3] = { 1, 2, 3 };" },
+    { "linked_count_and_element", "'x' is declared again with another type", "int f(void) { extern int x[4]; return 1; }\nlong x[] = { 1, 2, 3 };" },
+    { "linked_count_ok", NULL, "int f(void) { extern int x[4], y[4], z[4], w[5]; extern char s[4]; return sizeof x + sizeof s; }\nextern int y[];\nint x[] = { 1, 2, 3 };\nint y[] = { [6] = 1 };\ntypedef int T[];\nT z = { 1 }, w = { 1, 2, 3, 4, 5 };\nchar s[] = \"ab\";\n_Static_assert(sizeof x == 12 && sizeof y == 28 && sizeof z == 4 && sizeof w == 20 && sizeof s == 3, \"\");" },
+    { "linked_in_expanded", "'v' is declared again with another type", "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint k(int x) { return f(x); }\nint g(int);\nlong v;" },
+    { "linked_in_expanded_ok", NULL, "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint k(int x) { return f(x); }\nint g(int);\nint v;" },
+    { "linked_apart_ok", NULL, "static int g(void) { return 1; }\nint f(int g) { { int g(); { int g(int (*)[]); } } return g; }\nint h(void) { return g(); }" },
+    { "linked_apart_twice", "'g' is declared again with another type", "static int g(void) { return 1; }\nint f(int g) { { int g(int); } { int g(long); } return g; }\nint h(void) { return g(); }" },
+    { "linked_empty_list_ok", NULL, "int f(int v) { { int a(); } return v; }\nint a() { return 1; }\nint a(int);\nint b() { return 1; }\nint g(void) { int b(); for (int b = 0; b < 1; b++) { int b(const int); } return 1; }\nint b(int);\nstatic inline int h(void) { int c(); return 1; }\nint c() { return 1; }\nint c(int);\nint i(void) { return h(); }\nint d() { return 1; }\nint j(void) { { { int d(); } } { int d(int); } return 1; }\nint e() { return 1; }\nstatic inline int k(void) { int e(); return 1; }\nint e(int);" },
+    { "linked_ok", NULL, "int x[];\nstatic int y;\ntypedef int z;\nint g(), h(int (*)[]);\nint f(int y) { extern int x[3]; { extern int y; y = 1; } { extern long z; z = 2; } int g(int), g(), h(int (*)[4]); { int x = g(1); y += x; } return y + (int)sizeof x; }\nint k(void) { extern int x[]; int g(), h(int (*)[4]); return x[0] + g(2); }\nint x[3];\nint g(int a) { return a; }" },
 };
 
 // The errors suite has buster-opt say the same as buster-cc.
@@ -3174,6 +3255,11 @@ static void wf_fx_batch_contexts(WfFx* fx)
         { { "extern int v[];\n", "extern int v[4];\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", false },
         { { "extern int v;\n", "enum { v = 1 };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
         { { "static inline int f(void) { return 1; }\n", "static inline int f(void) { return 2; }\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "static inline int f(void) { extern int v; return v; }\n", "extern long v;\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\nint g(void) { return f(); }\n", true },
+        { { "static inline int f(void) { extern int v[]; return v[0]; }\n", "extern int v[4];\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\nint g(void) { return f(); }\n", false },
+        { { "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n", "", "" }, "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(int);\n", "", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nlong v;\nint g(int);\n", true },
+        { { "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n", "", "" }, "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(int);\n", "", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(long);\n", true },
+        { { "static inline __attribute__((always_inline)) int e(int x) { extern int v; return x + v; }\nstatic inline __attribute__((always_inline)) int f(int x) { int g(int); return e(x) + g(x); }\n", "", "" }, "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\n", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint g(int);\n", "#include \"a.h\"\n_Complex double h(_Complex double z, int x) { return z * z + f(x); }\nint v;\nint g(int);\n", false },
         { { "int a_f(void);\n", "#include \"a.h\"\nextern __typeof__(ctx) b_v;\n", "" }, "extern int ctx;\n#include \"b.h\"\n", "", "#include \"b.h\"\n", true },
         { { "typedef struct s T;\n", "struct s { int x; };\n", "struct c { T t; };\nextern struct c c_v[2];\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n#include \"b.h\"\n", true },
         { { "typedef T0 T1;\n", "typedef struct s T0;\n", "struct s { int x; };\n#include \"d.h\"\n" }, "#include \"b.h\"\n#include \"a.h\"\n#include \"c.h\"\n", "", "#include \"b.h\"\n#include \"a.h\"\n#include \"d.h\"\n", true },

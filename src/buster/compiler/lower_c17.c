@@ -3909,6 +3909,12 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
     else if (kind == WF_ATTR_ALWAYS_INLINE)
     {
         eng->decl_link_attrs |= BUSTER_WF_LINK_ALWAYS_INLINE;
+#if BUSTER_WF_OPT
+        if (eng->opt != NULL)
+        {
+            eng->opt->store.always_inline = true;
+        }
+#endif
     }
     else if (kind == WF_ATTR_NORETURN)
     {
