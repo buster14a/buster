@@ -49,8 +49,8 @@ Mistakes of main that end here:
   Fixture: in the `driver` suite.
 - An initialized object larger than its section is refused, but the unit is
   read again to find the error's line, and the reset cleared as much as the
-  object had asked for: `static char g[0x7fffff00] = { ; }` crashed the
-  compiler. Fixture: diag/errors.txt.
+  object had asked for: `static char g[0x7fffff00] = { 1`, with a brace that
+  nothing closes, crashed the compiler. Fixture: diag/errors.txt.
 
 Each step was compared with its base on the eight corpora and on generated
 programs. buster-opt's test asks wf_is_addr_taken_fast, the one function that
