@@ -750,6 +750,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "stmt_expr_live", true },
     { "stmt_expr_return", true },
     { "stmt_expr_value", true },
+    { "param_align", true },
     { "str_address", true },
     { "str_char", false },
     { "str_int", false },
