@@ -88,17 +88,15 @@ static inline WfVal wf_pack_or_emit_i64(WfEngine* eng, uint32_t ty, uint64_t val
     }
     else if ((val >> 32) == 0u)
     {
-        const uint32_t m0 = eng->mop_count;
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, dst_reg, 0u, 0u, 0u, (int32_t)(uint32_t)val));
         result = wf_val_pack(dst_reg, 0u, ty, 0);
-        wf_const_val_record_i64_cold(eng, result, m0, ty, val);
+        wf_const_val_record_i64_cold(eng, result, ty, val);
     }
     else
     {
-        const uint32_t m0 = eng->mop_count;
         wf_emit_movabs_i64_cold(eng, dst_reg, val);
         result = wf_val_pack(dst_reg, 0u, ty, 0);
-        wf_const_val_record_i64_cold(eng, result, m0, ty, val);
+        wf_const_val_record_i64_cold(eng, result, ty, val);
     }
     return result;
 }
@@ -3155,9 +3153,8 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
 {
     WfVal result;
     const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
-    const uint32_t m0 = eng->mop_count;
     WfConst src_c;
-    const bool src_known = (wf_val_is_imm(src) || eng->const_val_count != 0u) && wf_const_val_lookup_cold(eng, src, &src_c);
+    const bool src_known = wf_const_val_may_track(eng, src) && wf_const_val_lookup_cold(eng, src, &src_c);
     if ((dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u)
     {
         result = wf_val_pack(dst_reg, 0u, wf_ty_void(), 0);
@@ -3212,9 +3209,10 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
             }
         }
     }
-    if (src_known && !eng->failed && !wf_val_is_imm(result))
+    if (BUSTER_UNLIKELY(!eng->failed && !wf_val_is_imm(result) && (src_known || wf_val_is_imm(src))) &&
+        (src_known || wf_const_val_lookup_cold(eng, src, &src_c)))
     {
-        wf_const_val_record_cast_cold(eng, result, m0, dst_reg, dst_ty, src_c);
+        wf_const_val_record_cast_cold(eng, result, dst_ty, src_c);
     }
     return result;
 }
@@ -7484,7 +7482,6 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
     }
     else
     {
-        const uint32_t m0 = eng->mop_count;
         const int32_t esz = (int32_t)wf_cx_kind_size(kind);
         const uint32_t cty = wf_make_complex_type_cold(eng, wf_cx_kind_ty(kind));
         const int32_t slot = wf_vec_alloc_slot_cold(eng, (uint32_t)esz * 2u);
@@ -7508,7 +7505,7 @@ static WfVal wf_emit_cx_imag_const_cold(WfEngine* eng, uint32_t id)
         result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, cty, slot);
         WfConst c = wf_const_real(wf_real_zero(), wf_type_of_word(cty), false);
         c.real.im = value;
-        wf_const_val_record_cold(eng, result, m0, (uint16_t)(1u << WF_REG_R11), true, c);
+        wf_const_val_record_cold(eng, result, true, c);
     }
     return result;
 }

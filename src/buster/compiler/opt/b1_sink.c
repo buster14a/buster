@@ -2625,19 +2625,9 @@ static bool wf_b1_val_known_truth(const WfB1FnCtx* fc, WfB1Val v, bool* holds)
         *holds = wf_b1_v_imm(v) != 0;
         known = true;
     }
-    else if (vk == WF_B1_V_IMM_F)
+    else if (vk == WF_B1_V_IMM_F || vk == WF_B1_V_IMM_F80)
     {
-        *holds = wf_ty_is_f64(v.wf_ty) ? (v.u & UINT64_C(0x7fffffffffffffff)) != 0u : ((uint32_t)v.u & UINT32_C(0x7fffffff)) != 0u;
-        known = true;
-    }
-    else if (vk == WF_B1_V_IMM_F80)
-    {
-        const uint32_t fid = (uint32_t)v.u;
-        const uint64_t lo = fid < fc->eng->f64_count ? fc->eng->f64_pool[fid] : 0u;
-        const uint16_t hi = fid < fc->eng->f64_count ? fc->eng->f64_ld_hi[fid] : 0u;
-        const WfReal zero = { 0 };
-        *holds = wf_real_compare(WF_REAL_F80, (WfReal){ .f80 = wf_ldouble_join(lo, hi) }, zero) != WF_REAL_EQUAL;
-        known = true;
+        known = wf_b1_fp_imm_truth(fc, v, holds);
     }
     else if (vk == WF_B1_V_SSA || vk == WF_B1_V_SSA_I1)
     {
@@ -2663,9 +2653,14 @@ static bool wf_b1_val_known_truth(const WfB1FnCtx* fc, WfB1Val v, bool* holds)
         }
         else if (wf_b1_const_fp(fc->ssa, id, &rv, &fmt))
         {
-            const WfReal zero = { 0 };
-            *holds = wf_real_compare(fmt, rv, zero) != WF_REAL_EQUAL;
-            known = true;
+            const bool fenv = (fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) != 0u;
+            const bool snan = fenv && wf_real_compare(fmt, rv, rv) == WF_REAL_UNORDERED && wf_b1_fp_is_snan(fmt, rv);
+            if (!snan)
+            {
+                const WfReal zero = { 0 };
+                *holds = wf_real_compare(fmt, rv, zero) != WF_REAL_EQUAL;
+                known = true;
+            }
         }
     }
     return known;

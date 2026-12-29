@@ -218,7 +218,7 @@ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares)
             // Whether a function's prologue is trimmed must not depend on where its tile's flushes are, which these had a part in.
             eng->fn_dead_mops += eng->mop_count - d->mop_count;
             eng->mop_count = d->mop_count;
-            wf_const_val_rewind_cold(eng, d->mop_count, d->flush_gen);
+            wf_const_val_rewind_cold(eng, d->mop_count, d->flush_gen, d->fn_next_slot);
         }
         else
         {
@@ -835,13 +835,12 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         else
         {
             WfConst vc;
-            const bool have_c = eng->const_val_count != 0u && wf_const_val_lookup_cold(eng, cv, &vc);
-            const uint32_t m0 = eng->mop_count;
+            const bool have_c = BUSTER_UNLIKELY(eng->const_val_count != 0u) && wf_const_val_lookup_cold(eng, cv, &vc);
             wf_emit_load_lval(eng, cv, treg);
             result = wf_val_pack(treg, 0u, rty, 0);
             if (have_c)
             {
-                wf_const_val_record_cold(eng, result, m0, (uint16_t)(1u << treg), false, vc);
+                wf_const_val_record_cold(eng, result, false, vc);
             }
         }
     }
@@ -866,13 +865,12 @@ static WfVal wf_cond_chosen_cold(WfEngine* eng, WfVal v, uint32_t other, bool se
         else
         {
             WfConst vc;
-            const bool have_c = eng->const_val_count != 0u && wf_const_val_lookup_cold(eng, cv, &vc);
-            const uint32_t m0 = eng->mop_count;
+            const bool have_c = BUSTER_UNLIKELY(eng->const_val_count != 0u) && wf_const_val_lookup_cold(eng, cv, &vc);
             wf_emit_load_lval(eng, cv, treg);
             result = wf_val_pack(treg, 0u, rty, 0);
             if (have_c)
             {
-                wf_const_val_record_cold(eng, result, m0, (uint16_t)(1u << treg), false, vc);
+                wf_const_val_record_cold(eng, result, false, vc);
             }
         }
     }

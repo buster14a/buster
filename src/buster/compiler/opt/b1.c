@@ -5836,6 +5836,54 @@ static inline __attribute__((always_inline)) uint32_t wf_b1_materialize_as(WfB1F
     return out;
 }
 
+// Whether floating constant V has a foldable truth value *HOLDS under the current FENV_ACCESS mode (#6454).
+// Under FENV_ACCESS ON, a signaling NaN raises FE_INVALID even on an unordered test against 0.0, so leave it to runtime.
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_b1_fp_imm_truth(const WfB1FnCtx* fc, WfB1Val v, bool* holds)
+{
+    bool known = false;
+    const uint8_t vk = wf_b1_v_kind(v);
+    WfReal rv = { 0 };
+    WfRealFormat fmt = WF_REAL_F64;
+    bool have = false;
+    if (vk == WF_B1_V_IMM_F)
+    {
+        if (wf_ty_is_f64(v.wf_ty))
+        {
+            fmt = WF_REAL_F64;
+            memcpy(&rv.f64, &v.u, sizeof(rv.f64));
+        }
+        else
+        {
+            fmt = WF_REAL_F32;
+            const uint32_t u32 = (uint32_t)v.u;
+            memcpy(&rv.f32, &u32, sizeof(rv.f32));
+        }
+        have = true;
+    }
+    else if (vk == WF_B1_V_IMM_F80)
+    {
+        const uint32_t fid = (uint32_t)v.u;
+        const uint64_t lo = fid < fc->eng->f64_count ? fc->eng->f64_pool[fid] : 0u;
+        const uint16_t hi = fid < fc->eng->f64_count ? fc->eng->f64_ld_hi[fid] : 0u;
+        fmt = WF_REAL_F80;
+        rv.f80 = wf_ldouble_join(lo, hi);
+        have = true;
+    }
+    if (have)
+    {
+        const bool fenv = (fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) != 0u;
+        const bool snan = fenv && wf_real_compare(fmt, rv, rv) == WF_REAL_UNORDERED && wf_b1_fp_is_snan(fmt, rv);
+        if (!snan)
+        {
+            const WfReal zero = { 0 };
+            *holds = wf_real_compare(fmt, rv, zero) != WF_REAL_EQUAL;
+            known = true;
+        }
+    }
+    return known;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_b1_to_cond_i1(WfB1FnCtx* fc, WfB1Val v)
 {
@@ -5843,6 +5891,7 @@ static uint32_t wf_b1_to_cond_i1(WfB1FnCtx* fc, WfB1Val v)
     if (BUSTER_LIKELY(fc->refused == WF_B1_OK))
     {
         const uint8_t vk = wf_b1_v_kind(v);
+        bool fp_holds = false;
         const bool odd = (v.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u && (v.wf_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u && vk != WF_B1_V_FN_SYM;
         if (BUSTER_UNLIKELY(odd) && wf_operand_invalid_cold(fc->eng, v.wf_ty, WF_OPERAND_SCALAR, BUSTER_WF_VEC_CAST_ERROR))
         {
@@ -5856,19 +5905,9 @@ static uint32_t wf_b1_to_cond_i1(WfB1FnCtx* fc, WfB1Val v)
         {
             out = wf_b1_emit_iconst(fc, WF_IR_TY_I1, wf_b1_v_imm(v) != 0 ? 1u : 0u);
         }
-        else if (vk == WF_B1_V_IMM_F)
+        else if ((vk == WF_B1_V_IMM_F || vk == WF_B1_V_IMM_F80) && wf_b1_fp_imm_truth(fc, v, &fp_holds))
         {
-            const bool holds = wf_ty_is_f64(v.wf_ty) ? (v.u & UINT64_C(0x7fffffffffffffff)) != 0u : ((uint32_t)v.u & UINT32_C(0x7fffffff)) != 0u;
-            out = wf_b1_emit_iconst(fc, WF_IR_TY_I1, holds ? 1u : 0u);
-        }
-        else if (vk == WF_B1_V_IMM_F80)
-        {
-            const uint32_t fid = (uint32_t)v.u;
-            const uint64_t lo = fid < fc->eng->f64_count ? fc->eng->f64_pool[fid] : 0u;
-            const uint16_t hi = fid < fc->eng->f64_count ? fc->eng->f64_ld_hi[fid] : 0u;
-            const WfReal zero = { 0 };
-            const bool holds = wf_real_compare(WF_REAL_F80, (WfReal){ .f80 = wf_ldouble_join(lo, hi) }, zero) != WF_REAL_EQUAL;
-            out = wf_b1_emit_iconst(fc, WF_IR_TY_I1, holds ? 1u : 0u);
+            out = wf_b1_emit_iconst(fc, WF_IR_TY_I1, fp_holds ? 1u : 0u);
         }
         else
         {
@@ -7044,6 +7083,7 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
         else if (tok_op == WF_TOK_LNOT)
         {
             uint64_t bit = 0u;
+            bool fp_holds = false;
             if (rk == WF_B1_V_SSA_I1 && wf_b1_const_int(fc->ssa, wf_b1_v_id(rhs), &bit))
             {
                 res = wf_b1_make_imm_i(bit == 0u ? 1 : 0, wf_ty_scalar(2u, false));
@@ -7056,20 +7096,9 @@ static WfB1Val wf_b1_emit_unary(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val rhs)
             {
                 res = wf_b1_make_imm_i(wf_b1_v_imm(rhs) == 0 ? 1 : 0, wf_ty_scalar(2u, false));
             }
-            else if (rk == WF_B1_V_IMM_F)
+            else if ((rk == WF_B1_V_IMM_F || rk == WF_B1_V_IMM_F80) && wf_b1_fp_imm_truth(fc, rhs, &fp_holds))
             {
-                const bool holds = wf_ty_is_f64(rhs.wf_ty) ? (rhs.u & UINT64_C(0x7fffffffffffffff)) != 0u
-                                                           : ((uint32_t)rhs.u & UINT32_C(0x7fffffff)) != 0u;
-                res = wf_b1_make_imm_i(holds ? 0 : 1, wf_ty_scalar(2u, false));
-            }
-            else if (rk == WF_B1_V_IMM_F80)
-            {
-                const uint32_t fid = (uint32_t)rhs.u;
-                const uint64_t lo = fid < fc->eng->f64_count ? fc->eng->f64_pool[fid] : 0u;
-                const uint16_t hi = fid < fc->eng->f64_count ? fc->eng->f64_ld_hi[fid] : 0u;
-                const WfReal zero = { 0 };
-                const bool holds = wf_real_compare(WF_REAL_F80, (WfReal){ .f80 = wf_ldouble_join(lo, hi) }, zero) != WF_REAL_EQUAL;
-                res = wf_b1_make_imm_i(holds ? 0 : 1, wf_ty_scalar(2u, false));
+                res = wf_b1_make_imm_i(fp_holds ? 0 : 1, wf_ty_scalar(2u, false));
             }
             else
             {

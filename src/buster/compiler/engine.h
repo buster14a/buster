@@ -4418,11 +4418,9 @@ struct WfEngine
     struct
     {
         WfVal val;
-        uint32_t mop_start;
         uint32_t mop_end;
         uint32_t flush_gen;
         uint32_t scope_gen;
-        uint16_t clobber_mask;
         uint8_t is_temp_slot;
         _Alignas(16) uint8_t c_bytes[BUSTER_WF_CONST_BYTES];
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
