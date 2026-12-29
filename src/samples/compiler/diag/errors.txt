@@ -348,7 +348,7 @@ array_string_with_operator|an array needs an initializer list, a string literal 
 array_string_incremented|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[] = "abc" ++; return s[0]; }
 vector_function_name_cast|a vector converts only to and from a vector or an integer of its size||typedef long long M __attribute__((vector_size(16))); M g(int); M f(void) { return (M)g; }
 array_of_void|an array of elements of incomplete type||union U { double v; void e[2]; }; double f(union U* u) { return u->v; }
-declaration_of_known_function_with_value|a function's parameter has no known type|cc accepts, #5564|int g(int, int); int f(int x) { long g(x, 8); return 0; }
+declaration_of_known_function_with_value|a function's parameter has no known type||int g(int, int); int f(int x) { long g(x, 8); return 0; }
 # What needs the members or the size of a struct or union that has no body yet.
 incomplete_member|a member of an incomplete struct or union||struct T; int f(struct T* p) { return p->a; }
 incomplete_member_dot|a member of an incomplete struct or union||struct T; int f(struct T* p) { return (*p).a; }
@@ -783,6 +783,31 @@ sizes_in_parameter_specifiers|ok||int k; int (*g)(__typeof__(int (*)[k]) a); typ
 undeclared_size_in_parameter_specifiers|use of undeclared identifier 'nope'||int f(__typeof__(int (*)[nope]) a) { return 0; }
 undeclared_size_in_old_style_specifiers|use of undeclared identifier 'nope'||int f(a) __typeof__(int (*)[nope]) a; { return 0; }
 variable_size_in_file_scope_specifiers|a variably modified type at file scope||int k; __typeof__(int (*)[k]) a; int f(void) { return 0; }
+# Redeclaration parameter-list checks (#6732).
+redecl_block_ident_param|a parameter list without types is only allowed in a function definition||int g(int); int f(int x) { int g(x); return 0; }
+redecl_block_paren_type|a function's parameter has no known type||int g(int); int f(void) { int g((int), int); return 0; }
+redecl_block_printf_multi|a function's parameter has no known type||int printf(const char*, ...); int f(void) { int x = 1, printf("%d", x); return 0; }
+redecl_block_void_int|a function's parameter has type void||int g(int); int f(void) { int g(void, int); return 0; }
+redecl_block_after_def|a parameter list without types is only allowed in a function definition||int g(int x) { return x; } int f(int x) { int g(x); return 0; }
+redecl_block_paren_name|a function's parameter has no known type||int g(int); int f(void) { int (g)(long, * long); return 0; }
+redecl_block_extern_bad|a function's parameter has type void||int g(int); int f(void) { extern int g(int, void); return 0; }
+redecl_block_after_bad_file|a function's parameter has no known type||int g(long, * long); int f(void) { int g(int); return 0; }
+redecl_block_typedef_after_bad_file|a function's parameter has no known type||typedef int F(int); int g(long, * long); int f(void) { F g; return 0; }
+redecl_block_vla_proto_ok|ok||int f(int n, int p[n]); int u(void) { extern int f(int, int *); return 1; }
+redecl_block_late_tag_ok|ok||int f(struct NewTag *p); union NewTag { int x; }; int u(void) { extern int f(); return (int)sizeof(union NewTag); }
+redecl_file_open_bad_def|a function's parameter has no known type||long* moved(); long* moved(long, * long); long f(long* p) { return *moved(p, 1); } long* moved(long* p, long n) { return p + n; }
+redecl_file_bad_then_def|a function's parameter has no known type||int g(long, * long); int g(int x) { return x; }
+redecl_file_bad_then_void|a function's parameter has no known type||int g(long, * long); int g(void);
+redecl_file_void_then_bad|a function's parameter has no known type||int g(void); int g(long, * long);
+redecl_file_def_then_bad|a function's parameter has no known type||int g(int x) { return x; } int g(long, * long);
+redecl_file_def_then_ident_param|a parameter list without types is only allowed in a function definition||int g(int (*cb)(int)) { return 0; } int (g)(x, y);
+redecl_file_bad_then_open|a function's parameter has no known type||int g(long, * long); int g();
+redecl_file_bad_then_grouped|a function's parameter has no known type||int g(long, * long); int (g)(int);
+redecl_file_bad_then_typedef_fn|a function's parameter has no known type||typedef int F(int); int g(long, * long); F g;
+redecl_file_bad_then_static_inline|a function's parameter has no known type||static int g(long, * long); static inline int g(int x) { return x; }
+redecl_file_proto_then_bad_static_inline|a function's parameter has no known type||static int g(int); static inline int g(long, * long) { return 0; }
+redecl_file_bad_then_kr|a function's parameter has no known type||int g(long, * long); int g(a) int a; { return a; }
+redecl_valid_all|ok||typedef int T; struct S { int v; }; int g(); int g(int n, int a[n]); int g(int n, int *a) { return a[0] + n; } int h(T x); int k(int x) { int T = 1; int h(int); extern int g(int n, int a[*]); return T + x; } int m(int x) { extern int q(int); return x; } typedef int U; int q(U x);
 # Shared and malformed assembler labels (#6659).
 asm_label_empty|cannot use an empty string literal in 'asm'||extern int f(void) __asm__(""); int g(void) { return f(); }
 asm_label_nul|cannot use an empty string literal in 'asm'|clang accepts at syntax-only|extern int f(void) __asm__("\0"); int g(void) { return f(); }
