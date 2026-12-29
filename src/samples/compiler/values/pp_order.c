@@ -49,6 +49,14 @@ const unsigned pp_order_long[] = PP_O_BEFORE(ab, U);
 const char pp_order_after[] = PP_O_AFTER(abc, );
 const char pp_order_before[] = PP_O_BEFORE(abcd, );
 const char pp_order_utf8[] = PP_O_BEFORE(abcde, u8);
+// glibc's __ASMNAME: a string of a parameter that an empty macro is given for, in a plan and at a call.
+#define PP_O_NOTHING
+#define PP_O_NOTHING_TOO PP_O_NOTHING
+#define PP_O_STRING(x) #x
+#define PP_O_NAMED(prefix, name) PP_O_STRING (prefix) name
+#define PP_O_NAME(name) PP_O_NAMED (PP_O_NOTHING, name)
+#define PP_O_NAME_TOO(name) PP_O_NAMED (PP_O_NOTHING_TOO, name) PP_O_STRING(PP_O_NOTHING)
+const char pp_order_name[] = PP_O_NAME("abc") PP_O_NAMED(PP_O_NOTHING, "d") PP_O_NAME_TOO("e") PP_O_NAMED(PP_O_NOTHING 1, "f");
 const unsigned pp_order_sizes[] = {
     sizeof(PP_O_WIDE(abc)), sizeof(PP_O_BEFORE(ab, U)), sizeof(PP_O_BEFORE(ab, u)), sizeof(PP_O_STRINGS(, )), sizeof(PP_O_VALUE(PP_O_STRINGS(, ))),
 };

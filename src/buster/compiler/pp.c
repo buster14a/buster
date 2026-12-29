@@ -21062,6 +21062,8 @@ static inline __attribute__((always_inline)) bool wf_pp_paste_ends_plan(WfEngine
 // makes doesn't call. They are the macros that the text is out of.
 #define BUSTER_WF_PP_PLAN_HIDES 0x7fu
 
+#define BUSTER_WF_PP_PLAN_SPREAD 1u // cached_need of a macro without a plan (mode 3) that has one for each number of arguments
+
 typedef struct WfPpPlan WfPpPlan;
 struct WfPpPlan
 {
@@ -21081,6 +21083,7 @@ struct WfPpPlan
     bool painted; // BUSTER_WF_CF_BLUE_PAINT
     bool line; // the plan needs the line of the macro's use
     bool apart; // what was replaced last has left nothing: a `(` that comes next is no call of the name before it
+    bool spread; // the text gives its `...` to a call whose plan depends on how many arguments it has
     uint64_t macros[BUSTER_WF_PP_PLAN_MAX / 64u]; // the names in the text that are macros now
     uint32_t deps[BUSTER_WF_PP_PLAN_DEPS + 64u]; // the names that the plan depends on
     uint8_t kind[BUSTER_WF_PP_PLAN_MAX + 128u] __attribute__((aligned(64)));
@@ -21452,6 +21455,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
     p->ok &= end != 0u && fits && wants <= 16u && !wf_pp_mac_has_va_paste(eng, &eng->macros[mid]) &&
              (params & (__mmask64)(opens >> 1)) == 0u && // a parameter that is called in an argument
              (pastes & (end << 1)) == 0u;                // a `##` that takes the `)`
+    bool rest = false; // its own `...` is one of the callee's
     if (p->ok)
     {
         // The parameters in the arguments. `...` is any number of them, so a call takes it only as its own `...`.
@@ -21460,12 +21464,16 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
             const uint32_t param = eng->pp_tok_data[at + (uint32_t)_tzcnt_u64(left)];
             const uint64_t own = variadic ? UINT64_MAX << (63u - (uint32_t)_lzcnt_u64(splits | 1u)) : 0u;
             p->nested |= 1u << param;
-            p->ok &= param != p->rest || (_blsi_u64(left) & top & ~(count >= wants ? own : 0u)) == 0u;
+            const uint64_t all = param == p->rest ? _blsi_u64(left) & top : 0u;
+            rest |= all != 0u;
+            p->spread |= (all & ~(count >= wants ? own : 0u)) != 0u;
         }
+        p->ok = !p->spread;
     }
     if (p->ok && eng->macros[mid].tok_count != 0u)
     {
         p->ok = wf_pp_plan_ready(p, mid);
+        p->spread = rest && eng->macros[mid].cached_mode == 3u && eng->macros[mid].cached_need == BUSTER_WF_PP_PLAN_SPREAD;
     }
     const WfMacro* const mac = &eng->macros[mid];
     const uint32_t mode = mac->tok_count == 0u ? 4u : mac->cached_mode;
@@ -21491,6 +21499,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
         uint16_t starts[16]; // where an argument whose macros are replaced has been written
         uint16_t ends[16];
         uint32_t seen = 0u; // the arguments that have been written so: a string of one isn't
+        uint32_t nothings = 0u; // those of an empty macro alone
         uint32_t from = 0u;
         for (uint32_t block = 0u; block < text_n && p->ok; block += 64u)
         {
@@ -21514,9 +21523,13 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                 const uint32_t first = p->count;
                 if (BUSTER_UNLIKELY((how & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_STR_EXP)) != 0u))
                 {
-                    // Only a parameter is the same behind the replacement of its macros.
-                    p->ok &= (how & BUSTER_WF_PP_PARAM_STR) != 0u || (arg_end - arg == 1u && eng->pp_tok_kind[p->text + arg] == WF_TOK_PP_PARAM);
-                    wf_pp_plan_string(p, arg, arg_end, how);
+                    // Only a parameter is the same behind the replacement of its macros. Of an empty macro nothing is left, as in glibc's __ASMNAME.
+                    const bool one = arg_end - arg == 1u;
+                    const uint32_t name = one && (how & BUSTER_WF_PP_PARAM_STR) == 0u && wf_pp_plan_has_macros(p, arg, arg_end) ? wf_mid_of(eng, eng->pp_tok_data[p->text + arg]) : 0u;
+                    const bool nothing = name != 0u && wf_pp_get_macro(eng, name)->mac_kind == WF_MAC_EMPTY;
+                    nothings |= nothing ? 1u << param : 0u;
+                    p->ok &= (how & BUSTER_WF_PP_PARAM_STR) != 0u || nothing || (one && eng->pp_tok_kind[p->text + arg] == WF_TOK_PP_PARAM);
+                    wf_pp_plan_string(p, arg, nothing ? arg : arg_end, how);
                 }
                 else if ((how & BUSTER_WF_PP_PARAM_RAW) != 0u)
                 {
@@ -21579,7 +21592,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
             wf_pp_plan_paste(p, start);
         }
         // An argument that the callee drops after it has replaced the macros in it: their mistakes are to be reported.
-        for (uint32_t left = reads & ~seen; left != 0u && p->ok; left = _blsr_u32(left))
+        for (uint32_t left = reads & ~(seen | nothings); left != 0u && p->ok; left = _blsr_u32(left))
         {
             const uint32_t param = (uint32_t)_tzcnt_u32(left);
             p->ok = !wf_pp_plan_has_macros(p, open + places[param] + 1u, open + places[param + 1u]);
@@ -21907,7 +21920,7 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
     }
 }
 
-// Makes a macro's plan. False if wf_pp_compile_tmpl_complex_cold has to.
+// Makes a macro's plan, or finds that it has none. False if wf_pp_compile_tmpl_complex_cold has to.
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mid, WfMacro* mac, const WfPpPlan* user)
 {
@@ -21926,6 +21939,7 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
     p.painted = false;
     p.line = false;
     p.apart = false;
+    p.spread = false;
     p.ok = eng->pp_tok_used + BUSTER_WF_PP_PLAN_MAX <= eng->pp_tok_cap || wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + BUSTER_WF_PP_PLAN_MAX);
     uint32_t n = mac->tok_count;
     p.text = mac->tok_start;
@@ -22015,7 +22029,18 @@ static __attribute__((noinline)) bool wf_pp_plan_make(WfEngine* eng, uint32_t mi
     {
         wf_pp_plan_install(eng, mid, mac, text, n, &p);
     }
-    return p.ok;
+    const bool none = p.spread && !eng->failed;
+    if (none)
+    {
+        // It has a plan for each number of arguments that it is called with (wf_pp_prepare_va_spec_cold).
+        mac->cached_gen = eng->pp_macro_gen;
+        mac->cached_mode = 3u;
+        mac->cached_need = BUSTER_WF_PP_PLAN_SPREAD;
+        mac->cached_has_flt = 0u;
+        mac->param_start = 0u;
+        eng->macro_pdep[mid] = 0u;
+    }
+    return p.ok || none;
 }
 
 // Makes a macro's plan, for `user` if another plan needs it.
