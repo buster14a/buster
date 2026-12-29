@@ -7062,6 +7062,7 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
     {
         bool seen = false, is_unsigned = false, is_explicit_signed = false, is_static = false, is_extern = false, is_typedef = false;
         bool is_void = false, is_bool = false, is_float = false, is_double = false, is_i128 = false, have_base = false, is_complex = false;
+        bool saw_auto = false;
         uint32_t quals = 0u; // wf_type_qualify's
         uint32_t long_count = 0u, size_log2 = 2u, ty = wf_ty_scalar(2u, false);
         uint32_t bases = 0u; // `void`, `char`, `int`, a tag, ...: a type has one at most
@@ -7139,6 +7140,10 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                     p += 1u;
                     continue;
                 case WF_TOK_KW_AUTO:
+                    saw_auto = true;
+                    seen = true;
+                    p += 1u;
+                    continue;
                 case WF_TOK_KW_REGISTER:
                     seen = true;
                     p += 1u;
@@ -7303,6 +7308,18 @@ static bool wf_parse_type_impl(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
             break;
         }
         wf_expect(eng, bases <= 1u, p);
+
+        if (BUSTER_UNLIKELY(saw_auto && out_static != NULL && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23))
+        {
+            const bool has_type_spec = have_base || bases != 0u || is_unsigned || is_explicit_signed || is_void ||
+                                       is_bool || is_float || is_double || is_i128 || is_complex ||
+                                       long_count != 0u || size_log2 != 2u;
+            if (!has_type_spec)
+            {
+                // Interim C23/GNU23 safety guard ahead of implicit-int fallback until #6763 lands real `auto` type inference.
+                wf_fail_cold(eng, "C23 'auto' type inference is not yet supported (#6763)");
+            }
+        }
 
         if (seen)
         {

@@ -893,6 +893,159 @@ static void wf_dr_own_source_mapped(WfFx* fx)
 // 3. options: ignored options, macros and the include search
 // ---------------------------------------------------------------------------
 
+// Interim C23/GNU23 `auto` type-inference safety guard (#6740 review, removable when #6763 lands real inference).
+static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "auto_guard/file_plain.c", "auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_static.c", "static auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_const.c", "const auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/block_plain.c", "int get(void) { auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/block_const.c", "int get(void) { const auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/for_plain.c", "int get(void) { for (auto i = 0L; i < 1; i += 1L) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/for_const.c", "int get(void) { for (const auto i = 0L; i < 1;) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/stmt_expr.c", "int get(void) { return ({ auto v = 3L; (int)sizeof(v); }); }\n" },
+        { "auto_guard/implicit_fn.c", "auto f(void) { return 0; }\n" },
+        { "auto_guard/explicit_c23.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto int a = 1;\n"
+          "    int auto b = 2;\n"
+          "    const auto int c = 3;\n"
+          "    auto const int d = 4;\n"
+          "    my_long auto e = 5L;\n"
+          "    const my_long auto f = 6L;\n"
+          "    my_long const auto g = 7L;\n"
+          "    my_clong auto h = 8L;\n"
+          "    auto unsigned u = 9u;\n"
+          "    _Atomic(long) k = 10L;\n"
+          "    int sum = a + b + c + d + (int)(e + f + g + h + (long)u + (long)k);\n"
+          "    for (auto int i = 0; i < 2; i += 1) { sum += i; }\n"
+          "    for (my_long auto j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 100 + (int)sizeof(e) * 10 + (int)sizeof(k);\n"
+          "}\n" },
+        { "auto_guard/explicit_td_after.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto my_long a = 3L;\n"
+          "    const auto my_long b = 4L;\n"
+          "    auto const my_long c = 5L;\n"
+          "    auto my_clong d = 6L;\n"
+          "    int sum = (int)(a + b + c + d);\n"
+          "    for (auto my_long j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 10 + (int)sizeof(a);\n"
+          "}\n" },
+        { "auto_guard/pre_c23_auto.c",
+          "typedef long my_long;\n"
+          "int get(void) {\n"
+          "    auto int a = 3;\n"
+          "    auto my_long b = 4L;\n"
+          "    auto c = 5;\n"
+          "    return a + (int)b + c + (int)sizeof(b) * 10 + (int)sizeof(c);\n"
+          "}\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const refused_cases[] = {
+        "auto_guard/file_plain.c", "auto_guard/file_static.c", "auto_guard/file_const.c",
+        "auto_guard/block_plain.c", "auto_guard/block_const.c",
+        "auto_guard/for_plain.c", "auto_guard/for_const.c",
+    };
+    static const char* const explicit_modes[] = { "-std=c23", "-std=gnu23", "-std=c17", "-std=gnu17" };
+    static const char* const pre_c23_modes[] = { "-std=c90", "-std=gnu90" };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    // Compile-only refusal in C23 and GNU23 (never execute invalid programs); verify zero partial .o/.d outputs.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(refused_cases); c += 1u)
+        {
+            const bool check_dep = c == 0u || c == 3u || c == 5u;
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+                (void)unlink(wf_dr_at(fx, "run/auto_guard.d"));
+                wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
+                             "%s %s %s -c %s -o run/auto_guard.o",
+                             driver_flags[d], c23_modes[m], check_dep ? "-MD -MF run/auto_guard.d" : "", refused_cases[c]);
+                wf_dr_need_absent(fx, "refused C23 auto type inference", "run/auto_guard.o");
+                if (check_dep)
+                {
+                    wf_dr_need_absent(fx, "refused C23 auto depfile", "run/auto_guard.d");
+                }
+            }
+        }
+        // Existing implicit-int function diagnostic stays intact (not replaced by the auto guard).
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+            wf_dr_refuse(fx, "type specifier missing in function definition", drivers[d], "",
+                         "%s %s -c auto_guard/implicit_fn.c -o run/auto_guard.o", driver_flags[d], c23_modes[m]);
+            wf_dr_need_absent(fx, "refused implicit-int function", "run/auto_guard.o");
+        }
+    }
+    // GNU23 statement-expression block-scope auto type inference is refused too.
+    for (uint32_t d = 0u; d < 4u; d += 1u)
+    {
+        (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+        wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
+                     "%s -std=gnu23 -c auto_guard/stmt_expr.c -o run/auto_guard.o", driver_flags[d]);
+        wf_dr_need_absent(fx, "refused GNU23 stmt-expr auto", "run/auto_guard.o");
+    }
+
+    // Explicit `auto int`, typedef-qualified explicit types and `_Atomic(long)` remain valid in C23, GNU23, C17 and GNU17.
+    char arguments[256];
+    char opt_arguments[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(explicit_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_c23.c", explicit_modes[m]);
+        wf_dr_same_value(fx, arguments, "7288");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "7288") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 7288", opt_arguments, got);
+        }
+        // `auto my_long` (typedef after `auto`): cross-check against clang in C17/GNU17 and verify buster drivers in C23/GNU23 too
+        // (clang 23 treats `auto <typedef>` in C23 as a deduced variable name shadowing the typedef).
+        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_td_after.c", explicit_modes[m]);
+        if (m >= 2u)
+        {
+            wf_dr_same_value(fx, arguments, "348");
+        }
+        else
+        {
+            const char* const c_got = wf_dr_value(fx, fx->cc, arguments);
+            const char* const w_got = wf_dr_value(fx, fx->extra, arguments);
+            if (strcmp(c_got, "348") != 0 || strcmp(w_got, "348") != 0)
+            {
+                wf_fx_fail(fx, "%s: buster-cc=%s buster-wf=%s, want 348", arguments, c_got, w_got);
+            }
+        }
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const o_got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(o_got, "348") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 348", opt_arguments, o_got);
+        }
+    }
+    // Valid pre-C23 behavior (C90/GNU90 implicit-int `auto c = 5;`) stays intact across all drivers.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s auto_guard/pre_c23_auto.c", pre_c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "96");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "96") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 96", opt_arguments, got);
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1045,6 +1198,7 @@ static void wf_dr_accepted(WfFx* fx)
             wf_fx_fail(fx, "buster-opt %s: value %s, want 1", opt_arguments, got);
         }
     }
+    wf_dr_c23_auto_guard(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);
