@@ -379,6 +379,7 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
                 // wait for wf_materialize_fn_proto_cold.
                 const bool special = wf_ty_is_float(f.type.word) || wf_ty_is_bool(f.type.word) || wf_ty_is_i128(f.type.word) || wf_ty_is_ldouble(f.type.word) ||
                                      wf_ty_is_nullptr(f.type.word) ||
+                                     wf_ty_is_half_float(f.type.word) || wf_ty_is_half_float_pointee_ptr(f.type.word) ||
                                      ((f.type.word & BUSTER_WF_TY_STRUCT) != 0u && (f.type.word & BUSTER_WF_TY_PTR_MASK) == 0u);
                 const uint64_t link = wf_fs_linkage[storage] | (((f.words >> WF_FS_WORD_NORETURN) & 1u) != 0u ? BUSTER_WF_FUNC_NORETURN_BIT : 0u);
                 e->bind[0] = wf_bind_func(f.type.word, 0u, true, 0u) | link;
@@ -578,7 +579,12 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_bind_params(WfEngine
     }
     eng->lazy_proto_count = eng->lazy_proto_count + keep;
     eng->fn_proto_idx[id] = (uint16_t)(pidx & mask);
-    wf_fs_bind_new(eng, id, f->bind[none] | link, f->code, vis & f->fn_mask);
+    WfBind bind = f->bind[none] | link;
+    if (BUSTER_UNLIKELY(eng->has_half_float_typedef && wf_ty_hf_kind(eng, f->ty) != 0u))
+    {
+        bind |= UINT64_C(1) << 32;
+    }
+    wf_fs_bind_new(eng, id, bind, f->code, vis & f->fn_mask);
     return keep;
 }
 
@@ -629,6 +635,7 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
             // The size is of no use here, but a struct whose body still waits to be read is read for it.
             (void)wf_type_byte_size(eng, type.word);
         }
+        wf_check_half_float(eng, type.word);
         wf_fs_bind_new(eng, id, wf_bind_sym(WF_SYM_GLOBAL_DATA, type.word), type.code, vis);
         wf_set_ident_sym_idx(eng, id, wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_OBJECT));
         next = end + 1u;
@@ -664,10 +671,11 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     uint32_t used_slot = 0u;
     if (BUSTER_UNLIKELY(is_void))
     {
+        const bool hf_ret = BUSTER_UNLIKELY(eng->has_half_float_typedef && wf_ty_hf_kind(eng, ty) != 0u);
         defs[eng->inl_def_count] = (WfDeferredInline){
             .name_id = id,
             .ret_ty = ty,
-            .fn_flags = (kept1 != 0u ? 2u : 0u) | 1u,
+            .fn_flags = (kept1 != 0u || hf_ret ? 2u : 0u) | 1u,
             .nparams = 0u,
             .param_off = 0u,
             .tok_off = tok_off,
@@ -679,7 +687,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .pack = eng->pragma_pack,
         };
         eng->inl_def_count += 1u;
-        if (kept1 != 0u)
+        if (kept1 != 0u || hf_ret)
         {
             wf_bind_func_sig_cold(eng, id, ty, NULL, NULL, 0u, false, bind1 & BUSTER_WF_FUNC_LINKAGE_MASK);
         }

@@ -779,15 +779,48 @@ BUSTER_WF_PRESERVE_COLD
 static void wf_ai_names_at(WfEngine* eng, uint32_t from, uint32_t to)
 {
     // 0 is behind everything. What was changed between the two is taken back from the last change on, or made again from the first on.
+    // redeclared[] is append-only in held_back order, so binary search bounds [first, last) in O(log N + K) (#6584).
     const uint32_t start = from != 0u ? from : UINT32_MAX;
-    const uint32_t low = start < to ? start : to;
-    const uint32_t high = start < to ? to : start;
-    const uint32_t n = eng->redeclared_count;
-    for (uint32_t i = 0u; i < n; i += 1u)
+    if (to != start)
     {
-        const WfRedeclared* const e = &eng->types->redeclared[to < start ? n - 1u - i : i];
-        if (e->held_back >= low && e->held_back < high)
+        const uint32_t low = start < to ? start : to;
+        const uint32_t high = start < to ? to : start;
+        const WfRedeclared* const log = eng->types->redeclared;
+        const uint32_t n = eng->redeclared_count;
+        uint32_t first = 0u;
+        uint32_t hi = n;
+        while (first < hi)
         {
+            const uint32_t mid = first + ((hi - first) >> 1);
+            if (log[mid].held_back < low)
+            {
+                first = mid + 1u;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        uint32_t last = high == UINT32_MAX ? n : first;
+        if (high != UINT32_MAX)
+        {
+            hi = n;
+            while (last < hi)
+            {
+                const uint32_t mid = last + ((hi - last) >> 1);
+                if (log[mid].held_back < high)
+                {
+                    last = mid + 1u;
+                }
+                else
+                {
+                    hi = mid;
+                }
+            }
+        }
+        for (uint32_t i = first; i < last; i += 1u)
+        {
+            const WfRedeclared* const e = &log[to < start ? (last - 1u - (i - first)) : i];
             wf_ai_bind(eng, e->id, to < start ? e->before : e->after, to < start ? e->before_code : e->after_code);
             wf_note_own_align(eng, to < start ? e->before_align : e->after_align);
         }
@@ -1092,6 +1125,8 @@ static WfExprOut wf_eval_always_inline_call_cold(
     WfEngine* eng, uint32_t id, WfBind bv, uint32_t p, uint32_t save_mask, uint8_t call_dst, uint32_t lbase)
 {
     WfExprOut result = { .v = 0u, .next_p = 0u, .cc = 1u };
+    wf_check_half_float_fn(eng, id);
+    bv = eng->binds[id];
 #if BUSTER_WF_ENABLE_TRACE
     // The trace census counts the calls and the tokens of the unit's own text.
     const bool traced = eng->trace_on != 0u;
