@@ -812,7 +812,7 @@ static uint32_t wf_b1d_add_dim(WfEngine* eng, uint32_t* dims, uint32_t nd, bool 
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
-                                   uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty)
+                                   uint32_t* pos_io, uint32_t limit, uint32_t* out_wty, uint32_t* out_oty, WfTypeCode* out_code)
 {
     bool ok = false;
     uint32_t p = *pos_io;
@@ -825,6 +825,7 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
     {
         uint32_t wty = ds.wf_ty;
         uint32_t oty = ds.opt_ty;
+        WfTypeCode code = ds.code;
         while (p < limit && kinds[p] == WF_TOK_STAR)
         {
             p += 1u;
@@ -865,15 +866,18 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
             }
             wty = wf_ty_pointer_to(fc->eng, wty);
             oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
+            code = 0u;
         }
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
             // Pointers to functions, with their parameters, and to arrays: the engine's reader.
             const bool returns_void = wty == wf_ty_void();
             WfDeclItem item;
-            p = wf_parse_decl_item_cold(fc->eng, p, limit, wf_type_make(wty, 0u), WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
+            p = wf_parse_decl_item_cold(fc->eng, p, limit, wf_type_make(wty, code), WF_DECL_MODE_TYPE_NAME, wf_walk_type(), &item);
             wf_expect(fc->eng, item.ok, p);
-            wty = item.ok ? wf_decl_item_type(fc->eng, &item, limit).word : wty;
+            const WfType grouped = item.ok ? wf_decl_item_type(fc->eng, &item, limit) : wf_type_make(wty, code);
+            wty = grouped.word;
+            code = grouped.code;
             wf_b1_refuse_varying(fc, wty);
             oty = returns_void && wf_ty_is_fnptr(wty) ? wf_b1d_void_fn_opt_ty(fc->opt) : oty;
         }
@@ -900,10 +904,13 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 }
                 nd = wf_b1d_add_dim(fc->eng, dims, nd, sized, count);
             }
+            WfType arr = wf_type_make(wty, code);
             for (uint32_t di = nd; di > 0u; di -= 1u)
             {
-                wty = wf_type_array_of(fc->eng, wf_type_make(wty, 0u), dims[di - 1u]).word;
+                arr = wf_type_array_of(fc->eng, arr, dims[di - 1u]);
             }
+            wty = arr.word;
+            code = arr.code;
         }
         wf_b1d_refuse_runtime_extents(fc, kinds, datas, *pos_io, p);
         if (BUSTER_UNLIKELY(fc->eng->has_half_float_typedef))
@@ -913,6 +920,10 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
         }
         *out_wty = wty;
         *out_oty = oty;
+        if (out_code != NULL)
+        {
+            *out_code = code;
+        }
         *pos_io = p;
         ok = true;
     }
@@ -1687,7 +1698,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
         p += 1u;
         uint32_t cur_ty = 0u;
         uint32_t cur_oty = 0u;
-        (void)wf_b1d_parse_type_name(fc, kinds, datas, &p, end_p, &cur_ty, &cur_oty);
+        (void)wf_b1d_parse_type_name(fc, kinds, datas, &p, end_p, &cur_ty, &cur_oty, NULL);
         wf_expect(fc->eng, kinds[p] == WF_TOK_COMMA, p);
         p += kinds[p] == WF_TOK_COMMA ? 1u : 0u;
         while (p < end_p)
@@ -1835,7 +1846,7 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                 uint32_t tp = p + 1u;
                 uint32_t wty = 0u;
                 uint32_t oty = 0u;
-                if (wf_b1d_parse_type_name(fc, kinds, datas, &tp, rp > 0u ? rp - 1u : rp, &wty, &oty))
+                if (wf_b1d_parse_type_name(fc, kinds, datas, &tp, rp > 0u ? rp - 1u : rp, &wty, &oty, NULL))
                 {
                     wf_expect(fc->eng, tp + 1u == rp, tp);
                     sz = is_alignof ? wf_type_align(fc->eng, wty) : wf_type_byte_size(fc->eng, wty);

@@ -3024,7 +3024,8 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
             .reloc_max = eng->data_reloc_max_off,
             .labels = eng->label_data_fixup_count,
         };
-        const uint32_t lal = wf_obj_align(eng, ty, 0u);
+        const uint32_t own_al = (type.code & BUSTER_WF_TYPE_ROW) != 0u ? wf_type_alignment(eng, type) : 0u;
+        const uint32_t lal = wf_obj_align(eng, ty, own_al);
         if (eng->stream_init.active && lal > eng->stream_init.lit_align)
         {
             eng->stream_init.lit_align = lal;
@@ -3036,7 +3037,7 @@ static void wf_begin_global_lit_cold(WfEngine* eng, WfType type, uint32_t lbrace
                 eng->ginit[li].lit_align = lal;
             }
         }
-        note->off = wf_obj_offset(eng, eng->data_used, ty, 0u, &eng->data_align);
+        note->off = wf_obj_offset(eng, eng->data_used, ty, own_al, &eng->data_align);
         *lit = (WfGlobalLit){
             .aoff = note->off,
             .cty = ty,

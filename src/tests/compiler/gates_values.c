@@ -775,6 +775,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "x86_builtins", true },
     { "wide", false },
     { "zero_fill", true },
+    { "aligned_compound", true },
     { "vla_align", true },
     { "vla_scope", true },
     { "vla_types", true },
