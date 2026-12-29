@@ -374,7 +374,10 @@ struct WfDemand
 #define BUSTER_WF_X(type, name, few, many, most) enum { WF_DM_MOST_##name = (most) };
 BUSTER_WF_DM_TABLES(BUSTER_WF_X)
 #undef BUSTER_WF_X
-enum { WF_DM_MOST_segs = 65535 };
+enum
+{
+    WF_DM_MOST_segs = 65535,
+};
 
 // Moves a table of cap entries to where it has room for need of them, and for twice as many as before. False: it can't have so many.
 BUSTER_WF_COLD
