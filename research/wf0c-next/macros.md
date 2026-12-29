@@ -285,6 +285,20 @@ the failed state the reader took it as read. `#define Q '` used through two othe
 from the preprocessor. Behind a mistake no text is read any more. The large generator had not found this in 300,000 programs; `macros/mistakes.py` writes
 six small macros, one of them unreadable, and finds it in 1 of 2,000. 50,000 of its programs have main's exit code and message now.
 
+### 24. main at 3ee23462
+
+main keeps the runs of the lexer for C too now (#6934), and finds the place of a macro's name from them (`wf_pp_place_of`). That is the one mechanism here:
+`wf_pp_name_place_cold` is gone, and so is the rule that a call is where its `(` is, which was wrong for an object-like macro in front of a `(` on the next
+line. In 20,000 random programs main alone is right in none, and in 87 this branch has the line that main misses, since the segment that a call opens ends where
+the call does (step 20).
+
+Two faults of the branch outside of the preprocessor showed in this merge. `wf_materialize_plain_proto_cold` bound a late prototype over what the name means in
+the open block, and the file's prototype was lost behind the block: the next call passed an int for a double. main's `values/scopes.c` has the case. And three
+readers of whole parameter lists didn't refuse two parameters with one name, which main does since #6700.
+
+The merge costs 0.5 to 2.0% of the modelled cycles, where main paid 0.4 to 1.2%. What is over main's in the small processes is mispredictions in functions whose
+instructions are the same; `wf_check_stored_protos` is the largest real part.
+
 ## Where the output differs from B's on purpose
 
 clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.
