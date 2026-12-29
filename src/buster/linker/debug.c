@@ -281,7 +281,8 @@ static inline uint64_t foreign_debug_resolve_one(const ForeignObject* input, con
     const Elf64_Sym symbol = import_symbol(&input->symbols, index);
     uint32_t section = SHN_UNDEF;
     const bool indexed = import_symbol_section(&input->symbols, index, &symbol, &section);
-    const bool in_bounds = indexed && section >= sec_begin && section < sec_end;
+    const bool real_section = indexed && (section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+    const bool in_bounds = real_section && section >= sec_begin && section < sec_end;
     const uint32_t slot = in_bounds ? section - sec_begin : 0;
     const bool sectioned = in_bounds && bases[slot] != UINT64_MAX;
     const bool stringed = sectioned && strings != 0 && strings[slot] != BUSTER_FOREIGN_DEBUG_STRINGS_NONE;
@@ -435,7 +436,8 @@ static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section,
         else
         {
             const bool module_offset = relocation_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 || relocation_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
-            const bool in_bounds = index != 0 && target_section >= sec_begin && target_section < sec_end;
+            const bool real_section = index != 0 && (target_section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+            const bool in_bounds = real_section && target_section >= sec_begin && target_section < sec_end;
             const uint32_t target_slot = in_bounds ? target_section - sec_begin : 0;
             const bool sectioned = in_bounds && section->bases[target_slot] != UINT64_MAX;
             // A place in a section of merged strings is in the section or at its end, where a place in another debug

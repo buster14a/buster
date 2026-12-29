@@ -2272,6 +2272,13 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
                 result.place_section.pointer, (int)path.length, path.pointer);
         reported = true;
     }
+    // -r's refusal of a linker-script assignment or ASSERT it cannot evaluate (#6399).
+    else if (result.error == FOREIGN_LINK_ERROR_UNSUPPORTED && result.symbol_name.length != 0 && result.place_section.length != 0)
+    {
+        fprintf(stderr, "link-foreign: -r: linker script %.*s: %.*s\n", (int)result.symbol_name.length, result.symbol_name.pointer,
+                (int)result.place_section.length, result.place_section.pointer);
+        reported = true;
+    }
     // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
     else if (result.import.error == IMPORT_ERROR_UNSUPPORTED && result.object != 0 && result.object < foreign->object_count && result.import.section != 0)
     {

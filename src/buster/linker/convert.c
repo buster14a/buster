@@ -321,6 +321,21 @@ static bool foreign_link_same_text(const String8* a, const String8* b)
     return a->length == b->length && memcmp(a->pointer, b->pointer, a->length) == 0;
 }
 
+// A symbol's section identity in the resolver's space (resolve.c): real sections keep their 32-bit index
+// (SHN_XINDEX resolved via .symtab_shndx), while reserved special indices (SHN_ABS, SHN_COMMON, ...) carry
+// BUSTER_FOREIGN_SECTION_RESERVED so real section 65521 (0xfff1) never aliases SHN_ABS.
+static bool foreign_link_symbol_section(const ImportSymbols* symbols, uint32_t index, const Elf64_Sym* symbol, uint32_t* out_section)
+{
+    uint32_t section = 0;
+    const bool ok = import_symbol_section(symbols, index, symbol, &section);
+    if (ok)
+    {
+        const bool reserved = section >= SHN_LORESERVE && symbol->st_shndx != SHN_XINDEX;
+        *out_section = reserved ? (BUSTER_FOREIGN_SECTION_RESERVED | section) : section;
+    }
+    return ok;
+}
+
 // Scans the regular objects' defined global symbols for name@VER / name@@VER definitions, in object and
 // symbol order, deduplicated by (base, version, hidden): the first strong one counts, or the first. One in a section that a
 // COMDAT group's other copy replaced isn't there. With `records` null, only counts them, duplicates too.
@@ -343,7 +358,10 @@ static uint32_t foreign_link_symver_scan(const Foreign* foreign, ForeignSymver* 
                 continue;
             }
             const char* at = memchr(name.pointer, '@', name.length);
-            const bool discarded = object->discarded != 0 && symbol.st_shndx < object->elf.section_count && object->discarded[symbol.st_shndx] != 0;
+            uint32_t sym_section = 0;
+            const bool sym_indexed = import_symbol_section(&object->symbols, sym, &symbol, &sym_section) &&
+                                     (sym_section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+            const bool discarded = sym_indexed && object->discarded != 0 && sym_section < object->elf.section_count && object->discarded[sym_section] != 0;
             if (at == 0 || at == name.pointer || at + 1 >= name.pointer + name.length || discarded)
             {
                 continue;
@@ -711,7 +729,10 @@ static bool foreign_link_nonalloc_needed(const ForeignObject* input, uint32_t se
     {
         const Elf64_Sym symbol = import_symbol(&input->symbols, sym);
         const uint8_t binding = ELF64_ST_BIND(symbol.st_info);
-        result = symbol.st_shndx == section && (binding == STB_GLOBAL || binding == STB_WEAK || binding == STB_GNU_UNIQUE);
+        uint32_t sym_section = 0;
+        const bool sym_indexed = import_symbol_section(&input->symbols, sym, &symbol, &sym_section) &&
+                                 (sym_section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+        result = sym_indexed && sym_section == section && (binding == STB_GLOBAL || binding == STB_WEAK || binding == STB_GNU_UNIQUE);
     }
     return result;
 }
@@ -1721,12 +1742,16 @@ static void foreign_link_describe_relocation_failure(ForeignLinkResult* result, 
         rela_addend = rela.r_addend;
     }
     const Elf64_Sym symbol = import->symbol < holder->symbols.count ? import_symbol(&holder->symbols, import->symbol) : (Elf64_Sym){ 0 };
-    if (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < SHN_LORESERVE && symbol.st_shndx < holder->elf.section_count && holder->discarded != 0 &&
-        holder->discarded[symbol.st_shndx] != 0)
+    uint32_t sym_section = 0;
+    const bool sym_indexed = import->symbol < holder->symbols.count &&
+                             import_symbol_section(&holder->symbols, import->symbol, &symbol, &sym_section) &&
+                             (sym_section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+    if (sym_indexed && sym_section != SHN_UNDEF && sym_section < holder->elf.section_count && holder->discarded != 0 &&
+        holder->discarded[sym_section] != 0)
     {
         result->error = FOREIGN_LINK_ERROR_DISCARDED_REFERENCE;
         result->definition = id;
-        result->discarded_section = foreign_link_section_name(foreign, id, symbol.st_shndx);
+        result->discarded_section = foreign_link_section_name(foreign, id, sym_section);
         const SymbolId link_symbol = import->symbol < output->objects[id].symbol_count ? output->objects[id].symbols[import->symbol] : 0;
         result->name = link_symbol != 0 && output->link.symbols.name[link_symbol] != 0 ? output->link.symbols.name[link_symbol] + 1 : 0;
         if (result->name == 0 && symbol.st_name != 0 && symbol.st_name < holder->symbols.names.length)
@@ -1742,7 +1767,10 @@ static void foreign_link_describe_relocation_failure(ForeignLinkResult* result, 
             for (uint32_t s = 0; result->symbol_name.length == 0 && s < holder->symbols.count; s += 1)
             {
                 const Elf64_Sym candidate = import_symbol(&holder->symbols, s);
-                if (candidate.st_shndx == symbol.st_shndx && candidate.st_name != 0 && candidate.st_name < holder->symbols.names.length &&
+                uint32_t cand_section = 0;
+                const bool cand_indexed = import_symbol_section(&holder->symbols, s, &candidate, &cand_section) &&
+                                          (cand_section < SHN_LORESERVE || candidate.st_shndx == SHN_XINDEX);
+                if (cand_indexed && cand_section == sym_section && candidate.st_name != 0 && candidate.st_name < holder->symbols.names.length &&
                     (candidate.st_value == (uint64_t)rela_addend || candidate.st_value == (uint64_t)rela_addend + 4))
                 {
                     const char* const text = holder->symbols.names.pointer + candidate.st_name;
@@ -5276,13 +5304,17 @@ static uint32_t foreign_link_version_twin(const Foreign* foreign, const ForeignS
     const uint32_t length = (uint32_t)record->base.length;
     const uint32_t plain = record->hidden ? foreign_find_name(foreign, base, length, link_hash(base, length)) : 0;
     const ForeignWinnerMeta winner = plain != 0 ? foreign->names.winner[plain - 1] : (ForeignWinnerMeta){ 0 };
-    bool same = plain != 0 && winner.object == record->object && winner.section == defined->st_shndx && winner.value == defined->st_value;
+    uint32_t defined_section = 0;
+    const bool defined_indexed = foreign_link_symbol_section(&foreign->objects[record->object].symbols, record->symbol, defined, &defined_section);
+    bool same = plain != 0 && defined_indexed && winner.object == record->object && winner.section == defined_section && winner.value == defined->st_value;
     for (uint32_t e = 0; same && e < count; e += 1)
     {
         if (!records[e].hidden && foreign_link_same_text(&records[e].base, &record->base))
         {
             const Elf64_Sym other = import_symbol(&foreign->objects[records[e].object].symbols, records[e].symbol);
-            same = records[e].object != record->object || other.st_shndx != defined->st_shndx || other.st_value != defined->st_value;
+            uint32_t other_section = 0;
+            const bool other_indexed = foreign_link_symbol_section(&foreign->objects[records[e].object].symbols, records[e].symbol, &other, &other_section);
+            same = records[e].object != record->object || !other_indexed || other_section != defined_section || other.st_value != defined->st_value;
         }
     }
     return same ? plain : 0;
@@ -5309,8 +5341,15 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     const ForeignObject* definer = &foreign->objects[record->object];
     const Elf64_Sym defined = import_symbol(&definer->symbols, record->symbol);
     const bool overridden = !record->hidden && !record->strong && names->resolution[name] == FOREIGN_RESOLUTION_STRONG;
-    const AtomId own = defined.st_shndx != SHN_UNDEF && defined.st_shndx < definer->elf.section_count ? output->objects[record->object].section_atoms[defined.st_shndx] : 0;
+    uint32_t defined_section = 0;
+    const bool defined_indexed = foreign_link_symbol_section(&definer->symbols, record->symbol, &defined, &defined_section);
+    const bool defined_is_section = defined_indexed && (defined_section & BUSTER_FOREIGN_SECTION_RESERVED) == 0 && defined_section != SHN_UNDEF &&
+                                    defined_section < definer->elf.section_count;
+    const bool defined_is_abs = defined_indexed && defined_section == BUSTER_FOREIGN_SECTION_ABS;
+    const AtomId own = defined_is_section ? output->objects[record->object].section_atoms[defined_section] : 0;
     const AtomId atom = overridden ? link->symbols.atom[canonical] : own;
+    const uint8_t own_source = defined_is_abs ? BUSTER_LINK_SOURCE_ABSOLUTE : BUSTER_LINK_SOURCE_FOREIGN_OBJECT;
+    const uint8_t source = overridden ? link->symbols.source[canonical] : (own != 0 || defined_is_abs) ? own_source : link->symbols.source[canonical];
     const uint64_t value = overridden ? link->symbols.value[canonical] : defined.st_value;
     const uint64_t size = overridden ? link->symbols.size[canonical] : defined.st_size;
     // The default version's definition stands for the bare name (foreign_win_versioned), and a hidden one for a name of its
@@ -5319,7 +5358,7 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     const bool versioned_only = (names->flags[name] & BUSTER_FOREIGN_NAME_VERSIONED_ONLY) != 0;
     const uint16_t scripted = versioned_only || record->hidden ? 0 : link->symbols.version[canonical];
     // So is a plain definition's symbol the default version's beside it, and a hidden version's in the same place.
-    const bool place = atom == link->symbols.atom[canonical] && value == link->symbols.value[canonical];
+    const bool place = source == link->symbols.source[canonical] && atom == link->symbols.atom[canonical] && value == link->symbols.value[canonical];
     const bool stands = (place || (!record->hidden && !versioned_only)) && (scripted == 0 || scripted == (version & 0x7fff));
     const uint32_t twin = build->kind == RUNTIME_KIND_SHARED ? foreign_link_version_twin(foreign, records, count, record, &defined) : 0;
     const uint32_t shown = twin != 0 && output->names[twin - 1] != 0 ? twin - 1 : name;
@@ -5337,7 +5376,7 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     SymbolId symbol = holder;
     if (!stands && shown == name)
     {
-        symbol = link_add_symbol(link, link->symbols.name[canonical], atom, value, size, link->symbols.flags[canonical], link->symbols.source[canonical]);
+        symbol = link_add_symbol(link, link->symbols.name[canonical], atom, value, size, link->symbols.flags[canonical], source);
         link->symbols.version[canonical] = !record->hidden && link->symbols.version[canonical] == 0 ? version : link->symbols.version[canonical];
     }
     else if (shown != name)
@@ -5801,16 +5840,17 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         for (uint32_t i = 0; i < script_names; i += 1)
         {
             const String8 name = output->script->defined[i];
-            if (foreign_link_name_id(foreign, name) == 0)
+            bool seen = false;
+            for (uint32_t prev = 0; !seen && prev < i; prev += 1)
+            {
+                const String8 prior = output->script->defined[prev];
+                seen = prior.length == name.length && (name.length == 0 || memcmp(prior.pointer, name.pointer, name.length) == 0);
+            }
+            if (!seen && foreign_link_name_id(foreign, name) == 0)
             {
                 const NameId named = link_add_name_hashed(&output->link, (const uint8_t*)name.pointer, (uint32_t)name.length,
                                                           link_hash((const uint8_t*)name.pointer, name.length));
-                bool exists = false;
-                for (SymbolId s = 1; !exists && s < output->link.symbols.count; s += 1)
-                {
-                    exists = output->link.symbols.name[s] == named;
-                }
-                if (named != 0 && !exists)
+                if (named != 0)
                 {
                     (void)link_add_symbol(&output->link, named, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL, BUSTER_LINK_SOURCE_ABSOLUTE);
                 }
