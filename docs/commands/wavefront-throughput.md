@@ -346,8 +346,19 @@ to predict. `wf_items_read` (`compiler/lower_items.c`) reads up to 32 tokens and
   so there is no second set of rules: arrays, bit-fields, function pointers, `aligned` types and unknown names all go there.
 
 Parameter lists (`wf_parse_fn_params_cold`), kept prototypes, the parameters of function pointers, plain function definitions and record bodies
-(`wf_plain_members_warm`) use it. `research/wf0c-next/tools/declfuzz.py` compares two builds over generated declarations and over changed tokens of C
-files: exit codes, messages and objects.
+(`wf_plain_members_warm`) use it.
+
+What a change here has to keep:
+
+- **The general readers decide.** The reader may refuse an item, which only costs time, but what it takes has to be what they would say. In the sanitizers'
+  builds (`BUSTER_WF_CHECK_DECLARATORS`) `wf_check_items` asks them about each item that it took, and ends the compile if they differ. So a new
+  kind of type or qualifier needs no change here until it is worth one.
+- **An invalid program keeps its messages,** so a list that isn't closed, an item without a name where one is needed and a type that needs a look at its
+  target are all left to the general way.
+- **A small file is another case.** A process that compiles one runs each function for the first time, and pays for its cache lines and pages. So a tile of
+  less than 8,192 tokens takes a definition by its phrase only if a prototype has taught the phrase (`wf_fs_define`).
+- **A new form belongs in the text of `wf_test_decl_phrase_parity`,** and before a pull request two builds are compared over generated declarations and over
+  changed tokens of C files: exit codes, messages and objects. The fuzzers for that (`declfuzz.py`, `exprfuzz.py`, `callfuzz.py`) are in the record of #4961.
 
 ## Headers on demand (#4961)
 
