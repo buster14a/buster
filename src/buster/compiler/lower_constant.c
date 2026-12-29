@@ -924,6 +924,7 @@ static uint32_t wf_ce_place_strings_cold(WfEngine* eng, uint32_t number)
         const uint32_t at = (eng->rodata_used + 3u) & ~3u;
         if ((uint64_t)at + local->strings_size <= eng->rodata_cap)
         {
+            memset(eng->rodata + eng->rodata_used, 0, at - eng->rodata_used);
             memcpy(eng->rodata + at, eng->constants->const_images + local->strings, local->strings_size);
             eng->rodata_used = at + local->strings_size;
         }
@@ -1444,20 +1445,9 @@ static WfCeVal wf_ce_label_cold(WfEngine* eng, WfCe* c, uint32_t id)
 BUSTER_WF_COLD
 static uint32_t wf_ce_put_string_cold(WfEngine* eng, WfCe* c, uint32_t width, uint32_t* bytes)
 {
-    const uint32_t off = (eng->rodata_used + width - 1u) & ~(width - 1u);
-    const uint32_t room = eng->rodata_cap > off + width ? eng->rodata_cap - off - width : 0u;
     c->str_keep = c->str_keep || (c->str_e != 0u && c->str_e != eng->rodata_used);
     c->str_s = c->str_e != 0u ? c->str_s : eng->rodata_used;
-    *bytes = wf_unescape_adj_str_cold(eng, &c->p, c->limit, eng->rodata + off, room);
-    if (off + *bytes + width <= eng->rodata_cap)
-    {
-        memset(eng->rodata + off + *bytes, 0, width);
-    }
-    else
-    {
-        wf_fail_cold(eng, "rodata buffer capacity exceeded");
-    }
-    eng->rodata_used = off + *bytes + width;
+    const uint32_t off = wf_rodata_str_cold(eng, &c->p, c->limit, width, bytes);
     c->str_e = eng->rodata_used;
     return off;
 }

@@ -17713,26 +17713,41 @@ static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t l
     return result;
 }
 
-// A wide string literal in an expression (#5345): its adjacent pieces from token *pos_io go to .rodata as code units,
-// aligned to their width and ending in a NUL unit; loads the address into dst and moves *pos_io past the pieces.
-// Its type is a pointer to the element type wf_infer_expr_type_cold gives it.
+// Puts the string literal at token *pos_io, with the pieces behind it, into .rodata as code units of WIDTH bytes, aligned to
+// that and with a NUL unit at the end, and moves *pos_io past them. Returns where it is; *out_len is its length without the NUL.
 BUSTER_WF_PRESERVE_COLD
-static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst)
+static uint32_t wf_rodata_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t width, uint32_t* out_len)
 {
-    const uint32_t start = *pos_io;
-    const uint32_t width = wf_str_adj_width(eng, start, limit);
     const uint32_t roff = (eng->rodata_used + width - 1u) & ~(width - 1u);
     const uint32_t avail = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
-    const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, eng->rodata + roff, avail);
-    if (roff + ulen + width <= eng->rodata_cap)
+    if (avail != 0u)
     {
-        memset(eng->rodata + roff + ulen, 0, width);
-        eng->rodata_used = roff + ulen + width;
+        // What the last unit left there isn't part of this one's object.
+        memset(eng->rodata + eng->rodata_used, 0, roff - eng->rodata_used);
+    }
+    const uint32_t len = wf_unescape_adj_str_cold(eng, pos_io, limit, eng->rodata + roff, avail);
+    if (roff + len + width <= eng->rodata_cap)
+    {
+        memset(eng->rodata + roff + len, 0, width);
+        eng->rodata_used = roff + len + width;
     }
     else
     {
         wf_fail_cold(eng, "rodata buffer capacity exceeded");
     }
+    *out_len = len;
+    return roff;
+}
+
+// A wide string literal in an expression (#5345): its adjacent pieces from token *pos_io go to .rodata; loads the address
+// into dst and moves *pos_io past the pieces. Its type is a pointer to the element type wf_infer_expr_type_cold gives it.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst)
+{
+    const uint32_t start = *pos_io;
+    const uint32_t width = wf_str_adj_width(eng, start, limit);
+    uint32_t len = 0u;
+    const uint32_t roff = wf_rodata_str_cold(eng, pos_io, limit, width, &len);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, dst, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
     const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, start, *pos_io)) : wf_ty_scalar(1u, true);
     return wf_val_pack(dst, 0u, wf_ty_ptr(c_ty, 0u), 0);
