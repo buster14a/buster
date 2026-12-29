@@ -4973,12 +4973,6 @@ static uint32_t wf_if_skip_cmt_cold(const uint8_t* s, uint32_t i, uint32_t n)
     return result;
 }
 
-// The #if evaluator's scans go 64 bytes at a time: the source is padded past its end, and a mask stops at n.
-static inline uint64_t wf_if_lim64(uint32_t c, uint32_t n)
-{
-    return (n - c >= 64u) ? ~UINT64_C(0) : _bzhi_u64(~UINT64_C(0), n - c);
-}
-
 // The first byte at or after i (before n) that is not a space or a tab, or n.
 static inline uint32_t wf_if_ws_run_end(const uint8_t* s, uint32_t i, uint32_t n)
 {
