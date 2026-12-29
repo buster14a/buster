@@ -13503,7 +13503,6 @@ static WfExprOut wf_eval_call_reg_warm(
         if (sig_ok)
         {
             const uint32_t* const datas = tile->data;
-            const WfBind* const binds = eng->binds;
             const uint16_t* const parg = sig->plan_arg;
             const uint32_t n_fp = (uint32_t)((sig->abi_meta >> BUSTER_WF_SIG_META_NFP_SHIFT) & 15u);
             const uint8_t call_dst = (uint8_t)(dst_live & 15u);
@@ -13538,7 +13537,7 @@ static WfExprOut wf_eval_call_reg_warm(
                     bool leaf_ok = false;
                     if (ak == WF_TOK_IDENT)
                     {
-                        const WfVal lv = binds[datas[q]];
+                        const WfVal lv = eng->binds[datas[q]]; // an argument before can have called a new runtime function, whose name moves the table
                         if (wf_bind_is_fast(lv))
                         {
                             const uint32_t raw_ty = wf_val_type(lv);
@@ -14725,7 +14724,7 @@ static WfExprOut wf_eval_direct_call_hot(WfEngine* eng, uint32_t id, uint32_t p,
     else if (BUSTER_UNLIKELY(wf_bind_sym_kind(bv) == WF_SYM_FUNC && ((bv >> 32) & 1u) != 0u && eng->fn_proto_idx[id] != 0u))
     {
         wf_materialize_fn_proto_cold(eng, id);
-        bv = binds[id];
+        bv = eng->binds[id];
         const WfExprOut cr = wf_eval_direct_call_after_materialize_cold(eng, id, bv, p, save_mask, call_dst, lbase);
         ret_v = cr.v;
         p = cr.next_p;
