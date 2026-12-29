@@ -32827,7 +32827,7 @@ static inline __attribute__((always_inline)) bool wf_params_fit_registers(const 
     const WfLanes type = (WfLanes)_mm256_loadu_si256((const __m256i*)(const void*)eng->cur_param_types);
     const WfLanes value = type & (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
     const WfLanes other = value & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_HALF_FLOAT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY);
-    const uint32_t others = _bzhi_u32((uint32_t)_mm256_test_epi32_mask((__m256i)other, (__m256i)other), nparams);
+    const uint32_t others = _bzhi_u32(wf_lanes_nonzero(other), nparams);
     const bool is_record = (ret_type & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
     const uint64_t promoted = eng->cur_param_kr_promoted_mask.word[0] | eng->cur_param_kr_promoted_mask.word[1];
     return !eng->fn_is_variadic && !is_record && others == 0u && promoted == 0u && flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT == 0u;
@@ -34562,7 +34562,7 @@ static bool wf_bind_func_few_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_
         if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
         {
             const WfLanes maybe = wf_items_may_hold_half_float(eng, type);
-            for (uint32_t left = (uint32_t)_mm256_test_epi32_mask((__m256i)maybe, (__m256i)maybe) & in; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+            for (uint32_t left = wf_lanes_nonzero(maybe) & in; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
             {
                 halves = halves || wf_ty_hf_kind(eng, param_types[_tzcnt_u32(left)]) != 0u;
             }
@@ -34571,7 +34571,7 @@ static bool wf_bind_func_few_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_
         const bool by_result = wf_result_is_special(eng, ret_type) &&
                                (!is_record || wf_ret_struct_needs_full(eng, ret_type) || (eng->has_half_float_typedef && wf_ty_hf_kind(eng, ret_type) != 0u));
         // The direct call extends a `char` or `short` in a register (#5557). One on the stack takes the full path.
-        const bool needs_full = by_result | halves | (((uint32_t)_mm256_test_epi32_mask((__m256i)full, (__m256i)full) & in) != 0u) | (narrow >> 6 != 0u);
+        const bool needs_full = by_result | halves | ((wf_lanes_nonzero(full) & in) != 0u) | (narrow >> 6 != 0u);
         const WfBind prev = eng->binds[name_id];
         const bool prev_is_fn = wf_bind_sym_kind(prev) == WF_SYM_FUNC;
         const uint32_t prev_sig = prev_is_fn ? wf_bind_fn_sig(prev) : 0u;

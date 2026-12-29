@@ -53,6 +53,12 @@ static inline __attribute__((always_inline)) WfLanes wf_lanes_pick(WfLanes which
     return (which & yes) | (~which & no);
 }
 
+// The lanes that are not zero.
+static inline __attribute__((always_inline)) uint32_t wf_lanes_nonzero(WfLanes lanes)
+{
+    return (uint32_t)_mm256_testn_epi32_mask((__m256i)lanes, (__m256i)lanes) ^ 0xffu;
+}
+
 // The run of bits of among that starts at each bit of from, which has only first bits of runs.
 static inline __attribute__((always_inline)) uint32_t wf_items_run(uint32_t from, uint32_t among)
 {
@@ -244,14 +250,14 @@ static inline __attribute__((always_inline)) void wf_params_take(const WfEngine*
     const WfLanes wide = (WfLanes)((type & 3u) == 3u);
     const WfLanes special = no_pointer & (wide | (type & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)));
     const WfLanes recorded = no_pointer & (type ^ 2u);
-    list->has_special = list->has_special | (((uint32_t)_mm256_test_epi32_mask((__m256i)special, (__m256i)special) & read) != 0u);
-    list->record_sig = list->record_sig | (((uint32_t)_mm256_test_epi32_mask((__m256i)recorded, (__m256i)recorded) & read) != 0u);
+    list->has_special = list->has_special | ((wf_lanes_nonzero(special) & read) != 0u);
+    list->record_sig = list->record_sig | ((wf_lanes_nonzero(recorded) & read) != 0u);
     // The mask is of the six that registers can pass.
-    list->p64_mask |= _bzhi_u32(((uint32_t)_mm256_movepi32_mask((__m256i)wide) & read) << (before < 6u ? before : 6u), 6u);
+    list->p64_mask |= _bzhi_u32((wf_lanes_nonzero(wide) & read) << (before < 6u ? before : 6u), 6u);
     if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
     {
         const WfLanes maybe = wf_items_may_hold_half_float(eng, type);
-        for (uint32_t left = (uint32_t)_mm256_test_epi32_mask((__m256i)maybe, (__m256i)maybe) & read; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
+        for (uint32_t left = wf_lanes_nonzero(maybe) & read; BUSTER_UNLIKELY(left != 0u); left &= left - 1u)
         {
             const bool half = wf_ty_hf_kind(eng, list->dst_ptys[before + _tzcnt_u32(left)]) != 0u;
             list->record_sig = list->record_sig || half;
