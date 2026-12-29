@@ -303,6 +303,9 @@ struct WfVlUnit
 // aligned to more than 16 bytes (#6043), wherever such a call can stand in an expression, at eight depths of the stack and in
 // functions whose frame can't be realigned too. Every pairing must print the same values, and each result's address must be a
 // multiple of its alignment.
+// target_vec_abi_callee.c and target_vec_abi_caller.c are the two sides of calls to functions with __attribute__((target(...)))
+// returning 32- and 64-byte vectors (#6793), directly, through function pointers, variadic, with cleanup, and always_inline;
+// -DTVA_WIDE_ARGS also pairs wide vector arguments and struct-wrapped vector returns against clang.
 // bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
 // pointer target or bit-field to 0 or 1 (#5563, #5593).
 // expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
@@ -313,7 +316,8 @@ struct WfVlUnit
 // types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
 // a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
 // redeclare.c has names that are declared more than once at file scope (#6202, T4): what their composite type is, seen from another
-// unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts.
+// unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts. scopes.c has names that blocks
+// and parameter lists declare again: which declaration each use means.
 // init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
 // brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
 // with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
@@ -689,6 +693,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "return_bounds", false },
     { "return_expressions", false },
     { "scalar_excess", true },
+    { "scopes", true },
     { "sizeof_operand", true },
     { "spell_batch", true },
     { "splice_skip", true },
@@ -770,6 +775,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "x86_builtins", true },
     { "wide", false },
     { "zero_fill", true },
+    { "aligned_compound", true },
     { "vla_align", true },
     { "vla_scope", true },
     { "vla_types", true },
@@ -5623,6 +5629,12 @@ static void wf_vl_aligned_results(WfFx* fx)
     wf_vl_pairs(fx, "aligned_results");
 }
 
+static void wf_vl_target_vec_abi(WfFx* fx)
+{
+    wf_vl_pairs(fx, "target_vec_abi");
+    wf_vl_pairs_with(fx, "target_vec_abi", "-DTVA_WIDE_ARGS", false);
+}
+
 static void wf_vl_prototype_declarators(WfFx* fx)
 {
     wf_vl_pairs(fx, "proto_declarator");
@@ -6454,6 +6466,7 @@ static WfVlCheck* const wf_vl_checks[] = {
     wf_vl_aligned_arguments,
     wf_vl_double_vectors,
     wf_vl_aligned_results,
+    wf_vl_target_vec_abi,
     wf_vl_prototype_declarators,
     wf_vl_open_strings,
     wf_vl_spliced,
