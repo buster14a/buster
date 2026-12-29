@@ -120,7 +120,7 @@ static void wf_inl_note_calls(WfB1ModuleCtx* mc)
 // The rule for function FI if it is an ordinary one that may go into its callers, else NULL. A program that has the definition of an `inline`
 // function without `static` may mean the external one with a call, and another definition can take the place of a weak function. Where a
 // function's own `target` differs, so may what its body relies on.
-static const WfInlRule* wf_inl_rule_of(const WfB1ModuleCtx* mc, uint32_t fi)
+static const WfInlRule* wf_inl_rule_of(WfB1ModuleCtx* mc, uint32_t fi)
 {
     const WfEngine* const eng = mc->eng;
     const WfOptCfg* const cfg = &eng->opt->cfg;
@@ -131,9 +131,10 @@ static const WfInlRule* wf_inl_rule_of(const WfB1ModuleCtx* mc, uint32_t fi)
     {
         weak = eng->pragma_weak_ids[i] == fn->name_id;
     }
-    if (BUSTER_UNLIKELY(!weak && eng->has_asm_renames && (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u)))
+    if (BUSTER_UNLIKELY(!weak && (fn->flags & BUSTER_WF_OPT_FN_STATIC) == 0u && eng->has_asm_renames &&
+                        (eng->attr_weak_count != 0u || eng->pragma_weak_count != 0u)))
     {
-        weak = wf_b1_asm_ident_may_be_weak_cold(eng, fn->name_id);
+        weak = wf_b1_asm_ident_may_be_weak_cold(mc, fn->name_id);
     }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
     const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u || (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u ||
