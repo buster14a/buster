@@ -1259,6 +1259,398 @@ static void foreign_debug_test_relink_addrsig(ForeignTestTally* tally, const cha
     arena_pop_to(arena, mark);
 }
 
+// -r scaling and bucket-table growth (#6599): 512 tiny objects merge to the exact bytes of one packed object, and
+// 512 function/data sections (>1,024 distinct merged sections across multiple bucket resizes) with a COMDAT group
+// and --build-id=sha1 relink identically across lanes, link finally, and execute.
+static bool foreign_debug_test_relink_members_hold(String8 file, uint32_t expected_grouped)
+{
+    static const uint64_t expected_ungrouped[3] = {
+        UINT64_C(0x1111111111111111),
+        UINT64_C(0x2222222222222222),
+        UINT64_C(0x3333333333333333),
+    };
+    const ExecutableTestImage image = executable_test_image_of(file, ET_REL);
+    uint32_t grouped = 0;
+    uint32_t ungrouped = 0;
+    bool valid = image.valid;
+    for (uint32_t s = 1; valid && s < image.header->e_shnum; s += 1)
+    {
+        const Elf64_Shdr* section = &image.section_headers[s];
+        if (strcmp(image.names + section->sh_name, ".relink_member") == 0)
+        {
+            if ((section->sh_flags & SHF_GROUP) != 0)
+            {
+                grouped += 1;
+                valid = section->sh_size == sizeof(uint64_t);
+            }
+            else
+            {
+                ungrouped += 1;
+                valid = section->sh_size == sizeof(expected_ungrouped) && section->sh_offset + section->sh_size <= file.length &&
+                        memcmp(file.pointer + section->sh_offset, expected_ungrouped, sizeof(expected_ungrouped)) == 0;
+            }
+        }
+    }
+    return valid && grouped == expected_grouped && ungrouped == 1;
+}
+
+// Direct index invariant and O(live) rebuild check (#6599): retired ended sections and unindexed RELINK_MERGED_ALONE
+// sections stay out of merged_live, so repeated distinct-key retirements and rebuilds scan only live entries.
+static void foreign_debug_test_relink_index_live_rebuilds(ForeignTestTally* tally, Arena* arena)
+{
+    const uint64_t mark = arena->length;
+    RelinkState state = { .arena = arena, .build_id_merged = UINT32_MAX };
+    const String8 alone_name = { .pointer = (char*)".relink_alone", .length = 13 };
+    const String8 frames_name = { .pointer = (char*)".eh_frame", .length = 9 };
+    const uint32_t alone_count = 4096;
+    const uint32_t live_count = 16;
+    const uint32_t rounds = 16;
+    const uint32_t batch = 48;
+    uint32_t live_ids[16] = { 0 };
+    uint32_t batch_ids[48] = { 0 };
+    uint32_t retired_first = UINT32_MAX;
+
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < alone_count; i += 1)
+    {
+        const uint32_t idx = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 0, RELINK_MERGED_ALONE);
+        ok = !state.failed && idx == i;
+    }
+    ok = ok && state.merged_live_count == 0;
+
+    for (uint32_t i = 0; ok && i < live_count; i += 1)
+    {
+        const uint32_t idx = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, (uint64_t)i + 1, RELINK_MERGED_ANY);
+        live_ids[i] = idx;
+        ok = !state.failed && idx != UINT32_MAX;
+    }
+    ok = ok && state.merged_live_count == live_count;
+
+    // Batched distinct-key insert + retire rounds force repeated table rebuilds while live_count stays small (<= 64).
+    for (uint32_t r = 0; ok && r < rounds; r += 1)
+    {
+        for (uint32_t k = 0; ok && k < batch; k += 1)
+        {
+            const uint64_t key_entsize = (uint64_t)(r * batch + k) + 1;
+            const uint32_t idx = relink_find_merged(&state, frames_name, SHT_PROGBITS, SHF_ALLOC, key_entsize, RELINK_MERGED_FRAMES);
+            batch_ids[k] = idx;
+            if (r == 0 && k == 0)
+            {
+                retired_first = idx;
+            }
+            ok = !state.failed && idx != UINT32_MAX;
+        }
+        for (uint32_t k = 0; ok && k < batch; k += 1)
+        {
+            relink_retire_merged(&state, batch_ids[k]);
+        }
+    }
+    ok = ok && state.merged_count == alone_count + live_count + rounds * batch && state.merged_live_count == live_count;
+    // Without merged_live, even one rebuild scans >= alone_count entries; with merged_live, all rebuilds scan <= 64 each.
+    const bool rebuild_bounded = ok && state.merged_rebuild_scans > 0 && state.merged_rebuild_scans < alone_count;
+    foreign_test_expect(tally, rebuild_bounded,
+                        "relink_index_rebuild scans only live indexed entries across repeated distinct-key retirements and ALONE sections", "");
+
+    bool lookup_ok = ok;
+    for (uint32_t i = 0; lookup_ok && i < live_count; i += 1)
+    {
+        const uint32_t found = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, (uint64_t)i + 1, RELINK_MERGED_ANY);
+        lookup_ok = found == live_ids[i];
+    }
+    const uint32_t readded = lookup_ok ? relink_find_merged(&state, frames_name, SHT_PROGBITS, SHF_ALLOC, 1, RELINK_MERGED_FRAMES) : UINT32_MAX;
+    lookup_ok = lookup_ok && readded != UINT32_MAX && readded != retired_first && state.merged_live_count == live_count + 1;
+    const uint32_t extra_alone = lookup_ok ? relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 1, RELINK_MERGED_ALONE) : UINT32_MAX;
+    lookup_ok = lookup_ok && extra_alone != UINT32_MAX && extra_alone != live_ids[0] && state.merged_live_count == live_count + 1;
+    for (uint32_t i = 0; lookup_ok && i < state.merged_live_count; i += 1)
+    {
+        const uint32_t idx = state.merged_live[i];
+        lookup_ok = idx < state.merged_count && state.merged[idx].live_pos == i && !state.merged[idx].ended &&
+                    state.merged[idx].kind != RELINK_MERGED_ALONE && state.merged[idx].group == 0;
+    }
+    foreign_test_expect(tally, lookup_ok,
+                        "merged_live invariants hold after tombstones, rebuilds, re-insertion and ALONE sections", "");
+
+    // Retiring while buckets are invalidated (as after relink_place_build_id) must still remove from merged_live.
+    bool invalid_ok = lookup_ok;
+    if (invalid_ok)
+    {
+        state.merged_buckets = 0;
+        state.merged_bucket_count = 0;
+        state.merged_bucket_used = 0;
+        relink_retire_merged(&state, live_ids[0]);
+        invalid_ok = state.merged_live_count == live_count && state.merged[live_ids[0]].live_pos == UINT32_MAX;
+        const uint32_t kept = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 2, RELINK_MERGED_ANY);
+        const uint32_t replaced = relink_find_merged(&state, alone_name, SHT_PROGBITS, SHF_ALLOC, 1, RELINK_MERGED_ANY);
+        invalid_ok = invalid_ok && kept == live_ids[1] && replaced != UINT32_MAX && replaced != live_ids[0] &&
+                     state.merged_live_count == live_count + 1;
+        for (uint32_t i = 0; invalid_ok && i < state.merged_live_count; i += 1)
+        {
+            const uint32_t idx = state.merged_live[i];
+            invalid_ok = idx < state.merged_count && state.merged[idx].live_pos == i && !state.merged[idx].ended;
+        }
+    }
+    foreign_test_expect(tally, invalid_ok,
+                        "relink_retire_merged updates merged_live even when buckets are invalidated", "");
+    arena_pop_to(arena, mark);
+}
+
+static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, bool cross_check, Arena* arena)
+{
+    foreign_debug_test_relink_index_live_rebuilds(tally, arena);
+    const uint64_t mark = arena->length;
+    ForeignTestPath errors;
+    snprintf(errors, sizeof(errors), "%s/relink_scale.err", directory);
+
+    ForeignTestPath nop_src;
+    ForeignTestPath packed_src;
+    ForeignTestPath nop_obj;
+    ForeignTestPath packed_obj;
+    ForeignTestPath many1_obj;
+    ForeignTestPath many3_obj;
+    ForeignTestPath one_obj;
+    snprintf(nop_src, sizeof(nop_src), "%s/relink_scale_nop.s", directory);
+    snprintf(packed_src, sizeof(packed_src), "%s/relink_scale_packed.s", directory);
+    snprintf(nop_obj, sizeof(nop_obj), "%s/relink_scale_nop.o", directory);
+    snprintf(packed_obj, sizeof(packed_obj), "%s/relink_scale_packed.o", directory);
+    snprintf(many1_obj, sizeof(many1_obj), "%s/relink_scale_many1.o", directory);
+    snprintf(many3_obj, sizeof(many3_obj), "%s/relink_scale_many3.o", directory);
+    snprintf(one_obj, sizeof(one_obj), "%s/relink_scale_one.o", directory);
+
+    static const char nop_asm[] = ".text\nnop\n.section .note.GNU-stack,\"\",@progbits\n";
+    static const char packed_asm[] = ".text\n.rept 511\nnop\n.zero 3\n.endr\nnop\n.section .note.GNU-stack,\"\",@progbits\n";
+    bool ready = foreign_test_write(nop_src, nop_asm, sizeof(nop_asm) - 1) &&
+                 foreign_test_write(packed_src, packed_asm, sizeof(packed_asm) - 1);
+    char* asm_nop[] = { (char*)BUSTER_TEST_CC, "-c", nop_src, "-o", nop_obj, 0 };
+    char* asm_packed[] = { (char*)BUSTER_TEST_CC, "-c", packed_src, "-o", packed_obj, 0 };
+    ready = ready && test_run(asm_nop, "/dev/null", errors) == 0 && test_run(asm_packed, "/dev/null", errors) == 0;
+
+    static const uint32_t scale_count = 512;
+    static const uint32_t half_count = 256;
+    char** many_args = BUSTER_ARENA_PUSH_ARRAY(arena, char*, scale_count + 16);
+    ready = ready && many_args != 0;
+    if (ready)
+    {
+        uint32_t at = 0;
+        many_args[at++] = "/proc/self/exe";
+        many_args[at++] = "link-foreign";
+        many_args[at++] = "--lanes";
+        many_args[at++] = "1";
+        many_args[at++] = "-r";
+        many_args[at++] = "-o";
+        many_args[at++] = many1_obj;
+        for (uint32_t i = 0; i < scale_count; i += 1)
+        {
+            many_args[at++] = nop_obj;
+        }
+        many_args[at] = 0;
+        char* one_args[] = { "/proc/self/exe", "link-foreign", "--lanes", "1", "-r", "-o", one_obj, packed_obj, 0 };
+        const bool ok1 = test_run(many_args, "/dev/null", errors) == 0 && test_run(one_args, "/dev/null", errors) == 0;
+        many_args[3] = "3";
+        many_args[6] = many3_obj;
+        const bool ok3 = ok1 && test_run(many_args, "/dev/null", errors) == 0;
+        const String8 one_bytes = ok3 ? foreign_test_read(arena, one_obj) : (String8){ 0 };
+        const String8 many1_bytes = ok3 ? foreign_test_read(arena, many1_obj) : (String8){ 0 };
+        const String8 many3_bytes = ok3 ? foreign_test_read(arena, many3_obj) : (String8){ 0 };
+        foreign_test_expect(tally, ok3 && one_bytes.length != 0 && foreign_driver_test_same(one_bytes, many1_bytes) &&
+                            foreign_driver_test_same(one_bytes, many3_bytes),
+                            "-r of 512 objects writes the exact bytes of one packed object across lanes", errors);
+    }
+
+    // Combined #6598 + #6599 scaling fixture: interleave ended .eh_frame sections (both @progbits and @unwind, ended
+    // by terminators and by an empty label section) and equal-name COMDAT group members (.relink_member) alongside
+    // ungrouped .relink_member sections across two 512-section split objects (1,024+ distinct sections, forcing bucket
+    // resizes before, between, and after retirements and in-place tombstone reuse).
+    ForeignTestPath split_a_src;
+    ForeignTestPath split_b_src;
+    ForeignTestPath entry_src;
+    ForeignTestPath grp0_src;
+    ForeignTestPath grp1_src;
+    ForeignTestPath split_a_obj;
+    ForeignTestPath split_b_obj;
+    ForeignTestPath entry_obj;
+    ForeignTestPath grp0_obj;
+    ForeignTestPath grp1_obj;
+    ForeignTestPath split_r1;
+    ForeignTestPath split_r3;
+    snprintf(split_a_src, sizeof(split_a_src), "%s/relink_scale_split_a.c", directory);
+    snprintf(split_b_src, sizeof(split_b_src), "%s/relink_scale_split_b.c", directory);
+    snprintf(entry_src, sizeof(entry_src), "%s/relink_scale_entry.c", directory);
+    snprintf(grp0_src, sizeof(grp0_src), "%s/relink_scale_grp0.s", directory);
+    snprintf(grp1_src, sizeof(grp1_src), "%s/relink_scale_grp1.s", directory);
+    snprintf(split_a_obj, sizeof(split_a_obj), "%s/relink_scale_split_a.o", directory);
+    snprintf(split_b_obj, sizeof(split_b_obj), "%s/relink_scale_split_b.o", directory);
+    snprintf(entry_obj, sizeof(entry_obj), "%s/relink_scale_entry.o", directory);
+    snprintf(grp0_obj, sizeof(grp0_obj), "%s/relink_scale_grp0.o", directory);
+    snprintf(grp1_obj, sizeof(grp1_obj), "%s/relink_scale_grp1.o", directory);
+    snprintf(split_r1, sizeof(split_r1), "%s/relink_scale_split-r1.o", directory);
+    snprintf(split_r3, sizeof(split_r3), "%s/relink_scale_split-r3.o", directory);
+
+    static const char* const eh_sources[5] = {
+        "member scale_grp_1\nmember scale_grp_dup\n.section .relink_member,\"\",@progbits\n.quad 0x1111111111111111\n"
+        "hop 1, relink_hop_2, 4, 3, @progbits\nterminator @progbits\n",
+        "member scale_grp_dup\nmember scale_grp_2\nhop 2, relink_hop_3, 4\n",
+        "label 1, 2, @progbits\n",
+        ".section .relink_member,\"\",@progbits\n.quad 0x2222222222222222\nhop 3, relink_hop_4, 4\nterminator\n",
+        "member scale_grp_3\n.section .relink_member,\"\",@progbits\n.quad 0x3333333333333333\n"
+        "hop 4, relink_scale_observe, 4, 3, @progbits\n",
+    };
+    static const bool eh_progbits[5] = { true, false, true, false, true };
+    char* eh_objs[5] = { 0 };
+    bool split_built = ready;
+    for (uint32_t e = 0; split_built && e < 5; e += 1)
+    {
+        char eh_name[48];
+        snprintf(eh_name, sizeof(eh_name), "relink_scale_eh_%u", e);
+        eh_objs[e] = foreign_driver_dedup_compile(tally, directory, eh_name, foreign_relink_frames_macros, eh_sources[e], "s",
+                                                  eh_progbits[e] ? "gcc" : BUSTER_TEST_CC, arena);
+        split_built = eh_objs[e] != 0;
+    }
+
+    const uint64_t split_cap = 65536;
+    char* const split_buf = BUSTER_ARENA_PUSH_ARRAY(arena, char, split_cap);
+    split_built = split_built && split_buf != 0;
+    if (split_built)
+    {
+        for (uint32_t half = 0; split_built && half < 2; half += 1)
+        {
+            uint64_t split_len = 0;
+            const uint32_t begin = half * half_count;
+            const uint32_t end = begin + half_count;
+            for (uint32_t i = begin; i < end && split_len + 128 < split_cap; i += 1)
+            {
+                split_len += (uint64_t)snprintf(split_buf + split_len, split_cap - split_len,
+                                                "static int d%03u = %u;\n__attribute__((noinline)) int f%03u(void) { return d%03u; }\n",
+                                                i, i, i, i);
+            }
+            char* const src_path = half == 0 ? split_a_src : split_b_src;
+            char* const obj_path = half == 0 ? split_a_obj : split_b_obj;
+            char* c_split[] = { (char*)BUSTER_TEST_CC, "-std=c17", "-O0", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
+                                "-ffunction-sections", "-fdata-sections", "-c", src_path, "-o", obj_path, 0 };
+            split_built = foreign_test_write(src_path, split_buf, split_len) && test_run(c_split, "/dev/null", errors) == 0;
+        }
+        static const char entry_c[] =
+            "#include <stdio.h>\n"
+            "#include <unwind.h>\n"
+            "int f000(void); int f255(void); int f511(void); int comdat_val(void);\n"
+            "int relink_hop_1(void); int relink_hop_2(void); int relink_hop_3(void); int relink_hop_4(void); int main(void);\n"
+            "struct Walk { int frames; int found; };\n"
+            "static _Unwind_Reason_Code visit(struct _Unwind_Context* context, void* data)\n"
+            "{\n"
+            "    int (*const chain[])(void) = { relink_hop_4, relink_hop_3, relink_hop_2, relink_hop_1, main };\n"
+            "    struct Walk* walk = data;\n"
+            "    const int at = walk->frames++ - 1;\n"
+            "    if (at >= 0 && at < 5 && walk->found == at && _Unwind_GetRegionStart(context) == (_Unwind_Ptr)chain[at]) walk->found += 1;\n"
+            "    return _URC_NO_REASON;\n"
+            "}\n"
+            "int relink_scale_observe(void) { struct Walk walk = { 0, 0 }; _Unwind_Backtrace(visit, &walk); return walk.found; }\n"
+            "int main(void) { int found = relink_hop_1(); __asm__ volatile(\"\"); printf(\"scale %d %d %d %d %d\\n\", f000(), f255(), f511(), comdat_val(), found); return 0; }\n";
+        static const char grp_asm[] = ".section .text.comdat_val,\"axG\",@progbits,comdat_val,comdat\n"
+                                      ".globl comdat_val\ncomdat_val:\nmovl $77, %eax\nret\n"
+                                      ".section .note.GNU-stack,\"\",@progbits\n";
+        split_built = split_built && foreign_test_write(entry_src, entry_c, sizeof(entry_c) - 1) &&
+                      foreign_test_write(grp0_src, grp_asm, sizeof(grp_asm) - 1) &&
+                      foreign_test_write(grp1_src, grp_asm, sizeof(grp_asm) - 1);
+        char* c_entry[] = { (char*)BUSTER_TEST_CC, "-std=c17", "-O0", "-c", entry_src, "-o", entry_obj, 0 };
+        char* c_grp0[] = { (char*)BUSTER_TEST_CC, "-c", grp0_src, "-o", grp0_obj, 0 };
+        char* c_grp1[] = { (char*)BUSTER_TEST_CC, "-c", grp1_src, "-o", grp1_obj, 0 };
+        split_built = split_built && test_run(c_entry, "/dev/null", errors) == 0 &&
+                      test_run(c_grp0, "/dev/null", errors) == 0 && test_run(c_grp1, "/dev/null", errors) == 0;
+    }
+    char* r_split1[] = { "/proc/self/exe", "link-foreign", "--lanes", "1", "-r", "--build-id=sha1", "-o", split_r1,
+                         eh_objs[0], split_a_obj, eh_objs[1], eh_objs[2], eh_objs[3], split_b_obj, eh_objs[4], grp0_obj, grp1_obj, 0 };
+    char* r_split3[] = { "/proc/self/exe", "link-foreign", "--lanes", "3", "-r", "--build-id=sha1", "-o", split_r3,
+                         eh_objs[0], split_a_obj, eh_objs[1], eh_objs[2], eh_objs[3], split_b_obj, eh_objs[4], grp0_obj, grp1_obj, 0 };
+    const bool split_relinked = split_built && test_run(r_split1, "/dev/null", errors) == 0 && test_run(r_split3, "/dev/null", errors) == 0;
+    const String8 r1_bytes = split_relinked ? foreign_test_read(arena, split_r1) : (String8){ 0 };
+    const String8 r3_bytes = split_relinked ? foreign_test_read(arena, split_r3) : (String8){ 0 };
+    foreign_test_expect(tally, split_relinked && r1_bytes.length != 0 && foreign_driver_test_same(r1_bytes, r3_bytes),
+                        "-r of 1,024+ sections with ended .eh_frame sections, equal-name COMDAT groups and --build-id writes identical bytes across lanes", errors);
+    if (split_relinked)
+    {
+        const ForeignRelinkFramesShape shape = foreign_relink_frames_shape(r1_bytes);
+        foreign_test_expect(tally, shape.valid && shape.sections == 4 && shape.fdes == 4 && shape.terminators == 2,
+                            "ended .eh_frame sections stay retired across bucket resizes and mixed PROGBITS/UNWIND types", errors);
+        foreign_test_expect(tally, foreign_relink_frames_labels(r1_bytes, ET_REL) == 1,
+                            "empty .eh_frame label after retirement starts a fresh section for the following CIE across rehashes", errors);
+        foreign_test_expect(tally, foreign_relink_frames_locals_first(r1_bytes),
+                            "combined scaling -r object keeps local symbols first", errors);
+        foreign_test_expect(tally, foreign_debug_test_relink_members_hold(r1_bytes, 4),
+                            "equal-name COMDAT group members stay separate while ungrouped sections of the same name merge across rehashes", errors);
+    }
+
+    ForeignTestPath linker;
+    const ssize_t self = readlink("/proc/self/exe", linker, sizeof(linker) - 1);
+    linker[self > 0 ? self : 0] = 0;
+    char* const slash = strrchr(linker, '/');
+    const uint64_t prefix = slash != 0 ? (uint64_t)(slash + 1 - linker) : 0;
+    if (split_relinked && prefix != 0 && prefix + sizeof("buster-ld") <= sizeof(linker))
+    {
+        memcpy(linker + prefix, "buster-ld", sizeof("buster-ld"));
+        if (access(linker, X_OK) == 0)
+        {
+            ForeignTestPath split_ld;
+            snprintf(split_ld, sizeof(split_ld), "%s/relink_scale_split-ld.o", directory);
+            char* r_ld[] = { linker, "--lanes", "1", "-r", "--build-id=sha1", "-o", split_ld,
+                             eh_objs[0], split_a_obj, eh_objs[1], eh_objs[2], eh_objs[3], split_b_obj, eh_objs[4], grp0_obj, grp1_obj, 0 };
+            const bool ld_ok = test_run(r_ld, "/dev/null", errors) == 0;
+            foreign_test_expect(tally, ld_ok && foreign_driver_test_same(r1_bytes, foreign_test_read(arena, split_ld)),
+                                "buster-ld -r matches link-foreign -r bytes on combined 1,024+ section fixture", errors);
+        }
+    }
+
+    static const char* const ways[] = {
+        "combined split-section and frames -r output links (link-foreign) and runs",
+        "combined split-section and frames -r output links (GNU ld) and runs",
+        "combined split-section and frames -r output links (lld) and runs",
+    };
+    for (uint32_t way = 0; split_relinked && way < (cross_check ? 3 : 2); way += 1)
+    {
+        ForeignTestPath program;
+        ForeignTestPath printed_path;
+        snprintf(program, sizeof(program), "%s/relink_scale_prog-%u", directory, way);
+        snprintf(printed_path, sizeof(printed_path), "%s.run", program);
+        char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
+        ForeignTestLine* line = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignTestLine, 1);
+        const bool held = arguments != 0 && line != 0;
+        uint32_t count = 0;
+        if (held)
+        {
+            *line = (ForeignTestLine){ 0 };
+            foreign_test_pie_begin(line, system);
+            foreign_test_add(line, (char*)"--eh-frame-hdr", false, true);
+            foreign_test_add(line, split_r1, true, true);
+            foreign_test_add(line, entry_obj, true, true);
+            foreign_test_pie_end(line, system);
+            static const char* const ours[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const uint32_t head = way == 0 ? BUSTER_ARRAY_LENGTH(ours) : 1;
+            for (uint32_t i = 0; i < head; i += 1)
+            {
+                arguments[count++] = (char*)(way == 0 ? ours[i] : way == 1 ? "gcc" : "ld.lld");
+            }
+            arguments[count++] = "-o";
+            arguments[count++] = program;
+            char** const inputs = way == 0 ? line->ours : line->theirs;
+            const uint32_t input_count = way == 0 ? line->our_count : line->their_count;
+            for (uint32_t i = 0; way != 1 && i < input_count; i += 1)
+            {
+                arguments[count++] = inputs[i];
+            }
+            if (way == 1)
+            {
+                arguments[count++] = split_r1;
+                arguments[count++] = entry_obj;
+            }
+            arguments[count] = 0;
+        }
+        const bool linked = held && test_run(arguments, "/dev/null", errors) == 0;
+        char* run[] = { program, 0 };
+        const bool ran = linked && test_run(run, printed_path, "/dev/null") == 0;
+        const String8 printed = ran ? foreign_test_read(arena, printed_path) : (String8){ 0 };
+        foreign_test_expect(tally, printed.pointer != 0 && strcmp(printed.pointer, "scale 0 255 511 77 5\n") == 0, ways[way], errors);
+    }
+    arena_pop_to(arena, mark);
+}
+
 // A zstd-compressed debug section (objcopy's, where binutils has it) that a link now decompresses, and a zlib
 // stream with a byte changed in its middle that a link refuses, naming it.
 static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* directory, ForeignTestSystem* system, Arena* arena)
@@ -3665,6 +4057,7 @@ static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_c
         foreign_debug_test_relink_fidelity(&tally, directory, system, arena);
         foreign_debug_test_relink_exclude(&tally, directory, arena);
         foreign_debug_test_relink_addrsig(&tally, directory, system, cross_check, arena);
+        foreign_debug_test_relink_scaling(&tally, directory, system, cross_check, arena);
         foreign_debug_test_sections(&tally, directory, system, cross_check, arena);
         foreign_debug_test_names(&tally, directory, system, cross_check, arena);
         foreign_debug_test_offsets(&tally, directory, system, cross_check, arena);
