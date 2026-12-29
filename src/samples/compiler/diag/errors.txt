@@ -652,6 +652,14 @@ invert_float|invalid operand of a unary operator: '~' of a pointer or a floating
 invert_pointer|invalid operand of a unary operator: '~' of a pointer or a floating value||int f(int* p) { return ~p != 0; }
 invert_floating_vector|invalid operand of a unary operator: '~' of a pointer or a floating value||typedef float V __attribute__((vector_size(16))); V f(V v) { return ~v; }
 invert_float_in_generic|invalid operand of a unary operator: '~' of a pointer or a floating value||int f(float d) { return _Generic(~d, int: 1, default: 2); }
+switch_on_a_pointer|a switch on a value that is no integer||int f(int** s) { switch (*s) { case 1: return 2; } return 0; }
+switch_on_an_array|a switch on a value that is no integer||int f(void) { int a[2] = { 0 }; switch (a) { default: return 2; } }
+switch_on_a_function|a switch on a value that is no integer||int g(void); int f(void) { switch (g) { case 1: return 2; } return 0; }
+switch_on_a_float|a switch on a value that is no integer||int f(double d) { switch (d) { case 1: return 2; } return 0; }
+switch_on_a_float_behind_a_comma|a switch on a value that is no integer||int f(int a) { switch (a, 1.5) { default: return 2; } }
+switch_on_a_vector|a switch on a value that is no integer||typedef int V __attribute__((vector_size(16))); int f(V v) { switch (v) { case 1: return 2; } return 0; }
+switch_on_a_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { switch (s) { case 1: return 2; } return 0; }
+switch_on_a_void_call|a void expression cannot be used as a value||void g(void); int f(void) { switch (g()) { case 1: return 2; } return 0; }
 not_of_a_struct|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int f(struct S s) { return !s; }
 not_of_a_void_call|a void expression cannot be used as a value||void g(void); int f(void) { return !g(); }
 not_of_a_vector|'!' of a vector||typedef int V __attribute__((vector_size(16))); V f(V v) { return !v; }

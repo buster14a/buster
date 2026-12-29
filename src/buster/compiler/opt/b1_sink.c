@@ -4790,6 +4790,8 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         if (wf_b1_ok(fc))
         {
             uint32_t sw_wty = wf_ty_strip_bitfield(sv.wf_ty);
+            (void)wf_operand_invalid_cold(eng, wf_b1_v_kind(sv) == WF_B1_V_FN_SYM ? BUSTER_WF_TY_VOID_POINTER : sw_wty, WF_OPERAND_INTEGER,
+                                          BUSTER_WF_SWITCH_KEY_ERROR);
             if ((sw_wty & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(sw_wty) < 2u)
             {
                 sw_wty = wf_ty_scalar(2u, false);

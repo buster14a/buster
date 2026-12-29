@@ -3940,7 +3940,6 @@ static inline bool wf_checks_on(const WfEngine* eng)
 }
 
 #define BUSTER_WF_NO_LABEL_NAME "expected a label's name after '&&'"
-#define BUSTER_WF_WRONG_SWITCH "the controlling expression of a 'switch' is not an integer"
 #define BUSTER_WF_WRONG_VALUE "a value's type is incompatible with the structure or vector type of the object that it is for"
 #define BUSTER_WF_WRONG_RETURN "a returned value's type is incompatible with the function's structure or vector type"
 #define BUSTER_WF_WRONG_RECORD "a struct or union takes only a value of its own type"
@@ -29778,6 +29777,8 @@ static void wf_fail_return_cold(WfEngine* eng, bool has_value)
     }
 }
 
+#define BUSTER_WF_SWITCH_KEY_ERROR "a switch on a value that is no integer"
+
 // A `break` outside every loop and switch, or a `continue` outside every loop (C17 6.8.6.2p1, 6.8.6.3p1, #5564).
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_break_cont_cold(WfEngine* eng, bool is_break)
@@ -30014,10 +30015,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     }
                     const WfVal sv = wf_lower_expr_slice(eng, cs, ce, WF_REG_RAX);
                     const uint32_t cty = wf_val_type(sv);
-                    if (BUSTER_UNLIKELY(!wf_type_is_int(wf_type_make(wf_ty_strip_bitfield(cty), 0u))) && wf_checks_on(eng))
-                    {
-                        wf_fail_cold(eng, BUSTER_WF_WRONG_SWITCH);
-                    }
+                    (void)wf_operand_invalid_cold(eng, wf_ty_strip_bitfield(cty), WF_OPERAND_INTEGER, BUSTER_WF_SWITCH_KEY_ERROR);
                     bool nonzero = false;
                     const bool is_i128 = wf_ty_is_i128(cty);
                     const bool known = !is_i128 && wf_val_known(sv, &nonzero) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u && !eng->dead;
