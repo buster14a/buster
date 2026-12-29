@@ -1372,8 +1372,11 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    long fsum = 0;\n"
           "    for (auto outer_i = 0L; outer_i < 4L; outer_i += 1L) { fsum += outer_i; }\n"
           "    long ssum = 0;\n"
-          "    for (static auto j = 1L; j <= 3L; j += 1L) { ssum += j; }\n"
+          "    for (register auto j = 1L; j <= 3L; j += 1L) { ssum += j; }\n"
           "    if (outer_i != 99 || fsum != 6L || ssum != 6L) { bad |= 2048; }\n"
+          "    auto ctern = (n > 0) ? (void)0, 11L : 22L;\n"
+          "    auto csub = loc_arr[(void)0, 2];\n"
+          "    if (sizeof(ctern) != sizeof(long) || ctern != 11L || sizeof(csub) != sizeof(int) || csub != 3) { bad |= 2048; }\n"
           "    struct SField sf = { 99L };\n"
           "    struct SField* sfp = &sf;\n"
           "    auto x = sf.x + sfp->x + ((struct SField){ .x = 2L }).x;\n"
@@ -1449,13 +1452,29 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    return (k1 != 1 || k2 != 1 || (int)sizeof(*p) != 16 || (int)sizeof(__typeof__(*p)) != 16 ||\n"
           "            step != 16 || (*p)[0] != 77 || (int)sizeof(*q) != 16 || (int)sizeof(__typeof__(*q)) != 16) ? 1 : 0;\n"
           "}\n"
+          "static int g_again_k;\n"
+          "static int again_idx(void) { g_again_k += 1; return 0; }\n"
+          "static int t_t2_vm(int n)\n"
+          "{\n"
+          "    int a[2][n];\n"
+          "    g_again_k = 0;\n"
+          "    auto __typeof__(a[again_idx()]) *wa = a, *wb = wa;\n"
+          "    int k1 = 0;\n"
+          "    int k2 = 0;\n"
+          "    int (* _Atomic ap)[n + 1] = 0;\n"
+          "    auto fpv = (int (*(*)(void))[++k1 + n])0;\n"
+          "    auto pap = (int (* _Atomic *)[++k2 + n])&ap;\n"
+          "    (void)fpv;\n"
+          "    return (g_again_k != 2 || wa != wb || (int)sizeof(*wa) != n * (int)sizeof(int) ||\n"
+          "            k1 != 1 || k2 != 1 || (int)sizeof(**pap) != (n + 1) * (int)sizeof(int)) ? 1 : 0;\n"
+          "}\n"
           "int get(void)\n"
           "{\n"
           "    return (t_cast(3) != 1) | ((t_land(3) != 0) << 1) | ((t_lor(3) != 0) << 2) |\n"
           "           ((t_tern_f(3) != 0) << 3) | ((t_tern_t(3) != 0) << 4) |\n"
           "           ((t_extent(3) != 116) << 5) | ((t_vla2d(3) != 16) << 6) |\n"
           "           (t_qual_row(3) << 7) | (t_aligned_enum_row(3) << 8) | (t_atomic_vm(3) << 9) |\n"
-          "           (t_vla2d_cast(3) << 10);\n"
+          "           (t_vla2d_cast(3) << 10) | (t_t2_vm(3) << 11);\n"
           "}\n" },
         { "auto_vla_tern_extent.c",
           "static int t_tern_extent(int n)\n"
@@ -1773,6 +1792,7 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "stmt_expr_nested_comma_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ int a = ({ int x = 1; x; }), b = x; b; }); return x; } }\n" },
         { "stmt_expr_void_auto", "-std=gnu23", "cannot deduce 'auto' from an initializer of type 'void'", "int f(void) { auto x = ({ int a = 1; (void)a; }); return 0; }\n" },
         { "tls_auto_int", "-std=c23", "multiple storage classes in declaration specifiers", "int f(void) { _Thread_local auto int x = 1; return x; }\n" },
+        { "for_static_auto", "-std=c23", "a declaration in a for statement that declares no automatic object", "int f(void) { for (static auto j = 1L; j <= 3L; j += 1L) {} return 0; }\n" },
     };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);

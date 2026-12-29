@@ -2539,7 +2539,7 @@ static bool test_opt1_c23_auto(void)
         t_eng.pp_c_std = WF_C_STD_23;
         t_eng.pp_strict_ansi = true;
         const bool c23_loaded = wf_load_source_buf_into_slab(&t_eng, "opt_c23.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u));
-        c23_ok = c23_loaded && wf_compile_memory(&t_eng, false) && !t_eng.decl_is_auto_infer && t_eng.auto_infer_depth == 0u;
+        c23_ok = c23_loaded && wf_compile_memory(&t_eng, false) && t_eng.auto_infer_depth == 0u;
         ok = lazy_deferred_ok && lazy_meta_ok && eager_meta_ok && c17_rejected && c23_ok;
         if (!ok)
         {

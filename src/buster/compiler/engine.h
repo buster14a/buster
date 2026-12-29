@@ -45,6 +45,12 @@
 #define BUSTER_WF_CHECK_LABELS 0
 #endif
 
+// The same for the shapes of declarators that are read without wf_parse_decl_item_cold: each asks the reader too and ends the
+// process if it says something else (wf_check_declarator).
+#ifndef BUSTER_WF_CHECK_DECLARATORS
+#define BUSTER_WF_CHECK_DECLARATORS BUSTER_WF_CHECK_LABELS
+#endif
+
 // Optimizing path seam (#5520, #5522 Opt-1): 0 in -O0 production builds (zero code/struct growth),
 // 1 in buster-opt and wf_opt_test.
 #ifndef BUSTER_WF_OPT
@@ -2910,6 +2916,37 @@ static inline int32_t wf_count_slot(uint32_t count)
     return count == BUSTER_WF_VLA_UNKNOWN ? 0 : (int32_t)(0u - (count & ~BUSTER_WF_FN_TYPE_MARK));
 }
 
+// How a type name, a declarator or its specifiers are read ("Evaluated, or only read" in docs/c-types-and-constants.md):
+// for their type alone, with a variable size left at BUSTER_WF_VLA_UNKNOWN, or where the program reaches them, with the code
+// that computes their sizes. It keeps the registers in live. In a parameter list any size may be variable, and may have a name that
+// isn't declared, as the parameters before it are not bound until the function's entry. An object that has to have a fixed size
+// takes one that is no constant expression's (C3). C4 adds evaluated code.
+typedef enum WfWalkMode
+{
+    WF_WALK_TYPE,
+    WF_WALK_SIZES,
+    WF_WALK_AGAIN, // for the type, with the code for what `__typeof__` evaluates once more for each further declarator of a list
+} WfWalkMode;
+
+typedef struct WfWalk WfWalk;
+struct WfWalk
+{
+    WfWalkMode mode : 8;
+    bool in_list;
+    bool fixed; // the object declared has static storage or linkage
+    uint32_t live;
+};
+
+static inline WfWalk wf_walk_type(void)
+{
+    return (WfWalk){ .mode = WF_WALK_TYPE };
+}
+
+static inline WfWalk wf_walk_sizes(uint32_t live)
+{
+    return (WfWalk){ .mode = WF_WALK_SIZES, .live = live };
+}
+
 // Bits [12:31] of a function's flags are one more than the offset in the lazy token store of its parameter list and the
 // `)` behind it, if the function's entry has sizes in it to compute (C17 6.9.1p10).
 #define BUSTER_WF_FN_VM_LIST_SHIFT 12u
@@ -3561,7 +3598,6 @@ struct WfEngine
     uint8_t* f64_kind;
     uint32_t f64_count;
     uint16_t* ident_ty_extra; // the type's code, and BUSTER_WF_IDENT_LINK_BIT
-    uint16_t last_type_code;
     WfMacro* macros;
     struct WfMacFast* mac_fast;
     uint16_t* macro_of_ident;
@@ -4103,7 +4139,6 @@ struct WfEngine
     uint32_t init_self_ty;
     uint32_t init_self_off;
     bool init_self_local;
-    bool decl_is_auto_infer;
     uint8_t auto_infer_depth;
     // Requested alignment (#5571), at the tail so no hot field moves. decl_req_align is the largest `_Alignas` or
     // `aligned` value among a declaration's specifiers and declarators; each consumer clears it before it parses a
@@ -4155,19 +4190,12 @@ struct WfEngine
     const struct WfStmtExprScope* stmt_expr; // the innermost statement expression being lowered
     int32_t cleanup_save_slot;
     bool cleanup_fn_active;
-    // Arrays of variable length (#5560). While vm_eval is set, reading a declarator emits the code that computes its
-    // variable sizes, which keeps the registers of vm_live.
-    bool vm_eval;
-    bool vm_effects; // a parameter's size that is not constant has a side effect
-    bool vm_params;  // a parameter list has a size that its function's entry computes
     bool list_declares; // the last names in list_names are those that a parameter list declared
     uint32_t fn_again_at; // the `(` of the definition that wf_declare_fn_by_tokens left to wf_declare_read_fn_cold
-    bool vm_types;   // a type of variable size was made: buster-opt leaves its function to -O0
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
     uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
     uint32_t list_name_count; // and with those of the last list outside of every function
-    uint32_t vm_live;
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
@@ -6069,7 +6097,6 @@ struct WfPreScalars
     uint8_t pragma_visibility_sp;
     uint8_t pragma_visibility_stk[16];
     uint8_t pragma_fenv_access;
-    uint16_t last_type_code;
     uint8_t cond_active_cidx;
     uint8_t cond_active_inc_depth;
     bool has_macros;

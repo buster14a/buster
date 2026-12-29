@@ -3344,11 +3344,11 @@ static bool wf_test_c23_auto(void)
                     }
                     wf_cli_apply(&cli, &eng);
                     const bool built = wf_read_source_into_slab(&eng, unit_path) && wf_compile_memory(&eng, false);
-                    if (built != steps[s].expect_ok || eng.decl_is_auto_infer || eng.auto_infer_depth != 0u)
+                    if (built != steps[s].expect_ok || eng.auto_infer_depth != 0u)
                     {
-                        fprintf(stderr, "FAIL: wf_test_c23_auto step %u (%s): built=%d want=%d infer=%d depth=%u reason=%s\n",
+                        fprintf(stderr, "FAIL: wf_test_c23_auto step %u (%s): built=%d want=%d depth=%u reason=%s\n",
                                 s, steps[s].std_flag, (int)built, (int)steps[s].expect_ok,
-                                (int)eng.decl_is_auto_infer, (unsigned)eng.auto_infer_depth,
+                                (unsigned)eng.auto_infer_depth,
                                 eng.fail_reason != NULL ? eng.fail_reason : "(none)");
                         ok = false;
                     }
@@ -3372,7 +3372,7 @@ static bool wf_test_c23_auto(void)
                     }
                 }
             }
-            // Real preamble reuse (capture + cap_live + sticky hit) must reset decl_is_auto_infer and auto_infer_depth (#6763 review).
+            // Real preamble reuse (capture + cap_live + sticky hit) must reset auto_infer_depth and leave file-scope self-init intact (#6763 review).
             if (ok)
             {
                 char hdr_path[PATH_MAX];
@@ -3419,22 +3419,20 @@ static bool wf_test_c23_auto(void)
                     eng.inc_dirs[eng.inc_dir_count++] = dir;
                     // Unit A: first sight of preamble.
                     const bool ok_a = wf_compile_unit_pooled(&eng, unit_a, false);
-                    const bool clean_a = ok_a && !eng.decl_is_auto_infer && eng.auto_infer_depth == 0u;
+                    const bool clean_a = ok_a && eng.auto_infer_depth == 0u;
                     // Unit B: triggers preamble capture + cap_live direct reuse; seed dirty auto state beforehand.
                     eng.deferred_warm_reset = true;
-                    eng.decl_is_auto_infer = true;
                     eng.auto_infer_depth = 2u;
                     const bool ok_b = clean_a && wf_compile_unit_pooled(&eng, unit_b, false);
                     const uint32_t cap_b = eng.pre_pool != NULL ? eng.pre_pool->captured : 0u;
                     const uint32_t rest_b = eng.pre_pool != NULL ? eng.pre_pool->restored : 0u;
-                    const bool clean_b = ok_b && !eng.decl_is_auto_infer && eng.auto_infer_depth == 0u && cap_b > 0u && rest_b > 0u;
+                    const bool clean_b = ok_b && eng.auto_infer_depth == 0u && cap_b > 0u && rest_b > 0u;
                     // Unit C: triggers wf_engine_reset_sticky_cold reuse; seed dirty auto state beforehand.
                     eng.deferred_warm_reset = true;
-                    eng.decl_is_auto_infer = true;
                     eng.auto_infer_depth = 3u;
                     const bool ok_c = clean_b && wf_compile_unit_pooled(&eng, unit_c, false);
                     const uint32_t sticky_c = eng.pre_pool != NULL ? eng.pre_pool->sticky_hits : 0u;
-                    const bool clean_c = ok_c && !eng.decl_is_auto_infer && eng.auto_infer_depth == 0u && sticky_c > 0u;
+                    const bool clean_c = ok_c && eng.auto_infer_depth == 0u && sticky_c > 0u;
                     if (!clean_a || !clean_b || !clean_c)
                     {
                         fprintf(stderr,

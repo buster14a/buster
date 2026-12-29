@@ -156,6 +156,9 @@ struct WfVlUnit
 // fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
 // `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
 // type; at every tile target too.
+// one_reader.c (#6202) has what one reader of declarators gets right in every place: functions declared through a typedef anywhere in
+// a list (#5784), sizes in type names that are computed once (#6223), `__typeof__` of an expression whose type has a variable size
+// (#6227) and 63 parentheses around a name; at every tile target too.
 // fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
 // every tile target too.
 // high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
@@ -536,6 +539,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "builtins", false },
     { "builtin_convert", true },
     { "overflow", true },
+    { "one_reader", true },
     { "own_align", true },
     { "builtin_types", true },
     { "library_builtins", true },
@@ -1238,7 +1242,6 @@ static const WfVlRow wf_vl_variable_array[] = {
 // GNU C's and C23's uses of them that the engine leaves out. C17 has none of these.
 static const WfVlRow wf_vl_variable_limit[] = {
     { "void f(int n) { static void* t[] = { &&x }; { int a[n]; a[0] = 1; goto *t[0]; } x:; }", "computed goto that may leave", false },
-    { "void f(int n) { int a[n][n]; __typeof__(a[n++]) b; b[0] = 1; }", "typeof of a variably modified expression", false },
     { "void f(int n) { int a[n] = {}; }", "cannot be initialized", false },
     { "void g(char**); void f(int n) { __attribute__((cleanup(g))) char* p = 0; char a[n]; a[0] = 0; }", NULL, true },
 };
@@ -3088,13 +3091,13 @@ static const WfVlRow wf_vl_prototype[] = {
     { "int f(int k = 3) { return k; }", "malformed parameter declaration", false },
     { "int f(int 3) { return 1; }", "unexpected '3' after 'int'", false },
     { "int f(int k; int j) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g[3])(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int (g[3])(int), int k) { return k; }", "an array of functions", false },
     { "int f(int g(int)(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int g(int)[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(int (g(int))[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g[3], int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(F g(int), int k) { return k; }", "malformed parameter declaration", false },
-    { "int f(A g(int), int k) { return k; }", "malformed parameter declaration", false },
+    { "int f(int g(int)[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(int (g(int))[3], int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(F g[3], int k) { return k; }", "an array of functions", false },
+    { "int f(F g(int), int k) { return k; }", "a function that returns an array or a function", false },
+    { "int f(A g(int), int k) { return k; }", "a function that returns an array or a function", false },
     { "int f(int g(int (*)(int 3)), int k) { return k; }", "unexpected '3' after 'int'", false },
     { "int f(int g[3, int k) { return k; }", "array parameter has no closing ']'", false },
     { "int f(unknown *p, int k) { return k; }", "parameter has no known type", false },
@@ -3165,8 +3168,7 @@ static const WfVlRow wf_vl_align_invalid[] = {
     { "int g __attribute__((aligned(24))) = 1;", "requested alignment is not a power of 2", false },
 };
 
-// A declarator has sixteen array dimensions in a row, and one that wf_parse_decl_item_cold reads whole up to eight levels of them (#6041).
-// A ninth was dropped, and the type's size with it, by each reader that a declaration has a shorter way through (#6078).
+// A declarator has sixteen array dimensions in a row (#6078), and up to 63 parentheses inside one another (#6202).
 static const WfVlRow wf_vl_declarator[] = {
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]; _Static_assert(sizeof *p() == 24, \"\");", NULL, true },
     { "int (*(*p)(void))[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3];", "more than sixteen array dimensions", false },
@@ -3211,8 +3213,10 @@ static const WfVlRow wf_vl_declarator[] = {
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]) { return sizeof *a; }", "more than sixteen array dimensions", false },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", NULL, true },
     { "int f(int a[2][1][1][1][1][1][1][1][1][1][1][1][1][1][1][1][3]); int g(void) { return f(0); }", "more than sixteen array dimensions", false },
-    { "int (*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void);", NULL, true },
-    { "int (*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void);", "unexpected '('", false },
+    { "int (*(*(*(*(*(*(*(*(*p)(void))(void))(void))(void))(void))(void))(void))(void))(void);", NULL, true },
+    // 63 parentheses inside one another (C17 5.2.4.1), and one more.
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint P63(x); int f(int P63(y)) { int P63(z) = y; return z + (int)sizeof(int (*P7(P7([2])))[3]); }", NULL, true },
+    { "#define P7(x) (((((((x)))))))\n#define P63(x) P7(P7(P7(P7(P7(P7(P7(P7(P7(x)))))))))\nint (P63(x));", "more than 63 parentheses", false },
     // Up to sixteen stars in a row have qualifiers (#6077).
     { "struct S { int (*************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (*************** const *)[2]: 1, default: 0), \"\");", NULL, true },
     { "struct S { int (**************** const x)[2]; } s; _Static_assert(_Generic(&s.x, int (****************)[2]: 0, int (*****************)[2]: 0, default: 1), \"\");", NULL, true },
@@ -6178,7 +6182,7 @@ static const WfVlFeature wf_vl_features[] = {
     { "__PRAGMA_REDEFINE_EXTNAME", "#pragma redefine_extname other puts\nint other(const char *);\nint main(void) { return other(\"renamed\") < 0; }", NULL, false, "#pragma redefine_extname is not supported" },
     { "__GCC_ASM_FLAG_OUTPUTS__", "int main(int c, char **v) { int z; __asm__(\"testl %1, %1\" : \"=@ccz\"(z) : \"r\"(c)); return printf(\"%d\\n\", z) < 0; }", NULL, false, "'testl %1, %1' unsupported inline assembly" },
     { "__GCC_HAVE_DWARF2_CFI_ASM", "int main(void) { __asm__(\".cfi_remember_state\\n.cfi_restore_state\"); return printf(\"cfi\\n\") < 0; }", NULL, false, ".cfi_restore_state' unsupported inline assembly" },
-    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "expected an expression after '('" },
+    { "__SEG_FS", "int main(void) { return printf(\"%d\\n\", *(void *__seg_fs *)0 != 0) < 0; }", NULL, false, "unexpected '__seg_fs' after '*'" },
     { "__SEG_GS", "static int get(int __seg_gs *p) { return *p; }\nint main(int c, char **v) { return printf(\"%d\\n\", c > 9 ? get(0) : 1) < 0; }", NULL, false, "malformed parameter declaration" },
     { "__STDC_EMBED_FOUND__", "static const unsigned char a[] = {\n#embed \"macro.c\" limit(1)\n};\nint main(void) { return printf(\"%d\\n\", a[0]) < 0; }", NULL, false, "invalid preprocessing directive '#embed'" },
 };
