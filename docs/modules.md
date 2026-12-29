@@ -243,6 +243,7 @@ Today's files are in `tools/wavefront/`, the linker's two in `src/buster/compile
 | The other hosts' vectors | in `isa` | [#6407](https://github.com/buster14a/buster/pull/6407) |
 | C++'s and Rust's meaning of programs | an area of its own after the compiler's | [#6135](https://github.com/buster14a/buster/issues/6135) |
 | `gdb_index` | after `debug` | [the linker suite](linker-suite.md#later-steps) |
+| A reader of `build.ninja` with its logs, scheduler and archiver, and `service`, the only way from there to an engine | an area of its own after the linker's and the compiler's | [one-process builds](one-process-builds.md#where-the-code-goes) ([#6702](https://github.com/buster14a/buster/issues/6702)) |
 
 The target's constants, `target.h`, go with `type`, since they name its functions. [Target 2](targets.md) gives the
 target's description a place of its own.

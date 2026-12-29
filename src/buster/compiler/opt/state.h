@@ -12,6 +12,7 @@
 #include <stdint.h>
 
 #include <buster/compiler/opt/x86_64/isa.h>
+#include <buster/compiler/parameters.h>
 
 enum WfOptLevel
 {
@@ -245,7 +246,8 @@ struct WfOptIdentMeta
 typedef struct WfOptNameLog WfOptNameLog;
 struct WfOptNameLog
 {
-    uint32_t id;
+    uint32_t id : 24;
+    uint32_t align : 8; // an object's wf_align_code
     WfOptTypeId opt_ty;
     uint64_t bind;
     uint32_t tag;
@@ -311,7 +313,7 @@ struct WfOptFnDesc
     uint8_t fp_contract;
     uint8_t fenv_access;
     uint8_t pad0[3];
-    uint64_t kr_promoted_mask; // WfFnJob's (#5882)
+    WfParamMask kr_promoted_mask; // WfFnJob's (#5882)
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;

@@ -884,17 +884,25 @@ static void wf_dr_accepted(WfFx* fx)
         "-isystem A -I B order.c", "-isystemA -IB order.c", "-I A -isystem B order.c", "-iquote A -I B order.c", "-iquote Q -I Q quote.c",
         "-iquote Q quote.c", "-iquoteQ quote.c", "-idirafter d1 after.c", "-idirafterd1 after.c", "-idirafter A -I B order.c",
         "-isystem A -idirafter B order.c", "-include Q/q.h t.c",
+        // A directory that is given twice, in any spelling, is searched once (#6574).
+        "-I A -I B -isystem A order.c", "-I A -I B -isystem A/../A order.c", "-I A/. -I B -idirafter A order.c", "-I B -isystem A -isystem B order.c",
+        "-isystem A -isystem B -isystem A order.c", "-I A -I B -I A order.c", "-I A -I A/. -I B next.c", "-isystem A -isystem ./A -isystem B next.c",
+        "-iquote A -I A -I B next.c", "-iquote A -iquote A/. -I B -isystem B next.c", "-I none -I A -I none -I B next.c",
+        "-I A -I B -I /usr/include -I d1 after.c",
     };
     // Each header defines `which`, so the header chosen shows in the linked program's output.
     static const WfDrFile files[] = {
         { "A/x.h", "int which = 1;\n" },
         { "B/x.h", "int which = 2;\n" },
+        { "A/next.h", "#ifdef AGAIN\nint which = 6;\n#else\n#define AGAIN\n#include_next <next.h>\n#endif\n" },
+        { "B/next.h", "int which = 5;\n" },
         { "Q/time.h", "#define QUOTE_SERVED_ANGLED 1\n" },
         { "Q/q.h", "int which = 3;\n" },
         { "d1/after.h", "int which = 4;\n" },
         { "order.c", "#include <x.h>\nint get(void) { return which; }\n" },
         { "quote.c", "#include <time.h>\n#include \"q.h\"\n#ifdef QUOTE_SERVED_ANGLED\nint get(void) { return -1; }\n#else\n"
                      "int get(void) { return which + (int)sizeof(time_t); }\n#endif\n" },
+        { "next.c", "#include <next.h>\nint get(void) { return which; }\n" },
         { "after.c", "#include <after.h>\nint get(void) { return which; }\n" },
         { "macros.c", "#ifndef _REENTRANT\n#define _REENTRANT 0\n#endif\n#ifndef __STRICT_ANSI__\n#define __STRICT_ANSI__ 0\n#endif\n"
                       "int get(void) { return (int)(__STDC_VERSION__ % 100000) * 1000 + __STDC_HOSTED__ * 100 + _REENTRANT * 10 + __STRICT_ANSI__; }\n" },
@@ -2205,6 +2213,44 @@ static void wf_dr_directory_headers(WfFx* fx)
     }
 }
 
+// "../x.h" starts from an include directory even if nothing is in it (#6707). The engine lists a directory after a few headers
+// that aren't there, and then skips an empty one: that must not hold for a name that leaves it. Alone and in a batch.
+static void wf_dr_empty_directory(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "ed/a/x.h", "#define ED_VAL 1\n" },
+        { "ed/a/only.h", "#define ED_ONLY 1\n" },
+        { "ed/b/x.h", "#define ED_VAL 2\n" },
+        { "ed/b/inc/h1.h", "" },
+        { "ed/b/inc/h2.h", "" },
+        { "ed/b/inc/h3.h", "" },
+        { "ed/b/inc/h4.h", "" },
+        { "ed/b/inc/h5.h", "" },
+        { "ed/b/inc/h6.h", "" },
+        { "ed/b/inc/h7.h", "" },
+        { "ed/b/inc/h8.h", "" },
+        { "ed/many.h", "#include <h1.h>\n#include <h2.h>\n#include <h3.h>\n#include <h4.h>\n#include <h5.h>\n#include <h6.h>\n#include <h7.h>\n"
+                       "#include <h8.h>\n" },
+        { "ed/up.c", "#include \"many.h\"\n#include <../x.h>\nint get(void) { return ED_VAL; }\n" },
+        { "ed/probe.c", "#include \"many.h\"\n#if __has_include(<../only.h>)\nint get(void) { return 5; }\n#else\nint get(void) { return 6; }\n#endif\n" },
+    };
+    const char* const programs[3] = { fx->clang, fx->cc, fx->extra };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_mkdir(fx, "ed/a/inc");
+    wf_dr_same_value(fx, "-Ied/a/inc -Ied/b/inc ed/up.c", "1");
+    wf_dr_same_value(fx, "-Ied/a/inc -Ied/b/inc ed/probe.c", "5");
+    wf_dr_fresh(fx, "ed_out/c");
+    wf_dr_need(fx, "an empty include directory", fx->clang, "", "-c -MD -Ied/a/inc -Ied/b/inc ed/up.c -o ed_out/c/up.o");
+    for (uint32_t d = 1u; d < 3u; d += 1u)
+    {
+        wf_dr_fresh(fx, "ed_out/b");
+        wf_dr_need(fx, "an empty include directory in a batch", programs[d], "ed_out/b", "-c -MD -I../../ed/a/inc -I../../ed/b/inc ../../ed/probe.c ../../ed/up.c");
+        wf_dr_same_files(fx, programs[d], "an empty include directory", "ed_out/c/up.d", "ed_out/b", "up.d");
+        wf_dr_need_linked(fx, programs[d], "ed_out/b/up.o", "1");
+        wf_dr_need_linked(fx, programs[d], "ed_out/b/probe.o", "5");
+    }
+}
+
 // A `-include` file that is not found or cannot be opened fails the unit, alone, after a good one and in a batch, and one
 // that is in the working directory or an include directory is read, not one beside the unit (#6303).
 static void wf_dr_forced_includes(WfFx* fx)
@@ -2987,6 +3033,14 @@ static void wf_dr_trigraphs(WfFx* fx)
                         "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
         { "tri/char.c", "int get(void) { return '\?\?=' + '\?\?-' * 3 + '\?\?'' * 5 + '\?\?!' * 7 + '\?\?(' % 11 + '\?\?)' % 13; }\n" },
         { "tri/quote.c", "static const char s[] = \"a\?\?/\"b\?\?/n\?\?/x41\?\?/101\";\nint get(void) { return (int)sizeof(s) * 256 + s[1] + s[3] + s[4] + s[5]; }\n" },
+        { "tri/escape.c", "#define S(...) #__VA_ARGS__\n"
+                          "#define X(x) S(x)\n"
+                          "#define M a\?\?/n \"b\?\?/t\"\n"
+                          "static const char s[] = \"\?\?/x41\?\?/u00e9\" S(\"\?\?/n\") S(\"\?\?/x\") S(\"\?\?/u12\") S(\?\?/n) S(a \?\?/ b \"\?\?/\"\") X(M) S('\?\?/'') S('\?\?/x');\n"
+                          "int get(void) { const char (*p)[4] = &\"a\?\?/x41z\"; int v = (int)sizeof(s) + (int)sizeof(*p) + (*p)[1];\n"
+                          "    for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + (s[i] & 255); return v; }\n" },
+        { "tri/digits.c", "const char *get(void) { return \"a\?\?/x\"; }\n" },
+        { "tri/name.c", "const char *get(void) { return \"a\?\?/u12\"; }\n" },
         { "tri/hash.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n%:define ONE 1\n\?\?=if ONE\n"
                         "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
         { "tri/splice.c", "int get(void)\n{\n    int v = 1;\n    // joined \?\?/\n    v = 100;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
@@ -2997,7 +3051,7 @@ static void wf_dr_trigraphs(WfFx* fx)
     };
     static const char* const strict[] = { "-std=c99", "-std=c11", "-std=c17" };
     static const char* const units[] = {
-        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
+        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/escape.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
         "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
     };
     // Those that the other modes compile too.
@@ -3053,6 +3107,14 @@ static void wf_dr_trigraphs(WfFx* fx)
     {
         snprintf(arguments, sizeof(arguments), "-w -std=gnu17 %s", both[i]);
         wf_dr_same_value(fx, arguments, NULL);
+    }
+    // An escape that a trigraph begins is checked like any other one (#5917). The GNU modes see question marks and no escape.
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        wf_dr_refuse(fx, "\\x used with no following hex digits", drivers[d], "", "-std=c17 -c tri/digits.c -o run/v.o");
+        wf_dr_refuse(fx, "incomplete universal character name", drivers[d], "", "-std=c17 -c tri/name.c -o run/v.o");
+        wf_dr_need(fx, "no escape in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/digits.c -o run/v.o");
+        wf_dr_need(fx, "no universal character name in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/name.c -o run/v.o");
     }
     // The first two question marks on both sides of each 64 bytes that are looked at together, behind a byte order mark or none, in a
     // file that ends with one or two more. Alone, and in a batch that reads its files ahead: object, depfile and value.
@@ -3438,6 +3500,414 @@ static void wf_dr_dense_front_compat(WfFx* fx)
     }
 }
 
+// Returns the sh_size of ELF64 section SEC_NAME in object PATH, or UINT64_MAX if unreadable/absent.
+static uint64_t wf_dr_elf_sec_size(const char* path, const char* sec_name)
+{
+    uint64_t result = UINT64_MAX;
+    FILE* const fp = fopen(path, "rb");
+    if (fp != NULL)
+    {
+        Elf64_Ehdr eh;
+        if (fread(&eh, sizeof(eh), 1u, fp) == 1u &&
+            memcmp(eh.e_ident, ELFMAG, SELFMAG) == 0 &&
+            eh.e_ident[EI_CLASS] == ELFCLASS64 &&
+            eh.e_shentsize == sizeof(Elf64_Shdr) &&
+            eh.e_shnum != 0u &&
+            eh.e_shstrndx < eh.e_shnum)
+        {
+            Elf64_Shdr* const sh = (Elf64_Shdr*)malloc((size_t)eh.e_shnum * sizeof(Elf64_Shdr));
+            if (sh != NULL && fseek(fp, (long)eh.e_shoff, SEEK_SET) == 0 &&
+                fread(sh, sizeof(Elf64_Shdr), eh.e_shnum, fp) == eh.e_shnum)
+            {
+                const Elf64_Shdr str_sh = sh[eh.e_shstrndx];
+                char* const strs = str_sh.sh_size <= (16u << 20) ? (char*)malloc((size_t)str_sh.sh_size + 1u) : NULL;
+                if (strs != NULL && fseek(fp, (long)str_sh.sh_offset, SEEK_SET) == 0 &&
+                    fread(strs, 1u, (size_t)str_sh.sh_size, fp) == (size_t)str_sh.sh_size)
+                {
+                    strs[str_sh.sh_size] = '\0';
+                    result = 0u;
+                    for (uint32_t i = 0u; i < eh.e_shnum; i += 1u)
+                    {
+                        if (sh[i].sh_name < str_sh.sh_size && strcmp(strs + sh[i].sh_name, sec_name) == 0)
+                        {
+                            result = sh[i].sh_size;
+                            break;
+                        }
+                    }
+                }
+                free(strs);
+            }
+            free(sh);
+        }
+        (void)fclose(fp);
+    }
+    return result;
+}
+
+// #6591: end-to-end static-initializer string-literal storage reuse on both buster-cc and buster-opt (--wf-opt -O2):
+// proves the 8 MiB macro capacity reproducer (8,193 x 1,024 B), named-array control, static locals, wide literals,
+// near-full 5 MiB different-spelling reuse, and batch compiles emit bounded .rodata and pass at runtime.
+static void wf_dr_static_str_reuse(WfFx* fx)
+{
+    wf_dr_mkdir(fx, "sr6591");
+    wf_dr_mkdir(fx, "sr6591/batch");
+    const size_t cap = 6u << 20;
+    char* const big = (char*)malloc(cap);
+    if (big == NULL)
+    {
+        wf_fx_fail(fx, "sr6591: out of memory building sources");
+    }
+    else
+    {
+        // 1. Exact #6591 reproducer (t.c: 8,193 x 1,024 B) + named-array control (shared.c).
+        char payload[1024];
+        memset(payload, 'x', 1023u);
+        payload[1023] = '\0';
+        size_t n = 0u;
+        n += (size_t)snprintf(big + n, cap - n, "#define T0 \"%s\"\n", payload);
+        for (uint32_t i = 1u; i <= 13u; i += 1u)
+        {
+            n += (size_t)snprintf(big + n, cap - n, "#define T%u T%u,T%u\n", i, i - 1u, i - 1u);
+        }
+        n += (size_t)snprintf(big + n, cap - n,
+                              "const char* table[] = { T13, T0 };\n"
+                              "int main(void)\n{\n"
+                              "    for (unsigned i = 0; i < 8193u; i += 1u)\n"
+                              "    {\n"
+                              "        if (table[i][1022] != 'x' || table[i][1023] != 0) return 1;\n"
+                              "    }\n"
+                              "    return 0;\n"
+                              "}\n");
+        wf_dr_write(fx, "sr6591/t.c", big);
+
+        n = 0u;
+        n += (size_t)snprintf(big + n, cap - n, "static const char text[] = \"%s\";\n#define T0 text\n", payload);
+        for (uint32_t i = 1u; i <= 13u; i += 1u)
+        {
+            n += (size_t)snprintf(big + n, cap - n, "#define T%u T%u,T%u\n", i, i - 1u, i - 1u);
+        }
+        n += (size_t)snprintf(big + n, cap - n,
+                              "const char* table[] = { T13, T0 };\n"
+                              "int main(void)\n{\n"
+                              "    for (unsigned i = 0; i < 8193u; i += 1u)\n"
+                              "    {\n"
+                              "        if (table[i] != text || table[i][1022] != 'x' || table[i][1023] != 0) return 1;\n"
+                              "    }\n"
+                              "    return 0;\n"
+                              "}\n");
+        wf_dr_write(fx, "sr6591/shared.c", big);
+
+        // 2. Function-scope static local 8,193-entry table with a prior file-scope literal of the same text.
+        n = 0u;
+        n += (size_t)snprintf(big + n, cap - n, "#define T0 \"%s\"\n", payload);
+        for (uint32_t i = 1u; i <= 13u; i += 1u)
+        {
+            n += (size_t)snprintf(big + n, cap - n, "#define T%u T%u,T%u\n", i, i - 1u, i - 1u);
+        }
+        n += (size_t)snprintf(big + n, cap - n,
+                              "const char* g0 = T0;\n"
+                              "int main(void)\n{\n"
+                              "    static const char* local_tbl[] = { T13, T0 };\n"
+                              "    if (g0[1022] != 'x' || g0[1023] != 0) return 2;\n"
+                              "    for (unsigned i = 0; i < 8193u; i += 1u)\n"
+                              "    {\n"
+                              "        if (local_tbl[i][1022] != 'x' || local_tbl[i][1023] != 0) return 1;\n"
+                              "    }\n"
+                              "    return 0;\n"
+                              "}\n");
+        wf_dr_write(fx, "sr6591/local.c", big);
+
+        // 3. Wide-literal 8,193-entry tables (L"" 255 wchar_t = 1,024 B, u"" 511 char16_t = 1,024 B).
+        char w255[256];
+        char w511[512];
+        memset(w255, 'w', 255u);
+        w255[255] = '\0';
+        memset(w511, 'u', 511u);
+        w511[511] = '\0';
+        n = 0u;
+        n += (size_t)snprintf(big + n, cap - n,
+                              "#include <stdint.h>\n"
+                              "#define WL0 L\"%s\"\n"
+                              "#define WU0 u\"%s\"\n", w255, w511);
+        for (uint32_t i = 1u; i <= 13u; i += 1u)
+        {
+            n += (size_t)snprintf(big + n, cap - n, "#define WL%u WL%u,WL%u\n#define WU%u WU%u,WU%u\n",
+                                  i, i - 1u, i - 1u, i, i - 1u, i - 1u);
+        }
+        n += (size_t)snprintf(big + n, cap - n,
+                              "const int* wt[] = { WL13, WL0 };\n"
+                              "const uint16_t* ut[] = { WU13, WU0 };\n"
+                              "int main(void)\n{\n"
+                              "    for (unsigned i = 0; i < 8193u; i += 1u)\n"
+                              "    {\n"
+                              "        if (((uintptr_t)wt[i] & 3u) != 0u || wt[i][254] != 'w' || wt[i][255] != 0) return 1;\n"
+                              "        if (((uintptr_t)ut[i] & 1u) != 0u || ut[i][510] != 'u' || ut[i][511] != 0) return 2;\n"
+                              "    }\n"
+                              "    return 0;\n"
+                              "}\n");
+        wf_dr_write(fx, "sr6591/wide.c", big);
+
+        static const char* const names[4] = { "t", "shared", "local", "wide" };
+        static const uint64_t ro_max[4] = { 1024u, 0u, 2048u, 2048u };
+        static const char* const mode_tag[2] = { "cc", "opt" };
+        static const char* const mode_flags[2] = { "-std=c17", "--wf-opt -O2 -std=c17" };
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            for (uint32_t c = 0u; c < 4u; c += 1u)
+            {
+                char obj[128];
+                char bin[128];
+                snprintf(obj, sizeof(obj), "sr6591/%s_%s.o", names[c], mode_tag[m]);
+                snprintf(bin, sizeof(bin), "sr6591/%s_%s", names[c], mode_tag[m]);
+                if (wf_dr_need(fx, "sr6591 compile", fx->cc, "", "%s -c sr6591/%s.c -o %s", mode_flags[m], names[c], obj))
+                {
+                    const uint64_t ro_sz = wf_dr_elf_sec_size(wf_dr_at(fx, "%s", obj), ".rodata");
+                    if (ro_sz > ro_max[c])
+                    {
+                        wf_fx_fail(fx, "sr6591/%s (%s): .rodata size %llu exceeds bound %llu",
+                                   names[c], mode_tag[m], (unsigned long long)ro_sz, (unsigned long long)ro_max[c]);
+                    }
+                    if (wf_dr_need(fx, "sr6591 link", fx->clang, "", "-no-pie %s -o %s", obj, bin))
+                    {
+                        const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, "");
+                        if (rc != 0)
+                        {
+                            wf_fx_fail(fx, "sr6591/%s (%s): binary exited %d", names[c], mode_tag[m], rc);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Multi-unit batch reset + preamble-pool replay isolation: shared header + differing per-unit main-file
+        // literals at overlapping source offsets and per-unit #x stringizations must never alias across units.
+        wf_dr_write(fx, "sr6591/batch/hdr.h",
+                    "#ifndef SR6591_HDR_H\n#define SR6591_HDR_H\n"
+                    "#define SR_HDR_LIT \"header_shared_literal\"\n"
+                    "#define SR_STR(x) #x\n"
+                    "static inline int sr_hdr_ok(const char* p) { return p[0] == 'h' && p[20] == 'l' && p[21] == 0; }\n"
+                    "#endif\n");
+        wf_dr_write(fx, "sr6591/batch/u1.c",
+                    "#include \"hdr.h\"\n"
+                    "#include <string.h>\n"
+                    "const char* u1_s[] = { SR_HDR_LIT, \"alpha_unit_one\", SR_STR(tok_one), \"alpha_unit_one\" };\n"
+                    "int main(void) { return !sr_hdr_ok(u1_s[0]) || strcmp(u1_s[1], \"alpha_unit_one\") != 0 || strcmp(u1_s[2], \"tok_one\") != 0 || strcmp(u1_s[3], \"alpha_unit_one\") != 0; }\n");
+        wf_dr_write(fx, "sr6591/batch/u2.c",
+                    "#include \"hdr.h\"\n"
+                    "#include <string.h>\n"
+                    "const char* u2_s[] = { SR_HDR_LIT, \"gamma_unit_two\", SR_STR(tok_two), \"gamma_unit_two\" };\n"
+                    "int main(void) { return !sr_hdr_ok(u2_s[0]) || strcmp(u2_s[1], \"gamma_unit_two\") != 0 || strcmp(u2_s[2], \"tok_two\") != 0 || strcmp(u2_s[3], \"gamma_unit_two\") != 0; }\n");
+        wf_dr_write(fx, "sr6591/batch/u3.c",
+                    "#include \"hdr.h\"\n"
+                    "#include <string.h>\n"
+                    "const char* u3_s[] = { SR_HDR_LIT, \"omega_unit_thr\", SR_STR(tok_thr), \"omega_unit_thr\" };\n"
+                    "int main(void) { return !sr_hdr_ok(u3_s[0]) || strcmp(u3_s[1], \"omega_unit_thr\") != 0 || strcmp(u3_s[2], \"tok_thr\") != 0 || strcmp(u3_s[3], \"omega_unit_thr\") != 0; }\n");
+        if (wf_dr_need(fx, "sr6591 preamble batch", fx->cc, "sr6591/batch", "-std=c17 -c --preamble-stats u1.c u2.c u3.c"))
+        {
+            wf_dr_need_restored(fx, fx->cc, "sr6591 preamble batch");
+            for (uint32_t u = 1u; u <= 3u; u += 1u)
+            {
+                char obj[64];
+                char bin[64];
+                snprintf(obj, sizeof(obj), "sr6591/batch/u%u.o", u);
+                snprintf(bin, sizeof(bin), "sr6591/batch/u%u", u);
+                if (wf_dr_need(fx, "sr6591 batch link", fx->clang, "", "-no-pie %s -o %s", obj, bin))
+                {
+                    const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, "");
+                    if (rc != 0)
+                    {
+                        wf_fx_fail(fx, "sr6591 preamble batch u%u exited %d", u, rc);
+                    }
+                }
+            }
+        }
+
+        // 5. Multi-tile (> 64 KiB) + macro stringification + line-spliced literal across tile fills on both drivers.
+        n = 0u;
+        n += (size_t)snprintf(big + n, cap - n,
+                              "#include <string.h>\n"
+                              "#define SR_T \"%s\"\n"
+                              "#define SR_MK(x) #x\n"
+                              "const char* mt_before[] = { SR_T, SR_T, SR_MK(str_a), \"spliced_\\\n"
+                              "lit\", SR_T };\n", payload);
+        for (uint32_t i = 0u; i < 2500u; i += 1u)
+        {
+            n += (size_t)snprintf(big + n, cap - n, "static const int mt_pad_%u = %u;\n", i, i);
+        }
+        n += (size_t)snprintf(big + n, cap - n,
+                              "const char* mt_after[] = { SR_T, SR_MK(str_a), SR_MK(str_b), \"spliced_lit\", SR_T };\n"
+                              "static char exp_t[] = \"%s\";\n"
+                              "static char exp_a[] = \"str_a\";\n"
+                              "static char exp_b[] = \"str_b\";\n"
+                              "static char exp_s[] = \"spliced_lit\";\n"
+                              "int main(void)\n{\n"
+                              "    if (strcmp(mt_before[0], exp_t) != 0 || strcmp(mt_before[1], exp_t) != 0 || strcmp(mt_before[4], exp_t) != 0) return 1;\n"
+                              "    if (strcmp(mt_before[2], exp_a) != 0 || strcmp(mt_before[3], exp_s) != 0) return 2;\n"
+                              "    if (strcmp(mt_after[0], exp_t) != 0 || strcmp(mt_after[1], exp_a) != 0) return 3;\n"
+                              "    if (strcmp(mt_after[2], exp_b) != 0 || strcmp(mt_after[3], exp_s) != 0) return 4;\n"
+                              "    if (strcmp(mt_after[4], exp_t) != 0 || mt_before[0] == exp_t) return 5;\n"
+                              "    return mt_pad_0 + mt_pad_2499 == 2499 ? 0 : 6;\n"
+                              "}\n", payload);
+        wf_dr_write(fx, "sr6591/multitile.c", big);
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            char obj[64];
+            char bin[64];
+            snprintf(obj, sizeof(obj), "sr6591/multitile_%s.o", mode_tag[m]);
+            snprintf(bin, sizeof(bin), "sr6591/multitile_%s", mode_tag[m]);
+            if (wf_dr_need(fx, "sr6591 multitile", fx->cc, "", "%s -c sr6591/multitile.c -o %s", mode_flags[m], obj))
+            {
+                const uint64_t ro_sz = wf_dr_elf_sec_size(wf_dr_at(fx, "%s", obj), ".rodata");
+                if (ro_sz > 1100u)
+                {
+                    wf_fx_fail(fx, "sr6591/multitile (%s): .rodata size %llu exceeds 1100 B",
+                               mode_tag[m], (unsigned long long)ro_sz);
+                }
+                if (wf_dr_need(fx, "sr6591 multitile link", fx->clang, "", "-no-pie %s -o %s", obj, bin))
+                {
+                    const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, "");
+                    if (rc != 0)
+                    {
+                        wf_fx_fail(fx, "sr6591/multitile (%s): exited %d", mode_tag[m], rc);
+                    }
+                }
+            }
+        }
+        free(big);
+    }
+}
+
+// __TIME__ and __DATE__ stay constant within one translation unit across a delayed #include (#6637), and reset between
+// units in a batch compile.
+static void wf_dr_unit_time_consistent(WfFx* fx)
+{
+    static const char unit_src[] =
+        "extern int strcmp(const char*, const char*);\n"
+        "const char* t_before = __TIME__;\n"
+        "const char* d_before = __DATE__;\n"
+        "#include \"wait.h\"\n"
+        "const char* t_after = __TIME__;\n"
+        "const char* d_after = __DATE__;\n"
+        "int main(void)\n"
+        "{\n"
+        "    return (strcmp(t_before, t_after) != 0 || strcmp(d_before, d_after) != 0) ? 1 : 0;\n"
+        "}\n";
+    static const char u1_src[] =
+        "const char* u1_time(void) { return __TIME__; }\n";
+    static const char u2_src[] =
+        "extern int strcmp(const char*, const char*);\n"
+        "extern const char* u1_time(void);\n"
+        "#include \"wait.h\"\n"
+        "const char* u2_t1 = __TIME__;\n"
+        "const char* u2_t2 = __TIME__;\n"
+        "int main(void)\n"
+        "{\n"
+        "    return (strcmp(u2_t1, u2_t2) != 0 || strcmp(u1_time(), u2_t1) == 0) ? 1 : 0;\n"
+        "}\n";
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const mode_tag[3] = { "buster-cc", "buster-opt -O0", "buster-opt -O2 --opt-strict" };
+    for (uint32_t m = 0u; m < 3u; m += 1u)
+    {
+        wf_dr_fresh(fx, "clock");
+        wf_dr_write(fx, "clock/clock.c", unit_src);
+        const char* const fifo = wf_dr_at(fx, "clock/wait.h");
+        if (wf_fx_need(fx, mkfifo(fifo, 0600), "clock wait.h fifo"))
+        {
+            const pid_t writer = fork();
+            if (writer == 0)
+            {
+                const int fd = open(fifo, O_WRONLY);
+                if (fd >= 0)
+                {
+                    sleep(2u);
+                    const ssize_t w = write(fd, "\n", 1u);
+                    (void)close(fd);
+                    _exit(w == 1 ? 0 : 1);
+                }
+                _exit(1);
+            }
+            const char* argv[8];
+            uint32_t k = 0u;
+            argv[k++] = m == 0u ? fx->cc : opt_driver;
+            if (m == 1u)
+            {
+                argv[k++] = "-O0";
+            }
+            else if (m == 2u)
+            {
+                argv[k++] = "-O2";
+                argv[k++] = "--opt-strict";
+            }
+            argv[k++] = "-std=c17";
+            argv[k++] = "-c";
+            argv[k++] = "clock.c";
+            argv[k++] = "-o";
+            argv[k++] = "clock.o";
+            argv[k] = NULL;
+            const int rc = wf_run_proc((char* const*)argv, wf_dr_at(fx, "clock"), NULL, fx->log, fx->log, NULL, 0u, 20u);
+            if (writer > 0)
+            {
+                kill(writer, SIGKILL);
+                waitpid(writer, NULL, 0);
+            }
+            if (writer < 0 || rc != 0)
+            {
+                wf_fx_fail(fx, "clock (%s): compile failed (exit %d)", mode_tag[m], rc);
+            }
+            else if (wf_dr_need(fx, "clock link", fx->clang, "clock", "-no-pie clock.o -o clock"))
+            {
+                char empty[1] = "";
+                const int run_rc = wf_dr_exec(fx, wf_dr_at(fx, "clock/clock"), "", NULL, NULL, empty);
+                if (run_rc != 0)
+                {
+                    wf_fx_fail(fx, "clock (%s): __TIME__ or __DATE__ changed within one translation unit (exit %d)", mode_tag[m], run_rc);
+                }
+            }
+        }
+    }
+    wf_dr_fresh(fx, "clock_batch");
+    wf_dr_write(fx, "clock_batch/u1.c", u1_src);
+    wf_dr_write(fx, "clock_batch/u2.c", u2_src);
+    const char* const bfifo = wf_dr_at(fx, "clock_batch/wait.h");
+    if (wf_fx_need(fx, mkfifo(bfifo, 0600), "clock_batch wait.h fifo"))
+    {
+        const pid_t writer = fork();
+        if (writer == 0)
+        {
+            const int fd = open(bfifo, O_WRONLY);
+            if (fd >= 0)
+            {
+                sleep(2u);
+                const ssize_t w = write(fd, "\n", 1u);
+                (void)close(fd);
+                _exit(w == 1 ? 0 : 1);
+            }
+            _exit(1);
+        }
+        const char* const argv[] = { fx->cc, "-std=c17", "-c", "u1.c", "u2.c", NULL };
+        const int rc = wf_run_proc((char* const*)argv, wf_dr_at(fx, "clock_batch"), NULL, fx->log, fx->log, NULL, 0u, 20u);
+        if (writer > 0)
+        {
+            kill(writer, SIGKILL);
+            waitpid(writer, NULL, 0);
+        }
+        if (writer < 0 || rc != 0)
+        {
+            wf_fx_fail(fx, "clock_batch (buster-cc): compile failed (exit %d)", rc);
+        }
+        else if (wf_dr_need(fx, "clock_batch link", fx->clang, "clock_batch", "-no-pie u1.o u2.o -o clock_batch"))
+        {
+            char empty[1] = "";
+            const int run_rc = wf_dr_exec(fx, wf_dr_at(fx, "clock_batch/clock_batch"), "", NULL, NULL, empty);
+            if (run_rc != 0)
+            {
+                wf_fx_fail(fx, "clock_batch (buster-cc): batch units did not reset per-unit __TIME__ (exit %d)", run_rc);
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 14. driver: the suite
 // ---------------------------------------------------------------------------
@@ -3464,6 +3934,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
         wf_dr_directory_headers(fx);
+        wf_dr_empty_directory(fx);
         wf_dr_forced_includes(fx);
         wf_dr_token_line(fx);
         wf_dr_manifest_forms(fx);
@@ -3471,6 +3942,8 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_manifest_failures(fx);
         wf_dr_make(fx);
         wf_dr_dense_front_compat(fx);
+        wf_dr_static_str_reuse(fx);
+        wf_dr_unit_time_consistent(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

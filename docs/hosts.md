@@ -160,6 +160,8 @@ reading `/proc/1/stat`, goes through `os.h`.
   moves. Data can shift a little, so one full comparison goes with this change.
 - **It never overwrites anything.** The program is mapped with `MAP_FIXED_NOREPLACE`. If the place is taken, or the
   section is missing, cut short, changed or of another version, it refuses by name.
+- **[One-process builds](one-process-builds.md#one-file-several-names) change the start code too:** there one file is
+  compiler, linker and Ninja by its name. That is one program with one C library, not a second one stored in the file.
 
 **The loader has to give the AVX2 program what the kernel gives a new one:**
 
@@ -269,7 +271,7 @@ directory, addresses, padding or uninitialized bytes, hash seeds, or the C rules
 - **The AVX2 job runs `wf_gates --arch v3 --linker clang` at first.** Without that option `wf_gates` builds `buster-ld`
   for the same CPU, and its AVX2 version only comes with Host 2. From then on the job uses the default linker, until the
   runner replaces `wf_gates`.
-- **In the queue the AVX2 version passes every gate that the Zen 5 version does:** the fifteen gates (`v3-1`, `v3-2`),
+- **In the queue the AVX2 version passes every gate that the Zen 5 version does:** the fifteen gates (`v3-1`, `v3-2`, `v3-6`),
   `msan` and `equiv` (`v3-3`), and `tsan`, `csmith`, `number` and `gen` (`v3-4`). On a pull request `w1` checks only the
   vector layer and every use of it, which finds an operation without an AVX2 form. `v3-5` is the compiler's fuzzer. The linker's checks and its fuzzer run for Zen 5 only until Host 2.
 - **An independent probe works out what a program should do on a machine:** run the Zen 5 version, run the AVX2 version,

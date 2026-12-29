@@ -148,11 +148,28 @@ long far_shifts(int n, int x, long y)
     return x + y;
 }
 
+// The inner label sees value before its initializer finishes. The later label has to
+// mark it again or the optimizer assumes that the definition dominates the read (#6582).
+int after_expression(int skip, int x)
+{
+    if (skip)
+    {
+        goto after;
+    }
+    int value = ({
+    inner:;
+        x + 3;
+    });
+after:
+    return skip ? 4 : value;
+}
+
 int main(void)
 {
     int array[2] = { 5, 6 };
     struct Split s = { 3, 0, 9 };
     printf("%ld\n", dead_step(0));
+    printf("%d %d\n", after_expression(0, 5), after_expression(1, 7));
     for (int i = 0; i < 6; i += 1)
     {
         printf("%d %d %.17g %d\n", two_entries(i, i + 1), two_entries_addresses(i), two_entries_double(i), split_field(&s, i * 17));

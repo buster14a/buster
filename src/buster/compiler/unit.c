@@ -1393,6 +1393,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
+        eng->constants = (WfConstTables*)wf_slab_alloc(s, sizeof(WfConstTables), 4096u);
+        eng->ro_str.slab_ctrl = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_RO_STR_SLAB_BYTES, 4096u);
         if (use_dense_huge)
         {
             eng->dense_slab.persistent_end = eng->dense_slab.used;
@@ -1423,7 +1425,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
              eng->qfn != NULL && eng->qfn_pids != NULL && eng->qfn_ptys != NULL &&
              eng->i64_pool != NULL && eng->i64_type != NULL && eng->i64_is_ll != NULL && eng->enum_const_pool != NULL &&
              eng->f64_pool != NULL && eng->f64_kind != NULL && eng->f64_ld_hi != NULL && eng->ident_ty_extra != NULL &&
-             eng->types != NULL &&
+             eng->types != NULL && eng->constants != NULL &&
              eng->macros != NULL && eng->mac_fast != NULL && eng->mac_fast_id != NULL && eng->pp_tmpl_buf != NULL && eng->macro_def_hash != NULL && eng->macro_of_ident != NULL &&
              eng->ident_mac_ver != NULL && eng->pp_plan_dep_bits != NULL && eng->pp_plan_deps != NULL && eng->macro_pdep != NULL &&
              eng->pp_tmpls != NULL && eng->pp_bc != NULL &&
@@ -1555,6 +1557,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->sym_count = 1u;
             eng->pp_macro_gen = 1u;
             eng->cond_active_cidx = 255u;
+            eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
             if (!is_batch)
             {
                 // Non-batch single-TU compiles skip dirty-ID tracking; any later wf_engine_reset_warm sees the overflow sentinel, falls back to memset, and resets to 0.
@@ -1695,6 +1698,20 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->data_reloc_index, BUSTER_WF_DATA_RELOC_WORDS * sizeof(uint32_t));
         eng->data_reloc_index = NULL;
     }
+    if (eng->ro_str.ht_mapped && eng->ro_str.ht_ctrl != NULL)
+    {
+        (void)munmap(eng->ro_str.ht_ctrl, eng->ro_str.map_bytes);
+    }
+    eng->ro_str.ht_ctrl = NULL;
+    eng->ro_str.ht_slot16 = NULL;
+    eng->ro_str.ht_slot32 = NULL;
+    eng->ro_str.entries = NULL;
+    eng->ro_str.slab_ctrl = NULL;
+    eng->ro_str.ht_cap = 0u;
+    eng->ro_str.ent_cap = 0u;
+    eng->ro_str.map_bytes = 0u;
+    eng->ro_str.ht_mapped = false;
+    eng->ro_str.use_ht = false;
     if (eng->ginit != NULL)
     {
         (void)munmap(eng->ginit, (size_t)BUSTER_WF_GINIT_MAX_LEVELS * sizeof(WfGInitLevel));
@@ -2312,9 +2329,18 @@ static void wf_engine_reset_warm(WfEngine* eng)
 
     wf_type_rows_drop(eng, 0u);
     eng->stand_in_count = 0u;
+    eng->ptr_assign_cold = BUSTER_WF_TY_ARRAY;
     eng->late_clock = 0u;
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
+    eng->const_lit_count = 0u;
+    eng->const_object_count = 0u;
+    eng->const_not_null_count = 0u;
+    eng->const_leaf_count = 0u;
+    eng->init_keeps_notes = false;
+    eng->const_image_open = false;
+    eng->const_resolving = false;
+    wf_const_locals_drop(eng);
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
@@ -2369,6 +2395,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->multi_tile = false;
     eng->inl_has_nonstatic = false;
     eng->inl_has_c99 = false;
+    eng->has_half_float_typedef = false;
     eng->vec_type_count = 0u;
     eng->pragma_pack = 0u;
     eng->pragma_pack_sp = 0u;
@@ -2395,6 +2422,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     eng->text_used = 0u;
     eng->rodata_used = 0u;
+    wf_ro_str_reset(eng);
     eng->data_used = 0u;
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
@@ -2468,6 +2496,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
+    eng->fail_stays = false;
     eng->fail_reason = NULL;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -3893,6 +3922,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->pre_skip = 0u;
     eng->eof_unconsumed = 0u;
     eng->pp_dyn_unit_bound = false;
+    eng->pp_has_unit_time = false;
     eng->pp_pragma_pending = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;
@@ -4542,7 +4572,10 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_counter = fe->pp_counter;
     eng->pp_exp_frames = fe->pp_exp_frames; // mapped by the front end's deep expansion (#5378), unmapped by eng
     eng->pp_has_line_macros = fe->pp_has_line_macros;
+    eng->pp_has_split_parens = eng->pp_has_split_parens || fe->pp_has_split_parens;
     eng->pp_dyn_unit_bound = fe->pp_dyn_unit_bound;
+    eng->pp_unit_time = fe->pp_unit_time;
+    eng->pp_has_unit_time = fe->pp_has_unit_time;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
     eng->inc_depth = fe->inc_depth;
     eng->lex_pos = fe->lex_pos;
@@ -6211,6 +6244,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->fn_align_count = eng->fn_align_count;
     out->type_row_count = eng->type_row_count;
     out->stand_in_count = eng->stand_in_count;
+    out->ptr_assign_cold = eng->ptr_assign_cold;
     out->link_log_count = eng->link_log_count;
     out->redeclared_count = eng->redeclared_count;
     out->cond_ran_mask = eng->cond_ran_mask;
@@ -6233,6 +6267,7 @@ static void wf_pre_pack_scalars_cold(const WfEngine* eng, WfPreScalars* out)
     out->decl_is_packed = eng->decl_is_packed;
     out->inl_has_nonstatic = eng->inl_has_nonstatic;
     out->inl_has_c99 = eng->inl_has_c99;
+    out->has_half_float_typedef = eng->has_half_float_typedef;
     const uint32_t hcc = eng->hdr_cache_count;
     const WfHdrCacheEntry* const hc = eng->hdr_cache;
     for (uint32_t ci = 0u; ci < hcc; ci += 1u)
@@ -6296,6 +6331,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->fn_align_count = sc->fn_align_count;
     eng->type_row_count = sc->type_row_count;
     eng->stand_in_count = sc->stand_in_count;
+    eng->ptr_assign_cold = sc->ptr_assign_cold;
     eng->link_log_count = sc->link_log_count;
     eng->redeclared_count = sc->redeclared_count;
     eng->cond_ran_mask = sc->cond_ran_mask;
@@ -6324,6 +6360,7 @@ static void wf_pre_apply_scalars_cold(WfEngine* eng, const WfPreScalars* sc)
     eng->decl_is_packed = sc->decl_is_packed;
     eng->inl_has_nonstatic = sc->inl_has_nonstatic;
     eng->inl_has_c99 = sc->inl_has_c99;
+    eng->has_half_float_typedef = sc->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
@@ -6397,6 +6434,10 @@ static const char* wf_pre_capture_cold(WfEngine* eng, WfPrePool* pool, WfPreEntr
     else if (eng->reloc_count != 0u || eng->data_reloc_count != 0u || eng->sym_alias_count != 0u)
     {
         why = "the preamble made relocations or symbol aliases";
+    }
+    else if (eng->const_not_null_count != 0u)
+    {
+        why = "a constant of the preamble took an address for one that isn't null";
     }
     else if (eng->fn_fixup_count != 0u || eng->label_data_fixup_count != 0u || eng->label_count != 0u || eng->patch_count != 0u ||
              eng->undo_count != 0u || eng->stream_init.active)
@@ -7231,6 +7272,7 @@ static void wf_pre_restore_cold(WfEngine* eng, const WfPrePool* pool, const WfPr
         p = pay + ((r->len + 15u) & ~15u);
     }
     eng->src_arena_used = ent->src_hwm;
+    wf_ro_str_reset(eng);
     wf_pre_refresh_spellings_cold(eng, eng->i64_count, eng->f64_count, ent->src_hwm);
     wf_type_rows_index(eng);
     wf_link_log_apply_cold(eng);
@@ -7669,6 +7711,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     }
     eng->text_used = 0u;
     eng->rodata_used = 0u;
+    wf_ro_str_reset(eng);
     eng->data_used = 0u;
     eng->bss_used = 0u;
     eng->tdata_used = 0u;
@@ -7711,7 +7754,16 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     // 9. Restore preamble scalar HWMs (keeping monotonic PP/literal pools intact) and clear transient state.
     wf_type_rows_drop(eng, hwm->type_row_count);
     eng->stand_in_count = hwm->stand_in_count;
+    eng->ptr_assign_cold = hwm->ptr_assign_cold;
     eng->redeclared_count = hwm->redeclared_count;
+    eng->const_lit_count = 0u;
+    eng->const_object_count = 0u;
+    eng->const_not_null_count = 0u;
+    eng->const_leaf_count = 0u;
+    eng->init_keeps_notes = false;
+    eng->const_image_open = false;
+    eng->const_resolving = false;
+    wf_const_locals_drop(eng);
     if (BUSTER_UNLIKELY(eng->link_log_count != hwm->link_log_count))
     {
         eng->link_log_count = hwm->link_log_count;
@@ -7764,6 +7816,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->decl_is_packed = hwm->decl_is_packed;
     eng->inl_has_nonstatic = hwm->inl_has_nonstatic;
     eng->inl_has_c99 = hwm->inl_has_c99;
+    eng->has_half_float_typedef = hwm->has_half_float_typedef;
     eng->in_tile_lazy = false;
     eng->has_in_tile_lazy = false;
     eng->multi_tile = false;
@@ -7815,6 +7868,7 @@ static void wf_engine_reset_sticky_cold(WfEngine* eng, WfPrePool* pool, const Wf
     eng->carry_brace = 0u;
     eng->carry_paren = 0u;
     eng->failed = false;
+    eng->fail_stays = false;
     eng->fail_reason = NULL;
     eng->pp_macro_sp = 0u;
     eng->inc_depth = 0u;
@@ -8371,6 +8425,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                     {
                         // Reuse the just-captured live preamble state directly (zero reset, zero restore!).
                         eng->src_arena_used = ent->src_hwm;
+                        wf_ro_str_reset(eng);
                         eng->lex_pos = 0u;
                         eng->carry_brace = 0u;
                         eng->carry_paren = 0u;
@@ -8400,6 +8455,7 @@ static bool wf_compile_unit_pooled_ex(WfEngine* eng, const char* path, bool time
                         eng->emitting_deferred = false;
                         wf_reset_dead_code(eng);
                         eng->failed = false;
+                        eng->fail_stays = false;
                         eng->fail_reason = NULL;
                         eng->elf_out_size = 0u;
                         eng->data_reloc_max_off = 0u;
@@ -9439,7 +9495,7 @@ static void wf_rec_unit_finalize_cold(WfEngine* eng)
                     .ident_id = sf->field_id,
                     .byte_off = sf->byte_off,
                     .ty = sf->field_type,
-                    .bf_pos = (uint8_t)(sf->bf_meta & 0xffu),
+                    .bf_pos = wf_ty_is_bitfield(sf->field_type) ? (uint8_t)sf->bf_meta : 0u,
                     .bf_width = (uint8_t)((sf->bf_meta >> 8) & 0xffu),
                     .code = (uint16_t)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT),
                 };

@@ -7,6 +7,8 @@
 #include <buster/compiler/engine.h>
 #include <buster/compiler/opt/ir.h>
 
+_Static_assert(BUSTER_WF_IR_MAX_ARGS == BUSTER_WF_MAX_PARAMS, "the IR takes every call and function that the engine does");
+
 #ifndef BUSTER_WF_B1_LOC_HAS_MFL
 #define BUSTER_WF_B1_LOC_VLA 1u
 #define BUSTER_WF_B1_LOC_STATIC 2u
@@ -145,7 +147,7 @@ typedef struct WfB1SinkSwitchRec WfB1SinkSwitchRec;
 struct WfB1SinkSwitchRec
 {
     uint32_t cond_id;
-    uint32_t cond_bb;
+    uint32_t cond_bb; // dispatch_bb when is_i128
     uint32_t default_bb;
     uint32_t case_head;
     uint32_t case_count;
@@ -153,12 +155,22 @@ struct WfB1SinkSwitchRec
     uint32_t cond_ty; // the controlling expression's, promoted
     int64_t value;    // and its value, if it is known
     bool known;
+    bool is_i128;
 };
 
 typedef struct WfB1SinkCaseNode WfB1SinkCaseNode;
 struct WfB1SinkCaseNode
 {
     int64_t val;
+    uint32_t target_bb;
+    uint32_t next;
+};
+
+typedef struct WfB1SinkI128Case WfB1SinkI128Case;
+struct WfB1SinkI128Case
+{
+    __int128 lo;
+    __int128 hi;
     uint32_t target_bb;
     uint32_t next;
 };
@@ -200,9 +212,9 @@ struct WfB1SinkCtx
     uint32_t stmt_depth;
     uint32_t sw_count;
     uint32_t case_used;
+    uint32_t i128_case_used;
     uint32_t expr_next_p;
     uint32_t loops; // those around the statement that is being lowered
-    bool structured;
     bool failed;
     WfB1LiveFrame* live_head;
 

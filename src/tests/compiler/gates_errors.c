@@ -335,7 +335,7 @@ static void wf_er_add_values(WfFx* fx, uint32_t* taken)
             const bool takes = !row->compiles && wf_er_optimizer_does(row->text, taken);
             const char* const expected = row->compiles ? "ok" : row->message != NULL ? row->message : "*";
             const char* const known = takes ? "opt accepts" : "";
-            wf_er_add(fx, (WfErUnit){ group->name, wf_er_format("%u", i + 1u), expected, known, row->compiles || known[0] != '\0' ? NULL : "=",
+            wf_er_add(fx, (WfErUnit){ group->name, wf_er_format("%u", i + 1u), expected, known, row->compiles || known[0] != '\0' || group->unoptimized ? NULL : "=",
                                       wf_er_format("%s%s%s", group->prefix != NULL ? group->prefix : "", row->text, group->suffix != NULL ? group->suffix : "\n"), false, group->standard, NULL, NULL });
         }
     }
@@ -826,6 +826,12 @@ static const WfErHistory wf_er_histories[] = {
     { "struct S0 { int a0; volatile int g0; struct { volatile int q; int u; }; };\n"
       "int f0(struct S0* p) { return p->a0 + p->a0 + p->g0 + p->g0 + p->q + p->q + p->u + p->u; }",
       0u, false },
+    // What a constant relied on, and the objects with a value: `w0` isn't null in one unit and weak in the next, and `c0` has a value in one.
+    { "extern int w0, k0;\nconst int c0 = 4;\nint* const e0 = &w0;\nint s0 = &w0 != 0, r0 = c0 + (&k0 != 0) + (e0 != 0);\n"
+      "int f0(void) { const int n = c0 + 1; static int t = n; return t; }",
+      0u, false },
+    { "extern int w0 __attribute__((weak));\nextern const int c0;\nconst int* r0 = &c0;\nint* s0 = &w0;", 0u, false },
+    { "_Pragma(\"weak k0\") extern int k0;\nint* q0 = &k0;\nint t0 = __builtin_popcount(7) + sizeof(struct S0 { int a; });", 0u, false },
 };
 
 // What B1 and the log of names have of one unit may not reach the next that the same process compiles: the valid orders and the histories, one

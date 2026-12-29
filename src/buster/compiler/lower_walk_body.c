@@ -201,7 +201,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 const uint32_t lv_lo = (uint32_t)lb;
                 const uint32_t lty = lv_lo >> 8;
                 const uint32_t lsz = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (lty & 3u);
-                const uint32_t lrm = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                const uint32_t lrm = (lty & BUSTER_WF_TY_PTR_MASK) != 0u ? eng->ptr_assign_cold : ~7u;
                 const bool l_is_reg = (lv_lo & BUSTER_WF_VAL_LVAL) == 0u;
                 if (BUSTER_LIKELY(wf_bind_is_fast(lb) && (lty & lrm) == 0u && (!l_is_reg || lsz >= 2u)))
                 {
@@ -403,10 +403,11 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 else if (kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_SEMI && wf_bind_is_fast(eng->binds[datas[p]]))
                 {
                     rv = eng->binds[datas[p++]];
+                    rv = BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) ? wf_emit_atomic_read_cold(eng, rv) : rv;
                 }
                 else
                 {
-                    const WfExprOut er = wf_eval_expr(eng, p, 0xc0u);
+                    const WfExprOut er = wf_eval_value(eng, p, 0xc0u);
                     rv = er.v;
                     p = er.next_p;
                 }
@@ -456,7 +457,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             {
                 wf_cleanup_return_cold(eng);
             }
-            if (p < body_end || eng->fn_return_jumps || cleanups)
+            // The epilogue follows a body's last statement, unless that is the body of a loop without braces.
+            if (p < body_end || eng->fn_return_jumps || cleanups || ((uint8_t)ctrl_st == 255u && wf_loop_goes_on_cold(eng, ctrl_st >> 8)))
             {
                 if (BUSTER_UNLIKELY(eng->fn_return_jumps))
                 {
