@@ -370,7 +370,8 @@ struct WfVlUnit
 // always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
 // results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
 // inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
-// programs link only if every call is expanded, as does always_inline_scope.c, whose bodies close blocks in the scope of the
+// programs link only if every call is expanded, as do always_inline_paren.c (parenthesised/dereferenced/address-of
+// calls `(f)(x)`, `(*f)(x)`, `(&f)(x)`, #6151) and always_inline_scope.c, whose bodies close blocks in the scope of the
 // caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
 // dead_code.c has code that can't run (#6319) before and between code that uses the same strings, constants, static objects and
 // tables, and around the ends of such code, which is longer than the buffer of micro-ops; at every tile target too. What it
@@ -517,6 +518,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "always_inline", true },
     { "always_inline_c99", true },
     { "always_inline_needed", true },
+    { "always_inline_paren", true },
     { "always_inline_scope", true },
     { "addr_const", false },
     { "agg_copy", true },
@@ -3391,9 +3393,9 @@ static const WfVlRow wf_vl_align[] = {
     { "int g __attribute__((aligned(8192))) = 1;", "requested alignment above 4096 is not supported", false },
     { "static _Alignas(8192) char b[4]; char *f(void) { return b; }", "requested alignment above 4096 is not supported", false },
     { "struct S { char c; _Alignas(8192) char d; }; int f(void) { return (int)sizeof(struct S); }", "requested alignment above 4096 is not supported", false },
-    { "int f(int n, ...) { _Alignas(32) char b[4]; b[0] = (char)n; return b[0]; }", "a local aligned above 16 bytes in a variadic function is not supported", false },
-    { "struct __attribute__((aligned(64))) L { int v; }; int f(int n, ...) { struct L l = { n }; return l.v; }", "a local aligned above 16 bytes in a variadic function is not supported", false },
-    { "struct B { long v[13]; }; long f(struct B s) { _Alignas(32) char b[4]; b[0] = 1; return s.v[12] + b[0]; }", "over 96 bytes of stack arguments is not supported", false },
+    { "int f(int n, ...) { _Alignas(32) char b[4]; b[0] = (char)n; return b[0]; }", NULL, true },
+    { "struct __attribute__((aligned(64))) L { int v; }; int f(int n, ...) { struct L l = { n }; return l.v; }", NULL, true },
+    { "struct B { long v[13]; }; long f(struct B s) { _Alignas(32) char b[4]; b[0] = 1; return s.v[12] + b[0]; }", NULL, true },
 };
 
 static const WfVlRow wf_vl_align_invalid[] = {

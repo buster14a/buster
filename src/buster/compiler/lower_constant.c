@@ -1491,7 +1491,7 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
             r.linked = own == 0u && !weak;
         }
     }
-    else if (wf_bind_is_fast(b))
+    else if (wf_bind_is_fast(b) || kind == WF_SYM_LOCAL_ALIGNED)
     {
         // An object of the function. Its entry in the undo log tells it from an outer one of the same name.
         uint32_t entry = eng->undo_count;

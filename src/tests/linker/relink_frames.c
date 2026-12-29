@@ -596,7 +596,7 @@ static void foreign_relink_frames_test_links(ForeignTestTally* tally, const char
     arena_pop_to(arena, saved);
 }
 
-// More sections than a header's 16 bits can number, each a group's member, are refused before the output is opened.
+// More sections than a header's 16 bits can number, each a group's member, emit extended section numbers (#6674).
 static void foreign_relink_frames_test_many(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
     static const char text[] =
@@ -616,7 +616,20 @@ static void foreign_relink_frames_test_many(ForeignTestTally* tally, const char*
         0,
     };
     const int status = object != 0 && output != 0 ? test_run(arguments, "/dev/null", errors) : -1;
-    foreign_test_expect(tally, status > 0 && access(output, F_OK) != 0, "-r refuses 66,000 sections and writes nothing", errors);
+    const String8 bytes = status == 0 ? foreign_test_read(arena, output) : (String8){ 0 };
+    ImportElf elf = { 0 };
+    ImportSymbols symbols = { 0 };
+    bool ok = status == 0 && bytes.length >= sizeof(Elf64_Ehdr) && import_elf(&elf, bytes, ET_REL, NULL).error == IMPORT_ERROR_NONE &&
+              import_symbols(&elf, &symbols).error == IMPORT_ERROR_NONE && elf.section_count >= 66000;
+    if (ok)
+    {
+        Elf64_Ehdr ehdr = { 0 };
+        memcpy(&ehdr, bytes.pointer, sizeof(ehdr));
+        const Elf64_Shdr sh0 = import_section_header(&elf, 0);
+        ok = ehdr.e_shnum == 0 && sh0.sh_size == elf.section_count && ehdr.e_shstrndx == SHN_XINDEX &&
+             sh0.sh_link == elf.section_count - 1 && symbols.extended.length == (uint64_t)symbols.count * sizeof(uint32_t);
+    }
+    foreign_test_expect(tally, ok, "-r writes valid extended section headers for 66,000+ COMDAT sections", errors);
 }
 
 static bool foreign_relink_frames_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)

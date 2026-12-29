@@ -1724,6 +1724,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
+    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local in a 16-aligned frame (#6098): [32:59]=top>>4, [60:63]=log2(align)
 };
 
 typedef uint64_t WfBind;
@@ -1741,6 +1742,13 @@ static inline WfBind wf_bind_local_stack(int32_t slot, uint32_t type)
 static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
 {
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
+}
+
+static inline WfBind wf_bind_local_aligned(int32_t top, uint32_t align, uint32_t type)
+{
+    return wf_bind_sym(WF_SYM_LOCAL_ALIGNED, type) |
+           (((uint64_t)(((uint32_t)top >> 4) & UINT32_C(0x0fffffff))) << 32) |
+           ((uint64_t)(uint32_t)__builtin_ctz(align) << 60);
 }
 
 // Bit 55 of a function binding reads by bit 32 (needs_full). With bit 32 set it is BUSTER_WF_FUNC_GP_VAR_BIT, which only
@@ -2874,7 +2882,8 @@ struct WfCleanup
     uint16_t bdepth;
     uint16_t last_call; // stack height at the innermost cleanup function in this prefix, or 0
     uint32_t pos;
-    uint32_t end; // of an array of variable length in a `for`'s first clause: past the statement; else 0
+    uint32_t end; // of an array of variable length or cleanup variable in a `for`'s first clause: past the statement; else 0
+    uint8_t align_log2; // nonzero for an indirect over-aligned local (#6098): slot_off is its slack top
 };
 
 // Per-function facts, built by lower_jumps.c. Only the names seen in this body have rows.
