@@ -116,7 +116,7 @@ static bool b2x_arith(B2xArith* a, uint32_t what, const B2xWide* t)
     a->name = name;
     a->t = t;
     const bool sized = (shape != WF_VEC_SHAPE_HALF || longest == 64u) && (shape != WF_VEC_SHAPE_JOIN || longest > 16u);
-    return sized && wf_vi_has_vec(what, longest, isa | vbmi);
+    return sized && (longest > 16u || wf_ir_vec_sse[what] == 0u) && wf_vi_has_vec(what, longest, isa | vbmi);
 }
 
 // The features for A's functions: v4's have AVX512-VBMI too where the permutes of bytes need it.
@@ -264,7 +264,7 @@ static const B2xArithForm b2x_arith_three[] = {
 static bool b2x_arith_hides(const B2xArith* a, const B2xArithForm* f)
 {
     const uint8_t shape = wf_ir_vec_shapes[a->what];
-    const bool itself = f->same != 0u && shape == WF_VEC_SHAPE_LANES && a->what > WF_VEC_SHLQ;
+    const bool itself = f->same != 0u && shape == WF_VEC_SHAPE_LANES && a->what > WF_VEC_SHLQ && a->what <= WF_VEC_MAXF64;
     return f->loop != 0u || itself || (shape == WF_VEC_SHAPE_HALF && f->live == 0u) || (shape == WF_VEC_SHAPE_JOIN && f->slots);
 }
 

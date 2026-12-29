@@ -2666,7 +2666,9 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
     WF_BT_POINTER, // to void
-    WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
+    WF_BT_V16QI,   // the vectors: how many lanes, of char, short, int or long long
+    WF_BT_V8HI,
+    WF_BT_V8HU,
     WF_BT_V4SI,
     WF_BT_V2DI,
     WF_BT_V32QI,
@@ -2741,6 +2743,8 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_PALIGNR128,
     WF_BUILTIN_PSHUFB128,
     WF_BUILTIN_PMULUDQ128,
+    WF_BUILTIN_PMULHW128,
+    WF_BUILTIN_PMULHUW128,
     WF_BUILTIN_PSLLQI128,
     WF_BUILTIN_PSRLQI128,
     WF_BUILTIN_SHA1MSG1,
@@ -2816,6 +2820,8 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_PALIGNR128] = { "ia32_palignr128", { WF_BT_V16QI, 3u, 3u, { WF_BT_V16QI, WF_BT_V16QI, WF_BT_CONSTANT } }, 0u },
     [WF_BUILTIN_PSHUFB128] = { "ia32_pshufb128", { WF_BT_V16QI, 2u, 2u, { WF_BT_V16QI, WF_BT_V16QI } }, 0u },
     [WF_BUILTIN_PMULUDQ128] = { "ia32_pmuludq128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
+    [WF_BUILTIN_PMULHW128] = { "ia32_pmulhw128", { WF_BT_V8HI, 2u, 2u, { WF_BT_V8HI, WF_BT_V8HI } }, 0u },
+    [WF_BUILTIN_PMULHUW128] = { "ia32_pmulhuw128", { WF_BT_V8HU, 2u, 2u, { WF_BT_V8HU, WF_BT_V8HU } }, 0u },
     [WF_BUILTIN_PSLLQI128] = { "ia32_psllqi128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V2DI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_PSRLQI128] = { "ia32_psrlqi128", { WF_BT_V2DI, 2u, 2u, { WF_BT_V2DI, WF_BT_INT } }, 0u },
     [WF_BUILTIN_SHA1MSG1] = { "ia32_sha1msg1", { WF_BT_V4SI, 2u, 2u, { WF_BT_V4SI, WF_BT_V4SI } }, 0u },
@@ -2997,7 +3003,11 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
     if (wf_builtin_type_is_vector(type))
     {
         const uint32_t size = type <= WF_BT_V2DI ? 16u : type <= WF_BT_V4DI ? 32u : 64u;
-        const WfType lane = wf_type_int(type == WF_BT_V4SI ? WF_RANK_INT : type == WF_BT_V2DI || type == WF_BT_V4DI ? WF_RANK_LONG_LONG : WF_RANK_CHAR, false);
+        const WfRank rank = type == WF_BT_V8HI || type == WF_BT_V8HU ? WF_RANK_SHORT
+                            : type == WF_BT_V4SI                     ? WF_RANK_INT
+                            : type == WF_BT_V2DI || type == WF_BT_V4DI ? WF_RANK_LONG_LONG
+                                                                       : WF_RANK_CHAR;
+        const WfType lane = wf_type_int(rank, type == WF_BT_V8HU);
         result = wf_type_make(wf_make_vector_type_cold(eng, lane.word, size, size), lane.code);
     }
     else

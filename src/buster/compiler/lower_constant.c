@@ -1862,6 +1862,8 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
+    WF_CE_BUILTIN_PMULHW,
+    WF_CE_BUILTIN_PMULHUW,
 } WfCeBuiltin;
 
 typedef struct WfCeBuiltinRow WfCeBuiltinRow;
@@ -1916,6 +1918,8 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
+    { "ia32_pmulhw128", WF_CE_BUILTIN_PMULHW, WF_BT_V8HI, WF_BT_V8HI, 2u },
+    { "ia32_pmulhuw128", WF_CE_BUILTIN_PMULHUW, WF_BT_V8HU, WF_BT_V8HU, 2u },
 };
 
 // The same for those that have a keyword.
@@ -2057,6 +2061,35 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
         {
             const bool negative = row->builtin == WF_CE_BUILTIN_COPYSIGN && wf_real_sign(format, b.real.re);
             r = wf_const_real(wf_real_sign(format, a.real.re) != negative ? wf_real_negate(format, a.real.re) : a.real.re, type, false);
+        }
+    }
+    else if (row->builtin == WF_CE_BUILTIN_PMULHW || row->builtin == WF_CE_BUILTIN_PMULHUW)
+    {
+        if (wf_const_known(&a) && a.kind == WF_CONST_BYTES && wf_const_known(&b) && b.kind == WF_CONST_BYTES)
+        {
+            const bool is_unsigned = row->builtin == WF_CE_BUILTIN_PMULHUW;
+            const uint32_t lane = wf_type_int(WF_RANK_SHORT, is_unsigned).word;
+            uint8_t* lanes = NULL;
+            WfConst value = wf_ce_lanes_cold(eng, type.word, &lanes);
+            bool ok = lanes != NULL;
+            for (uint32_t i = 0u; i < 8u && ok; i += 1u)
+            {
+                const WfConst x = wf_ce_lane_cold(eng, &a, lane, i);
+                const WfConst y = wf_ce_lane_cold(eng, &b, lane, i);
+                ok = wf_const_is_integer(&x) && wf_const_is_integer(&y);
+                if (ok)
+                {
+                    const uint32_t prod = is_unsigned ? (uint32_t)(uint16_t)x.integer * (uint32_t)(uint16_t)y.integer
+                                                      : (uint32_t)((int32_t)(int16_t)x.integer * (int32_t)(int16_t)y.integer);
+                    const WfConst z = wf_const_integer((__int128)(uint16_t)(prod >> 16), wf_type_of_word(lane));
+                    wf_ce_put_lane(eng, lanes, lane, i, &z);
+                }
+            }
+            if (ok)
+            {
+                value.facts = facts;
+                r = value;
+            }
         }
     }
     else if (wf_const_is_integer(&a) && wf_const_is_integer(&b))
@@ -2387,6 +2420,10 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         if (row->builtin == WF_CE_BUILTIN_SIGNBIT && !wf_type_is_real(x.c.type))
         {
             wf_fail_cold(eng, "floating point classification requires argument of floating point type");
+        }
+        if (wf_builtin_type_is_vector(row->param))
+        {
+            wf_builtin_check_vector_cold(eng, row->param, wf_ty_strip_bitfield(x.c.type.word));
         }
         x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
         frame.args += 1u;
@@ -2839,8 +2876,9 @@ BUSTER_WF_COLD
 static void wf_ce_store_bytes_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, const WfConst* c)
 {
     const uint32_t size = wf_type_byte_size(eng, ty);
+    const bool same_vector = wf_ty_is_vector(eng, ty) && wf_ty_is_vector(eng, c->type.word) && wf_type_byte_size(eng, c->type.word) == size;
     WfCePlace at;
-    if (!wf_const_same_target(eng, c->type, wf_type_of_word(ty)) || !wf_ce_find_value_cold(eng, &c->address, &at))
+    if ((!same_vector && !wf_const_same_target(eng, c->type, wf_type_of_word(ty))) || !wf_ce_find_value_cold(eng, &c->address, &at))
     {
         wf_fail_cold(eng, wf_ty_is_vector(eng, ty) || wf_ty_is_vector(eng, c->type.word) ? BUSTER_WF_VEC_CAST_ERROR : "an initializer of an incompatible structure type");
     }

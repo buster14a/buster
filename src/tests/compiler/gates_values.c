@@ -1306,6 +1306,7 @@ static const WfVlRow wf_vl_builtins[] = {
     { "int f(const char* s) { return __builtin_strlenx(s); }", "'__builtin_strlenx'", false },
     { "int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }", "'__builtin_expect_with_probability'", false },
     { "void f(void) { __builtin_ia32_pause(); }", "'__builtin_ia32_pause'", false },
+    { "typedef short V8s __attribute__((vector_size(16))); V8s f(V8s a, V8s b) { return __builtin_ia32_pmulhrsw128(a, b); }", "'__builtin_ia32_pmulhrsw128'", false },
     { "int f(int x) { return __builtin_not_a_real_builtin(x); }", "'__builtin_not_a_real_builtin'", false },
     { "void f(void) { (void)__builtin_not_a_real_builtin; }", "'__builtin_not_a_real_builtin'", false },
     { "int f(void) { int (*p)(void) = __builtin_not_a_real_builtin; return p != 0; }", "'__builtin_not_a_real_builtin'", false },
@@ -1460,6 +1461,39 @@ static const WfVlRow wf_vl_vector_static[] = {
     { BUSTER_WF_VL_V2I "V2i vc_value = (V2i)5LL + 3;", NULL, true },
     { BUSTER_WF_VL_V2I "V2i vc_value[1] = { (V2i)5LL - (V2i)6LL };", NULL, true },
     { BUSTER_WF_VL_V2I "V2i vc_value = { 1 }; V2i vc_f(void) { static V2i vc_limit = -((V2i)5LL); return vc_limit; }", NULL, true },
+};
+
+// SSE2 16-bit high-word multiply builtins (#6853): feature queries, constant operands, static initializers, and argument checks.
+#define BUSTER_WF_VL_PMULHI                                            \
+    "typedef short V8s __attribute__((vector_size(16)));\n"            \
+    "typedef unsigned short V8u __attribute__((vector_size(16)));\n"   \
+    "typedef long long V2l __attribute__((vector_size(16)));\n"        \
+    "typedef short V4s __attribute__((vector_size(8)));\n"             \
+    "typedef short V16s __attribute__((vector_size(32)));\n"
+#define BUSTER_WF_VL_BUILTIN_VEC "a builtin's argument is no vector of its parameter's size"
+static const WfVlRow wf_vl_pmulhi[] = {
+    { BUSTER_WF_VL_PMULHI
+      "#if !__has_builtin(__builtin_ia32_pmulhw128) || !__has_builtin(__builtin_ia32_pmulhuw128) || !defined(__SSE2__)\n#error missing\n#endif\n"
+      "_Static_assert(__builtin_constant_p(__builtin_ia32_pmulhw128((V8s){ 32767 }, (V8s){ 32767 })) == 0, \"\");\n"
+      "_Static_assert(__builtin_constant_p(__builtin_ia32_pmulhuw128((V8u){ 65535 }, (V8u){ 65535 })) == 0, \"\");\n"
+      "V8s g_s = __builtin_ia32_pmulhw128((V8s){ 32767, -32768 }, (V8s){ 32767, -32768 });\n"
+      "V8u g_u = __builtin_ia32_pmulhuw128((V8u){ 65535, 32768 }, (V8u){ 65535, 32768 });\n"
+      "V2l g_lax = __builtin_ia32_pmulhw128((V2l){ -1, 0 }, (V2l){ 1, 2 });\n"
+      "V8s g_expr = __builtin_ia32_pmulhw128((V8s){ 32767 }, (V8s){ 32767 }) + (V8s){ 1 };\n"
+      "V8u f(void) { static V8u l_u = __builtin_ia32_pmulhuw128((V8u){ 65535 }, (V8u){ 65535 }); return l_u; }",
+      NULL, true },
+    { BUSTER_WF_VL_PMULHI "V8s f(V8s a) { return __builtin_ia32_pmulhw128(a); }", "too few arguments", false },
+    { BUSTER_WF_VL_PMULHI "V8u f(V8u a) { return __builtin_ia32_pmulhuw128(a, a, a); }", "too many arguments", false },
+    { BUSTER_WF_VL_PMULHI "V8s f(V8s a) { return __builtin_ia32_pmulhw128(a, 1); }", BUSTER_WF_VL_BUILTIN_VEC, false },
+    { BUSTER_WF_VL_PMULHI "V8s f(__int128 a) { return __builtin_ia32_pmulhw128(a, a); }", BUSTER_WF_VL_BUILTIN_VEC, false },
+    { BUSTER_WF_VL_PMULHI "V8u f(V4s a) { return __builtin_ia32_pmulhuw128(a, a); }", BUSTER_WF_VL_BUILTIN_VEC, false },
+    { BUSTER_WF_VL_PMULHI "V8s f(V16s a) { return __builtin_ia32_pmulhw128(a, a); }", BUSTER_WF_VL_BUILTIN_VEC, false },
+    { BUSTER_WF_VL_PMULHI "V8s g = __builtin_ia32_pmulhw128((__int128)0, (__int128)0);", BUSTER_WF_VL_BUILTIN_VEC, false },
+    { BUSTER_WF_VL_PMULHI "V8u g = __builtin_ia32_pmulhuw128((V4s){ 1 }, (V4s){ 1 });", BUSTER_WF_VL_BUILTIN_VEC, false },
+    { BUSTER_WF_VL_PMULHI "V8s g = __builtin_ia32_pmulhw128((V8s){ 1 });", "too few arguments", false },
+    { BUSTER_WF_VL_PMULHI "V8s nc;\nV8s g = __builtin_ia32_pmulhw128(nc, nc);", "initializer element is not a compile-time constant", false },
+    { BUSTER_WF_VL_PMULHI "int g = __builtin_ia32_pmulhw128((V8s){ 32767 }, (V8s){ 32767 })[0];", "initializer element is not a compile-time constant", false },
+    { BUSTER_WF_VL_PMULHI "_Static_assert(__builtin_ia32_pmulhuw128((V8u){ 65535 }, (V8u){ 65535 })[0] == 65534, \"\");", "not an integer constant expression", false },
 };
 
 static const WfVlRow wf_vl_atomic[] = {
@@ -3323,6 +3357,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // shifts as C does.
     { "vector_cast, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_cast), .clang = WF_VL_CLANG_AGREES },
     { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS, .defines = "vc_value:D" },
+    { "pmulhi128", BUSTER_WF_VL_ROWS(wf_vl_pmulhi), .clang = WF_VL_CLANG_AGREES },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
     { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or

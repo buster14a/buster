@@ -24,6 +24,7 @@ enum WfTestArithKind
     WF_TEST_PERM2,
     WF_TEST_JOIN,
     WF_TEST_QUARTER,
+    WF_TEST_MULHI,
 };
 
 typedef struct WfTestArith WfTestArith;
@@ -95,6 +96,13 @@ static WfTestArith wf_test_arith_of(uint32_t what)
     {
         t.kind = first == 4u ? WF_TEST_PERM : WF_TEST_PERM2;
     }
+    else if (strncmp(name, "pmulh", 5u) == 0)
+    {
+        t.kind = WF_TEST_MULHI;
+        t.from = 2u;
+        t.to = 2u;
+        t.with_sign = name[5] == 'w';
+    }
     else
     {
         t.kind = strcmp(name, "join") == 0 ? WF_TEST_JOIN : WF_TEST_QUARTER;
@@ -136,7 +144,7 @@ static bool wf_test_arith_form(const WfTestArith* t, uint32_t longest, uint32_t*
 static uint32_t wf_test_arith_operands(const WfTestArith* t)
 {
     const bool three = t->kind == WF_TEST_FUSED || t->kind == WF_TEST_PERM2;
-    const bool two = t->kind == WF_TEST_SHIFT || t->kind == WF_TEST_LESSER || t->kind == WF_TEST_PERM || t->kind == WF_TEST_JOIN;
+    const bool two = t->kind == WF_TEST_SHIFT || t->kind == WF_TEST_LESSER || t->kind == WF_TEST_PERM || t->kind == WF_TEST_JOIN || t->kind == WF_TEST_MULHI;
     return three ? 3u : two ? 2u : 1u;
 }
 
@@ -287,6 +295,11 @@ static uint64_t wf_test_arith_lane(const WfTestArith* t, uint32_t imm, uint64_t 
     else if (t->kind == WF_TEST_RESIZE)
     {
         r = wf_test_resize(t, a);
+    }
+    else if (t->kind == WF_TEST_MULHI)
+    {
+        const uint32_t prod = t->with_sign ? (uint32_t)((int32_t)(int16_t)a * (int32_t)(int16_t)b) : (uint32_t)(uint16_t)a * (uint32_t)(uint16_t)b;
+        r = (uint64_t)(prod >> 16);
     }
     else if (t->kind == WF_TEST_LESSER)
     {
@@ -450,6 +463,8 @@ static uint64_t wf_test_arith_host(const WfTestArith* t, uint32_t imm, uint64_t 
             r = avx512 ? wf_test_arith_host_avx512(t, imm, x, fx, dx)
                        : _mm_castpd_si128(imm == 8u ? _mm_round_pd(dx, 8) : imm == 9u ? _mm_round_pd(dx, 9) : imm == 10u ? _mm_round_pd(dx, 10) : _mm_round_pd(dx, 11));
             break;
+        case WF_VEC_PMULHW: r = _mm_mulhi_epi16(x, y); break;
+        case WF_VEC_PMULHUW: r = _mm_mulhi_epu16(x, y); break;
         default: break;
     }
     return (uint64_t)_mm_cvtsi128_si64(r) & wf_test_ones(t->to);
@@ -536,7 +551,7 @@ static bool wf_test_arith_expect(const WfTestArith* t, uint32_t imm, uint32_t fr
         else
         {
             r = wf_test_arith_lane(t, imm, x[0], x[2], x[4], &lost);
-            const bool number = (t->real || t->kind == WF_TEST_FROM_INT) && wf_test_arith_host_has(t);
+            const bool number = (t->real || t->kind == WF_TEST_FROM_INT || t->kind == WF_TEST_MULHI) && wf_test_arith_host_has(t);
             if (number && ((wf_test_arith_host(t, imm, x[0], x[2], x[4]) ^ r) & ~lost) != 0u)
             {
                 fprintf(stderr, "FAIL [arithmetic]: %s imm %u of 0x%llx, 0x%llx and 0x%llx is 0x%llx by integers and 0x%llx by the processor\n", wf_ir_vec_names[t->what], imm, (unsigned long long)x[0],
@@ -726,6 +741,17 @@ static bool wf_test_arith_named(void)
         { "cvt.i32.f32", 0u, 16777217u, 0u, 0u, UINT64_C(0x4B800000) },
         { "cvt.u64.f32", 0u, UINT64_C(0x1000001000000001), 0u, 0u, UINT64_C(0x5D800001) },
         { "cvt.u64.f64", 0u, UINT64_MAX, 0u, 0u, UINT64_C(0x43F0000000000000) },
+        // Signed and unsigned 16-bit high products at the ends of their ranges.
+        { "pmulhw", 0u, 0x8000u, 0x8000u, 0u, 0x4000u },
+        { "pmulhw", 0u, 0x8000u, 0x7FFFu, 0u, 0xC000u },
+        { "pmulhw", 0u, 0xFFFFu, 0xFFFFu, 0u, 0x0000u },
+        { "pmulhw", 0u, 0xFFFFu, 0x0001u, 0u, 0xFFFFu },
+        { "pmulhw", 0u, 0x7FFFu, 0x7FFFu, 0u, 0x3FFFu },
+        { "pmulhuw", 0u, 0x8000u, 0x8000u, 0u, 0x4000u },
+        { "pmulhuw", 0u, 0x8000u, 0x7FFFu, 0u, 0x3FFFu },
+        { "pmulhuw", 0u, 0xFFFFu, 0xFFFFu, 0u, 0xFFFEu },
+        { "pmulhuw", 0u, 0xFFFFu, 0x0001u, 0u, 0x0000u },
+        { "pmulhuw", 0u, 0x7FFFu, 0x7FFFu, 0u, 0x3FFFu },
     };
     bool ok = true;
     for (uint32_t k = 0u; k < sizeof(cases) / sizeof(cases[0]); k += 1u)
@@ -794,6 +820,8 @@ static bool wf_test_arith_undefined(void)
         { "trunc.dw", 0u, 0u, 0u, 4u, 16u, 0u },
         { "trunc.dw", 0u, 0u, 0u, 4u, 15u, UINT64_C(1) << 4 },
         { "sext.bd", 0u, 0u, 0u, 9u, 7u, UINT64_C(1) << 9 },
+        { "pmulhw", 0u, 0u, 0u, 3u, 0u, UINT64_C(1) << 3 },
+        { "pmulhuw", 0u, 0u, 1u, 11u, 15u, UINT64_C(1) << 11 },
     };
     bool ok = true;
     for (uint32_t k = 0u; k < sizeof(cases) / sizeof(cases[0]); k += 1u)
@@ -927,7 +955,7 @@ static bool wf_test_arith_targets(uint32_t* accepted)
         const uint64_t vex = t.kind == WF_TEST_FUSED ? BUSTER_WF_ISA_FMA : reals ? BUSTER_WF_ISA_AVX : longest == 16u && !shifts ? BUSTER_WF_ISA_AVX : BUSTER_WF_ISA_AVX2;
         for (uint32_t k = 0u; k < sizeof(targets) / sizeof(targets[0]); k += 1u)
         {
-            const bool want = (!never && (targets[k] & vex) == vex) || (targets[k] & avx512) == avx512;
+            const bool want = (t.kind == WF_TEST_MULHI && longest == 16u) || (!never && (targets[k] & vex) == vex) || (targets[k] & avx512) == avx512;
             const bool got = wf_verify_vec_target(wf_ir_vec_pack(t.what, 0u), vectors[__builtin_ctz(width) - 4], vectors[__builtin_ctz(from) - 4], targets[k]);
             *accepted += got ? 1u : 0u;
             if (got != want)

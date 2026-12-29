@@ -550,7 +550,10 @@ static void wf_fin_vec(WfFin* f, const WfOptPhysMop* pm)
     }
     else if (what < WF_VEC_COUNT && wf_ir_vec_sse[what] != 0u)
     {
-        WfCorpusEncInsn* const in = wf_fin_put(f, (uint8_t)(WF_ENC_VPAND + (what - WF_VEC_PAND)), 16u, wf_fin_lane(dst), wf_fin_lane(pm->src1_reg));
+        const uint8_t enc = what == WF_VEC_PMULHW    ? (uint8_t)WF_ENC_VPMULHW
+                            : what == WF_VEC_PMULHUW ? (uint8_t)WF_ENC_VPMULHUW
+                                                     : (uint8_t)(WF_ENC_VPAND + (what - WF_VEC_PAND));
+        WfCorpusEncInsn* const in = wf_fin_put(f, enc, 16u, wf_fin_lane(dst), wf_fin_lane(pm->src1_reg));
         in->vvvv = wf_fin_lane(s0);
         in->imm = (int32_t)wf_ir_vec_imm((uint32_t)pm->imm32);
     }

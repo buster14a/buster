@@ -142,6 +142,8 @@ enum EqX86
     EQ_X_SHUFP,
     EQ_X_PCMPGT,
     EQ_X_PMULL,
+    EQ_X_PMULHW,
+    EQ_X_PMULHUW,
     EQ_X_PMULUDQ,
     EQ_X_PSLL,
     EQ_X_PSRL,
@@ -303,6 +305,8 @@ static const EqName eq_names[] = {
     { "pcmpgtd", EQ_X_PCMPGT, 32u, 0u },
     { "pmullw", EQ_X_PMULL, 16u, 0u },
     { "pmulld", EQ_X_PMULL, 32u, 0u },
+    { "pmulhw", EQ_X_PMULHW, 16u, 0u },
+    { "pmulhuw", EQ_X_PMULHUW, 16u, 0u },
     { "pmuludq", EQ_X_PMULUDQ, 64u, 0u },
     { "psllw", EQ_X_PSLL, 16u, 0u },
     { "pslld", EQ_X_PSLL, 32u, 0u },
@@ -1897,6 +1901,8 @@ static void eq_step_vector(EqRun* run, EqState* s, const EqInsn* in)
                 case EQ_X_PADD: v = eq_add(q, x, y); break;
                 case EQ_X_PSUB: v = eq_sub(q, x, y); break;
                 case EQ_X_PMULL: v = eq_mul(q, x, y); break;
+                case EQ_X_PMULHW: v = eq_ext(q, eq_mul(q, eq_sext(q, x, 32u), eq_sext(q, y, 32u)), 16u, 16u); break;
+                case EQ_X_PMULHUW: v = eq_ext(q, eq_mul(q, eq_zext(q, x, 32u), eq_zext(q, y, 32u)), 16u, 16u); break;
                 case EQ_X_PMULUDQ: v = eq_mul(q, eq_zext(q, eq_ext(q, x, 0u, 32u), 64u), eq_zext(q, eq_ext(q, y, 0u, 32u), 64u)); break;
                 case EQ_X_PCMPEQ: v = eq_choose(q, eq_test(q, EQ_IS_EQUAL, x, y), ones, zero); break;
                 case EQ_X_PCMPGT: v = eq_choose(q, eq_test(q, EQ_IS_LESS, y, x), ones, zero); break;
@@ -1913,8 +1919,9 @@ static void eq_step_vector(EqRun* run, EqState* s, const EqInsn* in)
             }
             lanes[i] = v;
         }
-        const bool by_lanes = in->op == EQ_X_PADD || in->op == EQ_X_PSUB || in->op == EQ_X_PMULL || in->op == EQ_X_PMULUDQ || in->op == EQ_X_PCMPEQ || in->op == EQ_X_PCMPGT || in->op == EQ_X_PSHUFD || in->op == EQ_X_PSHUFLW ||
-                              in->op == EQ_X_PSHUFHW || in->op == EQ_X_SHUFP || in->op == EQ_X_UNPCKL || in->op == EQ_X_UNPCKH || in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
+        const bool by_lanes = in->op == EQ_X_PADD || in->op == EQ_X_PSUB || in->op == EQ_X_PMULL || in->op == EQ_X_PMULHW || in->op == EQ_X_PMULHUW || in->op == EQ_X_PMULUDQ || in->op == EQ_X_PCMPEQ ||
+                              in->op == EQ_X_PCMPGT || in->op == EQ_X_PSHUFD || in->op == EQ_X_PSHUFLW || in->op == EQ_X_PSHUFHW || in->op == EQ_X_SHUFP || in->op == EQ_X_UNPCKL || in->op == EQ_X_UNPCKH ||
+                              in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
         if (by_lanes)
         {
             eq_from_lanes(q, out, lanes, width);
@@ -2281,6 +2288,8 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
         case EQ_X_SHUFP:
         case EQ_X_PCMPGT:
         case EQ_X_PMULL:
+        case EQ_X_PMULHW:
+        case EQ_X_PMULHUW:
         case EQ_X_PMULUDQ:
         case EQ_X_PSLL:
         case EQ_X_PSRL:

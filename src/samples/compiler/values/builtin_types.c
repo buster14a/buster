@@ -6,6 +6,8 @@
 
 #define VECTOR(name, lane, size) typedef lane name __attribute__((vector_size(size)))
 VECTOR(I4, int, 16);
+VECTOR(H8, short, 16);
+VECTOR(UH8, unsigned short, 16);
 VECTOR(L2, long long, 16);
 VECTOR(B16, char, 16);
 VECTOR(L4, long long, 32);
@@ -18,7 +20,7 @@ VECTOR(X2, __int128, 32);
 #define KIND(e)                                                                                                                 \
     _Generic((e), char: 1, short: 2, unsigned short: 3, int: 4, unsigned: 5, long: 6, unsigned long: 7, long long: 8,           \
         unsigned long long: 9, float: 10, double: 11, long double: 12, _Complex float: 13, _Complex long double: 14, void*: 15, \
-        I4: 16, L2: 17, B16: 18, L4: 19, B64: 20, B32: 21, default: 99)
+        I4: 16, L2: 17, B16: 18, L4: 19, B64: 20, B32: 21, H8: 22, UH8: 23, default: 99)
 #define TYPED(e) { #e, KIND(e), sizeof(e), sizeof(__typeof__(e)[3]), _Alignof(__typeof__(e)) }
 #define UNEVALUATED (*(bt_evaluated++, &bt_int))
 int bt_evaluated;
@@ -29,6 +31,8 @@ static struct
     char c;
 } bits;
 static I4 i4;
+static H8 h8;
+static UH8 uh8;
 static L2 l2;
 static B16 b16;
 static B32 b32;
@@ -81,6 +85,12 @@ const BtTyped bt_typed[] = {
     TYPED(__builtin_ia32_palignr128(b16, b16, 1)),
     TYPED(__builtin_ia32_pshufb128(b16, b16)),
     TYPED(__builtin_ia32_pmuludq128(i4, i4)),
+    TYPED(__builtin_ia32_pmulhw128(h8, h8)),
+    TYPED(__builtin_ia32_pmulhw128(l2, l2)),
+    TYPED(__builtin_ia32_pmulhw128(l2, l2)[0]),
+    TYPED(__builtin_ia32_pmulhuw128(uh8, uh8)),
+    TYPED(__builtin_ia32_pmulhuw128(l2, l2)),
+    TYPED(__builtin_ia32_pmulhuw128(l2, l2)[0]),
     TYPED(__builtin_ia32_psllqi128(l2, 1)),
     TYPED(__builtin_ia32_psrlqi128(l2, 1)),
     TYPED(__builtin_ia32_sha1msg1(i4, i4)),

@@ -17,6 +17,7 @@ typedef unsigned long long U64;
 VECTOR(C16, char, 16);
 VECTOR(B16, unsigned char, 16);
 VECTOR(H16, short, 16);
+VECTOR(UH16, unsigned short, 16);
 VECTOR(I16, int, 16);
 VECTOR(Q16, long long, 16);
 VECTOR(F16, float, 16);
@@ -234,6 +235,8 @@ static __attribute__((noinline)) void baseline(const void* p, const void* q, int
     KEEP(I16, __builtin_ia32_pshufd(a, (3 << 6) | (1 << 4) | 2));
     KEEP(I16, __builtin_ia32_pshufd(a, 255));
     KEEP(Q16, __builtin_ia32_pmuludq128(a, b));
+    KEEP(H16, __builtin_ia32_pmulhw128((H16)a, (H16)b));
+    KEEP(UH16, __builtin_ia32_pmulhuw128((UH16)a, (UH16)b));
     KEEP(Q16, __builtin_ia32_psllqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)a, count));
     KEEP(Q16, __builtin_ia32_psrlqi128((Q16)b, 13));

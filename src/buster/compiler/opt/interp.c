@@ -3170,6 +3170,11 @@ static uint64_t wf_interp_lanes_paired(uint32_t what, uint32_t lane, uint64_t a,
         const uint64_t whole = wf_interp_lane_extended(a, lane, with_sign);
         r = with_sign ? (uint64_t)((int64_t)whole >> by) : b >= bits ? 0u : what <= WF_VEC_SHLQ ? whole << by : whole >> by;
     }
+    else if (what == WF_VEC_PMULHW || what == WF_VEC_PMULHUW)
+    {
+        const uint32_t prod = what == WF_VEC_PMULHW ? (uint32_t)((int32_t)(int16_t)a * (int32_t)(int16_t)b) : (uint32_t)(uint16_t)a * (uint32_t)(uint16_t)b;
+        r = (uint64_t)(prod >> 16);
+    }
     else
     {
         const uint32_t kind = (what - WF_VEC_MINI8) % 10u; // four signed ones, four unsigned ones, and two real ones

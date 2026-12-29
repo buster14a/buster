@@ -7996,6 +7996,8 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_PALIGNR128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0x3Au, 0x0Fu, 0xC1u, imm); break;
         case WF_BUILTIN_PSHUFB128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0x38u, 0x00u, 0xC1u); break;
         case WF_BUILTIN_PMULUDQ128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0xF4u, 0xC1u); break;
+        case WF_BUILTIN_PMULHW128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0xE5u, 0xC1u); break;
+        case WF_BUILTIN_PMULHUW128: BUSTER_WF_CODE(0x66u, 0x0Fu, 0xE4u, 0xC1u); break;
         case WF_BUILTIN_PSLLQI128:
         case WF_BUILTIN_PSRLQI128:
         {
