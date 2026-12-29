@@ -7737,10 +7737,32 @@ static inline __attribute__((always_inline)) void wf_em_store(WfEngine* eng, uin
     wf_em_d(eng, op_sz, src, base, disp);
 }
 
+// wf_emit_load_lval for the types that wf_operand_form has no answer for: arrays, bit-fields, structures and floating types.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_emit_load_other_rare(WfEngine* eng, WfVal v, uint8_t dst_reg)
+{
+    wf_emit_load_lval(eng, v, dst_reg);
+}
+
+// wf_emit_load_lval out of line. An integer or a pointer takes its micro-op from its operand form.
 BUSTER_WF_WARM_OZ
 static void wf_emit_load_warm(WfEngine* eng, WfVal v, uint8_t dst_reg)
 {
-    wf_emit_load_lval(eng, v, dst_reg);
+    const uint32_t v_lo = (uint32_t)v;
+    if ((v_lo & 63u) != (uint32_t)dst_reg)
+    {
+        const uint32_t form = (uint32_t)wf_operand_form[_pext_u32(v_lo, BUSTER_WF_FORM_INDEX)];
+        if (BUSTER_LIKELY((v_lo & form & BUSTER_WF_FORM_CHECK) == 0u))
+        {
+            const uint32_t mc = eng->mop_count;
+            wf_store_mop_at(eng, mc, (uint8_t)form | ((uint32_t)dst_reg << 8) | ((v_lo & 15u) << 12), v);
+            eng->mop_count = mc + 1u;
+        }
+        else
+        {
+            wf_emit_load_other_rare(eng, v, dst_reg);
+        }
+    }
 }
 
 BUSTER_WF_WARM_OZ
@@ -7759,22 +7781,40 @@ static uint32_t wf_ty_ptr_warm(WfEngine* eng, uint32_t base)
     return wf_ty_pointer_to(eng, base);
 }
 
-// Unified load + optional i32->i64 widen helper for .text.wf_warm_be (branchless speculative mop write when widen64, #5486 / M#17).
+// wf_load_widen_warm for what wf_emit_load_other_rare loads.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_load_widen_other_rare(WfEngine* eng, WfVal v, uint8_t reg, bool widen64)
+{
+    wf_emit_load_lval(eng, v, reg);
+    const uint32_t ty = wf_val_type(v);
+    const bool uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+    if (widen64 && (ty & BUSTER_WF_TY_PTR_MASK) == 0u && (ty & 3u) < 3u && (!uns || ((uint32_t)v & 0x3fu) == (uint32_t)reg))
+    {
+        wf_em_rr(eng, uns ? (WF_MOP_MOV_RR | (2u << 6)) : (WF_MOP_MOVSXD_RR | (3u << 6)), reg, reg);
+    }
+}
+
+// Unified load + optional i32->i64 widen helper for .text.wf_warm_be (branchless speculative mop writes, #5486 / M#17): the load is
+// kept unless the value is in the register, and the widening if the value is narrower than 64 bits and signed, or unsigned and not loaded.
 BUSTER_WF_WARM_OZ
 static void wf_load_widen_warm(WfEngine* eng, WfVal v, uint8_t reg, bool widen64)
 {
-    wf_emit_load_warm(eng, v, reg);
-    if (widen64)
+    const uint32_t v_lo = (uint32_t)v;
+    const uint32_t form = (uint32_t)wf_operand_form[_pext_u32(v_lo, BUSTER_WF_FORM_INDEX)];
+    if (BUSTER_LIKELY((v_lo & form & BUSTER_WF_FORM_CHECK) == 0u))
     {
-        const uint32_t ty = wf_val_type(v);
-        const uint32_t uns = (ty & BUSTER_WF_TY_UNSIGNED) != 0u ? 1u : 0u;
-        const uint32_t emit = (uint32_t)((ty & BUSTER_WF_TY_PTR_MASK) == 0u) &
-                              (uint32_t)((ty & 3u) < 3u) &
-                              ((1u - uns) | (uint32_t)(((uint32_t)v & 0x3fu) == (uint32_t)reg));
-        const uint32_t op_sz = uns != 0u ? (WF_MOP_MOV_RR | (2u << 6)) : (WF_MOP_MOVSXD_RR | (3u << 6));
         const uint32_t mc = eng->mop_count;
-        wf_store_mop32(eng, mc, op_sz | ((uint32_t)reg << 8) | ((uint32_t)reg << 12), 0u);
-        eng->mop_count = mc + emit;
+        const uint32_t in_place = (uint32_t)((v_lo & 63u) == (uint32_t)reg);
+        const uint32_t uns = (v_lo >> 10) & 1u; // BUSTER_WF_TY_UNSIGNED
+        const uint32_t narrow = (uint32_t)((form & 0x3000u) != 0x3000u); // the form's size
+        const uint32_t at = mc + (in_place ^ 1u);
+        wf_store_mop_at(eng, mc, (uint8_t)form | ((uint32_t)reg << 8) | ((v_lo & 15u) << 12), v);
+        wf_store_mop32(eng, at, (uns != 0u ? (WF_MOP_MOV_RR | (2u << 6)) : (WF_MOP_MOVSXD_RR | (3u << 6))) | ((uint32_t)reg * 0x1100u), 0u);
+        eng->mop_count = at + ((uint32_t)widen64 & narrow & ((uns ^ 1u) | in_place));
+    }
+    else
+    {
+        wf_load_widen_other_rare(eng, v, reg, widen64);
     }
 }
 
@@ -7829,12 +7869,6 @@ static void wf_call_arg_narrow_cold(WfEngine* eng, uint32_t sig_idx, uint32_t ar
     }
 }
 
-BUSTER_WF_WARM_OZ
-static uint32_t wf_ptr_stride_warm(WfEngine* eng, uint32_t ty)
-{
-    return wf_type_pointee_size(eng, ty);
-}
-
 // Unified prefix & postfix ++/-- helper (kept in .text.wf_warm_be to avoid .text.unlikely. bounce on for-loops, #5486).
 BUSTER_WF_WARM_OZ
 static WfVal wf_emit_incdec_warm(WfEngine* eng, WfVal vtop, uint32_t flags, uint8_t dst)
@@ -7850,7 +7884,7 @@ static WfVal wf_emit_incdec_warm(WfEngine* eng, WfVal vtop, uint32_t flags, uint
     }
     else
     {
-        const int32_t step = is_ptr ? (int32_t)wf_ptr_stride_warm(eng, vty) : 1;
+        const int32_t step = is_ptr ? (int32_t)wf_type_pointee_size(eng, vty) : 1;
         const uint32_t lsz = is_ptr ? 3u : (vty & 3u);
         const uint32_t sz = lsz < 2u ? 2u : lsz;
         const uint32_t op_sz = ((flags & 1u) != 0u ? WF_MOP_ADD_RI : WF_MOP_SUB_RI) | (sz << 6);
@@ -15606,7 +15640,7 @@ static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
         const bool ok_ptr = (bty & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_ptr_wide(bty) &&
                             ((bty & BUSTER_WF_TY_VOID) == 0u || wf_ty_arr_id(bty) != 0u);
         // Elements of a variable size, whose stride is 0 here, take the general subscript below.
-        const uint32_t stride = ok_ptr ? wf_ptr_stride_warm(eng, bty) : 0u;
+        const uint32_t stride = ok_ptr ? wf_type_pointee_size(eng, bty) : 0u;
         if (BUSTER_LIKELY(stride != 0u))
         {
             const uint32_t elem_ty = wf_ty_deref_ext(eng, bty);
