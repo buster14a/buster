@@ -3030,28 +3030,6 @@ static WfVal wf_emit_x87_binop_cold(WfEngine* eng, uint8_t tok_op, WfVal lhs, Wf
     return result;
 }
 
-// A conversion to a scalar type no C17 conversion makes (6.5.4p2-4, 6.5.16.1p1, 6.3.2.2, #5564): from a struct or
-// union value, from a void expression, or between a floating value and a pointer; a vector's casts are
-// wf_emit_vec_cast_cold's. Fails the unit; the caller stands a value of the destination type in.
-BUSTER_WF_PRESERVE_COLD
-static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty)
-{
-    const bool src_ptr = (src_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
-    const bool dst_ptr = (dst_ty & BUSTER_WF_TY_PTR_MASK) != 0u;
-    const bool src_agg = !src_ptr && (src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    const bool src_void = !src_ptr && (src_ty & BUSTER_WF_TY_VOID) != 0u;
-    const bool src_fp = wf_ty_is_float(src_ty) || wf_ty_is_ldouble(src_ty);
-    const bool dst_fp = wf_ty_is_float(dst_ty) || wf_ty_is_ldouble(dst_ty);
-    const bool invalid = wf_checks_on(eng) && (src_agg || src_void || (src_fp && dst_ptr) || (src_ptr && dst_fp));
-    if (invalid)
-    {
-        wf_fail_cold(eng, src_agg    ? "a struct or union value cannot be converted to a scalar type"
-                          : src_void ? "a void expression cannot be used as a value"
-                                     : "a floating value and a pointer cannot be converted to each other");
-    }
-    return invalid;
-}
-
 // Negation of a long double or binary128 value.
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_ldouble_neg_cold(WfEngine* eng, WfVal src)
@@ -3187,7 +3165,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
             }
             else if (wf_ty_is_complex(eng, dst_ty))
             {
-                result = wf_cx_convert_cold(eng, src, dst_ty);
+                result = wf_cast_invalid_cold(eng, src_ty, dst_ty) ? src : wf_cx_convert_cold(eng, src, dst_ty);
             }
             else
             {
@@ -3196,7 +3174,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         }
         else if ((src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT && wf_ty_is_complex(eng, src_ty))
         {
-            result = wf_cx_to_real_cold(eng, src, dst_ty, dst_reg);
+            result = wf_cast_invalid_cold(eng, src_ty, dst_ty) ? wf_val_pack(dst_reg, 0u, dst_ty, 0) : wf_cx_to_real_cold(eng, src, dst_ty, dst_reg);
         }
         else if (wf_ty_is_vector(eng, src_ty))
         {
