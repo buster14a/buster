@@ -120,6 +120,8 @@ enum EqX86
     EQ_X_FDIV,
     EQ_X_FSQRT,
     EQ_X_FCMP,
+    EQ_X_STMXCSR,
+    EQ_X_LDMXCSR,
     EQ_X_CVT_INT_F,
     EQ_X_CVT_F_INT,
     EQ_X_RINT_F_INT, // rounded as the processor is told
@@ -239,8 +241,16 @@ static const EqName eq_names[] = {
     { "sqrtsd", EQ_X_FSQRT, 64u, 0u },
     { "ucomiss", EQ_X_FCMP, 32u, 0u },
     { "ucomisd", EQ_X_FCMP, 64u, 0u },
-    { "comiss", EQ_X_FCMP, 32u, 0u },
-    { "comisd", EQ_X_FCMP, 64u, 0u },
+    { "comiss", EQ_X_FCMP, 32u, 1u },
+    { "comisd", EQ_X_FCMP, 64u, 1u },
+    { "vucomiss", EQ_X_FCMP, 32u, 0u },
+    { "vucomisd", EQ_X_FCMP, 64u, 0u },
+    { "vcomiss", EQ_X_FCMP, 32u, 1u },
+    { "vcomisd", EQ_X_FCMP, 64u, 1u },
+    { "stmxcsr", EQ_X_STMXCSR, 32u, 0u },
+    { "vstmxcsr", EQ_X_STMXCSR, 32u, 0u },
+    { "ldmxcsr", EQ_X_LDMXCSR, 32u, 0u },
+    { "vldmxcsr", EQ_X_LDMXCSR, 32u, 0u },
     { "cvtsi2ss", EQ_X_CVT_INT_F, 32u, 32u },
     { "cvtsi2sd", EQ_X_CVT_INT_F, 64u, 32u },
     { "cvtsi2ssl", EQ_X_CVT_INT_F, 32u, 32u },
@@ -791,6 +801,7 @@ struct EqState
     EqTerm wrote_rax; // what was last written to it or a part of it, 0 if that was a call
     EqFlags flags;
     EqFlags before; // what a carry that inc and dec keep comes from
+    EqBit fp_invalid; // MXCSR.IE (FE_INVALID), raised by signalling comis* on NaN (#6796)
     EqTerm memory;
     EqTerm touched; // the bytes read and written, a list of terms
     uint32_t version; // the calls made
@@ -1068,6 +1079,35 @@ enum EqFuncName
     EQ_N_RINT,
     EQ_N_FMIN,
     EQ_N_FMAX,
+    EQ_N_TF_ADD,
+    EQ_N_TF_SUB,
+    EQ_N_TF_MUL,
+    EQ_N_TF_DIV,
+    EQ_N_TF_NEG,
+    EQ_N_TF_IS_EQ,
+    EQ_N_TF_EQ,
+    EQ_N_TF_NE,
+    EQ_N_TF_LT,
+    EQ_N_TF_LE,
+    EQ_N_TF_GT,
+    EQ_N_TF_GE,
+    EQ_N_TF_UNORD,
+    EQ_N_F_TF,
+    EQ_N_D_TF,
+    EQ_N_TF_F,
+    EQ_N_TF_D,
+    EQ_N_SI_TF,
+    EQ_N_DI_TF,
+    EQ_N_TI_TF,
+    EQ_N_USI_TF,
+    EQ_N_UDI_TF,
+    EQ_N_UTI_TF,
+    EQ_N_TF_SI,
+    EQ_N_TF_DI,
+    EQ_N_TF_TI,
+    EQ_N_TF_USI,
+    EQ_N_TF_UDI,
+    EQ_N_TF_UTI,
 };
 
 #define BUSTER_EQ_SECOND 128u
@@ -1479,21 +1519,45 @@ static void eq_step_shift(EqRun* run, EqState* s, const EqInsn* in)
     {
         const bool twice = in->op == EQ_X_SHLD || in->op == EQ_X_SHRD;
         const bool left = in->op == EQ_X_ROL || in->op == EQ_X_SHLD;
-        const uint32_t n = twice ? (uint32_t)by : (uint32_t)by % width;
-        if (!eq_is_const(q, count) || (twice && (in->count != 3u || n > width)))
+        if (eq_is_const(q, count))
+        {
+            const uint32_t n = twice ? (uint32_t)by : (uint32_t)by % width;
+            if (twice && (in->count != 3u || n > width))
+            {
+                eq_undecided(s, "a rotation by a variable");
+            }
+            else if (n != 0u)
+            {
+                const EqTerm other = twice ? eq_value(run, s, in, &in->v[1], width) : x;
+                const EqTerm r = left ? eq_cat(q, eq_ext(q, x, 0u, width - n), eq_ext(q, other, width - n, n)) : eq_cat(q, eq_ext(q, other, 0u, n), eq_ext(q, x, n, width - n));
+                eq_put(run, s, in, to, r);
+                eq_clear_flags(s);
+            }
+            else
+            {
+                eq_put(run, s, in, to, x);
+                if (by != 0u)
+                {
+                    eq_clear_flags(s);
+                }
+            }
+        }
+        else if (twice && (in->count != 3u || (width < 32u && eq_known(&s->path, eq_test(q, EQ_IS_BELOW, count, eq_const(q, width, 8u))) != 1u)))
         {
             eq_undecided(s, "a rotation by a variable");
         }
-        else if (n != 0u)
-        {
-            const EqTerm other = twice ? eq_value(run, s, in, &in->v[1], width) : x;
-            const EqTerm r = left ? eq_cat(q, eq_ext(q, x, 0u, width - n), eq_ext(q, other, width - n, n)) : eq_cat(q, eq_ext(q, other, 0u, n), eq_ext(q, x, n, width - n));
-            eq_put(run, s, in, to, r);
-            eq_clear_flags(s);
-        }
         else
         {
-            eq_put(run, s, in, to, x);
+            const EqTerm mask = eq_const(q, width - 1u, 8u);
+            const EqTerm n = width < 32u ? eq_logic(q, EQ_AND, count, mask) : count;
+            const EqTerm back = eq_logic(q, EQ_AND, eq_sub(q, eq_const(q, 0u, 8u), n), mask);
+            const EqTerm other = twice ? eq_value(run, s, in, &in->v[1], width) : x;
+            const EqTerm hi = eq_shift(q, left ? EQ_SHL : EQ_SHR, x, n);
+            const EqTerm lo = eq_shift(q, left ? EQ_SHR : EQ_SHL, other, back);
+            const EqTerm combined = eq_logic(q, EQ_OR, hi, lo);
+            const EqTerm r = twice ? eq_choose(q, eq_test(q, EQ_IS_EQUAL, n, eq_const(q, 0u, 8u)), x, combined) : combined;
+            eq_put(run, s, in, to, r);
+            eq_clear_flags(s);
         }
     }
     else if (eq_is_const(q, count) && by == 0u)
@@ -1527,6 +1591,7 @@ static void eq_step_shift(EqRun* run, EqState* s, const EqInsn* in)
 static void eq_mark_control(Eq* q, EqBit f);
 static EqTerm eq_from_bits(Eq* q, const EqBit* bits, uint32_t width);
 static EqTerm eq_count_ones(Eq* q, EqTerm x);
+static EqTerm eq_shift_lane_by_term(Eq* q, uint8_t op, EqTerm x, EqTerm count);
 
 // The place of X's lowest bit that is 1, or how many zeros are above its highest one, bit by bit. 0 if X is 0.
 static EqTerm eq_first_one(Eq* q, EqTerm x, bool leading, uint32_t digits)
@@ -1828,6 +1893,10 @@ static void eq_step_vector(EqRun* run, EqState* s, const EqInsn* in)
         const uint32_t per = width <= 64u ? 64u / width : 1u;
         const EqTerm zero = width <= 64u ? eq_const(q, 0u, width) : 0u;
         const EqTerm ones = width <= 64u ? eq_const(q, UINT64_MAX, width) : 0u;
+        const bool shift = in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
+        const EqTerm shift_count = shift ? (in->v[0].kind == 'i' ? eq_const(q, imm & 0xFFu, 64u) : b[0]) : 0u;
+        const EqBit shift_over = shift && width <= 64u ? eq_test(q, EQ_IS_BELOW, eq_const(q, width - 1u, 64u), shift_count) : BUSTER_EQ_FALSE;
+        const EqTerm shift_low = shift && width <= 64u ? eq_logic(q, EQ_AND, eq_ext(q, shift_count, 0u, 8u), eq_const(q, width == 64u ? 63u : 31u, 8u)) : 0u;
         for (uint32_t i = 0u; i < count; i += 1u)
         {
             const EqTerm x = eq_lane(q, a, i, width);
@@ -1848,17 +1917,15 @@ static void eq_step_vector(EqRun* run, EqState* s, const EqInsn* in)
                 case EQ_X_SHUFP: v = eq_lane(q, i < per ? a : b, width == 32u ? pick : (uint32_t)(imm >> i) & 1u, width); break;
                 case EQ_X_UNPCKL: v = eq_lane(q, (i & 1u) == 0u ? a : b, i / 2u, width); break;
                 case EQ_X_UNPCKH: v = eq_lane(q, (i & 1u) == 0u ? a : b, per + i / 2u, width); break;
-                case EQ_X_PSLL:
-                case EQ_X_PSRL: v = imm >= width ? zero : eq_shift(q, in->op == EQ_X_PSLL ? EQ_SHL : EQ_SHR, x, eq_const(q, imm, 8u)); break;
-                case EQ_X_PSRA: v = eq_shift(q, EQ_SAR, x, eq_const(q, imm >= width ? width - 1u : imm, 8u)); break;
+                case EQ_X_PSLL: v = q->lanes ? eq_shift_lane_by_term(q, EQ_SHL, x, shift_count) : eq_choose(q, shift_over, zero, eq_shift(q, EQ_SHL, x, shift_low)); break;
+                case EQ_X_PSRL: v = q->lanes ? eq_shift_lane_by_term(q, EQ_SHR, x, shift_count) : eq_choose(q, shift_over, zero, eq_shift(q, EQ_SHR, x, shift_low)); break;
+                case EQ_X_PSRA: v = q->lanes ? eq_shift_lane_by_term(q, EQ_SAR, x, shift_count) : eq_choose(q, shift_over, eq_shift(q, EQ_SAR, x, eq_const(q, width - 1u, 8u)), eq_shift(q, EQ_SAR, x, shift_low)); break;
                 default: break;
             }
             lanes[i] = v;
         }
         const bool by_lanes = in->op == EQ_X_PADD || in->op == EQ_X_PSUB || in->op == EQ_X_PMULL || in->op == EQ_X_PMULUDQ || in->op == EQ_X_PCMPEQ || in->op == EQ_X_PCMPGT || in->op == EQ_X_PSHUFD || in->op == EQ_X_PSHUFLW ||
                               in->op == EQ_X_PSHUFHW || in->op == EQ_X_SHUFP || in->op == EQ_X_UNPCKL || in->op == EQ_X_UNPCKH || in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
-        const bool shift = in->op == EQ_X_PSLL || in->op == EQ_X_PSRL || in->op == EQ_X_PSRA;
-        eq_undecided(s, shift && in->v[0].kind != 'i' ? "a vector shift by a variable" : NULL);
         if (by_lanes)
         {
             eq_from_lanes(q, out, lanes, width);
@@ -1916,6 +1983,12 @@ static void eq_step_packed_float(EqRun* run, EqState* s, const EqInsn* in)
     eq_from_lanes(q, s->x[in->v[1].reg], lanes, in->width);
 }
 
+// Materializes a lazy FE_INVALID sentinel (UINT32_MAX - call_version) into a BDD bit only when observed or updated (#6796).
+static EqBit eq_fenv_bit(Eq* q, EqBit b)
+{
+    return b >= UINT32_MAX - 1024u ? eq_bits(q, eq_word(q, 1u, EQ_W_FENV, UINT32_MAX - b, 0u, 0u))[0] : b;
+}
+
 static void eq_step_float(EqRun* run, EqState* s, const EqInsn* in)
 {
     Eq* const q = eq_of(run);
@@ -1925,7 +1998,12 @@ static void eq_step_float(EqRun* run, EqState* s, const EqInsn* in)
     const EqTerm y = eq_value(run, s, in, &in->v[0], from);
     if (in->op == EQ_X_FCMP)
     {
-        eq_set_flags(s, EQ_FL_FCMP, eq_value(run, s, in, to, width), y, 0u, false);
+        const EqTerm x = eq_value(run, s, in, to, width);
+        eq_set_flags(s, EQ_FL_FCMP, x, y, 0u, false);
+        if (in->from != 0u)
+        {
+            s->fp_invalid = eq_or(q, eq_fenv_bit(q, s->fp_invalid), eq_float_test(q, x, y, 0u));
+        }
     }
     else if (in->op == EQ_X_CVT_F_INT)
     {
@@ -2204,6 +2282,17 @@ static void eq_step(EqRun* run, EqState* s, const EqInsn* in)
         case EQ_X_CVT_F_INT:
         case EQ_X_RINT_F_INT:
         case EQ_X_CVT_F_F: eq_step_float(run, s, in); break;
+        case EQ_X_STMXCSR:
+        {
+            Eq* const q = eq_of(run);
+            const EqTerm rest = eq_word(q, 31u, EQ_W_FENV, s->version, 1u, 0u);
+            const EqTerm inv = eq_choose(q, eq_fenv_bit(q, s->fp_invalid), eq_const(q, 1u, 1u), eq_const(q, 0u, 1u));
+            eq_put(run, s, in, &in->v[0], eq_cat(q, rest, inv));
+            break;
+        }
+        case EQ_X_LDMXCSR:
+            s->fp_invalid = eq_bits(eq_of(run), eq_value(run, s, in, &in->v[0], 32u))[0];
+            break;
         case EQ_X_MOVXMM:
         case EQ_X_MOVLOW:
         case EQ_X_MOVD:

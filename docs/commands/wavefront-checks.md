@@ -346,6 +346,17 @@ refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its o
 **Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 148 accesses to `volatile` and `_Atomic` objects, by the width,
 `volatile` and memory order that B1 gives them. 17 rows say what it makes instead today (#6229).
 
+### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
+
+`src/tests/compiler/tokfuzz.c` mutates 1–2 tokens outside directives and compares `buster-cc` with `buster-opt -O2`.
+Mutants seed from `(seed, unit, case)` and `--select K/M` hashes unit names, so list edits move no other unit.
+`wf_gates`' `tokfuzz` gate runs `self-test`, checks `src/samples/compiler/tokfuzz/known.tsv` (resolved rows fail),
+and runs `--seed 6325 --select 1/6 --per-unit 1`.
+
+Longer: `wf_tokfuzz run --list units.tsv --known src/samples/compiler/tokfuzz/known.tsv --seed 1 --seconds 60 --dir out`.
+Finding: `replay SEED:UNIT:CASE --print-mutant`, reduce, check with `clang` and `buster-opt --opt-strict`,
+search open issues, then fix or file and update `known.tsv`.
+
 ## C17 fuzzer (`src/tests/compiler/fuzz.c`)
 
 `src/tests/compiler/fuzz.c` is the Wavefront C17 in-process libFuzzer target. It includes the engine as one
@@ -390,10 +401,9 @@ did not recognise and treat a lookup that missed as a usable value, so most inva
 object. These now stop the compile with exit 1, a message and no object:
 
 - **Static assertions** (`wf_static_assert_cold`, C17 6.7.10): `_Static_assert` and `<assert.h>`'s `static_assert`
-  at file scope, in a struct or union body and in a block. The condition goes through `wf_eval_const_expr_cold`; a
-  zero condition fails with `static assertion failed: MESSAGE` (the message's pieces joined as spelled, no quotes),
-  and so does a non-constant name, which evaluates to zero. A condition the evaluator does not consume up to the `,`
-  fails as not an integer constant expression; a false condition with a floating operand fails as unsupported. The
+  at file scope, in a struct or union body and in a block. The condition goes through `wf_const_int_cold`; a
+  zero condition fails with `static assertion failed: MESSAGE` (the message's pieces joined as spelled, no quotes).
+  A condition that isn't constant fails as not an integer constant expression. The
   message may be left out, as clang allows. A failing assertion in a `static inline` function that is never emitted
   is not seen, since its body is not lowered.
 - **Undeclared names** (`wf_fail_undeclared_cold`): an identifier or a called function with no binding and no symbol

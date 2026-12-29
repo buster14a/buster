@@ -197,6 +197,10 @@ static bool wf_ct_print_insn(const WfCorpusEnc* e, const WfCorpusEncInsn* in, Wf
     {
         wf_ct_print(out, "%s%s%s\n", mnemonic, mnemonic[n - 1u] == '*' ? "" : " ", rm);
     }
+    else if (form == WF_ENCF_VVVV && has_imm)
+    {
+        wf_ct_print(out, "%s $%d, %s, %s\n", mnemonic, in->imm, rm, vvvv);
+    }
     else if (form == WF_ENCF_VVVV)
     {
         wf_ct_print(out, "%s %s, %s, %s\n", mnemonic, rm, vvvv, reg);
