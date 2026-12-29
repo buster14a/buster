@@ -596,6 +596,13 @@ static WfsFlags wfs_flags(const char* directory, const char* side, WfsDriver whi
     return flags;
 }
 
+// Both the sweep and the cold-growth check link from the side's tree with $o its pad directory. A trial replaces
+// only the driver's object. Keep the pad first and any other inputs of this side in the same order in both links.
+static char* wfs_driver_link(const WfsFlags* flags, const char* driver, const char* image)
+{
+    return wfb_text("clang $o/%s-pad.o $o/%s.o -o $o/%s %s", driver, image, image, flags->link);
+}
+
 // The command that builds a driver of a side's tree at a pad, as DIR/SIDE/pPAD/NAME. Two of the functions that C++'s driver spends its
 // time in are marked cold, and stand in front of all that tools/dev/pad.c moves. So its padding goes in front of the
 // cold code.
@@ -606,9 +613,8 @@ static char* wfs_driver(const char* directory, const char* side, WfsDriver which
     const char* cleanup = keep_objects ? "" : wfb_text(" && rm $o/%s.o $o/%s-pad.o", name, name);
     return wfb_text("cd '%s/src-%s' && " BUSTER_REVISION_PLACES "&& PATH=\"$(cat ../%s.path):$PATH\" && o=../%s/p%s && mkdir -p $o && "
                     "clang $(cat ../%s.host) %s -DBUSTER_WF_HOT_PAD_BYTES=%s -Isrc -c %s -o $o/%s.o && "
-                    "%s -o $o/%s-pad.o && "
-                    "clang $o/%s-pad.o $o/%s.o -o $o/%s %s%s",
-                    directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, name, name, name, flags->link, cleanup);
+                    "%s -o $o/%s-pad.o && %s%s",
+                    directory, side, side, side, pad, side, flags->compile, pad, wfs_driver_units[which], name, padding, name, wfs_driver_link(flags, name, name), cleanup);
 }
 
 // Runs the shell's commands, as many at once as there are CPUs: whether all end well. After a failure no other one starts.

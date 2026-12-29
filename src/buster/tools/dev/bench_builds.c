@@ -35,6 +35,7 @@ static void builds_cold_text(const char* directory, const WfsFlags* flags)
         { ".text.wf_cold", 4160u },
         { ".text.wf_cold_end", 4160u },
     };
+    const char* const link = wfs_driver_link(flags, "buster-cc", "grown");
     wfs_side_places(directory, "head", (WfsPlaces){ .program = "buster-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = &functions, .line_places = 4u });
     for (uint32_t p = 0u; p < BUSTER_WFS_PADS; p += 1u)
     {
@@ -50,9 +51,8 @@ static void builds_cold_text(const char* directory, const WfsFlags* flags)
         {
             wfs_expect(wfs_shell("cd '%s/src-head' && PATH=\"$(cat ../head.path):$PATH\" && o=../head/p%s && "
                                  "llvm-objcopy -O binary --only-section=%s $o/buster-cc.o $o/section && test -s $o/section && "
-                                 "truncate -s +%u $o/section && llvm-objcopy --update-section=%s=$o/section $o/buster-cc.o $o/grown.o && "
-                                 "clang $o/buster-cc-pad.o $o/grown.o -o $o/grown %s",
-                                 directory, pad, growth[i].section, growth[i].bytes, growth[i].section, flags->link), "linking with extra cold text");
+                                 "truncate -s +%u $o/section && llvm-objcopy --update-section=%s=$o/section $o/buster-cc.o $o/grown.o && %s",
+                                 directory, pad, growth[i].section, growth[i].bytes, growth[i].section, link), "linking with extra cold text");
             uint64_t after[BUSTER_WFB_HOT_SYM_COUNT];
             if (!wfb_read_elf_hot_addrs(wfb_text("%s/grown", place), &functions, after, error, sizeof(error)))
             {
