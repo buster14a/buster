@@ -1494,6 +1494,9 @@ static bool wf_l2_grow_cold(WfEngine* eng)
                     to[at].id_len[w] = from->id_len[i & 7u];
                 }
             }
+#if BUSTER_WF_CHECK_TABLES
+            wf_check_leave(eng->l2_idents, (uint64_t)sets * sizeof(WfL2Set));
+#endif
             eng->l2_idents = to;
             eng->l2_mask = mask;
             eng->l2_dirty_count = 4097u;

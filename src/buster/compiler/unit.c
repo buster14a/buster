@@ -447,6 +447,9 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->tile->cap = 0u;
         eng->tile->buf1_data = raw;
         wf_tile_move(eng->tile, wf_plan_tile_tokens(plan), eng->tile_block, NULL);
+#if BUSTER_WF_CHECK_TABLES
+        wf_check_tables(eng, true);
+#endif
         eng->tile->raw_cap = alone ? BUSTER_WF_RAW_WINDOW : raw_tokens;
         eng->tile->work = work;
         eng->lazy_tile = &eng->own_lazy_tile;
@@ -4342,6 +4345,9 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
     {
         wf_rec_unit_finalize_cold(eng);
     }
+#endif
+#if BUSTER_WF_CHECK_TABLES
+    wf_check_tables(eng, false);
 #endif
     return built;
 }
