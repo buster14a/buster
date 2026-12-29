@@ -649,10 +649,21 @@ specifiers_atomic_varying_array|_Atomic() of an array, a function or a qualified
 specifiers_atomic_function|_Atomic() of an array, a function or a qualified type||_Atomic(int(void)) *a;
 specifiers_atomic_const|_Atomic() of an array, a function or a qualified type||_Atomic(const int) a;
 specifiers_atomic_atomic|_Atomic() of an array, a function or a qualified type||_Atomic(_Atomic int) a;
+specifiers_atomic_name|_Atomic() of an array, a function or a qualified type||typedef _Atomic(int) A; _Atomic(A) a;
+specifiers_atomic_pointer|_Atomic() of an array, a function or a qualified type||typedef _Atomic(int *) A; _Atomic(A) a;
+specifiers_atomic_pointer_qualifier|_Atomic() of an array, a function or a qualified type||_Atomic(int *_Atomic) a;
+specifiers_atomic_const_pointer|_Atomic() of an array, a function or a qualified type||_Atomic(int *const) a;
+specifiers_atomic_record|_Atomic() of an array, a function or a qualified type||struct S { int n; }; typedef _Atomic(struct S) A; _Atomic(A) a;
+specifiers_atomic_wide_record|_Atomic() of an array, a function or a qualified type||struct S { char c[40]; }; typedef _Atomic struct S A; int f(void) { return sizeof(_Atomic(A)); }
+specifiers_atomic_function_pointer|_Atomic() of an array, a function or a qualified type||typedef _Atomic(int (*)(void)) A; _Atomic(A) a;
+specifiers_atomic_wide|_Atomic() of an array, a function or a qualified type||typedef _Atomic long double A; _Atomic(A) a;
+specifiers_atomic_complex|_Atomic() of an array, a function or a qualified type||typedef _Atomic(_Complex double) A; _Atomic(A) a;
+specifiers_atomic_array_name|_Atomic() of an array, a function or a qualified type||typedef _Atomic int A[3]; _Atomic(A) a;
 specifiers_compatible_static|a storage class or function specifier where C allows none||int a = __builtin_types_compatible_p(static int, int);
 specifiers_compatible_register|a storage class or function specifier where C allows none||int f(void) { return __builtin_types_compatible_p(int, register int); }
 specifiers_varying_valid|ok||int k; int a = sizeof(__typeof__(int (*)[k])); int b = _Alignof(__typeof__(int[k])); int c = _Generic((__typeof__(int (*)[k]))0, int: 1, default: 2); int g(__typeof__(int (*)[k]) p) { return p != 0; } int h(p) __typeof__(int[k]) p; { return p[0]; } void (*q)(const __typeof__(int (*)[k]) r); int m(int n) { __typeof__(int (*)[n]) p = 0; _Atomic(int (*)[n]) u = 0; return p == u; }
 specifiers_atomic_valid|ok||typedef int T; typedef const int* P; _Atomic(T) a; _Atomic(P) b; _Atomic(int (*)(void)) c; _Atomic(struct { int n; }) d; const _Atomic(int*) e = 0; _Atomic(__typeof__(1 + 1)) g; int f(void) { return a; }
+specifiers_atomic_valid_pointees|ok||struct S { int n; }; struct B { char c[40]; }; typedef _Atomic int AI; typedef _Atomic(int *) AP; typedef _Atomic(struct S) AS; typedef _Atomic(struct B) AB; typedef _Atomic(int (*)(void)) AF; _Atomic(AI *) a; _Atomic(AP *) b; _Atomic(AS *) c; _Atomic(AB *) d; _Atomic(AF *) e; _Atomic(AI **) g; _Atomic(const AI *) h; _Atomic(AI (*)[3]) i; _Atomic(_Atomic long double *) j; _Atomic(_Atomic(int) *) k; int f(_Atomic(AI *) p) { return *p + *a + (c != 0); }
 specifiers_compatible_valid|ok||typedef int T; typedef int* P; int a = __builtin_types_compatible_p(const T, int); int b = __builtin_types_compatible_p(long unsigned, unsigned long int); int c = __builtin_types_compatible_p(int*, P); int f(void) { return __builtin_types_compatible_p(double _Complex, _Complex double) + __builtin_types_compatible_p(int[3], T[3]); }
 specifiers_valid|ok||typedef int T; typedef int *P; typedef int F(void); int *A[2]; P restrict p; int *const restrict q = 0; static; const; struct S { T T; }; int f(P restrict a, register int b) { extern F g; extern int h(void); static _Thread_local int t; long T = b; return a[0] + t + (int)T; }
 arrow_on_struct|'->' of what is no pointer to a struct or union||struct S { int n; }; int f(struct S s) { return s->n; }

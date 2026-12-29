@@ -2455,7 +2455,7 @@ static bool wf_parse_atomic_type_spec_cold(WfEngine* eng, uint32_t* pos_io, uint
                 *out = wf_type_make(ty, eng->last_type_code);
                 *pos_io = next;
                 result = true;
-                const bool qualified = wf_type_own_quals(eng, out->code) != 0u || (ty & BUSTER_WF_TY_ATOMIC) != 0u;
+                const bool qualified = wf_type_own_quals(eng, out->code) != 0u || wf_ty_unatomic(eng, ty) != ty;
                 if (BUSTER_UNLIKELY(qualified || wf_type_is_array(*out) || wf_ty_is_fn_type(ty)) && wf_checks_on(eng))
                 {
                     wf_fail_cold(eng, "_Atomic() of an array, a function or a qualified type"); // C17 6.7.2.4p3
