@@ -24,9 +24,8 @@ FIFOs and `-o -` fall back to the slab path (which passes large `.rodata`, `.dat
 contiguous ELF image.
 
 Header text that lies in 4 KiB pages is mapped ahead of its reads, 64 KiB at a time (`MADV_POPULATE_WRITE`,
-`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is the
-text of a unit the driver took to have no include, text past a medium unit's shared huge page (below), and a batch's
-text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
+`wf_vfs_arena_alloc_cold`); a page that faults inside the kernel's copy costs about four times as much. That is
+text past the first 2 MiB of a file with headers (below, 16 KiB at a time) and a batch's text past its ELF scratch. Before that shared page, when every such unit's header text lay in 4 KiB pages, mapping
 ahead took 2.7%, 2.3% and 1.8% off Lua's `lstrlib.c`, `lapi.c` and `lvm.c` alone on the 9700X, 1.2% off
 c-testsuite's 220 units one process each and 1.1% off Lua's 33-unit batch
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-4961-lazy-static-2026-12-16)).
@@ -38,26 +37,71 @@ compresses identifier and keyword positions, and copies unmodified spans in bulk
 The call parser filters separators by both parenthesis and brace depth and compresses the
 argument boundaries in one vector for calls with fewer than 64 interior tokens.
 
-The static driver shares the first 2 MiB of header storage with the hot tables for medium
-units. A `MEDIUM_UNIT` compile starts its identifier, macro, string-pool,
-preprocessing-token, symbol, relocation, branch-patch, struct, struct-field,
-function-signature, lazy-prototype and lazy-token tables compact in that already-zeroed
-shared huge page (`ident_cap` 2,048, `macro_cap` 1,024, `str_pool_cap` 32 KiB,
-`pp_tok_cap` 4,096, `sym_cap` 512, `reloc_cap` 1,024, `patch_cap` 1,024, `struct_cap` 256,
-`struct_field_cap` 512, `fn_sig_cap` 256, `lazy_proto_cap` 512 and `lazy_tok_cap` 4,096);
-any overflow grows through the existing `wf_grow_*_cold` path in the 4 KiB slab, and those
-tables no longer appear in the first-page `process_madvise` list, which drops from 62 ranges
-to 33. From 16 KiB of input it also requests a huge page for the token tile. In a batch
-the first header page holds the identifier cache, predefined macro snapshot and start of
-the ELF buffer. Header allocation skips that buffer, and the mapping grows to preserve
-header capacity. These layouts work with ordinary pages when huge pages are unavailable.
+The engine's tables, how large each starts for an input and where it lies are in one place,
+[`compiler/tables.c`](../../src/buster/compiler/tables.c): `BUSTER_WF_TABLES` and `BUSTER_WF_COLUMNS` describe them, and `BUSTER_WF_CAPS`
+has a column for each `WfPlan`. `wf_plan_of` chooses the plan: one for a file without an `#include` and one for a file with headers, both
+for files of less than 64 KiB, two for large files, two for unity units (one for those of 56 files or more), two for batches (one for those of 256 files
+or more), and one for the rest. `wf_grow_cold` in
+[`compiler/memory.c`](../../src/buster/compiler/memory.c) makes any table larger, and `wf_tile_grow_cold` the tile, also in the middle of
+an expansion: what a macro makes goes into the spill buffer only once the tile is as long as in every other unit.
 
-A unit that a process compiles alone touches fewer pages where two stages use one place at different times (#4961). The depths of
-braces and parentheses stand where the lengths and the raw kinds of the tokens were, and the structure's masks where the interner had
-its queues (`WfTile`, `WfTileBacking`). A small unit keeps its raw tokens behind the text of its headers (`WfRawWindow`) and goes on in the
-tile's own arrays when those are full (`wf_raw_full_cold`). A function body that was held back is read in the lazy tile's first page
-if it has up to 512 tokens. With the last two, 56 of musl's files, each in a process of its own, take 2.6% fewer cycles on the 9700X,
-ten of c-testsuite's 0.7% fewer and five of Lua's as many as before.
+A process that `buster-cc` starts for one file of the first two plans maps nothing. A page of 4 KiB costs about 2,100 cycles by a fault and
+1,750 with `MADV_POPULATE_WRITE` on the 9700X, and a huge page about 90,000, as much as 43 small ones (#4961). So the first 2 MiB of
+`WfStaticFront` hold all that such a unit writes to, side by side: the compile's stack, the main file's text, the tables, then the headers'
+text and what has outgrown its first place, in the order in which they are needed, and the engine. With headers they are one huge page:
+
+| Small pages a process, with an empty environment | before | now |
+|---|---:|---:|
+| c-testsuite, 157 files without an `#include` | 69.0 | 30.2 |
+| c-testsuite, 63 files with headers | 34.9 | 5.2 |
+| musl, 1,336 files | 35.7 | 5.0 |
+| Lua, 33 files | 113.0 | 7.8 |
+
+| Huge and small pages of a larger compile | before | now |
+|---|---:|---:|
+| `sqlite3.c` | 5 + 167 | 3 + 102 |
+| `shell.c` | 4 + 146 | 3 + 51 |
+| `radbin_main.c` | 9 + 312 | 8 + 132 |
+| `lnk.c` | 10 + 380 | 8 + 138 |
+| `raddbg_main.c` | 17 + 569 | 16 + 346 |
+| batch of c-testsuite, 220 files | 6 + 240 | 3 + 87 |
+| batch of Lua, 33 files | 6 + 297 | 4 + 60 |
+| batch of musl, 1,336 files | 6 + 1,031 | 6 + 175 |
+
+These are what `/proc/PID/smaps` says when a process that has compiled everything exits. Check that it has: a compile that stops with an
+error touches less.
+
+What keeps it that way:
+
+- **The engine's fields stand by how much of them a unit writes** (the comments in `WfEngine`). A new small field goes to the small ones,
+  never behind an array. The engine lies across the end of the 2 MiB, with the arrays that few units need outside.
+- **A table starts as large as nine in ten such files need,** and grows by half. Its columns move, so an address into one may not be kept
+  across anything that can add to the table; an entry's number stays valid.
+- **What two stages need at different times has one place:** the depths of braces and parentheses that of the tokens' lengths and raw kinds,
+  the interner's queues and `wf_build_elf`'s lists that of the micro-ops, a finished object that of the tile, `.rodata` the page into which
+  the first page of the file was read.
+- **What is rarely large starts small on the stack,** as the macro expander's buffers, and starts again where there is room for everything.
+- **The object stays where it starts** while its text surely fits. A micro-op may take nine bytes and mostly takes four, so the encoder goes
+  as far as there is room for nine each, and then looks again (`wf_encode_go_on_cold`).
+- **What doesn't fit goes on behind the engine,** and after 160 KiB there in huge pages (`wf_front_past_cold`).
+
+The same engine compiles the text again to find the place of an error (`wf_diag_compile`), so nothing here may assume that a process
+compiles one text once. `buster-opt` and the in-memory driver use the first two plans too, with a mapping in place of the static front.
+
+The other plans have the same order in huge pages: the stack, the engine and the hash tables of names in the front's first 2 MiB, then one
+region at the start of the header area with every other table, the tile and the raw tokens, and the headers' text behind it in the same huge
+page. A batch has the first 96 KiB of each object, a large one 160 KiB, at the end of these pages, which header text skips. The tables start with a
+little more than units of that kind use, and grow into the memory of the header text. A table that grows past 1 MiB gets room for 8 MiB at
+once: what it doesn't touch costs nothing in huge pages, and each copy takes new ones. In a batch a table doubles, and the headers' text never
+starts again in front of a table that grew (`vfs_floor`).
+**`-DBUSTER_WF_CHECK_TABLES=1`** (`wf_gates`' ASan+UBSan and MSan drivers have it) looks for the two mistakes that growing tables invite. Every table that
+can grow and the tile start as small as a small unit's and grow by a sixteenth, so that they move often. What they leave is overwritten, so a pointer that is
+kept across a move reads garbage. And 64 bytes behind each column may not be written: the process ends with the table's number if they were, at the
+table's next move or at the end of the unit. `values/nested_room.c` has a record whose members went past the end, over the types of the unit's arrays: room
+was asked for once for eight members, and one of them was a record whose own members were read only then. The texts and plans of macros and the signatures of
+functions keep their old place, as who holds one while others are made reads on there; nothing changes them.
+With `--wf-pipe` every table and the tile have their full size before the two threads start, and only the front end's thread takes memory
+there. These layouts work with ordinary pages when huge pages are unavailable.
 
 On the 9700X, cold paired `wf_bench --pair` after-itself ratios for head against base read
 0.986 on `<stdio.h>` + `main`, 0.970 on a 16.5 KiB included unit and 0.964 on a 49.5 KiB
@@ -172,11 +216,6 @@ about 2,100 cycles.
   exit (`wf_hdr_fd_done`), up to half its descriptor limit and 2,048, unless the limit is under 512: on top of the
   table below, c-testsuite's 220 units and 67 of musl's 0.9% fewer cycles each, a unit with `<stdio.h>` alone 1.7%,
   and RAD's `radbin_main.c`, `lnk.c` and `raddbg_main.c` 0.43 M, 0.34 M and 0.45 M fewer kernel cycles.
-- **First pages in one call.** A unit with an include maps the first page of each tile array and of the tables the
-  baked macros, the first declaration and the object are written to with one `process_madvise`
-  (`wf_map_ranges_cold`; `madvise` a range on kernels before 6.14), with the identifier and macro prefixes of #5059:
-  a unit with `<stdio.h>` alone 108 page faults to 59 and 2.6% fewer cycles, c-testsuite's 220 units 1.2%, 67 of
-  musl's 1.5%. The same list for a unit without an include (65 faults to 31) saved nothing and is not there.
 - **The object file.** It is written over what the file holds and cut with `ftruncate` only if the file was longer
   (one `fstat` asks): `ftruncate` to a file's own size still walks its pages. musl's 1,336-unit batch 2.2% fewer
   cycles (kernel 25.81 M to 23.29 M), Lua's batch 0.9%.
@@ -365,7 +404,7 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     one name stays, a unit that isn't there ends the batch at its place, and a manifest gives the same objects;
   - `spell` (#6326): `#` and `##` on every kind of constant, in units whose own strings differ in length, so that one written over a kept
     plan's text shows; one value in five spellings, and empty arguments. Each unit must spell its string as clang does. `ldstr` keeps
-    `1.2500L` as it is written;
+    `1.2500L` as it is written, and `wide` the prefix of a string that a header's macro makes (`L ## x`), which the recording has to copy with the text;
   - `paste` ([#6207](https://github.com/buster14a/buster/issues/6207)): macros' plans with a paste in a call's argument, taken over from
     the units before, whose names other units define otherwise;
   - `quals` ([#6008](https://github.com/buster14a/buster/issues/6008)): two headers in turn give the same names different qualifiers
