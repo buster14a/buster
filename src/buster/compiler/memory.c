@@ -450,7 +450,7 @@ static void wf_check_zone(const WfEngine* eng, const WfColumn* column, uint64_t 
         if (place[room * column->bytes + i] != BUSTER_WF_TABLE_MARK)
         {
             fprintf(stderr, "table %u: a column of %u bytes was written behind its %llu entries\n", (uint32_t)column->table, (uint32_t)column->bytes, (unsigned long long)room);
-            abort();
+            __builtin_trap(); // abort would be one of glibc's functions, which a static driver does without
         }
     }
 }
