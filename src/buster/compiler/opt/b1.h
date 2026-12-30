@@ -75,6 +75,7 @@ struct WfB1SinkScEntry
     uint32_t bb_rhs;
     uint32_t bb_end;
     uint32_t short_head; // the open edges of `&&` or `||` that decide it (wf_sink_edge)
+    uint32_t behind;     // the token behind a `&&` or `||`
     uint32_t cond_row;   // the branch of a `?:` between its arms, if it is the only one that leads there, or else UINT32_MAX
     uint32_t true_val_id;
     uint32_t true_wty;
@@ -215,7 +216,7 @@ struct WfB1SinkCtx
     uint32_t case_used;
     uint32_t i128_case_used;
     uint32_t expr_next_p;
-    bool no_constant; // an immediate of this statement came from an operator that no constant expression has, as in `(i, 0)`
+    uint32_t no_constant_to; // the end of the statement in which an immediate came from an operator that no constant expression has, as in `(i, 0)`, or 0 (wf_b1_no_constant)
     uint32_t loops; // those around the statement that is being lowered
     bool failed;
     WfB1LiveFrame* live_head;

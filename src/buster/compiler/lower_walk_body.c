@@ -166,9 +166,6 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         BUSTER_UNUSED(trace_on);
 #endif
 #endif
-#if BUSTER_WF_WALK_IR
-        sink->no_constant = false;
-#endif
         // One jump by the first token. Which kind of statement comes next is hard to predict, and a chain of tests got it wrong two or three times.
         const uint8_t k = kinds[p];
         switch (k)

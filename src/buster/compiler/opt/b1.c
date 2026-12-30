@@ -6002,7 +6002,7 @@ static inline bool wf_b1_cast_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
 static bool wf_b1_no_constant(const WfB1FnCtx* fc)
 {
     const WfB1SinkCtx* const sink = (const WfB1SinkCtx*)fc->eng->opt->b1_sink;
-    return sink != NULL && sink->no_constant;
+    return sink != NULL && sink->expr_next_p <= sink->no_constant_to; // no expression has ended behind that statement
 }
 
 // Whether V is the integer constant 0 for sure. One that was folded, as `2 * n` for a variable n known to be 0, may be no constant expression, and
