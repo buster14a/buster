@@ -83,10 +83,9 @@ static int wf_cc_main(int argc, char** argv)
     cfg.arch = WF_OPT_ARCH_X86_64;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
 
-    bool preamble_pool = true;
-    bool preamble_stats = false;
+    bool demand = true;
+    bool demand_stats = false;
     uint32_t tile_target = 0u;
-    bool hdr_compose = true;
 
     cli->tool = "buster-opt";
     for (int i = 1; i < argc; i += 1)
@@ -96,17 +95,13 @@ static int wf_cc_main(int argc, char** argv)
         {
             tile_target = (uint32_t)strtoul(argv[++i], NULL, 10);
         }
-        else if (strcmp(a, "--no-hdr-compose") == 0)
+        else if (strcmp(a, "--no-demand") == 0)
         {
-            hdr_compose = false;
+            demand = false;
         }
-        else if (strcmp(a, "--no-preamble-pool") == 0)
+        else if (strcmp(a, "--demand-stats") == 0)
         {
-            preamble_pool = false;
-        }
-        else if (strcmp(a, "--preamble-stats") == 0)
-        {
-            preamble_stats = true;
+            demand_stats = true;
         }
         else if ((strcmp(a, "--lanes") == 0 || strcmp(a, "--lane-cpus") == 0) && i + 1 < argc)
         {
@@ -151,7 +146,7 @@ static int wf_cc_main(int argc, char** argv)
         uint64_t single_sz = 0u;
         uint64_t single_pre_got = 0u;
         bool have_prebuf = false;
-        uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | (in_count > 1u ? BUSTER_WF_INIT_BATCH : 0u);
+        uint32_t init_flags = BUSTER_WF_INIT_ALREADY_ZERO | wf_batch_init_flags(in_count);
         if (in_count == 1u && !wf_path_is_special_input(in_files[0]))
         {
             single_fd = open(in_files[0], O_RDONLY);
@@ -236,7 +231,7 @@ static int wf_cc_main(int argc, char** argv)
                             memset(wf_opt_prebuf + 8192u, 0, BUSTER_WF_SRC_PAD);
                             if (single_sz < 1048576u && wf_opt_scan_unit_hint(wf_opt_prebuf, 8192u) == 2u)
                             {
-                                init_flags |= BUSTER_WF_INIT_UNITY;
+                                init_flags |= wf_unit_unity_flags(wf_opt_prebuf, 8192u);
                             }
                             if ((init_flags & BUSTER_WF_INIT_UNITY) == 0u)
                             {
@@ -254,7 +249,7 @@ static int wf_cc_main(int argc, char** argv)
                     const uint32_t hint = wf_opt_scan_unit_hint(wf_opt_prebuf, single_sz);
                     if (hint == 2u)
                     {
-                        init_flags |= BUSTER_WF_INIT_UNITY;
+                        init_flags |= wf_unit_unity_flags(wf_opt_prebuf, single_sz);
                     }
                     else if (cli->include_count == 0u && hint == 0u)
                     {
@@ -263,10 +258,6 @@ static int wf_cc_main(int argc, char** argv)
                     else
                     {
                         init_flags |= BUSTER_WF_INIT_MEDIUM_UNIT;
-                        if (single_sz >= 16384u)
-                        {
-                            init_flags |= BUSTER_WF_INIT_DENSE_TILE;
-                        }
                     }
                 }
             }
@@ -281,7 +272,6 @@ static int wf_cc_main(int argc, char** argv)
             }
             bool ready = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, init_flags);
             eng.batch_mode = in_count > 1u; // on which the optimizer's memory depends
-            eng.batch_large = in_count >= BUSTER_WF_BATCH_MIN_UNITS;
             ready = ready && wf_opt_init_cold(&eng, &wf_opt_ctx, &cfg);
             if (!ready)
             {
@@ -299,9 +289,7 @@ static int wf_cc_main(int argc, char** argv)
                 wf_opt_ctx.fell_back = cfg.record_path != NULL ? wf_opt_record_fell_back : NULL;
                 wf_cli_apply(cli, &eng);
                 eng.tile_target = tile_target;
-                eng.hdr_compose = hdr_compose;
-                // Disable -O0 preamble pool while opt capture is active so every batch unit builds complete side tables.
-                eng.pre_pool_off = !preamble_pool || (cfg.opt_level != WF_OPT_O0) || cfg.force_capture;
+                eng.demand_off = !demand;
 
                 char obuf[1024];
                 for (uint32_t fi = 0u; fi < in_count; fi += 1u)
@@ -331,7 +319,7 @@ static int wf_cc_main(int argc, char** argv)
                     }
                     else
                     {
-                        built = wf_compile_unit_pooled(&eng, in_files[fi], false);
+                        built = wf_compile_unit(&eng, in_files[fi], false);
                     }
                     if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, &eng, in_files[fi], dst_o)) ||
                         !wf_write_elf_file(&eng, dst_o) ||
@@ -363,9 +351,9 @@ static int wf_cc_main(int argc, char** argv)
                 }
                 if (!done)
                 {
-                    if (preamble_stats)
+                    if (demand_stats)
                     {
-                        wf_pre_pool_report(&eng, stderr);
+                        wf_dm_report_cold(eng.dm);
                     }
 #if __has_feature(address_sanitizer)
                     result = 0;

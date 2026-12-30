@@ -9,14 +9,15 @@
 //   changes --event push --workflow HEAD.yml [--output FILE]
 //   changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]
 //   changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]
-//   changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE
+//   changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE [--root DIR]
 //   changes --self-test [--root DIR]
 //
-// `--measured` is the merge queue's too (#6269, docs/structure.md, "The move"). A candidate that changes the restructuring's
-// map has to be the one that was measured: MESSAGE, the last commit's of its pull request, has a line `Measured-Base:` with
-// COMMIT, which the candidate starts from, a line `Measured-Tree:` with TREE, the candidate's, and a line `Measured-Receipt:`
-// with a commit of buster-performance and the record there, both of which go into FILE, for
-// src/buster/tools/ci/receipt.c. Any other candidate passes and leaves FILE empty.
+// `--measured` is the merge queue's too (#6269, docs/structure.md, "The move"). A candidate that moves code, by its map or by
+// a list of names that comes into force (src/buster/tools/ci/moves.h), has to be the one that was measured: MESSAGE, the last
+// commit's of its pull request, has a line `Measured-Base:` with COMMIT, which the candidate starts from, a line
+// `Measured-Tree:` with TREE, the candidate's, and a line `Measured-Receipt:` with a commit of buster-performance and the
+// record there, both of which go into FILE, for src/buster/tools/ci/receipt.c. Any other candidate passes and leaves FILE
+// empty.
 //
 // LIST holds the merge's changed paths, one a line (`git diff --no-renames --name-only HEAD^1 HEAD`); BASE.yml is the
 // base's workflow, empty where it has none; BASE, a directory holding the base's version of each changed file the base
@@ -69,14 +70,13 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include "moves.h"
 
 #define BUSTER_CHANGES_ARENA_BYTES (UINT64_C(1) << 32)
 #define BUSTER_CHANGES_PATH_BYTES 4096
 #define BUSTER_CHANGES_WORKFLOW ".github/workflows/9700x.yml"
 // The hosted correctness row that 9700x.yml's test job calls: its shards, and the build of a portable row's compiler.
 #define BUSTER_CHANGES_ROW_WORKFLOW ".github/workflows/hosted-correctness.yml"
-// What the tool that moves files works from: Mod 2, 4, 5 and 8 of docs/structure.md each change it.
-#define BUSTER_CHANGES_MAP "src/buster/tools/ci/restructure.map"
 #define BUSTER_CHANGES_ROW_WORKFLOW_USES "./" BUSTER_CHANGES_ROW_WORKFLOW
 // The test job's rows (the x86-64 rows are gone with the scalar host, #2924, and the hosted `native` plain row with
 // #5464): the vector row alone (#2033), whose sanitizer lists its configurations: the plain configuration on a pull
@@ -320,10 +320,10 @@ static const char* const changes_fixed_names[CHANGES_FIXED_COUNT] = {
 };
 
 // The paths whose change runs the CI glue fixtures on a pull request (#5464; 9700x.yml's job `glue`): the workflows,
-// the CI tools and their fixtures, the paired reader the job self-tests, the build's description, and the compiler
-// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c), and
-// build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
-#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
+// the CI tools and their fixtures, the hooks of Git and the agents, the paired reader the job self-tests, the build's description, and the compiler
+// sources the fixtures copy (bench-run.c's profile.c and profile_order.h, bench-request.c's import_benchmark.c, and the
+// base's modules that the tools include), and build-benchmarks.c's reader of the drivers' flags. A merge-queue candidate runs them whatever it changes.
+#define BUSTER_CHANGES_GLUE_PATHS "\\.github/.*|\\.githooks/.*|\\.claude/hooks/.*|\\.agents/(hooks|skills)/.*|src/buster/tools/ci/.*|src/tests/tools/ci/.*|src/samples/tools/.*|src/buster/tools/dev/performance/paired\\.c|build\\.sh|CMakeLists\\.txt|CMakePresets\\.json|cmake/.*|src/buster/(string|sha256|file|os|os_calls|base)\\.(c|h)|src/buster/tools/dev/(profile\\.c|profile_order\\.h|import_benchmark\\.c|driver_flags\\.h)"
 
 // The workflows a merge-queue candidate calls where they apply (#1430), by file stem: .github/workflows/NAME.yml, which
 // 9700x.yml's job auxiliary-NAME calls. Each runs on its own for a pull request that changes a path its
@@ -379,7 +379,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
         .name = "wavefront",
         .sources = "[a-z0-9_]*",
         // C's engine and optimizer without the C++ front end, its drivers, its tests and its tools.
-        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/os\\.h|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
+        .paths = "src/buster/compiler/([a-z0-9_]*|opt/.*)\\.(c|h)|src/buster/(os|cpu)\\.(c|h)|src/buster/app/(cc|cc_start|opt|cxx)\\.c|src/buster/app/(cc_glibc\\.allow|cc\\.(ld|layout|order)|drivers\\.flags)|src/tests/compiler/.*\\.(c|h)|src/buster/tools/dev/(bench|driver_flags|hot_functions|memtrace|opt_bench|pad|revisions|t3_trips)[a-z_]*\\.(c|h)",
     },
 };
 
@@ -978,12 +978,13 @@ static ChangesResult changes_decide(const ChangesInput* input)
         result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "tools/dev/((link|floors)_benchmark|floors_input)\\.c|linker/runtime_paths\\.h", "", files);
         result.fixed[CHANGES_FOREIGN] = changes_files_match(BUSTER_CHANGES_UNITS, "resolve_benchmark", "\\.c", files);
         result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
-        // The qualification's inputs: the readers and tools, the schema, and the pages the publisher reads at the
+        // The qualification's inputs: the readers and tools with the base's modules in them, the schema, and the pages the publisher reads at the
         // pull request's commit (src/buster/tools/dev/performance/publish.c); and its steps and harnesses' pin, which
         // are the workflow's `performance` job (#5464): any change to that job runs it.
         Text base_performance = changes_campaign_job(input->base_workflow, "performance");
         Text head_performance = changes_campaign_job(input->head_workflow, "performance");
         result.fixed[CHANGES_PERFORMANCE] = changes_files_match("", "src/buster/tools/dev/performance|docs/performance|web/perf", "/.*", files) ||
+                                            changes_files_match("src/buster/", "string|sha256|file|json|os|os_calls|base", "\\.(c|h)", files) ||
                                             !text_equal(base_performance, head_performance);
         // The steps of the workflow that the merge changes or adds, and the commands they run. A changed step gated on
         // an output runs, so that its own pull request runs what it changed.
@@ -1100,13 +1101,12 @@ static bool changes_is_receipt(Text receipt)
     return good;
 }
 
-// What is wrong with a candidate that changes the restructuring's map, or null: it has to start from the commit and to have the
-// tree that the evidence in its pull request is about, and that evidence has a receipt. MESSAGE names each once. RECEIPT gets
-// where the receipt is, or stays empty if none is needed.
-static const char* changes_unmeasured(const TextList* files, Text message, Text base, Text tree, Text* receipt)
+// What is wrong with a candidate that needs a receipt (moves.h), or null: it has to start from the commit and to have the tree that the evidence in its pull
+// request is about, and that evidence has a receipt. MESSAGE names each once. RECEIPT gets where the receipt is, or stays empty if none is needed.
+static const char* changes_unmeasured(bool needs, Text message, Text base, Text tree, Text* receipt)
 {
     const char* wrong = NULL;
-    if (list_contains(files, text_c(BUSTER_CHANGES_MAP)))
+    if (needs)
     {
         uint32_t bases = 0;
         uint32_t trees = 0;
@@ -1731,8 +1731,20 @@ static const ChangesFixture changes_fixtures[] = {
     },
     {
         .name = "src/buster/tools/dev/performance",
-        .files = "src/buster/tools/dev/performance/core.c",
+        .files = "src/buster/tools/dev/performance/schema.c",
         .outputs_true = "code performance",
+        .outputs_false = "baselines",
+    },
+    {
+        .name = "the readers' JSON",
+        .files = "src/buster/json.c",
+        .outputs_true = "code performance",
+        .outputs_false = "baselines glue",
+    },
+    {
+        .name = "what the readers and CI's tools include of the base",
+        .files = "src/buster/sha256.h",
+        .outputs_true = "code performance glue",
         .outputs_false = "baselines",
     },
     {
@@ -1746,6 +1758,24 @@ static const ChangesFixture changes_fixtures[] = {
         .name = "CI tools and their fixtures run the glue fixtures",
         .files = "src/buster/tools/ci/nightly.c src/tests/tools/ci/nightly-fixtures.c",
         .outputs_true = "code glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "the hook of Git runs the glue fixtures",
+        .files = ".githooks/commit-msg",
+        .outputs_true = "code glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "a hook of a session runs the glue fixtures",
+        .files = ".claude/hooks/join-tailnet.sh",
+        .outputs_true = "glue",
+        .outputs_false = "performance baselines foreign",
+    },
+    {
+        .name = "a script of a skill, which the hooks' fixtures read, runs the glue fixtures",
+        .files = ".agents/skills/agy-github-ops/scripts/api-post.sh",
+        .outputs_true = "glue",
         .outputs_false = "performance baselines foreign",
     },
     {
@@ -2454,7 +2484,16 @@ static void changes_test_workflow(ChangesTest* test, Text workflow, const char* 
             changes_expect(test, code_or_measure || auxiliary_data || selection_data || list_contains(&gates, all_gates.items[j]) || strstr(text_terminated(step->body), text_concat(text_concat(text_c("needs.changes.outputs."), all_gates.items[j]), text_c(" == 'false'")).data) != NULL, "a gate the matcher reads", step->name);
         }
         TextList names = { 0 };
-        changes_scan_names(step->body, "contains(env.MEASURE, ',", true, ",')", &names);
+        size_t line_offset = 0;
+        Text line;
+        while (text_next_line(step->body, &line_offset, &line))
+        {
+            // What the campaign's preparation asks of each case is data: changes_campaign_policy holds it to the condition of the case's step.
+            if (!text_starts_with(line, "          BUSTER_CAMPAIGN_CASE_c"))
+            {
+                changes_scan_names(line, "contains(env.MEASURE, ',", true, ",')", &names);
+            }
+        }
         TextList commands = { 0 };
         changes_step_commands(step->body, &commands);
         // A step finds its benchmarks by their command lines alone (changes_step_commands): one it ran through a
@@ -3012,15 +3051,36 @@ static Text changes_campaign_job(Text workflow, const char* name)
     return result;
 }
 
+// Whether each job's `name:` line is another one. The nightly's reader, which also reads each candidate's run in the merge queue, takes no run in
+// which two jobs have one name, and two skipped jobs have it by the same line (#6964 fell out of the queue over that).
+static bool changes_job_names_differ(Text workflow)
+{
+    TextList names = { 0 };
+    bool differ = true;
+    size_t offset = 0;
+    Text line;
+    while (text_next_line(workflow, &offset, &line))
+    {
+        if (text_starts_with(line, "    name: "))
+        {
+            differ = differ && !list_contains(&names, line);
+            list_append(&names, line);
+        }
+    }
+    return differ && names.count != 0;
+}
+
 static bool changes_campaign_policy(Text workflow, Text inventory)
 {
     const Text prepare = changes_campaign_job(workflow, "benchmark-prepare");
     const Text blocks = changes_campaign_job(workflow, "benchmark-blocks");
+    const Text sealed = changes_campaign_job(workflow, "idle-blocks");
     const Text aggregate = changes_campaign_job(workflow, "benchmarks");
     const char* preparation = text_terminated(prepare);
     const char* execution = text_terminated(blocks);
+    const char* idle = text_terminated(sealed);
     const char* coverage = text_terminated(aggregate);
-    bool valid = prepare.length != 0 && blocks.length != 0 && aggregate.length != 0;
+    bool valid = prepare.length != 0 && blocks.length != 0 && sealed.length != 0 && aggregate.length != 0;
     valid = valid && strstr(preparation, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
     valid = valid && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" prepare-tree\n") != NULL && strstr(preparation, "          \"$RUNNER_TEMP/campaign-worker\" save\n") != NULL;
     valid = valid && strstr(preparation, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
@@ -3031,7 +3091,19 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(preparation, "      BUSTER_CAMPAIGN_NATIVE_MODE: ${{ needs.evidence.outputs.native == 'run' && 'full' || needs.evidence.outputs.native }}\n") != NULL;
     valid = valid && strstr(preparation, "          if [ -n \"${BUSTER_BUNDLE_RUNTIME_DIGEST:-}\" ]; then\n              export BUSTER_PRODUCT=\"$BUSTER_BENCHMARK_BUILDS\"\n          fi\n") != NULL;
     valid = valid && strstr(execution, "    needs: [changes, evidence, benchmark-prepare]\n") != NULL;
-    valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n") != NULL;
+    valid = valid && strstr(execution, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}\n") != NULL;
+    // A skipped matrix job has its unexpanded name, which mustn't begin as a block's does: the nightly takes such a job for one that failed.
+    valid = valid && strstr(execution, "    name: ${{ matrix.name }}\n") != NULL && strstr(idle, "    name: ${{ matrix.idle_name }}\n") != NULL;
+    valid = valid && changes_job_names_differ(workflow);
+    // A block with nothing to measure: sealed by the preparation, handed on by a hosted job, and required by the collector as any other.
+    valid = valid && strstr(preparation, "      matrix: ${{ steps.campaign_save.outputs.matrix }}\n      idle: ${{ steps.campaign_save.outputs.idle }}\n") != NULL;
+    valid = valid && strstr(preparation, "        if: steps.campaign_save.outputs.idle != ''\n") != NULL;
+    valid = valid && strstr(idle, "    runs-on: ubuntu-26.04\n") != NULL;
+    valid = valid && strstr(idle, "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.idle != '' }}\n") != NULL;
+    valid = valid && strstr(idle, "      matrix: ${{ fromJSON(needs.benchmark-prepare.outputs.idle) }}\n") != NULL;
+    valid = valid && strstr(idle, "        run: test -s \"$RUNNER_TEMP/campaign-idle/$BLOCK/state/blocks/$BLOCK/complete.json\"\n") != NULL;
+    valid = valid && strstr(idle, "          name: campaign-block-${{ matrix.block }}-${{ github.run_attempt }}\n          path: ${{ runner.temp }}/campaign-idle/${{ matrix.block }}/\n") != NULL;
+    valid = valid && strstr(idle, "continue-on-error:") == NULL;
     valid = valid && strstr(execution, "      max-parallel: 1\n") != NULL && strstr(execution, "      fail-fast: false\n") != NULL;
     valid = valid && strstr(execution, "      matrix: ${{ fromJSON(needs.benchmark-prepare.outputs.matrix) }}\n") != NULL;
     valid = valid && strstr(execution, "    timeout-minutes: ${{ matrix.minutes }}\n") != NULL;
@@ -3046,7 +3118,9 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && strstr(execution, "              \"$RUNNER_TEMP/campaign-worker\" finish \"$BUSTER_CAMPAIGN_BLOCK\" \"$BUSTER_CAMPAIGN_OUTCOMES\"\n") != NULL;
     valid = valid && strstr(execution, "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n") != NULL;
     valid = valid && strstr(coverage, "    runs-on: ubuntu-26.04\n") != NULL;
-    valid = valid && strstr(coverage, "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n") != NULL;
+    valid = valid && strstr(coverage, "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks, idle-blocks]\n") != NULL;
+    valid = valid && strstr(coverage, "      BUSTER_CAMPAIGN_BLOCKS_RESULT: ${{ needs.benchmark-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.matrix == '' && 'success' || needs.benchmark-blocks.result }}\n") != NULL;
+    valid = valid && strstr(coverage, "      BUSTER_CAMPAIGN_IDLE_RESULT: ${{ needs.idle-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.idle == '' && 'success' || needs.idle-blocks.result }}\n") != NULL;
     valid = valid && strstr(coverage, "          pattern: campaign-*\n") != NULL;
     valid = valid && strstr(coverage, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-worker.c -o \"$RUNNER_TEMP/campaign-worker\"\n") != NULL;
     valid = valid && strstr(coverage, "          \"$RUNNER_TEMP/campaign-worker\" collect \"$RUNNER_TEMP/campaign-evidence\"\n") != NULL;
@@ -3095,7 +3169,7 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
     valid = valid && policy_job.length != 0 &&
             strstr(smoke, "      - name: Build the campaign step supervisor for PATH resolution\n") != NULL &&
             strstr(smoke, "          mkdir -p \"$RUNNER_TEMP/campaign-step-bin\"\n") != NULL &&
-            strstr(smoke, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
+            strstr(smoke, "          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/campaign-step.c -o \"$RUNNER_TEMP/campaign-step-bin/campaign-step\"\n") != NULL &&
             strstr(smoke, "          printf '%s\\n' \"$RUNNER_TEMP/campaign-step-bin\" >> \"$GITHUB_PATH\"\n") != NULL &&
             strstr(smoke, "      - name: Exercise the campaign step supervisor through a workflow shell\n") != NULL &&
             strstr(smoke, "        shell: campaign-step {0}\n") != NULL &&
@@ -3149,6 +3223,13 @@ static bool changes_campaign_policy(Text workflow, Text inventory)
             valid = valid && strstr(body, id) != NULL && strstr(body, guard) != NULL;
             valid = valid && strstr(body, "        shell: campaign-step {0}\n") != NULL;
             valid = valid && strstr(body, "        continue-on-error:") == NULL;
+            // The preparation asks whether the case has something to measure by the very condition of its step.
+            const char* const guard_at = strstr(body, guard);
+            const char* const condition = guard_at != NULL ? guard_at + strlen(guard) : "";
+            const char* const condition_end = strstr(condition, ") }}\n");
+            const Text asked = { .data = condition, .length = condition_end != NULL ? (size_t)(condition_end - condition) : 0 };
+            const Text question = text_concat(text_concat(text_c("          BUSTER_CAMPAIGN_CASE_"), fields[2]), text_c(": ${{ "));
+            valid = valid && asked.length != 0 && strstr(preparation, text_terminated(text_concat(text_concat(question, asked), text_c(" }}\n")))) != NULL;
         }
     }
     uint32_t assigned = 0;
@@ -3183,7 +3264,18 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "      fail-fast: false\n", "      fail-fast: true\n" },
         { "    timeout-minutes: ${{ matrix.minutes }}\n", "    timeout-minutes: 25\n" },
         { "          BOUND=$((JOB_MINUTES + 5))\n", "          BOUND=1\n" },
-        { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' }}\n", "    if: always()\n" },
+        { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.matrix != '' }}\n", "    if: always()\n" },
+        { "    if: ${{ !cancelled() && needs.benchmark-prepare.result == 'success' && needs.benchmark-prepare.outputs.idle != '' }}\n", "    if: always()\n" },
+        { "    name: ${{ matrix.name }}\n    needs: [changes", "    name: Native measurement block (${{ matrix.block }})\n    needs: [changes" },
+        { "    name: ${{ matrix.idle_name }}\n    needs: [benchmark-prepare]\n", "    name: Native measurement block (${{ matrix.block }})\n    needs: [benchmark-prepare]\n" },
+        { "    name: ${{ matrix.idle_name }}\n    needs: [benchmark-prepare]\n", "    name: ${{ matrix.name }}\n    needs: [benchmark-prepare]\n" },
+        { "    name: Native tests and benchmarks on Benchpress (Ryzen 7 9700X)\n", "    name: ${{ matrix.name }}\n" },
+        { "          BUSTER_CAMPAIGN_CASE_c020: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',import,') }}\n", "" },
+        { "          BUSTER_CAMPAIGN_CASE_c030: ${{ env.MEASURE == 'all' || contains(env.MEASURE, ',wavefront,') }}\n", "          BUSTER_CAMPAIGN_CASE_c030: ${{ contains(env.MEASURE, ',wavefront,') }}\n" },
+        { "matrix.block == 'object' && (needs.changes.outputs.foreign != 'false') }}\n", "matrix.block == 'object' && (env.MEASURE == 'all') }}\n" },
+        { "        run: test -s \"$RUNNER_TEMP/campaign-idle/$BLOCK/state/blocks/$BLOCK/complete.json\"\n", "        run: true\n" },
+        { "needs.idle-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.idle == '' && 'success'", "needs.idle-blocks.result == 'skipped' && 'success'" },
+        { "needs.benchmark-blocks.result == 'skipped' && needs.benchmark-prepare.outputs.matrix == '' && 'success'", "needs.benchmark-blocks.result == 'skipped' && 'success'" },
         { "steps.campaign_begin.outputs.run == 'true' && matrix.block == 'machine'", "matrix.block == 'machine'" },
         { "          BUSTER_CAMPAIGN_CASE: c013\n", "          BUSTER_CAMPAIGN_CASE: c020\n" },
         { "        id: c013\n", "        id: c013\n        continue-on-error: true\n" },
@@ -3194,7 +3286,7 @@ static void changes_test_campaign_policy(ChangesTest* test, Text workflow, const
         { "        timeout-minutes: 3\n        shell: campaign-step {0}\n        run: ./build/wf_gates --only gen\n", "        continue-on-error: true\n        shell: campaign-step {0}\n        run: ./build/wf_gates --only gen\n" },
         { "        id: campaign_finish\n        if: always()\n", "        id: campaign_finish\n        if: success()\n" },
         { "          if [ \"$BUSTER_CAMPAIGN_CHECKOUT\" = success ]; then\n", "          if true; then\n" },
-        { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n", "    needs: [changes, evidence, benchmark-prepare]\n" },
+        { "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks, idle-blocks]\n", "    needs: [changes, evidence, benchmark-prepare, benchmark-blocks]\n" },
         { "          pattern: campaign-*\n", "          pattern: campaign-*-${{ github.run_attempt }}\n" },
         { "          \"$RUNNER_TEMP/campaign-worker\" collect \"$RUNNER_TEMP/campaign-evidence\"\n", "          true\n" },
         { "          RECORD_HARDWARE_PROTOCOL: campaign\n", "          RECORD_HARDWARE_PROTOCOL: single\n" },
@@ -3263,13 +3355,14 @@ static bool changes_main_policy(Text workflow)
         { 5, "                  git -C \"$RUNNER_TEMP/performance\" merge-base --is-ancestor \"$record\" origin/main" },
         { 5, "                  \"$RUNNER_TEMP/receipt\" check \"$RUNNER_TEMP/performance/$path\" --base-commit \"$(git rev-parse HEAD^1)\" --base-tree \"$(git rev-parse 'HEAD^1^{tree}')\" --tree \"$(git rev-parse 'HEAD^{tree}')\"" },
         { 6, "        if: ${{ github.event_name == 'merge_group' }}" },
-        { 6, "          \"$RUNNER_TEMP/receipt\" queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\"" },
+        { 6, "          \"$RUNNER_TEMP/receipt\" queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\"" },
         { 5, "      auxiliary: ${{ steps.files.outputs.auxiliary }}" },
         { 6, "    if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}" },
         { 6, "    name: Integration qualification" },
         { 6, "      actions: read" },
         { 6, "        if: github.event_name == 'merge_group'" },
-        { 6, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o \"$RUNNER_TEMP/nightly-worker\"" },
+        { 6, "          sparse-checkout: ${{ github.event_name != 'merge_group' && '/src/buster/tools/ci/qualification.c' || '' }}" },
+        { 6, "          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o \"$RUNNER_TEMP/nightly-worker\"" },
         { 6, "          \"$RUNNER_TEMP/nightly-worker\" coverage \"$RUNNER_TEMP/coverage\"" },
         { 6, "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}" },
         { 6, "          AUXILIARY: ${{ needs.changes.outputs.auxiliary }}" },
@@ -3303,47 +3396,50 @@ static bool changes_main_policy(Text workflow)
         { 7, "    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.policy.result == 'success' && needs.changes.result == 'success' && contains(needs.changes.outputs.auxiliary, ',build,') }}" },
         { 7, "    needs: [changes, policy]" },
         { 7, "      actions: read" },
+        { 15, "    name: prepare-hosted-tools # the inventory's and the rerun's name for it" },
+        { 15, "    if: github.repository_id == '1421805693' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')" },
+        { 15, "    uses: ./.github/workflows/prepare-hosted-tools.yml" },
         { 4, "    needs: [changes, evidence]" },
-        { 4, "    if: ${{ !cancelled() && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
+        { 4, "    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
         { 4, "    uses: ./.github/workflows/prepare-hosted-tools.yml" },
-        { 1, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
+        { 1, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
         { 1, "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES },
-        { 1, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
-        { 1, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 1, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 1, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
         { 1, "      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}" },
         { 1, BUSTER_CHANGES_HOST_ARCHES },
         { 1, BUSTER_CHANGES_VECTOR_ROWS },
         { 1, "        optimization: [3]" },
         // The fuzz items draw AVX-512 runners (#2924): drawn.yml's `fuzz` row, whose two items fl1 and fw1 run the
         // linker and Wavefront fuzzers (changes_drawn_policy keeps them, and their fail-fast, in that file; #4616, #5468).
-        { 2, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
-        { 2, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 2, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
+        { 2, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
         { 2, "    uses: ./.github/workflows/drawn.yml" },
         { 2, "      row: fuzz" },
         { 2, "      actions: read" },
 
-        { 2, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
+        { 2, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}" },
         // The wavefront gates draw an AVX-512 runner too (#5466): drawn.yml's `wavefront` row, wherever the hosted rows
         // run (the test job's condition), with the preparation's wavefront bundle, which it asks for.
         { 13, "    name: Wavefront gates" },
-        { 13, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
-        { 13, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
+        { 13, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
+        { 13, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}" },
         { 13, "    uses: ./.github/workflows/drawn.yml" },
         { 13, "      row: wavefront" },
         { 13, "      actions: read" },
-        { 13, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
-        { 13, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
+        { 13, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 13, "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // Its MSan and TSan items (#5467) wherever the test job runs the sanitizer configurations: the same condition.
         { 13, "      configurations: ${{ (github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && 'wavefront' || 'wavefront memory thread' }}" },
         // Other hosts (#6270, #5672): hosts.yml runs the AVX2 (v3) wavefront gates on any ubuntu-26.04 runner without
         // drawing an AVX-512 machine, wherever the hosted rows and wavefront gates run but on pull requests: the merge
         // queue's candidate is the first to run them.
         { 14, "    name: Other hosts" },
-        { 14, "    needs: [changes, evidence, policy, prepare-hosted-tools]" },
-        { 14, "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}" },
+        { 14, "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]" },
+        { 14, "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}" },
         { 14, "    uses: ./.github/workflows/hosts.yml" },
-        { 14, "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}" },
-        { 14, "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
+        { 14, "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}" },
+        { 14, "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}" },
         // The gates of m1 and t1 and the campaign of fw1 for AVX2, under the wavefront job's condition for m1 and t1.
         { 14, "      items: ${{ needs.evidence.outputs.scope == 'plain' && '[\"v3-1\", \"v3-2\", \"v3-6\"]' || '[\"v3-1\", \"v3-2\", \"v3-3\", \"v3-4\", \"v3-5\", \"v3-6\"]' }}" },
         { 4, "      wavefront: true" },
@@ -3395,9 +3491,12 @@ static bool changes_main_policy(Text workflow)
             else if (section == 3 && indent == 2)
             {
                 job = text_equal_c(line, "  test:") ? 1 : text_equal_c(line, "  fuzz:") ? 2 : text_equal_c(line, "  prepare-hosted-tools:") ? 4 : text_equal_c(line, "  changes:") ? 5 : text_equal_c(line, "  qualification:") ? 6 : text_equal_c(line, "  auxiliary-build:") ? 7 : text_equal_c(line, "  analyze:") ? 11 : text_equal_c(line, "  performance:") ? 12 : 3;
-                job = text_equal_c(line, "  wavefront:") ? 13 : text_equal_c(line, "  hosts:") ? 14 : job;
+                job = text_equal_c(line, "  wavefront:") ? 13 : text_equal_c(line, "  hosts:") ? 14 : text_equal_c(line, "  prepare-early:") ? 15 : job;
             }
             const uint32_t current = section == 2 ? 0 : section == 3 ? job : 3;
+            // A pull request's and a candidate's preparation starts with the run: every gate waits for it, so a job in front of it is time
+            // that all of them take. The others' waits until the evidence job says that anything is needed.
+            valid = valid && !(current == 15 && text_starts_with(line, "    needs:"));
             for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
             {
                 seen[i] |= current == required[i].job && text_equal_c(line, required[i].line);
@@ -3517,44 +3616,62 @@ static void changes_test_measured(ChangesTest* test)
     static const char other[] = "76543210fedcba9876543210fedcba9876543210";
     static const struct
     {
-        const char* files;
+        bool needs;
         const char* message;
         const char* base;
         const char* tree;
         bool passes;
         const char* name;
     } cases[] = {
-        { "docs/a.md\n" BUSTER_CHANGES_MAP "\nsrc/b.c\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "the candidate that was measured" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a change of the map alone, as one that only renames, with its lines" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, other, BUSTER_CHANGES_TREE, false, "another base, with the same tree" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, other, false, "another tree" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_TREE, BUSTER_CHANGES_BASE, false, "base and tree swapped" },
-        { BUSTER_CHANGES_MAP "\n", "Rename functions\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a change that only renames, without the lines" },
-        { BUSTER_CHANGES_MAP "\n", "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "an empty message" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no base" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no tree" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two bases" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Tree: 76543210fedcba9876543210fedcba9876543210\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two trees" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: 0123456789ab\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a base that is cut short" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree:\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a tree without a value" },
-        { BUSTER_CHANGES_MAP "\n", " Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a line that is quoted" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: 0123\nMeasured-Tree: 89ab\n", "0123", "89ab", false, "hashes that are cut short on both sides" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no receipt" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Receipt: " BUSTER_CHANGES_RECORD "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two receipts" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: main docs/measurements/move\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt of a branch, which can change" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt without a record" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/../x\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt outside of the records" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/a;b\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a record whose name a shell reads" },
-        { "src/b.c\nsrc/buster/tools/ci/restructure.c\n", "Fix a bug\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that leaves the map alone" },
-        { "", "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that changes nothing" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "the candidate that was measured" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "one that only renames, with its lines" },
+        { true, BUSTER_CHANGES_BOTH, other, BUSTER_CHANGES_TREE, false, "another base, with the same tree" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, other, false, "another tree" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_TREE, BUSTER_CHANGES_BASE, false, "base and tree swapped" },
+        { true, "Rename functions\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a change that only renames, without the lines" },
+        { true, "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "an empty message" },
+        { true, "Measured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no base" },
+        { true, "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no tree" },
+        { true, BUSTER_CHANGES_BOTH "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two bases" },
+        { true, BUSTER_CHANGES_BOTH "Measured-Tree: 76543210fedcba9876543210fedcba9876543210\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two trees" },
+        { true, "Measured-Base: 0123456789ab\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a base that is cut short" },
+        { true, "Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree:\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a tree without a value" },
+        { true, " Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a line that is quoted" },
+        { true, "Measured-Base: 0123\nMeasured-Tree: 89ab\n", "0123", "89ab", false, "hashes that are cut short on both sides" },
+        { true, BUSTER_CHANGES_PAIR, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no receipt" },
+        { true, BUSTER_CHANGES_BOTH "Measured-Receipt: " BUSTER_CHANGES_RECORD "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two receipts" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: main docs/measurements/move\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt of a branch, which can change" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt without a record" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/../x\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt outside of the records" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/a;b\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a record whose name a shell reads" },
+        { false, "Fix a bug\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that moves nothing" },
+        { false, "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "one without a message" },
     };
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
-        const TextList files = text_lines(text_c(cases[i].files));
         Text receipt = { 0 };
-        const bool passes = changes_unmeasured(&files, text_c(cases[i].message), text_c(cases[i].base), text_c(cases[i].tree), &receipt) == NULL;
-        const bool needed = list_contains(&files, text_c(BUSTER_CHANGES_MAP));
-        changes_expect(test, passes == cases[i].passes && (!passes || text_equal(receipt, text_c(needed ? BUSTER_CHANGES_RECORD : ""))), "the queue's candidate against what was measured", text_c(cases[i].name));
+        const bool passes = changes_unmeasured(cases[i].needs, text_c(cases[i].message), text_c(cases[i].base), text_c(cases[i].tree), &receipt) == NULL;
+        changes_expect(test, passes == cases[i].passes && (!passes || text_equal(receipt, text_c(cases[i].needs ? BUSTER_CHANGES_RECORD : ""))), "the queue's candidate against what was measured", text_c(cases[i].name));
+    }
+    // Which candidates need a receipt. Without its lines each of these is refused, and with them it passes.
+    const char* const repository = moves_test_repository();
+    changes_expect(test, repository != NULL, "a repository for the cases of moves.h", (Text){ 0 });
+    changes_expect(test, moves_test_staged(), "where a list's line `staged` counts", (Text){ 0 });
+    for (uint32_t i = 0; i < BUSTER_MOVES_CASES && repository != NULL; i += 1)
+    {
+        const char* const files = moves_test_files(repository, &moves_cases[i]);
+        bool one = false;
+        const char* const need = files != NULL ? moves_test_need(repository, files, &one) : "its files can't be made";
+        Text receipt = { 0 };
+        const bool refused = changes_unmeasured(need != NULL, text_c("Move it\n"), text_c(BUSTER_CHANGES_BASE), text_c(BUSTER_CHANGES_TREE), &receipt) != NULL;
+        const bool passes = changes_unmeasured(need != NULL, text_c(BUSTER_CHANGES_BOTH), text_c(BUSTER_CHANGES_BASE), text_c(BUSTER_CHANGES_TREE), &receipt) == NULL;
+        changes_expect(test, moves_test_answer(&moves_cases[i], need) && one && refused == (moves_cases[i].need != NULL) && passes, "whether a candidate needs a receipt", text_c(moves_cases[i].what));
+    }
+    if (repository != NULL)
+    {
+        const char* const nowhere = moves_need(repository, "nowhere", NULL, "");
+        changes_expect(test, nowhere != NULL && strstr(nowhere, "the base's lists") != NULL, "a base that isn't there asks for a receipt", (Text){ 0 });
+        changes_expect(test, system(moves_text("rm -rf '%s'", repository)) == 0, "the repository of moves.h's cases goes", (Text){ 0 });
     }
 }
 
@@ -3587,7 +3704,8 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  changes:", "merge-base --is-ancestor \"$record\" origin/main", "merge-base --is-ancestor \"$record\" origin/main || true", "a receipt that isn't on main" },
         { "  changes:", "--base-tree \"$(git rev-parse 'HEAD^1^{tree}')\"", "--base-tree \"$(git rev-parse 'HEAD^2^{tree}')\"", "a receipt of another base" },
         { "  qualification:", "        if: ${{ github.event_name == 'merge_group' }}\n", "        if: false\n", "a candidate's steps unchecked" },
-        { "  qualification:", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\"", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" || true", "a candidate that skipped a step passes" },
+        { "  qualification:", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\"", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\" || true", "a candidate that skipped a step passes" },
+        { "  qualification:", "--files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\"", "--files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD)\"", "a candidate whose lists of names are compared with its own" },
         { "  changes:", "--base-commit \"$(git rev-parse HEAD^1)\"", "--base-commit \"$(git rev-parse HEAD^2^1)\"", "a measured base that isn't the candidate's" },
         { "  changes:", "--quiet --verify HEAD^2 || git rev-parse HEAD)", "--quiet --verify HEAD^1 || git rev-parse HEAD)", "the message of another commit" },
         { "  auxiliary-build:", "contains(needs.changes.outputs.auxiliary, ',build,')", "false", "an auxiliary workflow never called" },
@@ -3614,14 +3732,20 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  qualification:", "        if: github.event_name == 'merge_group'\n", "        if: false\n", "a candidate's coverage unchecked" },
         { "  qualification:", "          COVERAGE_RESULT: ${{ steps.coverage.outcome }}\n", "", "the aggregate ignores the candidate's coverage" },
         { "  qualification:", "      actions: read\n", "", "the coverage step can't read the run's jobs" },
+        { "  qualification:", "github.event_name != 'merge_group' && '/src/buster/tools/ci/qualification.c' || ''", "'/src/buster/tools/ci/qualification.c'", "a candidate's checks without the sources that they build" },
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: true", "main cancellation" },
         { "concurrency:", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: false", "lost PR cancellation" },
-        { "  test:", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "native reuse suppresses hosted tests" },
+        { "  test:", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && needs.evidence.result == 'success' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", "native reuse suppresses hosted tests" },
         { "  prepare-hosted-tools:", "needs.evidence.outputs.hosted == 'run'", "needs.evidence.outputs.hosted == 'reused'", "preparation excludes required hosted work" },
+        { "  prepare-hosted-tools:", " && needs.evidence.outputs.hosted == 'run'", "", "a run that reuses its rows prepares, and its native bundle waits for that" },
+        { "  prepare-early:", "    if: github.repository_id == '1421805693' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')", "    if: github.repository_id == '1421805693'", "an early preparation on every run" },
+        { "  prepare-early:", "(github.event_name == 'pull_request' || github.event_name == 'merge_group')", "github.event_name == 'pull_request'", "a candidate without its preparation" },
+        { "  prepare-early:", "    if: github.repository_id", "    needs: [changes]\n    if: github.repository_id", "every gate waits for the preparation behind the selector" },
+        { "  prepare-early:", "    name: prepare-hosted-tools #", "    name: prepare-early #", "the preparation under a name that the inventory doesn't know" },
         { "  prepare-hosted-tools:", "    uses: ./.github/workflows/prepare-hosted-tools.yml", "    uses: ./.github/workflows/absent.yml", "missing preparation implementation" },
-        { "  test:", "needs.prepare-hosted-tools.result == 'success' && ", "", "tests bypass preparation failure" },
-        { "  test:", "needs.prepare-hosted-tools.result == 'success'", "needs.prepare-hosted-tools.result != 'failure'", "tests accept skipped preparation" },
-        { "  test:", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "tests omit preparation dependency" },
+        { "  test:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "tests bypass preparation failure" },
+        { "  test:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success')", "needs.prepare-hosted-tools.result != 'failure'", "tests accept skipped preparation" },
+        { "  test:", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "tests omit preparation dependency" },
         { "  test:", "      fail-fast: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}", "      fail-fast: true", "main matrix fail-fast" },
         { "  test:", " || github.event_name == 'merge_group' }}", " }}", "a candidate's rows don't fail fast" },
         { "  test:", "((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success')", "(github.event_name != 'pull_request' || needs.policy.result == 'success')", "a candidate's tests don't wait for the policy job" },
@@ -3636,34 +3760,34 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  test:", "fromJSON((github.event_name == 'pull_request' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "fromJSON((github.event_name != 'schedule' || needs.evidence.outputs.scope == 'plain') && '[\"none\"]'", "push gets plain matrix" },
         { "  test:", "        optimization: [3]", "        optimization: [1]", "missing O3 optimization" },
         { "  test:", "    uses: " BUSTER_CHANGES_ROW_WORKFLOW_USES, "    uses: ./.github/workflows/absent.yml", "missing hosted row workflow" },
-        { "  test:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "rows without the verified preparation" },
-        { "  fuzz:", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "    if: ${{ !cancelled() && needs.prepare-hosted-tools.result == 'success' && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "native reuse suppresses fuzzing" },
-        { "  fuzz:", "needs.prepare-hosted-tools.result == 'success' && ", "", "fuzzing bypasses preparation failure" },
-        { "  fuzz:", "needs.prepare-hosted-tools.result == 'success'", "needs.prepare-hosted-tools.result != 'failure'", "fuzzing accepts skipped preparation" },
-        { "  fuzz:", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "fuzzing omits preparation dependency" },
+        { "  test:", "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "rows without the verified preparation" },
+        { "  fuzz:", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.scope == 'full' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "    if: ${{ !cancelled() && (needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && github.repository_id == '1421805693' && (github.event_name != 'merge_group' || needs.policy.result == 'success') && github.event_name != 'pull_request' && needs.evidence.result == 'success' && needs.evidence.outputs.hosted == 'run' && needs.evidence.outputs.hardware == 'admit' && (needs.changes.result == 'skipped' || (needs.changes.result == 'success' && needs.changes.outputs.code != 'false')) }}", "native reuse suppresses fuzzing" },
+        { "  fuzz:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "fuzzing bypasses preparation failure" },
+        { "  fuzz:", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success')", "needs.prepare-hosted-tools.result != 'failure'", "fuzzing accepts skipped preparation" },
+        { "  fuzz:", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "fuzzing omits preparation dependency" },
         { "  fuzz:", "      row: fuzz", "      row: regressions", "the fuzz campaigns replaced by another drawn job" },
         { "  fuzz:", "    uses: ./.github/workflows/drawn.yml", "    uses: ./.github/workflows/absent.yml", "missing fuzz workflow" },
-        { "  fuzz:", "      hosted-tools: ${{ needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "fuzzing without the verified preparation" },
+        { "  fuzz:", "      hosted-tools: ${{ needs.prepare-early.outputs.artifact-name || needs.prepare-hosted-tools.outputs.artifact-name }}", "      hosted-tools: ''", "fuzzing without the verified preparation" },
         { "  fuzz:", "      actions: read\n", "", "fuzz draws that can't read the run's jobs" },
         { "  auxiliary-build:", "      actions: read\n", "", "the build's regressions' draws that can't read the run's jobs" },
         { "\n  wavefront:\n", "      row: wavefront", "      row: fuzz", "the wavefront gates replaced by another drawn job" },
         { "\n  wavefront:\n", "    uses: ./.github/workflows/drawn.yml", "    uses: ./.github/workflows/absent.yml", "missing wavefront workflow" },
-        { "\n  wavefront:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "the wavefront gates bypass preparation failure" },
-        { "\n  wavefront:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "the wavefront gates omit the preparation dependency" },
+        { "\n  wavefront:\n", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "the wavefront gates bypass preparation failure" },
+        { "\n  wavefront:\n", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "the wavefront gates omit the preparation dependency" },
         { "\n  wavefront:\n", " && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.policy.result == 'success') }}", " && github.event_name != 'pull_request' }}", "a pull request skips the wavefront gates" },
-        { "\n  wavefront:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "the wavefront gates without their bundle" },
+        { "\n  wavefront:\n", "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "the wavefront gates without their bundle" },
         { "\n  wavefront:\n", "      actions: read\n", "", "wavefront draws that can't read the run's jobs" },
         { "\n  wavefront:\n", "&& 'wavefront' || 'wavefront memory thread' }}", "&& 'wavefront' || 'wavefront' }}", "a merge-queue candidate without the wavefront sanitizer items" },
         { "  prepare-hosted-tools:", "      wavefront: true", "      wavefront: false", "the preparation without the wavefront bundle" },
         { "  qualification:", "test, wavefront, hosts, fuzz", "test, hosts, fuzz", "the aggregate does not await the wavefront gates" },
         { "  qualification:", "          WAVEFRONT_RESULT: ${{ needs.wavefront.result }}\n", "", "the aggregate ignores the wavefront gates" },
         { "\n  hosts:\n", "    uses: ./.github/workflows/hosts.yml", "    uses: ./.github/workflows/absent.yml", "missing other hosts workflow" },
-        { "\n  hosts:\n", "needs.prepare-hosted-tools.result == 'success' && ", "", "other hosts bypass preparation failure" },
-        { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
+        { "\n  hosts:\n", "(needs.prepare-early.result == 'success' || needs.prepare-hosted-tools.result == 'success') && ", "", "other hosts bypass preparation failure" },
+        { "\n  hosts:\n", "    needs: [changes, evidence, policy, prepare-early, prepare-hosted-tools]", "    needs: [changes, evidence, policy]", "other hosts omit the preparation dependency" },
         { "\n  hosts:\n", " && github.event_name != 'pull_request' && ", " && ", "a pull request waits for other hosts" },
         { "\n  hosts:\n", " && github.event_name != 'pull_request' && ", " && github.event_name != 'merge_group' && ", "a merge-queue candidate skips other hosts" },
         { "\n  hosts:\n", " && (github.event_name != 'merge_group' || needs.policy.result == 'success') }}", " }}", "a merge-queue candidate's other hosts bypass the policy" },
-        { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
+        { "\n  hosts:\n", "      wavefront-inputs: ${{ needs.prepare-early.outputs.wavefront-artifact-name || needs.prepare-hosted-tools.outputs.wavefront-artifact-name }}", "      wavefront-inputs: ''", "other hosts without their bundle" },
         { "\n  hosts:\n", ", \"v3-3\", \"v3-4\", \"v3-5\", \"v3-6\"]' }}", ", \"v3-6\"]' }}", "a merge-queue candidate without the AVX2 sanitizer items" },
         { "\n  hosts:\n", ", \"v3-5\", \"v3-6\"]' }}", ", \"v3-6\"]' }}", "a merge-queue candidate without the AVX2 fuzzer" },
         { "\n  hosts:\n", "needs.evidence.outputs.scope == 'plain' && '[\"v3-1\"", "true && '[\"v3-1\"", "the AVX2 sanitizer items never run" },
@@ -3720,7 +3844,7 @@ static bool changes_row_policy(Text row)
         { 2, "          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/feedback.c -o \"$RUNNER_TEMP/feedback\"" },
         { 2, "          \"$RUNNER_TEMP/feedback\" build \"$RUNNER_TEMP/feedback-build\"" },
         { 2, "        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'" },
-        { 2, "            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"" },
+        { 2, "            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"" },
         { 2, "            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"" },
         { 2, "          name: ${{ steps.product.outputs.name }}" },
         { 2, "          DIGEST: ${{ steps.product.outputs.digest }}" },
@@ -3776,7 +3900,7 @@ static void changes_test_row_policy(ChangesTest* test, Text row)
         { "  draw-1:", "    if: ${{ !cancelled() }}", "    if: ${{ always() }}", "draws after a cancellation" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: false", "native rows unbuilt" },
         { "  draw-1:", "        if: env.BUSTER_SHARD != '' && (inputs.host_arch == 'native' || env.BUSTER_VECTOR_BUILDER == '1')", "        if: env.BUSTER_SHARD != '' && inputs.host_arch != 'x86-64'", "every vector item builds its own" },
-        { "  draw-1:", "          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n", "          script: |\n            true\n", "a vector item that doesn't wait for its product" },
+        { "  draw-1:", "          script: |\n            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n", "          script: |\n            true\n", "a vector item that doesn't wait for its product" },
         { "  draw-1:", "        uses: ./.github/actions/vector-runtime\n        env:\n          GH_TOKEN:", "        uses: ./unrelated-action\n        env:\n          GH_TOKEN:", "a vector product wait without the artifact runtime" },
         { "  draw-1:", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: ./.github/actions/download-artifact-retry\n", "      - name: Download the vector configuration's product\n        if: env.BUSTER_SHARD != '' && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER != '1'\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n", "an unretried vector product download" },
         { "  draw-1:", "          DIGEST: ${{ steps.product.outputs.digest }}", "          DIGEST: ''", "an unchecked vector digest" },
@@ -3991,7 +4115,7 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
 {
     static const char* const required[] = {
         "\n      - name: Fetch the vector draw's script from this commit\n        uses: actions/checkout@",
-        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: |\n          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n          \"$RUNNER_TEMP/vector-draw-bin\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
+        "\n      - name: Probe this runner's CPU for the explicit vector target\n        id: probe\n        run: |\n          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n          \"$RUNNER_TEMP/vector-draw-bin\" probe \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\"\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-probe-${{ env.BUSTER_DRAW_LEVEL }}-${{ env.BUSTER_DRAW_CANDIDATE }}-${{ steps.probe.outputs.verdict == 'qualified' && format('yes{0}', steps.probe.outputs.speed) || 'no' }}\n",
         "\n      - name: Take the vector item the draw assigns, or end as a redraw\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n",
         "\n            \"$RUNNER_TEMP/vector-draw-bin\" take \"$BUSTER_DRAW_LEVEL\" \"$BUSTER_DRAW_CANDIDATE\" \"$VERDICT\" \"$RUNNER_TEMP/vector-draw/record\"\n",
@@ -4004,7 +4128,7 @@ static bool changes_draw_scaffold(const char* text, const char* anchor, const ch
         "\n    steps: &collect-steps\n",
         "\n    needs: [draw-1, collect-1, draw-2, collect-2, draw-3, collect-3, draw-4, collect-4]\n    if: ${{ !cancelled() }}\n",
         "\n      BUSTER_DRAW_NEXT: '0'\n    steps: *collect-steps\n",
-        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" settle\n",
+        "\n      - name: Wait until the run's listing names the request ledgers the verdict requires\n        uses: ./.vector-draw-script/.github/actions/vector-runtime\n        with:\n          script: |\n            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" settle\n",
     };
     bool valid = true;
     for (uint32_t i = 0; i < sizeof(required) / sizeof(required[0]); i += 1)
@@ -4155,7 +4279,7 @@ static bool changes_vector_policy(Text row, Text host_isa, Text settings, Text p
         "\n          case \" $BUSTER_VECTOR_CONFIGURATIONS \" in\n              *\" $BUSTER_SANITIZER \"*) ;;\n",
         "\n          test \"${BUSTER_VECTOR_ITEM:0:1}\" = \"${BUSTER_SANITIZER:0:1}\"\n          test \"${BUSTER_VECTOR_ITEM:1}\" = \"$BUSTER_SHARD\"\n",
         changes_vector_product_wait,
-        "\n          script: |\n            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n",
+        "\n          script: |\n            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o \"$RUNNER_TEMP/vector-draw-bin\"\n            \"$RUNNER_TEMP/vector-draw-bin\" product \"$BUSTER_SANITIZER\"\n",
         "\n      - name: Record that the vector builder has finished publishing\n        if: ${{ always() && inputs.host_arch == 'vector' && env.BUSTER_VECTOR_BUILDER == '1' && env.BUSTER_VECTOR_SHARDS != '1' }}\n",
         "\n          name: ${{ steps.probe.outputs.prefix }}-builder-${{ env.BUSTER_SANITIZER }}-ended\n          path: ${{ runner.temp }}/vector-draw/record\n          overwrite: false\n",
         "\n          if [ \"$path\" != vector ]; then\n",
@@ -4818,6 +4942,35 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
     }
 }
 
+// The workflows whose jobs a pull request or a candidate waits for. In 19 of 228 runs in December 2026 a checkout took 30 to 508 s, because one
+// connection of git's stalled. With these limits git ends such a fetch, and actions/checkout fetches again, up to three times.
+static const char* const changes_waited_workflows[] = { "9700x", "build", "drawn", "hosted-correctness", "hosts", "prepare-hosted-tools" };
+
+static bool changes_fetch_policy(Text workflow)
+{
+    const char* const text = workflow.data;
+    const char* const start = strstr(text, "\nenv:\n");
+    const char* const jobs = strstr(text, "\njobs:\n");
+    const char* const limit = strstr(text, "\n  GIT_HTTP_LOW_SPEED_LIMIT: '200000'\n  GIT_HTTP_LOW_SPEED_TIME: '10'\n");
+    // Both are there once: a job or step that sets one again would hide it.
+    return start != NULL && jobs != NULL && limit != NULL && start < limit && limit < jobs && changes_count(text, "GIT_HTTP_LOW_SPEED_") == 2;
+}
+
+static void changes_test_fetch_policy(ChangesTest* test, const char* root)
+{
+    for (uint32_t i = 0; i < sizeof(changes_waited_workflows) / sizeof(changes_waited_workflows[0]); i += 1)
+    {
+        char path[128];
+        snprintf(path, sizeof(path), ".github/workflows/%s.yml", changes_waited_workflows[i]);
+        Text workflow;
+        const bool readable = read_file(path_join(root, text_c(path)), &workflow);
+        changes_expect(test, readable && changes_fetch_policy(workflow), "a stalled fetch ends and is repeated", text_c(path));
+        bool found = false;
+        const Text changed = readable ? changes_mutant(workflow, "\nenv:\n", "  GIT_HTTP_LOW_SPEED_TIME: '10'\n", "", &found) : (Text){ 0 };
+        changes_expect(test, found && !changes_fetch_policy(changed), "the fetch policy rejects a workflow whose fetches can hang", text_c(path));
+    }
+}
+
 // Other hosts (.github/workflows/hosts.yml, #6270, #5672): Linux x86-64 AVX2 (v3) wavefront gates on any ubuntu-26.04
 // runner without drawing an AVX-512 machine. Three items (v3-1, v3-2 and v3-6) split wf_gates' fifteen gates between them,
 // linked with clang until Host 2 brings buster-ld to v3, and v3-1 also runs wf_host_isa_test's audit, guard pages and
@@ -5013,6 +5166,7 @@ static int changes_self_test(const char* root)
     {
         changes_test_hosts_policy(&test, hosts);
     }
+    changes_test_fetch_policy(&test, root);
     changes_test_split(&test);
     changes_test_measured(&test);
     if (readable && row_readable)
@@ -5063,7 +5217,7 @@ static const char* changes_usage =
     "       changes --event push --workflow HEAD.yml [--output FILE]\n"
     "       changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]\n"
     "       changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]\n"
-    "       changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE\n"
+    "       changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE [--root DIR]\n"
     "       changes --self-test [--root DIR]\n";
 
 int main(int argc, char** argv)
@@ -5166,15 +5320,15 @@ int main(int argc, char** argv)
         Text list;
         Text message;
         const bool read = read_file(files, &list) && read_file(measured, &message);
-        const TextList changed = read ? text_lines(list) : (TextList){ 0 };
         Text record = { 0 };
-        const char* wrong = read ? changes_unmeasured(&changed, message, text_c(base_commit), text_c(tree), &record) : strerror(errno);
+        const char* const need = read ? moves_need(root, base_commit, NULL, text_terminated(list)) : NULL;
+        const char* wrong = read ? changes_unmeasured(need != NULL, message, text_c(base_commit), text_c(tree), &record) : strerror(errno);
         FILE* const file = fopen(receipt, "w");
         const bool written = file != NULL && fprintf(file, "%.*s%s", (int)record.length, record.length != 0 ? record.data : "", record.length != 0 ? "\n" : "") >= 0;
         wrong = (file == NULL || fclose(file) != 0 || !written) && wrong == NULL ? "where its receipt is can't be written down" : wrong;
         if (wrong != NULL)
         {
-            fprintf(stderr, "::error::changes: this candidate changes %s, and %s (docs/structure.md, \"The move\"). It starts from %s and has the tree %s.\n", BUSTER_CHANGES_MAP, wrong, base_commit, tree);
+            fprintf(stderr, "::error::changes: this candidate has to show that it only moves code, because %s. But %s (docs/commands/receipt.md). It starts from %s and has the tree %s.\n", need != NULL ? need : "of nothing that can be read", wrong, base_commit, tree);
         }
         status = wrong != NULL ? 1 : 0;
     }

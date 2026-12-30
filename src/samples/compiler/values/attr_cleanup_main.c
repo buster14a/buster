@@ -127,6 +127,13 @@ AcV16 ac_ret_v16(int n);
 int ac_check_v32(int n);
 int ac_check_v64(int n);
 int ac_ret_var_cleanup(int n);
+int ac_for_init(int n);
+int ac_for_leading_attr(int n);
+int ac_for_exit(int mode);
+int ac_for_nested_se(int mode);
+int ac_se_values(int n);
+int ac_se_jumps(int mode);
+int ac_computed_goto(int k);
 
 static void dump(const char* what, long v)
 {
@@ -214,5 +221,22 @@ int main(void)
     dump("v32", ac_check_v32(3));
     dump("v64", ac_check_v64(3));
     dump("var_cleanup", ac_ret_var_cleanup(4));
+    dump("for_init0", ac_for_init(0));
+    dump("for_init3", ac_for_init(3));
+    dump("for_lead", ac_for_leading_attr(3));
+    dump("for_exit0", ac_for_exit(0));
+    dump("for_exit1", ac_for_exit(1));
+    dump("for_exit2", ac_for_exit(2));
+    dump("for_se0", ac_for_nested_se(0));
+    dump("for_se1", ac_for_nested_se(1));
+    dump("for_se2", ac_for_nested_se(2));
+    dump("for_se3", ac_for_nested_se(3));
+    dump("se_values", ac_se_values(3));
+    dump("se_jumps0", ac_se_jumps(0));
+    dump("se_jumps1", ac_se_jumps(1));
+    dump("se_jumps2", ac_se_jumps(2));
+    dump("se_jumps3", ac_se_jumps(3));
+    dump("cgoto0", ac_computed_goto(0));
+    dump("cgoto1", ac_computed_goto(1));
     return 0;
 }
