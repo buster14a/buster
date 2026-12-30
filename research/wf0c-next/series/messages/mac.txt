@@ -46,6 +46,8 @@ The expansion differs from main's in these cases, and clang agrees with it:
   argument had used stayed hidden in calls made of its pieces.
 - In `x ## NAME` with an empty `x`, a NAME that comes out of its own macro
   isn't replaced again.
+- Behind what a call or a `##` leaves, a macro is replaced only after the end
+  of the call that it may stand in is found.
 
 If one call has several mistakes, another one may be reported first.
 
@@ -53,15 +55,15 @@ Fixtures: values/pp_order.c and values/pp_replaced.c for these,
 values/pp_read_again.c for texts that are read again,
 values/pp_called_results.c for what is called behind a call's result,
 values/pp_hidden_time.c, values/pp_empty_operand.c and
-values/pp_waiting_operand.c for what is hidden, values/pp_made_names.c for
-names that `##` makes and that decide what a plan is, values/pp_tmpl.c for
-plans, values/pp_grow.c for a table of names that grows while macros are read,
-and four pairs in diag/clauses.txt. 100,000 random programs of macros were
-compared with main's compiler, clang and gcc: where the results differ and
-there is a right one, this is never the wrong side alone. 340,000 more were
-compared with a state that still had main's plan compiler beside the new one:
-25 give other tokens, which are clang's, and 74 that are refused in any case
-name another mistake.
+values/pp_waiting_operand.c for what is hidden, values/pp_moved_ends.c for
+calls that end behind a macro, values/pp_made_names.c for names that `##` makes
+and that decide what a plan is, values/pp_tmpl.c for plans, values/pp_grow.c
+for a table of names that grows while macros are read, and four pairs in
+diag/clauses.txt. 100,000 random programs of macros were compared with main's
+compiler, clang and gcc: where the results differ and there is a right one,
+this is never the wrong side alone. 340,000 more were compared with a state
+that still had main's plan compiler beside the new one: 25 give other tokens,
+which are clang's, and 74 that are refused in any case name another mistake.
 
 Tuning run `h16` on the 9700X, with the commit before and when the old plan
 compiler still got what is rare: Lua's batch 1.118, a Lua file alone 1.046,

@@ -1031,10 +1031,10 @@ src/buster/compiler/lower.c	decl:wf_ov_is_named_cold	decl=head
 src/buster/compiler/lower.c	decl:wf_ov_read_trailing_meta_cold	decl=head
 src/buster/compiler/lower.c	decl:wf_parse_fnptr_type_cold	walk=head
 src/buster/compiler/lower.c	decl:wf_parse_type_name_cold	walk=head
+src/buster/compiler/lower.c	decl:wf_read_attr_cold	low=head
 src/buster/compiler/lower.c	decl:wf_read_type_name_cold	walk=head
 src/buster/compiler/lower.c	decl:wf_sc_push_known_cold	walk=head
 src/buster/compiler/lower.c	decl:wf_sc_reduce_known_cold	walk=head
-src/buster/compiler/lower.c	decl:wf_skip_attr_cold	walk=head
 src/buster/compiler/lower.c	decl:wf_stmt_end_rare	walk=head
 src/buster/compiler/lower.c	decl:wf_unescape_adj_str_cold	walk=head
 src/buster/compiler/lower.c	def:wf_addr_name_cold	low=head
@@ -1083,6 +1083,7 @@ src/buster/compiler/lower.c	def:wf_check_half_float_fn_cold	half=head
 src/buster/compiler/lower.c	def:wf_check_half_float_fn_slow_cold	half=head
 src/buster/compiler/lower.c	def:wf_check_half_float_slow_cold	half=head
 src/buster/compiler/lower.c	def:wf_check_object_type_cold	walk=head
+src/buster/compiler/lower.c	def:wf_check_record_value	walk=head
 src/buster/compiler/lower.c	def:wf_check_strs_cold	walk=head
 src/buster/compiler/lower.c	def:wf_check_unknown_builtin_cold	walk=head
 src/buster/compiler/lower.c	def:wf_close_brace_slow_cold	walk=head
@@ -1253,10 +1254,10 @@ src/buster/compiler/lower.c	def:wf_plain_members_warm	decl=head
 src/buster/compiler/lower.c	def:wf_postfix_eval_idx_expr_cold	walk=head
 src/buster/compiler/lower.c	def:wf_ptr_stride_warm	walk=gone
 src/buster/compiler/lower.c	def:wf_read_body_here_cold	decl=head
+src/buster/compiler/lower.c	def:wf_read_declarator_attrs	low=head
 src/buster/compiler/lower.c	def:wf_record_param_aligns_cold	io=head
 src/buster/compiler/lower.c	def:wf_scan_addr_names_warm	low=bridge decl=head
 src/buster/compiler/lower.c	def:wf_scan_addr_taken	low=bridge decl=head
-src/buster/compiler/lower.c	def:wf_skip_declarator_attrs	walk=head
 src/buster/compiler/lower.c	def:wf_slice_cursor	mem=head
 src/buster/compiler/lower.c	def:wf_slice_switch_cold	mem=head
 src/buster/compiler/lower.c	def:wf_spill_vtop_cold	walk=bridge low=head
@@ -1371,9 +1372,9 @@ src/buster/compiler/lower_c17.c	def:wf_ident_has_def_cold	low=head
 src/buster/compiler/lower_c17.c	def:wf_intern_cstr_undef_sym_cold	name=head
 src/buster/compiler/lower_c17.c	def:wf_make_array_type_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_offsetof_walk_cold	walk=head
+src/buster/compiler/lower_c17.c	def:wf_read_attr_cold	low=head
 src/buster/compiler/lower_c17.c	def:wf_read_type_name_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_register_fn_sig_cold	mem=bridge walk=head
-src/buster/compiler/lower_c17.c	def:wf_skip_attr_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_ty_fnptr_fn_bind_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_ty_fnptr_from_params_cold	mem=bridge walk=head
 src/buster/compiler/lower_c17.c	def:wf_ty_fnptr_sig_cold	mem=bridge walk=head
@@ -1528,6 +1529,7 @@ src/buster/compiler/opt/b1.c	def:wf_b1_emit_member	mem=head
 src/buster/compiler/opt/b1.c	def:wf_b1_emit_member_slow_cold	mem=head
 src/buster/compiler/opt/b1.c	def:wf_b1_fn_ctx_begin	name=head
 src/buster/compiler/opt/b1.c	def:wf_b1_mod_ctx_init	name=head
+src/buster/compiler/opt/b1_c17.c	def:wf_b1d_eval_ident_fast	half=head
 src/buster/compiler/opt/capture.c	def:wf_opt_begin_unit_cold	name=head
 src/buster/compiler/opt/codegen.c	def:wf_opt_codegen_append	mem=head
 src/buster/compiler/os_names.h	define:pthread_mutex_lock	name=head
@@ -2287,6 +2289,8 @@ src/samples/compiler/values/pp_late.c	file	late=head
 src/samples/compiler/values/pp_late_main.c	file	late=head
 src/samples/compiler/values/pp_made_names.c	file	mac=head
 src/samples/compiler/values/pp_made_names_main.c	file	mac=head
+src/samples/compiler/values/pp_moved_ends.c	file	mac=head
+src/samples/compiler/values/pp_moved_ends_main.c	file	mac=head
 src/samples/compiler/values/pp_open_call.c	file	mac=head
 src/samples/compiler/values/pp_open_call_main.c	file	mac=head
 src/samples/compiler/values/pp_order.c	file	mac=head

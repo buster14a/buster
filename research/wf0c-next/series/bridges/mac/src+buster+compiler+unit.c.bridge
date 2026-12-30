@@ -396,7 +396,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
     wf_reset_dead_code(eng);
-    eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
     eng->decl_alias_target_id = 0u;
@@ -419,6 +418,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
+    eng->lane_checks = 0u; // an expression that isn't a whole statement, as in a `return`, leaves its marks
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;

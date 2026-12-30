@@ -1067,6 +1067,8 @@ static WfVal wf_emit_binop_slow(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rh
 }
 @@@@ def:wf_emit_call_arg_coerce_cold
 
+// The argument AV of a direct call in AREG, where its type isn't a plain integer or pointer. It is number ARG_IDX of the signature SIG_IDX,
+// which has the number of a plain signature's parameters in its upper half. Without a prototype any type is right.
 BUSTER_WF_COLD_OZ
 static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t arg_idx, uint32_t sig_idx, uint32_t p64_mask, uint8_t areg)
 {
@@ -1086,11 +1088,14 @@ static void wf_emit_call_arg_coerce_cold(WfEngine* eng, WfVal av, uint32_t arg_i
     const uint32_t pty_sig = has_sig_p ? wf_param_word_type(eng, pword) : 0u;
     const bool p_is_64 = (arg_idx < 6u) ? (((p64_mask >> arg_idx) & 1u) != 0u) : (has_sig_p && wf_ty_size_log2(pty_sig) == 3u);
     const bool need_widen = p_is_64 && wf_ty_size_log2(aty) < 3u;
-    if (BUSTER_UNLIKELY(need_widen || wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) || wf_ty_is_i128(aty) ||
-                        ((aty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID)))
+    const bool is_complex = has_sig_p && wf_ty_is_complex(eng, aty);
+    if (has_sig_p && wf_ty_is_uncastable_record(eng, aty) && wf_checks_on(eng))
     {
-        const uint32_t pty = has_sig_p ? pty_sig : wf_ty_scalar(need_widen ? 3u : 2u, false);
-        av = wf_emit_cast_cold(eng, av, pty, areg);
+        wf_fail_cold(eng, BUSTER_WF_ARG_ERROR);
+    }
+    if (BUSTER_UNLIKELY(need_widen || is_complex || wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) || wf_ty_is_i128(aty) || wf_arith_void(aty)))
+    {
+        av = wf_emit_cast_cold(eng, av, has_sig_p ? pty_sig : wf_ty_scalar(need_widen ? 3u : 2u, false), areg);
     }
     wf_emit_load_lval(eng, av, areg);
 }
@@ -1115,7 +1120,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
     {
         if (!wf_ty_is_float128(wf_val_type(rv)))
         {
-            rv = wf_emit_ldouble_cast_cold(eng, rv, fty, WF_REG_RAX);
+            rv = wf_emit_cast_cold(eng, rv, fty, WF_REG_RAX);
         }
         wf_emit_f128_load_xmm_cold(eng, 0u, rv); // binary128 returns in xmm0
     }
@@ -1123,7 +1128,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
     {
         if (!wf_ty_ldouble_same(wf_val_type(rv), fty))
         {
-            rv = wf_emit_ldouble_cast_cold(eng, rv, fty, WF_REG_RAX);
+            rv = wf_emit_cast_cold(eng, rv, fty, WF_REG_RAX);
         }
         const uint8_t sbase = wf_val_is_stack(rv) ? WF_REG_RBP : wf_val_reg(rv);
         wf_emit_x87_mem_cold(eng, 0xDBu, 5u, sbase, wf_val_disp(rv)); // fldt -> st(0)
@@ -1134,7 +1139,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
         {
             if (!wf_ty_is_i128(wf_val_type(rv)))
             {
-                rv = wf_emit_i128_cast_cold(eng, rv, fty, WF_REG_RAX);
+                rv = wf_emit_cast_cold(eng, rv, fty, WF_REG_RAX);
             }
             const uint8_t sbase = wf_val_is_stack(rv) ? WF_REG_RBP : wf_val_reg(rv);
             const int32_t sdisp = wf_val_disp(rv);
@@ -1158,7 +1163,7 @@ static void wf_emit_return_special_cold(WfEngine* eng, WfVal rv, uint32_t fty)
                 {
                     rv = wf_emit_cast_cold(eng, rv, fty, WF_REG_RAX);
                 }
-                else if (wf_return_invalid_cold(eng, wf_val_type(rv), fty) || !wf_val_is_lval(rv))
+                else if (wf_record_value_invalid_cold(eng, wf_val_type(rv), fty) || !wf_val_is_lval(rv))
                 {
                     wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
                 }
@@ -4145,7 +4150,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
             }
             else if (vid != 0u)
             {
-                p = wf_skip_declarator_attrs(eng, p, stmt_semi, vid, is_extern ? NULL : &label);
+                p = wf_read_declarator_attrs(eng, p, stmt_semi, vid, &declared, is_extern ? NULL : &label);
                 if (BUSTER_UNLIKELY((eng->decl_link_attrs & BUSTER_WF_LINK_OVERLOADABLE) != 0u))
                 {
                     wf_fail_cold(eng, "'overloadable' attribute only applies to functions");
@@ -4585,6 +4590,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             {
                                 iv = wf_emit_cast_cold(eng, iv, wf_ty_unatomic(eng, var_ty), WF_REG_RAX);
                             }
+                            wf_check_record_value_cold(eng, wf_val_type(iv), var_ty);
                             if (BUSTER_UNLIKELY(indirect_al != 0u))
                             {
                                 const uint32_t al_alloc = (bsz + 15u) & ~15u;
@@ -4610,7 +4616,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             WfVal iv = wf_lower_expr_slice(eng, es, p, WF_REG_RAX);
                             if (!wf_ty_ldouble_same(wf_val_type(iv), var_ty))
                             {
-                                iv = wf_emit_ldouble_cast_cold(eng, iv, var_ty, WF_REG_RAX);
+                                iv = wf_emit_cast_cold(eng, iv, var_ty, WF_REG_RAX);
                             }
                             const uint8_t sbase = wf_val_is_stack(iv) ? WF_REG_RBP : wf_val_reg(iv);
                             if (BUSTER_UNLIKELY(indirect_al != 0u))
@@ -4630,7 +4636,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             WfVal iv = wf_lower_expr_slice(eng, es, p, WF_REG_RAX);
                             if (!wf_ty_is_i128(wf_val_type(iv)))
                             {
-                                iv = wf_emit_i128_cast_cold(eng, iv, var_ty, WF_REG_RAX);
+                                iv = wf_emit_cast_cold(eng, iv, var_ty, WF_REG_RAX);
                             }
                             const uint8_t sbase = wf_val_is_stack(iv) ? WF_REG_RBP : wf_val_reg(iv);
                             if (BUSTER_UNLIKELY(indirect_al != 0u))
@@ -4797,10 +4803,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     }
                     const WfVal sv = wf_lower_expr_slice(eng, cs, ce, WF_REG_RAX);
                     const uint32_t cty = wf_val_type(sv);
-                    if (BUSTER_UNLIKELY((cty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))
-                    {
-                        (void)wf_cast_invalid_cold(eng, cty, wf_ty_scalar(2u, false));
-                    }
+                    (void)wf_operand_invalid_cold(eng, wf_ty_strip_bitfield(cty), WF_OPERAND_INTEGER, BUSTER_WF_SWITCH_KEY_ERROR);
                     bool nonzero = false;
                     const bool is_i128 = wf_ty_is_i128(cty);
                     const bool known = !is_i128 && wf_val_known(sv, &nonzero) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u && !eng->dead;
@@ -5349,7 +5352,7 @@ static uint32_t wf_parse_fnptr_type_cold(
             }
             else if ((bk == WF_TOK_KW_STRUCT || bk == WF_TOK_KW_UNION) && kinds[q + 1u] == WF_TOK_IDENT)
             {
-                const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[datas[q + 1u]], bk == WF_TOK_KW_UNION);
+                const uint32_t sid = wf_tag_seen_sid(eng, datas[q + 1u], bk == WF_TOK_KW_UNION);
                 if (sid != 0u)
                 {
                     pty = BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT);

@@ -611,10 +611,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     }
                     const WfVal sv = wf_lower_expr_slice(eng, cs, ce, WF_REG_RAX);
                     const uint32_t cty = wf_val_type(sv);
-                    if (BUSTER_UNLIKELY((cty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))
-                    {
-                        (void)wf_cast_invalid_cold(eng, cty, wf_ty_scalar(2u, false));
-                    }
+                    (void)wf_operand_invalid_cold(eng, wf_ty_strip_bitfield(cty), WF_OPERAND_INTEGER, BUSTER_WF_SWITCH_KEY_ERROR);
                     bool nonzero = false;
                     const bool is_i128 = wf_ty_is_i128(cty);
                     const bool known = !is_i128 && wf_val_known(sv, &nonzero) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u && !eng->dead;
@@ -1093,7 +1090,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 eng->decl_is_gnu_inline = false;
                 eng->decl_keep_fn = false;
                 eng->decl_is_tls = false;
-                eng->decl_vec_size = 0u;
                 eng->decl_attr_align = 0u;
                 eng->decl_req_align = 0u;
                 eng->decl_alias_target_id = 0u;
@@ -2177,7 +2173,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     eng->decl_is_transparent = false;
     wf_expect(eng, tid != 0u || has_body, p);
     uint32_t body_tag_scope = 0u;
-    const uint32_t meant = has_body ? 0u : wf_tag_record_sid(eng->tag_struct_id[tid], top_is_union);
+    const uint32_t meant = has_body ? 0u : wf_tag_seen_sid(eng, tid, top_is_union);
     if (BUSTER_LIKELY(meant != 0u) && (p >= limit || kinds[p] != WF_TOK_SEMI))
     {
         // Nearly all of them: `struct S *p` where S is visible.
@@ -2190,9 +2186,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         existing = existing == 0u && eng->tile == eng->lazy_tile && eng->local_scope_depth == 0u ? wf_opt_later_tag_cold(eng, tid) : existing;
 #endif
         const uint32_t tag_kind = top_is_union ? BUSTER_WF_TAG_UNION_BIT : 0u;
-        if (BUSTER_UNLIKELY((existing & BUSTER_WF_TAG_KIND_MASK) != tag_kind) && wf_tag_is_later(eng, tid, existing))
+        if (existing != 0u && wf_tag_is_later(eng, tid, existing))
         {
-            existing = 0u; // what the file declares behind this function by the name is something else
+            existing = 0u; // the file's stands behind this function
         }
         const uint32_t esid = wf_tag_struct_sid_value(existing);
         const bool local = eng->local_scope_depth != 0u;
@@ -2301,6 +2297,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                     const __m512i v_str = _mm512_set1_epi8((char)WF_TOK_STR);
                     const __m512i v_complex = _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX);
                     const __m512i v_lb = _mm512_set1_epi8((char)WF_TOK_LBRACE);
+                    const __m512i v_struct = _mm512_set1_epi8((char)WF_TOK_KW_STRUCT);
+                    const __m512i v_union = _mm512_set1_epi8((char)WF_TOK_KW_UNION);
                     uint32_t si = p + 1u;
                     while (si < body_end)
                     {
@@ -2329,6 +2327,9 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                                 break;
                             }
                         }
+                        // The tags that it mentions are declared here, although it's read later (C17 6.7.2.3p8).
+                        const uint64_t tags = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_struct) | _mm512_mask_cmpeq_epi8_mask(rm, vk, v_union));
+                        defer_ok = defer_ok && (tags == 0u || wf_declare_waiting_tags_cold(eng, si, tags, tile->paren_depth[p]));
                         if (!defer_ok)
                         {
                             break;

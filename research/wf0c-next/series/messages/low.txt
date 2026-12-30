@@ -55,8 +55,6 @@ Mistakes of main that end here:
   `return double;`, `a = T;` with a typedef T. So did a word of a type behind
   an operand that is only typed: `sizeof(a const)`, `_Generic(T x, ...)`. All
   are errors now (diag/errors.txt).
-- A local typedef with `vector_size` made a vector of each typedef behind it in
-  the function. Fixture: values/local_vector_size.c.
 - `&((int (*)[n])"s")`, which isn't C, ended the compiler by a division by
   zero. It has the type that the cast gives now.
 
