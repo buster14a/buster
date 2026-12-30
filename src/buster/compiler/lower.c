@@ -11132,39 +11132,60 @@ static inline __attribute__((always_inline)) bool wf_is_null_for(uint32_t dst, W
     return v == BUSTER_WF_VAL_NULL && (dst & BUSTER_WF_TY_PTR_MASK) != 0u;
 }
 
+BUSTER_WF_COLD_END static bool wf_cond_is_constant_cold(WfEngine* eng, uint32_t op, uint32_t end);
+
 // The byte of an operator that no source has, beside a cast's 0xfe: it marks its operand (wf_val_no_constant).
 #define BUSTER_WF_NO_CONSTANT_OP 0xfdu
 
 // The register of an immediate that no constant expression gives, as in `(i, 0)`, or that is a `void *` with the value 0 but no null pointer constant,
 // as `(const void *)0` is. Any other's is 0. Only a conversion to a pointer and `?:` ask for it.
 #define BUSTER_WF_NOT_NULL_CONSTANT WF_REG_RSP
+// The same for one that comes from the folded condition at WfEngine.cond_asked, of which nobody has asked yet whether it is a constant expression. The register of a value
+// that was made of several has the bits of both, and then this one says nothing.
+#define BUSTER_WF_ASKED_CONSTANT WF_REG_R8
+#define BUSTER_WF_CONSTANT_MARKS (BUSTER_WF_NOT_NULL_CONSTANT | BUSTER_WF_ASKED_CONSTANT)
 
 // Whether V is an integer constant expression with the value 0, which converts to any pointer (C17 6.3.2.3p3), if its type is an integer's.
-static inline __attribute__((always_inline)) bool wf_val_is_zero_constant(WfVal v)
+BUSTER_WF_PRESERVE_END_COLD
+static bool wf_val_is_zero_constant_cold(WfEngine* eng, WfVal v)
 {
-    return wf_val_is_imm(v) && wf_val_disp(v) == 0 && wf_val_reg(v) != BUSTER_WF_NOT_NULL_CONSTANT;
+    const uint8_t marks = wf_val_is_imm(v) ? wf_val_reg(v) : 0u;
+    return wf_val_is_imm(v) && wf_val_disp(v) == 0 && (marks & BUSTER_WF_NOT_NULL_CONSTANT) == 0u &&
+           (marks != BUSTER_WF_ASKED_CONSTANT || wf_cond_is_constant_cold(eng, eng->cond_asked - 1u, eng->cond_asked_end));
 }
 
 // Whether v is `(void *)0`. Between a pointer and an integer 0 it doesn't matter to a `?:`.
 static inline bool wf_val_is_null_constant(WfVal v)
 {
-    return wf_val_is_zero_constant(v) && wf_ty_is_void_pointer(wf_val_type(v));
+    return wf_val_is_imm(v) && wf_val_disp(v) == 0 && wf_val_reg(v) != BUSTER_WF_NOT_NULL_CONSTANT && wf_ty_is_void_pointer(wf_val_type(v));
+}
+
+// V with those of BUSTER_WF_CONSTANT_MARKS that MARKS has, if it is an immediate.
+static inline WfVal wf_val_with_marks(WfVal v, uint8_t marks)
+{
+    const uint32_t ty = wf_val_type(v);
+    const bool integer = (ty & ~7u) == 0u || wf_ty_is_bool(ty);
+    const bool takes = marks != 0u && wf_val_is_imm(v) && (integer || (wf_ty_is_void_pointer(ty) && wf_val_disp(v) == 0));
+    return BUSTER_UNLIKELY(takes) ? wf_val_pack(integer ? marks : (uint8_t)BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, ty, wf_val_disp(v)) : v;
 }
 
 // V, the value of an operator that no constant expression has.
 static inline WfVal wf_val_no_constant(WfVal v)
 {
-    const uint32_t ty = wf_val_type(v);
-    const bool integer = (ty & ~7u) == 0u || wf_ty_is_bool(ty);
-    const bool marks = wf_val_is_imm(v) && (integer || (wf_ty_is_void_pointer(ty) && wf_val_disp(v) == 0));
-    return BUSTER_UNLIKELY(marks) ? wf_val_pack(BUSTER_WF_NOT_NULL_CONSTANT, BUSTER_WF_VAL_IMM, ty, wf_val_disp(v)) : v;
+    return wf_val_with_marks(v, BUSTER_WF_NOT_NULL_CONSTANT);
+}
+
+// The marks of the operand V of an operator that is folded.
+static inline uint8_t wf_val_marks(WfVal v)
+{
+    return wf_val_is_imm(v) ? wf_val_reg(v) & BUSTER_WF_CONSTANT_MARKS : 0u;
 }
 
 // Refuses the conversion of the value V to the type DST if C has none.
 static inline __attribute__((always_inline)) bool wf_convert_invalid(WfEngine* eng, uint32_t dst, WfVal v)
 {
     return BUSTER_UNLIKELY(wf_convert_may_fail(dst, wf_val_type(v)) && !wf_is_null_for(dst, v)) &&
-           wf_convert_invalid_cold(eng, dst, wf_val_type(v), wf_val_is_zero_constant(v));
+           wf_convert_invalid_cold(eng, dst, wf_val_type(v), wf_val_is_zero_constant_cold(eng, v));
 }
 
 // The same out of line, for the value V of a `return`.
@@ -11215,7 +11236,7 @@ static bool wf_convert_arg_invalid_cold(WfEngine* eng, uint32_t dst, WfVal v)
 {
     const bool literal = (v & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM | BUSTER_WF_VAL_STACK)) == (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM);
     const uint32_t src = literal ? wf_infer_expr_type_cold(eng, (uint32_t)wf_val_disp(v), (uint32_t)wf_val_disp(v) + 1u, NULL).type.word : wf_val_type(v);
-    return wf_convert_arg_type_invalid_cold(eng, dst, src, !literal && wf_val_is_zero_constant(v));
+    return wf_convert_arg_type_invalid_cold(eng, dst, src, !literal && wf_val_is_zero_constant_cold(eng, v));
 }
 
 static inline __attribute__((always_inline)) bool wf_convert_arg_invalid(WfEngine* eng, uint32_t dst, WfVal v)
@@ -12806,9 +12827,8 @@ static bool wf_fold_int_binop_impl(
     }
     if (ok)
     {
-        const bool constant = ((wf_val_reg(lv) | wf_val_reg(rv)) & BUSTER_WF_NOT_NULL_CONSTANT) == 0u;
-        const WfVal v = is_cmp || !is64 ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, res_ty, (int32_t)(uint32_t)r64) : wf_pack_or_emit_i64(eng, res_ty, r64, dst);
-        *out_v = constant ? v : wf_val_no_constant(v);
+        const uint8_t marks = (wf_val_reg(lv) | wf_val_reg(rv)) & BUSTER_WF_CONSTANT_MARKS; // Both are immediates.
+        *out_v = is_cmp || !is64 ? wf_val_pack(marks, BUSTER_WF_VAL_IMM, res_ty, (int32_t)(uint32_t)r64) : wf_val_with_marks(wf_pack_or_emit_i64(eng, res_ty, r64, dst), marks);
     }
     return ok;
 }
@@ -17664,8 +17684,7 @@ static WfVal wf_expr_unary_imm_negnot_cold(WfEngine* eng, uint8_t uop, WfVal vto
     {
         const uint64_t v64 = (uint64_t)(int64_t)wf_val_disp(vtop);
         const uint64_t r64 = uop == WF_TOK_MINUS ? (0u - v64) : ~v64;
-        result = wf_pack_or_emit_i64(eng, rty, r64, dst);
-        result = wf_val_reg(vtop) == BUSTER_WF_NOT_NULL_CONSTANT ? wf_val_no_constant(result) : result;
+        result = wf_val_with_marks(wf_pack_or_emit_i64(eng, rty, r64, dst), wf_val_marks(vtop));
     }
     return result;
 }
@@ -17845,7 +17864,7 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
                     (void)wf_struct_cast_invalid_cold(eng, rty, cty);
                 }
                 result = wf_emit_explicit_cast_cold(eng, vtop, cty, dst);
-                result = wf_val_is_imm(vtop) && wf_val_reg(vtop) == BUSTER_WF_NOT_NULL_CONSTANT ? wf_val_no_constant(result) : result;
+                result = wf_val_with_marks(result, wf_val_marks(vtop));
             }
         }
     }
@@ -18252,24 +18271,41 @@ static bool wf_cond_is_plain_cold(const WfEngine* eng, uint32_t op)
     return begins != 0u && ends != 0u && left_odd >> 1u >> (63u - (uint32_t)__builtin_clzll(begins)) == 0u && (right_odd & (_blsi_u64(ends) - 1u)) == 0u;
 }
 
-// V, the constant that a `&&`, `||` or `?:` whose operands start in slot VSP was folded to: an integer constant expression only if all of it is one,
-// which `0 && i` and `1 ? 0 : i` aren't. What stands behind it in the same expression may be read, too: that is none either if this isn't.
+// Whether the condition with the `&&`, `||`, `?` or `:` at token OP, which ends in front of END at the latest, is an integer constant expression: all of it has to be one, which
+// `0 && i` and `1 ? 0 : i` aren't. What stands behind it in the same expression may be read, too: that is none either if this isn't.
+BUSTER_WF_COLD_END
+static bool wf_cond_is_constant_cold(WfEngine* eng, uint32_t op, uint32_t end)
+{
+    const uint32_t s = wf_cond_start_cold(eng->tile, op);
+    const bool whole = wf_const_end_cold(eng->tile->kind, s, end) > op;
+    const WfConst c = whole ? wf_const_from_cold(eng, s, end) : wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
+    return wf_const_is_integer(&c) && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+}
+
+// V, the constant that a `&&`, `||` or `?:` whose operands start in slot VSP was folded to. Whether it is a constant expression matters only where a 0 that is made of it
+// becomes a pointer, which hardly any does, and it is found out there. Only a second one in the same statement is looked at right away.
 BUSTER_WF_COLD
 static WfVal wf_val_folded_cold(WfEngine* eng, WfVal v, uint32_t vsp)
 {
     if ((wf_val_type(v) & ~7u) == 0u)
     {
-        const uint8_t* const kinds = eng->tile->kind;
         const uint32_t op = eng->expr_at[eng->expr_stk_top + vsp] - 1u;
-        bool constant = wf_cond_is_plain_cold(eng, op);
-        if (!constant)
+        if (!wf_cond_is_plain_cold(eng, op))
         {
-            const uint32_t s = wf_cond_start_cold(eng->tile, op);
-            const bool whole = wf_const_end_cold(kinds, s, eng->expr_end) > op;
-            const WfConst c = whole ? wf_const_from_cold(eng, s, eng->expr_end) : wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
-            constant = wf_const_is_integer(&c) && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+            const uint32_t behind = eng->cond_asked;
+            const bool second = behind != 0u && behind <= op && !wf_has_kind(eng->tile->kind, behind, op, WF_TOK_SEMI);
+            uint8_t marks = BUSTER_WF_ASKED_CONSTANT;
+            if (second)
+            {
+                marks = wf_cond_is_constant_cold(eng, op, eng->expr_end) ? 0u : BUSTER_WF_NOT_NULL_CONSTANT;
+            }
+            else
+            {
+                eng->cond_asked = op + 1u;
+                eng->cond_asked_end = eng->expr_end;
+            }
+            v = wf_val_with_marks(v, marks);
         }
-        v = constant ? v : wf_val_no_constant(v);
     }
     return v;
 }
