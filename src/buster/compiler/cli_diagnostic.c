@@ -8,6 +8,10 @@
 #define BUSTER_WF_DIAG_RETRIES (2u * BUSTER_WF_DIAG_LIMIT)
 #define BUSTER_WF_DIAG_DEPTH 512u
 #define BUSTER_WF_DIAG_PAREN "a '(' is never closed (expected ')')"
+#define BUSTER_WF_DIAG_BRACE "a '{' is never closed (expected '}')"
+#define BUSTER_WF_DIAG_CLOSER "unmatched closing '}'"
+// How many braces a probe may be out by before it gives up.
+#define BUSTER_WF_DIAG_BRACES 8u
 // Room for a comment end, newline, final semicolon, a statement end and closer
 // per open bracket, and one "#endif\n" per conditional.
 #define BUSTER_WF_DIAG_SUFFIX (4u + 2u * BUSTER_WF_DIAG_DEPTH + 7u * sizeof(((WfEngine*)0)->pp_if_stack))
@@ -101,20 +105,51 @@ static uint32_t wf_diag_separator(const uint8_t* src, uint32_t start, const char
     return result;
 }
 
+// All edits are private to the failed unit. The engine's slab is overwritten by each probe.
+// The upper bounds on inserted separators and on retries include edits for suppressed errors.
+typedef struct WfDiagSource WfDiagSource;
+struct WfDiagSource
+{
+    uint8_t* src;
+    uint8_t* removed;
+    uint8_t* view;
+    uint32_t* ends;
+    uint64_t* whole; // a bit for each line: whether a statement or a declaration ends there, or a block begins
+    uint32_t len;
+    uint32_t count;
+    bool lost_names;
+};
+
 // Complete a prefix for the reader. A half-read function would otherwise hide even an error in its first
 // statement. The stack holds the closing punctuation in nesting order. Skip literals, comments and whole
-// directives with the front end's scanners. The guess is useful only if the compiler confirms the message.
+// directives with the front end's scanners. The arms of a conditional often open the same block (`#if A` `if( a ){` `#else` `if( b ){` `#endif`),
+// and the compiler reads one of them: the first one that opens or closes something counts, and the others are passed over.
+// The guess is useful only if the compiler confirms the message. LINES, if it isn't NULL, gets its `whole` for the lines up to the end.
 BUSTER_WF_DIAG_COLD
-static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix, uint32_t* paren, uint32_t* body_end)
+static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix, uint32_t* paren, uint32_t* body_end, const WfDiagSource* lines)
 {
     uint32_t stack[BUSTER_WF_DIAG_DEPTH];
     uint32_t depth = 0u;
+    uint32_t before[sizeof(((WfEngine*)0)->pp_if_stack) + 1u]; // how many were open where each conditional began
     uint32_t groups = 0u;
+    uint32_t passed = 0u; // the conditional whose other arms are passed over
     uint32_t n = 0u;
+    uint32_t line = 0u;
     uint8_t last = ';';
     bool ok = true;
     for (uint32_t p = wf_source_bom_len(src, end); ok && p < end;)
     {
+        if (lines != NULL && line < lines->count && p >= lines->ends[line])
+        {
+            // The lines that end inside a comment or a literal aren't cut.
+            while (line + 1u < lines->count && p >= lines->ends[line + 1u])
+            {
+                line += 1u;
+            }
+            const bool whole = passed == 0u && (depth == 0u || src[stack[depth - 1u]] == '{') && (last == ';' || last == '{' || last == '}');
+            lines->whole[line >> 6] |= (uint64_t)whole << (line & 63u);
+            line += 1u;
+        }
         const uint8_t c = src[p++];
         if (c == '/' && src[p] == '/')
         {
@@ -140,9 +175,15 @@ static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix
             {
                 groups += 1u;
                 ok = groups <= sizeof(((WfEngine*)0)->pp_if_stack);
+                before[ok ? groups : 0u] = depth;
+            }
+            else if (groups != 0u && passed == 0u && depth != before[groups] && memcmp(name, "el", 2u) == 0)
+            {
+                passed = groups; // #else, #elif
             }
             else if (groups != 0u && memcmp(name, "endif", 5u) == 0 && !wf_is_name_byte(name[5]))
             {
+                passed = passed == groups ? 0u : passed;
                 groups -= 1u;
             }
             p = wf_guard_skip_line(src, p, end);
@@ -150,9 +191,9 @@ static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix
         else if (c == '"' || c == '\'')
         {
             p = (uint32_t)wf_spl_literal(src, p - 1u, end).end;
-            last = c;
+            last = passed == 0u ? c : last;
         }
-        else if (c > ' ')
+        else if (c > ' ' && passed == 0u)
         {
             if (c == '(' || c == '[' || c == '{')
             {
@@ -207,20 +248,6 @@ static uint32_t wf_diag_suffix(const uint8_t* src, uint32_t end, uint8_t* suffix
     }
     return ok ? n : 0u;
 }
-
-// All edits are private to the failed unit. The engine's slab is overwritten by each probe.
-// The upper bounds on inserted separators and on retries include edits for suppressed errors.
-typedef struct WfDiagSource WfDiagSource;
-struct WfDiagSource
-{
-    uint8_t* src;
-    uint8_t* removed;
-    uint8_t* view;
-    uint32_t* ends;
-    uint32_t len;
-    uint32_t count;
-    bool lost_names;
-};
 
 // Only the scanners use this view. The compiler always sees the original directive text,
 // digraph spelling, comments and physical lines. Skip arms known to be dead without trying
@@ -357,6 +384,37 @@ static bool wf_diag_match(WfEngine* eng, const char* path, const uint8_t* src, u
     return ready;
 }
 
+// The same with a brace more or fewer at the end, as long as the compiler says that the prefix needs it: the suffix can't know which arms of the
+// conditionals the compiler reads. If the error is a `}` too many itself, one of the suffix's says so, too: then the prefix without it must fail.
+BUSTER_WF_DIAG_COLD
+static bool wf_diag_match_braces(WfEngine* eng, const char* path, const uint8_t* src, uint32_t end, uint8_t* suffix, uint32_t n, const char* reason, bool* same)
+{
+    const bool stray = strcmp(reason, BUSTER_WF_DIAG_CLOSER) == 0;
+    bool ready = wf_diag_match(eng, path, src, end, suffix, n, reason, same);
+    const bool failed = ready && eng->failed;
+    const bool more = failed && !stray && strcmp(eng->fail_reason, BUSTER_WF_DIAG_BRACE) == 0;
+    bool again = failed && *same == stray && (more || strcmp(eng->fail_reason, BUSTER_WF_DIAG_CLOSER) == 0);
+    for (uint32_t i = 0u; again && i < BUSTER_WF_DIAG_BRACES; i += 1u)
+    {
+        uint32_t last = n;
+        while (last != 0u && suffix[last - 1u] != '}')
+        {
+            last -= 1u;
+        }
+        if (more ? n == BUSTER_WF_DIAG_SUFFIX : last == 0u)
+        {
+            break;
+        }
+        suffix[more ? n : last - 1u] = more ? '}' : '\n';
+        n = more ? n + 1u : last;
+        bool found = false;
+        ready = wf_diag_match(eng, path, src, end, suffix, n, reason, &found);
+        *same = stray ? ready && eng->failed : found;
+        again = ready && eng->failed && strcmp(eng->fail_reason, more ? BUSTER_WF_DIAG_BRACE : BUSTER_WF_DIAG_CLOSER) == 0;
+    }
+    return ready;
+}
+
 // Closing a correct function between a goto and its target creates the same message as a missing
 // label in a later function. Count the match only if it survives the real closing brace as well.
 BUSTER_WF_DIAG_COLD
@@ -367,15 +425,33 @@ static bool wf_diag_probe(WfEngine* eng, const char* path, const WfDiagSource* u
     uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
     // Leave an unmatched parenthesis open only after checking the whole source for a mate.
     uint32_t paren = end;
-    const uint32_t n = wf_diag_suffix(unit->view, end, suffix, strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0 ? &paren : NULL, NULL);
-    bool ready = wf_diag_match(eng, path, src, end, suffix, n, reason, same);
+    const uint32_t n = wf_diag_suffix(unit->view, end, suffix, strcmp(reason, BUSTER_WF_DIAG_PAREN) == 0 ? &paren : NULL, NULL, NULL);
+    bool ready = wf_diag_match_braces(eng, path, src, end, suffix, n, reason, same);
     if (ready && *same && strncmp(reason, "use of undeclared label", 23u) == 0 && memchr(suffix, '}', n) != NULL)
     {
         uint32_t body_end = end;
-        const uint32_t m = wf_diag_suffix(unit->view, len, suffix, NULL, &body_end);
+        const uint32_t m = wf_diag_suffix(unit->view, len, suffix, NULL, &body_end, NULL);
         ready = body_end > end && wf_diag_match(eng, path, src, body_end, suffix, m, reason, same);
     }
     return ready;
+}
+
+// The line from LO up to HI to cut the unit behind, near MID: one where a statement ends, if there is any. A cut inside an expression or a
+// parameter list has errors of its own (`,);`), and the search would go past the real one.
+BUSTER_WF_DIAG_COLD
+static uint32_t wf_diag_cut(const WfDiagSource* unit, uint32_t lo, uint32_t mid, uint32_t hi)
+{
+    uint32_t up = mid;
+    uint32_t down = mid;
+    while (up < hi && ((unit->whole[up >> 6] >> (up & 63u)) & 1u) == 0u)
+    {
+        up += 1u;
+    }
+    while (up == hi && down > lo && ((unit->whole[(down - 1u) >> 6] >> ((down - 1u) & 63u)) & 1u) == 0u)
+    {
+        down -= 1u;
+    }
+    return up < hi ? up : down > lo ? down - 1u : mid;
 }
 
 // Bisect the logical line ends, counting physical lines for the answer. In particular test the final
@@ -398,7 +474,7 @@ static WfDiagSite wf_diag_search(WfEngine* eng, const char* path, const WfDiagSo
         // call. Start with the first '(' that has no mate in the entire source.
         uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
         uint32_t paren = len;
-        ok = wf_diag_suffix(unit->view, len, suffix, &paren, NULL) != 0u && paren < len;
+        ok = wf_diag_suffix(unit->view, len, suffix, &paren, NULL, NULL) != 0u && paren < len;
         while (lo < count && ends[lo] <= paren)
         {
             lo += 1u;
@@ -409,9 +485,15 @@ static WfDiagSite wf_diag_search(WfEngine* eng, const char* path, const WfDiagSo
             hi = lo;
         }
     }
+    if (ok && lo < hi)
+    {
+        uint8_t suffix[BUSTER_WF_DIAG_SUFFIX];
+        memset(unit->whole, 0, ((size_t)count + 63u) / 64u * sizeof(uint64_t));
+        (void)wf_diag_suffix(unit->view, len, suffix, NULL, NULL, unit);
+    }
     while (ok && lo < hi)
     {
-        const uint32_t mid = lo + (hi - lo) / 2u;
+        const uint32_t mid = wf_diag_cut(unit, lo, lo + (hi - lo) / 2u, hi);
         ok = wf_diag_probe(eng, path, unit, ends[mid], reason, &same);
         if (same)
         {
@@ -915,8 +997,9 @@ static bool wf_diag_quiet(const WfDiagSource* unit, const WfDiagError* errors, u
             const char* const end = quote != NULL ? strchr(quote + 1u, '\'') : NULL;
             quiet = end != NULL && wf_diag_removed(unit, (const uint8_t*)quote + 1u, (size_t)(end - quote - 1));
         }
-        // A missing binding cannot introduce a bad token pair.
-        if (!quiet && !missing && strncmp(message, "unexpected '", 12u) != 0)
+        // A missing binding cannot introduce a bad token pair, nor put a type's name where a value is due.
+        const bool tokens = strncmp(message, "unexpected '", 12u) == 0 || strncmp(message, "expected an expression after '", 30u) == 0;
+        if (!quiet && !missing && !tokens)
         {
             quiet = wf_diag_depends(unit, site);
         }
@@ -1045,11 +1128,14 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
         const uint32_t len = (uint32_t)eng->src_len;
         const uint32_t lines = wf_pp_count_newlines_avx512(eng->src, len, false) + 1u;
         const size_t capacity = (size_t)len + BUSTER_WF_DIAG_RETRIES + BUSTER_WF_SRC_PAD;
-        const size_t size = (size_t)lines * sizeof(uint32_t) + 3u * capacity + BUSTER_WF_DIAG_SUFFIX;
-        uint32_t* const ends = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        const size_t words = ((size_t)lines + 63u) / 64u;
+        const size_t size = words * sizeof(uint64_t) + (size_t)lines * sizeof(uint32_t) + 3u * capacity + BUSTER_WF_DIAG_SUFFIX;
+        uint64_t* const whole = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         WfDiagSource unit = { .src = eng->src, .view = eng->src, .len = len };
-        if (ends != MAP_FAILED)
+        if (whole != MAP_FAILED)
         {
+            uint32_t* const ends = (uint32_t*)(whole + words);
+            unit.whole = whole;
             unit.ends = ends;
             unit.removed = (uint8_t*)(ends + lines);
             unit.view = unit.removed + capacity;
@@ -1086,9 +1172,9 @@ static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const
         {
             memcpy(eng->fail_text, original, sizeof(original));
         }
-        if (ends != MAP_FAILED)
+        if (whole != MAP_FAILED)
         {
-            (void)munmap(ends, size);
+            (void)munmap(whole, size);
         }
     }
     else
