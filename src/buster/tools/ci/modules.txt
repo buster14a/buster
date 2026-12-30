@@ -235,7 +235,7 @@ moves scan         src/buster/compiler/engine.h wf_lit_src_* wf_source_bom_len w
 moves intern       src/buster/compiler/engine.h WfSymKind wf_bind_sym WfT1* BUSTER_WF_T1* WfL2Set BUSTER_WF_L2_* \
                    BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_SRC_BIT BUSTER_WF_IDENT_LINK_BIT BUSTER_WF_LINK_LOG_* wf_ident_* wf_tag_* \
                    BUSTER_WF_TAG_* wf_set_ty_extra wf_declare_ty_extra wf_note_ident_vis wf_note_ident_link wf_align_code wf_object_align_code wf_set_object_align_code wf_tok_is_atomic_kw wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
-                   wf_set_fn_proto_idx wf_set_ty_extra_full wf_fail_ident_cold wf_fail_name_cold
+                   wf_set_fn_proto_idx wf_set_ty_extra_full wf_fail_ident_cold
 moves object       src/buster/compiler/engine.h WfObjReloc BUSTER_WF_SYM_* wf_sym_* BUSTER_WF_ALIAS_* BUSTER_WF_INIT_PRIO_NONE \
                    BUSTER_WF_MMAP_* BUSTER_WF_TMPFS_MAGIC BUSTER_WF_DATA_* BUSTER_WF_MAX_SYMS BUSTER_WF_MAX_RELOCS \
                    BUSTER_WF_SECTION_LIMIT wf_section_end
@@ -324,6 +324,7 @@ moves unit         src/buster/compiler/intern.c wf_seed_keywords
 moves encode       src/buster/compiler/engine.h wf_fn_fixup
 moves object       src/buster/compiler/encode.c wf_symbol_names_bytes WfElfScratch WfElfParts WfElfSection BUSTER_WF_ELF_*
 moves type         src/buster/compiler/lower_c17.c wf_array_has_room
+moves intern       src/buster/compiler/engine.h wf_fail_name_cold
 moves engine       src/buster/compiler/engine.h BUSTER_WF_VFS_BASE BUSTER_WF_VFS_POPULATE_STEP
 moves numeral      src/buster/compiler/unit.c wf_literal_* wf_grow_literals_cold wf_grow_f64_pool_cold
 moves trace        src/buster/compiler/unit.c wf_census_* wf_rec_* wf_cfg_* WfCfg* wf_perf_switch_cold
