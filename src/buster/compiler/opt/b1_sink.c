@@ -2872,6 +2872,10 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
     {
         if (uop == WF_TOK_AMP)
         {
+            if (BUSTER_UNLIKELY(fc->eng->place_asks_register != 0u))
+            {
+                wf_place_ask_register_cold(fc->eng, fc->eng->place_end - 1u);
+            }
             const uint8_t kind = wf_b1_v_kind(v);
             const bool value = kind == WF_B1_V_IMM_I || kind == WF_B1_V_IMM_F || kind == WF_B1_V_SSA || kind == WF_B1_V_SSA_I1;
             if (BUSTER_UNLIKELY(value || wf_place_is_behind_value(fc->eng, fc->eng->place_end - 1u)))
@@ -8426,8 +8430,10 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t saved_fn_name_sym = eng->cur_fn_name_sym;
         const uint32_t saved_fn_name_ty = eng->cur_fn_name_ty;
         const uint32_t saved_ov_lim = eng->ov_visible_limit;
+        const uint32_t saved_asks = eng->place_asks_register;
         eng->pragma_pack = fn->pragma_pack;
         eng->cur_fn_name_id = fn->name_id;
+        wf_place_begin_function(eng, fn->name_id);
         eng->cur_fn_name_sym = 0u;
         eng->cur_fn_name_ty = 0u;
         eng->ov_visible_limit = fn->ov_limit;
@@ -8453,6 +8459,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_sym = saved_fn_name_sym;
         eng->cur_fn_name_ty = saved_fn_name_ty;
         eng->ov_visible_limit = saved_ov_lim;
+        eng->place_asks_register = saved_asks;
         eng->opt->b1_sink = NULL;
         eng->b1_refused = NULL;
         eng->pragma_pack = saved_pack;

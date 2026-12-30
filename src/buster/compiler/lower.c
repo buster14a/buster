@@ -1442,7 +1442,11 @@ BUSTER_WF_PRESERVE_COLD_OZ static bool wf_place_begins_cold(WfEngine* eng, uint3
 BUSTER_WF_PRESERVE_COLD_OZ static bool wf_place_is_through_cold(const WfEngine* eng, WfVal v, uint32_t first, uint32_t last);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_prefix_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_swapped_cold(WfEngine* eng, uint32_t t);
+static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_register_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_COLD_OZ static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn);
+BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end);
+BUSTER_WF_PRESERVE_COLD_OZ static uint32_t wf_place_address_end_cold(const uint8_t* kinds, uint32_t p);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_address_cold(WfEngine* eng, bool value);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_check_whole_cold(WfEngine* eng, uint32_t ty, bool step);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_mark_members_cold(WfEngine* eng);
@@ -1451,6 +1455,12 @@ BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_mark_members_cold(WfEngine* eng)
 static inline __attribute__((always_inline)) bool wf_place_changes(uint8_t k)
 {
     return (uint8_t)(k - WF_TOK_ASSIGN) <= WF_TOK_SHR_ASSIGN - WF_TOK_ASSIGN || (k | 1u) == WF_TOK_INC;
+}
+
+// The body of the function FN begins: only its own `register` counts for what `&` asks (wf_place_ask_register_cold).
+static inline __attribute__((always_inline)) void wf_place_begin_function(WfEngine* eng, uint32_t fn)
+{
+    eng->place_asks_register = BUSTER_UNLIKELY(eng->place_register_count != 0u) ? wf_place_has_registers_cold(eng, fn) : 0u;
 }
 
 // What the `const` in the type of a member of name ID counts for: BUSTER_WF_PLACE_OWN and _BELOW (compiler/lower_place.c).
@@ -1749,6 +1759,8 @@ static inline void wf_place_members_drop(WfEngine* eng)
     eng->place_fields = 0u;
     eng->place_own = false;
     eng->place_registers = 0u;
+    eng->place_asks_register = 0u;
+    eng->place_register_count = 0u;
     if (BUSTER_UNLIKELY(eng->place_marked))
     {
         memset(eng->place_member, 0, sizeof(eng->place_member));
@@ -18384,6 +18396,10 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
                 wf_place_check_whole_cold(eng, rty, true);
             }
         }
+        if (uop == WF_TOK_AMP && BUSTER_UNLIKELY(eng->place_asks_register != 0u))
+        {
+            wf_place_ask_register_cold(eng, eng->place_end - 1u);
+        }
         if (uop == WF_TOK_AMP && (!wf_val_is_lval(vtop) || eng->place_value_end == eng->place_end ||
                                   ((eng->place_value & BUSTER_WF_VAL_LVAL) != 0u && wf_place_is_member_of_group(eng->tok_kind, eng->place_end - 2u))))
         {
@@ -22968,6 +22984,10 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
                 if (k == WF_TOK_AMP)
                 {
+                    if (BUSTER_UNLIKELY(eng->place_asks_register != 0u))
+                    {
+                        wf_place_ask_register_cold(eng, wf_place_address_end_cold(kinds, cur_s + 1u));
+                    }
                     wf_type_pfx_add(eng, &pfx, BUSTER_WF_TYPE_ADDR);
                     cur_s += 1u;
                     continue;
@@ -32275,6 +32295,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->undo_count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
+    wf_place_begin_function(eng, fn_id);
     eng->cur_fn_target_bits = wf_fn_target_of(eng, fn_id);
     eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;

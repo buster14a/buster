@@ -236,86 +236,139 @@ static inline __attribute__((always_inline)) bool wf_place_is_no_object(const Wf
     return kind == WF_SYM_FUNC || kind == WF_SYM_ENUM_CONST || wf_bind_is_imm(b) || wf_ty_is_callable(wf_val_type(b));
 }
 
-// The declaration with the `register` at token P (C17 6.7.1p6): nothing in its scope may take the address of a name that it declares, or of a member of it.
-// The tokens show that. They are left alone where another declaration of the same name may stand in the scope.
+// The specifiers at token P have a `register`: no `&` may take the address of what they declare, or of a member of it (C17 6.7.1p6). A local's binding knows its
+// declaration (WfEngine.undo_at). That of a parameter is noted here, with its function's name, if a body follows: the optimizer's copy of a body has no list.
 BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_place_register_cold(WfEngine* eng, uint32_t p)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
-    const uint32_t* const datas = tile->data;
-    const uint32_t count = tile->count;
-    const uint8_t braces = tile->brace_depth[p];
-    const uint8_t parens = tile->paren_depth[p];
-    // A parameter's scope is the body that follows. A local's goes to the end of its block.
-    uint32_t from = p;
-    while (braces == 0u && from < count && kinds[from] != WF_TOK_LBRACE && kinds[from] != WF_TOK_SEMI)
+    eng->place_asks_register = tile->brace_depth[p] != 0u ? BUSTER_WF_VAL_LVAL : eng->place_asks_register;
+    if (tile->brace_depth[p] == 0u)
     {
-        from += 1u;
-    }
-    uint32_t end = from + 1u;
-    const uint8_t depth = braces == 0u ? 1u : braces;
-    while (end < count && tile->brace_depth[end] >= depth)
-    {
-        end += 1u;
-    }
-    const bool scope = from < count && kinds[from] != WF_TOK_SEMI;
-    uint32_t q = p + 1u;
-    bool more = scope && wf_checks_on(eng);
-    while (more && q < end)
-    {
-        // The next name that is declared: the last one in front of `=`, `,`, `;`, `[` or the `)` of the parameters.
-        const uint8_t k = kinds[q];
-        const uint8_t behind = kinds[q + 1u];
-        const bool here = tile->paren_depth[q] == parens && tile->brace_depth[q] == braces;
-        more = !(here && k == WF_TOK_SEMI) && tile->paren_depth[q] >= parens && !(braces == 0u && here && k == WF_TOK_COMMA);
-        if (more && here && k == WF_TOK_IDENT && kinds[q - 1u] != WF_TOK_ASSIGN &&
-            (behind == WF_TOK_ASSIGN || behind == WF_TOK_COMMA || behind == WF_TOK_SEMI || behind == WF_TOK_LBRACKET || behind == WF_TOK_RPAREN))
+        const bool old_style = tile->paren_depth[p] == 0u;
+        // The function's name stands in front of the parentheses around it, or of those in front of the first declaration of an old-style list.
+        uint32_t function = 0u;
+        uint32_t q = p;
+        bool more = true;
+        while (more && q > 1u)
         {
-            const uint32_t id = datas[q];
-            bool again = false;
-            uint32_t taken = 0u;
-            for (uint32_t t = braces == 0u ? from : q + 1u; t < end; t += 1u)
-            {
-                if (kinds[t] == WF_TOK_IDENT && datas[t] == id)
-                {
-                    uint32_t a = t - 1u;
-                    while (kinds[a] == WF_TOK_LPAREN)
-                    {
-                        a -= 1u;
-                    }
-                    const uint8_t before = kinds[t - 1u];
-                    const uint8_t far = kinds[t - 2u];
-                    const bool member = (before | 1u) == WF_TOK_ARROW;
-                    again = again || (!member && (before == WF_TOK_IDENT || before >= WF_TOK_KW_BASE || (before == WF_TOK_STAR && (far == WF_TOK_STAR || far >= WF_TOK_KW_BASE || far == WF_TOK_IDENT)) ||
-                                                  (before == WF_TOK_COMMA && tile->paren_depth[t] == 0u)));
-                    // `y & x`, `y++ & x`, `(y) & x` and `sizeof (int) & x`, but not `(T)&x`. Only a `&` asks: the parameters themselves stand in front of the body's `{`.
-                    const bool amp = kinds[a] == WF_TOK_AMP;
-                    const uint8_t left = kinds[a - 1u];
-                    const uint32_t open = amp && left == WF_TOK_RPAREN ? wf_place_open_cold(eng, a - 1u) : 0u;
-                    const bool measured = open != 0u && (kinds[open - 1u] == WF_TOK_KW_SIZEOF || kinds[open - 1u] == WF_TOK_KW_ALIGNOF);
-                    const bool cast = open != 0u && !measured && (wf_place_is_control(kinds[open - 1u]) || wf_place_is_cast(eng, open, a - 1u));
-                    const bool binary = (wf_place_ends_operand(left) || wf_place_is_step(left)) && left != WF_TOK_RBRACE && !cast;
-                    // `&x.y` has a part of x, and `&x.y[1]` and `&(x.y)->z` may have what x.y points to.
-                    uint32_t groups = t - a - 1u;
-                    uint32_t n = t + 1u;
-                    while (kinds[n] == WF_TOK_DOT || (kinds[n] == WF_TOK_RPAREN && groups != 0u))
-                    {
-                        groups -= kinds[n] == WF_TOK_RPAREN ? 1u : 0u;
-                        n += kinds[n] == WF_TOK_RPAREN ? 1u : 2u;
-                    }
-                    const uint8_t next = kinds[n];
-                    const bool object = next != WF_TOK_ARROW && next != WF_TOK_LBRACKET && next != WF_TOK_LPAREN;
-                    taken = taken == 0u && amp && !binary && object ? t : taken;
-                }
-            }
-            if (taken != 0u && !again)
-            {
-                wf_fail_cold(eng, "the address of a 'register' variable cannot be taken");
-                more = false;
-            }
+            const uint8_t k = kinds[q - 1u];
+            const uint8_t next = kinds[q];
+            const bool closes = k == WF_TOK_RPAREN || k == WF_TOK_RBRACE || k == WF_TOK_RBRACKET;
+            const bool list = k == WF_TOK_RPAREN && (next == WF_TOK_IDENT || next >= WF_TOK_KW_BASE);
+            q = closes ? wf_place_open_cold(eng, q - 1u) : q - 1u;
+            more = k != WF_TOK_LPAREN && !(list && kinds[q - 1u] == WF_TOK_IDENT) && !(k == WF_TOK_SEMI && !old_style);
+            function = !more && k != WF_TOK_SEMI && kinds[q - 1u] == WF_TOK_IDENT ? q - 1u : 0u;
         }
-        q += 1u;
+        uint32_t body = p;
+        while (!old_style && body < tile->count && kinds[body] != WF_TOK_LBRACE && kinds[body] != WF_TOK_SEMI)
+        {
+            body += 1u;
+        }
+        // The names have a bracket, a comma or a semicolon behind them.
+        more = function != 0u && (old_style || (body < tile->count && kinds[body] == WF_TOK_LBRACE));
+        for (q = p + 1u; more && q + 1u < tile->count; q += 1u)
+        {
+            const uint8_t k = kinds[q];
+            const uint8_t next = kinds[q + 1u];
+            if (k == WF_TOK_LBRACE || (k == WF_TOK_LPAREN && next != WF_TOK_STAR))
+            {
+                q = wf_group_end(kinds, q, tile->count) - 1u;
+            }
+            else if (k == WF_TOK_IDENT && (next == WF_TOK_RPAREN || next == WF_TOK_COMMA || next == WF_TOK_SEMI || next == WF_TOK_LBRACKET) &&
+                     eng->place_register_count < BUSTER_WF_PLACE_REGISTERS)
+            {
+                eng->place_register_params[eng->place_register_count] = (uint64_t)tile->data[function] << 32 | tile->data[q];
+                eng->place_register_count += 1u;
+            }
+            more = k != WF_TOK_SEMI && (old_style || (k != WF_TOK_COMMA && k != WF_TOK_RPAREN));
+        }
+    }
+}
+
+// Whether a `&` in the body of the function FN has to ask whether its operand is a parameter with `register`: BUSTER_WF_VAL_LVAL or 0.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn)
+{
+    bool result = false;
+    for (uint32_t i = 0u; i < eng->place_register_count; i += 1u)
+    {
+        result = result || (uint32_t)(eng->place_register_params[i] >> 32) == fn;
+    }
+    return result ? BUSTER_WF_VAL_LVAL : 0u;
+}
+
+// Whether the visible object ID was declared with `register`.
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_place_is_register_cold(WfEngine* eng, uint32_t id)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t u = wf_undo_of(eng, id);
+    const uint32_t at = u != UINT32_MAX ? eng->undo_at[u] : 0u;
+    bool result = false;
+    if (at != 0u && kinds[at - 1u] == WF_TOK_LBRACE)
+    {
+        const uint64_t param = (uint64_t)eng->cur_fn_name_id << 32 | id;
+        for (uint32_t i = 0u; i < eng->place_register_count; i += 1u)
+        {
+            result = result || eng->place_register_params[i] == param;
+        }
+    }
+    else
+    {
+        // From the declarator to the declaration's beginning, by way of the groups in it.
+        uint32_t q = at;
+        while (q != 0u && !result && kinds[q - 1u] != WF_TOK_SEMI && kinds[q - 1u] != WF_TOK_LBRACE)
+        {
+            const uint8_t k = kinds[q - 1u];
+            result = k == WF_TOK_KW_REGISTER;
+            const uint32_t open = k == WF_TOK_RPAREN || k == WF_TOK_RBRACE || k == WF_TOK_RBRACKET ? wf_place_open_cold(eng, q - 1u) : q - 1u;
+            q = open;
+        }
+    }
+    return result;
+}
+
+// Where the operand of the `&` in front of token P ends if it is a name, a member of one, or either in parentheses. Otherwise a token that ends none.
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_place_address_end_cold(const uint8_t* kinds, uint32_t p)
+{
+    uint32_t groups = 0u;
+    while (kinds[p] == WF_TOK_LPAREN)
+    {
+        p += 1u;
+        groups += 1u;
+    }
+    const bool name = kinds[p] == WF_TOK_IDENT;
+    uint32_t end = p + 1u;
+    while (name && (kinds[end] == WF_TOK_DOT || (kinds[end] == WF_TOK_RPAREN && groups != 0u)))
+    {
+        groups -= kinds[end] == WF_TOK_RPAREN ? 1u : 0u;
+        end += kinds[end] == WF_TOK_RPAREN ? 1u : 2u;
+    }
+    const uint8_t next = kinds[end];
+    return name && next != WF_TOK_ARROW && next != WF_TOK_LBRACKET && next != WF_TOK_LPAREN ? end : p;
+}
+
+// The operand of a `&` ends in front of token END. If that is a name or a member of it, `&x`, `&(x)` or `&(x.y).z`, it is no `register` variable.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tok_kind;
+    uint32_t t = end - 1u;
+    while (kinds[t] == WF_TOK_RPAREN || (kinds[t] == WF_TOK_IDENT && kinds[t - 1u] == WF_TOK_DOT))
+    {
+        t -= kinds[t] == WF_TOK_RPAREN ? 1u : 2u;
+    }
+    uint32_t a = t - 1u;
+    while (kinds[a] == WF_TOK_LPAREN)
+    {
+        a -= 1u;
+    }
+    if (kinds[t] == WF_TOK_IDENT && kinds[a] == WF_TOK_AMP && wf_place_is_register_cold(eng, eng->tok_data[t]) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "the address of a 'register' variable cannot be taken");
     }
 }
 
@@ -327,7 +380,7 @@ static void wf_place_mark_members_cold(WfEngine* eng)
     {
         eng->place_fields += 1u;
         const WfStructField* const f = &eng->struct_fields[eng->place_fields];
-        const WfTypeCode code = f->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT;
+        const WfTypeCode code = wf_field_code(f);
         if (BUSTER_UNLIKELY((code & (BUSTER_WF_TYPE_CONST_ALL | BUSTER_WF_TYPE_ROW)) != 0u) && f->field_id != 0u)
         {
             const WfType t = wf_type_make(wf_ty_strip_bitfield(f->field_type), code);
@@ -343,23 +396,62 @@ static void wf_place_mark_members_cold(WfEngine* eng)
     }
 }
 
-// Whether the struct or union T, or one that lies in it, has a `const` member (C17 6.3.2.1p1).
-BUSTER_WF_PRESERVE_COLD_OZ
-static bool wf_place_has_const_cold(WfEngine* eng, WfType t, uint32_t depth)
+// The struct or union that T is, or an array of T's elements, or 0.
+static uint32_t wf_place_record(WfEngine* eng, WfType t)
 {
-    wf_place_mark_members(eng);
     while (wf_type_is_array(t))
     {
         t = wf_type_element(eng, t);
     }
-    bool result = false;
-    if (eng->place_own && wf_expr_is_record(t) && !wf_ty_is_vector(eng, t.word) && !wf_ty_is_complex(eng, t.word) && depth < 64u)
+    const bool record = wf_expr_is_record(t) && !wf_ty_is_vector(eng, t.word) && !wf_ty_is_complex(eng, t.word);
+    return record ? (t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+}
+
+// Whether the struct or union T, or one that lies in it at any depth, has a `const` member (C17 6.3.2.1p1). Each record is looked at once, those with
+// the highest numbers first: one whose tag was declared before the outer one's has a lower number.
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_place_has_const_cold(WfEngine* eng, WfType t)
+{
+    const uint32_t root = wf_place_record(eng, t);
+    if (root != 0u)
     {
-        const uint32_t sid = (t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-        for (uint32_t fi = eng->structs[sid].first_field; fi != 0u && !result; fi = eng->struct_fields[fi].next_field)
+        wf_ensure_struct_parsed(eng, root);
+    }
+    wf_place_mark_members(eng);
+    bool result = false;
+    if (root != 0u && eng->place_own)
+    {
+        uint64_t found[BUSTER_WF_MAX_STRUCTS / 64u];
+        uint64_t seen[BUSTER_WF_MAX_STRUCTS / 64u];
+        const uint32_t words = eng->struct_count / 64u + 1u;
+        memset(found, 0, words * sizeof(uint64_t));
+        memset(seen, 0, words * sizeof(uint64_t));
+        found[root / 64u] = UINT64_C(1) << (root % 64u);
+        uint32_t w = root / 64u;
+        bool more = true;
+        while (more)
         {
-            const WfType member = wf_type_make(wf_ty_strip_bitfield(eng->struct_fields[fi].field_type), eng->struct_fields[fi].bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT);
-            result = (wf_type_own_quals(eng, member.code) & BUSTER_WF_TYPE_CONST) != 0u || wf_place_has_const_cold(eng, member, depth + 1u);
+            const uint64_t open = found[w] & ~seen[w];
+            if (open != 0u)
+            {
+                const uint32_t sid = w * 64u + 63u - (uint32_t)__builtin_clzll(open);
+                seen[w] |= UINT64_C(1) << (sid % 64u);
+                for (uint32_t fi = eng->structs[sid].first_field; fi != 0u && !result; fi = eng->struct_fields[fi].next_field)
+                {
+                    const WfStructField* const f = &eng->struct_fields[fi];
+                    const WfType member = wf_type_make(wf_ty_strip_bitfield(f->field_type), wf_field_code(f));
+                    const uint32_t inner = wf_place_record(eng, member);
+                    result = (wf_type_own_quals(eng, member.code) & BUSTER_WF_TYPE_CONST) != 0u;
+                    found[inner / 64u] |= inner != 0u ? UINT64_C(1) << (inner % 64u) : 0u;
+                    w = inner / 64u > w ? inner / 64u : w;
+                }
+                more = !result;
+            }
+            else
+            {
+                more = w != 0u;
+                w -= more ? 1u : 0u;
+            }
         }
     }
     return result;
@@ -400,7 +492,7 @@ static void wf_check_modifiable_cold(WfEngine* eng, WfExprInfo x, bool step)
     {
         wrong = "a const object cannot be changed";
     }
-    else if (x.category == WF_CAT_LVALUE && wf_place_has_const_cold(eng, x.type, 0u))
+    else if (x.category == WF_CAT_LVALUE && wf_place_has_const_cold(eng, x.type))
     {
         wrong = "a struct or union with a const member cannot be assigned to";
     }

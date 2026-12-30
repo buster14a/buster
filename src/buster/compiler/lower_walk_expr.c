@@ -601,7 +601,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
                         const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
                         const uint8_t uop = (uint8_t)(op_packed & 0xffu);
                         const uint32_t rty = wf_val_type(vtop);
-                        if (uop == WF_TOK_AMP && (vtop & BUSTER_WF_VAL_LVAL) != 0u && BUSTER_LIKELY((eng->place_value & BUSTER_WF_VAL_LVAL) == 0u && eng->place_value_end != p) &&
+                        if (uop == WF_TOK_AMP && (vtop & BUSTER_WF_VAL_LVAL) != 0u && BUSTER_LIKELY(((eng->place_value | eng->place_asks_register) & BUSTER_WF_VAL_LVAL) == 0u && eng->place_value_end != p) &&
                             ((rty & ~7u) == 0u || ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u)))
                         {
                             const int32_t d = wf_val_disp(vtop);
