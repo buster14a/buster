@@ -888,9 +888,47 @@ static WfFnAgain wf_declare_read_fn_cold(
     return again;
 }
 
+// Notes the names of the functions that wait in SET, a bit for each identifier. Returns how many names that are.
+static inline uint32_t wf_set_of_kept_names(const WfEngine* eng, uint64_t* set)
+{
+    const uint32_t words = (eng->ident_count >> 6) + 1u;
+    const uint32_t* const names = eng->inl_names;
+    memset(set, 0, (size_t)words * sizeof(uint64_t));
+    for (uint32_t i = 0u; i < eng->inl_def_count; i += 1u)
+    {
+        set[names[i] >> 6] |= UINT64_C(1) << (names[i] & 63u);
+    }
+    uint32_t different = 0u;
+    for (uint32_t w = 0u; w < words; w += 1u)
+    {
+        different += (uint32_t)_mm_popcnt_u64(set[w]);
+    }
+    return different;
+}
+
+// Whether one of the functions that wait has a name that is defined already.
+static inline bool wf_some_kept_is_defined(const WfEngine* eng)
+{
+    bool some = false;
+    for (uint32_t from = 0u; !some && from < eng->inl_def_count; from += 16u)
+    {
+        const __mmask16 rows = wf_first_rows(eng->inl_def_count - from);
+        const __m512i names = _mm512_maskz_loadu_epi32(rows, eng->inl_names + from);
+        const __m512i syms = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), rows, names, (const void*)eng->ident_sym_idx, 4);
+        uint32_t at[16];
+        _mm512_storeu_si512((void*)at, syms);
+        for (uint32_t left = _mm512_test_epi32_mask(syms, syms); left != 0u; left &= left - 1u)
+        {
+            some = some || eng->syms[at[__builtin_ctz(left)]].shndx != SHN_UNDEF;
+        }
+    }
+    return some;
+}
+
 // Refuses a function that two definitions gave a body, one of which at least waits until something names the function: a function that is
 // lowered at once shows it by its symbol (wf_finish_func_sym_cold). A definition that is only for inlining (gnu_inline) isn't one.
 // Runs where a definition's name was a function already, and before any of those that wait is lowered.
+// Only for a unit with a name twice among those that wait, or with one of them defined: else there is none.
 BUSTER_WF_PRESERVE_COLD
 static void wf_check_defined_once_cold(WfEngine* eng)
 {

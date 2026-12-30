@@ -593,7 +593,8 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                             eb[0] = 6u;
                                         }
                                     }
-                                    else if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u)
+                                    // Of an array that is too large, an error, total_bytes is 0.
+                                    else if (item_off + (uint64_t)ai.elem_stride * ai.elem_count > 16u)
                                     {
                                         eb[0] = 6u;
                                     }
@@ -4303,7 +4304,7 @@ static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
 // Reads the attributes and `_Alignas` specifiers at *pos_io. OUT, which may be NULL, gets the largest alignment that they ask for and the bytes
 // of a vector_size. That one makes another type of what is declared, so only who reads a type takes it: without OUT, or with
 // BUSTER_WF_NO_VECTOR in it, it is refused. The headers' attributes come here, so all that is rare stays behind that one pointer.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
 {
     uint32_t* const out_align = out != NULL ? &out->align : NULL;
@@ -4577,11 +4578,7 @@ static bool wf_ident_has_def_cold(const WfEngine* eng, uint32_t ident_id)
     {
         defined = eng->sym_aliases[ai].alias_id == ident_id;
     }
-    const WfDeferredInline* const defs = (const WfDeferredInline*)eng->inl_defs;
-    for (uint32_t di = 0u; !defined && defs != NULL && di < eng->inl_def_count; di += 1u)
-    {
-        defined = defs[di].name_id == ident_id;
-    }
+    defined = defined || wf_find_word(eng->inl_names, eng->inl_def_count, ident_id) != eng->inl_def_count;
 #if BUSTER_WF_OPT
     if (!defined && eng->opt != NULL)
     {
@@ -9253,7 +9250,6 @@ static WfVal wf_emit_call_full_cold(
         };
         const uint8_t* const kinds = tile->kind;
         const uint32_t* const datas = tile->data;
-        const WfBind* const binds = eng->binds;
         const bool known_nonvar_gp = (sig == NULL && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC);
         uint32_t n_gp = use_sret ? 1u : 0u;
         uint32_t n_fp = 0u;
@@ -9294,7 +9290,7 @@ static WfVal wf_emit_call_full_cold(
             {
                 if (k0 == WF_TOK_IDENT)
                 {
-                    const WfVal lv = binds[datas[as]];
+                    const WfVal lv = eng->binds[datas[as]]; // read here: a conversion before can have made a new name, which moves the table
                     if (wf_bind_is_fast(lv))
                     {
                         const uint32_t raw_ty = wf_val_type(lv);

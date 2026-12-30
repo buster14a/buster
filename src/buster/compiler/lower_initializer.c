@@ -18,6 +18,7 @@ static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base,
         .base = base,
         .use = (uint8_t)use,
         .fresh = true,
+        .left_at = BUSTER_WF_INIT_NOTHING_LEFT,
     };
 }
 
@@ -501,13 +502,25 @@ static uint32_t wf_init_room_cold(WfEngine* eng, const WfInitWalk* w)
     return room;
 }
 
-// Opens the aggregate of ITEM, whose braces were left out: its own members take the next value and the ones after it.
+// Opens the aggregate of ITEM, whose braces were left out: its own members take the next value and the ones after it. AT tells values apart: the token
+// that this one begins at, or its place in a run of packed bytes.
 BUSTER_WF_COLD
-static void wf_init_elide_cold(WfEngine* eng, const WfInitWalk* w, const WfInitItem* item)
+static void wf_init_elide_cold(WfEngine* eng, WfInitWalk* w, const WfInitItem* item, uint32_t at)
 {
     if (BUSTER_UNLIKELY((item->ty & BUSTER_WF_TY_ARRAY) != 0u && eng->arr_info[wf_ty_arr_id(item->ty)].elem_count == 0u))
     {
         (void)wf_init_open_member_cold(eng, w, item->ty, eng->init_frame_top == w->first + 1u);
+    }
+    const WfInitFrame* const around = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    if (around->is_array && around->count == 0u)
+    {
+        // An array with a size drops what its elements don't take, as those with nothing but members `[0]` and unnamed bit-fields. One without a size would
+        // open one element after the other for the same value: if the one before has left it, all of them will.
+        if (w->left_at == at)
+        {
+            wf_fail_cold(eng, BUSTER_WF_NO_ELEMENTS);
+        }
+        w->left_at = at;
     }
     WfInitFrame* const fr = wf_init_open_cold(eng, item->off, item->ty, false);
     wf_init_frame_reopen(fr, wf_type_byte_size(eng, item->ty), item->stale);
@@ -554,7 +567,7 @@ static bool wf_init_take_bytes_cold(WfEngine* eng, WfInitWalk* w, WfInitItem* it
         }
         if (aggregate)
         {
-            wf_init_elide_cold(eng, w, item);
+            wf_init_elide_cold(eng, w, item, w->raw_at | 0x80000000u);
         }
     }
     return found;
@@ -821,7 +834,7 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
         const uint32_t end = array ? 0u : item->whole ? wf_list_value_end_cold(kinds, p, limit) : wf_init_takes_whole(eng, p, limit, item->ty);
         if (end == 0u)
         {
-            wf_init_elide_cold(eng, w, item);
+            wf_init_elide_cold(eng, w, item, p);
         }
         else if (counts)
         {
@@ -1123,7 +1136,7 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
 
 // The initializer of the automatic object TY at rbp + BASE_SLOT: a list in braces, or a string literal. Both callers
 // (wf_expr_compound_lit_cold and local decl lowering) pre-zero the entire stack slot via wf_emit_zero_slot_cold.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty, uint32_t* pos_io, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -1413,7 +1426,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
 // compound literal pushes the literal's level, and when that level ends it is popped and its value goes on. The level at `base` stops at
 // `stop_at` or at its end and stays on the stack, for its caller to read and pop; the literals' levels run to `limit`. Returns the
 // position after the last token read.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p, uint32_t stop_at, uint32_t limit)
 {
     const uint32_t relocs = eng->data_reloc_from;
@@ -1469,7 +1482,7 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
 }
 
 // The initializer at *POS_IO of the static object TY at DATA_OFF. Returns the bytes written, from there on.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, uint32_t* pos_io, uint32_t limit)
 {
     const uint32_t note_from = eng->init_note_from;

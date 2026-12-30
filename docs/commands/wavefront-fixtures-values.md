@@ -473,12 +473,12 @@ Part of [the wavefront guide](wavefront.md).
   `ev_designators` prints the size and bytes of globals and sized locals with designators after elided values: a
   designator ends the frames brace elision opened inside the innermost brace (C17 6.7.9p17), and the values after a
   chained designator (`[2].width = 1, 2`) go on inside the member it chose.
-  `elide_refuse.c` holds nine forms that give a struct with no named member values without its braces (global, local,
-  static local, nested, an unnamed bit-field, a designator, an undeclared member type as in compiling the unity
-  fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
-  `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
-  the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
-  a frame (`wf_init_elide_cold`). The `san` gate compiles `elide.c` under ASan+UBSan.
+  `elide_refuse.c` holds 13 forms that give values without braces to a struct with no named member, or to elements of
+  an array without a size that have only an array `[0]` (global, local, nested, an unnamed bit-field, a designator, a
+  literal, an undeclared member type as in the unity fragment `assembler.c` alone, packed runs). Each must be refused
+  within 10 s with clang's `initializer for aggregate with no elements requires explicit braces`. Such a frame took no
+  token, and the array around it opened it again without end; `wf_init_elide_cold` refuses it where brace elision
+  opens a frame. The `san` gate compiles `elide.c` under ASan+UBSan.
 - `cl_elide.c` ([#5421](https://github.com/buster14a/buster/issues/5421)): unsized array compound literals of
   aggregates under brace elision, in functions and at file scope: `sizeof` of the literal and the bytes of the
   literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared

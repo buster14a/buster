@@ -422,6 +422,7 @@ incomplete_array_element_completed_later|an array of elements of incomplete type
 incomplete_array_typedef|an array of elements of incomplete type||struct S; typedef struct S T[2]; int f(void) { return 0; }
 incomplete_member_type|a member of incomplete type||struct S; struct T { int a; struct S s; int b; }; int f(struct T* t) { return t->b; }
 member_of_own_type|a member of incomplete type||struct T { int a; struct T s; }; int f(struct T* t) { return t->a; }
+first_member_of_own_type|a member of incomplete type||struct T { struct T s; }; void f(void) { struct T t = { 0 }; }
 member_void|a member of incomplete type||struct T { int a; void v; }; int f(struct T* t) { return t->a; }
 object_never_completed|an object of incomplete type||struct S; struct S s; int f(void) { return 0; }
 object_static_never_completed|an object of incomplete type||struct S; static struct S s; int f(void) { return 0; }
@@ -606,6 +607,38 @@ va_arg_with_three_operands|expected a type name in va_arg||int f(int n, ...) { _
 va_arg_without_a_type|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap); }
 va_arg_not_closed_in_parentheses|a '(' is never closed||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return (__builtin_va_arg(ap, int); }
 va_arg_not_closed_in_subscript|unexpected ']' after 'int'||int f(int n, ...) { __builtin_va_list ap; int a[2] = { 0 }; __builtin_va_start(ap, n); return a[__builtin_va_arg(ap, int]; }
+sizeof_typedef_not_closed_in_array|unexpected ']' after 'T'||typedef long T; int w[sizeof(T])]; int f(void) { return w[0]; }
+alignof_typedef_not_closed_in_local|unexpected ']' after 'T'||typedef long T; int f(void) { int w[_Alignof(T])]; return w[0]; }
+bracket_behind_last_argument|unexpected ']' after 'a'||struct S { int m; }; int h(int, int); int f(int a, struct S *q) { return h(q->m, a]); }
+bracket_behind_plain_argument|unexpected ']' after '1'||int h(int, int, int); int f(int a) { return h(a, 1], a); }
+brace_behind_argument|unexpected '}' after 'a'||int h(int, int); void f(int a) { if (a) { h(a} a); { a = 1; } }
+bracket_in_sizeof|unexpected ']' after 'a'||int f(int *a) { return sizeof(a]); }
+bracket_in_sizeof_operand|unexpected ']' after 'a'||int f(int *a) { return sizeof(a] + 1); }
+bracket_in_generic|unexpected ']' after 'a'||int f(int *a) { return _Generic(a], default: 1); }
+keyword_as_value|expected an expression after '='||int f(int b) { b = auto; return b; }
+type_as_argument|expected an expression after '('||int k(int, int); int f(int b) { return k(float, b); }
+huge_array_in_parameter|width of bit-field exceeds the width of its type||typedef struct { unsigned : 33; long double m[2147483647]; } T; int f(T x) { return 0; }
+keyword_as_left_operand|expected an expression after 'return'||int f(int b) { return register + b; }
+type_as_returned_value|expected an expression after 'return'||int f(int b) { return double; }
+typedef_as_value|expected an expression after '='||typedef int T; int f(int a) { a = T; return a; }
+typedef_as_argument|expected an expression after '('||typedef int T; int h(int, int); int f(int a) { return h(T, a); }
+typedef_as_operand|expected an expression after '*'||typedef int T; int f(int a) { return a * T; }
+typedef_in_sizeof|expected an expression after '*'||typedef int T; int f(int a) { return sizeof(a * T); }
+bracket_behind_typedef_in_sizeof|expected an expression after '*'||typedef int T; int f(int a) { return sizeof(a * T]); }
+typedef_in_generic|expected an expression after '+'||typedef int T; int f(int a) { return _Generic(a + T, int: 1); }
+keyword_in_sizeof|expected an expression after '+'||int f(int a) { return sizeof(a + auto); }
+bracket_behind_type_in_generic|unexpected ']' after 'T'||typedef int T; int f(int a) { return _Generic(T], int: 1, default: a); }
+qualifier_and_bracket_in_generic|unexpected ']' after 'const'||int f(int a) { return _Generic(const], int: 1, default: a); }
+name_behind_type_in_generic|unexpected 'a' after 'T'||typedef int T; int f(int a) { return _Generic(T a, int: 1, default: 2); }
+qualifier_behind_operand_of_sizeof|unexpected 'const' after 'a'||int f(int a) { return sizeof(a const); }
+type_selects_in_sizeof|ok||typedef int T; int f(int a) { return sizeof(a + _Generic(T *, int: 1, default: 2)) + sizeof(_Generic(long double, default: a)); }
+type_selects_in_typeof|ok||typedef int T; int f(int a) { __typeof__(_Generic(T (*)(T), default: a)) b = 1; return b + sizeof(_Generic(struct S { T m; }, default: 2)); }
+type_selects_in_generic|ok||typedef int T; int f(int a) { return _Generic(_Generic(T, default: a), T: 1, default: 2) + _Generic(T, default: _Generic(const T *, default: 4)); }
+function_type_selects|ok||typedef int T; int f(int a) { return _Generic(T *(T), int: 1, default: a) + sizeof(a * _Generic(T (T), default: a)); }
+typedef_hidden_by_a_variable|ok||typedef int T; int f(int a) { int T = a; return a * T + (T) + a + sizeof(T) + sizeof(a * T) + _Generic(T + 1, int: T, default: 2); }
+typedef_hidden_by_a_member|ok||typedef int T; struct S { T T; }; int f(struct S *p) { return p->T + sizeof(p->T + 1) + _Generic(1 * p->T, T: 1, default: 2); }
+types_in_operands_of_sizeof|ok||typedef int T; int f(int a) { return sizeof(a * (T)a) + sizeof(a + sizeof(T)) + sizeof((T){ 1 } + a) + sizeof(a * ({ T x = a; x; })); }
+bracket_in_typeof|unexpected ']' after 'a'||int f(int *a) { __typeof(a]) b = a; return *b; }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
 va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
 va_arg_with_an_empty_type|unexpected ')' after ','||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, ); }
@@ -1504,5 +1537,11 @@ designator_right_7|ok||void f(void) { struct S { int n; int a[2]; } s[] = { [2].
 designator_right_8|ok||char a[4] = { [1] = 1, [3] = 2 };
 designator_right_9|ok||char* a[] = { [2] = "ab", [0] = "c" };
 designator_right_10|ok||enum { N = 3 }; int a[N] = { [N - 1] = 1 };
+huge_object_open|a '{' is never closed||int f(void) { static char g[0x7fffff00] = { ; } int h(void) { return 1; }
+huge_thread_local_open|a '{' is never closed||int f(void) { static _Thread_local char g[0x7fffff00] = { ; } int h(void) { return 1; }
+none_in_open_array|initializer for aggregate with no elements requires explicit braces||int f(void) { static struct { int a[0]; } g[] = { {}, 3 }; return sizeof(g); }
+none_in_open_array_nested|initializer for aggregate with no elements requires explicit braces||int f(int n) { int g[][2][0] = { (n) }; return sizeof(g); }
+none_in_open_array_text|initializer for aggregate with no elements requires explicit braces||int f(void) { struct { char a[0]; } g[] = { "a", "b", "c"[0] }; return sizeof(g); }
+none_in_open_array_right|ok||int f(void) { struct { char a[0]; } g[] = { "a", ("b"), {}, "c" }; struct { int a[0]; } h[] = { {}, { {} } }; return sizeof(g) + sizeof(h); }
 va_comma_one_parameter|too many arguments provided to function-like macro invocation||#define A(x) x\n#define V(a, ...) A(a, ## __VA_ARGS__)\nint a = V(1);\nint b = V(1, 2);
 va_comma_one_parameter_right|ok||#define A(x) x\n#define V(a, ...) A(a, ## __VA_ARGS__)\nint a = V(1);\nint b = V((1 + 2));
