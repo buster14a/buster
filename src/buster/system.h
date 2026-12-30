@@ -4,11 +4,9 @@
 // The system's headers that the base, the linker and their tests use. A modules build precompiles this one and reads it in front of each file, and a program's
 // file in unity/ has it in front of everything that shall stay inside the program (docs/structure.md, "Build"). A file includes what it uses all the same, so
 // that it compiles without this one.
+//
+// _GNU_SOURCE isn't set here, since it has to be in front of the first of these headers wherever that is: the build's flags have it.
 #pragma once
-
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
 
 #include <assert.h>
 #include <ctype.h>
@@ -60,6 +58,9 @@
 #include <time.h>
 #include <unistd.h>
 #include <x86intrin.h>
+
+// unistd.h declares it only where _GNU_SOURCE is set.
+extern char** environ;
 
 // What os.h calls in a program with a sanitizer.
 #if defined(__has_feature)

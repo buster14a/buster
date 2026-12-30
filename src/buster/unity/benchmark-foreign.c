@@ -9,6 +9,7 @@
 #pragma clang diagnostic ignored "-Wundefined-internal"
 
 #include <buster/system.h>
+#define BUSTER_FOREIGN_ARENA_BYTES (1ull << 40)
 // The C library starts once in a process, so this state is the whole program's.
 #include <buster/os.h>
 // Its function is weak, since only some programs have it.
@@ -48,6 +49,17 @@
 #include <buster/linker/order.c>
 #include <buster/linker/resolve.c>
 #include <tests/linker/link_program.c>
+
+// The resolution asks the daemon for a file only in a link that the daemon runs.
+String8 daemon_cache_map(void* cache_ptr, const char* path, int* error, ForeignFileIdentity* identity, ForeignFileTimes* times)
+{
+    BUSTER_UNUSED(cache_ptr);
+    BUSTER_UNUSED(path);
+    BUSTER_UNUSED(error);
+    BUSTER_UNUSED(identity);
+    BUSTER_UNUSED(times);
+    return (String8){ 0 };
+}
 #pragma clang attribute pop
 
 #include <buster/tools/dev/resolve_benchmark.c>

@@ -230,10 +230,11 @@ String8 foreign_name_text(const ForeignNames* names, uint32_t name)
 _Static_assert(BUSTER_FOREIGN_TAG_MARK == BUSTER_FOREIGN_OTHER_VERSIONED, "foreign_records_vector moves the bit as it is");
 #define BUSTER_FOREIGN_MAX_OBJECTS (1u << (32 - BUSTER_FOREIGN_TAG_OBJECT_SHIFT))
 
-// The shared arena, from which lane 0 pushes the columns every lane fills; and each lane's own. buster-ld reserves
-// less for the shared one (app/ld.c), as its daemon keeps a resolution's arenas for each link it caches.
+// The shared arena, from which lane 0 pushes the columns every lane fills; and each lane's own. The shared one has the size of the link's (driver.c): the daemon
+// keeps each cached link's arenas, and their reservations, not their pages, bound how many it keeps (#5397: on the 9700X 1 TiB a link left room for about 85
+// entries in the address space the daemon allows itself). benchmark-foreign still reserves 1 TiB, as in its records (src/buster/unity/).
 #ifndef BUSTER_FOREIGN_ARENA_BYTES
-#define BUSTER_FOREIGN_ARENA_BYTES (1ull << 40)
+#define BUSTER_FOREIGN_ARENA_BYTES (1ull << 36)
 #endif
 
 #define BUSTER_FOREIGN_LANE_ARENA_BYTES (1ull << 36)
@@ -1235,14 +1236,12 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
                 .pointer = copy,
                 .length = length,
             };
-#if defined(BUSTER_LD_DAEMON) && BUSTER_LD_DAEMON
             if (foreign->cache != 0)
             {
                 input->bytes = daemon_cache_map(foreign->cache, copy, &error, &input->identity, &input->times);
                 input->borrowed = input->bytes.length != 0 && error == 0;
             }
             else
-#endif
             {
                 struct stat status;
                 input->bytes = foreign_map(copy, &error, &status);

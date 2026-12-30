@@ -31,6 +31,7 @@
 #include <buster/linker/runtime.h>
 #include <buster/linker/runtime_internal.h>
 #include <buster/linker/runtime_paths.h>
+#include <buster/linker/script.h>
 #include <buster/linker/write.h>
 #include <buster/linker/write_internal.h>
 #include <tests/linker/link_program.h>
@@ -43,6 +44,7 @@
 #include <buster/linker/link.c>
 #include <buster/linker/import.c>
 #include <buster/linker/runtime.c>
+#include <buster/linker/script.c>
 #include <buster/linker/write.c>
 #include <buster/linker/write_impl.c>
 #include <tests/linker/link_program.c>

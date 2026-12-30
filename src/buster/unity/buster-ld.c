@@ -5,6 +5,9 @@
 // One clang command builds it from this file, as Release does. In a modules build each .c file here is an object of its own (docs/structure.md, "Build").
 // The attribute keeps everything inside the program, as `static` does, so clang sees no user outside.
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #pragma clang diagnostic ignored "-Wunused-function"
 
 #include <buster/system.h>
