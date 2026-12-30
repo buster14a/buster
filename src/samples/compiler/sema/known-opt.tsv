@@ -1,9 +1,9 @@
 // Where buster-opt --wf-opt -O2 differs from buster-cc's known.tsv (src/tests/compiler/sema.c), in that file's form:
 // `wf_sema --check` takes `known.tsv,known-opt.tsv`, and a line here wins. `right` is a cell that known.tsv has as wrong and
-// that this driver gets right. The slices O1 and O2 of the plan give both drivers one set of rules, which empties this file.
-#6172	-	when	sizeof(*p), struct S completed	right	after-a-held-back-one
-#6172	-	when	p->b, struct S completed	right	after-a-held-back-one
-#6172	-	when	offsetof, struct S completed	right	after-a-held-back-one
-#6172	-	when	_Alignof, struct S completed	right	after-a-held-back-one
+// that this driver gets right. Both drivers have one set of rules since the slices O1 and O2. What is left is #6172's: when a function is read.
+#6172	-	when	sizeof(*p), struct S completed	right	after	after-a-held-back-one	read-again
+#6172	-	when	p->b, struct S completed	right	after	after-a-held-back-one	read-again
+#6172	-	when	offsetof, struct S completed	right	after	after-a-held-back-one	read-again
+#6172	-	when	_Alignof, struct S completed	right	after	after-a-held-back-one	read-again
 #6172	-	when	typedef int T, then aligned	right	after-a-held-back-one
 #6172	-	when	sizeof(*e), enum E completed	right	after-a-held-back-one

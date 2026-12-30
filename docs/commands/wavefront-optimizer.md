@@ -402,11 +402,9 @@ needs more again with eight times as much.
 
 **The unit's tables (#6396).** The module's symbols, their names, the data that functions bring, its relocations and its parameters are in tables that
 start with an estimate for the unit (`wf_opt_mod_set_caps_for_engine`). One that is full moves to one of twice the size at the top of the module's
-arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. A better estimate isn't needed for that, and
-larger ones cost small units pages. A unit whose names, strings or addresses didn't fit took `-O0`'s code before without a word: preprocessed ones,
-since the engine counts the names from headers but not the main file's, and those with some 14,000 functions or a local table of 1,033 addresses.
-These limits stay, and both drivers have them: 65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the
-kernel gives the optimizer no memory, under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
+arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. Both drivers have these limits:
+65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the kernel gives the optimizer no memory,
+under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
 `warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`. It is the only warning of the driver, which takes `-w` and
 the `-W` options and ignores them, so they don't change it. `--opt-strict` fails instead.
 
@@ -423,6 +421,10 @@ it finds an error, `-O0`'s copy of the reader reads the function again and words
 function's code, and the report says `B1 alone finds an error`. It also checks what B1 hasn't read to its end: a function
 that B1 refuses, and one with tokens that it stepped over. A static or inline function that only `-O0`'s code or dead code
 called is checked at the end.
+
+**B1 asks the engine what C's rules alone decide** ([how](../c-types-and-constants.md#buster-opts-constants-and-initializers), #6202): sizes and
+offsets, what `_Generic` chooses, constants, and where each value of an initializer goes. A rule about these belongs in the engine's reader,
+never in a second one here.
 
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
 operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
@@ -466,7 +468,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     constant.
   - A subscript with a constant reads a lane from the register. A variable whose lanes the function assigns to by subscript has
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
-    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
+    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized, nor is one that `__builtin_choose_expr` does: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
   - **Builtins:** every one that `-O0`'s lowering knows, from [the same table](wavefront-language.md#builtins). One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
     instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes

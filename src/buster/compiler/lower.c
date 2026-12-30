@@ -1584,7 +1584,7 @@ static inline __attribute__((always_inline)) void wf_member_index(
     }
 }
 
-// Append a field to eng->struct_fields and pre-warm direct-mapped member_l1, deferring 512 KiB eng->members
+// Append a field to eng->struct_fields and pre-warm direct-mapped member_l1, deferring the eng->members
 // hash-table population until an actual member_l1 eviction miss on a >4-field struct (#5487).
 BUSTER_WF_COLD_OZ
 static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_id, uint32_t byte_off, uint32_t field_type, WfTypeCode field_code)
@@ -1825,6 +1825,13 @@ static void wf_fail_no_member_cold(WfEngine* eng, const WfStructInfo* si, uint32
     }
 }
 
+// Counts a member that is read from its struct's list, for wf_test_member_work.
+#if BUSTER_WF_ENABLE_TRACE
+#define BUSTER_WF_MEMBER_STEP(eng) do { if (BUSTER_UNLIKELY((eng)->census != NULL)) { (eng)->census->member_steps += 1u; } } while (0)
+#else
+#define BUSTER_WF_MEMBER_STEP(eng) ((void)0)
+#endif
+
 // Authoritative struct_fields list scan fallback used when eng->members is saturated or an indexed probe misses.
 BUSTER_WF_COLD_OZ
 static WfVal wf_member_list_lookup_cold(WfEngine* eng, uint32_t sid, uint32_t fkey, uint32_t* out_fi)
@@ -1839,6 +1846,7 @@ static WfVal wf_member_list_lookup_cold(WfEngine* eng, uint32_t sid, uint32_t fk
     while (fi != 0u)
     {
         const WfStructField* const sf = sfs + fi;
+        BUSTER_WF_MEMBER_STEP(eng);
         if ((sf->field_id & 0x7ffffu) == want_fid)
         {
             match_fi = fi;
@@ -1887,6 +1895,7 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
     while (fi != 0u && n < BUSTER_WF_MEMB_SMALL_LIMIT)
     {
         const WfStructField* const sf = sfs + fi;
+        BUSTER_WF_MEMBER_STEP(eng);
         if ((sf->field_id & 0x7ffffu) == want_fid)
         {
             match_fi = fi;
@@ -1915,6 +1924,7 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
                 while (cur != 0u && nb < 8u)
                 {
                     const WfStructField* const sf = sfs + cur;
+                    BUSTER_WF_MEMBER_STEP(eng);
                     const uint32_t sf_fk = sid_bits | (sf->field_id & 0x7ffffu);
                     const uint32_t idx = (sf_fk * UINT32_C(0x9e3779b1)) >> eng->memb_rshift;
                     _mm_prefetch((const char*)(eng->members + idx), _MM_HINT_T0);
@@ -1948,6 +1958,7 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
                 while (cur != 0u)
                 {
                     const WfStructField* const sf = sfs + cur;
+                    BUSTER_WF_MEMBER_STEP(eng);
                     if ((sf->field_id & 0x7ffffu) == want_fid)
                     {
                         match_fi = cur;
@@ -1963,6 +1974,7 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
             while (fi != 0u)
             {
                 const WfStructField* const sf = sfs + fi;
+                BUSTER_WF_MEMBER_STEP(eng);
                 if ((sf->field_id & 0x7ffffu) == want_fid)
                 {
                     match_fi = fi;
@@ -24639,11 +24651,10 @@ static bool wf_init_union_before_cold(const WfEngine* eng, uint32_t sid, uint32_
 // union had (C17 6.7.9p19, as gcc and clang read it). Whether field fi of the struct frame fr, about to get a value, does so
 // for a union that holds it, the frame's own or an anonymous one: *off and *size are that union, from the frame's base.
 // The outermost such union counts. Its member until now is the last one that a designator named, or else the first, the
-// only one that values without a designator go to. A caller that doesn't note all of them gives 0 for it as `unnoted`,
-// and every member is another one then.
+// only one that values without a designator go to.
 // An anonymous member with braces of its own has the notes of what they named, under its own struct.
 BUSTER_WF_COLD
-static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint32_t fi, uint32_t unnoted, uint32_t* off, uint32_t* size)
+static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint32_t fi, uint32_t* off, uint32_t* size)
 {
     // The structs from the frame's own to the one looked at, each inside the one before it.
     struct
@@ -24678,7 +24689,7 @@ static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint
                 latest = number != 0u ? note : latest;
             }
         }
-        if (mine.of_union && mine.number != (before != 0u ? before : unnoted))
+        if (mine.of_union && mine.number != (before != 0u ? before : 1u))
         {
             *off = base;
             *size = eng->structs[sid].size;
