@@ -63,11 +63,122 @@ static const uint8_t wf_ascii_lut_lo[2][64] __attribute__((aligned(64))) = { BUS
 
 BUSTER_WF_PRESERVE_COLD static void wf_on_cr_cold(WfEngine* eng, uint64_t at);
 
-// The carriage returns in v that may be lone ones: none in a text that wf_on_cr_cold has been through (#6654).
+// The lines behind the last one that was asked for are counted tile by tile (wf_pp_count_on), as long as that is no farther back than some tiles.
+#define BUSTER_WF_COUNT_ON 524288u
+BUSTER_WF_WARM_FE static void wf_pp_count_on(WfEngine* eng);
+
+// A text that has shown a '\r' is read only where it is checked for lone ones (#6654), and what is checked goes on for so many bytes behind
+// the place where it is read: a token, a splice or a short line is in it as a whole, whatever its reader looks at.
+#define BUSTER_WF_CR_AHEAD 4096u
+
+// Whether the text up to `to` and BUSTER_WF_CR_AHEAD more has to be checked: the caller then calls wf_on_cr_cold and reads the place again.
+// `returns` is not 0 if the caller sees a '\r' there, which may be the text's first.
+static inline __attribute__((always_inline)) bool wf_cr_unchecked(const WfEngine* eng, uint64_t returns, uint64_t to)
+{
+    return (returns | (uint64_t)eng->cur_cr_end) != 0u && to + BUSTER_WF_CR_AHEAD > (uint64_t)eng->cur_cr_end;
+}
+
+// The carriage returns in v, near the start of a directive, that may be lone ones: none in a text that has shown one, since the loops that find
+// the directives have checked the text there.
 static inline __attribute__((always_inline)) uint64_t wf_lone_returns(const WfEngine* eng, __m512i v)
 {
-    return (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')) & ((uint64_t)eng->cur_cr_done - 1u);
+    return (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\r')) & ((uint64_t)(eng->cur_cr_end != 0u) - 1u);
 }
+
+// Whether one of the 256 bytes at s is a carriage return (cr) without a newline (lf) behind it: not 0 then.
+static inline __attribute__((always_inline)) uint64_t wf_lone_returns_256(const uint8_t* s, __m512i cr, __m512i lf)
+{
+    __mmask64 lone = 0u;
+#pragma clang loop unroll(full)
+    for (uint32_t i = 0u; i < 256u; i += 64u)
+    {
+        const __mmask64 returns = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(s + i)), cr);
+        lone = _kor_mask64(lone, _mm512_mask_cmpneq_epi8_mask(returns, _mm512_loadu_si512((const void*)(s + i + 1u)), lf));
+    }
+    return (uint64_t)lone;
+}
+
+// Where a check may end: behind the last of the 64 bytes at s that is no blank, line end or `\`, since a carriage return can change
+// what stands before it in a splice. 0 if there is none.
+static inline __attribute__((always_inline)) uint32_t wf_cr_border(const uint8_t* s, __m512i blank, __m512i backslash)
+{
+    const __m512i v = _mm512_loadu_si512((const void*)s);
+    return 64u - (uint32_t)_lzcnt_u64((uint64_t)_mm512_mask_cmpneq_epi8_mask(_mm512_cmpgt_epu8_mask(v, blank), v, backslash));
+}
+
+// A vector of that byte, made in this place: a loop that is about to use it once in a while keeps its registers for what it always needs.
+static inline __attribute__((always_inline)) __m512i wf_bytes_here(uint32_t byte)
+{
+    __asm__ volatile("" : "+r"(byte));
+    return _mm512_set1_epi8((char)byte);
+}
+
+// The loops that read a text from front to back check it for lone carriage returns just in front of themselves, about 1 KiB at a time and
+// without a call, while they find none: the bytes come from memory once, on their way to the loop. False if wf_on_cr_cold has to do it.
+static inline __attribute__((always_inline)) bool wf_cr_step(WfEngine* eng)
+{
+    const uint8_t* const at = eng->src + eng->cur_cr_end;
+    bool clean = false;
+    if (BUSTER_LIKELY((uint64_t)eng->cur_cr_end + 1024u < (uint64_t)eng->cur_src_end))
+    {
+        const __m512i cr = wf_bytes_here('\r');
+        const __m512i lf = wf_bytes_here('\n');
+        uint64_t lone = 0u;
+#pragma clang loop unroll(disable)
+        for (uint32_t i = 0u; i < 1024u; i += 256u)
+        {
+            lone |= wf_lone_returns_256(at + i, cr, lf);
+#pragma clang loop unroll(full)
+            for (uint32_t k = 0u; k < 256u; k += 64u)
+            {
+                _mm_prefetch((const char*)(at + 2048u + i + k), _MM_HINT_T0);
+            }
+        }
+        const uint32_t border = wf_cr_border(at + 960u, wf_bytes_here(' '), wf_bytes_here('\\'));
+        clean = lone == 0u && border != 0u;
+        if (BUSTER_LIKELY(clean))
+        {
+            eng->cur_cr_end += 960u + border;
+            eng->inc_stack[eng->inc_depth].cr_end = eng->cur_cr_end;
+        }
+    }
+    return clean;
+}
+
+// Checks the text that wf_cr_unchecked asks for, for the 64 bytes at pos.
+static inline __attribute__((always_inline)) void wf_cr_check_to(WfEngine* eng, uint64_t pos)
+{
+    bool clean = true;
+    while (clean && pos + 64u + BUSTER_WF_CR_AHEAD > (uint64_t)eng->cur_cr_end)
+    {
+        clean = wf_cr_step(eng);
+    }
+    if (BUSTER_UNLIKELY(!clean))
+    {
+        wf_on_cr_cold(eng, pos);
+    }
+}
+
+// pos, a place farther on in a line that a loop reads: what it may look at there is checked.
+static inline __attribute__((always_inline)) uint64_t wf_cr_checked_at(WfEngine* eng, uint64_t pos)
+{
+    if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, 0u, pos)))
+    {
+        wf_on_cr_cold(eng, pos);
+    }
+    return pos;
+}
+
+// The rest of the text, if a part of it is checked.
+static inline __attribute__((always_inline)) void wf_cr_finish(WfEngine* eng)
+{
+    if (BUSTER_UNLIKELY(eng->cur_cr_end - 1u < BUSTER_WF_CR_DONE - 1u))
+    {
+        wf_on_cr_cold(eng, eng->cur_src_end);
+    }
+}
+
+BUSTER_WF_PRESERVE_FE_COLD static void wf_cr_check_line_cold(WfEngine* eng, uint64_t at);
 
 static const uint8_t wf_ascii_lut_hi[64] __attribute__((aligned(64))) = {
     BUSTER_WF_CLS_RARE, WF_TOK_IDENT, WF_TOK_IDENT, WF_TOK_IDENT,
@@ -238,7 +349,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_line(WfEngine* eng
         const uint64_t cr = (uint64_t)_mm512_cmpeq_epi8_mask(v, vcr);
         if ((nl | cr) != 0u)
         {
-            if (BUSTER_UNLIKELY(cr != 0u && !eng->cur_cr_done))
+            if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, cr, pos + 64u)))
             {
                 wf_on_cr_cold(eng, pos);
                 continue;
@@ -1451,6 +1562,59 @@ static inline bool wf_newline_escaped(const uint8_t* src, uint64_t floor, uint64
     return newline && p > floor && src[p - 1u] == '\\';
 }
 
+#if BUSTER_WF_ENABLE_TRACE
+// Test hook: with --no-text-memory a text with trigraphs, or one whose splices have to move, isn't made writable, so a mapped one stays read-only.
+static bool wf_test_no_text_memory;
+#endif
+
+// Lets the current file's text be rewritten in place from `at` on. A big file is mapped read-only, a header (wf_pp_load_header_cold) as well as
+// the unit itself, and only the pages written get a copy (MAP_PRIVATE). False if there is no memory for that: the compile has failed then, and the
+// text has to stay as it is.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_src_make_writable_cold(WfEngine* eng, uint64_t at)
+{
+    bool writable = true;
+    if (eng->inc_depth == 0u ? eng->src_mapped_len != 0u : eng->cur_src_start >= eng->src_map_limit)
+    {
+        const uintptr_t lo = (uintptr_t)(eng->src + at) & ~(uintptr_t)4095u;
+        const uintptr_t hi = ((uintptr_t)(eng->src + eng->cur_src_end) + 4095u) & ~(uintptr_t)4095u;
+#if BUSTER_WF_ENABLE_TRACE
+        const bool ask = !wf_test_no_text_memory;
+#else
+        const bool ask = true;
+#endif
+        writable = ask && wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE) == 0;
+        if (!writable)
+        {
+            wf_fail_cold(eng, "no memory to rewrite the splices in");
+        }
+    }
+    return writable;
+}
+
+// Checks the text up to the end of the logical line at `at`, for the functions that move splices to it.
+BUSTER_WF_PRESERVE_FE_COLD
+static void wf_cr_check_line_cold(WfEngine* eng, uint64_t at)
+{
+    uint64_t p = at;
+    bool more = eng->cur_cr_end != 0u;
+    while (more && p < (uint64_t)eng->cur_src_end)
+    {
+        if (wf_cr_unchecked(eng, 0u, p))
+        {
+            wf_on_cr_cold(eng, p);
+        }
+        const uint64_t end = eng->cur_cr_end < eng->cur_src_end ? eng->cur_cr_end : eng->cur_src_end;
+        const uint8_t* const newline = memchr(eng->src + p, '\n', end - p);
+        p = newline != NULL ? (uint64_t)(newline - eng->src) + 1u : end;
+        more = newline == NULL || wf_newline_escaped(eng->src, at, p);
+    }
+    if (p < (uint64_t)eng->cur_src_end && wf_cr_unchecked(eng, 0u, p))
+    {
+        wf_on_cr_cold(eng, p);
+    }
+}
+
 // The first byte at or after p that a splice doesn't remove.
 static inline uint64_t wf_after_splices(const uint8_t* src, uint64_t p)
 {
@@ -1898,7 +2062,7 @@ static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, 
 BUSTER_WF_PRESERVE_FE_COLD
 static uint64_t wf_comment_spliced_close_cold(WfEngine* eng, uint64_t from, uint64_t slash)
 {
-    if (BUSTER_UNLIKELY(slash > from && eng->src[slash - 1u] == '\r' && !eng->cur_cr_done))
+    if (BUSTER_UNLIKELY(slash > from && wf_cr_unchecked(eng, eng->src[slash - 1u] == '\r', slash)))
     {
         wf_on_cr_cold(eng, slash - 1u);
     }
@@ -1921,14 +2085,14 @@ static uint64_t wf_comment_spliced_close_cold(WfEngine* eng, uint64_t from, uint
 BUSTER_WF_PRESERVE_FE_COLD
 static bool wf_comment_spliced_open_cold(WfEngine* eng, uint64_t slash, uint64_t len)
 {
-    if (BUSTER_UNLIKELY(!eng->cur_cr_done && slash + 1u < len && eng->src[slash + 1u] == '\\'))
+    if (BUSTER_UNLIKELY(slash + 1u < len && eng->src[slash + 1u] == '\\'))
     {
         uint64_t k = slash + 2u;
         while (k < len && wf_nl_tail_lut[eng->src[k]] != 0u && eng->src[k] != '\\')
         {
             k += 1u;
         }
-        if (k < len && eng->src[k] == '\r')
+        if (k < len && wf_cr_unchecked(eng, eng->src[k] == '\r', k + 1u))
         {
             wf_on_cr_cold(eng, k);
         }
@@ -1943,19 +2107,15 @@ static bool wf_comment_spliced_open_cold(WfEngine* eng, uint64_t slash, uint64_t
 // the line's end in place, where they part no tokens, so that every reader finds a backslash right before its newline.
 // The line keeps its length and the order of its newlines and tokens.
 BUSTER_WF_PRESERVE_TAIL_COLD
-static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
+static bool wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
 {
+    wf_cr_check_line_cold(eng, at);
     uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
-    if (eng->src_mapped_len != 0u && at < eng->src_mapped_len)
-    {
-        const uintptr_t lo = (uintptr_t)(src + at) & ~(uintptr_t)4095u;
-        const uintptr_t hi = ((uintptr_t)(src + len) + 4095u) & ~(uintptr_t)4095u;
-        (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
-    }
+    const bool writable = wf_src_make_writable_cold(eng, at);
     uint64_t r = at;
     uint64_t w = at;
-    while (r < len && src[r] != '\n')
+    while (writable && r < len && src[r] != '\n')
     {
         const uint32_t k = wf_spl_len(src, r, len);
         if (k != 0u)
@@ -1974,17 +2134,21 @@ static void wf_blank_splices_move_cold(WfEngine* eng, uint64_t at)
             r += 1u;
         }
     }
-    const bool cr = r < len && w > at && src[w - 1u] == '\r';
-    w -= cr ? 1u : 0u;
-    memset(src + w, ' ', r - (cr ? 1u : 0u) - w);
-    if (cr)
+    if (writable)
     {
-        src[r - 1u] = '\r';
+        const bool cr = r < len && w > at && src[w - 1u] == '\r';
+        w -= cr ? 1u : 0u;
+        memset(src + w, ' ', r - (cr ? 1u : 0u) - w);
+        if (cr)
+        {
+            src[r - 1u] = '\r';
+        }
     }
+    return writable;
 }
 
 // The physical line that starts at `line`, behind a newline that may be escaped: where it starts once its splice has no
-// blanks, or 0 if the newline isn't escaped.
+// blanks, or 0 if the newline isn't escaped, or if the blanks can't be moved.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static uint64_t wf_blank_splice_cold(WfEngine* eng, uint64_t line)
 {
@@ -1998,11 +2162,8 @@ static uint64_t wf_blank_splice_cold(WfEngine* eng, uint64_t line)
         {
             at -= 1u;
         }
-        if (blank)
-        {
-            wf_blank_splices_move_cold(eng, at);
-        }
-        result = at + (src[at + 1u] == '\r' ? 3u : 2u);
+        const bool moved = !blank || wf_blank_splices_move_cold(eng, at);
+        result = moved ? at + (src[at + 1u] == '\r' ? 3u : 2u) : 0u;
     }
     return result;
 }
@@ -2037,13 +2198,15 @@ static uint64_t wf_directive_literal_cold(WfEngine* eng, uint64_t p, uint64_t le
         blank = k > 3u || (k == 3u && src[q + 1u] != '\r');
         if (blank)
         {
-            wf_blank_splices_move_cold(eng, q);
+            (void)wf_blank_splices_move_cold(eng, q);
             end = wf_spl_literal(src, p, len).end;
         }
     }
     return end;
 }
 
+// The text is checked for lone carriage returns BUSTER_WF_CR_AHEAD bytes behind a directive's start (wf_handle_directive, and the loop over
+// skipped groups), so only the way on along the line asks for more.
 static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfEngine* eng, uint64_t pos, uint64_t len)
 {
     const uint8_t* const src = eng->src;
@@ -2063,9 +2226,9 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
         const uint64_t m_bs = (uint64_t)_mm512_cmpeq_epi8_mask(v, vbs);
         const uint64_t m_sl = (uint64_t)_mm512_cmpeq_epi8_mask(v, vsl);
         const uint64_t m_cr_raw = (uint64_t)_mm512_cmpeq_epi8_mask(v, vcr);
-        if (BUSTER_UNLIKELY(m_cr_raw != 0u && !eng->cur_cr_done))
+        if (BUSTER_UNLIKELY(m_cr_raw != 0u && eng->cur_cr_end == 0u))
         {
-            wf_on_cr_cold(eng, start_pos);
+            wf_on_cr_cold(eng, pos);
             pos = start_pos;
             continue;
         }
@@ -2094,7 +2257,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
                 break;
             }
             // Keep a trailing '\' at lane 63 for the next iteration so \\\n across chunks is exact.
-            pos += 64u - (m_bs >> 63);
+            pos = wf_cr_checked_at(eng, pos + 64u - (m_bs >> 63));
             continue;
         }
         if (unspliced_nl != 0u && _blsi_u64(unspliced_nl) < _blsi_u64(m_bad))
@@ -2106,7 +2269,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
         const uint64_t ev = m_nl | m_bs | m_cmt | m_q;
         if (ev == 0u)
         {
-            pos += 64u;
+            pos = wf_cr_checked_at(eng, pos + 64u);
             continue;
         }
         const uint64_t p = pos + (uint64_t)__builtin_ctzll(ev);
@@ -2134,6 +2297,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
             {
                 pos = p + 1u;
             }
+            pos = wf_cr_checked_at(eng, pos);
             continue;
         }
         if (c == '/')
@@ -2152,7 +2316,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
                     const uint8_t* const b = src + q;
                     const __m512i v0 = _mm512_loadu_si512(b);
                     const __m512i v1 = _mm512_loadu_si512(b + 64u);
-                    if (BUSTER_UNLIKELY((_mm512_cmpeq_epi8_mask(v0, vcr) | _mm512_cmpeq_epi8_mask(v1, vcr)) != 0u && !eng->cur_cr_done))
+                    if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, _mm512_cmpeq_epi8_mask(v0, vcr) | _mm512_cmpeq_epi8_mask(v1, vcr), q + 128u)))
                     {
                         wf_on_cr_cold(eng, q);
                         continue;
@@ -2178,7 +2342,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
                 while (!closed && q < len)
                 {
                     const __m512i cv = _mm512_loadu_si512((const void*)(src + q));
-                    if (BUSTER_UNLIKELY(_mm512_cmpeq_epi8_mask(cv, vcr) != 0u && !eng->cur_cr_done))
+                    if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, _mm512_cmpeq_epi8_mask(cv, vcr), q + 64u)))
                     {
                         wf_on_cr_cold(eng, q);
                         continue;
@@ -2213,7 +2377,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
                 while (q < len)
                 {
                     const __m512i cv = _mm512_loadu_si512((const void*)(src + q));
-                    if (BUSTER_UNLIKELY(_mm512_cmpeq_epi8_mask(cv, vcr) != 0u && !eng->cur_cr_done))
+                    if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, _mm512_cmpeq_epi8_mask(cv, vcr), q + 64u)))
                     {
                         wf_on_cr_cold(eng, q);
                         continue;
@@ -2234,7 +2398,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
                 }
                 break;
             }
-            pos = p + 1u;
+            pos = wf_cr_checked_at(eng, p + 1u);
             continue;
         }
         // String or char literal on directive line (vectorized 64B scan; stop at unescaped quote or '\n'):
@@ -2249,7 +2413,7 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_directive_text(WfE
                 const uint64_t qnl = (uint64_t)_mm512_cmpeq_epi8_mask(qv, vnl);
                 const uint64_t qbs = (uint64_t)_mm512_cmpeq_epi8_mask(qv, vbs);
                 const uint64_t qcr = (uint64_t)_mm512_cmpeq_epi8_mask(qv, vcr);
-                if (BUSTER_UNLIKELY(qcr != 0u && !eng->cur_cr_done))
+                if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, qcr, q + 64u)))
                 {
                     wf_on_cr_cold(eng, q);
                     continue;
@@ -2302,7 +2466,7 @@ static uint64_t wf_warp_directive_line(WfEngine* eng, uint64_t pos, uint64_t len
     {
         result = wf_warp_directive_text(eng, pos, len);
         // A file that is one `#` has no two bytes before its end.
-        pos = BUSTER_UNLIKELY(result >= 2u && wf_newline_maybe_escaped(eng->src, result)) ? wf_blank_splice_cold(eng, result) : 0u;
+        pos = BUSTER_UNLIKELY(result >= 2u && wf_newline_maybe_escaped(eng->src, result)) ? wf_cr_checked_at(eng, wf_blank_splice_cold(eng, result)) : 0u;
         more = pos != 0u && pos < len;
     }
     return result;
@@ -2326,7 +2490,7 @@ static uint64_t wf_warp_directive_line_tail(WfEngine* eng, uint64_t pos, uint64_
     {
         const __m512i wv = _mm512_loadu_si512((const void*)(src + p));
         const uint64_t m_cr = (uint64_t)_mm512_cmpeq_epi8_mask(wv, vcr);
-        if (BUSTER_UNLIKELY(m_cr != 0u && !eng->cur_cr_done))
+        if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, m_cr, p + 64u)))
         {
             wf_on_cr_cold(eng, p);
             continue;
@@ -2362,7 +2526,7 @@ static uint64_t wf_warp_directive_line_tail(WfEngine* eng, uint64_t pos, uint64_
                     const uint64_t rem = (len - 1u) - q;
                     const uint64_t valid = rem >= 64u ? ~UINT64_C(0) : ((UINT64_C(1) << rem) - 1u);
                     const __m512i cv = _mm512_loadu_si512((const void*)(src + q));
-                    if (BUSTER_UNLIKELY((_mm512_cmpeq_epi8_mask(cv, vcr) & valid) != 0u && !eng->cur_cr_done))
+                    if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, _mm512_cmpeq_epi8_mask(cv, vcr) & valid, q + 64u)))
                     {
                         wf_on_cr_cold(eng, q);
                         continue;
@@ -2504,8 +2668,8 @@ static uint64_t wf_skip_dir_line_end_fast(WfEngine* eng, uint64_t p, uint64_t le
 }
 
 // Moves every splice in [ps, pe) to the range's end, or to its front when `front`, keeping the other bytes in order;
-// blanks inside the splices stay in the first one moved, so that they part no tokens. Returns whether there was one. The first move of a rewrite makes
-// a read-only mapped source writable (MAP_PRIVATE: the page is copied).
+// blanks inside the splices stay in the first one moved, so that they part no tokens. Returns whether it moved any. The first move of a rewrite makes
+// a read-only mapped source writable (MAP_PRIVATE: the page is copied); if that fails, so has the compile, and nothing moves.
 static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, bool* io_writable)
 {
     uint8_t* const src = eng->src;
@@ -2517,15 +2681,13 @@ static bool wf_spl_compact(WfEngine* eng, uint64_t ps, uint64_t pe, bool front, 
         found = wf_spl_len(src, r, len);
         r += 1u;
     }
+    if (found != 0u && !*io_writable)
+    {
+        *io_writable = wf_src_make_writable_cold(eng, ps);
+        found = *io_writable ? found : 0u;
+    }
     if (found != 0u)
     {
-        if (!*io_writable && eng->src_mapped_len != 0u && ps < eng->src_mapped_len)
-        {
-            const uintptr_t lo = (uintptr_t)(src + ps) & ~(uintptr_t)4095u;
-            const uintptr_t hi = ((uintptr_t)(src + len) + 4095u) & ~(uintptr_t)4095u;
-            (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
-        }
-        *io_writable = true;
         uint64_t w = ps;
         uint32_t lf = 0u;
         uint32_t crlf = 0u;
@@ -2663,6 +2825,7 @@ static uint64_t wf_skip_hash_gap_cold(const uint8_t* src, uint64_t p, uint64_t l
 BUSTER_WF_PRESERVE_FE_COLD
 static bool wf_splice_rewrite_cold(WfEngine* eng, uint64_t start, bool directive)
 {
+    wf_cr_check_line_cold(eng, start);
     const uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
     bool moved = false;
@@ -2859,6 +3022,7 @@ static inline bool wf_spl_line_may_splice(const uint8_t* src, uint64_t p)
 BUSTER_WF_PRESERVE_FE_COLD
 static bool wf_splice_line_cold(WfEngine* eng, uint64_t start, bool directive)
 {
+    wf_cr_check_line_cold(eng, start);
     const uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
     bool join = false;
@@ -3460,7 +3624,7 @@ static inline __attribute__((always_inline)) bool wf_skip_name_ends(const uint8_
 
 // mode 1: the group's #if or #elif was false, so an #elif or #else at its level may take an arm. Otherwise the taken arm
 // ended at an #else or #elif, named by its third byte ('s' or 'i'), and the skip runs to the group's #endif (#5294).
-static inline __attribute__((always_inline)) uint64_t wf_warp_inactive_if_impl(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode, bool cr_done_const)
+static inline __attribute__((always_inline)) uint64_t wf_warp_inactive_if_impl(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode, bool cr_seen_const)
 {
     const bool allow_elif_else = mode == 1u;
     const uint8_t* const restrict src = eng->src;
@@ -3488,21 +3652,26 @@ static inline __attribute__((always_inline)) uint64_t wf_warp_inactive_if_impl(W
     };
     bool done = false;
     const __m512i lookup = _mm512_broadcast_i32x4(
-        cr_done_const ? _mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        cr_seen_const ? _mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
                       : _mm_setr_epi8(1, 0, 0, '#', 0, '%', 0, 0, 0, 0, 0, 0, 0, '\r', 0, 0));
     const __m512i v_cr = _mm512_set1_epi8('\r');
     while (pos < len && !done)
     {
+        if (cr_seen_const)
+        {
+            wf_cr_check_to(eng, pos);
+        }
         const __m512i v = _mm512_loadu_si512((const void*)(src + pos));
         uint64_t markers = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_shuffle_epi8(lookup, v));
-        if (!cr_done_const)
+        if (!cr_seen_const)
         {
             const uint64_t cr_m = (uint64_t)_mm512_mask_cmpeq_epi8_mask((__mmask64)markers, v, v_cr);
             if (BUSTER_UNLIKELY(cr_m != 0u))
             {
-                if (!eng->cur_cr_done)
+                if (eng->cur_cr_end == 0u)
                 {
-                    wf_on_cr_cold(eng, pos);
+                    // The text's first one: this loop doesn't follow a limit, and few texts have it in a skipped group.
+                    wf_on_cr_cold(eng, len);
                     continue;
                 }
                 markers &= ~cr_m;
@@ -3732,7 +3901,7 @@ static uint64_t wf_warp_inactive_if_cr_cold(WfEngine* eng, uint64_t pos, uint64_
 BUSTER_WF_WARM_FE
 static uint64_t wf_warp_inactive_if(WfEngine* eng, uint64_t pos, uint64_t len, uint32_t mode)
 {
-    return BUSTER_UNLIKELY(eng->cur_cr_done) ? wf_warp_inactive_if_cr_cold(eng, pos, len, mode)
+    return BUSTER_UNLIKELY(eng->cur_cr_end != 0u) ? wf_warp_inactive_if_cr_cold(eng, pos, len, mode)
                                              : wf_warp_inactive_if_impl(eng, pos, len, mode, false);
 }
 
@@ -5950,6 +6119,8 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
     uint32_t def_streak = 0u;
     while (running)
     {
+        // The directives of a run, with the comments between them, are all read here, and one behind a long comment comes from its loop.
+        pos = wf_cr_checked_at(eng, pos);
         bool handled = false;
         bool stop_lex = false;
         uint32_t next_def_streak = 0u;
@@ -6389,7 +6560,7 @@ static uint64_t wf_handle_directive(WfEngine* eng, uint64_t pos)
             {
                 const __m512i wv = _mm512_loadu_si512((const void*)(src + p2));
                 const uint64_t m_cr = (uint64_t)_mm512_cmpeq_epi8_mask(wv, vcr);
-                if (BUSTER_UNLIKELY(m_cr != 0u && !eng->cur_cr_done))
+                if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, m_cr, p2 + 64u)))
                 {
                     wf_on_cr_cold(eng, p2);
                     continue;
@@ -6792,7 +6963,7 @@ static uint32_t wf_char_const_tok_src_cold(WfEngine* eng, WfCharConst cc, uint8_
 BUSTER_WF_PRESERVE_COLD
 static uint64_t wf_scan_char_cold(WfEngine* eng, const uint8_t* src, uint64_t pos, uint64_t len, uint32_t* out_val)
 {
-    if (BUSTER_UNLIKELY(!eng->cur_cr_done && src == eng->src))
+    if (src == eng->src)
     {
         uint64_t k = pos + 1u;
         bool esc = false;
@@ -6801,7 +6972,7 @@ static uint64_t wf_scan_char_cold(WfEngine* eng, const uint8_t* src, uint64_t po
             esc = !esc && src[k] == '\\';
             k += 1u;
         }
-        if (k < len && src[k] == '\r')
+        if (k < len && wf_cr_unchecked(eng, src[k] == '\r', k + 1u))
         {
             wf_on_cr_cold(eng, k);
         }
@@ -7024,10 +7195,11 @@ static bool wf_splice_char_cold(WfEngine* eng, uint64_t pos, uint64_t end)
 BUSTER_WF_PRESERVE_FE_COLD
 static uint64_t wf_lex_string_line_cold(WfEngine* eng, uint64_t pos, uint64_t end)
 {
-    if (BUSTER_UNLIKELY(!eng->cur_cr_done && end > pos && memchr(eng->src + pos, '\r', end - pos) != NULL))
+    if (BUSTER_UNLIKELY(eng->cur_cr_end == 0u && end > pos && memchr(eng->src + pos, '\r', end - pos) != NULL))
     {
-        wf_on_cr_cold(eng, pos);
+        wf_on_cr_cold(eng, end);
     }
+    wf_cr_check_line_cold(eng, pos);
     const uint64_t len = (uint64_t)eng->cur_src_end;
     const WfSplLiteral lit = wf_spl_literal(eng->src, pos, len);
     uint64_t result = lit.open ? 0u : end;
@@ -7149,15 +7321,13 @@ static uint64_t wf_lex_percent_cold(WfEngine* eng, uint64_t pos)
     const uint32_t n = tile->count;
     if (c1 == ':' && wf_hash_starts_line(eng, pos))
     {
-        if (eng->src_mapped_len != 0u && pos < eng->src_mapped_len)
+        next = pos + 2u;
+        if (wf_src_make_writable_cold(eng, pos))
         {
-            const uintptr_t lo = (uintptr_t)(src + pos) & ~(uintptr_t)4095u;
-            const uintptr_t hi = ((uintptr_t)(src + pos + 2u) + 4095u) & ~(uintptr_t)4095u;
-            (void)wf_sys_mprotect((void*)lo, (size_t)(hi - lo), PROT_READ | PROT_WRITE);
+            src[pos] = '#';
+            src[pos + 1u] = ' ';
+            next = wf_handle_directive(eng, pos);
         }
-        src[pos] = '#';
-        src[pos + 1u] = ' ';
-        next = wf_handle_directive(eng, pos);
     }
     else if (n > 0u && tile->kind[n - 1u] == WF_TOK_LT && (uint64_t)tile->data[n - 1u] + 1u == pos && tile->tok_len[n - 1u] == 1u)
     {
@@ -7189,14 +7359,14 @@ static uint64_t wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
     WfTile* const tile = eng->tile;
     const uint8_t* const src = eng->src;
     const uint64_t len = (uint64_t)eng->cur_src_end;
-    if (BUSTER_UNLIKELY(!eng->cur_cr_done && src[pos] == '\\'))
+    if (BUSTER_UNLIKELY(src[pos] == '\\'))
     {
         uint64_t k = pos + 1u;
         while (k < len && wf_nl_tail_lut[src[k]] != 0u && src[k] != '\\')
         {
             k += 1u;
         }
-        if (k < len && src[k] == '\r')
+        if (k < len && wf_cr_unchecked(eng, src[k] == '\r', k + 1u))
         {
             wf_on_cr_cold(eng, k);
         }
@@ -7204,8 +7374,8 @@ static uint64_t wf_lex_stray_cold(WfEngine* eng, uint64_t pos)
     const bool splice = wf_spl_len(src, pos, len) != 0u;
     if (splice)
     {
-        // A splice with blanks (#5980): without them the lexer reads it as any other.
-        wf_blank_splices_move_cold(eng, pos);
+        // A splice with blanks (#5980): without them the lexer reads it as any other. Where they can't be moved, the compile has failed.
+        (void)wf_blank_splices_move_cold(eng, pos);
     }
     else
     {
@@ -7268,7 +7438,8 @@ static inline __attribute__((always_inline)) uint64_t wf_consume_special_rare(Wf
     {
         bool newline = false;
         uint64_t end = wf_scan_string_src(src, pos, len, &newline);
-        if (BUSTER_UNLIKELY(newline || end == len))
+        // Or it goes on behind the part of the text that is checked.
+        if (BUSTER_UNLIKELY(newline || end == len || end > (uint64_t)(eng->cur_cr_end - 1u)))
         {
             end = wf_lex_string_line_cold(eng, pos, end);
         }
@@ -7311,7 +7482,7 @@ static inline __attribute__((always_inline)) uint64_t wf_consume_special_rare(Wf
     }
     else if (c0 == '\r')
     {
-        if (BUSTER_UNLIKELY(!eng->cur_cr_done))
+        if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, 1u, pos + 1u)))
         {
             wf_on_cr_cold(eng, pos);
         }
@@ -7319,7 +7490,7 @@ static inline __attribute__((always_inline)) uint64_t wf_consume_special_rare(Wf
     }
     else if (c0 == '\\')
     {
-        if (BUSTER_UNLIKELY(!eng->cur_cr_done && src[pos + 1u] == '\r'))
+        if (BUSTER_UNLIKELY(wf_cr_unchecked(eng, src[pos + 1u] == '\r', pos + 2u)))
         {
             wf_on_cr_cold(eng, pos + 1u);
         }
@@ -7941,10 +8112,10 @@ static bool wf_lex_try_raw_bytes_cold(WfEngine* eng, uint32_t checked, uint32_t 
                             uint8_t* const dst = eng->raw_byte_buf + out_base;
                             const uint32_t total = hex ? wf_lex_hex_bytes(&p, end, dst, out_limit)
                                                        : wf_lex_decimal_bytes(&p, end, dst, out_limit);
-                            if (BUSTER_UNLIKELY(!eng->cur_cr_done && total >= 16u &&
-                                                memchr(raw_start, '\r', (size_t)(p - raw_start)) != NULL))
+                            if (BUSTER_UNLIKELY(total >= 16u && (uint64_t)(p - src) + BUSTER_WF_CR_AHEAD > (uint64_t)eng->cur_cr_end &&
+                                                wf_cr_unchecked(eng, memchr(raw_start, '\r', (size_t)(p - raw_start)) != NULL, (uint64_t)(p - src))))
                             {
-                                wf_on_cr_cold(eng, (uint64_t)(raw_start - src));
+                                wf_on_cr_cold(eng, (uint64_t)(p - src));
                             }
                             if (total < 16u)
                             {
@@ -8047,7 +8218,27 @@ static WfLexOperators wf_lex_operators_cold(uint64_t m_all, uint64_t m_sh_eq)
 // The classes of the bytes below 64 in the text that is being read. A directive or an event can change it.
 static inline __attribute__((always_inline)) __m512i wf_ascii_low(const WfEngine* eng)
 {
-    return _mm512_load_si512((const void*)wf_ascii_lut_lo[eng->cur_cr_done]);
+    return _mm512_load_si512((const void*)wf_ascii_lut_lo[eng->cur_cr_end != 0u]);
+}
+
+// The first position whose 64 bytes the lexer may not read yet. Where a '\r' is white space it has to be a checked one.
+static inline __attribute__((always_inline)) uint64_t wf_lex_checked(const WfEngine* eng)
+{
+    const uint64_t len = (uint64_t)eng->cur_src_end;
+    const uint64_t checked = (uint64_t)eng->cur_cr_end - (BUSTER_WF_CR_AHEAD + 63u);
+    return checked < len ? checked : len; // from 0 it is behind every text
+}
+
+// Whether the text goes on at pos, which *checked doesn't allow yet.
+static inline __attribute__((always_inline)) bool wf_lex_check_more(WfEngine* eng, uint64_t pos, uint64_t* checked)
+{
+    const bool more = pos < (uint64_t)eng->cur_src_end;
+    if (more)
+    {
+        wf_cr_check_to(eng, pos);
+        *checked = wf_lex_checked(eng);
+    }
+    return more;
 }
 
 // Emit the complete token prefix of each 64-byte window. Resume at the first event or unfinished word.
@@ -8055,13 +8246,13 @@ BUSTER_WF_HOT_FE
 static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32_t start_count, uint32_t limit, bool* saw_char_io)
 {
     const uint8_t* const src = eng->src;
-    uint64_t len = (uint64_t)eng->cur_src_end;
     WfTile* const tile = eng->tile;
     uint8_t* const out_kind = tile->kind;
     uint8_t* const out_len = tile->tok_len;
     uint32_t* const out_data = tile->data;
 
     __m512i lut_lo = wf_ascii_low(eng);
+    uint64_t checked = wf_lex_checked(eng); // The end of the text is read from eng where it is needed: the loop has no register for both.
     const __m512i lut_hi = _mm512_load_si512((const void*)wf_ascii_lut_hi);
     const __m512i v_iota = _mm512_load_si512((const void*)wf_iota64);
     const __m512i v_sh1 = _mm512_load_si512((const void*)wf_shift1_64);
@@ -8086,7 +8277,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
     uint32_t prev_len = 0u; // 0 if no trailing word, 1..191 if lane 63 of prev chunk was a word char
     bool lex_done = false;
 
-    while (pos < len && count < limit)
+    while ((BUSTER_LIKELY(pos < checked) || BUSTER_UNLIKELY(wf_lex_check_more(eng, pos, &checked))) && count < limit)
     {
         // Note: eng->src has BUSTER_WF_SRC_PAD (256) zero bytes after len; 0x00 maps to cls=0 (ws=1, special=0).
         _mm_prefetch((const char*)(src + pos + 1024u), _MM_HINT_T0);
@@ -8109,7 +8300,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                 if (BUSTER_UNLIKELY(nl >= 192u))
                 {
                     pos += 64u;
-                    while (pos < len && wf_is_word_byte(src[pos]))
+                    while (pos < (uint64_t)eng->cur_src_end && wf_is_word_byte(src[pos]))
                     {
                         pos += 1u;
                         nl += 1u;
@@ -8237,6 +8428,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             // the mask name the star even when the slash is in the next
             // window. The source tail has 256 bytes of zero padding.
             const __m512i vslash = _mm512_set1_epi8('/');
+            uint64_t len = (uint64_t)eng->cur_src_end;
             pos = len;
             while (bc_pos < len)
             {
@@ -8284,6 +8476,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
                     count = tile->count;
                     len = (uint64_t)eng->cur_src_end;
                     lut_lo = wf_ascii_low(eng);
+                    checked = wf_lex_checked(eng);
                     if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
                     {
                         lex_done = true;
@@ -8303,14 +8496,14 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
             }
             continue;
         }
-        if (pos < len && count < limit)
+        if (pos < (uint64_t)eng->cur_src_end && count < limit)
         {
             saw_char |= src[pos] == '\'';
             tile->count = count;
             pos = wf_consume_special_rare(eng, pos);
             count = tile->count;
-            len = (uint64_t)eng->cur_src_end;
             lut_lo = wf_ascii_low(eng);
+            checked = wf_lex_checked(eng);
             if (BUSTER_UNLIKELY(eng->lex_stopped_at_dir || eng->failed))
             {
                 break;
@@ -8318,6 +8511,7 @@ static __attribute__((noinline)) uint32_t wf_lex_tile_core(WfEngine* eng, uint32
         }
     }
 
+    const uint64_t len = (uint64_t)eng->cur_src_end;
     if (!eng->lex_stopped_at_dir)
     {
         if (prev_len != 0u && pos < len && count > start_count)
@@ -8457,6 +8651,11 @@ static uint32_t wf_lex_tile(WfEngine* eng, uint32_t start_count, uint32_t max_to
         tile->count = start_count;
         eng->lex_pos = wf_lex_resume_elif_cold(eng, eng->lex_pos);
         tile->count = held;
+    }
+    const WfIncFrame* const file = &eng->inc_stack[eng->inc_depth];
+    if (file->line_off != file->src_start && eng->lex_pos - (uint64_t)file->line_off < BUSTER_WF_COUNT_ON)
+    {
+        wf_pp_count_on(eng);
     }
     eng->lex_runs[0] = (WfLexRun){ .token = start_count, .place = (uint32_t)eng->lex_pos };
     eng->lex_run_count = 1u;

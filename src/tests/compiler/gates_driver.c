@@ -3087,14 +3087,14 @@ static void wf_dr_trigraphs(WfFx* fx)
             wf_dr_same_value(fx, arguments, NULL);
         }
         // Without memory for it the unit is refused, and nothing is written to the text, which is read-only where it is mapped.
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
         // The same text as the main file.
         wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), wf_dr_at(fx, "tri/main_text.c")) ? 0 : 1, "a copy");
         FILE* const more = fopen(wf_dr_at(fx, "tri/main_text.c"), "a");
         wf_fx_need(fx, more != NULL && fputs("int get(void) { return all(); }\n", more) >= 0 && fclose(more) == 0 ? 0 : 1, "a main file");
         wf_dr_same_value(fx, "-w -std=c17 tri/main_text.c", NULL);
         wf_dr_same_value(fx, "-w -std=gnu17 tri/main_text.c", NULL);
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/main_text.c -o run/v.o");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/main_text.c -o run/v.o");
     }
     char arguments[256];
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict) * BUSTER_WF_FX_COUNT(units); i += 1u)
@@ -3186,6 +3186,40 @@ static void wf_dr_trigraphs(WfFx* fx)
         wf_dr_write(fx, "tri/batch/own.c", source);
         wf_dr_refuse(fx, "the output file is an input file", driver, "tri/batch", "-std=c17 -c own.c -o own.c");
         wf_dr_need_text(fx, driver, "tri/batch/own.c", source);
+    }
+}
+
+// A header of 64 KiB or more is mapped read-only. What is rewritten in a text has to be there, too: a splice with blanks in front of its newline (#5980), one
+// inside a token, and `%:` at a line's start (#5303).
+static void wf_dr_mapped_rewrites(WfFx* fx)
+{
+    static const char* const lines[] = {
+        "#define SUM(a) ((a) + 1 \\  \n + 2)",
+        "int lo\\\nng_name = 3;\n#define SUM(a) ((a) * 2 + long_name)",
+        "%:define SUM(a) ((a) - 1)",
+        "%:define SUM(a) ((a) \\ \t\n * 5) // \\  \n - 7",
+    };
+    char filler[4096];
+    memset(filler, 'x', sizeof(filler) - 1u);
+    filler[sizeof(filler) - 1u] = 0;
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(lines); t += 1u)
+    {
+        wf_dr_fresh(fx, "mapped");
+        FILE* const fp = fopen(wf_dr_at(fx, "mapped/big.h"), "wb");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a large header");
+        if (fp != NULL)
+        {
+            for (uint32_t i = 0u; i < 20u; i += 1u)
+            {
+                fprintf(fp, "// %s\n", filler);
+            }
+            fprintf(fp, "%s\n", lines[t]);
+            wf_fx_need(fx, fclose(fp), "a large header");
+        }
+        wf_dr_write(fx, "mapped/u.c", "#include \"big.h\"\nint get(void) { return SUM(20); }\n");
+        wf_dr_same_value(fx, "-w -std=gnu17 mapped/u.c", NULL);
+        // Without memory for it the unit is refused, and nothing is written to the text.
+        wf_dr_refuse(fx, "no memory to rewrite the splices in", fx->extra, "", "--no-text-memory -std=gnu17 -c mapped/u.c -o run/v.o");
     }
 }
 
@@ -3298,6 +3332,63 @@ static void wf_dr_lone_cr(WfFx* fx)
             wf_dr_need(fx, "one lone CR unit alone", driver, "cr/batch", "-std=gnu17 -c b%03u.c -o alone.o", u);
             wf_dr_same(fx, driver, "lone CR alone and in a batch", "cr/batch/alone.o", batch);
         }
+    }
+}
+
+// Texts of some length are checked for lone returns a few KiB in front of their readers (#6654). A macro and a string go on over many
+// such parts here, with each kind of splice where a part may end, at several places. A big header is mapped read-only: its splices with
+// blanks (#5980) and its `%:` (#5303) are rewritten in place, too.
+static void wf_dr_long_returns(WfFx* fx)
+{
+    // The first four have no lone return. The last is one newline here and two for clang's __LINE__.
+    static const char* const splices[] = { "\\\r\n", "\\\n", "\\ \t\r\n", "\\   \n", "\\\r", "\\ \r", "\\\n\r" };
+    static const struct
+    {
+        const char* end;
+        uint32_t kinds;
+        uint32_t terms;
+    } texts[] = {
+        { "\r", 1u, 900u }, { "\r\n", 1u, 900u }, { "\n", 7u, 900u }, { "\r", 6u, 900u }, { "\r\n", 7u, 900u }, { "\n", 6u, 900u }, { "\r", 7u, 900u },
+        // The two that are headers, and mapped.
+        { "\r\n", 6u, 3000u }, { "\r\n", 4u, 3000u },
+    };
+    wf_dr_fresh(fx, "crlong");
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(texts); t += 1u)
+    {
+        const bool header = texts[t].terms > 900u;
+        const char* const end = texts[t].end;
+        const uint32_t kinds = texts[t].kinds;
+        const uint32_t terms = texts[t].terms;
+        char path[64];
+        snprintf(path, sizeof(path), "crlong/u%u.%c", t, header ? 'h' : 'c');
+        FILE* const fp = fopen(wf_dr_at(fx, "%s", path), "wb");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a text with long lines");
+        if (fp != NULL)
+        {
+            fprintf(fp, "// %*s%s#define LONG (0 %s", (int)(t * 23u), "", end, splices[t % kinds]);
+            for (uint32_t i = 0u; i < terms; i += 1u)
+            {
+                fprintf(fp, "%*s+ %u /* %u */ %s", (int)(i * 7u % 37u), "", i % 5u, i, splices[(i + t) % kinds]);
+            }
+            fprintf(fp, ")%sstatic const char text[] = \"", end);
+            for (uint32_t i = 0u; i < terms; i += 1u)
+            {
+                fprintf(fp, "%c%.*s%s", (int)('a' + i % 26u), (int)(i * 11u % 41u), "........................................", splices[(i + t) % kinds]);
+            }
+            fprintf(fp, "\";%s#define ALL(X) X(3) \\\r\n X(4) \\\r\n%s#define ADD(n) + n%s%%:define LAST 5%s", end, kinds == 4u ? "\n" : "\r", end, end);
+            fprintf(fp, "static int all(void) { return LONG + (int)sizeof(text) * 3 + text[%u] ALL(ADD) + LAST; }%s", terms, end);
+            fprintf(fp, "static int line(void) { return %s; }%s", kinds < BUSTER_WF_FX_COUNT(splices) ? "__LINE__" : "0", end);
+            fprintf(fp, "%s%s", header ? "" : "int get(void) { return all() * 7 + line(); }", end);
+            wf_fx_need(fx, fclose(fp), "a text with long lines");
+        }
+        if (header)
+        {
+            snprintf(path, sizeof(path), "crlong/u%u.c", t);
+            wf_dr_writef(fx, path, "#include \"u%u.h\"\nint get(void) { return all() * 7 + line(); }\n", t);
+        }
+        char args[64];
+        snprintf(args, sizeof(args), "-w -std=gnu17 crlong/u%u.c", t);
+        wf_dr_same_value(fx, args, NULL);
     }
 }
 
@@ -4071,6 +4162,8 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_short_reads(fx);
         wf_dr_trigraphs(fx);
         wf_dr_lone_cr(fx);
+        wf_dr_long_returns(fx);
+        wf_dr_mapped_rewrites(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
