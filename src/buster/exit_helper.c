@@ -83,7 +83,9 @@ uint32_t lane_exit_executable_segments(LaneExitSegment* segments)
 // The ticks of the time-stamp counter between a reading before a read of `page`'s first byte and one after it. Where
 // the page isn't mapped the read faults, and retires only once the kernel has returned from the fault, so the second
 // reading, which follows it, is taken after the fault. Where it is mapped, the second reading may be taken while the
-// read still waits for its byte: the ticks are the readings' own.
+// read still waits for its byte: the ticks are the readings' own. A sanitizer would first read its shadow of the page,
+// and that can fault too.
+BUSTER_NO_SANITIZER_INSTRUMENTATION
 uint64_t lane_exit_touch(const char* page)
 {
     const uint64_t before = __rdtsc();

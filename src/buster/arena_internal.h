@@ -21,14 +21,6 @@ struct ArenaTestResources
 extern ArenaTestResources arena_test_resources;
 #endif
 
-// Code that runs while FS is a generated program's TLS block takes no detector's instrumentation, which reaches its
-// thread's state through FS (the tests' native runs).
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
-#define BUSTER_NO_SANITIZER_INSTRUMENTATION __attribute__((disable_sanitizer_instrumentation))
-#else
-#define BUSTER_NO_SANITIZER_INSTRUMENTATION
-#endif
-
 // The user address space of x86-64's 4-level paging.
 #define BUSTER_ARENA_MAX_CAPACITY (1ull << 47)
 
