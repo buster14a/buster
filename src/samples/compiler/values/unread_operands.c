@@ -92,6 +92,22 @@ static int uo_order(long *out, int n)
     return n;
 }
 
+struct uo_pair
+{
+    long a, b;
+};
+
+union uo_number
+{
+    int i;
+    float f;
+};
+
+static struct uo_pair uo_pair_of(long a, long b)
+{
+    return (struct uo_pair){ a, b };
+}
+
 // Readers that look ahead: the elements of a list are counted, the types of all associations are compared, a string in a `_Generic` gives an
 // array its size, and the step of a `for` is read behind the body. Each of them meets a use behind the declaration that it has skipped, and
 // one in front of it, which has the file's UO_COUNT.
@@ -132,6 +148,34 @@ static int uo_ahead(long *out, int n)
         }
         PUT(sum * 100 + UO_COUNT);
     }
+    // The type of an expression is asked in front of its evaluation.
+    {
+        const struct uo_pair pairs[] = { n != 0 ? uo_pair_of(UO_COUNT, sizeof(enum { UO_COUNT = 3 })) : uo_pair_of(1, 2), { UO_COUNT } };
+        PUT(pairs[0].a * 10000 + pairs[0].b * 100 + pairs[1].a);
+    }
+    {
+        const long size = sizeof(__builtin_offsetof(struct uo_tag { char bytes[9]; int last; }, last));
+        PUT(size * 100 + sizeof(struct uo_tag));
+    }
+    return n;
+}
+
+// The type of an initializer is inferred in front of its evaluation, and one that the initializer defines is one type.
+static int uo_inferred(long *out, int n)
+{
+    {
+        __auto_type sum = UO_COUNT * 10 + (int)sizeof(enum { UO_COUNT = 3 });
+        PUT(sum * 100 + UO_COUNT);
+    }
+    {
+        const long sum = ((union uo_number)(UO_COUNT * 10 + (int)sizeof(enum { UO_COUNT = 3 }))).i;
+        PUT(sum * 100 + UO_COUNT);
+    }
+    {
+        __auto_type own = (enum uo_own_enum { UO_OWN = 7 })UO_OWN;
+        __auto_type pointer = (struct uo_own_tag { char bytes[8]; } *)0;
+        PUT(_Generic(own, enum uo_own_enum: 1, default: 2) * 100 + _Generic(pointer, struct uo_own_tag *: 1, default: 2) * 10 + sizeof *pointer);
+    }
     return n;
 }
 
@@ -158,6 +202,7 @@ int unread_operands_values(long *out)
     n = uo_choices(out, n);
     n = uo_order(out, n);
     n = uo_ahead(out, n);
+    n = uo_inferred(out, n);
     PUT(uo_size * 10000 + uo_file_size);
     PUT(sizeof uo_file_list * 10000 + sizeof uo_file_text * 100 + UO_FILE_SIZE + uo_file_list[UO_FILE_COUNT]);
     int three[3] = { 1, 2, n / 9 };

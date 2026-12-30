@@ -978,11 +978,15 @@ only then:
   that `__builtin_choose_expr` leaves out, those of `__builtin_constant_p` and `__builtin_assume`. Whoever steps over such a
   part calls `wf_declare_operand` on it, in the text's order: `_Generic(1, int: K, default: sizeof(enum { K }))` has the
   outer K in front.
-- **Whoever looks ahead** needs the names that stand between: the count of a list's elements for `{ sizeof(enum { K = 3 }), [K] = 1 }`,
-  and the comparison of a `_Generic`'s types for `int (*)[K]` behind such an association. `wf_declare_ahead_cold` declares them,
-  and they are taken back, since the text is read in its order afterwards. The unwrapping of a string literal takes back what it
-  declared, and declares all that is around the literal once it has one. The step of a `for` is declared in front of the
-  body and forgotten behind it (`wf_forget_step`), where it is read.
+- **Whoever looks ahead** needs the names that stand between, and takes them back, since the text is read in its order afterwards:
+  - The count of a list's elements for `{ sizeof(enum { K = 3 }), [K] = 1 }`, and the comparison of a `_Generic`'s types for
+    `int (*)[K]` behind such an association (`wf_declare_ahead_cold`).
+  - The type of an expression that is evaluated later (`wf_peek_expr_type_cold`), as a cast to a union, `__auto_type` and a structure
+    in a list ask for it. An enum's body that is read again gives the same type, as a structure's does.
+  - The unwrapping of a string literal, which declares all that is around the literal once it has one.
+  - The step of a `for`, which is declared in front of the body and forgotten behind it (`wf_forget_step`), where it is read.
+  - **Not** the operands of an `asm` statement, whose types are inferred at once and which are evaluated in another order: a name that
+    one of them declares anew is in scope in all of them.
 - **A body or list that is read late** can meet a tag that the file declares behind it, of the same kind or another. That one
   isn't in scope (6.2.1p7), so a mention declares the function's own. `wf_tag_is_later` tells it from one in front, and
   `wf_tag_seen_sid` does so for the four fast readers of `struct S`. A function that is queued or held

@@ -141,6 +141,15 @@ static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid)
     return behind && (sid == 0u || wf_tag_entry(eng, id) == NULL) ? 0u : sid;
 }
 
+// Whether the body behind token p is the one that the tag id has: a constant or an initializer whose type is asked first is read twice, and
+// has one type.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_tag_body_is_read_again(WfEngine* eng, uint32_t id, uint32_t p)
+{
+    const WfTagUndo* const entry = eng->local_scope_depth != 0u ? wf_tag_entry(eng, id) : NULL;
+    return eng->local_scope_depth != 0u ? entry != NULL && entry->defined != 0u && entry->at == p + 1u : eng->tile != eng->lazy_tile && p < eng->defs_end;
+}
+
 // Notes that the block which declares the tag id has its body behind token p.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)

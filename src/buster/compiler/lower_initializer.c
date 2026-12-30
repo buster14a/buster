@@ -458,7 +458,7 @@ static uint32_t wf_init_takes_whole(WfEngine* eng, uint32_t s, uint32_t limit, u
         const bool may = name || vector || k == WF_TOK_KW_GENERIC || k == WF_TOK_KW_EXTENSION || wf_has_kind(tile->kind, s, end, WF_TOK_QUESTION);
         if (may && end > s && (vector || wf_expr_names_record_cold(eng, s, end)))
         {
-            const WfExprInfo x = wf_infer_expr_type_cold(eng, s, end, NULL);
+            const WfExprInfo x = wf_peek_expr_type_cold(eng, s, end);
             word = x.category != WF_CAT_FUNCTION ? x.type.word : 0u; // a function's word has other bits there
         }
     }

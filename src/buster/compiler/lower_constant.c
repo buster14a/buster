@@ -2883,7 +2883,7 @@ static void wf_ce_operand_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, uint8_t k,
             if (wf_cast_to_union_cold(eng, named.word))
             {
                 const uint32_t op_end = wf_cast_operand_end_cold(eng, next, c->limit);
-                const uint32_t fi = op_end > next ? wf_union_cast_member_cold(eng, named.word, wf_infer_expr_type_cold(eng, next, op_end, NULL).type) : 0u;
+                const uint32_t fi = op_end > next ? wf_union_cast_member_cold(eng, named.word, wf_peek_expr_type_cold(eng, next, op_end).type) : 0u;
                 wf_ce_push_op_cold(c, s, WF_CE_UNION_CAST, wf_ty_strip_atomic(named.word), BUSTER_WF_CE_PREC_UNARY, false);
                 if (s->osp > 0u)
                 {

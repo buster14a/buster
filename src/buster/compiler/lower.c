@@ -3103,6 +3103,17 @@ static inline void wf_names_take_back(WfEngine* eng, WfNames was)
     }
 }
 
+// The type of the expression [s, e), which is read afterwards. That declares what it defines, and in its order: `K + sizeof(enum { K = 2 })` has
+// the outer K in front.
+BUSTER_WF_COLD
+static WfExprInfo wf_peek_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    const WfNames names = wf_names_now(eng);
+    const WfExprInfo x = wf_infer_expr_type_cold(eng, s, e, NULL);
+    wf_names_take_back(eng, names);
+    return x;
+}
+
 // A type in a builtin's signature.
 typedef enum WfBuiltinType : uint8_t
 {
@@ -5517,7 +5528,8 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         {
             const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
             const bool in_scope = !local || wf_tag_is_here(eng, tag_id, tag_tok, scope);
-            const bool same = existing != 0u && eng->types->slots[existing].info.word == BUSTER_WF_ENUM_OPEN && in_scope;
+            const bool open = existing != 0u && eng->types->slots[existing].info.word == BUSTER_WF_ENUM_OPEN;
+            const bool same = existing != 0u && in_scope && (open || wf_tag_body_is_read_again(eng, tag_id, tag_tok));
             wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, in_scope, true);
             number = same ? existing : wf_enum_new_cold(eng);
             if (!same && local)
@@ -18646,7 +18658,7 @@ static uint32_t wf_expr_lparen_rare_cold(WfEngine* eng, uint32_t p, uint32_t end
             if (!literal && wf_cast_to_union_cold(eng, cty))
             {
                 operand_end = wf_cast_operand_end_cold(eng, cnext, end);
-                union_member = wf_union_cast_member_cold(eng, cty, wf_infer_expr_type_cold(eng, cnext, operand_end, NULL).type);
+                union_member = wf_union_cast_member_cold(eng, cty, wf_peek_expr_type_cold(eng, cnext, operand_end).type);
             }
             uint32_t save_mask = outer_live;
             if (literal || varies || union_member != 0u)
@@ -21216,6 +21228,7 @@ static WfType wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t en
     if (kinds[p] == WF_TOK_KW_BUILTIN_VA_ARG)
     {
         const uint32_t comma = wf_find_comma(kinds, p + 2u, end - 1u);
+        wf_declare_operand(eng, p + 2u, comma);
         if (wf_parse_type_name_cold(eng, comma + 1u, end, walk, &result) != end && wf_checks_on(eng))
         {
             wf_fail_cold(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
@@ -21231,6 +21244,15 @@ static WfType wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t en
     else
     {
         result = wf_builtin_type_cold(eng, wf_keyword_builtin(kinds[p])->result);
+        if (kinds[p] == WF_TOK_KW_BUILTIN_OFFSETOF)
+        {
+            uint32_t next = p;
+            (void)wf_eval_offsetof_cold(eng, p, end, &next); // for its errors, and for what its type declares
+        }
+        else
+        {
+            wf_declare_operand(eng, p + 2u, end - 1u);
+        }
     }
     return result;
 }
@@ -22180,6 +22202,20 @@ static uint32_t wf_infer_expr_word_cold(WfEngine* eng, uint32_t s, uint32_t e)
     return (x.category == WF_CAT_FUNCTION ? wf_type_value(eng, x.type) : x.type).word;
 }
 
+// Whether T is a record or an enum that was declared behind KNOWN (wf_tags_known), or a pointer or an array that leads to one.
+BUSTER_WF_COLD
+static bool wf_type_is_newer_cold(WfEngine* eng, WfType t, uint32_t known)
+{
+    while (wf_type_is_pointer(t) || wf_type_is_array(t))
+    {
+        t = wf_type_target(eng, t);
+    }
+    t = wf_type_canonical(eng, t);
+    const bool record = (t.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    return record ? ((t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) > (known & UINT32_C(0xffff))
+                  : wf_type_kind(eng, t) == WF_ROW_ENUM && ((uint32_t)t.code & ~(uint32_t)BUSTER_WF_TYPE_ROW) > known >> 16;
+}
+
 // The type `__auto_type` at p stands for (#5576): its declarator's initializer's type after lvalue, array and function
 // conversions, as in gcc and clang. Only `__auto_type [qualifiers] name [attributes] = initializer` is taken; the
 // initializer ends at the first `,` or `;` at the declaration's paren and brace depth.
@@ -22228,8 +22264,15 @@ static WfType wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit)
         }
         else
         {
+            // The initializer is read behind this and declares its names in order, but for a type of its own: read again, that would be another.
+            const uint32_t known = wf_tags_known(eng);
+            const WfNames names = wf_names_now(eng);
             const WfExprInfo init = wf_infer_expr_type_cold(eng, init_s, e, NULL);
             type = wf_type_value(eng, init.type);
+            if (!wf_type_is_newer_cold(eng, type, known))
+            {
+                wf_names_take_back(eng, names);
+            }
             if ((init.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u)
             {
                 wf_fail_cold(eng, "cannot pass bit-field as __auto_type initializer in C");
