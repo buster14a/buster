@@ -709,6 +709,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "pp_runs", true },
     { "pp_spill", false },
     { "pp_tmpl", true },
+    { "pp_unused_counter", true },
     { "pp_waiting_operand", true },
     { "pragma_in_body", true },
     { "pragma_op", true },
