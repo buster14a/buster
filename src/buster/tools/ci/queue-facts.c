@@ -28,6 +28,7 @@
 #include <ctype.h>
 #include "../../string.c"
 #include "../../json.c"
+#include "moves.h"
 // The reader of the comparisons is that of the tool that makes them.
 #define main bench_main
 #include "../dev/bench.c"
@@ -41,6 +42,7 @@
 #define BUSTER_QF_PAGE 100u
 #define BUSTER_QF_PAGES 30u // of one list. A longer one isn't read to its end, which is no reading
 #define BUSTER_QF_LARGE 1000u // changed lines of the drivers' sources. Above that somebody has to say how much is to be timed
+#define BUSTER_QF_MOVES "src/buster/tools/ci/restructure*" // what a move works from: the map and the lists of names
 #define BUSTER_QF_LINKS 32u // to records, that one pull request can have
 #define BUSTER_QF_REPORT 262144u // bytes. No report is near that, and a longer file is something else
 #define BUSTER_QF_SAMPLES 4096u // files of samples for one report
@@ -443,7 +445,7 @@ struct QfPull
     char* added; // when it was last added to the queue
     bool inside; // no exit since then
     bool draft;
-    bool map;
+    const char* moves; // why it needs a receipt (moves.h), or NULL
     bool clean;
     bool cleared;
     bool queued;
@@ -562,7 +564,7 @@ static void qf_read_heads(QfWorld* world)
         QF_WRITERS,
         QF_TRAILERS,
         QF_OWN,
-        QF_MAP,
+        QF_MOVES,
         QF_ASKED,
     };
     QfCommand* const asks = qp_grow(NULL, count * QF_ASKED, sizeof(*asks));
@@ -576,7 +578,7 @@ static void qf_read_heads(QfWorld* world)
         ask[QF_WRITERS] = BUSTER_QF_GIT("log", "--no-merges", "--format=%(trailers:key=Claude-Session,valueonly)", range);
         ask[QF_TRAILERS] = BUSTER_QF_GIT("log", "-1", "--format=%(trailers:only)", ref);
         ask[QF_OWN] = BUSTER_QF_GIT("rev-list", range);
-        ask[QF_MAP] = BUSTER_QF_GIT("diff", "--name-only", qp_text("%s...%s", main, ref), "--", "src/buster/tools/ci/restructure.map");
+        ask[QF_MOVES] = BUSTER_QF_GIT("diff", "--no-renames", "--name-only", qp_text("%s...%s", main, ref), "--", BUSTER_QF_MOVES);
     }
     qf_run(asks, count * QF_ASKED, qf_cores());
     uint32_t kept = 0u;
@@ -601,7 +603,7 @@ static void qf_read_heads(QfWorld* world)
             qf_name(&pull->authors, writers.items[k]);
         }
         pull->author = pull->authors.count != 0u ? pull->authors.items[0] : qp_text("unnamed-author-of-%s", pull->number);
-        pull->map = ask[QF_MAP].length != 0u;
+        pull->moves = !apart && ask[QF_MOVES].length != 0u ? moves_need(qc_store, pull->base, pull->head, ask[QF_MOVES].output) : NULL;
         // Whoever has the head of another one stands on it.
         for (uint32_t k = 0; !apart && k < count; k += 1)
         {
@@ -1382,14 +1384,14 @@ static void qf_measure(QfWorld* world, const char* number, const char* head, con
 
 // The facts of a change: what it touches, and for each of that the profile that the guide's table names for it. Where the table needs a judgement, as
 // for a large change, there is none, and the planner refuses until the manager's file has one. Each line gives way to the manager's own.
-static void qf_changed(QfWorld* world, const char* number, const char* head, const QfChange* change, bool map)
+static void qf_changed(QfWorld* world, const char* number, const char* head, const QfChange* change, const char* moves)
 {
     const QpLine* const theirs = qf_theirs(world, QP_CHANGED, number, head, NULL);
     const char* const programs = theirs == NULL ? change->programs : qp_is(theirs->fields[3], "-") ? "" : theirs->fields[3];
-    const bool builds = theirs == NULL ? change->builds != NULL || map : qp_is(theirs->fields[4], "builds");
+    const bool builds = theirs == NULL ? change->builds != NULL || moves != NULL : qp_is(theirs->fields[4], "builds");
     if (theirs == NULL)
     {
-        const char* const why = change->builds != NULL ? change->builds : map ? "restructure.map changes" : NULL;
+        const char* const why = change->builds != NULL ? change->builds : moves != NULL ? qp_text("it needs a receipt: %s", moves) : NULL;
         char* const shown = programs[0] != 0 || builds ? qp_text("%u of its %u files are sources of timed programs%s%s", change->sources, change->files, why != NULL ? "; " : "", why != NULL ? why : "")
                                                        : qp_text("none of its %u files is a source of a timed program", change->files);
         qf_fact(world, "changed\t%s\t%s\t%s\t%s\tpaths\t%s", number, head, programs[0] != 0 ? programs : "-", builds ? "builds" : "-", shown);
@@ -1451,7 +1453,7 @@ static void qf_changes(QfWorld* world)
         }
         else
         {
-            qf_changed(world, pull->number, pull->head, &change, pull->map);
+            qf_changed(world, pull->number, pull->head, &change, pull->moves);
         }
     }
 }
@@ -1514,13 +1516,13 @@ static void qf_merges(QfWorld* world)
     }
 }
 
-// The lines of a head that changes restructure.map, against the tree that its merge gives now.
+// The lines of a head that needs a receipt, against the tree that its merge gives now.
 static void qf_measured(QfWorld* world)
 {
     for (uint32_t i = 0; i < world->pull_count; i += 1)
     {
         const QfPull* const pull = &world->pulls[i];
-        if (pull->map && pull->clean)
+        if (pull->moves != NULL && pull->clean)
         {
             char said[2][64];
             static const char* const names[] = { "Measured-Base", "Measured-Tree" };
@@ -1619,6 +1621,7 @@ static const char* const qf_builds[][2] = {
     { "release", "Clean, Release" },
     { "develop", "Clean, Develop" },
     { "base", "A declaration in the shared header" },
+    { "system", "A declaration beside the system's headers" },
     { "arena", "A declaration beside the arena's" },
     { "import", "A function of the linker" },
     { "lower", "A function of the C compiler" },
@@ -2386,7 +2389,7 @@ static bool qf_read(QfWorld* world, const QpPlan* record, char* const* when)
         {
             const QfPull* const pull = &world->pulls[i];
             qf_links(&records, pull->body);
-            qf_fact(world, "pr\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%u", pull->number, pull->head, pull->base, pull->target, pull->draft ? "draft" : "open", pull->map ? "map" : "-", pull->author, pull->exits);
+            qf_fact(world, "pr\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%u", pull->number, pull->head, pull->base, pull->target, pull->draft ? "draft" : "open", pull->moves != NULL ? "map" : "-", pull->author, pull->exits);
         }
         qf_records(world, records);
         QcSnapshot after;
@@ -2502,10 +2505,13 @@ static QpStatus qf_show_changed(const char* base, const char* head)
         qf_fatal("%s", change.unclear);
     }
     QfWorld world = { .lines = qp_text("%s", ""), .notes = qp_text("%s", "") };
-    char map[64];
-    char* moved[] = { "git", "--git-dir", qc_store, "diff", "--name-only", common, commits[1], "--", "src/buster/tools/ci/restructure.map", NULL };
-    qc_line(moved, true, map, sizeof(map));
-    qf_changed(&world, "0", commits[1], &change, map[0] != 0);
+    char* moved = NULL;
+    char* ask_moved[] = { "git", "--git-dir", qc_store, "diff", "--no-renames", "--name-only", common, commits[1], "--", BUSTER_QF_MOVES, NULL };
+    if (qc_run(ask_moved, &moved, NULL, true, true) != 0)
+    {
+        qf_fatal("Git doesn't say what the change moves");
+    }
+    qf_changed(&world, "0", commits[1], &change, moved[0] != 0 ? moves_need(qc_store, common, commits[1], moved) : NULL);
     char* rest = world.lines;
     while (rest != NULL && rest[0] != 0)
     {

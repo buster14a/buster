@@ -33,7 +33,7 @@ Measured-Receipt: COMMIT-OF-BUSTER-PERFORMANCE docs/measurements/RECORD
 ## When it's needed
 
 `receipt need COMMIT` says whether the working tree needs one against the commit that it starts from, and why. Both jobs of
-the queue ask the same function (`src/buster/tools/ci/moves.h`):
+the queue ask the same function (`src/buster/tools/ci/moves.h`), and so does [`queue-facts`](ci.md#collecting-the-facts):
 
 | The change | A receipt |
 | --- | --- |
@@ -43,7 +43,7 @@ the queue ask the same function (`src/buster/tools/ci/moves.h`):
 | Only its comments and empty lines | Not needed |
 | It only says where more names go, and no source of the base has a word that fits one | Not needed. `restructure check` asks for such a line whenever a file that a move has divided gets a new kind of definition |
 | A list that isn't in force: new, changed or deleted | Not needed |
-| A list can't be read, in the base or in the candidate | Needed |
+| A list can't be read, in the base or in the candidate, or has other characters in its name than letters, digits, `.`, `_` and `-` | Needed |
 
 ## What has to be there
 

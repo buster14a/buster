@@ -1870,7 +1870,7 @@ static bool test_own_inventory(void)
 static bool queue_asked(const char* files, const char* base, const char* root, const char** need)
 {
     const char* const list = files != NULL ? moves_file(files) : NULL;
-    *need = files == NULL ? "nobody has said what it changes" : list == NULL ? text_of("%s can't be read", files) : moves_need(root, base, list);
+    *need = files == NULL ? "nobody has said what it changes" : list == NULL ? text_of("%s can't be read", files) : moves_need(root, base, NULL, list);
     return *need != NULL;
 }
 
@@ -1996,7 +1996,9 @@ static int self_test(void)
         const char* const files = moves_test_files(repository, &moves_cases[i]);
         const char* const list = text_of("%s/files", work);
         const char* need = "its files can't be made";
+        bool one = false;
         ok = files != NULL && test_write(list, files) && queue_asked(list, "base", repository, &need) == (moves_cases[i].need != NULL) && moves_test_answer(&moves_cases[i], need);
+        ok = ok && moves_test_answer(&moves_cases[i], moves_test_need(repository, files, &one)) && one;
         judged += 1u;
     }
     const char* need = NULL;
@@ -2081,7 +2083,7 @@ int main(int argc, char** argv)
     else if (needs && known && count == 1u && files == NULL && wants.base_commit == NULL && wants.base_tree == NULL && wants.tree == NULL)
     {
         const char* const paths = moves_git(wants.root, 0, text_of("diff --no-renames --name-only '%s'", words[0]));
-        const char* const need = paths != NULL ? moves_need(wants.root, words[0], paths) : text_of("git can't compare it with %s", words[0]);
+        const char* const need = paths != NULL ? moves_need(wants.root, words[0], NULL, paths) : text_of("git can't compare it with %s", words[0]);
         printf("receipt: %s%s\n", need != NULL ? "needed, because " : "not needed: it moves nothing", need != NULL ? need : "");
         result = need != NULL ? 1 : 0;
     }

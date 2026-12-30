@@ -3659,15 +3659,16 @@ static void changes_test_measured(ChangesTest* test)
     for (uint32_t i = 0; i < BUSTER_MOVES_CASES && repository != NULL; i += 1)
     {
         const char* const files = moves_test_files(repository, &moves_cases[i]);
-        const char* const need = files != NULL ? moves_need(repository, "base", files) : "its files can't be made";
+        bool one = false;
+        const char* const need = files != NULL ? moves_test_need(repository, files, &one) : "its files can't be made";
         Text receipt = { 0 };
         const bool refused = changes_unmeasured(need != NULL, text_c("Move it\n"), text_c(BUSTER_CHANGES_BASE), text_c(BUSTER_CHANGES_TREE), &receipt) != NULL;
         const bool passes = changes_unmeasured(need != NULL, text_c(BUSTER_CHANGES_BOTH), text_c(BUSTER_CHANGES_BASE), text_c(BUSTER_CHANGES_TREE), &receipt) == NULL;
-        changes_expect(test, moves_test_answer(&moves_cases[i], need) && refused == (moves_cases[i].need != NULL) && passes, "whether a candidate needs a receipt", text_c(moves_cases[i].what));
+        changes_expect(test, moves_test_answer(&moves_cases[i], need) && one && refused == (moves_cases[i].need != NULL) && passes, "whether a candidate needs a receipt", text_c(moves_cases[i].what));
     }
     if (repository != NULL)
     {
-        const char* const nowhere = moves_need(repository, "nowhere", "");
+        const char* const nowhere = moves_need(repository, "nowhere", NULL, "");
         changes_expect(test, nowhere != NULL && strstr(nowhere, "the base's lists") != NULL, "a base that isn't there asks for a receipt", (Text){ 0 });
         changes_expect(test, system(moves_text("rm -rf '%s'", repository)) == 0, "the repository of moves.h's cases goes", (Text){ 0 });
     }
@@ -5319,7 +5320,7 @@ int main(int argc, char** argv)
         Text message;
         const bool read = read_file(files, &list) && read_file(measured, &message);
         Text record = { 0 };
-        const char* const need = read ? moves_need(root, base_commit, text_terminated(list)) : NULL;
+        const char* const need = read ? moves_need(root, base_commit, NULL, text_terminated(list)) : NULL;
         const char* wrong = read ? changes_unmeasured(need != NULL, message, text_c(base_commit), text_c(tree), &record) : strerror(errno);
         FILE* const file = fopen(receipt, "w");
         const bool written = file != NULL && fprintf(file, "%.*s%s", (int)record.length, record.length != 0 ? record.data : "", record.length != 0 ? "\n" : "") >= 0;

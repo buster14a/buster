@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Whether a candidate moves code, so that its receipt has to show what docs/structure.md, "The move", asks for. changes.c asks it for the queue's first job and
-// receipt.c for the one that qualifies, and both have to get the same answer:
+// Whether a candidate moves code, so that its receipt has to show what docs/structure.md, "The move", asks for. changes.c asks it for the queue's first job,
+// receipt.c for the one that qualifies, and queue-facts.c for the planner, and all have to get the same answer:
 //
 //   the candidate changes the map (restructure.map)                                         a receipt
 //   a list of names (restructure*.names) comes into force: it loses its line `staged`       a receipt
@@ -15,7 +15,7 @@
 // Places for new names ask for none because `restructure check` wants such a line whenever a file that a move has divided gets a definition that the list
 // doesn't know. It moves nothing.
 //
-// The base is a commit, and the candidate a working tree of the same repository. CI tooling outside the compile path.
+// The base is a commit, and the candidate a working tree of the same repository or a commit too. CI tooling outside the compile path.
 #pragma once
 
 #include <ctype.h>
@@ -28,6 +28,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #define BUSTER_MOVES_DIRECTORY "src/buster/tools/ci/"
 #define BUSTER_MOVES_MAP BUSTER_MOVES_DIRECTORY "restructure.map"
@@ -118,6 +119,13 @@ static char* moves_file(const char* path)
     return text;
 }
 
+// A file of a commit, or NULL. A link is none.
+static char* moves_blob(const char* root, const char* commit, const char* path)
+{
+    const char* const entry = moves_git(root, 0, moves_text("ls-tree '%s' '%s'", commit, path));
+    return entry != NULL && strncmp(entry, "100", 3u) == 0 ? moves_git(root, 0, moves_text("cat-file blob '%s:%s'", commit, path)) : NULL;
+}
+
 static bool moves_has(const MovesTexts* texts, const char* wanted)
 {
     bool has = false;
@@ -203,8 +211,27 @@ static const char* moves_differ(const char* root, const char* base, const MovesT
     return differs != NULL ? differs : next < old->count ? old->items[next] : NULL;
 }
 
-// Why the candidate in ROOT needs a receipt, or NULL if it needs none. FILES are the paths that it changes, a line each, and BASE the commit that it starts from.
-static const char* moves_need(const char* root, const char* base, const char* files)
+// Whether a path is a list's. `odd` gets whether it is one whose name has other characters than a list's: that name goes into no command.
+static bool moves_is_list(const char* path, bool* odd)
+{
+    const char* const start = path[0] == '"' ? path + 1 : path; // git quotes a name that has odd ones
+    const bool begins = strncmp(start, BUSTER_MOVES_DIRECTORY "restructure", strlen(BUSTER_MOVES_DIRECTORY "restructure")) == 0;
+    const bool list = begins && strstr(start, ".names") != NULL;
+    const size_t length = strlen(path);
+    const bool plain = strspn(path, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-/") == length;
+    *odd = *odd || (list && !plain);
+    return list && plain && length > 6u && strcmp(path + length - 6u, ".names") == 0;
+}
+
+// The lists of names that a commit has, or NULL if it can't be read.
+static char* moves_listed(const char* root, const char* commit)
+{
+    return moves_git(root, 0, moves_text("ls-tree --name-only '%s' " BUSTER_MOVES_DIRECTORY, commit));
+}
+
+// Why a candidate needs a receipt, or NULL if it needs none. ROOT is a repository, BASE the commit that the candidate starts from, and CANDIDATE a commit, or NULL
+// for the working tree in ROOT. FILES are the paths that it changes, a line each.
+static const char* moves_need(const char* root, const char* base, const char* candidate, const char* files)
 {
     const char* need = NULL;
     MovesTexts changed = { 0 };
@@ -219,43 +246,50 @@ static const char* moves_need(const char* root, const char* base, const char* fi
     }
     // The lists of both, whether they are among the changed files or not.
     MovesTexts paths = { 0 };
-    char* const listed = need == NULL ? moves_git(root, 0, moves_text("ls-tree --name-only '%s' " BUSTER_MOVES_DIRECTORY, base)) : NULL;
+    bool odd = false;
+    char* const listed = need == NULL ? moves_listed(root, base) : NULL;
     if (need == NULL && listed == NULL)
     {
         need = "the base's lists of names can't be read";
     }
     for (char* path = strtok_r(listed != NULL ? listed : moves_text("%s", ""), "\n", &rest); path != NULL; path = strtok_r(NULL, "\n", &rest))
     {
-        const size_t length = strlen(path);
-        if (strncmp(path, BUSTER_MOVES_DIRECTORY "restructure", strlen(BUSTER_MOVES_DIRECTORY "restructure")) == 0 && length > 6u && strcmp(path + length - 6u, ".names") == 0)
+        if (moves_is_list(path, &odd))
         {
             moves_add(&paths, path);
         }
     }
     const uint32_t in_base = paths.count;
+    char* named = need == NULL && candidate != NULL ? moves_listed(root, candidate) : NULL;
     glob_t here = { 0 };
-    const int status = need == NULL ? glob(moves_text("%s/" BUSTER_MOVES_DIRECTORY "restructure*.names", root), 0, NULL, &here) : GLOB_NOMATCH;
-    if (status != 0 && status != GLOB_NOMATCH)
+    const int status = need == NULL && candidate == NULL ? glob(moves_text("%s/" BUSTER_MOVES_DIRECTORY "restructure*.names*", root), 0, NULL, &here) : GLOB_NOMATCH;
+    if (need == NULL && ((candidate != NULL && named == NULL) || (status != 0 && status != GLOB_NOMATCH)))
     {
         need = "the candidate's lists of names can't be read";
     }
     for (size_t i = 0u; status == 0 && i < here.gl_pathc; i += 1u)
     {
-        char* const path = moves_text("%s", here.gl_pathv[i] + strlen(root) + 1u);
-        if (!moves_has(&paths, path))
+        named = moves_text("%s%s\n", named != NULL ? named : "", here.gl_pathv[i] + strlen(root) + 1u);
+    }
+    globfree(&here);
+    for (char* path = strtok_r(named != NULL ? named : moves_text("%s", ""), "\n", &rest); path != NULL; path = strtok_r(NULL, "\n", &rest))
+    {
+        if (moves_is_list(path, &odd) && !moves_has(&paths, path))
         {
             moves_add(&paths, path);
         }
     }
-    globfree(&here);
+    need = need == NULL && odd ? "a list of names has a name that can't be read" : need;
     for (uint32_t i = 0u; i < paths.count && need == NULL; i += 1u)
     {
         const char* const path = paths.items[i];
         const char* const place = moves_text("%s/%s", root, path);
         struct stat there;
-        const bool stands = lstat(place, &there) == 0;
-        const char* const old_text = i < in_base ? moves_git(root, 0, moves_text("show '%s:%s'", base, path)) : "staged\n";
-        const char* const new_text = stands ? moves_file(place) : "staged\n";
+        // What isn't there says as little as a list that isn't in force.
+        const char* const there_too = candidate != NULL ? moves_git(root, 0, moves_text("ls-tree --name-only '%s' '%s'", candidate, path)) : NULL;
+        const bool stands = candidate != NULL ? there_too == NULL || there_too[0] != 0 : lstat(place, &there) == 0;
+        const char* const old_text = i < in_base ? moves_blob(root, base, path) : "staged\n";
+        const char* const new_text = !stands ? "staged\n" : candidate != NULL ? moves_blob(root, candidate, path) : moves_file(place);
         if (old_text == NULL || new_text == NULL)
         {
             need = moves_text("%s can't be read in %s", path, old_text == NULL ? "the base" : "the candidate");
@@ -318,6 +352,9 @@ static const MovesCase moves_cases[] = {
     { "a pattern that fits everything", "sed -i '/^file /a to src/buster/one.h *' " BUSTER_MOVES_FORCED, "says something else: `* to src/buster/one.h" },
     { "a pattern that git reads in its own way", "sed -i '/^file /a to src/buster/one.h new.kind' " BUSTER_MOVES_FORCED, "says something else: `new.kind to src/buster/one.h" },
     { "a list in force that can't be read", "rm " BUSTER_MOVES_FORCED " && ln -s nowhere " BUSTER_MOVES_FORCED, "restructure.names can't be read in the candidate" },
+    { "a new list whose name a shell reads", "printf 'staged\\n' > '" BUSTER_MOVES_DIRECTORY "restructure.$(touch ran).names'", "a list of names has a name that can't be read" },
+    { "one with a quote in its name", "printf 'staged\\n' > \"" BUSTER_MOVES_DIRECTORY "restructure.'; touch ran; '.names\"", "a list of names has a name that can't be read" },
+    { "one that git quotes", "printf 'staged\\n' > \"$(printf '" BUSTER_MOVES_DIRECTORY "restructure.\\303\\251.names')\"", "a list of names has a name that can't be read" },
     { "a list with a zero byte", "printf '\\000' >> " BUSTER_MOVES_STAGED, "restructure.next.names can't be read in the candidate" },
 };
 
@@ -341,6 +378,17 @@ static const char* moves_test_files(const char* root, const MovesCase* test)
 {
     const bool made = system(moves_text("cd '%s' && git checkout -q -f base && git clean -fdq && git reset -q --hard && { %s; } && git add -A", root, test->command)) == 0;
     return made ? moves_git(root, 0, "diff --cached --no-renames --name-only base") : NULL;
+}
+
+// What `moves_need` says of a case, for its working tree and for the same as a commit, or NULL if these are two answers.
+static const char* moves_test_need(const char* root, const char* files, bool* one)
+{
+    const char* const need = moves_need(root, "base", NULL, files);
+    const bool made = system(moves_text("cd '%s' && git commit -q --allow-empty -m candidate", root)) == 0;
+    const char* const again = moves_need(root, "base", "HEAD", files);
+    // No file's name has run as a command (`ran`).
+    *one = made && access("ran", F_OK) != 0 && (need == NULL) == (again == NULL) && (need == NULL || strcmp(need, again) == 0);
+    return need;
 }
 
 static bool moves_test_answer(const MovesCase* test, const char* need)

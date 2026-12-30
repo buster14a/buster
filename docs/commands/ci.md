@@ -433,7 +433,7 @@ on December 29, 2026, it finds such a program in 32, and in 28 of these people h
 | `buster-cc` and `buster-opt` with `full` | `drivers.flags` or `build.sh` changes |
 | the same with `text` or `default` | up to 1,000 lines of the drivers' sources change, with the lexer or the preprocessor or without. Above that it names none, and the manager decides between `text` and `full` |
 | `buster-cxx`, `buster-ld` and `runtime` with `full` | always, if the program changes, and `buster-opt` for `runtime` |
-| `builds` with `full` | `build.sh`, CMake, `drivers.flags` or `restructure.map` changes, a source is gone or has moved, or a header outside of `compiler/` is included differently |
+| `builds` with `full` | `build.sh`, CMake or `drivers.flags` changes, the change [needs a receipt](receipt.md#when-its-needed), a source is gone or has moved, or a header outside of `compiler/` is included differently |
 
 - **It can't see** that a definition has moved between two files that stay, that a change leaves the machine code or the compiled programs as they were, or that
   the relinks can't be touched. That is for the manager's own file.
@@ -572,7 +572,7 @@ end	queued 1	admit 2	wait 2	held 1	refused 3
 `queue-plan --self-test` runs in the merge queue and on pull requests that change the CI tools. It has 3,300 checks: each kind of evidence taken away or
 given to another head, comparisons that aren't whole, each directive, each way out of the queue, and 1,500 drawn scenarios. Every plan is made again from shuffled facts.
 
-`queue-facts --self-test .` runs beside it, with 454 checks on a small repository, records and GitHub answers of its own, whose comparisons `wf_bench`'s own test code writes. The program that stands for `gh` there knows `api PATH` alone and fails
+`queue-facts --self-test .` runs beside it, with 458 checks on a small repository, records and GitHub answers of its own, whose comparisons `wf_bench`'s own test code writes. The program that stands for `gh` there knows `api PATH` alone and fails
 for anything else, so a write would show. It also compares the texts that it looks for with the sources of `wf_bench`.
 
 ## The inventory

@@ -222,7 +222,7 @@ static QftComparison qft_compare(const char* kind, const char* base, const char*
         times_take_tools(&settings, results);
         for (uint32_t scenario = 0; good && scenario < BUSTER_TIMES_SCENARIOS; scenario += 1)
         {
-            good = times_test_samples(results, &settings, scenario, 0u, 5u, (TimesTest){ .head = speed == QFT_OVER && scenario == 4u ? 3.0 : 0.25 });
+            good = times_test_samples(results, &settings, scenario, 0u, 5u, (TimesTest){ .head = speed == QFT_OVER && qp_is(times_scenarios[scenario].name, "import") ? 3.0 : 0.25 });
         }
     }
     else
@@ -458,6 +458,9 @@ static void qft_changes(void)
         { "one driver's flags", "sed -i 's/buster-opt compile -O3/buster-opt compile -O2/' src/buster/app/drivers.flags", "buster-opt builds; buster-opt full; runtime full; builds full" },
         { "C++'s flags", "sed -i 's/buster-cxx compile -O3/buster-cxx compile -O2/' src/buster/app/drivers.flags", "buster-cxx builds; buster-cxx full; builds full" },
         { "the map of the moves", "echo y >> src/buster/tools/ci/restructure.map", "- builds; builds full" },
+        { "a list of names in force", "echo 'file a' > src/buster/tools/ci/restructure.names", "- builds; builds full" },
+        { "one that isn't in force", "printf 'staged\\nfile a\\n' > src/buster/tools/ci/restructure.names", "- -;" },
+        { "one whose name a shell reads", "echo staged > 'src/buster/tools/ci/restructure.$(touch ran).names'", "- builds; builds full" },
         { "an include that only the preprocessor knows", "echo '#include NAME' >> src/buster/compiler/lower.c", "exit 3" },
         { "a program that has another place", "git mv src/buster/app/opt.c src/buster/app/optimizer.c", "exit 3" },
     };
