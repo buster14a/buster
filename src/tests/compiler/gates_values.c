@@ -701,6 +701,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "paren_depth", true },
     { "paren_str", true },
     { "pointee_addr", true },
+    { "pointer_params", false },
     { "pp_called_results", true },
     { "pp_empty_operand", true },
     { "pp_grow", true },

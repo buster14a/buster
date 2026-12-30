@@ -314,7 +314,7 @@ static inline __attribute__((always_inline)) void wf_params_take(WfEngine* eng, 
     _mm512_storeu_si512((void*)(list->dst_ptys + before), wf_lanes_wide(type));
     const uint32_t read = _bzhi_u32((1u << BUSTER_WF_ITEMS) - 1u, items->count);
     const WfLanes no_pointer = (WfLanes)((type & BUSTER_WF_TY_PTR_MASK) == 0u);
-    const WfLanes wide = (WfLanes)((type & 3u) == 3u);
+    const WfLanes wide = ~no_pointer | (WfLanes)((type & 3u) == 3u); // the low bits of a pointer to a pointer to a function are its result's
     const WfLanes special = no_pointer & (wide | (type & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)));
     const WfLanes recorded = no_pointer & (type ^ 2u);
     list->has_special = list->has_special | ((wf_lanes_nonzero(special) & read) != 0u);
