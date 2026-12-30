@@ -1,4 +1,6 @@
 # hook.py TREE: makes TREE's buster-cc print every token behind macro expansion, and compile nothing. For scratch copies only.
+# In a tree from before the new planner, as main's, it also corrects faults that are known, and says so: that build isn't main. NOFIX=1 leaves them, for a
+# comparison that shall say what main does.
 import sys
 t=sys.argv[1]
 p=t+'/src/buster/compiler/unit.c'; s=open(p).read()
@@ -63,6 +65,7 @@ old = '        const uint32_t base_off = (uint32_t)(after_name + body_p);'
 s=open(p).read()
 import os
 if old in s and not os.environ.get("NOFIX"):
+    print("hook.py: known faults of this tree are corrected, so what it prints is not what it compiles; NOFIX=1 leaves them")
     s=s.replace('wf_pp_parse_num_tok_cold(eng, bp + s, p - s, cur_off, fl)','wf_pp_parse_num_tok_cold(eng, bp + s, p - s, work != src + after_name ? UINT32_MAX - 4096u : cur_off, fl)')
     s=s.replace('&ck, bp + p, clen, cur_off)','&ck, bp + p, clen, work != src + after_name ? UINT32_MAX - 4096u : cur_off)')
     s=s.replace('uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan);','uint64_t punct = (uint64_t)_mm512_mask_cmple_epu8_mask(lanes, _mm512_sub_epi8(kinds, vfirst), vspan) | (uint64_t)_mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)WF_TOK_PP_STR)) | (uint64_t)_mm512_mask_cmpeq_epi8_mask(lanes, kinds, _mm512_set1_epi8((char)WF_TOK_PP_PASTE));')
