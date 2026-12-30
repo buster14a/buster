@@ -225,8 +225,8 @@ moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf
                    wf_note_snap_* wf_note_mac_* WfPpTok WfCurDirBloom WfVfsEntry \
                    BUSTER_WF_VFS_* BUSTER_WF_CUR_DIR_* BUSTER_WF_CF_* WfPpTmpl WfPlanDep BUSTER_WF_TMPL_* BUSTER_WF_BC_* wf_bc_make \
                    WfHdrCacheEntry WfHdrEnds WfHdrIncPoint WfHdrNeed WfHdrMacEff WfHdrGuardEff WfHdrI64Lit WfHdrF64Lit WfHdrVariant WfHdrInoSlot \
-                   WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* BUSTER_WF_HDR_NOTE_* WfCondItem WfCondGuard WfCondHeader WfBatchTok WfBatchDep \
-                   WfBatchParsedMac WfBatchTmpl BUSTER_WF_BATCH_LARGE
+                   WfHdrRecorder WfHdrReplayPool BUSTER_WF_HR_* BUSTER_WF_HDR_NOTE_* WfCondItem WfCondGuard WfCondHeader WfBatchDep WfLateDef \
+                   BUSTER_WF_BATCH_LARGE
 moves lex          src/buster/compiler/engine.h WfRawBytes
 moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
                    wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
@@ -275,7 +275,9 @@ moves scan         src/buster/compiler/lower.c wf_utf8_put wf_unescape_str_cold 
 moves intern       src/buster/compiler/lex.c wf_parse_int_slow_ext
 moves pp           src/buster/compiler/unit.c wf_materialize_baked_pp_cold
 moves pp           src/buster/compiler/intern.c wf_id_needs_dyn_line wf_lookup_ident_bloom_hit* wf_is_macro_defined* wf_try_get_macro_int_exact \
-                   wf_define_* wf_def_* wf_register_define* wf_unregister_define
+                   wf_define_* wf_def_* wf_register_define* wf_unregister_define wf_late_* wf_name_is_new* wf_bloom_has wf_note_named \
+                   wf_lookup_ident_claim*
+moves lex          src/buster/compiler/intern.c wf_late_define wf_late_line wf_late_class
 moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold \
                    wf_pp_redef_raw_same_cold wf_pp_va_args_check_cold wf_pp_redef_tok_over_cold wf_pp_hashes_check_cold wf_pp_name_over_cold wf_pp_name_same_cold \
                    wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query* wf_if_dead_query_cold wf_if_dead_call_end wf_if_plain_operand BUSTER_WF_IF_QUER* \
@@ -318,8 +320,9 @@ owner object       WfEngine.has_asm_renames WfEngine.text WfEngine.text_used WfE
                    WfEngine.attr_weak_count WfEngine.fn_align_* WfEngine.realign_fn_count WfEngine.label_data_*
 owner encode       WfEngine.mops WfEngine.mop_count WfEngine.label_off WfEngine.label_count WfEngine.patches WfEngine.patch_* WfEngine.fn_fixups \
                    WfEngine.fn_fixup_count WfEngine.flush_gen WfEngine.raw_reloc*
-owner pp           WfEngine.macros WfEngine.macro_count WfEngine.macro_cap WfEngine.macro_flat_dep WfEngine.macro_ident_id WfEngine.macro_pdep \
-                   WfEngine.macro_def_hash WfEngine.mac_fast WfEngine.has_defines WfEngine.is_defined_bits WfEngine.defined_bloom
+owner pp           WfEngine.macros WfEngine.macro_count WfEngine.macro_cap WfEngine.macro_ident_id WfEngine.macro_pdep \
+                   WfEngine.macro_def_hash WfEngine.mac_fast WfEngine.has_defines WfEngine.is_defined_bits WfEngine.defined_bloom WfEngine.named_bloom WfEngine.late_on \
+                   WfEngine.late_defs WfEngine.late_rows WfEngine.late_row_mask WfEngine.late_count WfEngine.late_cap WfEngine.late_live
 owner pp           WfEngine.line_ident_id WfEngine.file_ident_id WfEngine.counter_ident_id WfEngine.date_ident_id WfEngine.time_ident_id \
                    WfEngine.base_file_ident_id WfEngine.va_args_ident_id WfEngine.defined_ident_id WfEngine.has_*_id
 owner pp           WfEngine.pp_if_* WfEngine.pp_elif_resume WfEngine.pp_deferred_* WfEngine.pp_stream_* WfEngine.pp_counter WfEngine.pp_macro_* \
@@ -385,6 +388,17 @@ because a structure's body is read when somebody first needs its size, and lower
 circle type       lower      inline     wf_ensure_struct_parsed buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the tables of words keep whether a word is __LINE__ or a macro with it
 circle intern     pp         inline     wf_id_needs_dyn_line buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because a name that has no identifier yet may be that of a #define that waits for it, whose macro has to be there before the name
+circle intern     pp         inline     wf_late_claim buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_late_claim_key buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_note_named buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         inline     wf_bloom_has buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.defined_bloom buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.named_bloom buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.late_cap buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+circle intern     pp         field      WfEngine.late_live buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
+because the #define that waited is read when its name comes, by the reader of its line
+circle pp         lex        inline     wf_define_long_int buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because a lone carriage return makes a newline of itself in the whole text of the frame that is being read, whose place pp knows
 circle scan       pp         function   wf_on_cr_cold buster-cc buster-opt buster-cxx buster-wf wf_opt_b1_test
 because the text that is being read is one of the frames, which says how far it is checked and whether it is the unit's or a header's
