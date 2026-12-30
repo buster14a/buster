@@ -217,6 +217,14 @@ int va_counter_and_hazards(void)
            ((v1 ^ v2 ^ v3 ^ x ^ kw_val ^ w1 ^ w2 ^ h1 ^ h2 ^ h3 ^ h4 ^ h5 ^ h6) & 0xffff);
 }
 
+// A macro without other parameters keeps the comma in the strict modes when nothing is given, and an empty argument keeps it in all.
+#define VA_ONLY(...) (10, ## __VA_ARGS__ - 2)
+#define VA_ONE_MORE(a, ...) (a, ## __VA_ARGS__ - 3)
+int va_kept_comma(void)
+{
+    return VA_ONLY() * 100 + VA_ONLY(7) * 10 + VA_ONE_MORE(20) * 1000 + VA_ONE_MORE(20, );
+}
+
 // Re-include va_comma_raw.h with a changed dependency macro (`VA_HDR_TAG`).
 #undef VA_HDR_TAG
 #define VA_HDR_TAG 29

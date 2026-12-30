@@ -8,6 +8,8 @@ extern const unsigned char cg_calls[];
 extern const unsigned cg_call_count;
 extern const unsigned char cg_lengths[];
 extern const unsigned cg_length_count;
+extern const unsigned char cg_operators[];
+extern const unsigned cg_operator_count;
 
 int main(void)
 {
@@ -18,6 +20,10 @@ int main(void)
     for (unsigned i = 0; i < cg_length_count; i++)
     {
         printf("length %u %d\n", i, cg_lengths[i]);
+    }
+    for (unsigned i = 0; i < cg_operator_count; i++)
+    {
+        printf("operator %u %d\n", i, cg_operators[i]);
     }
     return 0;
 }

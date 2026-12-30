@@ -1298,7 +1298,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
             {
                 const uint32_t ret_wty = wf_val_type(fb);
                 const WfFnSig* wf_sig = NULL;
-                const uint32_t* plain_words = NULL;
+                uint32_t plain = 0u; // as in wf_b1_emit_call
                 uint32_t fixed_params = 0u;
                 bool is_variadic = false;
                 const uint32_t sidx = wf_bind_fn_sig(fb);
@@ -1310,13 +1310,13 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 }
                 else if (wf_bind_fn_has_plain_sig(fb))
                 {
-                    plain_words = eng->fn_sig_ext_words + wf_bind_fn_plain_off(fb);
+                    plain = wf_bind_fn_plain_off(fb) + 1u;
                     fixed_params = wf_bind_fn_plain_nparams(fb);
                 }
                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
                 const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
-                const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u && !wf_bind_fn_is_open(eng, fb);
+                const bool sig_ok = (wf_sig != NULL || plain != 0u) && !is_variadic && fixed_params <= 8u && !wf_bind_fn_is_open(eng, fb);
                 if (ret_ok && sig_ok)
                 {
                     const uint32_t idx = mc->fn_cache_count;
@@ -1327,7 +1327,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                     for (uint32_t i = 0u; i < fixed_params; i += 1u)
                     {
                         const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(eng, wf_sig, i)
-                                                            : wf_param_word_type(eng, plain_words[i]);
+                                                            : wf_param_word_type(eng, eng->fn_sig_ext_words[plain - 1u + i]);
                         const uint32_t pb = wf_ty_strip_bitfield(pty);
                         if ((pb & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT ||
                             (pb & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_float128(pb) || wf_ty_is_complex(eng, pb) ||

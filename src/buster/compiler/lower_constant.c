@@ -275,7 +275,7 @@ static int64_t wf_bitfield_value(const uint8_t* bytes, uint32_t ty)
 // The number of the constant object with symbol SYM in const_objects, from 1 on, or 0. The last definition counts.
 static uint32_t wf_ce_find_object(const WfEngine* eng, uint32_t sym)
 {
-    const uint32_t* const syms = eng->constants->const_syms;
+    const uint32_t* const syms = eng->const_syms;
     const __m512i want = _mm512_set1_epi32((int)sym);
     uint32_t number = 0u;
     for (uint32_t end = eng->const_object_count; end > 0u && number == 0u;)
@@ -294,10 +294,10 @@ static void wf_note_const_object_cold(WfEngine* eng, uint32_t sym, uint32_t word
 {
     const uint32_t n = eng->const_object_count;
     const bool in_block = eng->local_scope_depth != 0u; // only the function that has it can name it
-    if (n < BUSTER_WF_MAX_CONST_OBJECTS)
+    if (n < eng->const_object_cap || wf_grow_cold(eng, WF_TABLE_CONST_OBJECT, n + 1u))
     {
-        eng->constants->const_syms[n] = sym;
-        eng->constants->const_objects[n] = (WfConstObject){
+        eng->const_syms[n] = sym;
+        eng->const_objects[n] = (WfConstObject){
             .word = word,
             .held_back = in_block ? 0u : eng->inl_def_count,
 #if BUSTER_WF_OPT
@@ -826,7 +826,7 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
     {
         // One that a later declaration makes weak keeps the value of its definition.
         const uint32_t number = wf_ce_find_object(eng, a->base);
-        const WfConstObject object = number != 0u ? t->const_objects[number - 1u] : (WfConstObject){ 0 };
+        const WfConstObject object = number != 0u ? eng->const_objects[number - 1u] : (WfConstObject){ 0 };
         const uint16_t sh = eng->syms[a->base].shndx;
         if (sh == BUSTER_WF_SH_BSS)
         {
