@@ -1586,8 +1586,9 @@ static int same_revisions(const char* directory, const char* base, const char* h
             else
             {
                 // An assert's file and line are fixed in the text that is compared: they change wherever code moves to.
-                commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; tree=$(cat ../%s.out/tree); command=$(ninja -C $tree -f build-Release.ninja -t commands %s | grep -E -- \" -c .*/%s\\$\"); "
-                                            "cd $tree; eval \"$(printf '%%s' \"$command\" | sed -E 's/ -M[DTF]( [^ ]*\\.o(\\.d)?)?//g; s/ -o [^ ]*\\.o / /; s/ -c / -S /') "
+                // CMake's own compiles end with the source. Since Mod 4 this one is a command of the build, with its output behind the source.
+                commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; tree=$(cat ../%s.out/tree); command=$(ninja -C $tree -f build-Release.ninja -t commands %s | grep -E -- \" -c [^ ]*/%s( |\\$)\"); "
+                                            "cd $tree; eval \"$(printf '%%s' \"$command\" | sed -E 's/ -M[DTF]( [^ ]*\\.o(\\.d)?)?//g; s/ -o [^ ]*\\.o( |$)/ /; s/ -c / -S /') "
                                             "-fno-verbose-asm -Wno-builtin-macro-redefined -D__LINE__=1 -D__FILE__='\\\"file\\\"' -o $OLDPWD/%s.s\"",
                                             directory, arms[arm], arms[arm], program->name, program->unit, o);
                 logs[count] = same_text("%s/%s.out/%s.log", directory, arms[arm], program->name);
