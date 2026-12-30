@@ -109,7 +109,7 @@ if(buster_static AND (buster_lld OR buster_own_linker))
     list(TRANSFORM names REPLACE "^- " "")
     if(buster_parallel_codegen)
         # In parts a function that others call by its alias has a section with that name's end (src/buster/tools/codegen/presplit.c).
-        list(TRANSFORM names REPLACE "^(.*)$" "\\1;\\1.buster_split")
+        list(TRANSFORM names REPLACE "^(.+)$" "\\1;\\1.buster_split")
     endif()
     list(JOIN names "\n" names)
     set(ld_start_order_symbols "${CMAKE_BINARY_DIR}/ld-start-order.symbols")
