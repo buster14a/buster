@@ -328,7 +328,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
     { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
-    { "unread_operands", 2u, "", 0u }, // __builtin_choose_expr, __auto_type and a cast to a union
+    { "unread_operands", 4u, "", 0u }, // __builtin_choose_expr, __auto_type and a cast to a union, and a size that varies
     { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
     { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length

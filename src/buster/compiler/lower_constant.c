@@ -2413,8 +2413,7 @@ static WfCeVal wf_ce_primary_cold(WfEngine* eng, WfCe* c)
     }
     else if (k == WF_TOK_IDENT && call)
     {
-        if (eng->binds[datas[p]] != 0u ||
-            (wf_atomic_builtin_of(eng, datas[p]) == NULL && wf_sync_builtin_of(eng, datas[p]) == NULL && wf_c11_atomic_of(eng, datas[p]) == NULL))
+        if (!wf_is_known_ident_builtin_cold(eng, datas[p]))
         {
             wf_check_unknown_builtin_cold(eng, datas[p]);
         }
@@ -3863,13 +3862,11 @@ static int64_t wf_const_count_cold(WfEngine* eng, uint32_t p, uint32_t limit, Wf
 }
 
 // Whether [S, E), which is cast to `void *`, makes a null pointer constant: an integer constant expression with the value 0 (C17 6.3.2.3p3). It
-// has been read before, so what is wrong with it, or isn't declared, has been refused.
+// has been read before, so a name in it that isn't declared has been refused.
 BUSTER_WF_COLD
 static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
-    const WfFailure was = wf_failure_now(eng);
     const WfConst c = wf_const_expr_cold(eng, s, e);
-    wf_failure_take_back(eng, was);
     return wf_const_is_integer(&c) && c.integer == 0 && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
 }
 
