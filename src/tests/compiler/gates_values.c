@@ -728,6 +728,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "list_names", true },
     { "read_again", true },
     { "hidden_scopes", true },
+    { "later_tags", true },
     { "request_align", false },
     { "returns_twice", true },
     { "return_bounds", false },

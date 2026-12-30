@@ -1024,7 +1024,8 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
 
 // Keeps the body of a struct or union from its `{` at open to its `}` at close, to be read when something asks for a member or the size, as
 // wf_parse_struct_spec_cold does. Returns the first kept token's place, or UINT32_MAX for a body that has to be read where it stands: one that
-// declares a tag, an enumerator or a pragma, one that asks for a type, which a later declaration can complete (#6490), or one that there is no room for.
+// defines a tag, has an enumerator or a pragma, one that asks for a type, which a later declaration can complete (#6490), or one that there is no room
+// for. The tags that it only mentions are declared here (C17 6.7.2.3p8).
 static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngine* eng, uint32_t open, uint32_t close)
 {
     const uint8_t* const kinds = eng->tile->kind + open + 1u;
@@ -1046,6 +1047,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngin
                                      (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_UNION));
             // A `{` behind anything but the keyword belongs to a tag of its own.
             const uint64_t opening = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LBRACE)) & ~((records << 1) | behind_struct);
+            const uint64_t mentioned = in & records;
             behind_struct = records >> 63;
             odd |= in & (opening | (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_ENUM)) |
                          (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK)) |
@@ -1053,6 +1055,10 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngin
                          (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX)) |
                          (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_GENERIC)) |
                          (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_TYPEOF)));
+            if (mentioned != 0u && odd == 0u)
+            {
+                odd = wf_declare_waiting_tags_cold(eng, open + 1u + i, mentioned, eng->tile->paren_depth[open]) ? 0u : 1u;
+            }
             if (!in_tile)
             {
                 // They stay unless the body is odd: nothing counts them before that is known.
@@ -1104,22 +1110,21 @@ static uint32_t wf_fs_record(WfEngine* eng, uint32_t p, uint32_t count)
                       (tagged || (has_body && is_typedef)) && (value == 0u) == (known == 0u) &&
                       !(has_body && ((known != 0u && (eng->structs[known].complete != 0u || wf_si_is_lazy(&eng->structs[known]))) || wf_is_own_text_cold(eng, at)))))
     {
+        // The type's own tag first, which its body may mention. It is declared as well if the body has to be read where it stands.
+        uint32_t sid = known;
+        if (tagged && known == 0u)
+        {
+            sid = wf_new_struct_sid(eng);
+            wf_set_tag_struct_id(eng, tag, wf_tag_pack_record(sid, is_union));
+        }
         const uint32_t kept = has_body ? wf_fs_keep_members(eng, at, close) : 0u;
         if (BUSTER_LIKELY(kept != UINT32_MAX))
         {
-            uint32_t sid = known;
             if (has_body && tagged)
             {
                 (void)wf_defines_first(eng, keyword);
             }
-            if (sid == 0u)
-            {
-                sid = wf_new_struct_sid(eng);
-                if (tagged)
-                {
-                    wf_set_tag_struct_id(eng, tag, wf_tag_pack_record(sid, is_union));
-                }
-            }
+            sid = tagged ? sid : wf_new_struct_sid(eng);
             if (has_body && sid != 0u)
             {
                 eng->lazy_structs[sid] = (WfLazyStruct){

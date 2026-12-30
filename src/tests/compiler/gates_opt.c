@@ -317,7 +317,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "list_commas", 1u, "", 0u }, // __auto_type
-    { "list_names", 15u, "", 0u },
+    { "list_names", 16u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "local_vector_size", 3u, "", 0u }, // an attribute of a local declaration
     { "loop_return", 1u, "", 0u }, // a `const` object's value
@@ -329,6 +329,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
     { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
+    { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
     { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
     { "sizeof_operand", 1u, "", 0u },
