@@ -169,7 +169,7 @@ static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
 {
     const WfTextTypes* const types = &eng->constants->text_types;
     const __m512i key = _mm512_set1_epi64((int64_t)((uint64_t)wf_type_slice(eng) << 32 | p));
-    const uint32_t count = eng->cur_fn_name_id == 0u ? 0u : types->count < BUSTER_WF_TEXT_TYPES ? types->count : BUSTER_WF_TEXT_TYPES;
+    const uint32_t count = eng->cur_fn_name_id != 0u ? types->count : 0u;
     uint32_t known = 0u;
     for (uint32_t i = 0u; i < count && known == 0u; i += 8u)
     {
@@ -179,15 +179,21 @@ static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
     return known;
 }
 
-// Notes that the function has got the record or enum NUMBER from token P.
+// Notes that the function has got the record or enum NUMBER from token P. Without room the unit fails: another reading would make another type.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t number)
 {
     WfTextTypes* const types = &eng->constants->text_types;
-    const uint32_t at = types->count % BUSTER_WF_TEXT_TYPES;
-    types->keys[at] = (uint64_t)wf_type_slice(eng) << 32 | p;
-    types->numbers[at] = number;
-    types->count += 1u;
+    if (BUSTER_LIKELY(types->count < BUSTER_WF_TEXT_TYPES))
+    {
+        types->keys[types->count] = (uint64_t)wf_type_slice(eng) << 32 | p;
+        types->numbers[types->count] = number;
+        types->count += eng->cur_fn_name_id != 0u ? 1u : 0u;
+    }
+    else
+    {
+        wf_fail_limit_cold(eng, "a function with more than 8192 structs, unions and enums");
+    }
 }
 
 // Refuses the definition of the tag or enumerator id, which has one already. That stays: the text of a constant is read again if the first

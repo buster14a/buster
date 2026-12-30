@@ -2311,14 +2311,15 @@ struct WfTypeLog
 #define BUSTER_WF_TYPE_FAILED 0x02u
 
 // What constant expressions read: one allocation, of which most units use no page.
-// The last records and enums that the function has got from its text, each by the token that it came from (wf_type_of_text_cold).
-#define BUSTER_WF_TEXT_TYPES 1024u
+// The records and enums that the function has got from its text, each by the token that it came from (wf_type_of_text_cold). A unit can't have more
+// records than there is room for here.
+#define BUSTER_WF_TEXT_TYPES 8192u
 typedef struct WfTextTypes WfTextTypes;
 struct WfTextTypes
 {
     _Alignas(64) uint64_t keys[BUSTER_WF_TEXT_TYPES]; // the buffer's contents (wf_type_slice), and the token
     uint32_t numbers[BUSTER_WF_TEXT_TYPES];
-    uint32_t count; // of all of them, which can be more
+    uint32_t count;
 };
 
 typedef struct WfConstTables WfConstTables;

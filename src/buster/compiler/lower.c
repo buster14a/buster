@@ -2934,10 +2934,10 @@ BUSTER_WF_PRESERVE_RARE static void wf_forget_text_cold(WfEngine* eng, uint32_t 
 
 // The tokens [p, end) belong to something that isn't evaluated, and nobody reads them, since they have no part in its type or value: the list
 // of a compound literal behind `sizeof`, the other associations of a `_Generic`. What they declare is in scope behind them all the same
-// (C17 6.2.1p4, p7). `sizeof(enum { K })` has seven tokens.
+// (C17 6.2.1p4, p7). The shortest is the type of an association, `struct S *`.
 static inline void wf_declare_operand(WfEngine* eng, uint32_t p, uint32_t end)
 {
-    if (BUSTER_UNLIKELY(end >= p + 7u))
+    if (BUSTER_UNLIKELY(end >= p + 3u))
     {
         wf_declare_unread_cold(eng, p, end, wf_walk_type());
     }
@@ -4735,19 +4735,21 @@ BUSTER_WF_COLD
 static void wf_declare_unread_cold(WfEngine* eng, uint32_t p, uint32_t end, WfWalk walk)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    // Only a body defines something.
-    const __m512i brace = _mm512_set1_epi8((char)WF_TOK_LBRACE);
-    bool bodies = false;
-    for (uint32_t i = p; !bodies && i < end; i += 64u)
+    // A body defines something, and a tag that isn't declared yet is by its first mention, `struct S *` (C17 6.7.2.3p8).
+    _Static_assert(WF_TOK_KW_UNION == WF_TOK_KW_STRUCT + 1u && WF_TOK_KW_ENUM == WF_TOK_KW_STRUCT + 2u, "their kinds are a range");
+    const __m512i last = _mm512_set1_epi8((char)(WF_TOK_KW_ENUM - WF_TOK_KW_STRUCT));
+    bool tags = false;
+    for (uint32_t i = p; !tags && i < end; i += 64u)
     {
         const __mmask64 in = (__mmask64)_bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
-        bodies = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, kinds + i), brace) != 0u;
+        const __m512i k = _mm512_maskz_loadu_epi8(in, kinds + i);
+        tags = _mm512_mask_cmple_epu8_mask(in, _mm512_sub_epi8(k, _mm512_set1_epi8((char)WF_TOK_KW_STRUCT)), last) != 0u;
     }
-    if (bodies)
+    if (tags)
     {
         wf_forget_text_cold(eng, p, end); // of a reading before: `enum { K = K + 1 }` has the outer K in its value
     }
-    while (bodies && p < end && !eng->failed)
+    while (tags && p < end && !eng->failed)
     {
         uint32_t next = p + 1u;
         if (kinds[p] == WF_TOK_LPAREN && next < end && kinds[next] == WF_TOK_LBRACE)
@@ -4771,7 +4773,7 @@ static void wf_declare_unread_cold(WfEngine* eng, uint32_t p, uint32_t end, WfWa
     }
 }
 
-// Declares what the step of a `for` defines, the tokens [p, end), in front of the body. `sizeof(enum { K })` has seven tokens.
+// Declares what the step of a `for` defines, the tokens [p, end), in front of the body. `sizeof(struct S)` has five tokens.
 BUSTER_WF_PRESERVE_RARE
 static void wf_declare_step_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
@@ -4780,7 +4782,7 @@ static void wf_declare_step_cold(WfEngine* eng, uint32_t p, uint32_t end)
 
 static inline void wf_declare_step(WfEngine* eng, uint32_t p, uint32_t end)
 {
-    if (BUSTER_UNLIKELY(end - p >= 7u))
+    if (BUSTER_UNLIKELY(end - p >= 5u))
     {
         wf_declare_step_cold(eng, p, end);
     }
@@ -4790,7 +4792,7 @@ static inline void wf_declare_step(WfEngine* eng, uint32_t p, uint32_t end)
 // in front. The body's names have been taken back.
 static inline void wf_forget_step(WfEngine* eng, uint32_t p, uint32_t end)
 {
-    if (BUSTER_UNLIKELY(end - p >= 7u))
+    if (BUSTER_UNLIKELY(end - p >= 5u))
     {
         wf_forget_text_cold(eng, p, end);
     }
