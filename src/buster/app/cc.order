@@ -278,6 +278,7 @@ wf_lower_global_decl_slow
 wf_pp_exec_tmpl_slow_cold
 wf_fs_extern_object
 wf_pp_plan_call
+wf_pp_events_divide_args
 wf_ty_is_incomplete
 wf_if_tree
 wf_pp_prec
@@ -482,7 +483,6 @@ wf_set_ty_extra
 wf_expr_rare_atom_io_cold
 wf_type_pointee_size_rare
 wf_try_zero_static_init_cold
-wf_pp_events_divide_args
 wf_expr_unary_imm_cast_cold
 wf_open_else_warm
 wf_check_unknown_builtin_cold
@@ -1094,8 +1094,8 @@ wf_init_union_member_cold
 wf_ce_question_cold
 wf_empty_asm_type_cold
 wf_init_note
-wf_call_reg_alloc_ret_slot_cold
 wf_stmt_local_zero_brace_cold
+wf_call_reg_alloc_ret_slot_cold
 wf_type_step_over
 wf_ce_builtin_at_cold
 wf_ce_check_truth_cold
@@ -1123,8 +1123,8 @@ wf_dm_holds
 wf_hdr_rec_plain_cold
 wf_hdr_rec_use_macro_cold
 wf_define_streak_batch
-wf_dm_take_seg
 wf_pp_replay_flat_deps_cold
+wf_dm_take_seg
 wf_dm_macro_cold
 wf_dm_walk_cold
 wf_engine_reset_warm
@@ -1155,8 +1155,8 @@ wf_hdr_seg_ok
 wf_intern_tile_batch_mac_cold
 wf_intern_t1m_miss_mac
 wf_dm_tell
-wf_pp_take_defs
 wf_dm_touch_cold
+wf_pp_take_defs
 wf_pp_if_note_name_cold
 wf_hdr_replay_seg_full_cold
 wf_ro_str_emit_cold
@@ -1172,8 +1172,8 @@ wf_eval_direct_call_narrow_cold
 wf_hdr_try_match_cold
 wf_pp_keep_macro
 wf_dm_edge_take_cold
-wf_hdr_rec_capture_tokens_cold
 wf_ro_str_emit_narrow_cold
+wf_hdr_rec_capture_tokens_cold
 wf_dm_define_now_cold
 wf_pp_tokens_stay
 wf_dm_split_cold
@@ -1302,8 +1302,8 @@ wf_pp_plan_may_open
 wf_addr_names_once_cold
 wf_init_literal_ty_cold
 wf_pp_plan_run_calls
-wf_ce_label_cold
 wf_dm_settle_cold
+wf_ce_label_cold
 wf_init_member_designator_cold
 wf_num_covers_cold
 wf_pp_lit_src_spell_cold
@@ -1322,8 +1322,8 @@ wf_pp_call_pairs
 wf_emit_i128_binop_cold
 wf_pp_evict_ident_caches_cold
 wf_hdr_part_rec_start_cold
-wf_def_note_mac_mut_cold
 wf_init_global_rep_cold
+wf_def_note_mac_mut_cold
 wf_lex_tile_end_cold
 wf_hdr_rec_grow_toks_cold
 wf_emit_i128_cast_cold
@@ -1331,8 +1331,8 @@ wf_init_union_switch_cold
 wf_label_named_behind_cold
 wf_member_base_invalid_cold
 wf_read_stored_proto_cold
-wf_param_word_of_row_cold
 wf_pp_copy_spliced_cold
+wf_param_word_of_row_cold
 wf_array_literal_init_cold
 wf_splice_join_tokens_cold
 wf_init_take_anon_cold
@@ -1352,9 +1352,9 @@ wf_note_linked_cold
 wf_vla_total_cold
 wf_lower_block_fn_cold
 wf_pp_skip_call_commas
-wf_dm_share_cold
-wf_asm_plain_undef_matches_cold
 wf_pp_line_digits_cold
+wf_asm_plain_undef_matches_cold
+wf_dm_share_cold
 wf_emit_bitfield_store_cold.scratch_pool
 wf_const_address_binary
 wf_data_reloc_index_ready_cold
@@ -1372,9 +1372,9 @@ wf_ce_object_value_cold
 wf_cleanup_goto_cold
 wf_pp_number_over_cold
 wf_inl_store_body
+wf_ce_fold_cold
 wf_const_neg_i64_cold
 wf_tag_scope_at
-wf_ce_fold_cold
 wf_vla_count_cold
 wf_elf_map_begin_cold
 wf_builtin_type_cold

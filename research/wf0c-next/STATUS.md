@@ -2,6 +2,35 @@
 
 For whoever continues this. It is removed from the branch before the pull request; the lasting parts go to buster-performance.
 
+## The end, 30 December, 03:30 UTC
+
+**The work ends by exhaustion: the goal isn't reached.** Two rows of eight are at 1.5 or more. `61917f93` is the state that all gates run on; it contains main `ba2f255b`. Its times (`h58`, `h59`, build `vx10` = 5c84671e, from which two repairs in cold functions are missing):
+
+| row | A, ms | B | main | this branch | 90% interval | over main |
+|---|---:|---:|---:|---:|---:|---:|
+| raddbg_main.c | 35.88 | 1.019 | 0.954 | **1.046** | 1.044 to 1.046 | 1.095 |
+| radbin_main.c | 10.31 | 1.011 | 0.958 | **1.099** | 1.097 to 1.101 | 1.147 |
+| lnk.c | 13.60 | 1.012 | 0.963 | **1.114** | 1.113 to 1.116 | 1.158 |
+| sqlite3.c | 9.43 | 1.014 | 0.981 | **1.093** | 1.092 to 1.094 | 1.114 |
+| shell.c | 3.68 | 1.025 | 0.992 | **1.132** | 1.131 to 1.135 | 1.143 |
+| c-testsuite, 220 files, one process | 2.72 | 1.012 | 0.947 | **1.184** | 1.177 to 1.190 | 1.246 |
+| Lua, 33 files, one process | 7.98 | 1.168 | 1.128 | **1.459** | 1.452 to 1.464 | 1.295 |
+| musl, 1,336 files, one process | 26.35 | 1.304 | 1.252 | **1.431** | 1.422 to 1.438 | 1.151 |
+| c-testsuite, one process a file | 31.22 | 1.095 | 1.044 | **1.631** | 1.628 to 1.634 | 1.561 |
+| Lua, one process a file | 26.44 | 1.040 | 1.016 | **1.375** | 1.371 to 1.380 | 1.362 |
+| musl, one process a file (each fourth) | 81.07 | 1.111 | 1.084 | **1.511** | 1.508 to 1.514 | 1.393 |
+| geometric mean | | 1.070 | 1.025 | **1.265** | | 1.235 |
+
+212 rounds, four placements and file copies for each build, all copied anew before each hold (`tools/fresh.sh`). `h55` was void: inputs and old builds had been swapped out, and a file that comes back that way takes one fault for each 4 KB.
+
+What happened since the section below was written (01:20 to 03:30 UTC):
+
+- **Four merges of main**: #6970 and #6994 (scopes of statements, full rings, growing pools), #6656 (`vector_size` in every place), #6989 (tags declared behind what is read late). Each needed something of this branch's quick readers: room in the ring between two members of a chain; one rule
+  for growth, with a mapping of its own for a piece of 16 MB; the tags that a waiting body mentions; `late_proto` for a stored prototype. `tools/ringfill.py` and `tools/latetags.py` check the first and the last.
+- **The planner's second reading** had four more silent faults, all with macros that stand for `,`, `)` or `(` in or behind a call that is still to be made. It stays, since without it musl's batch is 3.4% slower, musl one file each 2.7%, radbin 1.3% and lnk 0.8% (modelled). `tools/macall.py` makes all
+  short texts over 14 such macros: 2.4 million, none wrong now. The build of the day before had 5.7% of a sample wrong, main 0.7%.
+- The four merges cost about 0.7% of the speed; main paid the same.
+
 ## Fixed points
 
 - **A** = `d916139e51c3dd01bd04d8f2361096fd06af9065`, main right before #6826 was merged into it (09:47 UTC on 29 December). **B** = `de36fcc4`, #6826's head. Before 12:25 UTC A was `380f326c` and B `26917b5f`, before 06:20 `46d2a75a` and `18aed4fd`.
@@ -9,7 +38,7 @@ For whoever continues this. It is removed from the branch before the pull reques
 - This branch holds B, main, the workers' heads that are merged, and the lead's work. Goal: 1.5x over A on 8 of 11 rows, 3 of the 5 single files among them, and 1.25x on every other row.
 - Rows: ctest220, lua33, musl1336, sqlite3, shell, raddbg, radbin, lnk (one process each), and ctest220:1, lua33:1, musl1336:1 (one process a file; `musl1336:4` compiles every fourth).
 
-## Where we stand (9700X, one placement and file copy an arm: tuning runs)
+## Where we stood at 20:00 (9700X, one placement and file copy an arm: tuning runs)
 
 `h44`, 108 rounds, 19:52 UTC. "main" is `e0ea14e5`, "now" is `03ff207c`.
 
