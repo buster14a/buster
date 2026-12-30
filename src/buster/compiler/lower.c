@@ -3018,6 +3018,14 @@ static inline void wf_declare_operand(WfEngine* eng, uint32_t p, uint32_t end)
     }
 }
 
+// The same for the expression [p, end), which is checked, too (compiler/lower_unread.c).
+static inline void wf_type_operand(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    (void)wf_infer_expr_type_cold(eng, p, end, NULL);
+}
+BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end);
+
 BUSTER_WF_COLD static WfExprInfo wf_unary_expr_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, bool aligned, uint32_t* next);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_infer_expr_word_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_PRESERVE_TAIL_COLD static WfType wf_str_array_type_cold(WfEngine* eng, WfType pointer, uint32_t bytes);
@@ -5141,6 +5149,7 @@ static inline bool wf_checks_on(const WfEngine* eng)
 #define BUSTER_WF_INCOMPLETE_VALUE "an incomplete struct or union has no value"
 #define BUSTER_WF_INCOMPLETE_STEP "arithmetic on a pointer to an incomplete struct or union"
 #define BUSTER_WF_INCOMPLETE_SIZE "sizeof or _Alignof of an incomplete struct or union type"
+#define BUSTER_WF_INCOMPLETE_CALL "a function takes or returns an incomplete type"
 
 // Whether TY is a struct, a union or an enum that has no body yet (C17 6.2.5p22). A struct's size is 0 then, as that of GNU C's empty one.
 BUSTER_WF_COLD
@@ -6053,7 +6062,8 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
     {
         // GNU C: an enum may be used before its body (#6225). `enum E;` declares one in its own scope, as for a struct.
         const bool local = eng->local_scope_depth != 0u;
-        const uint32_t existing = wf_tag_enum_number(eng->tag_struct_id[tag_id]);
+        const uint32_t val = eng->tag_struct_id[tag_id];
+        const uint32_t existing = val != 0u && wf_tag_is_later(eng, tag_id, val) ? 0u : wf_tag_enum_number(val);
         const bool declares = local && p < limit && kinds[p] == WF_TOK_SEMI && !wf_tag_is_here(eng, tag_id, tag_tok, wf_tag_scope_at(eng, tag_tok));
         wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, !declares, false);
         uint32_t number = existing;
@@ -22302,6 +22312,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
             WfDeclItem item;
             dp = wf_parse_decl_item_cold(eng, dp, end, base, WF_DECL_MODE_BLOCK, wf_walk_type(), &item);
             const uint32_t name_id = item.ok ? item.name_id : 0u;
+            uint32_t initialized = 0u; // the type of an object
             if (name_id != 0u)
             {
                 WfType t = wf_decl_item_type(eng, &item, end);
@@ -22359,10 +22370,18 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                     t = is_typedef ? wf_type_of_typedef(eng, t, eng->decl_req_align) : t;
                     eng->fn_has_typedefs = eng->fn_has_typedefs || is_typedef;
                     wf_declare_local(eng, name_id, is_typedef ? wf_bind_typedef(eng, t, eng->decl_req_align) : wf_bind_local_stack(0, t.word), t.code, dp - 1u);
+                    initialized = is_typedef ? 0u : t.word;
                 }
             }
             const uint32_t comma = wf_find_comma(kinds, dp, end);
-            wf_declare_operand(eng, dp, comma); // its initializer
+            if (initialized != 0u && dp + 1u < comma && kinds[dp] == WF_TOK_ASSIGN)
+            {
+                wf_type_initializer_cold(eng, initialized, dp + 1u, comma);
+            }
+            else
+            {
+                wf_declare_operand(eng, dp, comma);
+            }
             dp = comma + 1u;
         }
     }
@@ -22397,7 +22416,11 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         }
         else if (kind == WF_STMT_EXPRESSION && next < end)
         {
-            wf_declare_operand(eng, p, next - 1u);
+            wf_type_operand(eng, p, next - 1u);
+        }
+        else if (kind == WF_STMT_NO_VALUE)
+        {
+            wf_type_statements_cold(eng, p, next);
         }
         if (kind == WF_STMT_EXPRESSION && next >= end && kinds[end - 1u] == WF_TOK_SEMI)
         {
@@ -27226,6 +27249,7 @@ static uint32_t wf_init_global_struct_burst_cold(
 }
 
 #include <buster/compiler/lower_initializer.c>
+#include <buster/compiler/lower_unread.c>
 
 // `__attribute__((cleanup(fn)))` (#5572): when a variable's scope ends, `fn(&var)` is called, innermost variable
 // first, on every way out: the block's closing brace, return (after the value is computed, which is kept across

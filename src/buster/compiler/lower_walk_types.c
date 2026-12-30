@@ -174,6 +174,7 @@ static WfExprInfo wf_type_arguments_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
         {
             const uint32_t word = callee.sig != NULL ? wf_fn_sig_param_word(eng, callee.sig, i) : eng->fn_sig_ext_words[callee.words + i];
             const uint32_t to = wf_param_word_type(eng, word);
+            wf_check_object_type(eng, to, BUSTER_WF_INCOMPLETE_CALL);
             if (BUSTER_UNLIKELY(arg.type.word == BUSTER_WF_TY_OV_SENTINEL))
             {
                 (void)wf_type_settled_cold(eng, arg, wf_type_make(to, 0u)); // the parameter says which one it is
@@ -285,10 +286,16 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         uint32_t other_end = 0u;
         if (wf_choose_split_cold(eng, p + 1u, close - 1u, &from, &to, &other, &other_end))
         {
-            wf_declare_operand(eng, other, other < from ? other_end : other);
+            if (other < from)
+            {
+                wf_type_operand(eng, other, other_end);
+            }
             x = wf_type_walk_expr(eng, tw, from, 0u);
             wf_expect(eng, tw->next == to, tw->next);
-            wf_declare_operand(eng, other, other > from ? other_end : other);
+            if (other > from)
+            {
+                wf_type_operand(eng, other, other_end);
+            }
         }
         *p_io = close;
     }
@@ -300,7 +307,7 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         }
         else
         {
-            wf_declare_operand(eng, p + 2u, close - 1u);
+            wf_type_operand(eng, p + 2u, close - 1u);
         }
         x = wf_expr_value(folded);
         *p_io = close;
@@ -580,7 +587,7 @@ static WfExprInfo wf_type_literal_cold(WfEngine* eng, const WfTypeWalk* tw, WfTy
         const WfType element = wf_type_element(eng, named);
         named = wf_type_array_of(eng, element, wf_count_of_dim(wf_count_unsized_elems_cold(eng, element.word, lbrace, close)));
     }
-    wf_declare_operand(eng, lbrace + 1u, close - 1u);
+    wf_type_initializer_cold(eng, named.word, lbrace, close);
     *p_io = close;
     return wf_expr_designated(named);
 }

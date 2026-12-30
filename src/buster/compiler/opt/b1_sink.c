@@ -551,11 +551,11 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 wf_b1_emit_x86_sys(fc, WF_X86_PREFETCHNTA + (uint32_t)(locality & 3), words[0]);
             }
             break;
-            case WF_BUILTIN_ASSUME: wf_declare_operand(eng, lparen + 1u, behind); break;
+            case WF_BUILTIN_ASSUME: wf_type_operand(eng, lparen + 1u, behind - 1u); break;
             case WF_BUILTIN_CONSTANT_P:
             {
                 const WfConst c = wf_const_expr_cold(eng, lparen - 1u, behind);
-                wf_declare_operand(eng, lparen + 1u, behind);
+                wf_type_operand(eng, lparen + 1u, behind - 1u);
                 *out = wf_b1_make_imm_i(wf_const_is_integer(&c) ? (int64_t)c.integer : 0, wf_ty_scalar(2u, false));
             }
             break;
