@@ -914,8 +914,14 @@ static bool wf_place_is_pointed_to_cold(const WfEngine* eng, uint32_t end)
         s -= 1u;
         levels -= 1u;
     }
-    // Of a group that is left it is the `&` only if it stands first in it, `(&x->y)`. That of `&(x, *&y[1])` is another one.
-    return result && kinds[s - 1u] == WF_TOK_AMP && (levels == 0u || kinds[s - 2u] == WF_TOK_LPAREN);
+    // Of the groups that are left it is the `&` only if it stands first in all, `((&x->y))`. Those of `&(x, *&y[1])` and `&(x, (*(&y->z)))` are others.
+    const bool address = result && kinds[s - 1u] == WF_TOK_AMP;
+    while (address && levels != 0u && kinds[s - 2u] == WF_TOK_LPAREN)
+    {
+        s -= 1u;
+        levels -= 1u;
+    }
+    return address && levels == 0u;
 }
 
 // Asks about the operand of the `&` that the walk applies (C17 6.5.3.2p1): an object or a function, or a string literal. VALUE says that what the walk has

@@ -2543,8 +2543,10 @@ register_expanded_2|the address of a 'register' variable cannot be taken||static
 place_void_element|an assignment to an expression of type 'void'||void f(void* v) { v[0] = 1; }
 address_of_comma_with_address|the operand of '&' is no lvalue and no function||int ga[9]; int gx; int* f(int i) { return &(gx, *&ga[i]); }
 address_of_comma_with_address_group|the operand of '&' is no lvalue and no function||int ga[9]; int* f(int i) { return &(((1 * i)), *&ga[i]); }
+address_of_comma_with_address_in_groups|the operand of '&' is no lvalue and no function||struct S { int x; }* gp; int* f(int i) { return &((i, (*(&gp->x)))); }
 address_of_comma_with_address_right|ok||int ga[9]; int gx; int* f(int i) { return (gx, &ga[i]); }
 address_of_group_with_address_right|ok||int ga[9]; int* f(int i) { return &(*&ga[i]); }
+address_in_groups_right|ok||struct S { int x; }* gp; int* f(int i) { return ((&gp->x)) + ((((&gp->x)) - ((&(gp)->x)))) + i; }
 register_name_1|the address of a 'register' variable cannot be taken||int f(register int (x)) { return *&x; }
 register_name_2|the address of a 'register' variable cannot be taken||int f(register int ((x))) { return *&x; }
 register_name_3|the address of a 'register' variable cannot be taken||int f(int y, register int *(x)) { return &x != 0; }
