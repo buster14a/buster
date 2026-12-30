@@ -91,6 +91,29 @@ static void wf_b1_declare_enumerator_cold(WfEngine* eng, uint32_t id);
 static void wf_b1_init_zero_cold(WfEngine* eng, int32_t off, uint32_t size);
 static void wf_b1_init_take_back_cold(WfEngine* eng, int32_t off, uint32_t ty);
 static void wf_b1_init_copy_cold(WfEngine* eng, int32_t off, uint32_t size, const WfInitRep* rep);
+#else
+// Only buster-opt has walks for its IR (WF_INIT_IR).
+static inline void wf_b1_init_zero_cold(WfEngine* eng, int32_t off, uint32_t size)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(off);
+    BUSTER_UNUSED(size);
+}
+
+static inline void wf_b1_init_take_back_cold(WfEngine* eng, int32_t off, uint32_t ty)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(off);
+    BUSTER_UNUSED(ty);
+}
+
+static inline void wf_b1_init_copy_cold(WfEngine* eng, int32_t off, uint32_t size, const WfInitRep* rep)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(off);
+    BUSTER_UNUSED(size);
+    BUSTER_UNUSED(rep);
+}
 #endif
 
 // Whether the tag id was last declared in the scope of token p, whose wf_tag_scope_at is SCOPE.

@@ -88,26 +88,21 @@ static void wf_init_zero_cold(WfEngine* eng, uint8_t use, int32_t off, uint32_t 
     {
         wf_emit_zero_member_cold(eng, off, size);
     }
-#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     else if (use == WF_INIT_IR)
     {
         wf_b1_init_zero_cold(eng, off, size);
     }
-#endif
 }
 
 // Takes back what an earlier value left in the subobject TY at OFF, of a bit-field only its own bits.
 BUSTER_WF_COLD
 static void wf_init_take_back_cold(WfEngine* eng, uint8_t use, int32_t off, uint32_t ty)
 {
-#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     if (use == WF_INIT_IR)
     {
         wf_b1_init_take_back_cold(eng, off, ty);
     }
-    else
-#endif
-    if (!wf_ty_is_bitfield(ty))
+    else if (!wf_ty_is_bitfield(ty))
     {
         wf_init_zero_cold(eng, use, off, wf_type_byte_size(eng, ty));
     }
@@ -144,13 +139,11 @@ static void wf_init_close_cold(WfEngine* eng, WfInitWalk* w)
             wf_emit_init_rep_cold(eng, fr->base_off, size, &rep);
             wf_init_note_rep_cold(eng, fr->base_off, size, &rep);
         }
-#if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
         else if (w->use == WF_INIT_IR && !fr->each)
         {
             wf_b1_init_copy_cold(eng, fr->base_off, size, &rep);
             wf_init_note_rep_cold(eng, fr->base_off, size, &rep);
         }
-#endif
     }
     eng->init_frame_top -= 1u;
 }

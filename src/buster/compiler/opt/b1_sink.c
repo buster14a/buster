@@ -1777,7 +1777,16 @@ static WfB1Val wf_sink_offsetof_cold(WfB1SinkCtx* sink, uint32_t* p_io)
     return result;
 }
 
-// Forward declare the live-value freezer.
+// Whether an `&` stands in front of the literal at P, whatever parentheses are between them.
+static inline bool wf_sink_takes_address(const uint8_t* kinds, uint32_t p)
+{
+    while (p > 0u && kinds[p - 1u] == WF_TOK_LPAREN)
+    {
+        p -= 1u;
+    }
+    return p > 0u && kinds[p - 1u] == WF_TOK_AMP;
+}
+
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
 {
@@ -1841,12 +1850,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         const uint32_t elem_wty = width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, at, p))
                                               : wf_ty_scalar(width == 2u ? 1u : 0u, width == 2u);
         // Only the literal's address needs the number of its elements: `&"abc"` is a `char (*)[4]`.
-        uint32_t before = at;
-        while (before > 0u && kinds[before - 1u] == WF_TOK_LPAREN)
-        {
-            before -= 1u;
-        }
-        const bool address = before > 0u && kinds[before - 1u] == WF_TOK_AMP;
+        const bool address = wf_sink_takes_address(kinds, at);
         const uint32_t str_wty = BUSTER_UNLIKELY(address) ? wf_make_array_type_cold(eng, elem_wty, slen / width, wf_walk_type()) : wf_ty_ptr(elem_wty, 0u) | BUSTER_WF_TY_ARRAY;
         out = wf_b1_v_make_addr(WF_B1_V_SYM, sym, 0, str_wty, 0u, 0u);
     }
@@ -2249,12 +2253,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_alignment(eng, wf_type_make(tw, tc)));
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, tw);
                 // A 16-byte vector literal is a value, where its address isn't taken; wider ones live in a stack slot aligned to `al` (#6056).
-                uint32_t before = p;
-                while (before > 0u && kinds[before - 1u] == WF_TOK_LPAREN)
-                {
-                    before -= 1u;
-                }
-                const bool vector = wf_ty_is_vector(eng, tw) && !(before > 0u && kinds[before - 1u] == WF_TOK_AMP);
+                const bool vector = wf_ty_is_vector(eng, tw) && !wf_sink_takes_address(kinds, p);
                 const uint32_t vid = vector ? 0u : wf_opt_ssa_decl_local(fc->ssa, ir_ty, true, true, sz == 0u ? 1u : sz, al);
                 if (vector)
                 {
@@ -5662,24 +5661,14 @@ static void wf_sink_init_object(WfB1FnCtx* fc, uint8_t kind, uint32_t id, uint32
     (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(kind, id, 0, plain, code, (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE)), v);
 }
 
-static void wf_sink_init_store_mfl(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, WfTypeCode code, uint16_t extra_mfl, WfB1Val v)
-{
-    const uint8_t lk = wf_ty_is_bitfield(wty) ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR;
-    const bool number = !wf_sink_ty_is_aggregate(wty) && (wty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_bool(wty);
-    if (BUSTER_UNLIKELY(number && (v.wf_ty & BUSTER_WF_TY_ARRAY) != 0u))
-    {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an array literal inside an initializer list"); // -O0's reader takes its list
-    }
-    // Neither a struct nor a vector is a scalar's value: an error.
-    else if (wf_sink_ty_is_aggregate(wty) || !wf_b1_cast_invalid(fc, v, wf_ty_strip_bitfield(wty)))
-    {
-        wf_sink_init_object(fc, lk, ptr, wty, code, (uint16_t)(wf_b1_type_mfl(fc->eng, wf_type_make(wty, code)) | extra_mfl), v);
-    }
-}
-
+// Stores V, the first value of the object of type WTY at PTR.
 static void wf_sink_init_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t wty, WfTypeCode code, WfB1Val v)
 {
-    wf_sink_init_store_mfl(fc, ptr, wty, code, 0u, v);
+    // Neither a struct nor a vector is a scalar's value: an error.
+    if (wf_sink_ty_is_aggregate(wty) || !wf_b1_cast_invalid(fc, v, wf_ty_strip_bitfield(wty)))
+    {
+        wf_sink_init_object(fc, wf_ty_is_bitfield(wty) ? WF_B1_V_BF_ADDR : WF_B1_V_ADDR, ptr, wty, code, wf_b1_type_mfl(fc->eng, wf_type_make(wty, code)), v);
+    }
 }
 
 #define BUSTER_WF_B1_CONST_RUN_MAX 65536u

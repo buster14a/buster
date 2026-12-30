@@ -886,6 +886,28 @@ static bool b1_chained_addr_and_rot2(const WfOptModule* mod)
     return ok;
 }
 
+// A structure of 4,096 members with a designator for each, the first half in order and the rest backwards (#6592).
+static const char* b1_record_source(void)
+{
+    static char text[1u << 18];
+    const size_t cap = sizeof(text);
+    size_t n = (size_t)snprintf(text, cap, "struct R {\n");
+    for (uint32_t i = 0u; i < 4096u && n < cap; i += 1u)
+    {
+        n += (size_t)snprintf(text + n, cap - n, "int f%u;\n", i);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "};\nint main(void)\n{\n    struct R r = {\n") : 0u;
+    for (uint32_t i = 0u; i < 4096u && n < cap; i += 1u)
+    {
+        const uint32_t field = i < 2048u ? i : 6143u - i;
+        n += (size_t)snprintf(text + n, cap - n, ".f%u = %u,\n", field, field * 3u + 1u);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "    };\n    int a[4096];\n    __builtin_memcpy(a, &r, sizeof a);\n"
+                                                      "    for (int i = 0; i < 4096; ++i)\n        if (a[i] != i * 3 + 1) return 1;\n    return sizeof r != sizeof a;\n}\n")
+                 : 0u;
+    return n < cap ? text : "";
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
@@ -1971,6 +1993,140 @@ static bool b1_run_op_families(bool dump_ir)
             "751449 61443\n"
             "751449 81444\n",
         },
+        {
+            "record_fields",
+            NULL, // b1_record_source
+            0,
+            "",
+        },
+        {
+            // The lexer packs 16 or more small numbers into one token where a round of it ends among them (#6593): here at 9, and the
+            // expression stops the run at 15, one short.
+            "before_packing",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24+k,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==24?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            // One place on, it packs exactly 16, with ordinary tokens on both sides.
+            "packed_boundary",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25+k,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==25?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            "packed_fields",
+            "struct M { unsigned char a; unsigned short b; int c; double d; _Bool e; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct M m[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,200};\n"
+            "    if (sizeof m != 9 * sizeof *m) return 1;\n"
+            "    for (int i = 0; i < 8; ++i)\n"
+            "    {\n"
+            "        int j = i * 5;\n"
+            "        if (m[i].a != j || m[i].b != j+1 || m[i].c != j+2 || m[i].d != j+3 || m[i].e != 1) return 2;\n"
+            "    }\n"
+            "    return m[8].a != 200 || m[8].b || m[8].c || m[8].d || m[8].e;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            "packed_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Bytes v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,};\n"
+            "    for (int i = 0; i < 32; ++i)\n"
+            "        if (v[i] != i) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Runs that go over from a member into a vector and from there into the next member. The lexer's rounds begin anew behind a directive.
+            "packed_member_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "struct S { int n; Bytes v; int m; };\n"
+            "#define COUNT 3\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct S s[COUNT] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102};\n"
+            "    for (int j = 0; j < 3; ++j)\n"
+            "    {\n"
+            "        for (int i = 0; i < 32; ++i)\n"
+            "            if (s[j].v[i] != j * 34 + i + 2) return 1;\n"
+            "        if (s[j].n != j * 34 + 1 || s[j].m != j * 34 + 34) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // More lanes than are values at once: the vector is made in memory.
+            "packed_many_lanes",
+            "typedef unsigned short Many __attribute__((vector_size(512)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Many v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255};\n"
+            "    for (int i = 0; i < 256; ++i)\n"
+            "        if (v[i] != i) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // A range of rows, and values that take back some of a run's.
+            "packed_rows",
+            "int main(int argc, char** argv)\n"
+            "{\n"
+            "    int t[4][40] = { [1 ... 2] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39}, [2][3] = argc + 700, 800, [3] = {50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89} };\n"
+            "    for (int i = 0; i < 40; ++i)\n"
+            "    {\n"
+            "        if (t[0][i] || t[1][i] != i || t[3][i] != i + 50) return 1;\n"
+            "        if (t[2][i] != (i == 3 ? argc + 700 : i == 4 ? 800 : i)) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // An array too large for one image of its constants.
+            "packed_large",
+            "int main(void)\n"
+            "{\n"
+            "    unsigned short t[40000] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59, [39990] = 0,1,2,3,4,5,6,7,8,9};\n"
+            "    for (int i = 0; i < 40000; ++i)\n"
+            "        if (t[i] != (i < 60 ? i : i >= 39990 ? i - 39990 : 0)) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Bit-fields, volatile elements and long double, which are stored one by one.
+            "packed_kinds",
+            "struct B { unsigned a : 3, b : 9; signed char c; float f; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct B t[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    volatile short v[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    long double x[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    for (int i = 0; i < 120; ++i)\n"
+            "        if (v[i] != i || x[i] != i) return 1;\n"
+            "    for (int i = 0; i < 30; ++i)\n"
+            "        if (t[i].a != (unsigned)(i * 4 & 7) || t[i].b != (unsigned)(i * 4 + 1) || t[i].c != i * 4 + 2 || t[i].f != i * 4 + 3) return 2;\n"
+            "    return sizeof t != 30 * sizeof *t;\n"
+            "}\n",
+            0,
+            "",
+        },
     };
 
     bool ok = true;
@@ -1994,7 +2150,7 @@ static bool b1_run_op_families(bool dump_ir)
             wf_opt_mod_reset(&mod);
             WfB1Stats st;
             memset(&st, 0, sizeof(st));
-            if (!b1_compile_and_build_mem(tc->name, tc->src, &mod, &ssa, &st))
+            if (!b1_compile_and_build_mem(tc->name, tc->src != NULL ? tc->src : b1_record_source(), &mod, &ssa, &st))
             {
                 fprintf(stderr, "FAIL [op_families/%s]: compile/build failed (%s)\n",
                         tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
@@ -2010,6 +2166,23 @@ static bool b1_run_op_families(bool dump_ir)
                     ok = false;
                     continue;
                 }
+            }
+            // Nothing here asked for members before the list did, so the table is what found them, not a walk over all for each.
+            if (strcmp(tc->name, "record_fields") == 0 && (b1_eng.structs[b1_eng.struct_count].overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) == 0u)
+            {
+                fprintf(stderr, "FAIL [op_families/record_fields]: the members have no table\n");
+                ok = false;
+                continue;
+            }
+            // The packed_ cases are only of use while the lexer packs them, and before_packing while it doesn't.
+            if ((strncmp(tc->name, "packed_", 7u) == 0 && b1_eng.raw_bytes_count == 0u) ||
+                (strcmp(tc->name, "packed_boundary") == 0 && b1_eng.raw_bytes[0].length != 16u) ||
+                (strcmp(tc->name, "before_packing") == 0 && b1_eng.raw_bytes_count != 0u))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: the lexer packs %u runs, and the first has %u values\n", tc->name, b1_eng.raw_bytes_count,
+                        b1_eng.raw_bytes[0].length);
+                ok = false;
+                continue;
             }
             if (dump_ir)
             {
@@ -2231,7 +2404,6 @@ static bool b1_run_refusals(void)
         "void k_vector_asm(V* v) { V x = *v; __asm__(\"\" : \"+x\"(x)); *v = x; }\n"
         "int k_vector(V* v, V32* w, int i) { V x = *v + i; x[i & 3] = 2; w[1] = w[0] / 3 < w[1]; return (x > *v)[1] + w[1][i]; }\n"
         "V k_vector_list(int i) { return (V){ i, 2, i } << i; }\n"
-        "V r_vector_designated(int i) { return (V){ i, [3] = 2 }; }\n"
         "V k_vector_builtin(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n"
         "int r_builtin(double v) { return __builtin_signbit(v); }\n"
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
@@ -2271,7 +2443,7 @@ static bool b1_run_refusals(void)
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
                                            "r_vla_extents", "r_twice", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_builtin",
                                            "r_union_cast", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
                                          "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_seldom", "k_vla", "k_vla_rows", "k_vla_effect", "k_vla_parentheses", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
@@ -2555,6 +2727,11 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "static_inline_typeof_param", "int @(__typeof__(&vi) p) { return si_typeof_param(p); }", "load i32 volatile", NULL },
     { "local_struct_members", "int @(void* raw) { struct LS { int a; volatile int b; struct { int c; volatile short d; }; }* p = raw; return p->b + p->a + p->d + p->c; }", "load i32 volatile, load i32, load i16 volatile, load i32", NULL },
     { "local_struct_object", "int @(void) { struct LO { int a; volatile int b; } s = { 1, 2 }; return s.b + s.b; }", "store i32, store i32 volatile, load i32 volatile, load i32 volatile", NULL },
+    { "list_beside_volatile", "void @(int v) { struct M s = { .m = v, .v = 1 }; (void)s; }", "store i32, store i8 volatile", NULL },
+    { "list_volatile_vector", "void @(int v) { struct { volatile int v __attribute__((vector_size(16))); int k; } s = { v, 1, 2, 3, 4 }; (void)s.k; }", "store v128 volatile, store i32", NULL },
+    { "list_designated_again", "void @(int v) { volatile struct P s = { .a = { v, 2 }, .a[1] = v }; }", "store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_volatile_range", "void @(int v) { volatile AR s = { [0 ... 2] = v, 3 }; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_string", "void @(void) { volatile char s[4] = \"ab\"; }", "memcpy volatile", NULL },
     { "member_2d_array_of_volatile", "int @(volatile struct M2* p, int i, int j) { return p->b[i][j]; }", "load i32 volatile", NULL },
     { "member_struct_array_of_volatile", "int @(volatile struct M2* p, int i) { return p->s[i].m; }", "load i32 volatile", NULL },
     { "nested_member_array", "int @(struct C* p, int i) { return p->s.a[i]; }", "load i32 volatile", NULL },

@@ -260,13 +260,11 @@ struct WfOptFallback
 // The always_inline ones call functions that nothing defines but inline (C17 6.7.4p7). The inliner (#6090) takes the bodies that
 // the path compiles, and a caller of another takes -O0's code, which expands the call (#6080).
 static const WfOptFallback wf_opt_fallbacks[] = {
-    { "aligned_compound", 1u, "", 0u },
     { "always_inline", 1u, "", 0u },
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
     { "always_inline_paren", 2u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
-    { "array_literal", 2u, "", 0u },
     { "array_static", 1u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
     { "atomic_128", 0u, "cmpxchg16b 1", 1u },
@@ -292,15 +290,12 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
     { "complex_to_scalar", 16u, "", 0u },
-    { "const_contexts", 3u, "", 0u },
-    { "const_values", 8u, "", 0u },
+    { "const_contexts", 1u, "", 0u },
+    { "const_values", 3u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
-    { "dense", 1u, "", 0u },
-    { "elide", 1u, "", 0u },
     { "elvis_wide", 180u, "", 0u },
     { "empty_asm", 3u, "", 0u },
-    { "empty_init", 1u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
@@ -309,17 +304,13 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "half_float_fn_type", 1u, "", 0u },
     { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
-    { "init_none", 1u, "", 0u }, // na_texts
-    { "init_outer", 2u, "", 0u },
-    { "init_places", 24u, "", 0u }, // B1's walk refuses 25 levels, complex parts, a union that changes its member and a range over values
-    { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
-    { "init_walk", 61u, "", 0u },
+    { "init_places", 2u, "", 0u }, // complex numbers
+    { "init_walk", 1u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "list_commas", 1u, "", 0u }, // __auto_type
     { "list_names", 15u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
-    { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 15u, "", 0u },
     { "overloadable", 9u, "", 0u },
     { "own_align", 3u, "", 0u },
@@ -327,8 +318,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
-    { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
+    { "read_again", 3u, "", 0u }, // variable sizes
     { "return_bounds", 58u, "", 0u },
     { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
@@ -348,8 +338,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "union_cast", 8u, "", 0u },
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
-    { "vector_init", 20u, "", 0u },
-    { "vector_large", 6u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and one that is too long
+    { "vector_large", 5u, "", 0u }, // four that pass such a vector, and one that is too long
     { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
