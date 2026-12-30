@@ -1139,7 +1139,7 @@ wf_apply_pragma_visibility_cold
 wf_lower_inline_asm_cold.bsr64
 wf_lower_inline_asm_cold.x63
 wf_lower_inline_asm_cold.b
-wf_lower_inline_asm_cold.b.1352
+wf_lower_inline_asm_cold.b.1353
 wf_dm_holds
 wf_hdr_rec_plain_cold
 wf_hdr_rec_use_macro_cold
@@ -1361,8 +1361,8 @@ wf_pp_copy_spliced_cold
 wf_param_word_of_row_cold
 wf_array_literal_init_cold
 wf_splice_join_tokens_cold
-wf_init_take_anon_cold
 wf_jump_labels_cold
+wf_init_take_anon_cold
 wf_lower_stmt_other_cold.jmp_rax
 wf_data_reloc_find_cold
 wf_type_call_cold
@@ -1402,8 +1402,8 @@ wf_note_const_leaf_cold
 wf_cleanup_goto_cold
 wf_pp_number_over_cold
 wf_inl_store_body
-wf_ce_fold_cold
 wf_const_neg_i64_cold
+wf_ce_fold_cold
 wf_vla_count_cold
 wf_elf_map_begin_cold
 wf_builtin_type_cold
@@ -1411,8 +1411,8 @@ wf_bind_block_proto_cold
 wf_tag_is_here_cold
 wf_dm_new_names_cold.wf_dm_quoting
 wf_slice_switch_cold
-wf_call_arg_narrow_cold
 wf_init_flat_2d_struct_array_cold
+wf_call_arg_narrow_cold
 wf_pp_handle_line_cold
 wf_end_for_names_cold
 wf_leave_list_cold
