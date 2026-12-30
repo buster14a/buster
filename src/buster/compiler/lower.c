@@ -221,7 +221,8 @@ static WfHiddenScopes wf_hide_scopes_cold(WfEngine* eng)
         .tags = eng->tag_undo_count,
         .base = eng->undo_base,
     };
-    if (names + was.names > BUSTER_WF_MAX_HIDDEN || tags + was.tags > BUSTER_WF_MAX_HIDDEN)
+    if ((names + was.names > eng->hidden_name_cap && !wf_grow_cold(eng, WF_TABLE_HIDDEN_NAME, names + was.names)) ||
+        (tags + was.tags > eng->hidden_tag_cap && !wf_grow_cold(eng, WF_TABLE_HIDDEN_TAG, tags + was.tags)))
     {
         wf_fail_cold(eng, "too many names are hidden by declarations that need each other");
         was = (WfHiddenScopes){ .no_room = true };
@@ -951,10 +952,6 @@ static void wf_reject_stray_tile_cold(WfEngine* eng, WfTile* tile, uint32_t coun
 static inline __attribute__((always_inline)) void wf_structure_core(WfEngine* eng, WfBodyCounts* body)
 {
     WfTile* const tile = eng->tile;
-    if (BUSTER_UNLIKELY(tile->count > BUSTER_WF_RAW_WINDOW && tile->raw_window != NULL))
-    {
-        wf_raw_full_cold(tile, 0u);
-    }
     if (BUSTER_UNLIKELY(eng->saw_stray))
     {
         wf_reject_stray_tile_cold(eng, tile, tile->count);
@@ -1224,7 +1221,7 @@ static inline __attribute__((always_inline)) bool wf_can_start_type(const WfEngi
 static inline __attribute__((always_inline)) void wf_member_l1_put(
     WfEngine* eng, uint32_t h, uint32_t fkey, WfVal pv, uint32_t fi)
 {
-    const uint32_t l1_idx = h >> (32u - BUSTER_WF_MEMB_L1_SHIFT);
+    const uint32_t l1_idx = h >> eng->member_l1_shift;
     WfMemberCache* const l1 = eng->member_l1 + l1_idx;
     l1->full_key = fkey;
     l1->field_idx = fi;
@@ -1242,14 +1239,25 @@ static bool wf_member_grow_cold(WfEngine* eng)
     bool ok = false;
     if (eng->memb_mask < BUSTER_WF_MEMB_MASK)
     {
-        const uint64_t map_sz = BUSTER_WF_HUGE_PAGE * 2u;
-        void* const raw = mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        // To twice the sets where the unit has a huge page for everything, else to all of them in a huge page of their own.
+        const bool own = !eng->grow_in_front;
+        const uint32_t shift = own ? BUSTER_WF_MEMB_SHIFT : 33u - eng->memb_rshift;
+        const uint32_t mask = (1u << shift) - 1u;
+        const uint64_t map_sz = own ? BUSTER_WF_HUGE_PAGE * 2u : 0u;
+        void* const raw = own ? mmap(NULL, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+        WfMemberSet* to = NULL;
         if (raw != MAP_FAILED)
         {
-            const uintptr_t aligned = ((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
+            to = (WfMemberSet*)(((uintptr_t)raw + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u));
             (void)madvise(raw, map_sz, MADV_NOHUGEPAGE);
-            (void)madvise((void*)aligned, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
-            WfMemberSet* const to = (WfMemberSet*)aligned;
+            (void)madvise(to, BUSTER_WF_HUGE_PAGE, MADV_HUGEPAGE);
+        }
+        else if (!own)
+        {
+            to = (WfMemberSet*)wf_grow_alloc_cold(eng, ((uint64_t)mask + 1u) * sizeof(WfMemberSet));
+        }
+        if (to != NULL)
+        {
             const uint32_t old_sets = eng->memb_mask + 1u;
             const WfMemberSet* const old = eng->members;
             bool all_ok = true;
@@ -1263,7 +1271,7 @@ static bool wf_member_grow_cold(WfEngine* eng)
                     {
                         break;
                     }
-                    uint32_t idx = (fk * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_SHIFT);
+                    uint32_t idx = (fk * UINT32_C(0x9e3779b1)) >> (32u - shift);
                     bool placed = false;
                     for (uint32_t p = 0u; !placed && p < BUSTER_WF_MEMB_MAX_PROBES; p += 1u)
                     {
@@ -1282,7 +1290,7 @@ static bool wf_member_grow_cold(WfEngine* eng)
                         }
                         if (!placed)
                         {
-                            idx = (idx + 1u) & BUSTER_WF_MEMB_MASK;
+                            idx = (idx + 1u) & mask;
                         }
                     }
                     if (!placed)
@@ -1294,16 +1302,19 @@ static bool wf_member_grow_cold(WfEngine* eng)
             }
             if (all_ok)
             {
+#if BUSTER_WF_CHECK_TABLES
+                wf_check_leave(eng->members, (uint64_t)old_sets * sizeof(WfMemberSet));
+#endif
                 eng->members = to;
-                eng->memb_heap_raw = raw;
+                eng->memb_heap_raw = own ? raw : NULL;
                 eng->memb_heap_sz = map_sz;
-                eng->memb_rshift = 32u - BUSTER_WF_MEMB_SHIFT;
-                eng->memb_mask = BUSTER_WF_MEMB_MASK;
-                eng->memb_grow_limit = UINT32_MAX;
+                eng->memb_rshift = 32u - shift;
+                eng->memb_mask = mask;
+                eng->memb_grow_limit = mask < BUSTER_WF_MEMB_MASK ? (mask + 1u) * 3u : UINT32_MAX;
                 eng->memb_dirty_count = 2049u;
                 ok = true;
             }
-            else
+            else if (own)
             {
                 (void)munmap(raw, map_sz);
             }
@@ -1362,6 +1373,17 @@ static bool wf_member_hash_insert_cold(
     return done;
 }
 
+// The same, where the table gets more sets if there is no way free near the member's.
+static inline __attribute__((always_inline)) bool wf_member_index_cold(WfEngine* eng, uint32_t fkey, uint32_t byte_off, uint32_t field_type, uint32_t fi)
+{
+    bool done = wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+    while (BUSTER_UNLIKELY(!done) && eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng))
+    {
+        done = wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
+    }
+    return done;
+}
+
 // The bit where a field starts in its struct.
 static inline uint64_t wf_field_start_bit(const WfStructField* f)
 {
@@ -1383,11 +1405,7 @@ static inline __attribute__((always_inline)) void wf_member_index(
         {
             (void)wf_member_grow_cold(eng);
         }
-        if (BUSTER_UNLIKELY(!wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi)) &&
-            eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng))
-        {
-            (void)wf_member_hash_insert_cold(eng, fkey, byte_off, field_type, fi);
-        }
+        (void)wf_member_index_cold(eng, fkey, byte_off, field_type, fi);
     }
 }
 
@@ -1399,7 +1417,7 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
     uint32_t fi = 0u;
     if (BUSTER_UNLIKELY(eng->struct_field_count + 1u >= eng->struct_field_cap))
     {
-        (void)wf_grow_struct_fields_cold(eng);
+        (void)wf_grow_cold(eng, WF_TABLE_STRUCT_FIELD, eng->struct_field_count + 1u);
     }
     if (BUSTER_LIKELY(struct_id < eng->struct_cap && eng->struct_field_count + 1u < eng->struct_field_cap))
     {
@@ -1737,13 +1755,8 @@ static WfVal wf_member_lookup_unindexed_cold(WfEngine* eng, uint32_t fkey, uint3
                 for (uint32_t bi = 0u; bi < nb; bi += 1u)
                 {
                     const WfStructField* const sf = sfs + batch_fi[bi];
-                    if (BUSTER_UNLIKELY(!wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi])))
+                    if (BUSTER_UNLIKELY(!wf_member_index_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi])))
                     {
-                        if (eng->memb_grow_limit != UINT32_MAX && wf_member_grow_cold(eng) &&
-                            wf_member_hash_insert_cold(eng, batch_fk[bi], sf->byte_off, sf->field_type, batch_fi[bi]))
-                        {
-                            continue;
-                        }
                         all_ok = false;
                         break;
                     }
@@ -1967,7 +1980,7 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* en
 {
     WfVal result;
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
-    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
 #if BUSTER_WF_OPT
     if (BUSTER_UNLIKELY(wf_opt_struct_is_late(eng, struct_id & 0x1fffu)))
     {
@@ -1991,7 +2004,7 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup_fi(
 {
     WfVal result;
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
-    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+    const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
 #if BUSTER_WF_OPT
     if (BUSTER_UNLIKELY(wf_opt_struct_is_late(eng, struct_id & 0x1fffu)))
     {
@@ -5269,7 +5282,7 @@ static WfBind wf_enum_new_pool_bind(WfEngine* eng, uint32_t type, uint64_t bits,
             found = true;
         }
     }
-    const bool in_range = found || eng->enum_const_count < BUSTER_WF_MAX_ENUM_POOL;
+    const bool in_range = found || eng->enum_const_count < eng->enum_const_cap || wf_grow_cold(eng, WF_TABLE_ENUM_CONST, eng->enum_const_count + 1u);
     if (!found)
     {
         if (in_range)
@@ -6315,46 +6328,68 @@ static inline __attribute__((always_inline)) void wf_lazy_structure_slice(WfTile
 }
 
 // The cursor always includes 64 read-ahead slots. Keep another two
-// vectors of space in the short window. A nested request can cross
+// vectors of space in the short window and in a block. A nested request can cross
 // its end. Preserve the active prefix for a caller that still needs a
 // previous slice (in particular the inline body preceding its parameters).
 BUSTER_WF_PRESERVE_COLD
-static void wf_slice_switch_cold(WfEngine* eng, bool expand, uint32_t previous)
+static void wf_slice_switch_cold(WfEngine* eng, uint32_t end, uint32_t previous)
 {
     WfTile* const lt = eng->lazy_tile;
-    if (expand && previous != 0u)
+    WfTileSlices* const few = lt->slices;
+    const bool expand = end > BUSTER_WF_SLICE_ROOM;
+    WfTile to = *lt;
+    if (!expand)
     {
-        memcpy(lt->kind_buf0, lt->slice_k, previous);
-        memcpy(lt->own_data, lt->slice_d, (size_t)previous * sizeof(uint32_t));
-        memcpy(lt->tok_len_buf0, lt->slice_b, previous);
-        memcpy(lt->paren_buf0, lt->slice_p, previous);
-        memcpy(lt->backing.semis, lt->slice_semi, sizeof(lt->slice_semi));
-        memcpy(lt->backing.ends, lt->slice_top, sizeof(lt->slice_top));
+        to.kind = few->kind;
+        to.data = few->data;
+        to.brace_depth = few->brace;
+        to.paren_depth = few->paren;
+        to.semi_mask = few->semis;
+        to.top_end_mask = few->ends;
     }
-    const bool active_k = eng->tok_kind == lt->kind;
-    const bool active_d = eng->tok_data == lt->data;
-    lt->kind = expand ? lt->kind_buf0 : lt->slice_k;
-    lt->data = expand ? lt->own_data : lt->slice_d;
-    lt->brace_depth = expand ? lt->tok_len_buf0 : lt->slice_b;
-    lt->paren_depth = expand ? lt->paren_buf0 : lt->slice_p;
-    lt->semi_mask = expand ? lt->backing.semis : lt->slice_semi;
-    lt->top_end_mask = expand ? lt->backing.ends : lt->slice_top;
-    if (active_k)
+    else
     {
-        eng->tok_kind = lt->kind;
+        if (end > lt->cap)
+        {
+            // Where tables grow in the front, the longer columns are a block, as the main tile's are (wf_tile_move).
+            const uint32_t room = (end + end / 2u + 511u) & ~511u;
+            uint8_t* const block = eng->grow_in_front && room < BUSTER_WF_TILE_FULL ? (uint8_t*)wf_grow_alloc_cold(eng, wf_tile_block_bytes(room)) : NULL;
+            to.cap = 0u;
+            wf_tile_move(&to, block != NULL ? room : BUSTER_WF_TILE_MAX, block, eng->lazy_tile_memory);
+            to.cap = block != NULL ? room - 128u : BUSTER_WF_TILE_MAX;
+        }
+        else
+        {
+            to.kind = lt->kind_buf0;
+            to.data = lt->base_data;
+            to.brace_depth = lt->tok_len_buf0;
+            to.paren_depth = lt->paren_buf0;
+            to.semi_mask = lt->semi_buf0;
+            to.top_end_mask = lt->end_buf0;
+        }
+        if (previous != 0u)
+        {
+            const size_t masks = ((size_t)previous / 64u + 8u) * sizeof(uint64_t);
+            memcpy(to.kind, lt->kind, previous);
+            memcpy(to.data, lt->data, (size_t)previous * sizeof(uint32_t));
+            memcpy(to.brace_depth, lt->brace_depth, previous);
+            memcpy(to.paren_depth, lt->paren_depth, previous);
+            memcpy(to.semi_mask, lt->semi_mask, masks);
+            memcpy(to.top_end_mask, lt->top_end_mask, masks);
+        }
     }
-    if (active_d)
-    {
-        eng->tok_data = lt->data;
-    }
+    eng->tok_kind = eng->tok_kind == lt->kind ? to.kind : eng->tok_kind;
+    eng->tok_data = eng->tok_data == lt->data ? to.data : eng->tok_data;
+    *lt = to;
 }
 
 static inline void wf_slice_cursor(WfEngine* eng, uint32_t end)
 {
-    const bool full = end > BUSTER_WF_SLICE_WINDOW - 128u;
-    if (BUSTER_UNLIKELY(full != (eng->lazy_tile->kind == eng->lazy_tile->kind_buf0)))
+    const bool full = end > BUSTER_WF_SLICE_ROOM;
+    const bool was = eng->lazy_tile->kind == eng->lazy_tile->kind_buf0;
+    if (BUSTER_UNLIKELY(full != was || (full && end > eng->lazy_tile->cap)))
     {
-        wf_slice_switch_cold(eng, full, eng->lazy_tile_used);
+        wf_slice_switch_cold(eng, end, eng->lazy_tile_used);
     }
     eng->lazy_tile_used = end;
 }
@@ -7602,7 +7637,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                 const bool use_in_tile = eng->in_tile_lazy;
                 if (!use_in_tile && BUSTER_UNLIKELY(eng->lazy_tok_used + blen > eng->lazy_tok_cap))
                 {
-                    (void)wf_grow_lazy_toks_cold(eng, eng->lazy_tok_used + blen);
+                    (void)wf_grow_cold(eng, WF_TABLE_LAZY_TOK, eng->lazy_tok_used + blen);
                 }
                 if (use_in_tile || eng->lazy_tok_used + blen <= eng->lazy_tok_cap)
                 {
@@ -8904,7 +8939,7 @@ static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
                 const uint32_t ty = wf_make_array_type_cold(eng, wf_ty_scalar(0u, false), flen + 1u, wf_walk_type());
                 if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
                 {
-                    (void)wf_grow_syms_cold(eng);
+                    (void)wf_grow_cold(eng, WF_TABLE_SYM, eng->sym_count + 1u);
                 }
                 if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
                 {
@@ -28497,7 +28532,7 @@ static void wf_finish_func_sym_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_
         sym_idx = wf_add_sym_id(eng, fn_id, BUSTER_WF_SH_TEXT, 0u, 0u, bind, STT_FUNC);
         wf_set_ident_sym_idx(eng, fn_id, sym_idx);
     }
-    eng->fn_fixups[eng->fn_fixup_count++] = (WfFnSymFixup){ .sym_idx = sym_idx, .start_lbl = fn_start_lbl, .end_lbl = fn_end_lbl };
+    *wf_fn_fixup(eng, eng->fn_fixup_count++) = (WfFnSymFixup){ .sym_idx = sym_idx, .start_lbl = fn_start_lbl, .end_lbl = fn_end_lbl };
     const WfBind prev_fb = eng->binds[fn_id];
     const bool prev_is_fn = (wf_bind_sym_kind(prev_fb) == WF_SYM_FUNC);
     const uint64_t sig_hi = prev_is_fn ? (prev_fb & (UINT64_C(0xffffffff00000000) | BUSTER_WF_FUNC_NORETURN_BIT)) : 0u;
@@ -29023,7 +29058,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                         {
                             eng->switch_wide |= (uint16_t)(1u << (eng->switch_depth - 1u));
                         }
-                        if (eng->switch_case_count < 2048u)
+                        if (eng->switch_case_count < eng->switch_case_cap || wf_grow_cold(eng, WF_TABLE_SWITCH_CASE, eng->switch_case_count + 1u))
                         {
                             const uint32_t idx = eng->switch_case_count++;
                             eng->switch_cases[idx] = (WfSwitchCase){ .val = val, .hi = hi, .label_id = lbl };
@@ -29291,7 +29326,7 @@ static uint64_t wf_stmt_case_default_cold(WfEngine* eng, uint32_t p, uint32_t ct
         const uint32_t lbl = eng->label_count++;
         if (k == WF_TOK_KW_CASE)
         {
-            if (eng->switch_case_count < 2048u)
+            if (eng->switch_case_count < eng->switch_case_cap || wf_grow_cold(eng, WF_TABLE_SWITCH_CASE, eng->switch_case_count + 1u))
             {
                 const uint32_t idx = eng->switch_case_count++;
                 eng->switch_cases[idx] = (WfSwitchCase){ .val = val, .hi = val, .label_id = lbl };
@@ -32473,10 +32508,10 @@ static void wf_bind_func_plain_slow_cold(
     const uint64_t kept_linkage =
         (prev_is_fn ? (prev & BUSTER_WF_FUNC_LINKAGE_MASK) : 0u) | (linkage_bits & BUSTER_WF_FUNC_LINKAGE_MASK);
     bool compact = false;
-    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && wf_fn_sig_ext_ensure_cold(eng)))
+    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS))
     {
         const uint32_t used = eng->fn_sig_ext_used;
-        if (used < 0x8000u && nparams <= 0x8000u - used)
+        if (used + nparams <= 0x8000u && (used + nparams <= eng->fn_sig_ext_cap || wf_grow_cold(eng, WF_TABLE_FN_SIG_EXT, used + nparams)))
         {
             if (nparams != 0u)
             {
@@ -32506,7 +32541,7 @@ static void wf_bind_func_plain_slow_cold(
             {
                 if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
                 {
-                    (void)wf_grow_fn_sigs_cold(eng);
+                    (void)wf_grow_cold(eng, WF_TABLE_FN_SIG, eng->fn_sig_count + 1u);
                 }
                 if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
                 {
@@ -32549,7 +32584,7 @@ static void wf_bind_func_plain_slow_cold(
             }
             else if (BUSTER_UNLIKELY(eng->fn_sig_count + 1u >= eng->fn_sig_cap))
             {
-                (void)wf_grow_fn_sigs_cold(eng);
+                (void)wf_grow_cold(eng, WF_TABLE_FN_SIG, eng->fn_sig_count + 1u);
             }
             if (sig_idx == 0u)
             {
@@ -32578,8 +32613,7 @@ static bool wf_bind_func_plain_fast_cold(
     const bool prev_is_fn = (wf_bind_sym_kind(prev) == WF_SYM_FUNC);
     const uint32_t used = eng->fn_sig_ext_used;
     uint32_t* const ext = eng->fn_sig_ext_words;
-    if (BUSTER_LIKELY(ext != NULL && nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && used < 0x8000u &&
-                      nparams <= 0x8000u - used))
+    if (BUSTER_LIKELY(nparams != 0u && nparams <= BUSTER_WF_PLAIN_SIG_MAX_PARAMS && used + nparams <= 0x8000u && used + nparams <= eng->fn_sig_ext_cap))
     {
         wf_param_words(eng, ext + used, param_types, param_idents, nparams);
         eng->fn_sig_ext_used = used + nparams;
@@ -32723,7 +32757,8 @@ static inline uint64_t wf_inl_need_toks(const WfEngine* eng, uint32_t tok_count)
 
 static inline bool wf_inl_store_fits(const WfEngine* eng, uint32_t tok_count)
 {
-    return wf_inl_need_toks(eng, tok_count) <= eng->inl_tok_cap;
+    const uint64_t need = wf_inl_need_toks(eng, tok_count);
+    return need <= eng->inl_tok_cap && (eng->lazy_static_fns || need <= eng->inl_kind_cap);
 }
 
 BUSTER_WF_COLD
@@ -32945,6 +32980,31 @@ static inline uint64_t wf_decl_attr_bits(const WfEngine* eng)
     return wf_decl_always_inline_bit(eng) | ((eng->decl_link_attrs & BUSTER_WF_LINK_NORETURN) != 0u ? BUSTER_WF_FUNC_NORETURN_BIT : 0u);
 }
 
+// Room for as many functions that are held back, and for their tokens.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_grow_inl_cold(WfEngine* eng, uint32_t min_defs, uint32_t min_toks)
+{
+    bool ok = min_defs <= eng->inl_def_cap || wf_grow_cold(eng, WF_TABLE_INL_DEF, min_defs);
+    ok = ok && (eng->lazy_static_fns || min_toks <= eng->inl_kind_cap || wf_grow_cold(eng, WF_TABLE_INL_KIND, min_toks));
+    if (ok && min_toks > eng->inl_tok_cap)
+    {
+        ok = wf_grow_cold(eng, WF_TABLE_INL_TOK, min_toks);
+        if (ok && eng->inl_data_used + 16u <= eng->inl_tok_cap)
+        {
+            memset(eng->inl_data + eng->inl_data_used, 0, 16u * sizeof(uint32_t));
+        }
+    }
+    return ok;
+}
+
+// Room in the queue of functions for one more with as many parameters as any has, or false when it is full and has to be emptied.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_grow_qfn_cold(WfEngine* eng)
+{
+    return (eng->qfn_count < eng->qfn_cap || wf_grow_cold(eng, WF_TABLE_QFN, eng->qfn_count + 1u)) &&
+           (eng->qfn_pused + BUSTER_WF_MAX_PARAMS <= eng->qfn_param_cap || wf_grow_cold(eng, WF_TABLE_QFN_PARAM, eng->qfn_pused + BUSTER_WF_MAX_PARAMS));
+}
+
 // Keeps a static inline function's body back until something names it. It flushes no queue: wf_flush_queued_fns
 // calls it from inside its own loop, with the queue already emptied, so the flush goes in wf_defer_static_inline_cold,
 // which the declarations call, and the two never call each other (#5443).
@@ -33001,6 +33061,7 @@ static bool wf_defer_static_inline_store_cold(
                 eng->inl_data = (uint32_t*)tm;
                 eng->inl_kind = (uint8_t*)tm + (size_t)tcap * 4u;
                 eng->inl_tok_cap = tcap;
+                eng->inl_kind_cap = tcap;
             }
         }
         if (!done)
@@ -33200,11 +33261,11 @@ static uint32_t wf_try_defer_inline_lazy_cold(
             {
                 if (BUSTER_UNLIKELY(eng->lazy_tok_used + plen > eng->lazy_tok_cap))
                 {
-                    (void)wf_grow_lazy_toks_cold(eng, eng->lazy_tok_used + plen);
+                    (void)wf_grow_cold(eng, WF_TABLE_LAZY_TOK, eng->lazy_tok_used + plen);
                 }
                 if (BUSTER_UNLIKELY(!already_final && eng->lazy_proto_count + 1u >= eng->lazy_proto_cap))
                 {
-                    (void)wf_grow_lazy_protos_cold(eng);
+                    (void)wf_grow_cold(eng, WF_TABLE_LAZY_PROTO, eng->lazy_proto_count + 1u);
                 }
                 if (eng->lazy_tok_used + plen <= eng->lazy_tok_cap &&
                     (already_final || eng->lazy_proto_count + 1u < eng->lazy_proto_cap))
@@ -33266,11 +33327,11 @@ static uint32_t wf_try_defer_inline_lazy_cold(
             const bool use_in_tile = eng->in_tile_lazy;
             if (!use_in_tile && BUSTER_UNLIKELY(eng->lazy_tok_used + plen > eng->lazy_tok_cap))
             {
-                (void)wf_grow_lazy_toks_cold(eng, eng->lazy_tok_used + plen);
+                (void)wf_grow_cold(eng, WF_TABLE_LAZY_TOK, eng->lazy_tok_used + plen);
             }
             if (BUSTER_UNLIKELY(!already_final && eng->lazy_proto_count + 1u >= eng->lazy_proto_cap))
             {
-                (void)wf_grow_lazy_protos_cold(eng);
+                (void)wf_grow_cold(eng, WF_TABLE_LAZY_PROTO, eng->lazy_proto_count + 1u);
             }
             if ((use_in_tile || eng->lazy_tok_used + plen <= eng->lazy_tok_cap) &&
                 (already_final || eng->lazy_proto_count + 1u < eng->lazy_proto_cap))
@@ -34367,7 +34428,7 @@ static uint32_t wf_vm_keep_cold(WfEngine* eng, uint32_t first, uint32_t len, boo
     uint32_t result = 0u;
     if (off + lead + len > eng->lazy_tok_cap)
     {
-        (void)wf_grow_lazy_toks_cold(eng, off + lead + len);
+        (void)wf_grow_cold(eng, WF_TABLE_LAZY_TOK, off + lead + len);
     }
     if (len == 0u || off + lead + len > eng->lazy_tok_cap)
     {
@@ -36176,17 +36237,17 @@ static bool wf_lower_tile_slow_decl_cold(WfEngine* eng, uint32_t count, WfSlowDe
     return proceed;
 }
 
-// A unity unit: three `#include "x.c"` lines. Each step looks at 63 starts, so that `c"` never straddles two.
-static bool wf_unit_is_unity(const uint8_t* text, uint64_t size)
+// How many `#include "x.c"` lines TEXT has, up to MOST. Each step looks at 63 starts, so that `c"` never straddles two.
+static uint32_t wf_unit_c_includes(const uint8_t* text, uint64_t size, uint32_t most)
 {
     const __m512i vc = _mm512_set1_epi8('c');
     const __m512i vq = _mm512_set1_epi8('"');
     uint32_t c_incs = 0u;
-    for (uint64_t at = 0u; c_incs < 3u && at < size; at += 63u)
+    for (uint64_t at = 0u; c_incs < most && at < size; at += 63u)
     {
         const __m512i v = _mm512_loadu_si512((const void*)(text + at));
         uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(v, vc) & ((uint64_t)_mm512_cmpeq_epi8_mask(v, vq) >> 1);
-        while (m != 0u && c_incs < 3u)
+        while (m != 0u && c_incs < most)
         {
             const uint64_t pos = at + (uint32_t)__builtin_ctzll(m);
             m &= m - 1u;
@@ -36217,7 +36278,13 @@ static bool wf_unit_is_unity(const uint8_t* text, uint64_t size)
             }
         }
     }
-    return c_incs >= 3u;
+    return c_incs;
+}
+
+// A unity unit has three.
+static inline bool wf_unit_is_unity(const uint8_t* text, uint64_t size)
+{
+    return wf_unit_c_includes(text, size, 3u) >= 3u;
 }
 
 // Whether the unit is a unity unit, decided once from the unit's own text alone, so that every driver, tile target
@@ -36229,27 +36296,6 @@ static void wf_unit_resolve_unity_cold(WfEngine* eng)
     eng->unity_checked = true;
     eng->attr_memo_gen[1] += 1u;
     eng->lazy_static_fns = wf_unit_is_unity(eng->src + eng->unit_text_start, eng->unit_text_len);
-    if (eng->lazy_static_fns && eng->inl_data != NULL)
-    {
-        // The kept bodies of a unity unit fill megabytes: back the store's whole huge pages with huge pages, and
-        // start payload storage at the first of them, past any 4 KiB head pages. `inl_kind` begins past `inl_data`
-        // (already inside [lo, hi)), so `inl_tok_used` stays independent and un-bumped.
-        const uintptr_t lo = ((uintptr_t)eng->inl_data + BUSTER_WF_HUGE_PAGE - 1u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
-        const uintptr_t hi = ((uintptr_t)eng->inl_data + (uintptr_t)eng->inl_tok_cap * 5u) & ~(uintptr_t)(BUSTER_WF_HUGE_PAGE - 1u);
-        if (hi > lo)
-        {
-            if (!eng->inl_store_huge)
-            {
-                (void)madvise((void*)lo, (size_t)(hi - lo), MADV_HUGEPAGE);
-                eng->inl_store_huge = true;
-            }
-            const uint32_t first_tok = (uint32_t)((lo - (uintptr_t)eng->inl_data + 3u) >> 2);
-            if (eng->inl_data_used < first_tok)
-            {
-                eng->inl_data_used = first_tok;
-            }
-        }
-    }
 }
 
 // The unit's last tile ends inside a parenthesis or a brace that nothing closes (#5564): `return (1 + 2;`.
@@ -36795,11 +36841,11 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                             {
                                                 if (BUSTER_UNLIKELY(eng->lazy_proto_count + 1u >= eng->lazy_proto_cap))
                                                 {
-                                                    (void)wf_grow_lazy_protos_cold(eng);
+                                                    (void)wf_grow_cold(eng, WF_TABLE_LAZY_PROTO, eng->lazy_proto_count + 1u);
                                                 }
                                                 if (!in_tile_lazy && BUSTER_UNLIKELY(eng->lazy_tok_used + plen > eng->lazy_tok_cap))
                                                 {
-                                                    (void)wf_grow_lazy_toks_cold(eng, eng->lazy_tok_used + plen);
+                                                    (void)wf_grow_cold(eng, WF_TABLE_LAZY_TOK, eng->lazy_tok_used + plen);
                                                 }
                                                 if (eng->lazy_proto_count + 1u < eng->lazy_proto_cap &&
                                                     (in_tile_lazy || eng->lazy_tok_used + plen <= eng->lazy_tok_cap))
@@ -36897,7 +36943,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     uint32_t* dst_ptys;
                     if (BUSTER_LIKELY(pk_after == WF_TOK_LBRACE && item_end == 0u && !may_be_ov))
                     {
-                        if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || po + BUSTER_WF_MAX_PARAMS > BUSTER_WF_MAX_QFN_PARAMS))
+                        if (BUSTER_UNLIKELY((eng->qfn_count >= eng->qfn_cap || po + BUSTER_WF_MAX_PARAMS > eng->qfn_param_cap) && !wf_grow_qfn_cold(eng)))
                         {
                             wf_flush_queued_fns(eng);
                             po = 0u;
@@ -37228,7 +37274,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             }
                         }
                         const bool pragmas = BUSTER_UNLIKELY(body_pragmas) && wf_has_pragma(kinds + body_start, p - body_start);
-                        if (BUSTER_UNLIKELY(eng->qfn_count >= BUSTER_WF_MAX_QFN || eng->qfn_pused + nparams > BUSTER_WF_MAX_QFN_PARAMS || pragmas))
+                        if (BUSTER_UNLIKELY(pragmas || ((eng->qfn_count >= eng->qfn_cap || eng->qfn_pused + nparams > eng->qfn_param_cap) && !wf_grow_qfn_cold(eng))))
                         {
                             wf_flush_queued_fns(eng);
                         }
@@ -37395,7 +37441,7 @@ static void wf_name_deferred_fn_cold(WfEngine* eng, uint32_t tid)
     {
         if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
         {
-            (void)wf_grow_syms_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_SYM, eng->sym_count + 1u);
         }
         if (eng->sym_count < eng->sym_cap)
         {
@@ -37953,9 +37999,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         // compact uint16_t hash table inside the dead, pre-populated tile->buf1_data buffer (zero extra page faults,
         // <= 32 KiB L1D-resident on raddbg) and walk only ready bitset words in exact pass order (#6506).
         const bool use_buf1 = tile->buf1_data != NULL && saved_data != tile->buf1_data && !eng->pipe_active;
-        void* const ht_buf = use_buf1 ? (void*)tile->buf1_data : (void*)eng->pp_work_out;
-        const size_t avail = use_buf1 ? ((size_t)BUSTER_WF_TILE_MAX * sizeof(uint32_t))
-                                      : ((size_t)eng->pp_work_cap * sizeof(WfPpTok));
+        void* ht_buf = use_buf1 ? (void*)tile->buf1_data : (void*)eng->pp_work_out;
+        size_t avail = use_buf1 ? (size_t)tile->raw_cap * sizeof(uint32_t) : (size_t)eng->pp_work_cap * sizeof(WfPpTok);
         bool use_ht = ndefs >= 64u && ndefs < 65535u && !eng->inl_has_c99 && ht_buf != NULL;
         bool need_scalar = !use_ht;
         if (use_ht)
@@ -37968,6 +38013,12 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             const uint32_t nwords = (ndefs + 63u) >> 6;
             const size_t ht_bytes = (size_t)ht_cap * sizeof(uint16_t);
             const size_t bm_bytes = (size_t)nwords * 2u * sizeof(uint64_t);
+            if (use_buf1 && ht_bytes + bm_bytes > avail)
+            {
+                wf_tile_raw_grow_cold(eng, (uint32_t)((ht_bytes + bm_bytes) / sizeof(uint32_t)));
+                ht_buf = (void*)tile->buf1_data;
+                avail = (size_t)tile->raw_cap * sizeof(uint32_t);
+            }
             if (ht_cap < ndefs * 2u || ht_bytes + bm_bytes > avail)
             {
                 need_scalar = true;
