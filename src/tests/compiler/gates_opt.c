@@ -291,8 +291,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
+    { "complex_to_scalar", 16u, "", 0u },
     { "const_contexts", 3u, "", 0u },
-    { "const_values", 7u, "", 0u },
+    { "const_values", 8u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -316,7 +317,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "list_commas", 1u, "", 0u }, // __auto_type
-    { "list_names", 15u, "", 0u },
+    { "list_names", 16u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 15u, "", 0u },
@@ -326,9 +327,10 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "read_again", 1u, "", 0u },
+    { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
+    { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
+    { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_jump", 8u, "", 0u },
@@ -336,6 +338,8 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type
     { "str_subscript", 1u, "", 0u },
+    { "sysv_deep_abi", 3u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "sysv_packed_abi", 20u, "", 0u }, // complex-valued functions take -O0's code (#6265)
     { "tgmath_ctrl", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
@@ -345,6 +349,8 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vector_init", 20u, "", 0u },
+    { "vector_large", 6u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and one that is too long
+    { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
     { "vla_types", 39u, "", 0u },

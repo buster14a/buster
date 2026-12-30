@@ -265,6 +265,26 @@ static uint32_t wf_ty_atomic_pointer_cold(WfEngine* eng, uint32_t pointer)
     return BUSTER_WF_TY_DEEP_POINTER | BUSTER_WF_TY_PUNSIGNED | (sid << BUSTER_WF_TY_ID_SHIFT);
 }
 
+// T, or the word that it has with the body of the enum in it, wherever that stands: what two words of one type that are older and newer than
+// the body have in common.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_settled_cold(WfEngine* eng, uint32_t t)
+{
+    const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+    uint32_t result = t;
+    if (eng->stand_in_count != 0u && (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && sid <= eng->struct_count &&
+        (eng->structs[sid].overlap_flags & (BUSTER_WF_STRUCT_IS_ENUM | BUSTER_WF_STRUCT_IS_POINTER)) == BUSTER_WF_STRUCT_IS_ENUM)
+    {
+        const uint32_t word = eng->types->slots[eng->structs[sid].vec_elem_ty >> BUSTER_WF_TY_ID_SHIFT].info.word;
+        result = word != BUSTER_WF_ENUM_OPEN ? word : result;
+        for (uint32_t level = 0u; word != BUSTER_WF_ENUM_OPEN && level < (t & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT; level += 1u)
+        {
+            result = wf_ty_pointer_to(eng, result);
+        }
+    }
+    return result;
+}
+
 // What a row is made of.
 static inline WfType wf_type_row_part(const WfEngine* eng, const WfTypeRow* row)
 {
@@ -740,7 +760,7 @@ static uint32_t wf_dim_add(WfEngine* eng, uint32_t* dims, uint32_t nd, uint32_t 
     }
     else
     {
-        wf_fail_cold(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
+        wf_fail_limit_cold(eng, "a declarator with more than sixteen array dimensions in a row is not supported");
     }
     return nd;
 }
@@ -1159,6 +1179,7 @@ typedef enum WfCategory
 #define BUSTER_WF_EXPR_THREAD 0x02u
 #define BUSTER_WF_EXPR_NULL_POINTER 0x04u // a null pointer constant (C17 6.3.2.3p3)
 #define BUSTER_WF_EXPR_BIT_FIELD 0x08u    // a bit-field, and not only a value that keeps the width of one
+#define BUSTER_WF_EXPR_STRING 0x10u       // a string literal, in parentheses or not
 
 typedef struct WfExprInfo WfExprInfo;
 struct WfExprInfo
@@ -1452,12 +1473,10 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     }
     else if (record_a || record_b)
     {
-        // Vectors that differ in their alignment alone are one type. What else goes with a vector is #5573's: here a number does, as in
-        // clang, and another vector.
-        const bool lanes_a = record_a && wf_ty_is_vector(eng, ta.word);
-        const bool lanes_b = record_b && wf_ty_is_vector(eng, tb.word);
-        const bool lanes = (lanes_a || lanes_b) && lanes_a == record_a && lanes_b == record_b && !pa && !pb;
-        ok = lanes || (record_a && record_b && wf_type_same(eng, ta, tb));
+        // Vectors that differ in their alignment alone are one type, and any other of its size goes with a vector, as without a cast
+        // elsewhere (#5573). clang takes a number, too, for every lane; gcc refuses it, and so do we.
+        const bool lanes = record_a && record_b && wf_ty_is_vector(eng, ta.word) && wf_ty_is_vector(eng, tb.word);
+        ok = lanes ? wf_type_byte_size(eng, ta.word) == wf_type_byte_size(eng, tb.word) : record_a && record_b && wf_type_same(eng, ta, tb);
         *out = record_a ? ta : tb;
     }
     else if (!pa && !pb)

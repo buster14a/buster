@@ -4035,7 +4035,8 @@ static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture
         const bool owned_by_this_sec = lsym != 0 && satom != 0 && lsym < link->symbols.count && link->symbols.atom[lsym] == satom;
         // A symbol of a merged string is in the pool, by a map of the section's bytes, and a pooled frame is written by its records.
         const bool merged = satom != 0 && (daemon_literal_section(literals, satom) != 0 || (cap->atom_kept_sizes != 0 && link->atoms.class[satom] == BUSTER_LINK_CLASS_EH_FRAME));
-        if (osec == SHN_COMMON || merged)
+        const bool abs_sym = (osym.st_shndx != SHN_XINDEX && osec == SHN_ABS) || (lsym != 0 && lsym < link->symbols.count && link->symbols.source[lsym] == BUSTER_LINK_SOURCE_ABSOLUTE);
+        if (osec == SHN_COMMON || abs_sym || merged)
         {
             valid = false;
         }

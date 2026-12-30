@@ -54,6 +54,12 @@ Part of [the wavefront guide](wavefront.md).
   ([#6207](https://github.com/buster14a/buster/issues/6207)) a pasted name that one macro hands to another, a row for each place it can
   have, and the other calls that a plan could write out wrongly. Each of these rows was wrong before, but for the ones with a name that
   is no macro, which are there to stay in the plan.
+- `va_comma_raw.c` ([#6980](https://github.com/buster14a/buster/issues/6980)): GNU `, ## __VA_ARGS__` and named
+  `, ## args` raw substitution and rescan hide sets (`f(x, f(y))`, `g(z, g(1, 2))`, mutual recursion), omitted vs
+  explicitly empty vs expands-to-empty arguments, zero/one/two/15/16 fixed parameters, 15/17/65-token variable
+  arguments, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA` logging plans, `__COUNTER__`
+  rollback, keyword macros, call-forming tail hazards, `#if`, and header re-inclusion (`va_comma_raw.h`), verified
+  against clang at every tile target from 16 to 80, under `-std=c17`, and across batch header replay (`batch/va_comma`).
 - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
   ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
   function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
@@ -121,7 +127,7 @@ Part of [the wavefront guide](wavefront.md).
   ([#6207](https://github.com/buster14a/buster/issues/6207)): it has to be this unit's first one.
 - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
   functions, one of them in a body that the optimizer leaves to `-O0`'s code, and the declarations after such functions
-  ([#6139](https://github.com/buster14a/buster/issues/6139)). `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
+  ([#6139](https://github.com/buster14a/buster/issues/6139)), and pragmas in a statement expression, in front of its value too. `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
 - `stringize_escape.c` ([#5917](https://github.com/buster14a/buster/issues/5917)): backslashes outside of literals in the operand of
   `#`. Each stays alone (C17 6.10.3.2p2), so `#` of `\n` is a newline and of `\u00e9` an é; both were spelled with two.
   clang and gcc drop one that would take the closing quote.

@@ -869,6 +869,11 @@ ci/queue-conflicts
   owner    ci
   today    9700x.yml glue fixture: queue-conflicts
 
+ci/queue-facts
+  proves   The collector of the merge queue's facts writes down what GitHub, Git and the records say, by reading alone, and nothing that it isn't sure of
+  owner    ci
+  today    9700x.yml glue fixture: queue-facts
+
 ci/queue-plan
   proves   The merge queue's planner admits only what shows all evidence for its head, in one order, and by the owner's directives alone
   owner    ci

@@ -46,6 +46,39 @@ static inline __attribute__((always_inline)) uint32_t wf_stmt_expr_warm(WfEngine
     return result;
 }
 
+#if !BUSTER_WF_WALK_IR
+// The rest of the statement at P, whose first operand is the call with the value V that ends in front of END, and where the next one begins.
+BUSTER_WF_COLD
+static uint32_t wf_stmt_call_rest_cold(WfEngine* eng, WfVal v, uint32_t p, uint32_t end, uint32_t ctrl_st)
+{
+    if (eng->tok_kind[end] != WF_TOK_SEMI)
+    {
+        const WfExprOut er = wf_eval_rest_cold(eng, v, end, BUSTER_WF_EXPR_UNUSED);
+        v = er.v;
+        end = er.next_p;
+    }
+    return wf_val_is_lval(v) || eng->tok_kind[end] != WF_TOK_SEMI ? wf_stmt_end_rare(eng, v, p, end, ctrl_st) : end + 1u;
+}
+
+// The expression statement that begins with a call of the name at P. Most are nothing else, and the call reader takes those without the walk over an
+// expression.
+__attribute__((noinline, section(".text.wf_warm_be")))
+static uint32_t wf_stmt_call_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_st)
+{
+    if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 128u)))
+    {
+        wf_flush_mops_cold(eng);
+    }
+    eng->stmt_p = p;
+    eng->expr_io[0] = (uint64_t)p;
+    eng->expr_io[2] = (uint64_t)BUSTER_WF_EXPR_UNUSED;
+    eng->expr_io[3] = 0u;
+    const WfVal v = wf_eval_direct_call_hot(eng, eng->tok_data[p]);
+    const uint32_t end = (uint32_t)eng->expr_io[0];
+    return BUSTER_LIKELY(eng->tok_kind[end] == WF_TOK_SEMI && !wf_val_is_lval(v)) ? end + 1u : wf_stmt_call_rest_cold(eng, v, p, end, ctrl_st);
+}
+#endif
+
 #if BUSTER_WF_WALK_IR
 #define BUSTER_WF_WALK_STMT_EXPR() wf_sink_stmt_expr(eng, sink, kinds, p, p)
 // A statement that can be reached gets a block where the one before it ended in a jump.
@@ -192,6 +225,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 next = BUSTER_UNLIKELY(wf_ty_is_fn_type(wf_val_type(lb)) && k1 == WF_TOK_IDENT) ? wf_lower_local_decl_cold(eng, p, false)
                                                                                     : wf_stmt_local_decl_warm(eng, p);
             }
+            else if (k1 == WF_TOK_LPAREN)
+            {
+                next = wf_stmt_call_warm(eng, p, ctrl_st);
+            }
             else if (k1 == WF_TOK_ASSIGN && kinds[p + 3u] == WF_TOK_SEMI &&
                      (kinds[p + 2u] == WF_TOK_INT || kinds[p + 2u] == WF_TOK_IDENT))
             {
@@ -208,7 +245,8 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     const uint32_t rty = rv_lo >> 8;
                     const uint32_t rsz = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? 3u : (rty & 3u);
                     const uint32_t rrm = (rty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
-                    if (BUSTER_LIKELY((k2 == WF_TOK_INT || wf_bind_is_fast(rb)) && (rty & rrm) == 0u &&
+                    const uint32_t differ = wf_types_differ(lty, rty, rb); // all but a `void*` and a pointer go to the walk, which looks at them
+                    if (BUSTER_LIKELY((k2 == WF_TOK_INT || wf_bind_is_fast(rb)) && (rty & rrm) == 0u && (differ == 0u || !wf_convert_may_fail(lty, rty)) &&
                                          (lsz < 3u || rsz == 3u || k2 == WF_TOK_INT)))
                     {
                         const uint8_t dst_r = l_is_reg ? (uint8_t)(lv_lo & 15u)
@@ -242,7 +280,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             const uint8_t closed_d = (uint8_t)(bdepths[p] + 1u);
             if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
             {
-                wf_tag_pop_to_brace_cold(eng, bdepths[p]);
+                wf_tag_pop_to_brace_cold(eng, bdepths[p], p + 1u);
             }
 #if !BUSTER_WF_WALK_IR
             if (BUSTER_UNLIKELY(eng->cleanup_count != 0u))
@@ -419,6 +457,10 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 {
                     wf_fail_return_cold(eng, true);
                 }
+                if (BUSTER_UNLIKELY(wf_types_differ(fty, rty, rv) != 0u))
+                {
+                    wf_convert_value_cold(eng, fty, rv);
+                }
                 const uint32_t fbad = (fty & BUSTER_WF_TY_PTR_MASK) == 0u &&
                                       ((fty & (BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PUNSIGNED)) != 0u ||
                                        (fty & (BUSTER_WF_TY_I128 | BUSTER_WF_TY_BITFIELD)) == BUSTER_WF_TY_I128);
@@ -542,7 +584,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
             const WfCtrlFrame* const top = &eng->ctrl[csp - 1u];
             if (BUSTER_LIKELY((top->kind == 1u || top->kind == 2u) &&
                                  (top->kind == 2u || kinds[p] != WF_TOK_KW_ELSE) &&
-                                 top->undo_mark == eng->undo_count))
+                                 ((top->undo_mark ^ eng->undo_count) | eng->tag_undo_count) == 0u))
             {
                 const uint32_t le = top->lbl_end;
                 csp -= 1u;

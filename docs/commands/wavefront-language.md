@@ -42,7 +42,8 @@ words to tell whether two types match.
   it agree with clang on the static assertions of `diag/windows_types.c`.
 - **Second declarations:** an object has the composite of both types from there on (`wf_declare_again_cold`). While functions are held
   back, `eng->types->redeclared` keeps what it was, and a body that is read late has the type of its own place: at `-O0` by
-  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-opt` by its log of names.
+  `wf_names_at_cold` and, for one that is expanded in its caller, `wf_ai_names_at`; in `buster-opt` by its log of names. So does a
+  function that gets its first prototype while others are held back (`wf_note_prototype`): their calls of it stay without one.
   A function has the prototype that any of its declarations gives (`wf_fn_has_prototype_cold`): `f()` behind `f(long)`, an old-style
   definition too, takes nothing back, and a later prototype completes it. A block's prototype holds in the block. An old-style
   definition reads what its prototype passes (`wf_fn_passes_as_cold`), which in GNU C can be a `float` or a `char`.
@@ -51,8 +52,6 @@ words to tell whether two types match.
   A function that nothing declares before a block does keeps the block's declaration for the rest of the file. In C its scope ends
   with the block (C17 6.2.1p4), so a later call without a declaration has to be refused, and a later `f()` has no prototype
   (`names/names.txt`, `block_*`; step T4).
-  At `-O0` an inline function that is held back knows a prototype behind it, which `_Generic` can show (step T4 of
-  [#6202](https://github.com/buster14a/buster/issues/6202)).
 - **Fixtures:** `src/samples/compiler/values/type_quals.c` names 286 types from every kind of declaration, call and expression,
   functions
   included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The `batch`
@@ -141,19 +140,42 @@ still compile. The `values` suite runs `complex.c` against clang at every tile t
 refusals; musl's 68 `src/complex` units are back in `wf_gates`' 1,336-unit musl gate and in the `musl1336` benchmark
 series.
 
+## What waits to be read
+
+The body of a struct at file scope and the parameters of a prototype are saved unread until something needs them, and most in headers
+never are. What C refuses in them has to be found all the same ([#6494](https://github.com/buster14a/buster/issues/6494),
+[#6490](https://github.com/buster14a/buster/issues/6490)). So those in the unit's own file, which it mostly uses, are read where they stand
+(`wf_is_own_text_cold`; `WfOwnText` has which tokens of a tile those are):
+
+- **Bodies** (C17 6.7.2.1p3 to p5, 6.7p3), all of them (`wf_read_body_here_cold`).
+- **Prototypes** (6.7.6.2p1) with an array (`wf_list_is_read_here_cold`). `sqlite3.c` has 45 among 3,605.
+
+Any other prototype, in a header too, is read at the end of its tile if a parameter begins with a name that is no typedef's (`wf_proto_lacks_type`),
+or in front of the next typedef (`wf_check_waiting_protos`): the parameter of `int f(T a); typedef int T;` has no type. If something in it isn't
+supported, only the names are looked at. A parameter `void x` is found only where something uses the function.
+
+What a header has and nothing uses isn't looked at: a wrong body there compiles until something needs it. Looking at each cost 3.2% of the
+instructions on musl's 1,336 files. But a body or an array there with `_Generic` or `__typeof__` is read, too: a later declaration could complete
+the type that it asks for, and change its size (#6490, `values/later_types.c`).
+
+A declaration that nothing uses must not fail for what the compiler doesn't have, such as `_Float16`: `wf_fail_limit_cold` says so, and an unknown
+name that is reserved for the implementation (7.1.3) counts as that. Then the first reading is taken back, and the declaration waits after all.
+
+Array bounds have one test, `wf_array_dim`, which every reader of a suffix calls. It refuses a negative number, so `char ok[cond ? 1 : -1]`
+is an assertion. Array types have another, in `wf_make_array_type_cold`: elements are complete, so not themselves an array without a size.
+
 ## Builtins
 
 What a builtin takes and gives is one row of a table in `compiler/lower.c`: `wf_named_builtins` for the ones without a
-keyword and `wf_keyword_builtins` for the others. The typer (`wf_infer_expr_type_cold`), `-O0`'s emitter
+keyword and `wf_keyword_builtins` for the others. What isn't evaluated (`wf_type_builtin_cold`), `-O0`'s emitter
 (`wf_eval_named_builtin_cold`) and B1 (`wf_sink_named_builtin`) read the same row, so a builtin has one type in `sizeof` and
 where it is called, and one count of arguments.
 
 - **To add one,** write its row. The two emitters then don't compile until their switches over `WfNamedBuiltin` have a case for it.
 - **Arguments are converted** to the row's parameter types as if by assignment. `__builtin_expect` takes and gives a `long`. In
   B1 a comparison in it stays one, for the branch that tests it.
-- **Where nothing evaluates the call,** the typer reads its arguments all the same and refuses what the emitters would: an undeclared
-  name, a wrong operand, a lane that isn't constant. It doesn't look at an ordinary function's arguments there
-  ([#5564](https://github.com/buster14a/buster/issues/5564)).
+- **Where nothing evaluates the call,** its arguments are read all the same, an ordinary function's too, and what the emitters refuse is
+  refused: an undeclared name, a wrong operand, a lane that isn't constant.
 - **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a type that holds it, an
   `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
   stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit
@@ -244,7 +266,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 ## Pragmas that change the object (#5303)
 
 `#pragma` and `_Pragma` either give clang's object or stop the compile with a diagnostic naming the pragma
-(`wf_pp_pragma_object_cold`); pragmas that only affect diagnostics stay ignored.
+(`wf_pp_pragma_object_cold`). Of those that only affect diagnostics, `GCC diagnostic` counts, and the others stay ignored.
 
 - **`weak NAME`** leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_WEAK_BIT | id` in the token stream, so lowering
   takes it in token order wherever it takes a pack, and its declaration dispatch keeps its code. `wf_apply_pragma_pack`
@@ -257,7 +279,7 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 - <a id="pragmas-in-a-captured-body"></a>**In a function body (#6124, #6139),** a pragma takes effect where it stands in the
   file, as in clang: a `pack`, `visibility` or `weak` holds for the code after the function too, also when the function is
   never emitted. The body itself is lowered later, never or more than once, so `wf_take_body_pragmas_cold` applies its pragmas
-  before that and leaves each one's token with just the packing from there on; the body starts with the packing of its own
+  before that and leaves each one's token with just `eng->pragma_pack` from there on; the body starts with that of its own
   place. It runs where the optimizer captures a body and where `-O0` queues or keeps one. A queued function with a pragma is
   lowered at once, behind the ones queued before it (`wf_flush_pragma_fn_cold`). `-O0` looks for the pragma's token once a
   tile (`wf_has_pragma`), and a tile with one inside braces is read without phrases. A `weak` whose name the
@@ -281,6 +303,15 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
   function body changes the visibility of the file-scope declarations that follow it, as in clang. A recorded header
   keeps the pragma among its tokens, and each unit reads it there.
+- <a id="diagnostic-pragmas"></a>**`GCC diagnostic` and `clang diagnostic` (#6497)** matter for the conversions that are errors by default and that a warning's name
+  allows (`wf_warning_allows`, which reads `-Wno-NAME` too). The preprocessor keeps the state and its pushes, up to 64 deep
+  (`wf_pp_pragma_diagnostic_cold`). Where the state changes, it leaves a `WF_TOK_PRAGMA_PACK` coded `BUSTER_WF_PRAGMA_ALLOW_BIT` with the
+  whole of it, which lowering keeps above the packing in `eng->pragma_pack`, so it goes with a body wherever the packing does.
+  The line can stand anywhere, and lowering takes the token only between two statements of a block or two declarations of the file.
+  `wf_place_pragmas_cold` (`compiler/lower_pragma.c`) moves any other one before a tile's structure is read: what it allows
+  counts from the beginning of the statement or declaration around it, and what it takes back from the next one on. So within that one
+  statement more compiles than with clang, and never less. A header whose pragmas depend on the state that it was entered with isn't
+  recorded for replay.
 - **Refused:** `redefine_extname`, `ms_struct` (but `off` and `reset`), `clang section` and `clang attribute` fail.
 - **Fixtures:** `wf_gates --fixture pragma BUSTER_WF_CC [CLANG]` ([suites](wavefront-checks.md#fixture-suites-5992)), run by `wf_gates`' `self` gate.
   - `weak.c`: weak definitions, objects and undefined references, through `#pragma` and `_Pragma` (also from a
@@ -399,6 +430,61 @@ clang's object or stop the compile with a diagnostic naming them:
   error and leave no object. The value fixtures `attr_cleanup.c`, `attr_init.c`, `overloadable.c` and `tgmath_ctrl.c`
   print clang's values at every tile target.
 
+## GNU C vectors: `vector_size` and what a vector can be an operand of (#5573)
+
+**Where it stands decides what it applies to,** as in clang. Among the specifiers, in front of the type or behind it, it makes the
+type that every declarator starts from, so `int __attribute__((vector_size(16))) *p` is a pointer to a vector. Behind a declarator,
+or in front of a later one of a list, it belongs to that declarator alone and applies to its whole type:
+`int *p __attribute__((vector_size(16)))` asks for a vector of pointers and is refused, where gcc takes the pointer to a vector.
+
+- **Reading it.** `wf_read_attr_cold` gives the bytes that a list asks for to who passes a `WfAttrOut`, and that reader of a type gives them
+  to `wf_type_vector_cold`: the reader of specifiers (`wf_read_spec_list_cold`), the one of declarators and B1's own
+  (`wf_b1d_decl_attrs`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+- **What it costs a type without one.** The loop over members runs for every structure of every header and has no register to spare, so the
+  size and the alignment that attributes in front of a member ask for are one word there, with one test. Variables of their own, there and
+  in the readers of specifiers before #6696, and a second function around the reader of attributes made `buster-opt` execute 0.4% more
+  on Lua and 0.3% more on musl.
+- **Sizes:** a positive multiple of the element's with a power of two of elements, as gcc has it, and at most 4,096 bytes, since a
+  vector's alignment is its size. The argument has to be an integer constant expression that both compilers take:
+  `(8, 16)` and `(int)(8.5 + 7.5)` are refused.
+- **Elements:** integers but `_Bool`, and real floating types. An `enum` counts as its integer type, as in gcc. Refused are pointers,
+  arrays, functions, structures, complex and `_Atomic` types and vectors.
+- **An error in a structure's body or in a prototype** that nothing uses isn't found, as every other error there, since those are read
+  when they are needed.
+
+**Operands.** `wf_vector_operands_invalid_cold` has the rule for both emitters and for the typer:
+
+| Beside the vector | Taken |
+| --- | --- |
+| another vector | one of its size, whatever its lanes, as clang does. A shift's count needs as many lanes; `%`, shifts and bitwise operators need integers |
+| an integer, for integer lanes | one that is no wider than a lane, or a constant that a lane holds, signed or not: `v + 1L`, `v & 0x80000000` |
+| a floating value, for floating lanes | one of the lanes' type or a narrower one, or a constant that a lane holds exactly: `f * 2.0`, but not `f * 0.1` |
+| an integer, for floating lanes | one whose type the significand holds, or a constant that a lane holds exactly |
+| a floating value, for integer lanes | one of a lane's size, which clang converts |
+| the count of `v << s` | any integer; and `s << v` makes every lane of any integer `s` |
+
+- **A scalar that has to be a constant** is an immediate, or its tokens are read again (`wf_check_lanes_cold`), since a floating
+  constant's value is only in the code by then. The emitter leaves a mark, and `wf_eval_expr` checks its whole expression at its end if
+  there is one: any more use of the operator's place inside that walk costs its loop a register. B1 leaves an expression that isn't an
+  immediate to `-O0`'s copy of the reader, by `unread`, and keeps its own code. An operand of `sizeof` isn't checked for this.
+- **Without a cast** a vector becomes another of its size and nothing else, in an assignment, an initializer, an argument, a result and
+  `?:` (`wf_record_value_invalid_cold`). `wf_emit_explicit_cast_cold` is the cast's own function, and the only one that makes an integer
+  of a vector: `wf_emit_cast_cold`, which every other conversion uses, refuses that. `wf_type_conditional` has the rule for `?:`, which
+  both emitters and the typer ask. clang also takes a scalar there, for every lane,
+  and a vector of one element where a scalar stands; gcc refuses both, and so do we.
+- **Refused, too:** `!v`, `v && w`, `~` of floating lanes, and a vector as a condition or in `switch`.
+- **Sizes above 16 bytes** are objects in memory for both emitters, which compute them in pieces of 16. They are passed and returned in
+  memory above 64 bytes, as clang does.
+
+**The value fixtures.** Each prints sizes, alignments or a hash of the lanes against clang; the groups `vector_places` in `gates_values.c`
+have the refusals.
+
+- `vector_places.c`: `vector_size` in every place of a declaration and of a type name, at file scope, in blocks and in
+  declarations whose initializers are longer than a tile (#6458), and the scalars that may stand beside a vector.
+- `vector_large.c`: vectors of 128, 256 and 4,096 bytes in every operator, in calls, and as aligned objects and members.
+- `complex_to_scalar.c`: complex values where 14 real types stand without a cast, in initializers, assignments and arguments.
+- `record_layout.c` also has members with an attribute in front of their declarator or behind its `*`.
+
 ## Record layout (#6117, #6118, #6119)
 
 `wf_parse_struct_body_cold` places each member as it reads it, by clang's rules (gcc's too except where noted):
@@ -406,6 +492,8 @@ clang's object or stop the compile with a diagnostic naming them:
 - **Members** (`wf_place_member_cold`): `packed` on the record or the member drops the alignment of the member's type, an aligned
   typedef's included; the member's own `_Alignas` or `aligned` raises it again; `#pragma pack(N)` caps the result. It is the same for
   scalars, for a struct or union defined inside the record and for an anonymous one.
+- **A declarator in parentheses, or with an attribute in front of it or behind its `*`** (`wf_parse_member_cold`, #5573): the
+  attribute counts for that member alone, as in `int a, __attribute__((aligned(16))) b, c;`. The usual declarators don't get there.
 - **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
   `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
   doesn't align the record. A union grows by the bytes that the bits need, not by the unit.

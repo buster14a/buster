@@ -1072,10 +1072,15 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
     if ((record && wf_ty_is_complex(eng, ty)) || (BUSTER_UNLIKELY((from & BUSTER_WF_TY_PTR_MASK) == 0u && (from & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) && from != ty))
     {
         // Another vector's bits, or an error: neither a struct, a vector nor void is a scalar's value.
+        if (!record && wf_ty_is_vector(eng, from) && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR); // the cast below makes an integer of one of its size
+        }
         iv = wf_emit_cast_cold(eng, iv, wf_ty_strip_bitfield(ty), WF_REG_RAX);
     }
     if (record)
     {
+        wf_check_record_value_cold(eng, wf_val_type(iv), ty);
         wf_maybe_flush_mops(eng);
         wf_emit_init_record_cold(eng, off, ty, iv);
     }
@@ -1137,6 +1142,13 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
     }
 }
 
+// Whether the zero that starts with a token of KIND converts to the scalar TY without a cast: `0.0` to no pointer, and `(void *)0` to no number.
+static inline bool wf_init_zero_converts(uint8_t kind, uint32_t ty)
+{
+    const bool pointer = (ty & BUSTER_WF_TY_PTR_MASK) != 0u;
+    return kind == WF_TOK_FLOAT ? !pointer : kind != WF_TOK_LPAREN || pointer || wf_ty_is_bool(ty);
+}
+
 // The initializer of the automatic object TY at rbp + BASE_SLOT: a list in braces, or a string literal. Both callers
 // (wf_expr_compound_lit_cold and local decl lowering) pre-zero the entire stack slot via wf_emit_zero_slot_cold.
 BUSTER_WF_PRESERVE_COLD
@@ -1147,7 +1159,8 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
     uint32_t zero_end = 0u;
     uint32_t scalar = 0u;
     ty = wf_ty_unatomic(eng, ty);
-    if (p < limit && kinds[p] == WF_TOK_LBRACE && wf_init_match_simple_zero(eng, kinds, eng->tile->data, p + 1u, limit, &zero_end) && wf_init_first_scalar_cold(eng, ty, &scalar))
+    if (p < limit && kinds[p] == WF_TOK_LBRACE && wf_init_match_simple_zero(eng, kinds, eng->tile->data, p + 1u, limit, &zero_end) && wf_init_first_scalar_cold(eng, ty, &scalar) &&
+        wf_init_zero_converts(kinds[p + 1u], scalar))
     {
         p = zero_end; // the slot has been zeroed (#5275)
     }
@@ -1166,7 +1179,7 @@ static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty
                 const uint32_t end = item.e != 0u ? item.e : wf_init_value_end(eng->tile, item.s, limit, item.whole);
                 if (end > item.s)
                 {
-                    wf_init_store_local(eng, &item, item.off, wf_lower_expr_slice(eng, item.s, end, WF_REG_RAX));
+                    wf_init_store_local(eng, &item, item.off, wf_lower_initializer(eng, item.s, end, item.ty, WF_REG_RAX));
                 }
                 p = wf_init_behind_value(eng, item.s, end, limit, item.whole);
             }
@@ -1245,6 +1258,10 @@ static bool wf_init_store_value_cold(WfEngine* eng, WfGInitLevel* lv, uint32_t* 
     if (number && (wf_try_parse_init_int_or_chain(eng, kinds, eng->tile->data, p, limit, &value, &p) ||
                    (kinds[p] == WF_TOK_KW_SIZEOF && wf_try_parse_init_sizeof_str(eng, kinds, eng->tile->data, p, limit, &value, &p))))
     {
+        if (BUSTER_UNLIKELY((ty & BUSTER_WF_TY_PTR_MASK) != 0u && value != 0))
+        {
+            (void)wf_convert_invalid_cold(eng, ty, wf_ty_scalar(2u, false), false);
+        }
         wf_store_global_int_inline(eng, off, ty, value);
     }
     else

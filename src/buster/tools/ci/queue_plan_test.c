@@ -469,7 +469,8 @@ static void qt_evidence(void)
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(others); i += 1)
     {
         qt_case(qp_text("%s is no test", what[i]), qp_text("%s%s%s%s", base, clear, qt_ci(10, 1, 40, "failure"), others[i]), none, "refused 10 ci");
-        qt_case(qp_text("%s doesn't hide a real one", what[i]), qp_text("%s%s%s%s", base, clear, green, others[i]), none, "admit 10 ordinary");
+        // One of the tests themselves that tested something else is the last word, though, and an earlier success doesn't stand in for it.
+        qt_case(qp_text("a real one before %s", what[i]), qp_text("%s%s%s%s", base, clear, green, others[i]), none, i < 2u ? "admit 10 ordinary" : "refused 10 ci");
     }
     char* const checked = qt_join(base, green);
     qt_case("a green check of the head before", qp_text("%s%s%s", base, clear, qt_ci(10, 2, 40, "success")), none, "refused 10 ci; refused 10 ci");

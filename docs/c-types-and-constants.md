@@ -42,7 +42,7 @@ One rule has several copies today:
 | What a declarator declares | one at `-O0` since T2, `wf_parse_decl_item_cold`; the dimension loops of buster-opt |
 | What the specifiers mean | the phrase reader's table (`wf_fs_read_phrase`) and a second loop |
 | Whether two types match | `==` on type words, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold` |
-| The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, `wf_infer_expr_type_cold` elsewhere, and buster-opt's |
+| The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, the typer elsewhere until C4, and buster-opt's |
 | An integer constant's value | `wf_eval_const_expr_named_cold`, the reader of `lower_constant.c`, `wf_opt_eval_const_leaf` |
 | A static initializer's value | until C2: `wf_ac_*` for addresses, `wf_float_init_*` for floating values, the integer evaluator for the rest |
 | Where an initializer's values go | until C5 four walks: static objects, automatic objects, element counts, buster-opt; since then `wf_init_next` and buster-opt's |
@@ -469,7 +469,7 @@ they were at its definition. The type tables need the same clock: a position in 
 
 ### The expression record
 
-What an expression is, beside its value. The typer returns it from T1 on, and C4 fills the last properties.
+What an expression is, beside its value. [The walk](#one-walk) gives it for what isn't evaluated.
 
 ```c
 typedef struct WfExprInfo WfExprInfo;
@@ -544,28 +544,59 @@ bits for their count. buster-opt's capture of signatures still drops a 17th dime
 
 ### One walk
 
-One walk reads an expression, evaluated or not. It always gives the record, and it proves a constant wherever a type
-depends on one.
+One text reads expressions, `compiler/lower_walk_expr.c`: which token may stand where, precedence, and the limits. It is compiled
+once for each emitter:
 
-- **"Not evaluated" means** only that no code is made and that a value it can't compute is no error. An undeclared name
-  or a type error there is still refused.
-- **No value without its status.** Nothing returns 0 for "can't tell". Two bugs of today come from that: `vector_size`
-  takes what the evaluator had when it stopped ([#5573](https://github.com/buster14a/buster/issues/5573)), and `sizeof`
-  of an array literal whose extent isn't folded is 0 ([#6195](https://github.com/buster14a/buster/issues/6195)).
+| Emitter | Its value | For |
+| --- | --- | --- |
+| `-O0`'s micro-ops, `wf_eval_expr` | `WfVal`, with the type word | evaluated code |
+| buster-opt's IR, `wf_sink_walk_expr` | `WfB1Val` | evaluated code |
+| types, `wf_type_walk_expr` with `compiler/lower_walk_types.c` (C4) | `WfExprInfo`, the record | what isn't evaluated |
 
-```c
-typedef enum WfWalkMode
-{
-    WF_WALK_TYPE,  // what isn't evaluated: its type and its constant
-    WF_WALK_SIZES, // a type name or a declarator that the program reaches: code for its variable sizes
-    WF_WALK_VALUE, // evaluated code
-} WfWalkMode;
+- **"Not evaluated" means** only that no code is made and that a value it can't compute is no error. Everything in the operand is
+  read: a call's arguments, both sides of `,` and `=`, the condition of `?:`. An undeclared name or a type error there is still
+  refused, by the functions that evaluated code asks.
+- **No value without its status.** Nothing returns 0 for "can't tell". Two bugs came from that: `vector_size`
+  took what the evaluator had when it stopped ([#5573](https://github.com/buster14a/buster/issues/5573)), and `sizeof`
+  of an array literal whose extent isn't folded was 0 ([#6195](https://github.com/buster14a/buster/issues/6195)).
+- **A constant is asked for where a type depends on one,** of the reader of constant expressions: extents, the choice of
+  `__builtin_choose_expr`, and `(void *)E` if E is an integer. It in turn asks the walk what a call or an assignment is.
+- **A question is the tokens at one place:** a unary expression, whose end the walk finds, or all tokens up to a given one.
+  `sizeof` asks the first way, so nothing looks for its operand's end beforehand.
+- **Each question is answered once.** A value and a type are read from the same tokens, and a type name is read again where a compound
+  literal may start. Without more, each level of nested `sizeof` would double the work
+  ([#6967](https://github.com/buster14a/buster/issues/6967)). So inside a question the answers are kept in a log until the outermost one is
+  answered (`wf_type_asked`): those of questions that asked others themselves, type names included. Any other one costs its own tokens again.
+- **An answer counts** for the same tokens in the same buffer, asked for in the same way, if no limit ends the question elsewhere this time and
+  what its tokens declare is still declared. A failed one counts as well, since a trial that fails is followed by another one. It fails again
+  with its whole `WfFailure`, so a kind of failure that is added there is kept. All are forgotten when a `const` object gets its value.
+- **Being full forgets none.** 2,048 answers and 4 KB of messages lie with the constant reader's tables. The next one moves them to a mapping
+  with room for 1,048,576 answers, four for each token of the largest buffer, and 1 MB of messages, whose pages cost nothing until they are
+  used. Past that the unit is refused by name. A log that dropped its 8,192 answers there had 810,611 questions for 12 levels of
+  `__is_constexpr` with 1,000 operands beside each; now they are 48,082. Positions are hashed by a multiplication, so that operands at
+  equal distances don't share a bucket.
+- **`wf_test_type_work` counts the questions and the walks** in both engines: 13 forms, 8, 16 and 32 levels deep, with up to 70 operands beside each level,
+  around a constant and around an error. Each level costs the same. Only where the size is variable do they grow with the square: evaluated
+  code reads such an operand once for its type and once for its value. It also passes the first room of the log, with more than 8,192 answers
+  and with more messages than it has, puts operands exactly 512 tokens apart, and has at most 3 probes for each lookup.
+- **Calls inside one another ask no question,** so only the walks show what they cost: one for each argument, in every spelling of an overloaded
+  function's name. In `(f)(x)` and `(&f)(x)` the name stays undecided until the call has read its arguments. When it was decided where it
+  stands, the call read them a second time, and 48 levels took 1,225 walks instead of 49.
+- **The tokens aren't changed.** A range ends at a limit that the walk checks. The end was a `;` written over the next token at first, and
+  then `const int k = (__typeof__(sizeof(struct S { int x; })))3;` had no value: reading a struct evaluates the objects that wait, `k` too,
+  from the same tokens.
+- **Questions inside one another share one pair of stacks,** the outermost one's, with the limits of evaluated code. Readings of
+  constants, which have 100 KB of their own each, nest 48 deep.
+- **Not read:** the statements of a `({ ... })` before the last one, except for what they declare, and the values in a compound literal.
 
-// Reads [s, e). The constant is stored where VALUE is given and the expression has one.
-void wf_walk_expr(WfEngine* eng, uint32_t s, uint32_t e, WfWalkMode mode, WfExprInfo* out, WfConst* value);
-// The integer that a context asks for, or a message: the one entry point of enumerators, widths, extents and the rest.
-bool wf_const_int(WfEngine* eng, uint32_t s, uint32_t e, WfConstContext context, int64_t* out);
-```
+**Why the walk, and not another reader** (instructions by callgrind, x86-64-v3, at `372d01a13`):
+
+| Way | Result |
+| --- | --- |
+| A mode in `wf_eval_expr` | a test at each step of the hottest code. One call there that never runs cost 0.08 to 0.25% ([#5836](https://github.com/buster14a/buster/issues/5836)) |
+| Make the code and take it back | its values have the type word alone: no qualifiers, no lvalues, no own alignment. `__typeof__` and `_Generic` need them |
+| The reader of constants | reads the typer's operands with 1,855 instructions each in `lnk.c` and 2,271 in `raddbg_main.c`, about as many as the typer, and that is before it has exact types |
+| A third emitter | 0.60% fewer instructions for all of `lnk.c`, 0.18% for `raddbg_main.c`, 0.03% for `sqlite3.c` and 0.01% for `shell.c`. The two other emitters keep their machine code |
 
 ### Evaluated, or only read
 
@@ -935,17 +966,21 @@ only then:
   whether that is read at once, later or in a caller. An old-style definition's declarations are handled alike, as in gcc.
   Parentheses inside a list are no scope of their own: `eng->list_scope` is the list's.
 - **A list with a size that isn't constant** is read twice, in place and at the function's entry, which computes the size
-  (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. The first one
-  stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_size_cold` still declares what stands
+  (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. Each one gets its
+  type where it has been read (`wf_type_vm_param_cold`), so that `__typeof__(*a) *b` behind `int (*a)[n]` has a size. The first one
+  stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_cold` still declares what stands
   behind it, for the parameters that follow.
 - **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):
   `sizeof(struct S) + sizeof(struct S { int a; }) + 1.5` has two different `struct S`. Two readers of constants take turns,
   and the static initializers of buster-opt are read with other bindings.
-- **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
-  in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
+- **A body or list that is read late** can meet a tag that the file declares behind it, of the same kind or another. That one
+  isn't in scope (6.2.1p7), so a mention declares the function's own. `wf_tag_is_later` tells it from one in front, and
+  `wf_tag_seen_sid` does so for the four fast readers of `struct S`. A function that is queued or held
   back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes
-  stood in front of the tag. For the optimizer the names have the meanings from each function's place. A mention
-  of such a tag declares the function's own.
+  stood in front of the tag. For the optimizer the names have the meanings from each function's place.
+- **A struct's body that waits to be read** declares the tags that it mentions at once (`wf_declare_waiting_tag`), since they
+  are the file's from there on (6.7.2.3p8), and get their numbers in the text's order. A new tag in parentheses may be a
+  parameter list's, so such a body is read at once.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 
@@ -957,6 +992,16 @@ only then:
   `wf_scope_of_token_cold` says the same of their tokens: the depth of the braces that are blocks, and the `if`, `else`,
   `while`, `switch`, `do` or `for` that a header or an unbraced body belongs to (C17 6.8.4p3, 6.8.5p5). It reads backwards
   from the token to the end of the last statement. A parameter has the body's `{`, whose scope is the parameters' (6.2.1p4).
+- **Tags and enumerators end with their statement**, though it has no `}`. The first one that a header or an unbraced body
+  declares notes on `eng->statements` where that ends (`wf_enter_statement_cold`). Whatever reads the end of a statement asks
+  `wf_end_statements_cold`, if any tag is bound at all. Three places need care:
+  - Text that is read again takes the names of its first reading back, and `wf_drop_statements` the statement around it with
+    them, if they are why it was noted. Sanitizer builds check at every pop that no statement's marks are left over.
+  - The step of a `for` is lowered behind its body, which can end the statements around the `for`, too. An entry of its own
+    holds those back (`wf_hold_statements`). What the header of a `for` declares has the `for`'s own marks.
+    What the step declares is in scope in the body, too, so that is declared in front of it (`wf_declare_step`).
+  - The condition of a `do` ends behind its `;`, and its body in front of `while`.
+  - An `else` behind an `if` that is known not to hold needs a frame at `-O0` (`WF_CTRL_LAST_ELSE`), or nothing sees its end.
 - **Twice in one scope** may stand a typedef of the same type, unless its size varies, and what has linkage.
 - **buster-opt's reader** keeps the same log, and so finds the same. It has a table of the variables beside it, which an
   enumerator isn't in. A function whose enumerator hides a variable of an outer block takes `-O0`'s code, where it used to
@@ -966,7 +1011,9 @@ only then:
   alike.
 - **A parameter is in scope in the rest of its list** (C17 6.2.1p7): `int f(char x, __typeof__(x) y)`. The plain reader
   meets no use of a name. The other one binds what its parameter names (`wf_enter_params_cold`).
-- **A tag's body** notes its token at the tag's entry, since some constants are read twice.
+- **A tag's body** notes its token at the tag's entry, since some constants are read twice. A second body, or an enumerator's
+  second definition, is an error that stays (`wf_refuse_definition_cold`). The constant isn't read again then: the note would
+  say that this body is the one that was read.
 
 **Across scopes** (built) a block's `extern` object or function is noted in `eng->linked`, one entry for a name, with the
 composite type of all such declarations (`wf_note_linked_cold`).
@@ -1030,16 +1077,13 @@ column adds holds.
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | **built.** Random initializers that read random `const` objects agree with clang |
 | **C3** | The context table, and the proofs that typing asks for | the callers' own rules; `wf_eval_const_expr_named_cold` stays as the fast path | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | **built.** `(void *)(2 - 2)` is right through the old typer |
-| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold` | #6159 | the typer's fuzz finds 0 wrong |
+| **C4** | The typer merged into the walk | `wf_infer_expr_type_cold`'s own reader of operators, with its frames | #6159, #6967 | **built.** 100,000 random operands have clang's types, and what isn't evaluated has the messages of evaluated code |
 | **C5** | One initializer walk at `-O0`, as deep as braces and types go | the static, automatic and counting walks | #5607's braces at `-O0`; #6890; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | **built.** Their tests and `wf_gen`'s initializers are right |
 | **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078 at `-O2` | the IR is unchanged or explained |
 | **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
 
-**Order.** T1, T2, T4, T5, C1 to C3 and C5 are built. T3 and C4 follow side by side. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
+**Order.** T1 to T5 and C1 to C5 are built. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
 slice keeps, not into a new copy.
-
-**Before C4,** T2 evaluates the operand of `__typeof__` as `sizeof` does today: `wf_infer_expr_type_cold` finds the
-type, and `wf_lower_expr_slice_ex` makes the code if the size is variable. C4 replaces the first of the two.
 
 **Late readings** are the second slice of [the other design](wavefront-one-front-end.md#slices). It brings the
 positions and the four steps. T1 brings `wf_type_complete` and leaves `now` at "everything".

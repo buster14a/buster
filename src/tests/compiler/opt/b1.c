@@ -3048,6 +3048,289 @@ static bool b1_run_asm_effects(void)
     return ok;
 }
 
+typedef struct B1VolMemoCase
+{
+    const char* fn_name;
+    const char* want_accesses;
+    bool want_live_vol;
+} B1VolMemoCase;
+
+static bool b1_check_vol_memo_unit(const char* tag, const char* src, bool warm_reset,
+                                   const B1VolMemoCase* cases, uint32_t case_count)
+{
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    memset(&vscratch, 0, sizeof(vscratch));
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    if (!ok || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "FAIL [vol_memo:%s]: out of memory\n", tag);
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (warm_reset)
+        {
+            wf_engine_reset_warm(&b1_eng);
+            ok = wf_load_source_buf_into_slab(&b1_eng, tag, (const uint8_t*)src, (uint64_t)strlen(src)) &&
+                 wf_compile_memory(&b1_eng, false) && b1_build_unit(&b1_eng, &mod, &ssa, &st);
+        }
+        else
+        {
+            ok = b1_compile_and_build_mem(tag, src, &mod, &ssa, &st);
+        }
+        B2xCode code;
+        memset(&code, 0, sizeof(code));
+        ok = ok && st.refused_fns == 0u && wf_opt_verify_module(&vscratch, &mod).ok &&
+             wf_b2_soa_build_from_mod(&mod, &code.soa, UINT64_C(64) << 20);
+        code.soa_ok = ok;
+        ok = ok && wf_b2_work_init_ex(&code.work, UINT64_C(64) << 20, false);
+        code.work_ok = ok;
+        if (ok)
+        {
+            code.work.syms = mod.syms;
+        }
+        for (uint32_t i = 0u; ok && i < case_count; i += 1u)
+        {
+            const B1VolMemoCase* const c = &cases[i];
+            uint32_t fi = 0u;
+            char accesses[512] = "";
+            const bool built = b1_find_func_by_name(&mod, c->fn_name, &fi);
+            WfOptB2VerifyErr verr;
+            memset(&verr, 0, sizeof(verr));
+            verr.ok = true;
+            bool b2_ok = false;
+            uint32_t live_vol = 0u;
+            if (built)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                WfOptB2FuncOut out;
+                memset(&out, 0, sizeof(out));
+                b1_accesses(fn, accesses, sizeof(accesses));
+                const bool ran = wf_b2_soa_run_func(&code.work, &code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+                b2_ok = ran && wf_b2_verify_live_dce(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_match(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_ra(&vscratch, fn, fi, &out, &verr) && verr.ok;
+                for (uint32_t k = 0u; ran && k < fn->inst_count; k += 1u)
+                {
+                    const WfOptInst* const ins = &fn->insts[k];
+                    if ((ins->flags & BUSTER_WF_IR_F_VOLATILE) != 0u && out.live_bits != NULL &&
+                        wf_b2_bit_get(out.live_bits, k))
+                    {
+                        live_vol += 1u;
+                    }
+                }
+            }
+            const bool vol_ok = c->want_live_vol ? (live_vol > 0u) : (live_vol == 0u);
+            if (!built || !b2_ok || strcmp(accesses, c->want_accesses) != 0 || !vol_ok)
+            {
+                fprintf(stderr,
+                        "FAIL [vol_memo:%s] %s: built=%u b2=%u(%s:%s) accesses=`%s` (want `%s`) live_vol=%u (want %s)\n",
+                        tag, c->fn_name, (unsigned)built, (unsigned)b2_ok, verr.stage != NULL ? verr.stage : "-",
+                        verr.msg != NULL ? verr.msg : "-", accesses, c->want_accesses, live_vol,
+                        c->want_live_vol ? ">0" : "0");
+                ok = false;
+            }
+        }
+        b2x_free(&code);
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1f-volmemo: regression controls for module-scoped wf_b1_struct_has_volatile_cold memoization (#6523).
+// Covers nested arrays/records, repeated cached positive & negative answers across multiple functions, delayed/late
+// record definitions, function-local structs, bounded-walk conservative positives (depth>=8 and steps>=128), B2
+// volatile effect survival vs ordinary non-volatile lowering, and multi-TU batch sid reuse via wf_engine_reset_warm.
+static bool b1_run_volatile_struct_memo(void)
+{
+    static const char unit1_src[] =
+        "#define WF_M8(p) int p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7;\n"
+        "#define WF_M32(p) WF_M8(p##a) WF_M8(p##b) WF_M8(p##c) WF_M8(p##d)\n"
+        "struct MemoVolLeaf { int a; volatile int v; };\n"
+        "struct MemoVolArr { struct MemoVolLeaf items[2]; int tail; };\n"
+        "struct MemoPlainLeaf { int a; int v; };\n"
+        "struct MemoPlainArr { struct MemoPlainLeaf items[2]; int tail; };\n"
+        "struct MemoSmallArrVol { volatile short s[2]; int a; };\n"
+        "struct MemoSmallArrPlain { short s[2]; int a; };\n"
+        "struct MemoWideBound { WF_M32(a0) WF_M32(a1) WF_M32(a2) WF_M32(a3) int extra; };\n"
+        "struct MemoDeep0 { int x; };\n"
+        "struct MemoDeep1 { struct MemoDeep0 d; };\n"
+        "struct MemoDeep2 { struct MemoDeep1 d; };\n"
+        "struct MemoDeep3 { struct MemoDeep2 d; };\n"
+        "struct MemoDeep4 { struct MemoDeep3 d; };\n"
+        "struct MemoDeep5 { struct MemoDeep4 d; };\n"
+        "struct MemoDeep6 { struct MemoDeep5 d; };\n"
+        "struct MemoDeep7 { struct MemoDeep6 d; };\n"
+        "struct MemoDeep8 { struct MemoDeep7 d; };\n"
+        "struct MemoLateVol;\n"
+        "struct MemoLatePlain;\n"
+        "struct MemoPlain12 { int a; int b; int c; };\n"
+        "struct MemoVol12 { int a; volatile int b; int c; };\n"
+        "extern struct MemoVolLeaf ext_get_vol(void);\n"
+        "extern struct MemoPlainLeaf ext_get_plain(void);\n"
+        "extern struct MemoVol12 ext_get_vol12(void);\n"
+        "extern struct MemoPlain12 ext_get_plain12(void);\n"
+        "int vm_early_anchor(struct MemoLateVol* a, struct MemoLatePlain* b) { return a != 0 && b != 0; }\n"
+        "void vm_vol_arr_1(struct MemoVolArr* d, struct MemoVolArr* s) { *d = *s; }\n"
+        "void vm_vol_arr_2(struct MemoVolArr* d, struct MemoVolArr* s) { *d = *s; }\n"
+        "void vm_plain_arr_1(struct MemoPlainArr* d, struct MemoPlainArr* s) { *d = *s; }\n"
+        "void vm_plain_arr_2(struct MemoPlainArr* d, struct MemoPlainArr* s) { *d = *s; }\n"
+        "struct MemoVolLeaf vm_small_vol_ret_1(struct MemoVolLeaf* p) { return *p; }\n"
+        "struct MemoVolLeaf vm_small_vol_ret_2(struct MemoVolLeaf* p) { return *p; }\n"
+        "void vm_small_vol_store_1(struct MemoVolLeaf* p) { *p = ext_get_vol(); }\n"
+        "void vm_small_vol_store_2(struct MemoVolLeaf* p) { *p = ext_get_vol(); }\n"
+        "void vm_small_vol_discard_1(struct MemoVolLeaf* p) { struct MemoVolLeaf t = *p; (void)t; }\n"
+        "void vm_small_vol_discard_2(struct MemoVolLeaf* p) { struct MemoVolLeaf t = *p; (void)t; }\n"
+        "struct MemoPlainLeaf vm_small_plain_ret_1(struct MemoPlainLeaf* p) { return *p; }\n"
+        "struct MemoPlainLeaf vm_small_plain_ret_2(struct MemoPlainLeaf* p) { return *p; }\n"
+        "void vm_small_plain_store_1(struct MemoPlainLeaf* p) { *p = ext_get_plain(); }\n"
+        "void vm_small_plain_store_2(struct MemoPlainLeaf* p) { *p = ext_get_plain(); }\n"
+        "void vm_vol12_store_1(struct MemoVol12* p) { *p = ext_get_vol12(); }\n"
+        "void vm_vol12_store_2(struct MemoVol12* p) { *p = ext_get_vol12(); }\n"
+        "void vm_plain12_store_1(struct MemoPlain12* p) { *p = ext_get_plain12(); }\n"
+        "void vm_plain12_store_2(struct MemoPlain12* p) { *p = ext_get_plain12(); }\n"
+        "struct MemoSmallArrVol vm_arr_small_vol_1(struct MemoSmallArrVol* p) { return *p; }\n"
+        "struct MemoSmallArrVol vm_arr_small_vol_2(struct MemoSmallArrVol* p) { return *p; }\n"
+        "struct MemoSmallArrPlain vm_arr_small_plain_1(struct MemoSmallArrPlain* p) { return *p; }\n"
+        "struct MemoSmallArrPlain vm_arr_small_plain_2(struct MemoSmallArrPlain* p) { return *p; }\n"
+        "void vm_wide_bound_1(struct MemoWideBound* d, struct MemoWideBound* s) { *d = *s; }\n"
+        "void vm_wide_bound_2(struct MemoWideBound* d, struct MemoWideBound* s) { *d = *s; }\n"
+        "void vm_deep_bound_1(struct MemoDeep8* d, struct MemoDeep8* s) { *d = *s; }\n"
+        "void vm_deep_bound_2(struct MemoDeep8* d, struct MemoDeep8* s) { *d = *s; }\n"
+        "void vm_local_vol(void* d, void* s) { struct LV { int a; volatile int v; int b[4]; }; *(struct LV*)d = *(struct LV*)s; }\n"
+        "void vm_local_plain(void* d, void* s) { struct LP { int a; int v; int b[4]; }; *(struct LP*)d = *(struct LP*)s; }\n"
+        "struct MemoLateVol { int a; volatile int v; int pad[4]; };\n"
+        "struct MemoLatePlain { int a; int v; int pad[4]; };\n"
+        "struct MemoLateNestVol { struct MemoLateVol arr[2]; int z; };\n"
+        "struct MemoLateNestPlain { struct MemoLatePlain arr[2]; int z; };\n"
+        "void vm_late_vol_1(struct MemoLateVol* d, struct MemoLateVol* s) { *d = *s; }\n"
+        "void vm_late_vol_2(struct MemoLateVol* d, struct MemoLateVol* s) { *d = *s; }\n"
+        "void vm_late_plain_1(struct MemoLatePlain* d, struct MemoLatePlain* s) { *d = *s; }\n"
+        "void vm_late_plain_2(struct MemoLatePlain* d, struct MemoLatePlain* s) { *d = *s; }\n"
+        "void vm_late_nest_vol_1(struct MemoLateNestVol* d, struct MemoLateNestVol* s) { *d = *s; }\n"
+        "void vm_late_nest_vol_2(struct MemoLateNestVol* d, struct MemoLateNestVol* s) { *d = *s; }\n"
+        "void vm_late_nest_plain_1(struct MemoLateNestPlain* d, struct MemoLateNestPlain* s) { *d = *s; }\n"
+        "void vm_late_nest_plain_2(struct MemoLateNestPlain* d, struct MemoLateNestPlain* s) { *d = *s; }\n";
+    static const B1VolMemoCase unit1_cases[] = {
+        { "vm_vol_arr_1", "memcpy volatile", true },
+        { "vm_vol_arr_2", "memcpy volatile", true },
+        { "vm_plain_arr_1", "memcpy", false },
+        { "vm_plain_arr_2", "memcpy", false },
+        { "vm_small_vol_ret_1", "agg.load volatile", true },
+        { "vm_small_vol_ret_2", "agg.load volatile", true },
+        { "vm_small_vol_store_1", "agg.store volatile", true },
+        { "vm_small_vol_store_2", "agg.store volatile", true },
+        { "vm_small_vol_discard_1", "memcpy volatile", true },
+        { "vm_small_vol_discard_2", "memcpy volatile", true },
+        { "vm_small_plain_ret_1", "agg.load", false },
+        { "vm_small_plain_ret_2", "agg.load", false },
+        { "vm_small_plain_store_1", "store i64", false },
+        { "vm_small_plain_store_2", "store i64", false },
+        { "vm_vol12_store_1", "agg.store volatile", true },
+        { "vm_vol12_store_2", "agg.store volatile", true },
+        { "vm_plain12_store_1", "store i64, store i32", false },
+        { "vm_plain12_store_2", "store i64, store i32", false },
+        { "vm_arr_small_vol_1", "agg.load volatile", true },
+        { "vm_arr_small_vol_2", "agg.load volatile", true },
+        { "vm_arr_small_plain_1", "agg.load", false },
+        { "vm_arr_small_plain_2", "agg.load", false },
+        { "vm_wide_bound_1", "memcpy volatile", true },
+        { "vm_wide_bound_2", "memcpy volatile", true },
+        { "vm_deep_bound_1", "memcpy volatile", true },
+        { "vm_deep_bound_2", "memcpy volatile", true },
+        { "vm_local_vol", "memcpy volatile", true },
+        { "vm_local_plain", "memcpy", false },
+        { "vm_late_vol_1", "memcpy volatile", true },
+        { "vm_late_vol_2", "memcpy volatile", true },
+        { "vm_late_plain_1", "memcpy", false },
+        { "vm_late_plain_2", "memcpy", false },
+        { "vm_late_nest_vol_1", "memcpy volatile", true },
+        { "vm_late_nest_vol_2", "memcpy volatile", true },
+        { "vm_late_nest_plain_1", "memcpy", false },
+        { "vm_late_nest_plain_2", "memcpy", false },
+    };
+
+    // Multi-TU batch controls reusing the SAME WfEngine + WfOptCtx via wf_engine_reset_warm so sid=1..4 repeat
+    // with inverted volatility across consecutive translation units.
+    static const char batch_tu_a[] =
+        "struct S0 { int a; volatile int v; };\n"
+        "struct S1 { int a; int v; };\n"
+        "struct S2 { struct S0 arr[2]; int z; };\n"
+        "struct S3 { struct S1 arr[2]; int z; };\n"
+        "struct S0 b_s0_1(struct S0* p) { return *p; }\n"
+        "struct S0 b_s0_2(struct S0* p) { return *p; }\n"
+        "struct S1 b_s1_1(struct S1* p) { return *p; }\n"
+        "struct S1 b_s1_2(struct S1* p) { return *p; }\n"
+        "void b_s2_1(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s2_2(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s3_1(struct S3* d, struct S3* s) { *d = *s; }\n"
+        "void b_s3_2(struct S3* d, struct S3* s) { *d = *s; }\n";
+    static const B1VolMemoCase batch_a_cases[] = {
+        { "b_s0_1", "agg.load volatile", true },
+        { "b_s0_2", "agg.load volatile", true },
+        { "b_s1_1", "agg.load", false },
+        { "b_s1_2", "agg.load", false },
+        { "b_s2_1", "memcpy volatile", true },
+        { "b_s2_2", "memcpy volatile", true },
+        { "b_s3_1", "memcpy", false },
+        { "b_s3_2", "memcpy", false },
+    };
+    static const char batch_tu_b[] =
+        "struct S0 { int a; int v; };\n"
+        "struct S1 { int a; volatile int v; };\n"
+        "struct S2 { struct S0 arr[2]; int z; };\n"
+        "struct S3 { struct S1 arr[2]; int z; };\n"
+        "struct S0 b_s0_1(struct S0* p) { return *p; }\n"
+        "struct S0 b_s0_2(struct S0* p) { return *p; }\n"
+        "struct S1 b_s1_1(struct S1* p) { return *p; }\n"
+        "struct S1 b_s1_2(struct S1* p) { return *p; }\n"
+        "void b_s2_1(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s2_2(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s3_1(struct S3* d, struct S3* s) { *d = *s; }\n"
+        "void b_s3_2(struct S3* d, struct S3* s) { *d = *s; }\n";
+    static const B1VolMemoCase batch_b_cases[] = {
+        { "b_s0_1", "agg.load", false },
+        { "b_s0_2", "agg.load", false },
+        { "b_s1_1", "agg.load volatile", true },
+        { "b_s1_2", "agg.load volatile", true },
+        { "b_s2_1", "memcpy", false },
+        { "b_s2_2", "memcpy", false },
+        { "b_s3_1", "memcpy volatile", true },
+        { "b_s3_2", "memcpy volatile", true },
+    };
+
+    bool ok = b1_check_vol_memo_unit("unit1", unit1_src, false, unit1_cases,
+                                     (uint32_t)(sizeof(unit1_cases) / sizeof(unit1_cases[0])));
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_a", batch_tu_a, true, batch_a_cases,
+                                    (uint32_t)(sizeof(batch_a_cases) / sizeof(batch_a_cases[0])));
+    }
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_b", batch_tu_b, true, batch_b_cases,
+                                    (uint32_t)(sizeof(batch_b_cases) / sizeof(batch_b_cases[0])));
+    }
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_a2", batch_tu_a, true, batch_a_cases,
+                                    (uint32_t)(sizeof(batch_a_cases) / sizeof(batch_a_cases[0])));
+    }
+    if (ok)
+    {
+        printf("[vol_memo] PASS (%u single-TU + 24 warm-reset batch functions across nested/late/bounded/flipped sids)\n",
+               (unsigned)(sizeof(unit1_cases) / sizeof(unit1_cases[0])));
+    }
+    return ok;
+}
+
+
 // The records of b1_run_bit_fields: what is around a field `f` of WIDTH bits, behind LEAD bits of the same type. An even number of
 // those has no name, and an odd WIDTH makes `f` signed, whatever the bits before it are.
 typedef enum B1FieldShape : uint32_t
@@ -5718,6 +6001,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_asm_effects())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_volatile_struct_memo())
         {
             all_ok = false;
         }

@@ -14,6 +14,10 @@
 BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, uint32_t ae, uint8_t reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
+static inline __attribute__((always_inline)) bool wf_convert_arg_invalid(WfEngine* eng, uint32_t dst, WfVal v);
+static inline void wf_convert_string_arg(WfEngine* eng, uint32_t dst, uint32_t p);
+static inline __attribute__((always_inline)) void wf_check_open_arg(WfEngine* eng, uint32_t src);
+BUSTER_WF_PRESERVE_COLD_OZ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
@@ -356,6 +360,59 @@ static inline bool wf_si_is_double1(const WfStructInfo* si)
     return si->is_vector && si->size == 8u && wf_ty_is_f64(si->vec_elem_ty);
 }
 
+typedef struct WfAbiFrame WfAbiFrame;
+struct WfAbiFrame
+{
+    uint32_t id;
+    uint32_t idx;
+    uint32_t off;
+    bool is_arr;
+};
+
+BUSTER_WF_COLD_END
+static bool wf_abi_grow_stack_cold(
+    WfEngine* eng, WfAbiFrame** stk_io, const WfAbiFrame* inline_buf, uint32_t* cap_io, uint32_t sp, size_t* bytes_io)
+{
+    const uint32_t new_cap = *cap_io < 128u ? 256u : (*cap_io * 2u);
+    const size_t new_bytes = (size_t)new_cap * sizeof(WfAbiFrame);
+    void* const m = mmap(NULL, new_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool ok = m != MAP_FAILED;
+    if (ok)
+    {
+        memcpy(m, *stk_io, (size_t)sp * sizeof(WfAbiFrame));
+        if (*stk_io != inline_buf)
+        {
+            (void)munmap(*stk_io, *bytes_io);
+        }
+        *stk_io = (WfAbiFrame*)m;
+        *cap_io = new_cap;
+        *bytes_io = new_bytes;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV ABI classification");
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD_END
+static uint32_t* wf_abi_alloc_seen_cold(WfEngine* eng, size_t* bytes_io)
+{
+    const size_t bytes = ((size_t)eng->struct_count + 1u) * sizeof(uint32_t);
+    void* const m = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint32_t* out = NULL;
+    if (m != MAP_FAILED)
+    {
+        *bytes_io = bytes;
+        out = (uint32_t*)m;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV ABI classification");
+    }
+    return out;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
 {
@@ -373,26 +430,29 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
             }
             else
             {
+                const bool top_atomic = wf_si_is_atomic(&si0) && si0.first_field == 0u;
+                const uint32_t eff_sid = top_atomic ? ((si0.vec_elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) : sid;
+                const WfStructInfo si_eff = top_atomic && eff_sid != 0u && eff_sid <= eng->struct_count ? eng->structs[eff_sid] : si0;
                 uint8_t cls;
-                if (si0.is_vector)
+                if (si_eff.is_vector)
                 {
-                    if (si0.size == 16u)
+                    if (si_eff.size == 16u)
                     {
                         cls = WF_SYSV_VEC16;
                     }
-                    else if (si0.size == 8u)
+                    else if (si_eff.size == 8u)
                     {
-                        cls = wf_si_is_double1(&si0) ? WF_SYSV_DOUBLE1 : WF_SYSV_SSE;
+                        cls = wf_si_is_double1(&si_eff) ? WF_SYSV_DOUBLE1 : WF_SYSV_SSE;
                     }
-                    else if (si0.size == 0u)
+                    else if (si_eff.size == 0u)
                     {
                         cls = WF_SYSV_EMPTY;
                     }
-                    else if (si0.size > 16u)
+                    else if (si_eff.size > 16u)
                     {
 #if BUSTER_WF_OPT
                         bool in_array = false;
-                        cls = (uint8_t)wf_opt_wide_class_cold(eng, sid, &in_array);
+                        cls = (uint8_t)wf_opt_wide_class_cold(eng, eff_sid, &in_array);
 #else
                         cls = WF_SYSV_MEMORY;
 #endif
@@ -402,11 +462,11 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         cls = WF_SYSV_INT;
                     }
                 }
-                else if (wf_si_is_complex(&si0))
+                else if (wf_si_is_complex(&si_eff))
                 {
                     // float _Complex packs into one SSE eightbyte, double _Complex takes two; long double _Complex
                     // is COMPLEX_X87: in memory as an argument, in st(0) and st(1) as a return value (#5562).
-                    cls = si0.size == 8u ? WF_SYSV_SSE : (si0.size == 16u ? WF_SYSV_SSE_SSE : WF_SYSV_X87_PAIR);
+                    cls = si_eff.size == 8u ? WF_SYSV_SSE : (si_eff.size == 16u ? WF_SYSV_SSE_SSE : WF_SYSV_X87_PAIR);
                 }
                 else if (si0.size == 0u)
                 {
@@ -428,15 +488,14 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         0u,
                         0u,
                     };
-                    typedef struct WfAbiFrame WfAbiFrame;
-                    struct WfAbiFrame
-                    {
-                        uint32_t id;
-                        uint32_t idx;
-                        uint32_t off;
-                        bool is_arr;
-                    };
-                    WfAbiFrame stk[32];
+                    WfAbiFrame stk_buf[32];
+                    WfAbiFrame* stk = stk_buf;
+                    uint32_t stk_cap = 32u;
+                    size_t stk_bytes = 0u;
+                    uint32_t* seen = NULL;
+                    size_t seen_bytes = 0u;
+                    uint32_t seen_limit = 0u;
+                    uint32_t steps = 0u;
                     uint32_t sp = 0u;
                     if (si0.first_field != 0u)
                     {
@@ -449,6 +508,17 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                     }
                     while (sp > 0u && eb[0] != 6u)
                     {
+                        steps += 1u;
+                        if (BUSTER_UNLIKELY(steps == 64u && seen == NULL))
+                        {
+                            seen_limit = eng->struct_count;
+                            seen = wf_abi_alloc_seen_cold(eng, &seen_bytes);
+                            if (seen == NULL)
+                            {
+                                eb[0] = 6u;
+                                break;
+                            }
+                        }
                         WfAbiFrame* const fr = &stk[sp - 1u];
                         bool have_item = false;
                         uint32_t item_ty = 0u;
@@ -456,7 +526,8 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         if (fr->is_arr)
                         {
                             const WfArrayInfo ai = eng->arr_info[fr->id];
-                            if (fr->idx >= ai.elem_count)
+                            const uint32_t count = ai.elem_stride == 0u && ai.elem_count > 1u ? 1u : ai.elem_count;
+                            if (fr->idx >= count)
                             {
                                 sp -= 1u;
                             }
@@ -518,21 +589,31 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                 if (aid != 0u && aid <= eng->arr_count)
                                 {
                                     const WfArrayInfo ai = eng->arr_info[aid];
-                                    if (ai.elem_count != 0u)
+                                    if (ai.elem_count == 0u)
                                     {
-                                        if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u || sp >= 32u)
+                                        const uint32_t nat_al = wf_type_align(eng, item_ty);
+                                        if (nat_al > 1u && (item_off & (nat_al - 1u)) != 0u)
                                         {
                                             eb[0] = 6u;
                                         }
-                                        else
-                                        {
-                                            stk[sp++] = (WfAbiFrame){
-                                                .id = aid,
-                                                .idx = 0u,
-                                                .off = item_off,
-                                                .is_arr = true,
-                                            };
-                                        }
+                                    }
+                                    else if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u)
+                                    {
+                                        eb[0] = 6u;
+                                    }
+                                    else if (BUSTER_UNLIKELY(sp >= stk_cap) &&
+                                             !wf_abi_grow_stack_cold(eng, &stk, stk_buf, &stk_cap, sp, &stk_bytes))
+                                    {
+                                        eb[0] = 6u;
+                                    }
+                                    else
+                                    {
+                                        stk[sp++] = (WfAbiFrame){
+                                            .id = aid,
+                                            .idx = 0u,
+                                            .off = item_off,
+                                            .is_arr = true,
+                                        };
                                     }
                                 }
                             }
@@ -546,52 +627,82 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                 else
                                 {
                                     wf_ensure_struct_parsed(eng, nsid);
-                                    const WfStructInfo nsi = eng->structs[nsid];
+                                    WfStructInfo nsi = eng->structs[nsid];
                                     if ((nsi.complete & 1u) == 0u || nsi.size > 16u || item_off + nsi.size > 16u)
                                     {
                                         eb[0] = 6u;
                                     }
-                                    else if (nsi.is_vector)
+                                    else
                                     {
-                                        const uint32_t nat_al = nsi.size > 0u ? nsi.size : 1u;
-                                        if ((item_off & (nat_al - 1u)) != 0u || wf_si_is_double1(&nsi))
+                                        if (wf_si_is_atomic(&nsi) && nsi.first_field == 0u)
                                         {
-                                            eb[0] = 6u;
+                                            const uint32_t usid = (nsi.vec_elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                                            if (usid != 0u && usid <= eng->struct_count)
+                                            {
+                                                nsi = eng->structs[usid];
+                                            }
                                         }
-                                        else if (nsi.size == 16u)
+                                        if (nsi.is_vector)
                                         {
-                                            eb[0] = wf_sysv_merge_eb(eb[0], 1u);
-                                            eb[1] = wf_sysv_merge_eb(eb[1], 2u);
+                                            const uint32_t nat_al = nsi.size > 0u ? nsi.size : 1u;
+                                            if ((item_off & (nat_al - 1u)) != 0u || wf_si_is_double1(&nsi))
+                                            {
+                                                eb[0] = 6u;
+                                            }
+                                            else if (nsi.size == 16u)
+                                            {
+                                                eb[0] = wf_sysv_merge_eb(eb[0], 1u);
+                                                eb[1] = wf_sysv_merge_eb(eb[1], 2u);
+                                            }
+                                            else if (nsi.size == 8u)
+                                            {
+                                                eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
+                                            }
+                                            else if (nsi.size > 0u)
+                                            {
+                                                eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 3u);
+                                            }
                                         }
-                                        else if (nsi.size == 8u)
+                                        else if (wf_si_is_complex(&nsi))
                                         {
-                                            eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
+                                            // Both parts are SSE; an unaligned complex field puts the struct in memory (#6955).
+                                            const uint32_t nat_al = nsi.align > 0u ? nsi.align : 1u;
+                                            if ((item_off & (nat_al - 1u)) != 0u)
+                                            {
+                                                eb[0] = 6u;
+                                            }
+                                            else
+                                            {
+                                                eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
+                                                eb[(item_off + nsi.size - 1u) >> 3] = wf_sysv_merge_eb(eb[(item_off + nsi.size - 1u) >> 3], 1u);
+                                            }
                                         }
-                                        else if (nsi.size > 0u)
+                                        else if (nsi.first_field != 0u)
                                         {
-                                            eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 3u);
-                                        }
-                                    }
-                                    else if (wf_si_is_complex(&nsi))
-                                    {
-                                        // Both parts are SSE; the eightbytes they touch take the class (#5562).
-                                        eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
-                                        eb[(item_off + nsi.size - 1u) >> 3] = wf_sysv_merge_eb(eb[(item_off + nsi.size - 1u) >> 3], 1u);
-                                    }
-                                    else if (nsi.size > 0u && nsi.first_field != 0u)
-                                    {
-                                        if (sp >= 32u)
-                                        {
-                                            eb[0] = 6u;
-                                        }
-                                        else
-                                        {
-                                            stk[sp++] = (WfAbiFrame){
-                                                .id = nsid,
-                                                .idx = nsi.first_field,
-                                                .off = item_off,
-                                                .is_arr = false,
-                                            };
+                                            bool visit = true;
+                                            if (BUSTER_UNLIKELY(seen != NULL) && nsid <= seen_limit && item_off <= 16u)
+                                            {
+                                                const uint32_t bit = UINT32_C(1) << item_off;
+                                                visit = (seen[nsid] & bit) == 0u;
+                                                seen[nsid] |= bit;
+                                            }
+                                            if (visit)
+                                            {
+                                                if (BUSTER_UNLIKELY(sp >= stk_cap) &&
+                                                    !wf_abi_grow_stack_cold(eng, &stk, stk_buf, &stk_cap, sp, &stk_bytes))
+                                                {
+                                                    eb[0] = 6u;
+                                                }
+                                                else
+                                                {
+                                                    stk[sp++] = (WfAbiFrame){
+                                                        .id = nsid,
+                                                        .idx = nsi.first_field,
+                                                        .off = item_off,
+                                                        .is_arr = false,
+                                                    };
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -653,6 +764,15 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         }
                     }
 
+                    if (BUSTER_UNLIKELY(stk != stk_buf))
+                    {
+                        (void)munmap(stk, stk_bytes);
+                    }
+                    if (BUSTER_UNLIKELY(seen != NULL))
+                    {
+                        (void)munmap(seen, seen_bytes);
+                    }
+
                     if (eb[0] == 6u || eb[1] == 6u)
                     {
                         cls = WF_SYSV_MEMORY;
@@ -704,8 +824,11 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         cls = map[(eb[0] << 2) | eb[1]];
                     }
                 }
-                WfStructInfo* const si_out = &eng->structs[sid];
-                si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
+                if (BUSTER_LIKELY(!eng->failed)) // without memory for the walk it has no class
+                {
+                    WfStructInfo* const si_out = &eng->structs[sid];
+                    si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
+                }
                 result = cls;
             }
         }
@@ -1620,6 +1743,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
 
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_END_COLD_OZ static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty);
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
 BUSTER_WF_PRESERVE_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
@@ -3172,6 +3296,19 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
     return result;
 }
 
+// The conversion of SRC without a cast, where SRC or DST_TY is a vector: only one vector becomes another, of its size.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfVal wf_emit_vec_convert_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+{
+    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t other = wf_ty_is_vector(eng, src_ty) ? dst_ty : src_ty;
+    if (wf_ty_is_vec_cast_int(other) && wf_type_byte_size(eng, src_ty) == wf_type_byte_size(eng, dst_ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_VEC_IMPLICIT_ERROR);
+    }
+    return wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+}
+
 // General C17 value conversion (loads value into dst_reg if needed and applies exact cast semantics).
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
@@ -3197,7 +3334,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         {
             if (wf_ty_is_vector(eng, dst_ty))
             {
-                result = wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+                result = wf_emit_vec_convert_cold(eng, src, dst_ty, dst_reg);
             }
             else if (wf_ty_is_complex(eng, dst_ty))
             {
@@ -3214,7 +3351,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         }
         else if (wf_ty_is_vector(eng, src_ty))
         {
-            result = wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+            result = wf_emit_vec_convert_cold(eng, src, dst_ty, dst_reg);
         }
         else if (BUSTER_UNLIKELY((((src_ty & BUSTER_WF_TY_PTR_MASK) == 0u && (src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) ||
                                   (((src_ty | dst_ty) & BUSTER_WF_TY_FLOAT) != 0u && ((src_ty | dst_ty) & BUSTER_WF_TY_PTR_MASK) != 0u)) &&
@@ -3247,6 +3384,15 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         wf_const_val_record_cast_cold(eng, result, dst_ty, src_c);
     }
     return result;
+}
+
+// `(DST_TY)SRC` as it is written: a vector may become an integer of its size, and the other way round.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+{
+    const bool to_void = (dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+    const bool vector = !to_void && (wf_ty_is_vector(eng, dst_ty) || wf_ty_is_vector(eng, wf_ty_strip_bitfield(wf_val_type(src))));
+    return vector ? wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg) : wf_emit_cast_cold(eng, src, dst_ty, dst_reg);
 }
 
 // Ordinary __builtin_signbit/__builtin_signbitf/__builtin_signbitl (#5565): convert the argument to the builtin's
@@ -3437,7 +3583,7 @@ static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
     uint32_t result = 0u;
     if (av > 4096)
     {
-        wf_fail_cold(eng, "requested alignment above 4096 is not supported");
+        wf_fail_limit_cold(eng, "requested alignment above 4096 is not supported");
     }
     else if (av != 0)
     {
@@ -3910,18 +4056,6 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         // Inside `__attribute__((`, which stands by itself in a declaration and not in a parameter's or a member's.
         wf_note_noreturn(eng, args - 1u, 2u);
     }
-    else if (kind == WF_ATTR_VECTOR_SIZE)
-    {
-        if (has_args)
-        {
-            uint32_t vp = args;
-            const int64_t vs = wf_const_count_cold(eng, args, args_end, WF_CONTEXT_VECTOR_SIZE, &vp);
-            if (vs > 0 && vs <= 64)
-            {
-                eng->decl_vec_size = (uint32_t)vs;
-            }
-        }
-    }
     else if (kind == WF_ATTR_CONSTRUCTOR || kind == WF_ATTR_DESTRUCTOR)
     {
         const bool is_ctor = kind == WF_ATTR_CONSTRUCTOR;
@@ -4082,13 +4216,101 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
              kind == WF_ATTR_PRESERVE_NONE || kind == WF_ATTR_EXT_VECTOR_TYPE ||
              kind == WF_ATTR_ADDRESS_SPACE)
     {
+        const bool was_failed = eng->failed;
         wf_attr_refuse_cold(eng, name, len, " attribute is not supported");
+        eng->fail_limit = eng->fail_limit || (eng->failed && !was_failed);
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
-static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
+// The one of the sizes a and b that isn't 0, which two vector_size attributes of one type asked for: a vector's lanes are never vectors.
+BUSTER_WF_COLD_END
+static uint32_t wf_vector_size_join_cold(WfEngine* eng, uint32_t a, uint32_t b)
 {
+    if (a != 0u && b != 0u)
+    {
+        wf_fail_cold(eng, "the vector_size attribute applied to a vector");
+    }
+    return a != 0u ? a : b;
+}
+
+// The bytes that a vector_size attribute with the arguments [args, args_end) asks for, or 0 with the unit failed. BEFORE is what an
+// earlier one in the same list asked for.
+BUSTER_WF_COLD_END
+static uint32_t wf_attr_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint32_t before)
+{
+    uint32_t next = args;
+    const WfConst asked = args < args_end ? wf_const_int_cold(eng, args, args_end, WF_CONTEXT_VECTOR_SIZE, &next) : wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
+    const bool constant = wf_const_is_integer(&asked) && next == args_end;
+    const char* const wrong = args == args_end     ? "the vector_size attribute takes one argument, the vector's size in bytes"
+                              : !constant          ? "the vector_size attribute's argument is not an integer constant"
+                              : asked.integer <= 0 ? "the size of a vector is not positive"
+                                                   : NULL;
+    const bool large = wrong == NULL && asked.integer > (__int128)BUSTER_WF_MAX_VECTOR;
+    if (wrong != NULL)
+    {
+        wf_fail_cold(eng, wrong);
+    }
+    else if (large)
+    {
+        wf_fail_limit_cold(eng, "a vector of more than 4096 bytes is not supported");
+    }
+    return wf_vector_size_join_cold(eng, before, wrong == NULL && !large ? (uint32_t)asked.integer : 0u);
+}
+
+// The same for wf_read_attr_cold: OUT gets the size, unless its caller takes none.
+BUSTER_WF_COLD_END
+static void wf_take_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args_end, WfAttrOut* out)
+{
+    if (out == NULL || out->vector == BUSTER_WF_NO_VECTOR)
+    {
+        wf_fail_limit_cold(eng, "the vector_size attribute is not supported here");
+    }
+    else
+    {
+        out->vector = wf_attr_vector_size_cold(eng, args, args_end, out->vector);
+    }
+}
+
+// The vector of BYTES bytes whose lanes are T, or T with the unit failed (#5573). A lane is an integer other than _Bool or a real floating
+// value; an enumerated type is its integer type, as gcc has it. The number of lanes is a power of two, which gcc asks for too. clang
+// takes any number of them and rounds the size up.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
+{
+    const bool lane = (wf_type_is_int(t) || wf_type_is_real(t)) && !wf_ty_is_bool(t.word) && !wf_ty_is_atomic(t.word);
+    const uint32_t size = lane ? wf_type_byte_size(eng, t.word) : bytes;
+    WfType result = t;
+    const char* const no_lane = "the vector_size attribute applies only to an integer type other than _Bool and to a real floating type";
+    if (!lane && wf_ty_is_atomic(t.word))
+    {
+        wf_fail_limit_cold(eng, no_lane); // clang has vectors of _Atomic lanes
+    }
+    else if (!lane)
+    {
+        wf_fail_cold(eng, no_lane);
+    }
+    else if (bytes % size != 0u)
+    {
+        wf_fail_cold(eng, "the size of a vector is not a multiple of its elements' size");
+    }
+    else if (((bytes / size) & (bytes / size - 1u)) != 0u)
+    {
+        wf_fail_limit_cold(eng, "a vector whose number of elements is not a power of 2 is not supported");
+    }
+    else
+    {
+        result = wf_type_make(wf_make_vector_type_cold(eng, t.word, bytes, 0u), wf_type_lane_code(eng, t));
+    }
+    return result;
+}
+
+// Reads the attributes and `_Alignas` specifiers at *pos_io. OUT, which may be NULL, gets the largest alignment that they ask for and the bytes
+// of a vector_size. That one makes another type of what is declared, so only who reads a type takes it: without OUT, or with
+// BUSTER_WF_NO_VECTOR in it, it is refused. The headers' attributes come here, so all that is rare stays behind that one pointer.
+BUSTER_WF_PRESERVE_COLD
+static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+{
+    uint32_t* const out_align = out != NULL ? &out->align : NULL;
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const pdepths = tile->paren_depth;
@@ -4141,7 +4363,14 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                     args = q + 2u;
                                     args_end = wf_find_rparen_depth(tile->kind, pdepths, args, p, pdepths[q + 1u]);
                                 }
-                                wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
+                                if (kind == WF_ATTR_VECTOR_SIZE)
+                                {
+                                    wf_take_vector_size_cold(eng, args, args_end, out);
+                                }
+                                else
+                                {
+                                    wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
+                                }
                             }
                         }
                     }
@@ -4184,6 +4413,15 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     wf_census_skip(eng, WF_CSKIP_ATTR_TOK, p - skip_s);
 #endif
     *pos_io = p;
+}
+
+// Reads the attributes at *pos_io, which stand behind the type T or the declarator that made it, and returns what they make of T.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType t)
+{
+    WfAttrOut out = { 0 };
+    wf_read_attr_cold(eng, pos_io, limit, &out);
+    return BUSTER_UNLIKELY(out.vector != 0u) ? wf_type_vector_cold(eng, t, out.vector) : t;
 }
 
 // Where the pool has the LEN bytes at NAME from here on, as the name of a symbol, or 0 with the unit failed.
@@ -4872,18 +5110,40 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, WfWalk walk, WfType* out)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    uint32_t p = *pos_io;
+    const uint32_t at = *pos_io;
+    uint32_t p = at;
+    // Read only for the type, it is a question that can be asked again (wf_type_asked). In a parameter list a size means something else.
+    const bool asks = walk.mode == WF_WALK_TYPE && !walk.in_list && !walk.fixed;
+    const WfTypeAnswer* const known = asks ? wf_type_asked(eng, at, BUSTER_WF_ASKS_NAME, end) : NULL;
     WfType type;
-    const bool result = wf_read_specs(eng, &p, end, WF_SPEC_IN_TYPE_NAME, walk, &type) != 0u;
-    if (result)
+    bool result = true;
+    if (BUSTER_UNLIKELY(known != NULL))
     {
-        if (p < end && kinds[p] != WF_TOK_RPAREN)
+        memcpy(&type, known->record, sizeof(type));
+        p = known->next;
+    }
+    else
+    {
+        WfTypeQuestion question = { 0 };
+        if (asks)
+        {
+            question = wf_type_question_begin(eng, at, BUSTER_WF_ASKS_NAME, end);
+        }
+        result = wf_read_specs(eng, &p, end, WF_SPEC_IN_TYPE_NAME, walk, &type) != 0u;
+        if (result && p < end && kinds[p] != WF_TOK_RPAREN)
         {
             WfDeclItem item;
             p = wf_parse_decl_item_cold(eng, p, end, type, WF_DECL_MODE_TYPE_NAME, walk, &item);
             wf_expect(eng, item.ok, p);
             type = item.ok ? wf_decl_item_type(eng, &item, end) : type;
         }
+        if (asks)
+        {
+            wf_type_question_end(eng, &question, result, p, &type, sizeof(type));
+        }
+    }
+    if (result)
+    {
         *out = type;
         *pos_io = p;
     }
@@ -5245,6 +5505,44 @@ static bool wf_fn_has_prototype_cold(const WfEngine* eng, uint32_t id)
     return wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? eng->lazy_protos[waits].tok_len != 0u : !wf_bind_fn_is_open(eng, b));
 }
 
+// The function ID has no prototype so far, and the declaration that is being read gives it one. The functions that call it and are queued
+// are lowered first. Those that are held back are read later, with the type that it had where they stand:
+// `int h(); static inline int f(void) { return h(1, 2); } int h(int);`.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_note_prototype_cold(WfEngine* eng, uint32_t id)
+{
+    if (!wf_fn_has_prototype_cold(eng, id))
+    {
+        if (eng->qfn_count != 0u)
+        {
+            wf_flush_queued_fns(eng);
+        }
+        if (eng->inl_def_count != 0u)
+        {
+            wf_materialize_fn_proto_cold(eng, id);
+            WfBind before = eng->binds[id];
+            const uint32_t sig = wf_bind_fn_sig(before);
+            if (eng->fn_sig_count + 1u >= eng->fn_sig_cap)
+            {
+                (void)wf_grow_fn_sigs_cold(eng);
+            }
+            if (sig != BUSTER_WF_FUNC_OPEN_SIG && eng->fn_sig_count + 1u < eng->fn_sig_cap)
+            {
+                // The prototype takes the function's own signature.
+                eng->fn_sig_count += 1u;
+                eng->fn_sigs[eng->fn_sig_count] = eng->fn_sigs[sig];
+                before = wf_bind_fn_with_sig(before, eng->fn_sig_count);
+            }
+            else if (sig != BUSTER_WF_FUNC_OPEN_SIG)
+            {
+                wf_fail_cold(eng, "function signature table capacity exceeded");
+            }
+            const WfType same = wf_type_make(wf_val_type(before), wf_ident_code(eng, id));
+            wf_log_redeclared_cold(eng, id, before, same, same, wf_object_align_code(eng, id));
+        }
+    }
+}
+
 // The type of a pointer to the function ID with binding BIND. A caller may have read the function's stored prototype since it read BIND, for a check of its
 // types, so the binding that the function has now is the one that counts. A builtin of the library has none.
 BUSTER_WF_PRESERVE_COLD
@@ -5273,6 +5571,22 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
         result = wf_ty_fnptr_sig_cold(eng, ret_ty, wf_bind_fn_sig(b));
     }
     return result;
+}
+
+// The type of the function id as a value that goes to the type TO. That is TO itself, without another type being made, for the pointers in
+// most tables of functions.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_fnptr_for_cold(WfEngine* eng, uint32_t id, uint32_t to)
+{
+    if (eng->fn_proto_idx[id] != 0u)
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+    }
+    const WfBind b = eng->binds[id];
+    const bool plain = wf_ty_is_callable(to) && wf_bind_fn_has_plain_sig(b);
+    return plain && wf_fnptr_desc_match_params(eng, (to & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT, wf_val_type(b), eng->fn_sig_ext_words + wf_bind_fn_plain_off(b), wf_bind_fn_plain_nparams(b), false, false)
+               ? to
+               : wf_ty_fnptr_fn_bind_cold(eng, id, b);
 }
 
 // Whether [s, e) is an integer constant expression, and its value. Nothing in it fails the unit.
@@ -8243,7 +8557,18 @@ static bool wf_eval_named_builtin_cold(
         {
             uint32_t s = 0u;
             uint32_t e = 0u;
-            *out_val = wf_choose_pick_cold(eng, lparen, rparen, &s, &e) ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+            uint32_t other_s = 0u;
+            uint32_t other_e = 0u;
+            const bool picked = wf_choose_split_cold(eng, lparen, rparen, &s, &e, &other_s, &other_e);
+            if (picked && other_s < s)
+            {
+                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+            }
+            *out_val = picked ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+            if (picked && other_s > s)
+            {
+                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+            }
         }
         break;
         case WF_BUILTIN_ALLOCA: known = false; break;
@@ -8499,11 +8824,12 @@ static uint32_t wf_transparent_member_cold(WfEngine* eng, uint32_t pty, uint32_t
 }
 
 // Whether an argument of the type ATY for a parameter of the structure or vector type PTY has to be a member of a transparent union
-// (#6261). Another structure isn't refused for a parameter that is no such union (#6148).
+// (#6261). Another structure isn't refused for a parameter that is no such union (#5564), but a vector of another size is.
 static inline bool wf_arg_is_member(const WfEngine* eng, uint32_t pty, uint32_t aty)
 {
     const bool record = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    return aty != pty && (!record || (eng->structs[(pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_TRANSPARENT) != 0u);
+    return aty != pty && (!record || (eng->structs[(pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_TRANSPARENT) != 0u ||
+                          wf_record_value_invalid_cold(eng, aty, pty));
 }
 
 // AV, whose type isn't PTY, as the argument for a parameter of the structure or vector type PTY, which must be a transparent union with
@@ -8588,6 +8914,10 @@ static WfVal wf_call_full_cast_arg_cold(
                 aty = pty;
             }
         }
+        else if (BUSTER_UNLIKELY(a_st) && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, BUSTER_WF_ARG_ERROR);
+        }
         else if (!p_st && !a_st)
         {
             const bool need_cast =
@@ -8617,6 +8947,10 @@ static WfVal wf_call_full_cast_arg_cold(
     {
         av = wf_emit_cast_cold(eng, av, wf_ty_float(true), WF_REG_RAX);
         aty = wf_ty_float(true);
+    }
+    else
+    {
+        wf_check_open_arg(eng, aty);
     }
     *out_aty = aty;
     return av;
@@ -8898,6 +9232,10 @@ static WfVal wf_emit_call_full_cold(
         {
             wf_call_count_check_cold(eng, fb, nargs);
         }
+        else if (is_indirect)
+        {
+            wf_call_through_check_cold(eng, wf_val_type(indirect_callee), nargs);
+        }
         const uint32_t cal_ty = is_indirect ? wf_val_type(indirect_callee) : 0u;
         if (BUSTER_UNLIKELY(is_indirect && (cal_ty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_fn_type(cal_ty) && wf_checks_on(eng)))
         {
@@ -9044,6 +9382,7 @@ static WfVal wf_emit_call_full_cold(
                         const uint32_t rm = (raw_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
                         if (n_gp < 6u && pty_plain_gp && (raw_ty & rm) == 0u)
                         {
+                            (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, lv));
                             const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u && wf_ty_size_log2(raw_ty) < 3u;
                             arg_leaf[a] = lv;
                             arg_cls[a] = w64 ? 5u : 4u;
@@ -9061,6 +9400,7 @@ static WfVal wf_emit_call_full_cold(
                     {
                         const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u;
                         arg_leaf[a] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
+                        (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, arg_leaf[a]));
                         arg_cls[a] = w64 ? 5u : 4u;
                         arg_loc[a] = n_gp++;
                         continue;
@@ -9070,6 +9410,10 @@ static WfVal wf_emit_call_full_cold(
                 }
                 else if (k0 == WF_TOK_STR && n_gp < 6u && pty_plain_gp)
                 {
+                    if (has_param_ty)
+                    {
+                        wf_convert_string_arg(eng, pty, as);
+                    }
                     arg_cls[a] = 6u;
                     arg_loc[a] = n_gp++;
                     continue;
@@ -9079,6 +9423,7 @@ static WfVal wf_emit_call_full_cold(
             {
                 av = wf_lower_expr_slice(eng, as, ae, WF_REG_RAX);
             }
+            (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, av));
             uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
             // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
             // A computed value of the parameter's own narrow type is converted too: the caller owns the extension to
