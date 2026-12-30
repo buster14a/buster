@@ -432,7 +432,7 @@ struct WfVlUnit
 // atomic_members.c reads members behind atomic pointers of 320 structs before and after the tables of structs and members grow.
 // extra/atomic_exact_main.c has C17's results for atomic_exact.c, where clang 23's aren't. compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
 // fails (#6259), with operands, arguments and stepped variables that wait for its value.
-// volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
+// volatile_unused.c has volatile objects whose value nobody uses, in 134 functions (#6230): its main closes the objects' pages and prints every
 // access of each function in order.
 // narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
 // results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
@@ -1698,6 +1698,7 @@ static const WfVlRow wf_vl_vector_invalid[] = {
 
 // Casts that keep no vector's bits (#6038): another size, a pointer, a floating type, _Bool and a structure.
 #define BUSTER_WF_VL_VECTOR_CAST "a vector converts only to and from a vector or an integer of its size"
+#define BUSTER_WF_VL_VECTOR_VALUE "a value's type is incompatible with the structure or vector type of the object that it is for"
 #define BUSTER_WF_VL_V2I "typedef int V2i __attribute__((vector_size(8)));\n"
 static const WfVlRow wf_vl_vector_cast[] = {
     { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { return (int)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
@@ -1716,8 +1717,8 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { int a = { v }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { return (V2i){ 1, v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { V2i a = { { v } }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
-    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i){ v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
-    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nint vc_bad(V4i v) { struct { V2i a; int b; } s = { v, 1 }; return s.b; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i){ v }; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nint vc_bad(V4i v) { struct { V2i a; int b; } s = { v, 1 }; return s.b; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { int a[2] = { s, 1 }; return a[0]; }", "a struct or union value cannot be converted to a scalar type", false },
     { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { struct { int x : 3; struct vc_s s; } t = { s, s }; return t.x; }", "a struct or union value cannot be converted to a scalar type", false },
     // Static objects: at file scope, in a function, an element, a member, one nested in others, a range and a literal.
@@ -1743,7 +1744,6 @@ static const WfVlRow wf_vl_vector_cast[] = {
 #define BUSTER_WF_VL_VECTOR_CONSTANT "the vector_size attribute's argument is not an integer constant"
 #define BUSTER_WF_VL_LANE "the vector_size attribute applies only to an integer type other than _Bool and to a real floating type"
 #define BUSTER_WF_VL_VECTOR_SCALAR "invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss"
-#define BUSTER_WF_VL_VECTOR_VALUE "a value's type is incompatible with the structure or vector type of the object that it is for"
 #define BUSTER_WF_VL_V4                                                                                                                                \
     "typedef int V4i __attribute__((vector_size(16))); typedef float V4f __attribute__((vector_size(16))); typedef int V2i __attribute__((vector_size(8)));\n" \
     "typedef short V8s __attribute__((vector_size(16)));\n"
@@ -1831,6 +1831,10 @@ static const WfVlRow wf_vl_vector_places[] = {
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x *= d); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x *= 0.1); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + h + 1L + 0xFFFFFFFFL + (short)1 + (l < 2)) + (V4i)(x * 2.0 * -0.5 * (1.0 / 4) + h + 3 + g + 16777216L) + (V4i)((V8s)v * -3 + 40000 + h) + (V4i)(2.0 * (x * (2.0 * x))) + (i << v) + (v << l) + (V4i)(x + (V4f)v); }", NULL, true },
+    // The `*` behind `__typeof__(...)` and an attribute is a pointer's and no operator of the statement that a scalar beside a vector is looked for in.
+    { BUSTER_WF_VL_V4 "void f(V4f* x, void* out, int i) { V4f a = *x; *(__typeof__(a * 0.5)*)out = a * 0.5 + (float)0.25; __typeof__(2 / a)* q = out; a = i ? a * 0.5 : *(V4f*)(__typeof__(a * 0.5)*)out; "
+      "a = ({ __typeof__(a * 0.5) *const *r = (void*)&q; **r - 0.25 * a; }); *(int __attribute__((aligned(4)))*)out = 1; *q = a * 0.5; }",
+      NULL, true },
     // A vector where a scalar has to be, and the other way round.
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return !v; }", "invalid operand of a unary operator: '!' of a vector", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return v && w; }", BUSTER_WF_VL_VECTOR_CAST, false },
@@ -1846,9 +1850,9 @@ static const WfVlRow wf_vl_vector_places[] = {
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i z = s; return z; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { v = r; return v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { r = v; return v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
-    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { struct { V4i a; } z = { .a = s }; return z.a; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { struct { V4i a; } z = { .a = s }; return z.a; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { int z = { v }; return v; }", BUSTER_WF_VL_VECTOR_CAST, false },
-    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return s; }", "a returned value's type is incompatible with the function's structure or vector type", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return s; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); return call(s); }", "an argument's type is incompatible with its structure, union or vector parameter", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : s; }", "operands of a conditional expression that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : r; }", "operands of a conditional expression that don't go together", false },
@@ -2415,9 +2419,9 @@ static const WfVlRow wf_vl_label_diff[] = {
     { "static const int t[] = { &&b - &&a + 1 }", "unsupported operation", false },
     { "static const int t[] = { 1 + (&&b - &&a) }", "unsupported operation", false },
     { "static const int t[] = { &&b - &&a - 1 }", "unsupported operation", false },
-    { "static const int t[] = { &&a }", "narrower than a pointer", false },
+    { "static const int t[] = { &&a }", "a pointer converts to a number only with a cast", false },
     { "static const int t[] = { (int)&&a }", "narrower than a pointer", false },
-    { "static const short t[] = { &&a + 1 }", "narrower than a pointer", false },
+    { "static const short t[] = { &&a + 1 }", "a pointer converts to a number only with a cast", false },
     { "static const void *const t[] = { &&a 5 }", "unexpected '5' after 'a'", false },
     { "static const int t[] = { &&a - &&b 5 }", "unexpected '5' after 'b'", false },
     { "static const long t[] = { &&a + &&b }", "invalid operands to a binary operator: a pointer", false },
@@ -2430,7 +2434,7 @@ static const WfVlRow wf_vl_label_diff[] = {
     { "static const int t[] = { (&&a - &&b) ? 1 : 2 }", "it tests a difference", false },
     { "static const _Bool t[] = { &&a - &&b }", "needs a 4- or 8-byte integer element", false },
     { "static const struct { int x : 20; } t[] = { &&a - &&b }", "needs a 4- or 8-byte integer element", false },
-    { "static void *const t[] = { &&a - &&b }", "needs a 4- or 8-byte integer element", false },
+    { "static void *const t[] = { &&a - &&b }", "a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast", false },
     { "static const double t[] = { &&a - &&b }", "floating object", false },
     { "static const int t[] = { &&a - &&nowhere }", "use of undeclared label 'nowhere'", false },
 };
@@ -3883,7 +3887,7 @@ static const WfVlRow wf_vl_literal_init[] = {
     { BUSTER_WF_VL_RECORDS "static inline int f(void) { static struct A li_bad = (struct B){ 1 }; return li_bad.a; }\nint g(void) { return f(); }", BUSTER_WF_VL_OWN_TYPE, false },
     { "typedef int I4 __attribute__((vector_size(16)));\ntypedef int I8 __attribute__((vector_size(32)));\nI4 li_bad = (I8){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
     { BUSTER_WF_VL_RECORDS "typedef int I4 __attribute__((vector_size(16)));\nI4 li_bad = (struct A){ 1 };", BUSTER_WF_VL_OWN_TYPE, false },
-    { BUSTER_WF_VL_RECORDS "_Complex double li_bad = (struct A){ 1, 2 };", "an incompatible structure type", false },
+    { BUSTER_WF_VL_RECORDS "_Complex double li_bad = (struct A){ 1, 2 };", "a struct or union value cannot be converted to a scalar type", false },
     { "int li_bad[2] = (int[3]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
     { "int li_bad[3] = (int[]){ 1, 2 };", BUSTER_WF_VL_OWN_ARRAY, false },
     { "int li_bad[2] = (long[2]){ 1 };", BUSTER_WF_VL_OWN_ARRAY, false },
@@ -3963,7 +3967,7 @@ static const WfVlGroup wf_vl_groups[] = {
       .pattern = "behind the array's end|a type that is not an array|invalid initializer designator|unexpected" },
     // clang crashes on them.
     { "init_places, too deep", BUSTER_WF_VL_ROWS(wf_vl_init_deep), .clang = WF_VL_CLANG_UNASKED, .prefix = BUSTER_WF_VL_NEST },
-    { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|incompatible structure type" },
+    { "literal_init", BUSTER_WF_VL_ROWS(wf_vl_literal_init), .clang = WF_VL_CLANG_AGREES, .pattern = "of its own type|to a scalar type" },
     { "union_cast", BUSTER_WF_VL_ROWS(wf_vl_union_cast), .clang = WF_VL_CLANG_AGREES, .pattern = "a cast to a union that has no member of the operand's type|incomplete" },
     { "array_literal", BUSTER_WF_VL_ROWS(wf_vl_array_literal), .clang = WF_VL_CLANG_AGREES,
       .pattern = "an array needs an initializer list, a string literal or a compound literal of its own type" },

@@ -43,8 +43,60 @@
 6.5.2.1p1|subscript_function|subscripted value is not an array, pointer or vector|int f(int (*p)(void)) { return p[0](); }|int f(int (**p)(void)) { return p[0](); }
 6.5.2.2p1|call_struct|called object is not a function or function pointer|struct s { int a; }; int f(struct s v) { return v(); }|struct s { int (*a)(void); }; int f(struct s v) { return v.a(); }
 6.5.2.2p1|call_incomplete|a function takes or returns an incomplete type|struct s; struct s g(void); void f(void) { g(); }|struct s; struct s *g(void); void f(void) { g(); }
+6.5.2.2p1|call_of_int_array|called object is not a function or function pointer|int f(void){int a[2]={1,2}; return a();}|int f(void){int a[2]={1,2}; return a[0];}
+6.5.2.2p1|call_of_int_ptr|called object is not a function or function pointer|int f(void){int x=1; int *p=&x; return p();}|int f(void){int x=1; int *p=&x; return *p;}
+6.5.2.2p1|call_of_fnptr_ptr|called object is not a function or function pointer|int g(void){return 1;} int f(void){int (*fp)(void)=g; int (**pp)(void)=&fp; return pp();}|int g(void){return 1;} int f(void){int (*fp)(void)=g; int (**pp)(void)=&fp; return (*pp)();}
+6.5.2.2p1|call_of_array_elem|called object is not a function or function pointer|int f(void){int a[3]={1,2,3}; return a[2]();}|int f(void){int a[3]={1,2,3}; return a[2];}
+6.5.2.2p1|call_of_member_dot|called object is not a function or function pointer|struct S{int a;}; int f(void){struct S s={1}; return s.a();}|struct S{int a;}; int f(void){struct S s={1}; return s.a;}
+6.5.2.2p1|call_of_member_arrow|called object is not a function or function pointer|struct S{int a;}; int f(struct S *p){return p->a();}|struct S{int a;}; int f(struct S *p){return p->a;}
+6.5.2.2p1|call_of_call_result|called object is not a function or function pointer|int g(void){return 1;} int f(void){return g()();}|int g(void){return 1;} int f(void){return g();}
+6.5.2.2p1|call_of_call_struct_result|called object is not a function or function pointer|struct S{int a;}; struct S g(void){return (struct S){1};} int f(void){return g()();}|struct S{int a;}; struct S g(void){return (struct S){1};} int f(void){return g().a;}
+6.5.2.2p1|call_of_ternary|called object is not a function or function pointer|int f(int c){int a=1,b=2; return (c?a:b)();}|int f(int c){int a=1,b=2; return c?a:b;}
+6.5.2.2p1|call_of_ternary_ptr|called object is not a function or function pointer|int f(int c){int x=1; int *p=&x; int *q=&x; return (c?p:q)();}|int f(int c){int x=1; int *p=&x; int *q=&x; return *(c?p:q);}
+6.5.2.2p1|call_of_comma|called object is not a function or function pointer|int f(void){int a=1; return (a, a)();}|int f(void){int a=1; return (a, a);}
+6.5.2.2p1|call_of_comma_double|called object is not a function or function pointer|int f(void){double d=1.0; return (d, d)();}|int f(void){double d=1.0; return (d, d);}
+6.5.2.2p1|call_of_cast|called object is not a function or function pointer|int f(void){double x=1.0; return ((int)x)();}|int f(void){double x=1.0; return (int)x;}
+6.5.2.2p1|call_of_deref_ptr|called object is not a function or function pointer|int f(void){int x=1; int *p=&x; return (*p)();}|int f(void){int x=1; int *p=&x; return *p;}
+6.5.2.2p1|call_of_stmt_expr|called object is not a function or function pointer|int f(void){int y=1; return __extension__ ({ y; })();}|int f(void){int y=1; return __extension__ ({ y; });}
+6.5.2.2p1|call_of_typeof|called object is not a function or function pointer|int f(void){int x=1; __typeof__(x()) y; return y;}|int f(void){int x=1; __typeof__(x) y; return y;}
+6.5.2.2p1|call_of_sizeof|called object is not a function or function pointer|int f(void){int x=1; return sizeof(x());}|int f(void){int x=1; return sizeof(x);}
+6.5.2.2p1|call_of_sizeof_result|called object is not a function or function pointer|int f(void){return (sizeof(int))();}|int f(void){return sizeof(int);}
+6.5.2.2p1|call_of_arith|called object is not a function or function pointer|int f(int x){return (x+1)();}|int f(int x){return x+1;}
+6.5.2.2p1|call_of_assign_result|called object is not a function or function pointer|int f(void){int x=0; return (x=1)();}|int f(void){int x=0; return x=1;}
+6.5.2.2p1|call_of_compare_result|called object is not a function or function pointer|int f(int a,int b){return (a<b)();}|int f(int a,int b){return a<b;}
+6.5.2.2p1|call_of_string_literal|called object is not a function or function pointer|int f(void){return ("abc")();}|int f(void){return ("abc")[0];}
+6.5.2.2p1|call_of_void_expr|called object is not a function or function pointer|int f(void){return ((void)0)();}|int f(void){return 0;}
+6.5.2.2p1|call_of_addr_int|called object is not a function or function pointer|int f(void){int x=0; return (&x)();}|int f(void){int x=0; return *(&x);}
+6.5.2.2p1|call_of_nested_member|called object is not a function or function pointer|struct T{int a;}; struct S{struct T t;}; int f(void){struct S s={{1}}; return s.t();}|struct T{int a;}; struct S{struct T t;}; int f(void){struct S s={{1}}; return s.t.a;}
 6.5.2.2p2|call_too_many|too many arguments to function call|int g(int); int f(void) { return g(1, 2); }|int g(int, ...); int f(void) { return g(1, 2); }
 6.5.2.2p2|call_int_for_struct|an argument's type is incompatible with its structure, union or vector parameter|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
+6.5.2.2p2|call_count_paren_few|too few arguments to function call|int g(int a){return a;} int f(void){return (g)();}|int g(int a){return a;} int f(void){return (g)(1);}
+6.5.2.2p2|call_count_paren_many|too many arguments to function call|int g(int a){return a;} int f(void){return (g)(1,2);}|int g(int a){return a;} int f(void){return (g)(1);}
+6.5.2.2p2|call_count_deref_fp_few|too few arguments to function call|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)();}|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)(1);}
+6.5.2.2p2|call_count_deref_fp_many|too many arguments to function call|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)(1,2);}|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)(1);}
+6.5.2.2p2|call_count_addr_few|too few arguments to function call|int g(int a){return a;} int f(void){return (&g)();}|int g(int a){return a;} int f(void){return (&g)(1);}
+6.5.2.2p2|call_count_addr_many|too many arguments to function call|int g(int a){return a;} int f(void){return (&g)(1,2);}|int g(int a){return a;} int f(void){return (&g)(1);}
+6.5.2.2p2|call_count_param_fp_few|too few arguments to function call|int call(int (*fp)(int)){return fp();}|int call(int (*fp)(int)){return fp(1);}
+6.5.2.2p2|call_count_param_fp_many|too many arguments to function call|int call(int (*fp)(int)){return fp(1,2);}|int call(int (*fp)(int)){return fp(1);}
+6.5.2.2p2|call_count_param_fn_few|too few arguments to function call|int call(int fp(int)){return fp();}|int call(int fp(int)){return fp(1);}
+6.5.2.2p2|call_count_param_fn_many|too many arguments to function call|int call(int fp(int)){return fp(1,2);}|int call(int fp(int)){return fp(1);}
+6.5.2.2p2|call_count_member_few|too few arguments to function call|struct S{int (*fp)(int);}; int f(struct S s){return s.fp();}|struct S{int (*fp)(int);}; int f(struct S s){return s.fp(1);}
+6.5.2.2p2|call_count_member_many|too many arguments to function call|struct S{int (*fp)(int);}; int f(struct S s){return s.fp(1,2);}|struct S{int (*fp)(int);}; int f(struct S s){return s.fp(1);}
+6.5.2.2p2|call_count_member_arrow_few|too few arguments to function call|struct S{int (*fp)(int);}; int f(struct S *s){return s->fp();}|struct S{int (*fp)(int);}; int f(struct S *s){return s->fp(1);}
+6.5.2.2p2|call_count_array_elem_few|too few arguments to function call|int g(int a){return a;} int f(void){int (*a[2])(int)={g,g}; return a[0]();}|int g(int a){return a;} int f(void){int (*a[2])(int)={g,g}; return a[0](1);}
+6.5.2.2p2|call_count_array_elem_many|too many arguments to function call|int g(int a){return a;} int f(void){int (*a[2])(int)={g,g}; return a[1](1,2);}|int g(int a){return a;} int f(void){int (*a[2])(int)={g,g}; return a[1](1);}
+6.5.2.2p2|call_count_call_result_few|too few arguments to function call|int g(int a){return a;} int (*get(void))(int){return g;} int f(void){return get()();}|int g(int a){return a;} int (*get(void))(int){return g;} int f(void){return get()(1);}
+6.5.2.2p2|call_count_call_result_many|too many arguments to function call|int g(int a){return a;} int (*get(void))(int){return g;} int f(void){return get()(1,2);}|int g(int a){return a;} int (*get(void))(int){return g;} int f(void){return get()(1);}
+6.5.2.2p2|call_count_ternary_few|too few arguments to function call|int g(int a){return a;} int h(int a){return a;} int f(int c){return (c?g:h)();}|int g(int a){return a;} int h(int a){return a;} int f(int c){return (c?g:h)(1);}
+6.5.2.2p2|call_count_ternary_many|too many arguments to function call|int g(int a){return a;} int h(int a){return a;} int f(int c){return (c?g:h)(1,2);}|int g(int a){return a;} int h(int a){return a;} int f(int c){return (c?g:h)(1);}
+6.5.2.2p2|call_count_typedef_fn_few|too few arguments to function call|typedef int F(int); F g; int f(void){return g();}|typedef int F(int); F g; int f(void){return g(1);}
+6.5.2.2p2|call_count_void_param_ptr_arg|too many arguments to function call|int g(void){return 0;} int f(void){int (*fp)(void)=g; return fp(1);}|int g(void){return 0;} int f(void){int (*fp)(void)=g; return fp();}
+6.5.2.2p2|call_count_variadic_one_few|too few arguments to function call|int g(int a, ...){return a;} int f(void){return g();}|int g(int a, ...){return a;} int f(void){return g(1);}
+6.5.2.2p2|call_count_variadic_two_few|too few arguments to function call|int g(int a,int b,...){return a+b;} int f(void){return g(1);}|int g(int a,int b,...){return a+b;} int f(void){return g(1,2);}
+6.5.2.2p2|call_count_variadic_two_none|too few arguments to function call|int g(int a,int b,...){return a+b;} int f(void){return g();}|int g(int a,int b,...){return a+b;} int f(void){return g(1,2);}
+6.5.2.2p2|call_count_sizeof_few|too few arguments to function call|int g(int a){return a;} int f(void){return (int)sizeof(g());}|int g(int a){return a;} int f(void){return (int)sizeof(g(1));}
+6.5.2.2p2|call_count_sizeof_many|too many arguments to function call|int g(void){return 0;} int f(void){return (int)sizeof(g(1));}|int g(void){return 0;} int f(void){return (int)sizeof(g());}
+6.5.2.2p2|convert_void_arg|a void expression cannot be used as a value|void g(void){} void h(int x){} void f(void){h(g());}|int g(void){return 0;} void h(int x){} void f(void){h(g());}
 6.5.2.3p1|member_unknown|no member named 'c'|struct s { int b; }; int f(struct s a) { return a.c; }|struct s { int b, c; }; int f(struct s a) { return a.c; }
 6.5.2.3p1|member_pointer|a member of what is no struct or union|struct s { int n; }; int f(struct s *v) { return v.n; }|struct s { int n; }; int f(struct s *v) { return (*v).n; }
 6.5.2.3p1|member_int|a member of what is no struct or union|int f(int v) { return v.n; }|struct s { int n; }; int f(struct s v) { return v.n; }
@@ -127,6 +179,11 @@
 6.5.16.1p1|assign_int_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s v, int w) { w = v; }|struct s { int a; }; void f(struct s v, int w) { w = v.a; }
 6.5.16.1p1|assign_double_pointer|a floating value and a pointer cannot be converted to each other|void f(double d, int *p) { d = p; }|void f(double d, int *p) { d = *p; }
 6.5.16.1p1|assign_pointer_double|a floating value and a pointer cannot be converted to each other|void f(double d, int *p) { p = d; }|void f(double d, int *p) { *p = d; }
+6.5.16.1p1|convert_void_assign|a void expression cannot be used as a value|void g(void){} int f(void){int x=0; x=g(); return x;}|int g(void){return 0;} int f(void){int x=0; x=g(); return x;}
+6.5.16.1p1|convert_scalar_struct_assign|a struct or union takes only a value of its own type|struct S{int a;}; int f(void){struct S s={0}; s=1; return s.a;}|struct S{int a;}; int f(void){struct S s={0}; s=(struct S){1}; return s.a;}
+6.5.16.1p1|convert_other_struct_assign|a struct or union takes only a value of its own type|struct A{int a;}; struct B{int a;}; int f(void){struct A a={0}; struct B b={0}; a=b; return a.a;}|struct A{int a;}; struct B{int a;}; int f(void){struct A a={0}; struct B b={0}; a.a=b.a; return a.a;}
+6.5.16.1p1|convert_ptr_to_int_assign|a pointer converts to a number only with a cast|int f(void){int x=1; int *p=&x; int y=0; y=p; return y;}|int f(void){int x=1; int *p=&x; int y=0; y=*p; return y;}
+6.5.16.1p1|convert_int_to_ptr_assign|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast|int f(void){int x=1; int *p=0; p=x; return *p;}|int f(void){int x=1; int *p=0; p=&x; return *p;}
 6.5.16.2p1|plus_assign_pointer|invalid operands to a binary operator: a pointer|void f(int *a, int *b) { a += b; }|void f(int *a, int b) { a += b; }
 6.5.16.2p1|plus_assign_pointer_double|a floating value and a pointer cannot be converted to each other|void f(int *a) { a += 1.0; }|void f(int *a) { a += 1; }
 6.5.16.2p1|minus_assign_int_pointer|invalid operands to a binary operator: a pointer|void f(int *a, int b) { b -= a; }|void f(int *a, int b) { b -= *a; }
@@ -266,6 +323,10 @@
 6.7.9p7|designator_unknown_member|no member named 'b'|struct s { int a; } x = { .b = 1 };|union s { int a, b; } x = { .b = 1 };
 6.7.9p7|designator_member_of_array|invalid initializer designator|int a[2] = { .a = 1 };|struct { int a; } a[2] = { [1].a = 1 };
 6.7.9p11|init_int_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; } y; int f(void) { int x = y; return x; }|struct s { int a; } y; int f(void) { int x = y.a; return x; }
+6.7.9p11|convert_scalar_struct_init|a struct or union takes only a value of its own type|struct S{int a;}; int f(void){struct S s=1; return s.a;}|struct S{int a;}; int f(void){struct S s={1}; return s.a;}
+6.7.9p11|convert_other_struct_init|a struct or union takes only a value of its own type|struct A{int a;}; struct B{int a;}; int f(void){struct B b={0}; struct A a=b; return a.a;}|struct A{int a;}; struct B{int a;}; int f(void){struct B b={0}; struct A a={b.a}; return a.a;}
+6.7.9p11|convert_ptr_to_int_init|a pointer converts to a number only with a cast|int f(void){int x=1; int *p=&x; int y=p; return y;}|int f(void){int x=1; int *p=&x; int y=*p; return y;}
+6.7.9p11|convert_int_to_ptr_init|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast|int f(void){int x=1; int *p=x; return *p;}|int f(void){int x=1; int *p=&x; return *p;}
 6.7.9p14|init_int_array_string|array initialized from a string literal of another element type|int a[] = "abc";|char a[] = "abc";
 6.7.10p1|static_assert_open|a '(' is never closed (expected ')')|_Static_assert(1, "a";|_Static_assert(1, "a");
 6.7.10p1|static_assert_message|expected a string literal as the message of a static assertion|_Static_assert(1, 2);|_Static_assert(1, "2");
@@ -273,6 +334,17 @@
 # 6.8 Statements
 6.8.1p1|case_no_colon|unexpected 'return' after '1'|int f(int a) { switch (a) { case 1 return 1; } return 0; }|int f(int a) { switch (a) { case 1: return 1; } return 0; }
 6.8.1p1|case_no_value|unexpected ':' after 'case'|int f(int a) { switch (a) { case : return 1; } return 0; }|int f(int a) { switch (a) { case 0: return 1; } return 0; }
+6.8.1p2|case_top|'case' outside of a switch|int f(void){case 1: return 0;}|int f(void){return 0;}
+6.8.1p2|default_top|'default' outside of a switch|int f(void){default: return 0;}|int f(void){return 0;}
+6.8.1p2|case_if|'case' outside of a switch|int f(int x){if(x){case 1: return 0;} return 1;}|int f(int x){if(x){return 0;} return 1;}
+6.8.1p2|default_if|'default' outside of a switch|int f(int x){if(x){default: return 0;} return 1;}|int f(int x){if(x){return 0;} return 1;}
+6.8.1p2|case_loop|'case' outside of a switch|int f(int x){while(x){case 1: return 0;} return 1;}|int f(int x){while(x){return 0;} return 1;}
+6.8.1p2|default_loop|'default' outside of a switch|int f(int x){for(;;){default: return 0;}}|int f(int x){for(;;){return 0;}}
+6.8.1p2|case_after_switch|'case' outside of a switch|int f(int x){switch(x){case 1:return 1;} case 2:return 0;}|int f(int x){switch(x){case 1:return 1;} return 0;}
+6.8.1p2|default_after_switch|'default' outside of a switch|int f(int x){switch(x){case 1:return 1;} default:return 0;}|int f(int x){switch(x){case 1:return 1;} return 0;}
+6.8.1p2|case_do|'case' outside of a switch|int f(int x){do {case 1: return 0;} while(x); return 1;}|int f(int x){do {return 0;} while(x); return 1;}
+6.8.1p2|default_do|'default' outside of a switch|int f(int x){do {default: return 0;} while(x); return 1;}|int f(int x){do {return 0;} while(x); return 1;}
+6.8.1p2|case_if_else|'case' outside of a switch|int f(int x){if(x) return 0; else {case 1: return 1;}}|int f(int x){if(x) return 0; else {return 1;}}
 6.8.1p3|label_twice|redefinition of label 'l'|int f(int a) { if (a) goto l; l: a++; l: return a; }|int f(int a) { if (a) goto l; a++; l: return a; }
 6.8.3p1|statement_no_semicolon|expected ';' after an expression|void g(void); void f(void) { g() }|void g(void); void f(void) { g(); }
 6.8.4p1|if_no_parenthesis|unexpected 'a' after 'if'|int f(int a) { if a return 1; return 0; }|int f(int a) { if (a) return 1; return 0; }
@@ -285,8 +357,18 @@
 6.8.4p3|if_tag_behind_braces|an object of incomplete type|int f(int a) { if (a > sizeof(struct S { int x; })) { a--; } struct S s; return a; }|int f(int a) { if (a > sizeof(struct S { int x; })) { struct S s = { a }; a = s.x; } return a; }
 6.8.4.1p1|if_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { if (a) return 1; return 0; }|struct s { int a; }; int f(struct s a) { if (a.a) return 1; return 0; }
 6.8.4.1p1|if_void|a void expression cannot be used as a value|void g(void); void f(void) { if (g()) { } }|int g(void); void f(void) { if (g()) { } }
+6.8.4.2p1|switch_double|a switch on a value that is no integer|int f(double d){switch(d){default:return 0;}}|int f(double d){switch((int)d){default:return 0;}}
+6.8.4.2p1|switch_float|a switch on a value that is no integer|int f(float x){switch(x){default:return 0;}}|int f(float x){switch((int)x){default:return 0;}}
+6.8.4.2p1|switch_pointer|a switch on a value that is no integer|int f(int *p){switch(p){default:return 0;}}|int f(int *p){switch(*p){default:return 0;}}
+6.8.4.2p1|switch_struct|a struct or union value cannot be converted to a scalar type|struct S{int a;}; int f(struct S s){switch(s){default:return 0;}}|struct S{int a;}; int f(struct S s){switch(s.a){default:return 0;}}
+6.8.4.2p1|switch_void_call|a void expression cannot be used as a value|void g(void){} int f(void){switch(g()){default:return 0;}}|int g(void){return 0;} int f(void){switch(g()){default:return 0;}}
 6.8.4.2p2|switch_into_vla|a jump into the scope of a variably modified declaration|int f(int n) { switch (n) { int a[n]; case 1: return sizeof a; } return 0; }|int f(int n) { switch (n) { case 1: { int a[n]; return sizeof a; } } return 0; }
 6.8.4.2p3|case_variable|not a constant in an integer constant expression: 'b'|int f(int a, int b) { switch (a) { case b: return 1; } return 0; }|enum { b }; int f(int a) { switch (a) { case b: return 1; } return 0; }
+6.8.4.2p3|default_twice|a second 'default' in one switch|int f(int x){switch(x){default:return 0; default:return 1;}}|int f(int x){switch(x){default:return 0; case 1:return 1;}}
+6.8.4.2p3|default_nested_outer|a second 'default' in one switch|int f(int x,int y){switch(x){default:switch(y){default:return 0;} default:return 1;} return 2;}|int f(int x,int y){switch(x){default:switch(y){default:return 0;} case 1:return 1;} return 2;}
+6.8.4.2p3|default_nested_inner|a second 'default' in one switch|int f(int x,int y){switch(x){default:switch(y){default:return 0; default:return 1;}} return 2;}|int f(int x,int y){switch(x){default:switch(y){default:return 0; case 1:return 1;}} return 2;}
+6.8.4.2p3|default_nested_case|a second 'default' in one switch|int f(int x,int y){switch(x){case 0:switch(y){default:return 0;} break; default:return 1; default:return 2;}}|int f(int x,int y){switch(x){case 0:switch(y){default:return 0;} break; default:return 1; case 1:return 2;}}
+6.8.4.2p3|default_nested_both|a second 'default' in one switch|int f(int x,int y){switch(x){case 0:switch(y){default:return 0; default:return 1;} default:return 2;}}|int f(int x,int y){switch(x){case 0:switch(y){default:return 0; case 1:return 1;} default:return 2;}}
 6.8.5p1|while_empty_condition|expected an expression after '('|void f(void) { while () { } }|void f(int a) { while (a) { a--; } }
 6.8.5p1|do_no_while|unexpected '}' after '}'|void f(int a) { do { a--; } }|void f(int a) { do { a--; } while (a); }
 6.8.5p1|do_no_semicolon|unexpected '}' after ')'|void f(int a) { do { a--; } while (a) }|void f(int a) { do { a--; } while (a); }
@@ -314,6 +396,10 @@
 6.8.6.3p1|break_after_loop|'break' statement not in loop or switch statement|int f(int a) { while (a) a--; break; return 0; }|int f(int a) { while (a) { a--; break; } return 0; }
 6.8.6.4p1|return_value_in_void|void function should not return a value|void f(void) { return 1; }|int f(void) { return 1; }
 6.8.6.4p1|return_nothing|non-void function should return a value|int f(void) { return; }|void f(void) { return; }
+6.8.6.4p3|convert_void_return|a void expression cannot be used as a value|void g(void){} int f(void){return g();}|int g(void){return 0;} int f(void){return g();}
+6.8.6.4p3|convert_other_struct_return|a struct or union takes only a value of its own type|struct A{int a;}; struct B{int a;}; struct A f(void){struct B b={0}; return b;}|struct A{int a;}; struct B{int a;}; struct A f(void){struct B b={0}; return (struct A){b.a};}
+6.8.6.4p3|convert_ptr_to_int_return|a pointer converts to a number only with a cast|int f(void){int x=1; int *p=&x; return p;}|int f(void){int x=1; int *p=&x; return *p;}
+6.8.6.4p3|convert_int_to_ptr_return|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast|int *f(void){static int x=1; return x;}|int *f(void){static int x=1; return &x;}
 # 6.9 External definitions
 # 6.9 A name that is defined twice (#6202, T4)
 6.9p3|static_function_twice|'f' is defined twice|static int f(void) { return 1; } static int f(void) { return 1; } int g(void) { return f(); }|static int f(void); static int f(void) { return 1; } int g(void) { return f(); }

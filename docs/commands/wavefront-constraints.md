@@ -1,6 +1,6 @@
-# Wavefront: C's constraints on expressions
+# Wavefront: C's constraints on expressions and switches
 
-What the C17 standard says a program must not do in an expression, and which function refuses it
+What the C17 standard says a program must not do in an expression, a call or a switch, and which function refuses it
 ([#5564](https://github.com/buster14a/buster/issues/5564)). Part of [the wavefront guide](wavefront.md), which has the tools, the builds and the
 gates. [The guide to checks](wavefront-checks.md) has the grammar's rules, the switches that turn checks off, and the fixtures: a new rule adds
 its violations to `diag/errors.txt` and a pair to `diag/clauses.txt`.
@@ -28,10 +28,38 @@ The common operands never get there: the inlined paths take what they always too
 they had. `long*` beside `long long*` and `char*` beside `signed char*` have the same type word, so `p - q` accepts those unless
 the typer reads it. A vector beside something else in `?:` is [#5573](https://github.com/buster14a/buster/issues/5573)'s.
 
-## Conversions
+## Conversions without a cast
 
-`&` of a bit-field is refused, and a conversion to a scalar type from a struct or union value, from a void expression, or between a floating value
-and a pointer (`wf_cast_invalid_cold` in `wf_emit_cast_cold`).
+([#6497](https://github.com/buster14a/buster/issues/6497), C17 6.5.16.1p1)
+
+`wf_convert_invalid_cold` says whether a value goes to an object, a parameter or a function's result, and both drivers and the typer ask it
+wherever one does. It takes the *words* of the two types, so it accepts what clang and gcc only warn about: lost qualifiers, and pointers to
+integers that differ in their sign. Two pointers need compatible targets or a `void*`, and a pointer takes no integer but the constant 0.
+An enum has its integer type's word, so an `int*` for an `enum E*` passes as well where `enum E` is an `unsigned`, which clang and gcc refuse.
+
+- Most pairs are plainly valid. `wf_types_differ`, two instructions without a branch, finds the others where a store or a `return` is inlined, and
+  `wf_convert_may_fail` everywhere else.
+- **Not yet for the arguments of a direct call,** neither in `-O0` nor in B1: only their number is checked. Comparing their types costs 0.6% to 0.7% of a
+  compile, so it comes by itself (#6492). Calls through pointers, and calls in operands that aren't evaluated, are checked.
+- The initializers of static objects ask it before a constant is stored (`wf_eval_global_scalar_cold`), and so do the shortcuts for numbers and
+  strings in tables. The shortcuts for whole rows of integers never write to a pointer.
+- An explicit cast has rules of its own (`wf_cast_invalid_cold`, `wf_struct_cast_invalid_cold`): no struct or union value, no void expression,
+  and nothing between a floating value and a pointer. `&` of a bit-field is refused.
+
+## Calls
+
+([#6492](https://github.com/buster14a/buster/issues/6492), 6.5.2.2)
+
+`wf_call_count_check_cold` counts the arguments of a call by name, and `wf_call_through_check_cold` those of any other callee, which has to be a
+function or a pointer to one. A variadic function needs its named ones. A function without a prototype, `f()` or an old-style definition,
+takes any count and type but void. What counts is the declaration that the calling body has seen: one that is read late doesn't know a
+prototype from behind it ([second declarations](wavefront-language.md)).
+
+## Switches
+
+([#6500](https://github.com/buster14a/buster/issues/6500), 6.8.4.2, 6.8.1p2)
+
+An integer as the key, one `default`, and a switch around each `case` and `default`. `goto *` takes what converts to `void*`.
 
 ## Arrays without a size in initializers
 
