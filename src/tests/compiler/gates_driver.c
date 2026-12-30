@@ -2620,6 +2620,19 @@ static void wf_dr_token_line(WfFx* fx)
         { "tl/pk4/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
                            "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    return y * 7 + 11;\n}\n\n"
                            "int caller(int x) { return multi(x); }\n" },
+        { "tl/pk5/a.c", "/* pk5 a */\n" },
+        { "tl/pk5/b.c", "/* pk5 b */\n" },
+        { "tl/pk5/c.c", "/* pk5 c */\n" },
+        { "tl/pk5/main.c", ";\n#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline int multi(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return multi(x); }\n" },
+        { "tl/pk6/a.c", "/* pk6 a */\n" },
+        { "tl/pk6/b.c", "/* pk6 b */\n" },
+        { "tl/pk6/c.c", "/* pk6 c */\n" },
+        { "tl/pk6/main.c", "#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                           "static inline __attribute__((always_inline)) int ai(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
+                           "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return ai(x); }\n" },
+        { "tl/semi0.c", ";int f(void) { return return 1; }\n" },
     };
     static const char* const units[] = { "tl/macro.c", "tl/directive.c", "tl/header.c" };
     char opt_driver[BUSTER_WF_FX_PATH];
@@ -2644,6 +2657,12 @@ static void wf_dr_token_line(WfFx* fx)
                      "%s-c tl/pk2/main.c -o run/v.o", mode_flags[d]);
         wf_dr_refuse(fx, "tl/pk3/main.c:13: error: expected an expression after 'return'", drivers[d], "",
                      "%s-c tl/pk3/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk5/main.c:16: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk5/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk6/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk6/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/semi0.c:1: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/semi0.c -o run/v.o", mode_flags[d]);
     }
     wf_dr_need(fx, "packed unity deferred-inline control", fx->cc, "", "-c tl/pk4/main.c -o run/v.o");
     wf_dr_need(fx, "packed unity deferred-inline control", opt_driver, "", "-O2 --opt-strict -c tl/pk4/main.c -o run/v.o");

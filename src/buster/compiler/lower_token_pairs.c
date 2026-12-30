@@ -449,6 +449,38 @@ static uint32_t wf_source_tok_len_cold(const WfEngine* eng, const uint8_t* at, u
     return n;
 }
 
+// Replays tokens [FIRST, end) against the unit's own text starting at OFF (past the anchor punctuator when ANCHORED)
+// and returns the 1-based line of token P, or 0 if the source text does not match the tokens.
+BUSTER_WF_COLD
+static uint32_t wf_tile_tok_line_from_cold(const WfEngine* eng, uint32_t p, uint32_t first, uint32_t off, bool anchored)
+{
+    uint32_t result = 0u;
+    const WfTile* const tile = eng->tile;
+    const uint32_t start = eng->unit_text_start;
+    const uint8_t* at = eng->src + off + (anchored ? 1u : 0u);
+    const uint32_t end = tile->kind[p] == WF_TOK_EOF ? p : p + 1u;
+    const uint8_t* found = anchored ? eng->src + off : NULL;
+    bool same = true;
+    for (uint32_t i = first; same && i < end; i += 1u)
+    {
+        at = wf_skip_blank_cold(at);
+        const uint32_t n = wf_source_tok_len_cold(eng, at, i);
+        same = n != 0u;
+        found = at;
+        at += n;
+    }
+    const uint8_t* const text = eng->src + start;
+    if (same && found != NULL && memchr(text, 0, (size_t)(found - text)) == NULL)
+    {
+        result = 1u;
+        for (const uint8_t* c = text; c < found; c += 1u)
+        {
+            result += *c == '\n' ? 1u : 0u;
+        }
+    }
+    return result;
+}
+
 // The line of the unit's own text that holds the tile's token p (at the end of the unit, the token before it), or 0 when
 // it is not known. Only a punctuator's data is its place in the text, so this reads the source on from the nearest one
 // before p, or from the unit's start, and gives up where the text is not the tokens: a macro, a header or a directive.
@@ -460,45 +492,26 @@ static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
     const WfTile* const tile = eng->tile;
     const uint32_t start = eng->unit_text_start;
     const uint32_t low = p < 64u ? 0u : p - 64u;
-    uint32_t first = 0u;
-    uint32_t off = start;
-    const uint8_t* found = NULL;
     bool searching = true;
-    for (uint32_t q = p; searching && q > 0u; q -= 1u)
+    for (uint32_t q = p; searching && result == 0u && q > 0u; q -= 1u)
     {
         const uint8_t k = tile->kind[q - 1u];
         const uint32_t d = tile->data[q - 1u];
         if (k >= WF_TOK_LPAREN && k <= WF_TOK_DOT && d >= start && d < eng->src_arena_cap &&
             eng->src[d] == (uint8_t)punct[k - WF_TOK_LPAREN])
         {
-            searching = false;
-            first = q;
-            off = d;
-            found = eng->src + d;
-        }
-    }
-    if (!searching || low == 0u)
-    {
-        const uint8_t* at = eng->src + off + (searching ? 0u : 1u);
-        const uint32_t end = tile->kind[p] == WF_TOK_EOF ? p : p + 1u;
-        bool same = true;
-        for (uint32_t i = first; same && i < end; i += 1u)
-        {
-            at = wf_skip_blank_cold(at);
-            const uint32_t n = wf_source_tok_len_cold(eng, at, i);
-            same = n != 0u;
-            found = at;
-            at += n;
-        }
-        const uint8_t* const text = eng->src + start;
-        if (same && found != NULL && memchr(text, 0, (size_t)(found - text)) == NULL)
-        {
-            result = 1u;
-            for (const uint8_t* c = text; c < found; c += 1u)
+            result = wf_tile_tok_line_from_cold(eng, p, q, d, true);
+            // Packed deferred-inline bodies zero stripped punctuator offsets (d == 0); if byte 0 of the unit happens
+            // to match the same punctuator, replay fails and scanning must continue back to token 0's real '{' offset.
+            if (result == 0u && d > 0u)
             {
-                result += *c == '\n' ? 1u : 0u;
+                searching = false;
             }
         }
+    }
+    if (result == 0u && searching && low == 0u)
+    {
+        result = wf_tile_tok_line_from_cold(eng, p, 0u, start, false);
     }
     return result;
 }
