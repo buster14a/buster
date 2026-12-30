@@ -1,24 +1,15 @@
-# Programs that only the account of the definitions needs (docs/modules.md, "Every definition is accounted for"): what sanitizer builds, the
-# static analyzer and build/compiler have, and no shipped program. The lines are modules.txt's:
+# Programs that only the account of the definitions and the checks of the base and the linker need (docs/modules.md, "Every definition is accounted for"): what
+# sanitizer builds and the static analyzer have, and no shipped program. The lines are modules.txt's:
 #
 #   modules --builds src/buster/tools/ci/modules-builds.txt raw > FILE
 #
 # A program of several units has a line for each: PROGRAM/UNIT. What one of them declares, exactly one of them has to define.
 
-program buster-ld.address           src/buster/app/ld.c @zen5 -fwrapv -funsigned-char -fsanitize=address
-program buster-ld.thread            src/buster/app/ld.c @zen5 -fwrapv -funsigned-char -fsanitize=thread
-program buster-ld.memory            src/buster/app/ld.c @zen5 -fwrapv -funsigned-char -fsanitize=memory
+program buster-ld.address           src/buster/unity/buster-ld.c @zen5 -fwrapv -funsigned-char -fsanitize=address
+program buster-ld.thread            src/buster/unity/buster-ld.c @zen5 -fwrapv -funsigned-char -fsanitize=thread
+program buster-ld.memory            src/buster/unity/buster-ld.c @zen5 -fwrapv -funsigned-char -fsanitize=memory
 
 program buster-cc.address           src/buster/app/cc.c @zen5 -fsanitize=address
 program buster-cc.thread            src/buster/app/cc.c @zen5 -fsanitize=thread
 program buster-cc.memory            src/buster/app/cc.c @zen5 -fsanitize=memory
 program buster-cc.analyzer          src/buster/app/cc.c @zen5 -D__clang_analyzer__=1
-
-program compiler/driver             src/buster/app/main.c @zen5 -fwrapv -funsigned-char -DBUSTER_HOST_STATIC=1
-
-program compiler.address/driver     src/buster/app/main.c @zen5 -fwrapv -funsigned-char -fsanitize=address
-program compiler.address/link       src/buster/app/main_unit_link.c @zen5 -fwrapv -funsigned-char -fsanitize=address
-program compiler.address/executable src/buster/app/main_unit_executable.c @zen5 -fwrapv -funsigned-char -fsanitize=address
-program compiler.address/dynamic    src/buster/app/main_unit_dynamic.c @zen5 -fwrapv -funsigned-char -fsanitize=address
-
-program benchmark-lanes             src/buster/tools/dev/lane_benchmark.c @zen5 -fwrapv -funsigned-char

@@ -2030,6 +2030,142 @@ static uint32_t modules_judge_includes(const ModulesTable* table, uint32_t* line
     return problems;
 }
 
+// Which attribute counts at a line of a program's one file.
+typedef enum ModulesInside
+{
+    MODULES_INSIDE_NONE,
+    MODULES_INSIDE_HEADERS, // functions and global variables stay in the program
+    MODULES_INSIDE_CODE,    // functions do. A variable that is `static` in the code does by itself, and clang refuses the attribute there
+    MODULES_INSIDE_OTHER,
+} ModulesInside;
+
+#define BUSTER_MODULES_ATTRIBUTE "#pragma clang attribute"
+#define BUSTER_MODULES_INTERNAL BUSTER_MODULES_ATTRIBUTE " push(__attribute__((internal_linkage)), apply_to = "
+
+// What is wrong with a file that a program's one file includes where `inside` counts, or null.
+static const char* modules_whole_fault(const ModulesTable* table, const ModulesWhole* whole, const char* included, ModulesInside inside)
+{
+    const uint32_t place = modules_find_file(table, included);
+    const uint32_t module = place != BUSTER_MODULES_NONE ? table->files[place].module : BUSTER_MODULES_NONE;
+    bool listed = false;
+    bool owner = false;
+    for (uint32_t i = 0u; whole->front[i] != NULL; i += 1u)
+    {
+        const uint32_t front = modules_find_file(table, whole->front[i]);
+        listed = listed || strcmp(whole->front[i], included) == 0;
+        owner = owner || (module != BUSTER_MODULES_NONE && table->files[front].module == module);
+    }
+    const bool code = modules_ends(included, ".c");
+    const ModulesInside wanted = listed || (code && owner) ? MODULES_INSIDE_NONE : code ? MODULES_INSIDE_CODE : MODULES_INSIDE_HEADERS;
+    return inside == wanted                                ? NULL
+           : inside == MODULES_INSIDE_OTHER                ? "stands behind an attribute that isn't one of the two"
+           : wanted == MODULES_INSIDE_NONE                 ? "stands inside of the attribute, and belongs outside"
+           : inside == MODULES_INSIDE_NONE                 ? "stands outside of the attribute, so that others could see its names"
+           : wanted == MODULES_INSIDE_CODE                 ? "is code, and stands inside of the attribute for headers"
+                                                           : "is a header, and stands inside of the attribute for code";
+}
+
+// The programs' one files (docs/structure.md, "Build"): each has every file of code of the modules that it has, once, everything stands inside of the
+// attribute that it needs, and the entry comes last. A file at the wrong place compiles and runs, but clang then makes other code. Returns the number of
+// problems.
+static uint32_t modules_judge_wholes(const ModulesTable* table)
+{
+    uint32_t problems = 0u;
+    for (uint32_t w = 0u; w < table->whole_count; w += 1u)
+    {
+        const ModulesWhole* const whole = &table->wholes[w];
+        char* const text = modules_memory_text(whole->path);
+        if (text == NULL)
+        {
+            modules_die("can't read %s", whole->path);
+        }
+        uint32_t* const seen = calloc((size_t)table->file_count + 1u, sizeof(uint32_t));
+        ModulesInside inside = MODULES_INSIDE_NONE;
+        char* last = NULL;
+        uint32_t number = 1u;
+        bool ships = false;
+        for (uint32_t p = 0u; p < table->program_count; p += 1u)
+        {
+            ships = ships || strcmp(table->programs[p].main, whole->path) == 0;
+        }
+        for (char* line = text; *line != '\0'; number += 1u)
+        {
+            const size_t length = strcspn(line, "\n");
+            char* const next = line[length] != '\0' ? line + length + 1u : line + length;
+            line[length] = '\0';
+            if (strncmp(line, BUSTER_MODULES_ATTRIBUTE, sizeof(BUSTER_MODULES_ATTRIBUTE) - 1u) == 0)
+            {
+                inside = strcmp(line, BUSTER_MODULES_ATTRIBUTE " pop") == 0                                      ? MODULES_INSIDE_NONE
+                         : strcmp(line, BUSTER_MODULES_INTERNAL "any(function, variable(is_global)))") == 0 ? MODULES_INSIDE_HEADERS
+                         : strcmp(line, BUSTER_MODULES_INTERNAL "function)") == 0                           ? MODULES_INSIDE_CODE
+                                                                                                            : MODULES_INSIDE_OTHER;
+            }
+            char* const included = modules_include(whole->path, line);
+            if (included != NULL)
+            {
+                const uint32_t place = modules_find_file(table, included);
+                const bool entry = strcmp(included, whole->entry) == 0;
+                const bool again = place != BUSTER_MODULES_NONE && seen[place] != 0u;
+                const char* const fault = again                                              ? "is there twice"
+                                          : last != NULL && strcmp(last, whole->entry) == 0 ? "stands behind the entry"
+                                          : entry && inside != MODULES_INSIDE_NONE           ? "is the entry, and stands inside of the attribute"
+                                          : entry                                            ? NULL
+                                                                                             : modules_whole_fault(table, whole, included, inside);
+                if (fault != NULL)
+                {
+                    problems += 1u;
+                    fprintf(modules_out, "%s:%u: %s %s\n", whole->path, number, included, fault);
+                }
+                // The entry's module has the entries of the other programs too.
+                if (place != BUSTER_MODULES_NONE && !entry)
+                {
+                    seen[place] += 1u;
+                }
+                free(last);
+                last = included;
+            }
+            line = next;
+        }
+        if (last == NULL || strcmp(last, whole->entry) != 0)
+        {
+            problems += 1u;
+            fprintf(modules_out, "%s: %s isn't the last file that it includes\n", whole->path, whole->entry);
+        }
+        for (uint32_t f = 0u; f < table->file_count; f += 1u)
+        {
+            // Of a module that has other code there, and in a program that ships also of one whose header stands in front: its functions can be weak, and one that
+            // isn't there is then a null pointer. Without the code of any other header clang refuses the file, if the program uses it.
+            const uint32_t module = table->files[f].module;
+            bool has = false;
+            for (uint32_t g = 0u; module != BUSTER_MODULES_NONE && g < table->file_count; g += 1u)
+            {
+                has = has || (table->files[g].module == module && seen[g] != 0u && modules_ends(table->files[g].path, ".c"));
+            }
+            for (uint32_t i = 0u; ships && module != BUSTER_MODULES_NONE && whole->front[i] != NULL; i += 1u)
+            {
+                has = has || table->files[modules_find_file(table, whole->front[i])].module == module;
+            }
+            if (has && seen[f] == 0u && modules_ends(table->files[f].path, ".c"))
+            {
+                problems += 1u;
+                fprintf(modules_out, "%s: %s isn't there, but others of %s are\n", whole->path, table->files[f].path, table->modules[module].name);
+            }
+        }
+        for (uint32_t i = 0u; whole->front[i] != NULL; i += 1u)
+        {
+            if (seen[modules_find_file(table, whole->front[i])] == 0u)
+            {
+                problems += 1u;
+                fprintf(modules_out, "%s:%u: %s doesn't include %s\n", table->path, whole->line, whole->path, whole->front[i]);
+            }
+        }
+        free(last);
+        free(seen);
+        free(text);
+    }
+    return problems;
+}
+
 // The calls that reach the system past the one module that may, and the exceptions that nothing needs. The rule is that module's, so a check of its area
 // alone looks at all areas where the rule counts. Returns the number of problems.
 static uint32_t modules_judge_calls(const ModulesTable* table, const ModulesUses* uses, bool whole, bool quiet)
@@ -2158,6 +2294,7 @@ static uint32_t modules_judge(const ModulesTable* table, const ModulesUses* uses
         uint32_t includes = 0u;
         uint32_t modules = 0u;
         problems += modules_judge_includes(table, &includes);
+        problems += modules_judge_wholes(table);
         for (uint32_t m = 0u; m < table->module_count; m += 1u)
         {
             modules += modules_asked(table, m) ? 1u : 0u;
@@ -3672,6 +3809,22 @@ static const ModulesCase modules_cases[] = {
     { "what another module keeps for itself", { BUSTER_MODULES_TEST, BUSTER_MODULES_INCLUDE("\"first_internal.h\"") }, 2u, "second.c:4: second includes first_internal.h, which another module keeps for itself\n" },
     { "a header that the rules leave out", { BUSTER_MODULES_TEST, BUSTER_MODULES_INCLUDE("\"stand_in.h\"") }, 2u, "second.c:4: second includes stand_in.h, which is no module's\n" },
     { "a header by its place below src", { BUSTER_MODULES_TEST, BUSTER_MODULES_INCLUDE("<buster/none.h>") }, 2u, "second.c:4: second includes src/buster/none.h, which is no module's\n" },
+    // A program's one file.
+    { "a header in front of the attribute", { { "whole.c", "#include \"second.h\"\n", "#include \"second.h\"\n#include \"first_internal.h\"\n" } }, 1u, "whole.c:4: first_internal.h stands outside of the attribute, so that others could see its names\n" },
+    { "a header among the code", { { "whole.c", "#include \"first.c\"\n", "#include \"first_internal.h\"\n#include \"first.c\"\n" } }, 1u, "whole.c:10: first_internal.h is a header, and stands inside of the attribute for code\n" },
+    { "code among the headers", { { "whole.c", "#include \"first.c\"\n", "" }, { "whole.c", "#include \"hooks.h\"\n", "#include \"hooks.h\"\n#include \"first.c\"\n" } }, 1u, "whole.c:7: first.c is code, and stands inside of the attribute for headers\n" },
+    { "code outside of the attribute", { { "whole.c", "#include \"first.c\"\n", "" }, { "whole.c", "#include \"second.c\"\n", "#include \"second.c\"\n#include \"first.c\"\n" } }, 1u, "whole.c:9: first.c stands outside of the attribute" },
+    { "a header that belongs in front, inside", { { "whole.c", "#include \"second.h\"\n", "" }, { "whole.c", "#include \"hooks.h\"\n", "#include \"hooks.h\"\n#include \"second.h\"\n" } }, 1u, "whole.c:6: second.h stands inside of the attribute, and belongs outside\n" },
+    { "its code inside", { { "whole.c", "#include \"second.c\"\n", "" }, { "whole.c", "#include \"first.c\"\n", "#include \"first.c\"\n#include \"second.c\"\n" } }, 1u, "whole.c:10: second.c stands inside of the attribute, and belongs outside\n" },
+    { "an attribute for functions alone around the headers", { { "whole.c", "any(function, variable(is_global))", "any(function)" } }, 2u, "whole.c:5: state.h stands behind an attribute that isn't one of the two\n" },
+    { "a module's code without its second file", { { "modules.txt", "module first  first.c", "module first  first_more.c first.c" } }, 2u, "whole.c: first_more.c isn't there, but others of first are\n" },
+    { "code that is there twice", { { "whole.c", "#include \"first.c\"\n", "#include \"first.c\"\n#include \"first.c\"\n" } }, 1u, "whole.c:11: first.c is there twice\n" },
+    { "the code of a header in front that is missing", { { "whole.c", "#include \"second.c\"\n", "" } }, 0u, NULL },
+    { "the same in a program that ships", { { "whole.c", "#include \"second.c\"\n", "" }, { "modules.txt", BUSTER_MODULES_TWO, BUSTER_MODULES_TWO "program ships whole.c -std=c17\n" }, { "second.h", "static int second_other(void);\n", "static int second_other(void);\nstatic int second(State* state);\n" } }, 3u, "whole.c: second.c isn't there, but others of second are\n" },
+    { "something behind the entry", { { "whole.c", "#include \"third.c\"\n", "#include \"third.c\"\n#include \"state.h\"\n" } }, 2u, "whole.c: third.c isn't the last file that it includes\n" },
+    { "the entry inside of the attribute", { { "whole.c", "#pragma clang attribute pop\n#include \"third.c\"\n", "#include \"third.c\"\n#pragma clang attribute pop\n" } }, 1u, "whole.c:11: third.c is the entry, and stands inside of the attribute\n" },
+    { "no entry", { { "whole.c", "#include \"third.c\"\n", "" } }, 1u, "whole.c: third.c isn't the last file that it includes\n" },
+    { "a header in front that is no longer there", { { "whole.c", "#include \"base.h\"\n", "" } }, 1u, "modules.txt:32: whole.c doesn't include base.h\n" },
     { "a header of the system", { BUSTER_MODULES_TEST, BUSTER_MODULES_INCLUDE("<none.h>") }, 1u, ", 5 lines #include between them, 1 problems" },
     // Names of each kind through a header that the file includes anyway: `first` may use those of `base`, not of `second`.
     { "a type, allowed", { BUSTER_MODULES_FIRST("(int)sizeof(Base*)") }, 0u, NULL },
@@ -3873,6 +4026,8 @@ static const ModulesCase modules_tables[] = {
     { "a reason without words", { { "modules.txt", BUSTER_MODULES_WHY, "because\n" } }, 0u, "can't read this line" },
     { "a test of a module that isn't there", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "test basis base_test.c\n" } }, 0u, "modules.txt:31: there is no module basis" },
     { "a test without a file", { { "modules.txt", BUSTER_MODULES_HOOK, BUSTER_MODULES_HOOK "test base\n" } }, 0u, "modules.txt:31: can't read this line" },
+    { "one file twice", { { "modules.txt", "whole whole.c third.c", "whole main.c third.c" } }, 0u, "modules.txt:32: main.c is there already" },
+    { "one file with an entry that nobody has", { { "modules.txt", "whole whole.c third.c", "whole whole.c fourth.c" } }, 0u, "modules.txt:32: fourth.c is no file of this table yet" },
     { "a kind that isn't there", { { "modules.txt", "second function second_function", "second functions second_function" } }, 0u, "there is no kind functions" },
     { "a program that isn't there", { { "modules.txt", "second_function one two", "second_function one three" } }, 0u, "there is no program three" },
     { "an area that isn't there", { { "modules.txt", "area high apart part", "area high apart parts" } }, 0u, "there is no earlier area parts" },

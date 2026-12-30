@@ -11,6 +11,8 @@
 #   test MODULE FILE [FLAG...]    its test, which is linked with nothing but what the module may use. A further line is the same test of the module as
 #                                 those flags make it. If one module of an area has a test, all with code need one
 #   outside FILE...               files that these rules leave out: tests, and what stands in for the C library
+#   whole FILE ENTRY [HEADER...]  a program's one file (docs/structure.md, "Build"). It includes its modules, each with all of its code, and last ENTRY.
+#                                 Everything stands inside of the attribute that keeps it in the program, but for the HEADERs and their modules' code
 #   switch NAME...                macros that the build defines for a program. Today its entry file does
 #   moves MODULE FILE NAME...     definitions in FILE that shall stand in one of MODULE's files; a * stands for any characters
 #   owner MODULE STRUCT.FIELD...  fields that belong to another module than their structure
@@ -45,8 +47,9 @@ switch _GNU_SOURCE
 alone linker -fwrapv -funsigned-char -fno-strict-aliasing
 alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
 
-outside src/buster/unity/buster-ld.c
 outside src/buster/app/cc_start.c
+outside src/buster/tools/dev/lane_benchmark.c src/buster/tools/dev/import_benchmark.c src/buster/tools/dev/write_benchmark.c src/buster/tools/dev/link_benchmark.c \
+        src/buster/tools/dev/resolve_benchmark.c src/buster/tools/dev/floors_benchmark.c
 outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/type_work.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
         src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
@@ -194,6 +197,17 @@ area app
 module cli         src/buster/compiler/cli.c src/buster/compiler/cli_diagnostic.c src/buster/compiler/cli_manifest.c
 module opt_cli     src/buster/compiler/opt/cli_objrecord.h src/buster/compiler/opt/cli.c src/buster/compiler/opt/cli_record.c
 module entry       src/buster/app/cc.c src/buster/app/opt.c src/buster/app/cxx.c src/buster/app/ld.c src/buster/app/ldc.c
+
+# The programs' one files.
+# In front of the attribute stand the system's headers, what is weak (inflate.h's function), and in a benchmark, which is a part of build/compiler, the state of
+# the C library's start, which is the whole program's.
+whole src/buster/unity/buster-ld.c             src/buster/app/ld.c                         src/buster/system.h src/buster/linker/inflate.h
+whole src/buster/unity/benchmark-lanes.c       src/buster/tools/dev/lane_benchmark.c       src/buster/system.h src/buster/os.h
+whole src/buster/unity/benchmark-import.c      src/buster/tools/dev/import_benchmark.c     src/buster/system.h src/buster/os.h src/buster/linker/inflate.h
+whole src/buster/unity/benchmark-executable.c  src/buster/tools/dev/write_benchmark.c      src/buster/system.h src/buster/os.h src/buster/linker/inflate.h
+whole src/buster/unity/benchmark-link.c        src/buster/tools/dev/link_benchmark.c       src/buster/system.h src/buster/os.h src/buster/linker/inflate.h
+whole src/buster/unity/benchmark-foreign.c     src/buster/tools/dev/resolve_benchmark.c    src/buster/system.h src/buster/os.h src/buster/linker/inflate.h
+whole src/buster/unity/benchmark-floors.c      src/buster/tools/dev/floors_benchmark.c     src/buster/system.h src/buster/os.h
 
 # Only os.h reaches the system, in the base and in the linker (docs/hosts.md, "Past os.h"). What the C library does with it by itself isn't here: threads,
 # streams such as fopen's, malloc, and glob.

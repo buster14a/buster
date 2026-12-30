@@ -549,7 +549,8 @@ jobs:
           version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/setup-build-tools" "$root/build-tools" >> "$GITHUB_PATH"
-      # What each module of the base uses and includes of the others, by clang's own parser, also as the sanitizer builds have it. Then each one compiled
+      # What each module of the base and of the linker uses and includes of the others, by clang's own parser, the base's also as the sanitizer builds have it, and
+      # whether the programs' one files have all of their modules. Then each one of the base compiled
       # alone and tested (docs/modules.md, "The check" and "Their tests"). For plain x86-64: this runner may lack AVX-512, and the base doesn't need it.
       - name: Check the base's modules and test each by itself
         shell: bash
@@ -559,12 +560,13 @@ jobs:
           clang -std=c17 -O2 -Wall -Wextra -Werror "-I$llvm/include" src/buster/tools/ci/modules.c -o "$RUNNER_TEMP/modules" "-L$llvm/lib" -lclang "-Wl,-rpath,$llvm/lib"
           "$RUNNER_TEMP/modules" --self-test src/tests/tools/ci/modules
           "$RUNNER_TEMP/modules" check --area base --builds src/buster/tools/ci/modules-builds.txt
+          "$RUNNER_TEMP/modules" check --area linker
           clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/module-tests.c -o "$RUNNER_TEMP/module-tests"
           mkdir "$RUNNER_TEMP/module-tests.out"
           "$RUNNER_TEMP/module-tests" "$RUNNER_TEMP/module-tests.out" -- -march=x86-64
-      # Each Release compiler translation unit, buster-ld's (src/buster/app/ld.c, the same flags) and the
-      # wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
-      # docs/commands/wavefront.md's flags), analyzed at once, one unit per CPU (#5465).
+      # Each file of build/compiler and buster-ld, buster-ld's one file (src/buster/unity/buster-ld.c), where the analyzer sees through
+      # calls from one module to another, and the wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
+      # docs/commands/wavefront.md's flags), analyzed at once, one per CPU (#5465).
       - name: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
         shell: bash
         env:
