@@ -330,7 +330,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
     { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 8u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
+    { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_jump", 8u, "", 0u },

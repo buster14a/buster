@@ -31170,7 +31170,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     return (uint64_t)eng->mop_count;
 }
 
-BUSTER_WF_PRESERVE_RARE static void wf_type_vm_param_cold(WfEngine* eng, uint32_t number, uint32_t ident, uint32_t type);
+BUSTER_WF_PRESERVE_RARE static void wf_type_vm_param_cold(WfEngine* eng, uint32_t ident, uint32_t type, uint32_t was);
 BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
 BUSTER_WF_HOT_BE_HEAD
@@ -34727,11 +34727,11 @@ static uint32_t wf_parse_fn_param_slow_cold(
     else if (nparams < BUSTER_WF_MAX_PARAMS)
     {
         dst_pids[nparams] = wf_param_pack(pid, pex);
-        dst_ptys[nparams] = pty;
         if (list->walk.mode == WF_WALK_SIZES)
         {
-            wf_type_vm_param_cold(eng, nparams, dst_pids[nparams], pty);
+            wf_type_vm_param_cold(eng, dst_pids[nparams], pty, dst_ptys[nparams]);
         }
+        dst_ptys[nparams] = pty;
         if (BUSTER_UNLIKELY(param_req != 0u && list->dst_palign != NULL))
         {
             if (!list->has_palign)
@@ -35038,13 +35038,13 @@ static uint32_t wf_vm_list_length_cold(const WfEngine* eng, uint32_t list)
     return len;
 }
 
-// Gives the parameter with this number and identifier word, which is bound, the type that the entry's reading of the list has for it, with the
-// sizes that it computes. The parameters behind it can ask for that: `int (*a)[n], __typeof__(*a) *b`.
+// Gives the parameter with this identifier word, which is bound, the type that the entry's reading of the list has for it, with the sizes
+// that it computes, if the first reading's WAS another. The parameters behind it can ask for that: `int (*a)[n], __typeof__(*a) *b`.
 BUSTER_WF_PRESERVE_RARE
-static void wf_type_vm_param_cold(WfEngine* eng, uint32_t number, uint32_t ident, uint32_t type)
+static void wf_type_vm_param_cold(WfEngine* eng, uint32_t ident, uint32_t type, uint32_t was)
 {
     const uint32_t id = ident & BUSTER_WF_PARAM_ID_MASK;
-    if (id != 0u && type != eng->cur_param_types[number])
+    if (id != 0u && type != was)
     {
         const WfBind b = eng->binds[id];
         const bool aligned = wf_bind_sym_kind(b) == WF_SYM_LOCAL_ALIGNED;
@@ -35070,7 +35070,7 @@ BUSTER_WF_COLD
 static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type)
 {
     uint32_t ids[BUSTER_WF_MAX_PARAMS];
-    uint32_t tys[BUSTER_WF_MAX_PARAMS];
+    uint32_t tys[BUSTER_WF_MAX_PARAMS] = { 0 }; // the first reading's types, which the readers replace
     WfTile* const caller = eng->tile;
     WfTile* const lt = eng->lazy_tile;
     const uint32_t saved_used = eng->lazy_tile_used;
@@ -35095,6 +35095,7 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
             .walk = wf_walk_sizes(0u),
         };
         const uint16_t body_depth = eng->local_scope_depth;
+        memcpy(tys, eng->cur_param_types, (size_t)nparams * sizeof(uint32_t));
         eng->local_scope_depth = 0u; // the list is a definition's (wf_leave_list_cold)
         eng->list_declares = false;
         wf_hide_list_tags_cold(eng, fn);
@@ -35104,13 +35105,16 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
             bool record = false;
             bool computes = false;
             memcpy(ids, eng->cur_param_ids, (size_t)nparams * sizeof(uint32_t));
-            memcpy(tys, eng->cur_param_types, (size_t)nparams * sizeof(uint32_t));
             pr.nparams = nparams;
             (void)wf_parse_kr_params_cold(eng, base, rp + 1u, nparams, pr.walk, ids, tys, NULL, NULL, &special, &record, &computes);
         }
         else
         {
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret_type, &pr);
+        }
+        if (pr.nparams != nparams)
+        {
+            wf_fail_cold(eng, "a function's parameter list has another length on its entry");
         }
         eng->local_scope_depth = body_depth;
         if (eng->list_declares)
@@ -36214,11 +36218,11 @@ static uint32_t wf_parse_kr_params_cold(
                             declared_params.word[a / 64u] |= UINT64_C(1) << (a % 64u);
                             in_list = true;
                             pids[a] = wf_param_pack(item.name_id, dex);
-                            ptys[a] = dty;
                             if (walk.mode == WF_WALK_SIZES)
                             {
-                                wf_type_vm_param_cold(eng, a, pids[a], dty);
+                                wf_type_vm_param_cold(eng, pids[a], dty, ptys[a]);
                             }
+                            ptys[a] = dty;
                             if (BUSTER_UNLIKELY(param_req != 0u && dst_palign != NULL && has_palign_io != NULL))
                             {
                                 if (!*has_palign_io)

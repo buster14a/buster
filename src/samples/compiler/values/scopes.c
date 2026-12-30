@@ -445,6 +445,24 @@ static long sc_computed_old_style(n, b, a) int n; int (*a)[n]; __typeof__(*a) *b
     return (long)sizeof *b * 10 + (a == b);
 }
 
+// The names of a function pointer's own parameters are others, and a tag of the list is the body's and that of a call of itself.
+static long sc_computed_nested(int n, int (*a)[n], int (*call)(char n, char (*a)[3]), __typeof__(*a) *b)
+{
+    return (long)sizeof *b * 100 + (long)sizeof *a + (long)sizeof n;
+}
+
+static long sc_computed_tag(int n, struct sc_row { char c[3]; } (*a)[n], __typeof__(*a) *b)
+{
+    struct sc_row row[2];
+    return (long)sizeof *b * 100 + (long)sizeof row + (n > 2 ? sc_computed_tag(n - 1, a, 0) * 10000 : 0);
+}
+
+static inline __attribute__((always_inline)) long sc_computed_tag_expanded(int n, struct sc_row { char c[7]; } (*a)[n], __typeof__(*a) *b)
+{
+    struct sc_row row[2];
+    return ((long)sizeof *b * 100 + (long)sizeof row) * 100000000 + sc_computed_tag(n, 0, 0);
+}
+
 // The braces of an initializer or a compound literal are no scope: what a list declares goes on to the end of the block, or of the statement.
 static long sc_braces(int a)
 {
@@ -512,6 +530,9 @@ int scopes_values(long *out)
     PUT(sc_computed(2, 0, 0, 0, 0, 0));
     PUT(sc_computed_expanded(0.5, n, 0, 0, 1));
     PUT(sc_computed_old_style(3, 0, 0));
+    PUT(sc_computed_nested(5, 0, 0, 0));
+    PUT(sc_computed_tag(3, 0, 0));
+    PUT(sc_computed_tag_expanded(3, 0, 0));
     return n;
 }
 
