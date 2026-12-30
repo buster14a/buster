@@ -291,6 +291,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
+    { "complex_to_scalar", 16u, "", 0u },
     { "const_contexts", 3u, "", 0u },
     { "const_values", 7u, "", 0u },
     { "dead_code", 3u, "", 0u },
@@ -326,7 +327,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "read_again", 1u, "", 0u },
+    { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
     { "return_bounds", 58u, "", 0u },
     { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
     { "sizeof_operand", 1u, "", 0u },
@@ -336,6 +337,8 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type
     { "str_subscript", 1u, "", 0u },
+    { "sysv_deep_abi", 3u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "sysv_packed_abi", 20u, "", 0u }, // complex-valued functions take -O0's code (#6265)
     { "tgmath_ctrl", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
@@ -345,6 +348,8 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vector_init", 20u, "", 0u },
+    { "vector_large", 6u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and one that is too long
+    { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
     { "vla_types", 39u, "", 0u },

@@ -50,7 +50,10 @@ and variadic definitions, more than 12 stack arguments, `always_inline`, and cal
 An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
 ([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
-`uw_aligned` throws and walks through a realigned frame.
+`uw_aligned` throws and walks through a realigned frame. `sysv_packed_abi.c` checks SysV ABI classification of
+packed structs with unaligned complex, vector, bit-field, zero-length array, nested struct/union and scalar members
+across bidirectional calls with clang (#6955), and `sysv_deep_abi.c` checks deeply nested structs, unions and arrays
+past 32 levels across bidirectional calls, constant designation and deep zero initializers (#6956).
 
 **Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
 area and in memory. A call that has one saves `rsp` in a frame slot, takes the area and rounds `rsp` down
@@ -289,6 +292,7 @@ element or a member without braces, and arithmetic on vectors (`-(V)5LL`) is com
 `long double`, `__float128`) have no SSE2 instruction: `+`, `-` and unary `-` run the scalar operation lane by lane
 (`wf_emit_vec_wide_cold`), and their other operators but `&`, `|`, `^` and `~` are refused.
 `src/samples/compiler/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
+What may be a vector, and what may stand beside one, is in [the language guide](wavefront-language.md#gnu-c-vectors-vector_size-and-what-a-vector-can-be-an-operand-of-5573).
 
 A list whose first value is a vector gives a vector object all of it, as in clang: `(v4){ x }` is `x`, and more values are
 dropped (`wf_init_is_vector_expr_cold`, `values/vector_init.c`). gcc refuses such a list. A vector or a struct for a scalar in any list is

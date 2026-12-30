@@ -170,6 +170,11 @@ struct WfVlUnit
 // later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 // taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 // either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// va_comma_raw.c checks GNU `, ## __VA_ARGS__` and named `, ## args` raw substitution and rescan hide sets (#6980):
+// omitted, explicitly empty, expands-to-empty, one, several and long (15/17/65-token) variable arguments, zero/one/two/15/16
+// fixed parameters, self and mutual recursion, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA`
+// fast plans for logging macros, `__COUNTER__` rollback, keyword macros, call-forming tail hazards, `#if`, and header
+// re-inclusion; checked at every tile target and under `-std=c17`.
 // const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
 // and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
 // local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
@@ -459,6 +464,10 @@ struct WfVlUnit
 // 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
 // comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
 // range, nonzero divisors, shift counts below the lane width).
+// vector_places.c has vector_size in every place of a declaration and of a type name (#5573): objects, lists, members, parameters, results,
+// typedefs and type names, at file scope and in blocks, and the scalars that may stand beside a vector. vector_large.c has vectors of
+// 128, 256 and 4,096 bytes: arithmetic, casts, shuffles, calls, objects and their alignment.
+// complex_to_scalar.c has complex values where a real type stands without a cast: initializers, assignments and arguments (#5573).
 // baseline_isa.c covers what baseline x86-64 has no instruction for (#5981): 32-bit lane multiplication, 64-bit lane
 // comparisons over every pair of 64 edge values, population counts beside live registers, and floor and ceil of edge
 // values in every rounding mode, which its harness sets, so the units link with -lm.
@@ -574,6 +583,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "case_range", false },
     { "comma_inside", true },
     { "complex", true },
+    { "complex_to_scalar", true },
     { "complex_fold", true },
     { "const_arith", true },
     { "const_fold", true },
@@ -767,6 +777,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "switch_i128", true },
     { "switch_table", true },
     { "syscalls", true },
+    { "sysv_deep_abi", true },
+    { "sysv_packed_abi", true },
     { "t1l_pp", true },
     { "tag_scope", true },
     { "tgmath_ctrl", true },
@@ -784,13 +796,16 @@ static const WfVlUnit wf_vl_units[] = {
     { "unity", true },
     { "unity_grow", false },
     { "va_opt", true },
+    { "va_comma_raw", true },
     { "value_type", true },
     { "vector_arith", true },
     { "vector_cast", true },
     { "vector_init", true },
     { "vector_div", true },
     { "vector_divmod", true },
+    { "vector_large", true },
     { "vector_mul", true },
+    { "vector_places", true },
     { "x86_builtins", true },
     { "wide", false },
     { "zero_fill", true },
@@ -1672,15 +1687,17 @@ static const WfVlRow wf_vl_vector[] = {
     { "typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, V1q b) { return a < b; }", "vector comparison of this element type is not supported", false },
 };
 
+#define BUSTER_WF_VL_VECTOR_FLOATING "invalid operands to a binary operator: '%', a shift or a bitwise operator on floating values in a vector"
 static const WfVlRow wf_vl_vector_invalid[] = {
-    { "typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_rem(V1ld a, V1ld b) { return a % b; }", "vector remainder of this element type is not supported", false },
-    { "typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, int s) { return a << s; }", "vector shift of this element type is not supported", false },
-    { "typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, int s) { return a << s; }", "vector shift of this element type is not supported", false },
-    { "typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a % b; }", "vector remainder of floating-point element type is not supported", false },
+    { "typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_rem(V1ld a, V1ld b) { return a % b; }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { "typedef long double V1ld __attribute__((vector_size(16)));\nV1ld vd_bin(V1ld a, int s) { return a << s; }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { "typedef __float128 V1q __attribute__((vector_size(16)));\nV1q vd_bin(V1q a, int s) { return a << s; }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { "typedef float V4f __attribute__((vector_size(16)));\nV4f vd_rem(V4f a, V4f b) { return a % b; }", BUSTER_WF_VL_VECTOR_FLOATING, false },
 };
 
 // Casts that keep no vector's bits (#6038): another size, a pointer, a floating type, _Bool and a structure.
 #define BUSTER_WF_VL_VECTOR_CAST "a vector converts only to and from a vector or an integer of its size"
+#define BUSTER_WF_VL_VECTOR_VALUE "a value's type is incompatible with the structure or vector type of the object that it is for"
 #define BUSTER_WF_VL_V2I "typedef int V2i __attribute__((vector_size(8)));\n"
 static const WfVlRow wf_vl_vector_cast[] = {
     { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { return (int)v; }", BUSTER_WF_VL_VECTOR_CAST, false },
@@ -1699,8 +1716,8 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { BUSTER_WF_VL_V2I "int vc_bad(V2i v) { int a = { v }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { return (V2i){ 1, v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V2I "V2i vc_bad(V2i v) { V2i a = { { v } }; return a; }", BUSTER_WF_VL_VECTOR_CAST, false },
-    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i){ v }; }", BUSTER_WF_VL_VECTOR_CAST, false },
-    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nint vc_bad(V4i v) { struct { V2i a; int b; } s = { v, 1 }; return s.b; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nV2i vc_bad(V4i v) { return (V2i){ v }; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V2I "typedef int V4i __attribute__((vector_size(16)));\nint vc_bad(V4i v) { struct { V2i a; int b; } s = { v, 1 }; return s.b; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { int a[2] = { s, 1 }; return a[0]; }", "a struct or union value cannot be converted to a scalar type", false },
     { "struct vc_s { int a, b; };\nint vc_bad(struct vc_s s) { struct { int x : 3; struct vc_s s; } t = { s, s }; return t.x; }", "a struct or union value cannot be converted to a scalar type", false },
     // Static objects: at file scope, in a function, an element, a member, one nested in others, a range and a literal.
@@ -1722,6 +1739,217 @@ static const WfVlRow wf_vl_vector_cast[] = {
     { "typedef int V8i __attribute__((vector_size(32)));\nV8i vc_bad = (V8i)(__int128)5;", BUSTER_WF_VL_VECTOR_CAST, false },
 };
 
+// Where vector_size can't make a type, and what a vector can't be an operand of (#5573). BUSTER_WF_VL_V4 opens a function that has one of each.
+#define BUSTER_WF_VL_VECTOR_CONSTANT "the vector_size attribute's argument is not an integer constant"
+#define BUSTER_WF_VL_LANE "the vector_size attribute applies only to an integer type other than _Bool and to a real floating type"
+#define BUSTER_WF_VL_VECTOR_SCALAR "invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss"
+#define BUSTER_WF_VL_V4                                                                                                                                \
+    "typedef int V4i __attribute__((vector_size(16))); typedef float V4f __attribute__((vector_size(16))); typedef int V2i __attribute__((vector_size(8)));\n" \
+    "typedef short V8s __attribute__((vector_size(16)));\n"
+#define BUSTER_WF_VL_IMPLICIT "a vector and an integer convert to each other only by a cast"
+#define BUSTER_WF_VL_ARGUMENT "a structure, a union or a vector as the argument for a parameter that is none"
+#define BUSTER_WF_VL_V4_USES                                                                                                                           \
+    BUSTER_WF_VL_V4 "int take(int); int take_long(long); int take_char(char); int two(int, double); int seven(int, int, int, int, int, int, int); int any(); int more(int, ...); int half(V2i); " \
+    "static inline __attribute__((always_inline)) int now(int x) { return x; } static inline __attribute__((always_inline)) int wide(__int128 x) { return !!x; } struct R { int m; }; int f(V4i v, V2i h, V4f x, struct R r, int* p, long l, int g) { "
+static const WfVlRow wf_vl_vector_places[] = {
+    // Sizes, and what is no size.
+    { "int v __attribute__((vector_size(7)));", "the size of a vector is not a multiple of its elements' size", false },
+    { "int v __attribute__((vector_size(2)));", "the size of a vector is not a multiple of its elements' size", false },
+    { "int v __attribute__((vector_size(0)));", "the size of a vector is not positive", false },
+    { "int v __attribute__((vector_size(-1)));", "the size of a vector is not positive", false },
+    { "int v __attribute__((vector_size));", "the vector_size attribute takes one argument, the vector's size in bytes", false },
+    { "int v __attribute__((vector_size()));", "the vector_size attribute takes one argument, the vector's size in bytes", false },
+    { "int v __attribute__((vector_size(16, 16)));", BUSTER_WF_VL_VECTOR_CONSTANT, false },
+    { "int v __attribute__((vector_size((8, 16))));", "not an integer constant expression", false },
+    { "int v __attribute__((vector_size((int)(8.5 + 7.5))));", "not an integer constant expression", false },
+    { "int v __attribute__((vector_size(__builtin_expect(16, 1)))); _Static_assert(sizeof(v) == 16, \"\");", NULL, true },
+    { "int n = 16; int v __attribute__((vector_size(n)));", "not a constant in an integer constant expression: 'n'", false },
+    { "int v __attribute__((vector_size(4))); enum { N = 8 }; int w __attribute__((vector_size(N * 2))); int x __attribute__((vector_size((int)8.5)));", NULL, true },
+    // Elements.
+    { "_Bool v __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "int* v __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "int v[2] __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "struct { int a; } v __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "void __attribute__((vector_size(16)))* v;", BUSTER_WF_VL_LANE, false },
+    { "_Complex float v __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "int f(int) __attribute__((vector_size(16)));", "the vector_size attribute is not supported here", false },
+    { "int (*f)(int) __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "int __attribute__((vector_size(16))) v __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "typedef int V __attribute__((vector_size(16))); typedef V W __attribute__((vector_size(16)));", BUSTER_WF_VL_LANE, false },
+    { "typedef int* P; P __attribute__((vector_size(16))) v;", BUSTER_WF_VL_LANE, false },
+    { "struct S { int a; int* b __attribute__((vector_size(16))); }; int n = sizeof(struct S);", BUSTER_WF_VL_LANE, false },
+    { "struct S { __attribute__((vector_size(16))) struct { int a; } b; }; int n = sizeof(struct S);", BUSTER_WF_VL_LANE, false },
+    { "struct S { const __attribute__((vector_size(16))) struct { int a; } b; }; int n = sizeof(struct S);", BUSTER_WF_VL_LANE, false },
+    { "void f(void) { int* v __attribute__((vector_size(16))); }", BUSTER_WF_VL_LANE, false },
+    { "void f(void) { typedef int V[2] __attribute__((vector_size(16))); }", BUSTER_WF_VL_LANE, false },
+    { "void f(void) { int v[2] __attribute__((vector_size(16))); }", BUSTER_WF_VL_LANE, false },
+    { "int f(int* a __attribute__((vector_size(16)))); int g(int* p) { return f(p); }", BUSTER_WF_VL_LANE, false },
+    { "int f(a) int* a __attribute__((vector_size(16))); { return 0; }", BUSTER_WF_VL_LANE, false },
+    { "unsigned long n = sizeof(int* __attribute__((vector_size(16))));", BUSTER_WF_VL_LANE, false },
+    { "int __attribute__((vector_size(16)))* v; int __attribute__((vector_size(16))) w[2]; int __attribute__((vector_size(16))) (*f)(int); struct S { int a; int __attribute__((vector_size(16)))* b; }; unsigned long n = sizeof(int __attribute__((vector_size(16)))*);", NULL, true },
+    // Operators.
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + s); }", "invalid operands to a binary operator: vectors of two sizes", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v < s); }", "invalid operands to a binary operator: vectors of two sizes", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v & s); }", "invalid operands to a binary operator: vectors of two sizes", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v << (V8s)w); }", "invalid operands to a shift: vectors with two numbers of elements", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)((V8s)v >> w); }", "invalid operands to a shift: vectors with two numbers of elements", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x & x); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v & x); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x << 1); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x | 1); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v ^ g); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v % x); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v % g); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v << g); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x %= x); }", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)~x; }", "invalid operand of a unary operator: '~' of a pointer or a floating value", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + p); }", "invalid operands to a binary operator: a vector and a value that is no number", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v * p); }", "invalid operands to a binary operator: a vector and a value that is no number", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(p + v); }", "invalid operands to a binary operator: a vector and a value that is no number", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + r); }", "invalid operands to a binary operator: a vector and a value that is no number", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v << p); }", "invalid operands to a binary operator: a vector and a value that is no number", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + l); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(l * v); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v < l); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + d); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + 2.5); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v & 0x1FFFFFFFFL); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + 5000000000); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x * d); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x * 0.1); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x * (1.0 / 3)); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x + i); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x + 16777217); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x * (i * 2)); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)((l + 1) * v); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x * (2.0 * h)); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)((2.0 * h) * (x * (2.0 * x))); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)((V8s)v + i); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)((V8s)v + 70000); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v += l); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x *= d); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(x *= 0.1); }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return (V4i)(v + h + 1L + 0xFFFFFFFFL + (short)1 + (l < 2)) + (V4i)(x * 2.0 * -0.5 * (1.0 / 4) + h + 3 + g + 16777216L) + (V4i)((V8s)v * -3 + 40000 + h) + (V4i)(2.0 * (x * (2.0 * x))) + (i << v) + (v << l) + (V4i)(x + (V4f)v); }", NULL, true },
+    // The `*` behind `__typeof__(...)` and an attribute is a pointer's and no operator of the statement that a scalar beside a vector is looked for in.
+    { BUSTER_WF_VL_V4 "void f(V4f* x, void* out, int i) { V4f a = *x; *(__typeof__(a * 0.5)*)out = a * 0.5 + (float)0.25; __typeof__(2 / a)* q = out; a = i ? a * 0.5 : *(V4f*)(__typeof__(a * 0.5)*)out; "
+      "a = ({ __typeof__(a * 0.5) *const *r = (void*)&q; **r - 0.25 * a; }); *(int __attribute__((aligned(4)))*)out = 1; *q = a * 0.5; }",
+      NULL, true },
+    // A vector where a scalar has to be, and the other way round.
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return !v; }", "invalid operand of a unary operator: '!' of a vector", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return v && w; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { if (v) i = 1; return v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return v ? v : w; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { while (v) i = 1; return v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { switch (v) { case 1: return w; } return v; }", "a switch on a value that is no integer", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { v = 1; return v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { v = i; return v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i z = 1; return z; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i z = d; return z; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { v = s; return v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i z = s; return z; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { v = r; return v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { r = v; return v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { struct { V4i a; } z = { .a = s }; return z.a; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { int z = { v }; return v; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return s; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); return call(s); }", "an argument's type is incompatible with its structure, union or vector parameter", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : s; }", "operands of a conditional expression that don't go together", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : r; }", "operands of a conditional expression that don't go together", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? p : v; }", "operands of a conditional expression that don't go together", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); v = (V4i)x; w = x; V4i z = x; return call(x) + (i ? v : z); }", NULL, true },
+    // A vector becomes an integer only by a cast, and a structure never does. Without a prototype any value is an argument.
+    { BUSTER_WF_VL_V4_USES "return take(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take(v + v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take(r); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take_char(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return take_long(h); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return two(v, 1.0); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return seven(1, 2, 3, 4, 5, 6, v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return more(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return now(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "return wide(v); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4_USES "long z = h; return !!z; }", BUSTER_WF_VL_IMPLICIT, false },
+    { BUSTER_WF_VL_V4_USES "l = h; return !!l; }", BUSTER_WF_VL_IMPLICIT, false },
+    { BUSTER_WF_VL_V4_USES "long z[2] = { 1, h }; return !!z[1]; }", NULL, false },
+    { BUSTER_WF_VL_V4_USES "struct { int k; int m; } z = { .m = v }; return z.m; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4_USES "__int128 z = v; return !!z; }", BUSTER_WF_VL_IMPLICIT, false },
+    { BUSTER_WF_VL_V4_USES "long double z = v; return !!z; }", BUSTER_WF_VL_VECTOR_CAST, false },
+    { BUSTER_WF_VL_V4_USES "return p[v]; }", "an array subscript that is no integer", false },
+    { BUSTER_WF_VL_V4_USES "return p[x[0]]; }", "an array subscript that is no integer", false },
+    { BUSTER_WF_VL_V4_USES "return v[h]; }", "an array subscript that is no integer", false },
+    { BUSTER_WF_VL_V4_USES "return ((int*)p)[v]; }", "an array subscript that is no integer", false },
+    { BUSTER_WF_VL_V4_USES "p[v] += 1; return 0; }", "an array subscript that is no integer", false },
+    { BUSTER_WF_VL_V4_USES "return take(v[0]) + take_long((long)h) + any(v) + more(1, v, h) + any(r) + half((V2i)l) + now(v[1]) + wide((__int128)v); }", NULL, true },
+    { BUSTER_WF_VL_V4_USES "l = (long)h; __int128 z = (__int128)v; p[v[1]] = v[g]; struct { int k; int m; } s = { .m = v[2] }; (void)v; return !!z + s.m + p[(char)g] + p[g > 1]; }", NULL, true },
+    // The same in the initializers of static objects, which the reader of constants evaluates (#5983).
+    { BUSTER_WF_VL_V4 "V4i v = 5;", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "void f(void) { static V4i v = 0; (void)v; }", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "struct R { int m; } r = 5;", BUSTER_WF_VL_VECTOR_VALUE, false },
+    { BUSTER_WF_VL_V4 "V4i v = { 5 }; V4i w[2] = { 5 }; struct { int a; V4i b; } s = { 1, 2 };", NULL, true },
+    { BUSTER_WF_VL_V4 "V4i v = (V4i){ 1 } + 2.5;", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4f v = (V4f){ 1 } * 0.1;", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i v = (V4i){ 1 } + 5000000000;", BUSTER_WF_VL_VECTOR_SCALAR, false },
+    { BUSTER_WF_VL_V4 "V4i v = (V4i){ 1 } + (V4i)(V4f){ 1 } + 1L; V4f w = (V4f){ 1 } * 2.0 - 0.5; V4i x = (V4i){ 1 } & 0x80000000;", NULL, true },
+    { BUSTER_WF_VL_V4 "V4i v = (V4i)((V4f){ 1 } | 1);", BUSTER_WF_VL_VECTOR_FLOATING, false },
+    // `_Atomic` makes no difference to that: the value that is read has the plain type (#5754).
+    { BUSTER_WF_VL_V4 "typedef _Atomic V4i A4i; V4i same(V4i); int take(int); int f(V4i v, V4f x, A4i* p, int g) { A4i z; z = v; *p = z; z = (V4i)x; V4i w = *p; w = g ? *p : v; return same(z)[0] + same(*p)[1] + w[2]; }", NULL, true },
+    { BUSTER_WF_VL_V4 "typedef _Atomic V4i A4i; V4i same(V4i); int take(int); void f(V2i h, A4i* p) { *p = h; }", NULL, false },
+    { BUSTER_WF_VL_V4 "typedef _Atomic V4i A4i; V4i same(V4i); int take(int); int f(V2i h) { A4i z; z = h; return 1; }", NULL, false },
+    { BUSTER_WF_VL_V4 "typedef _Atomic V4i A4i; V4i same(V4i); int take(int); V2i f(A4i* p) { return *p; }", NULL, false },
+    { BUSTER_WF_VL_V4 "typedef _Atomic V4i A4i; V4i same(V4i); int take(int); int f(A4i* p) { return take(*p); }", BUSTER_WF_VL_ARGUMENT, false },
+    { BUSTER_WF_VL_V4 "typedef _Atomic V4i A4i; V4i same(V4i); int take(int); int f(A4i* p, V2i h, int g) { V2i w = g ? *p : h; return w[0]; }", NULL, false },
+    // Wherever an expression can stand, a constant that the lanes don't hold is found at its end.
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + ({ F k = v; k; }); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + (F){ (v * 0.5)[0] }; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (v * 0.1) + (g ? v * 0.5 : v); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { n = (1L << 32) & (sizeof(int) | n); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { n = (g + 1L) & (sizeof(int) * n); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v += (v < 0.5)[1] != 0 ? 1.0f : 2.0f; v = (0.5 + v) * ((n)[0] > 0 ? 0.5f : 1.0f); v *= g ? 0.5f : 1.0f; v = (v * 0.5) + (F){ g }; n = sizeof(int) | n; return g; }", NULL, true },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = ((double)3 / v) / (v[0] > 0 ? 0.5f : 1.0f) / (g ? 1.0f : 4.0f); g ? (void)(v *= 0.5) : (void)(v = v / 0.25); return g; }", NULL, true },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { return (int)(v * 0.1)[0]; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { if ((v * 0.1)[0]) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { while ((v * 0.1)[0]) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { for (; (v * 0.1)[0]; ) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { for (int i = 0; i < 1; i += 1, v *= 0.1) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { do { } while ((v * 0.1)[0]); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { switch ((int)(v * 0.1)[0]) { } return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { F x = v * 0.1; v = x; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { F x[2] = { v, v * 0.1 }; v = x[0]; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = g ? v * 0.1 : v; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (g, v * 0.1); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = ({ F k = v; k * 0.1; }); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = ({ float w = 1; F k = v * 0.1; (void)w; k; }); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { take(1, v * 0.1, 2); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { g = g && (v * 0.1)[0]; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = v * (v + 0.1); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (0.25 * v - 0.3) * 2.0; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = v + (d + 1.0); return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { n = n + 5000000000; return g; }", NULL, false },
+    { "typedef float F __attribute__((vector_size(16))); typedef int N __attribute__((vector_size(16))); void take(int, F, int); int f(F v, N n, double d, int g) { v = (0.5 * v + 1.0) * (v - 0.25); n = n + 5L; v *= 0.5; v = v * __builtin_inf(); for (; (v * 2.0)[0]; ) { } return g; }", NULL, true },
+};
+
+// What clang takes: it rounds an odd size up, drops the attribute from a struct and an enumerator, and makes every lane of a scalar arm of `?:`.
+// gcc refuses all but the size of 8,192 and the last but one.
+static const WfVlRow wf_vl_vector_limits[] = {
+    { "int v __attribute__((vector_size(12)));", "a vector whose number of elements is not a power of 2 is not supported", false },
+    { "int v __attribute__((vector_size(8192)));", "a vector of more than 4096 bytes is not supported", false },
+    { "int v __attribute__((vector_size(1ull << 33)));", "a vector of more than 4096 bytes is not supported", false },
+    { "int v __attribute__((vector_size(4096)));", NULL, true },
+    { "_Atomic int __attribute__((vector_size(16))) v;", BUSTER_WF_VL_LANE, false },
+    { "enum { A __attribute__((vector_size(16))) };", "the vector_size attribute is not supported here", false },
+    { "struct __attribute__((vector_size(16))) S { int a; };", "the vector_size attribute is not supported here", false },
+    { "struct S { int a; } __attribute__((vector_size(16)));", "the vector_size attribute is not supported here", false },
+    // In a structure that nothing uses they don't matter.
+    { "struct S { int k, v __attribute__((vector_size(8192))); }; int f(void) { return 0; }", NULL, true },
+    { "struct S { int k, v __attribute__((vector_size(12))); }; int f(void) { return 0; }", NULL, true },
+    { "struct S { int k; _Atomic int __attribute__((vector_size(16))) v; }; int f(void) { return 0; }", NULL, true },
+    { "struct S { int k, v __attribute__((vector_size(8192))); }; int f(struct S* s) { return s->k; }", "a vector of more than 4096 bytes is not supported", false },
+    { "typedef int V __attribute__((vector_size(16))); V f(V v, int i) { return i ? v : 1; }", "operands of a conditional expression that don't go together", false },
+    { "typedef int V __attribute__((vector_size(16))); V f(V v, long double d) { return v + d; }", BUSTER_WF_VL_VECTOR_SCALAR, false },
+};
+
+// Arithmetic on vectors in a static initializer, which the constant evaluator can't do lane by lane (#6038).
+#define BUSTER_WF_VL_VECTOR_STATIC "initializer element is not a compile-time constant: unsupported vector expression"
 // Arithmetic on vectors in a static initializer, lane by lane (#6084). const_values.c has the values.
 static const WfVlRow wf_vl_vector_static[] = {
     { BUSTER_WF_VL_V2I "V2i vc_value = -(V2i)5LL;", NULL, true },
@@ -1890,6 +2118,20 @@ static const WfVlRow wf_vl_bit_field[] = {
     { "struct A { char a : 9; }; int f(struct A* p) { return p->a; }", NULL, false },
     { "struct A { short a : 17; }; int f(struct A* p) { return p->a; }", NULL, false },
     { "struct A { long a : 65; }; long f(struct A* p) { return p->a; }", NULL, false },
+};
+
+// A bit-field has an integer type (C17 6.7.2.1p5), whether an attribute stands in front of its declarator or not (#5564, #5573).
+static const WfVlRow wf_vl_bit_field_type[] = {
+    { "struct A { float a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { double : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int *a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int (*a) : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct B { int x; }; struct A { struct B a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "enum E; struct A { enum E a : 3; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int k, *__attribute__((unused)) a : 4; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "struct A { int k, __attribute__((vector_size(16))) a : 4; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "typedef int V __attribute__((vector_size(16))); struct A { V a : 4; int k; }; int f(struct A* p) { return p->k; }", NULL, false },
+    { "typedef enum E { X, Y = 3 } T; struct A { const T a : 4, (b) : 3; volatile unsigned g : 2; _Bool h : 1; __int128 : 3; int k; }; int f(struct A* p) { return p->k + p->b; }", NULL, true },
 };
 
 // A named one of any width is refused; one without a name only takes room (#6221).
@@ -3748,7 +3990,9 @@ static const WfVlGroup wf_vl_groups[] = {
     { "vector_cast, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_cast), .clang = WF_VL_CLANG_AGREES },
     { "vector_cast, static arithmetic", BUSTER_WF_VL_ROWS(wf_vl_vector_static), .clang = WF_VL_CLANG_ACCEPTS, .defines = "vc_value:D" },
     { "vector_div", BUSTER_WF_VL_ROWS(wf_vl_vector), .clang = WF_VL_CLANG_ACCEPTS },
-    { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_UNASKED },
+    { "vector_div, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_invalid), .clang = WF_VL_CLANG_AGREES },
+    { "vector_places, invalid", BUSTER_WF_VL_ROWS(wf_vl_vector_places), .clang = WF_VL_CLANG_AGREES },
+    { "vector_places, limits", BUSTER_WF_VL_ROWS(wf_vl_vector_limits), .clang = WF_VL_CLANG_ACCEPTS },
     // Atomic compound assignment computes in an integer of at most 64 bits, float or double: a long double or
     // wider-than-64-bit operand is refused instead of silently running through the other emitters. C has no `%=` for a
     // floating operand.
@@ -3759,6 +4003,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // A bit-field wider than its type (C17 6.7.2.1p4): the packed split load and store paths of #5558 shifted past 31 bits on
     // such a field (#5790, a libFuzzer finding).
     { "bf_wide", BUSTER_WF_VL_ROWS(wf_vl_bit_field), .pattern = "width of bit-field exceeds the width of its type" },
+    { "bf_type", BUSTER_WF_VL_ROWS(wf_vl_bit_field_type), .clang = WF_VL_CLANG_AGREES, .pattern = "a bit-field whose type is no integer" },
     { "bf_int128", BUSTER_WF_VL_ROWS(wf_vl_i128_bit_field), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "a named bit-field of type __int128 is not supported" },
     // Generic selections that are no constant expression (#6052), instead of the value 0 or of the first association.
     { "generic_const", BUSTER_WF_VL_ROWS(wf_vl_generic_const), .prefix = "int x;\nlong y;\n" },
@@ -4293,6 +4538,8 @@ static void wf_vl_differentials(WfFx* fx)
     // GNU modes still accept `asm` barriers and renames.
     wf_vl_differential(fx, "asm_ident", BUSTER_WF_VL_SOURCE(fx, "asm_ident.c"), BUSTER_WF_VL_SOURCE(fx, "asm_ident_main.c"), "-std=c17", "-pthread", NULL);
     wf_vl_differential(fx, "gnu_asm, GNU mode", BUSTER_WF_VL_SOURCE(fx, "gnu_asm.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_asm_main.c"), "-std=gnu17", "-pthread", NULL);
+    // Strict C17 vs GNU comma elision and raw `, ## __VA_ARGS__` substitution (#6980).
+    wf_vl_differential(fx, "va_comma_raw, -std=c17", BUSTER_WF_VL_SOURCE(fx, "va_comma_raw.c"), BUSTER_WF_VL_SOURCE(fx, "va_comma_raw_main.c"), "-std=c17", "-pthread", NULL);
     // A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path and
     // off it, in case labels, static initializers and #if. The unit is written here, since the byte is not UTF-8.
     wf_dr_write(fx, "char_raw.c", wf_vl_char_raw);

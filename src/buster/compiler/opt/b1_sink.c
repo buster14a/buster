@@ -1813,11 +1813,16 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         bool is_type = false;
         if (!is_al && p < limit && kinds[p] == WF_TOK_LPAREN && wf_b1d_is_type_start_tok(fc, kinds, datas, p + 1u, limit))
         {
+            const WfNames names = wf_names_now(eng);
             uint32_t q = p + 1u;
             uint32_t tw = 0u;
             uint32_t to = 0u;
             is_type = wf_b1d_parse_type_name(fc, kinds, datas, &q, limit, &tw, &to, NULL) && q < limit &&
                       kinds[q] == WF_TOK_RPAREN && !(q + 1u < limit && kinds[q + 1u] == WF_TOK_LBRACE);
+            if (!is_type)
+            {
+                wf_names_take_back(eng, names); // of a compound literal's type
+            }
             wf_expect(eng, is_type || kinds[q] == WF_TOK_RPAREN, q);
             if (is_type)
             {
@@ -3100,7 +3105,6 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
     const bool t_term = e.true_term != 0u;
     const uint32_t false_exit = ssa->cur_bb;
     const WfB1Val side = fv;
-    const bool t_vec = wf_ty_is_vector(eng, tw);
     if (BUSTER_UNLIKELY(wf_b1_is_atomic_memory(eng, tw) || wf_b1_is_atomic_memory(eng, fw)))
     {
         (void)(wf_b1_refuse_type(fc, tw) || wf_b1_refuse_type(fc, fw));
@@ -3108,10 +3112,6 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
     else if (BUSTER_UNLIKELY(t_void != f_void))
     {
         // GNU C has one of type void beside any other, and no value.
-    }
-    else if (BUSTER_UNLIKELY(t_vec != wf_ty_is_vector(eng, fw)) && wf_b1_vec_cast_invalid(fc, tw, fw))
-    {
-        wf_b1_invalid(eng, BUSTER_WF_ARMS_ERROR);
     }
     else if (BUSTER_UNLIKELY(wf_arms_are_odd(tw, fw)))
     {
@@ -4232,10 +4232,9 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         fc->cur_terminated = false;
         wf_b1_loc_pop_to(fc, sc.loc_mark);
         wf_bind_pop_to(eng, fr.undo_mark);
-        const uint32_t tag_mark = wf_ctrl_tag_mark(&fr);
-        if (tag_mark < eng->tag_undo_count)
+        if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
         {
-            wf_tag_pop_to(eng, tag_mark);
+            wf_end_for_names_cold(eng, wf_ctrl_tag_mark(&fr), p);
         }
     }
     else if (fr.kind == 6u)
@@ -4310,6 +4309,10 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
     const uint8_t* const bdepths = eng->tile->brace_depth;
     uint32_t csp = ctrl_st >> 8;
     const uint32_t cbase = sink->stmt_ctrl_base != 0u ? sink->stmt_ctrl_base : 1u;
+    if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+    {
+        wf_end_statements_cold(eng, p);
+    }
 
     while (csp > cbase && eng->ctrl[csp - 1u].target_bdepth >= closed_d && wf_b1_ok(fc))
     {
@@ -4418,6 +4421,10 @@ static uint64_t wf_sink_close_brace(WfB1SinkCtx* sink, uint32_t p, uint32_t body
         else if (fkind == 4u || fkind == 6u || fkind == 7u)
         {
             p = wf_sink_close_loop_or_switch_cold(sink, p, body_end, csp);
+            if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+            {
+                wf_end_statements_cold(eng, p); // the names of the condition behind a `do`
+            }
         }
     }
     const uint32_t nbd = (uint32_t)eng->ctrl[csp - 1u].target_bdepth;
@@ -5212,6 +5219,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         const uint32_t loc_mark = fc->loc_undo_count;
         const uint32_t bind_mark = eng->undo_count;
         const uint32_t tag_mark = (uint32_t)eng->tag_undo_count;
+        wf_hold_statements(eng, tag_mark);
         // The header's own `;` stand outside every brace of a statement expression in it.
         uint32_t init_e = wf_next_bit(tile->semi_mask, p, body_end);
         while (init_e < body_end && bdepths[init_e] != for_bd)
@@ -5280,6 +5288,7 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
             fc->cur_terminated = false;
             const bool braced = (p < body_end && kinds[p] == WF_TOK_LBRACE);
             const uint8_t nbd = braced ? bdepths[p] : 255u;
+            wf_declare_step(eng, step_s, step_e);
             wf_ctrl_push_mark(&eng->ctrl[csp], 4u, nbd, bb_cond, bb_end, 0u, 0u, bind_mark, tag_mark);
             sink->sctrl[csp] = (WfB1SinkCtrl){
                 .bb_head = bb_cond,
@@ -8433,6 +8442,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->b1_refused = NULL;
         eng->pragma_pack = saved_pack;
         wf_bind_pop_to(eng, saved_undo);
+        eng->statement_count = 0u;
         if (BUSTER_UNLIKELY(saved_tag < eng->tag_undo_count))
         {
             wf_tag_pop_to(eng, saved_tag);

@@ -593,6 +593,8 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
         wf_tls_init_swap_cold(eng);
     }
     const uint32_t aside = wf_ce_bind_aside_cold(eng, local->undo + 1u, local->tag_undo);
+    const uint32_t statements = eng->statement_base;
+    eng->statement_base = eng->statement_count; // those around the current token have their marks behind the logs' ends now
     const WfConstLit marks = {
         .data_used = eng->data_used,
         .data_align = eng->data_align,
@@ -650,6 +652,8 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     wf_bind_pop_to(eng, local->undo + 1u);
     wf_tag_pop_to(eng, local->tag_undo);
     wf_ce_bind_again_cold(eng, aside);
+    eng->statement_count = eng->statement_base;
+    eng->statement_base = statements;
     eng->fn_next_callee = callee;
     wf_failure_take_back(eng, was);
     local->state = ok ? WF_CONST_LOCAL_VALUE : WF_CONST_LOCAL_NO_VALUE;
@@ -887,7 +891,8 @@ static bool wf_ce_designate_cold(WfEngine* eng, WfAddress* a, uint32_t root, uin
     uint32_t index = 0u;
     bool found = false;
     bool more = true;
-    for (uint32_t depth = 0u; depth < 64u && more; depth += 1u)
+    const uint32_t max_depth = eng->struct_count + eng->arr_count + 1u;
+    for (uint32_t depth = 0u; depth < max_depth && more; depth += 1u)
     {
         found = off == 0u && wf_const_same_target(eng, wf_type_of_word(ty), wf_type_of_word(target));
         more = false;
@@ -1207,6 +1212,21 @@ static WfConst wf_ce_vector_op_cold(WfEngine* eng, uint8_t op, bool unary, const
         r = ok ? value : r;
     }
     return r;
+}
+
+// Refuses `A OP B` with a vector on one side or both where the emitters do: for the operands' types, and for a number that a lane doesn't hold.
+BUSTER_WF_COLD_END
+static void wf_ce_check_lanes_cold(WfEngine* eng, uint8_t op, const WfConst* a, const WfConst* b)
+{
+    const bool left = wf_ty_is_vector(eng, a->type.word);
+    const WfConst* const scalar = left ? b : a;
+    const uint32_t lane = wf_vec_elem_ty(eng, left ? a->type.word : b->type.word);
+    if (!wf_vector_operands_invalid_cold(eng, op, a->type.word, b->type.word) && op != WF_TOK_SHL && op != WF_TOK_SHR && !wf_ty_is_vector(eng, scalar->type.word) &&
+        (scalar->kind == WF_CONST_INT || scalar->kind == WF_CONST_FLOAT) && wf_lane_fit_cold(eng, scalar->type.word, lane) == WF_LANE_CONSTANT &&
+        !wf_lane_holds_cold(eng, scalar, lane) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_LANE_ERROR);
+    }
 }
 
 // The cast of C to TY where one of the two types is a vector: the bits of a vector or an integer of its size.
@@ -1958,6 +1978,10 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
         if (!vector)
         {
             wf_ce_check_types_cold(eng, (uint8_t)op.kind, &a.c, &b.c);
+        }
+        else if (op.kind != WF_TOK_LAND && op.kind != WF_TOK_LOR)
+        {
+            wf_ce_check_lanes_cold(eng, (uint8_t)op.kind, &a.c, &b.c);
         }
         r = wf_ce_value(vector ? wf_ce_vector_op_cold(eng, (uint8_t)op.kind, false, &a.c, &b.c) : wf_const_binary(eng, (uint8_t)op.kind, a.c, b.c));
         r.is_fn = op.kind == WF_TOK_COMMA ? b.is_fn : wf_type_is_pointer(r.c.type) && (a.is_fn || b.is_fn);
@@ -3616,6 +3640,11 @@ static bool wf_eval_global_scalar_cold(
             if (wf_ty_is_bool(target_ty))
             {
                 wf_ce_not_null_cold(eng, &c, &r);
+            }
+            if (wf_ty_is_uncastable_record(eng, wf_ty_unatomic(eng, target_ty)))
+            {
+                // `V v = 5;` has no conversion.
+                wf_check_record_value_cold(eng, r.c.type.word, target_ty);
             }
             const uint32_t stored = eng->data_reloc_count;
             if (asks && wf_convert_may_fail(target_ty, r.c.type.word))

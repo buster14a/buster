@@ -681,6 +681,10 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
         else
         {
             const bool wide = is_struct || wf_ty_is_i128(pty) || wf_ty_is_ldouble(pty);
+            if (!is_struct && wf_ty_is_uncastable_record(eng, vty) && wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, BUSTER_WF_ARG_ERROR); // as for a call
+            }
             const bool need_16 = wide || place_align >= 16u;
             const uint32_t size = wide ? wf_type_byte_size(eng, pty) : 8u;
             if (need_16)
@@ -717,7 +721,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
                 }
                 else if (wf_ty_is_ldouble(pty))
                 {
-                    v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_ldouble_cast_cold(eng, v, pty, WF_REG_RAX);
+                    v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
                     const uint8_t sbase = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
                     const uint8_t dreg = sbase == WF_REG_RDI ? WF_REG_RCX : WF_REG_RDI;
                     wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), dreg, WF_REG_RBP, top);
@@ -726,7 +730,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
                 }
                 else if (wf_ty_is_i128(pty))
                 {
-                    v = wf_ty_is_i128(vty) ? v : wf_emit_i128_cast_cold(eng, v, pty, WF_REG_RAX);
+                    v = wf_ty_is_i128(vty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
                     const uint8_t sbase = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
                     const uint8_t dreg = sbase == WF_REG_RDI ? WF_REG_RCX : WF_REG_RDI;
                     wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), dreg, WF_REG_RBP, top);
@@ -772,12 +776,12 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
                 }
                 else if (wf_ty_is_ldouble(pty))
                 {
-                    v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_ldouble_cast_cold(eng, v, pty, WF_REG_RAX);
+                    v = wf_ty_ldouble_same(vty, pty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
                     wf_emit_ldouble_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
                 }
                 else if (wf_ty_is_i128(pty))
                 {
-                    v = wf_ty_is_i128(vty) ? v : wf_emit_i128_cast_cold(eng, v, pty, WF_REG_RAX);
+                    v = wf_ty_is_i128(vty) ? v : wf_emit_cast_cold(eng, v, pty, WF_REG_RAX);
                     wf_emit_i128_copy_cold(eng, WF_REG_RBP, slot, wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v), wf_val_disp(v));
                 }
                 else
@@ -1146,7 +1150,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const WfLinkedReading reading = wf_linked_begin(eng, d->name_id);
     // The body's own names stand in a tile of their own.
     const uint32_t saved_undo_base = eng->undo_base;
+    const uint32_t saved_statements = eng->statement_base;
     eng->undo_base = eng->undo_count;
+    eng->statement_base = eng->statement_count;
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;
     st->fn_tokens = st->fn_name == eng->cur_fn_name_id ? st->fn_tokens + d->tok_count : d->tok_count;
@@ -1215,6 +1221,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
     eng->undo_base = saved_undo_base;
+    eng->statement_count = eng->statement_base;
+    eng->statement_base = saved_statements;
     wf_linked_end(eng, &reading, true);
     if (saved_tag_undo < eng->tag_undo_count)
     {

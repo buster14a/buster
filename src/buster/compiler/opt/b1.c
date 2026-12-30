@@ -666,7 +666,7 @@ struct WfB1FnCtx
     uint32_t* lbl_ident;
     uint32_t* lbl_bb;
     uint8_t* lbl_defined;
-    bool unread;              // some of its tokens were skipped, such as an unevaluated operand: -O0's copy still has to check it
+    bool unread;              // some of its tokens were skipped, such as an unevaluated operand, or a constant beside a vector may be none: -O0's copy still has to check it
     uint8_t* lbl_addr_taken;
     uint32_t lbl_count;
     uint32_t lbl_cap;
@@ -5938,12 +5938,25 @@ static bool wf_b1_vec_cast_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
 
 static uint32_t wf_b1_fn_ptr_type(WfB1FnCtx* fc, WfB1Val v);
 
+// The same for a conversion that no cast asks for: only one vector becomes another.
+BUSTER_WF_COLD_END
+static bool wf_b1_vec_convert_invalid(WfB1FnCtx* fc, uint32_t src, uint32_t dst)
+{
+    bool invalid = wf_b1_vec_cast_invalid(fc, src, dst);
+    if (!invalid && wf_ty_is_vector(fc->eng, src) != wf_ty_is_vector(fc->eng, dst))
+    {
+        wf_b1_invalid(fc->eng, wf_type_byte_size(fc->eng, src) == wf_type_byte_size(fc->eng, dst) ? BUSTER_WF_VEC_IMPLICIT_ERROR : BUSTER_WF_VEC_CAST_ERROR);
+        invalid = true;
+    }
+    return invalid;
+}
+
 BUSTER_WF_COLD
 static bool wf_b1_cast_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
 {
     const uint32_t src = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
     return !wf_b1_is_void(dst) && !wf_ty_is_complex(fc->eng, src) &&
-           (wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst) ? wf_b1_vec_cast_invalid(fc, src, dst) : wf_cast_invalid_cold(fc->eng, src, dst));
+           (wf_ty_is_vector(fc->eng, src) || wf_ty_is_vector(fc->eng, dst) ? wf_b1_vec_convert_invalid(fc, src, dst) : wf_cast_invalid_cold(fc->eng, src, dst));
 }
 
 // Whether C has no conversion of V to the scalar type DST: from a struct or a void expression, or between a floating value and a
@@ -6405,6 +6418,11 @@ static WfB1Val wf_b1_store_to_lval_slow_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val
         if (BUSTER_UNLIKELY(lk == WF_B1_V_FN_SYM))
         {
             wf_b1_invalid(fc->eng, "an assignment to a function");
+        }
+        else if (BUSTER_UNLIKELY((lty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) &&
+                 wf_record_value_invalid_cold(fc->eng, wf_ty_strip_bitfield(rhs.wf_ty), lty) && !wf_ty_is_complex(fc->eng, lty))
+        {
+            wf_b1_invalid(fc->eng, wf_b1_is_void(rhs.wf_ty) ? BUSTER_WF_VOID_VALUE : BUSTER_WF_WRONG_VALUE);
         }
         else if (BUSTER_UNLIKELY(lty == wf_ty_void()))
         {
@@ -8255,7 +8273,7 @@ static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t 
             aid = wf_b1_convert_id(fc, aid, aty, pwty);
             *io_passed_ty = pwty;
         }
-        *io_passed_ty = vector != NULL ? wf_make_vector_type_cold(fc->eng, wf_vec_elem_ty(fc->eng, aty), vector->aux, vector->align) : *io_passed_ty;
+        *io_passed_ty = vector != NULL ? wf_make_vector_type_cold(fc->eng, wf_vec_elem_ty(fc->eng, aty), wf_type_byte_size(fc->eng, aty), vector->align) : *io_passed_ty;
     }
     return aid;
 }

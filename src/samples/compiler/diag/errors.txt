@@ -38,7 +38,20 @@ do_struct|a struct or union value cannot be converted to a scalar type||struct S
 if_vector|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int f(V* v) { if (*v) return 1; return 2; }
 assign_struct_to_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a; a = s; return a; }
 struct_arg|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int g(double); int f(struct S s) { return g(s); }
-incomplete_param_use|a struct or union value cannot be converted to a scalar type||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
+double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(double d) { return g(d); }
+constant_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(void) { return g(1.5); }
+double_for_second_pointer|a floating value and a pointer cannot be converted to each other||int g(int, int*, int); int f(double d) { return g(1, d + 1, 2); }
+long_double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(void*, double); int f(long double d) { return g(d, 1.0); }
+complex_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(_Complex double z) { return g(z); }
+complex_in_pointer|a floating value and a pointer cannot be converted to each other||int f(_Complex double z) { int* p = z; return p != 0; }
+# h's parameter stands right behind g's in the pool, since both were called: an argument too many isn't checked against it.
+too_many_doubles|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(1, d + 1); }
+too_many_doubles_first|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(d, d); }
+too_many_complex|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(_Complex double z) { return g(1, z); }
+too_many_vectors|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } typedef int V __attribute__((vector_size(16))); int f(V v) { return g(1, v); }
+too_many_structs|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } struct S { int a; }; int f(struct S s) { return g(1, s); }
+too_many_in_a_call|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(g((int)d), ({ d; })); }
+incomplete_param_use|a structure, a union or a vector as the argument for a parameter that is none||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
 init_struct_in_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a = s; return a; }
 incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }
 # Only wf_discard_access_cold finds these, which asks for the type of a value that nobody uses (#6230). It goes on without one where the typer just
@@ -474,8 +487,8 @@ int_plus_void_in_place|a void expression cannot be used as a value||void g(void)
 struct_plus_int_in_place|invalid operands to a binary operator: a struct or union value||struct S { int a; }; int f(struct S s) { s += 1; return s.a; }
 int_plus_incomplete_pointer_in_place|arithmetic on a pointer to an incomplete struct or union||struct S; int f(int a, struct S* p) { a += p; return a; }
 label_address_of_expression|expected a label's name after '&&'||void* f(int a) { return &&(a); }
-vector_returned_as_struct|a struct or union takes only a value of its own type||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
-int128_returned_as_vector|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
+vector_returned_as_struct|a value's type is incompatible with the structure or vector type of the object that it is for||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
+int128_returned_as_vector|a value's type is incompatible with the structure or vector type of the object that it is for||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
 int_returned_as_struct|a struct or union takes only a value of its own type||struct S { int a; }; struct S f(int a) { return a; }
 cast_to_enum_to_come|a cast to an incomplete type||enum E; int f(void) { return (enum E)1; }
 cast_to_struct_to_come|a cast to an incomplete type||struct S; void f(int a) { (struct S)a; }
@@ -714,6 +727,14 @@ invert_float|invalid operand of a unary operator: '~' of a pointer or a floating
 invert_pointer|invalid operand of a unary operator: '~' of a pointer or a floating value||int f(int* p) { return ~p != 0; }
 invert_floating_vector|invalid operand of a unary operator: '~' of a pointer or a floating value||typedef float V __attribute__((vector_size(16))); V f(V v) { return ~v; }
 invert_float_in_generic|invalid operand of a unary operator: '~' of a pointer or a floating value||int f(float d) { return _Generic(~d, int: 1, default: 2); }
+switch_on_a_pointer|a switch on a value that is no integer||int f(int** s) { switch (*s) { case 1: return 2; } return 0; }
+switch_on_an_array|a switch on a value that is no integer||int f(void) { int a[2] = { 0 }; switch (a) { default: return 2; } }
+switch_on_a_function|a switch on a value that is no integer||int g(void); int f(void) { switch (g) { case 1: return 2; } return 0; }
+switch_on_a_float|a switch on a value that is no integer||int f(double d) { switch (d) { case 1: return 2; } return 0; }
+switch_on_a_float_behind_a_comma|a switch on a value that is no integer||int f(int a) { switch (a, 1.5) { default: return 2; } }
+switch_on_a_vector|a switch on a value that is no integer||typedef int V __attribute__((vector_size(16))); int f(V v) { switch (v) { case 1: return 2; } return 0; }
+switch_on_a_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { switch (s) { case 1: return 2; } return 0; }
+switch_on_a_void_call|a void expression cannot be used as a value||void g(void); int f(void) { switch (g()) { case 1: return 2; } return 0; }
 not_of_a_struct|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int f(struct S s) { return !s; }
 not_of_a_void_call|a void expression cannot be used as a value||void g(void); int f(void) { return !g(); }
 not_of_a_vector|'!' of a vector||typedef int V __attribute__((vector_size(16))); V f(V v) { return !v; }
@@ -922,7 +943,7 @@ convert_pointer_to_double_arg_seventh|a floating value and a pointer cannot be c
 convert_int_to_struct_arg_seventh|a struct or union takes only a value of its own type||struct S { int n; }; int g(int, int, int, int, int, int, struct S); int f(int x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
 convert_double_to_pointer_arg_variadic|a floating value and a pointer cannot be converted to each other||int g(int*, ...); int f(double x) { return g(x, 1); }
 convert_pointer_to_double_arg_variadic|a floating value and a pointer cannot be converted to each other||int g(double, ...); int f(int* x) { return g(x, 1); }
-convert_struct_to_int_arg_variadic|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int g(int, ...); int f(struct S x) { return g(x, 1); }
+convert_struct_to_int_arg_variadic|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(int, ...); int f(struct S x) { return g(x, 1); }
 convert_int_to_struct_arg_variadic|a struct or union takes only a value of its own type||struct S { int n; }; int g(struct S, ...); int f(int x) { return g(x, 1); }
 convert_double_to_pointer_arg_wide|a floating value and a pointer cannot be converted to each other||int g(double, int*); int f(double x) { return g(1, x); }
 convert_pointer_to_double_arg_wide|a floating value and a pointer cannot be converted to each other||int g(double, double); int f(int* x) { return g(1, x); }
@@ -934,7 +955,7 @@ convert_two_levels_arg_through|a pointer converts to one of an incompatible type
 convert_function_arg_through|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, void (*g)(FN*)) { g(x); }
 convert_double_to_pointer_arg_through|a floating value and a pointer cannot be converted to each other||void f(double x, void (*g)(int*)) { g(x); }
 convert_pointer_to_double_arg_through|a floating value and a pointer cannot be converted to each other||void f(int* x, void (*g)(double)) { g(x); }
-convert_struct_to_int_arg_through|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, void (*g)(int)) { g(x); }
+convert_struct_to_int_arg_through|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; void f(struct S x, void (*g)(int)) { g(x); }
 convert_int_to_struct_arg_through|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, void (*g)(struct S)) { g(x); }
 convert_structs_arg_through|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, void (*g)(struct S)) { g(x); }
 convert_pointer_to_int_arg_sizeof|a pointer converts to a number only with a cast||int g(int); void f(int* x) { (void)sizeof(g(x)); }
@@ -945,13 +966,13 @@ convert_two_levels_arg_sizeof|a pointer converts to one of an incompatible type 
 convert_function_arg_sizeof|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); int g(FN*); void f(int* x) { (void)sizeof(g(x)); }
 convert_double_to_pointer_arg_sizeof|a floating value and a pointer cannot be converted to each other||int g(int*); void f(double x) { (void)sizeof(g(x)); }
 convert_pointer_to_double_arg_sizeof|a floating value and a pointer cannot be converted to each other||int g(double); void f(int* x) { (void)sizeof(g(x)); }
-convert_struct_to_int_arg_sizeof|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int g(int); void f(struct S x) { (void)sizeof(g(x)); }
+convert_struct_to_int_arg_sizeof|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(int); void f(struct S x) { (void)sizeof(g(x)); }
 convert_int_to_struct_arg_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; int g(struct S); void f(int x) { (void)sizeof(g(x)); }
 convert_structs_arg_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; int g(struct S); void f(struct T x) { (void)sizeof(g(x)); }
 convert_pointer_to_double_arg_inline|a floating value and a pointer cannot be converted to each other||static inline int g(double y) { return 1; } int f(int* x) { return g(x); }
 convert_double_to_pointer_arg_always_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) int g(int* y) { return 1; } int f(double x) { return g(x); }
 convert_pointer_to_double_arg_always_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) int g(double y) { return 1; } int f(int* x) { return g(x); }
-convert_struct_to_int_arg_always_inline|a struct or union value cannot be converted to a scalar type||struct S { int n; }; static inline __attribute__((always_inline)) int g(int y) { return 1; } int f(struct S x) { return g(x); }
+convert_struct_to_int_arg_always_inline|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; static inline __attribute__((always_inline)) int g(int y) { return 1; } int f(struct S x) { return g(x); }
 convert_pointer_to_int_return|a pointer converts to a number only with a cast||int f(int* x) { return x; }
 convert_int_to_pointer_return|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* f(int x) { return x; }
 convert_long_to_pointer_return|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||char* f(long x) { return x; }
@@ -1044,7 +1065,7 @@ static_initializer_2|a value that is neither a pointer nor the constant 0 conver
 static_initializer_3|a floating value and a pointer cannot be converted to each other||int* a = 1.5;
 static_initializer_4|a floating value and a pointer cannot be converted to each other||double a = (void*)0;
 static_initializer_5|initializer element is not a compile-time constant: it reads an object 's'||struct S { int n; } s; int a = s;
-static_initializer_6|a struct or union takes only a value of its own type||struct S { int n; }; struct S s = 3;
+static_initializer_6|a value's type is incompatible with the structure or vector type of the object that it is for||struct S { int n; }; struct S s = 3;
 static_initializer_7|initializer element is not a compile-time constant: it reads an object 't'||struct S { int n; }; struct T { int n; } t; struct S s = t;
 static_initializer_8|a pointer converts to one of an incompatible type only with a cast||long x; int* a = &x;
 static_initializer_9|a pointer converts to one of an incompatible type only with a cast||int x; long* a = &x;
@@ -1108,7 +1129,7 @@ static_initializer_right_33|ok||_Atomic(int*) p = 0; int x; _Atomic(int*) q = &x
 static_initializer_34|a pointer converts to one of an incompatible type only with a cast||_Atomic(long*) q = (int*)0;
 static_initializer_right_34|ok||int g; int* const restrict a = &g;
 static_initializer_right_35|ok||extern int e; int* a = &e;
-static_initializer_35|a pointer converts to a number only with a cast||double _Complex c = 1; double _Complex d = (void*)0;
+static_initializer_35|a floating value and a pointer cannot be converted to each other||double _Complex c = 1; double _Complex d = (void*)0;
 static_initializer_36|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||_Thread_local int* a = 5;
 static_initializer_37|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||union U { int* p; int n; } u = { 5 };
 static_initializer_right_36|ok||union U { int* p; int n; } u = { .n = 5 };
@@ -1706,6 +1727,25 @@ declared_star_right_1|ok||int f(int b[*]); int f(int b[2]) { return b[0]; } int 
 unused_limit_behind_1|two members with the same name||char c[__builtin_popcount(7)]; struct S { int a; int a; };
 unused_limit_behind_2|an array has a negative size||struct T { _Float16 x; }; int f(int a[-1]);
 declared_names_definition|use of undeclared identifier 'zz'||int f(int a[zz]) { return 0; }
+# A prototype that nothing calls, with a type that nothing declares.
+unused_list_no_type|a function's parameter has no known type||int f(sise_t n);
+unused_list_no_type_second|a function's parameter has no known type||typedef int T; int f(T a, const char* b, nope* c); int x;
+unused_list_no_type_alone|*||extern void f(nope);
+unused_list_no_type_inner|*||int f(int a, int (*g)(nope b));
+unused_list_no_type_header|a function's parameter has no known type||#include <stddef.h>\nint f(size_t a, ptrdif_t b);\n#include <stdint.h>
+unused_list_no_type_const|type specifier missing (implicit int is not supported in C99 and later)||int f(const nope *p);
+unused_list_no_type_quals|type specifier missing (implicit int is not supported in C99 and later)||int f(int a, int (*g)(const volatile nope *p));
+unused_list_no_type_register|*||int f(register nope a);
+unused_list_type_later|a function's parameter has no known type||int f(T a); typedef int T;
+unused_list_type_later_struct|a function's parameter has no known type||int f(int b, T* a); typedef struct S T;
+unused_list_type_later_long|a function's parameter has no known type||int f(int b, T* a); __extension__ typedef struct { int a; } *U, T;
+unused_list_no_type_behind_limit|a function's parameter has no known type||int f(_Float16 a, nope b);
+unused_list_no_type_behind_limit_2|a function's parameter has no known type||typedef int T; int f(_Float16 a, T (x), int (*g)(__bf32, nope));
+unused_list_right_1|ok||int f(_Float16 a, int b); int g(int a, __bf16* b, ...); typedef struct S S; void h(S a, S* b, int (*c)(S)); int x;
+unused_list_right_2|ok||int f(_Float16 a, int b); int g(int f) { return f; } int f(_Float16 a, int b);
+unused_list_right_4|ok||typedef int T; int f(T a); typedef int T; typedef struct S U; int g(const U* a, volatile T b, register T c, int const d, int volatile e, const T (f));
+unused_list_right_5|ok||typedef int T; int f(_Float16 a, T (x), int (y), const T z);
+unused_list_right_3|ok||typedef int T; int f(T a, T); int g(T T); extern int h(int, T (*)(T, T*), register T b); struct T { int a; }; int i(struct T a, T b);
 declared_names_sizeof|use of undeclared identifier 'zz'||void f(int a[sizeof(zz)]);
 declared_names_sizeof_definition|use of undeclared identifier 'zz'||int f(int a[sizeof(zz)]) { return 0; }
 declared_names_inner|use of undeclared identifier 'zz'||int f(int n, int a[n][zz]);
@@ -2011,5 +2051,5 @@ designator_right_8|ok||char a[4] = { [1] = 1, [3] = 2 };
 designator_right_9|ok||char* a[] = { [2] = "ab", [0] = "c" };
 designator_right_10|ok||enum { N = 3 }; int a[N] = { [N - 1] = 1 };
 # The arguments of an overloaded call are typed once, to pick its function, and those of an ordinary call at the same place of another body are typed, too.
-overloaded_then_ordinary_call|a struct or union value cannot be converted to a scalar type||#define OV __attribute__((overloadable))\nint OV f(int a);\ndouble OV f(double a);\nstruct R { int a; };\nint p(int a);\nint (*q)(int a);\nextern struct R s;\nstatic inline __attribute__((always_inline)) int h0(void) { return sizeof(f(1.0)); }\nstatic inline __attribute__((always_inline)) int h1(void) { return sizeof(p(s)); }\nstatic inline __attribute__((always_inline)) int h2(void) { return sizeof(f(1.0)); }\nint main(void) { return h0() + h1() + h2(); }
+overloaded_then_ordinary_call|a structure, a union or a vector as the argument for a parameter that is none||#define OV __attribute__((overloadable))\nint OV f(int a);\ndouble OV f(double a);\nstruct R { int a; };\nint p(int a);\nint (*q)(int a);\nextern struct R s;\nstatic inline __attribute__((always_inline)) int h0(void) { return sizeof(f(1.0)); }\nstatic inline __attribute__((always_inline)) int h1(void) { return sizeof(p(s)); }\nstatic inline __attribute__((always_inline)) int h2(void) { return sizeof(f(1.0)); }\nint main(void) { return h0() + h1() + h2(); }
 overloaded_then_ordinary_call_right|ok||#define OV __attribute__((overloadable))\nint OV f(int a);\ndouble OV f(double a);\nstruct R { int a; };\nint p(int a);\nint (*q)(int a);\nextern struct R s;\nstatic inline __attribute__((always_inline)) int h0(void) { return sizeof(f(1.0)); }\nstatic inline __attribute__((always_inline)) int h1(void) { return sizeof(p(s.a)); }\nstatic inline __attribute__((always_inline)) int h2(void) { return sizeof(f(1.0)); }\nint main(void) { return h0() + h1() + h2(); }

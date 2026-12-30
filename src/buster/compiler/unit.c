@@ -91,7 +91,7 @@ static void wf_literal_prefix_expand(WfEngine* eng)
         eng->i64_type = p->i64_type;
         eng->i64_is_ll = p->i64_is_ll;
         eng->f64_pool = p->f64_pool;
-        eng->f64_src = p->f64_pool + BUSTER_WF_MAX_F64_POOL;
+        eng->f64_src = p->f64_pool + BUSTER_WF_F64_POOL_INIT;
         eng->f64_kind = p->f64_kind;
         eng->f64_ld_hi = p->f64_ld_hi;
         memcpy(eng->i64_pool, p->integers, sizeof(p->integers));
@@ -341,28 +341,134 @@ static bool wf_grow_relocs_cold(WfEngine* eng)
     return ok;
 }
 
+#define BUSTER_WF_PIPE_F64_RETIRE_MAX 32u
+typedef struct WfPipeF64Retire WfPipeF64Retire;
+struct WfPipeF64Retire
+{
+    uint8_t* ptrs[BUSTER_WF_PIPE_F64_RETIRE_MAX];
+    uint64_t sizes[BUSTER_WF_PIPE_F64_RETIRE_MAX];
+    uint32_t count;
+};
+
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_grow_f64_pool_cold(WfEngine* eng, uint32_t min_need)
+{
+    bool ok = false;
+    if (eng->literal_prefix != NULL)
+    {
+        wf_literal_prefix_expand(eng);
+    }
+    if (min_need <= eng->f64_cap)
+    {
+        ok = true;
+    }
+    else if (min_need <= BUSTER_WF_F64_POOL_MAX &&
+             (eng->pipe_f64_retire == NULL || eng->f64_heap_raw == NULL ||
+              eng->pipe_f64_retire->count < BUSTER_WF_PIPE_F64_RETIRE_MAX))
+    {
+        uint32_t ncap = eng->f64_cap >= BUSTER_WF_F64_POOL_INIT ? eng->f64_cap : BUSTER_WF_F64_POOL_INIT;
+        while (ncap < min_need && ncap < BUSTER_WF_F64_POOL_MAX)
+        {
+            const uint32_t doubled = ncap * 2u;
+            ncap = doubled > ncap && doubled <= BUSTER_WF_F64_POOL_MAX ? doubled : BUSTER_WF_F64_POOL_MAX;
+        }
+        const uint64_t off_src = ((uint64_t)ncap * sizeof(uint64_t) + 63u) & ~UINT64_C(63);
+        const uint64_t off_ld_hi = (off_src + (uint64_t)ncap * sizeof(uint64_t) + 63u) & ~UINT64_C(63);
+        const uint64_t off_kind = (off_ld_hi + (uint64_t)ncap * sizeof(uint16_t) + 63u) & ~UINT64_C(63);
+        const uint64_t total = (off_kind + (uint64_t)ncap * sizeof(uint8_t) + 4095u) & ~UINT64_C(4095);
+        void* const mem = mmap(NULL, (size_t)total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem != MAP_FAILED)
+        {
+            uint8_t* const raw = (uint8_t*)mem;
+            uint64_t* const new_pool = (uint64_t*)raw;
+            uint64_t* const new_src = (uint64_t*)(raw + off_src);
+            uint16_t* const new_ld_hi = (uint16_t*)(raw + off_ld_hi);
+            uint8_t* const new_kind = raw + off_kind;
+            const uint32_t live = eng->f64_count;
+            if (live > 0u)
+            {
+                memcpy(new_pool, eng->f64_pool, (size_t)live * sizeof(uint64_t));
+                memcpy(new_src, eng->f64_src, (size_t)live * sizeof(uint64_t));
+                memcpy(new_ld_hi, eng->f64_ld_hi, (size_t)live * sizeof(uint16_t));
+                memcpy(new_kind, eng->f64_kind, (size_t)live * sizeof(uint8_t));
+            }
+            if (eng->f64_heap_raw != NULL)
+            {
+                if (eng->pipe_f64_retire != NULL)
+                {
+                    const uint32_t r = eng->pipe_f64_retire->count;
+                    eng->pipe_f64_retire->ptrs[r] = eng->f64_heap_raw;
+                    eng->pipe_f64_retire->sizes[r] = eng->f64_heap_bytes;
+                    eng->pipe_f64_retire->count = r + 1u;
+                }
+                else
+                {
+                    (void)munmap(eng->f64_heap_raw, (size_t)eng->f64_heap_bytes);
+                }
+            }
+            eng->f64_pool = new_pool;
+            eng->f64_src = new_src;
+            eng->f64_ld_hi = new_ld_hi;
+            eng->f64_kind = new_kind;
+            eng->f64_cap = ncap;
+            eng->f64_heap_raw = raw;
+            eng->f64_heap_bytes = total;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
 BUSTER_WF_COLD
 static bool wf_grow_data_relocs_cold(WfEngine* eng)
 {
     bool ok = false;
-    if (eng->data_reloc_cap < BUSTER_WF_MAX_DATA_RELOCS)
+    if (eng->data_reloc_cap < BUSTER_WF_DATA_RELOC_MAX)
     {
-        // .tdata's table starts empty (#5850).
+        // .tdata's table starts empty (#5850). Stay in the slab up to BUSTER_WF_DATA_RELOC_SLAB_CAP, then grow via mmap (#6966).
         uint32_t ncap = eng->data_reloc_cap != 0u ? eng->data_reloc_cap * 2u : 256u;
-        if (ncap > BUSTER_WF_MAX_DATA_RELOCS || ncap < eng->data_reloc_cap)
+        if (eng->data_reloc_cap < BUSTER_WF_DATA_RELOC_SLAB_CAP && ncap > BUSTER_WF_DATA_RELOC_SLAB_CAP)
         {
-            ncap = BUSTER_WF_MAX_DATA_RELOCS;
+            ncap = BUSTER_WF_DATA_RELOC_SLAB_CAP;
         }
-        WfObjReloc* const nr = (WfObjReloc*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(WfObjReloc));
-        if (nr != NULL)
+        else if (ncap > BUSTER_WF_DATA_RELOC_MAX || ncap < eng->data_reloc_cap)
         {
-            if (eng->data_reloc_count > 0u)
+            ncap = BUSTER_WF_DATA_RELOC_MAX;
+        }
+        if (ncap <= BUSTER_WF_DATA_RELOC_SLAB_CAP)
+        {
+            WfObjReloc* const nr = (WfObjReloc*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(WfObjReloc));
+            if (nr != NULL)
             {
-                memcpy(nr, eng->data_relocs, (size_t)eng->data_reloc_count * sizeof(WfObjReloc));
+                if (eng->data_reloc_count > 0u)
+                {
+                    memcpy(nr, eng->data_relocs, (size_t)eng->data_reloc_count * sizeof(WfObjReloc));
+                }
+                eng->data_relocs = nr;
+                eng->data_reloc_cap = ncap;
+                ok = true;
             }
-            eng->data_relocs = nr;
-            eng->data_reloc_cap = ncap;
-            ok = true;
+        }
+        else
+        {
+            const uint64_t bytes = ((uint64_t)ncap * sizeof(WfObjReloc) + 4095u) & ~UINT64_C(4095);
+            void* const mem = mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mem != MAP_FAILED)
+            {
+                WfObjReloc* const nr = (WfObjReloc*)mem;
+                if (eng->data_reloc_count > 0u)
+                {
+                    memcpy(nr, eng->data_relocs, (size_t)eng->data_reloc_count * sizeof(WfObjReloc));
+                }
+                if (eng->data_reloc_heap_bytes != 0u)
+                {
+                    (void)munmap(eng->data_relocs, (size_t)eng->data_reloc_heap_bytes);
+                }
+                eng->data_relocs = nr;
+                eng->data_reloc_cap = ncap;
+                eng->data_reloc_heap_bytes = bytes;
+                ok = true;
+            }
         }
     }
     return ok;
@@ -778,6 +884,10 @@ BUSTER_WF_COLD
 static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
 {
     bool ok = true;
+    if (eng->literal_prefix != NULL)
+    {
+        wf_literal_prefix_expand(eng);
+    }
     while (ok && eng->l2_mask < BUSTER_WF_L2_SETS - 1u && wf_l2_grow_cold(eng))
     {
     }
@@ -808,10 +918,10 @@ static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
     {
     }
     ok = ok && eng->reloc_cap >= BUSTER_WF_MAX_RELOCS;
-    while (ok && eng->data_reloc_cap < BUSTER_WF_MAX_DATA_RELOCS && wf_grow_data_relocs_cold(eng))
+    while (ok && eng->data_reloc_cap < BUSTER_WF_DATA_RELOC_SLAB_CAP && wf_grow_data_relocs_cold(eng))
     {
     }
-    ok = ok && eng->data_reloc_cap >= BUSTER_WF_MAX_DATA_RELOCS;
+    ok = ok && eng->data_reloc_cap >= BUSTER_WF_DATA_RELOC_SLAB_CAP;
     while (ok && eng->patch_cap < BUSTER_WF_MAX_PATCHES && wf_grow_patches_cold(eng))
     {
     }
@@ -1250,7 +1360,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->ident_cap = is_med_dense ? 4608u : 4096u;
             eng->macro_cap = is_med_dense ? 2560u : 2048u;
             eng->reloc_cap = 1024u;
-            eng->data_reloc_cap = BUSTER_WF_MAX_DATA_RELOCS;
+            eng->data_reloc_cap = BUSTER_WF_DATA_RELOC_SLAB_CAP;
             eng->patch_cap = 1024u;
             eng->sym_cap = 512u;
             eng->fn_sig_cap = 256u;
@@ -1271,7 +1381,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->ident_cap = 1024u;
             eng->macro_cap = 512u;
             eng->reloc_cap = 512u;
-            eng->data_reloc_cap = BUSTER_WF_MAX_DATA_RELOCS;
+            eng->data_reloc_cap = BUSTER_WF_DATA_RELOC_SLAB_CAP;
             eng->patch_cap = 512u;
             eng->sym_cap = 256u;
             eng->fn_sig_cap = 128u;
@@ -1292,7 +1402,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
             eng->ident_cap = use_dense_huge ? (is_unity ? 36864u : (is_large_4m ? 20480u : (is_shell_tier ? 10240u : 16384u))) : BUSTER_WF_MAX_IDENTS;
             eng->macro_cap = use_dense_huge ? (is_unity ? 10240u : (is_large_4m ? 6144u : (is_batch_tier ? 5632u : 4608u))) : BUSTER_WF_MAX_MACROS;
             eng->reloc_cap = use_dense_huge ? (is_unity ? 24576u : (is_large_4m ? 16384u : (is_batch_tier ? 3072u : 8192u))) : BUSTER_WF_MAX_RELOCS;
-            eng->data_reloc_cap = use_dense_huge ? (is_unity ? 10240u : (is_large_4m ? 2048u : (is_batch_tier ? 512u : 1024u))) : BUSTER_WF_MAX_DATA_RELOCS;
+            eng->data_reloc_cap = use_dense_huge ? (is_unity ? 10240u : (is_large_4m ? 2048u : (is_batch_tier ? 512u : 1024u))) : BUSTER_WF_DATA_RELOC_SLAB_CAP;
             eng->patch_cap = use_dense_huge ? (is_unity ? 12288u : (is_large_4m ? 12288u : 4096u)) : BUSTER_WF_MAX_PATCHES;
             eng->sym_cap = use_dense_huge ? (is_unity ? 4096u : (is_large_4m ? 4096u : (is_batch_tier ? 1024u : 2048u))) : BUSTER_WF_MAX_SYMS;
             eng->fn_sig_cap = use_dense_huge ? (is_unity ? 3584u : (is_large_4m ? 1024u : 512u)) : BUSTER_WF_MAX_FN_SIGS;
@@ -1384,9 +1494,10 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->qfn_ptys = (uint32_t*)wf_slab_alloc(med_extra_s, (uint64_t)BUSTER_WF_MAX_QFN_PARAMS * sizeof(uint32_t), 64u);
 
         eng->structs = (WfStructInfo*)wf_slab_alloc(tab_s, (uint64_t)eng->struct_cap * sizeof(WfStructInfo), 64u);
-        eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * 2u * sizeof(uint64_t), 64u);
-        eng->f64_src = eng->f64_pool + BUSTER_WF_MAX_F64_POOL;
-        eng->f64_kind = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint8_t), 64u);
+        eng->f64_cap = BUSTER_WF_F64_POOL_INIT;
+        eng->f64_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_F64_POOL_INIT * 2u * sizeof(uint64_t), 64u);
+        eng->f64_src = eng->f64_pool + BUSTER_WF_F64_POOL_INIT;
+        eng->f64_kind = (uint8_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_F64_POOL_INIT * sizeof(uint8_t), 64u);
         eng->patches = (WfBranchPatch*)wf_slab_alloc(tab_s, (uint64_t)(eng->patch_cap + 16u) * sizeof(WfBranchPatch), 64u);
         eng->syms = (WfObjSym*)wf_slab_alloc(tab_s, (uint64_t)eng->sym_cap * sizeof(WfObjSym), 64u);
         eng->sym_remap = (uint32_t*)wf_slab_alloc(tab_s, (uint64_t)eng->sym_cap * sizeof(uint32_t), 64u);
@@ -1541,7 +1652,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->vfs_used = eng->vfs_floor;
         // Appended after the hot tables so their addresses and cache placement are unchanged.
         eng->enum_const_pool = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_ENUM_POOL * sizeof(uint64_t), 64u);
-        eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_F64_POOL * sizeof(uint16_t), 64u);
+        eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_F64_POOL_INIT * sizeof(uint16_t), 64u);
         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
         eng->constants = (WfConstTables*)wf_slab_alloc(s, sizeof(WfConstTables), 4096u);
         eng->ro_str.slab_ctrl = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_RO_STR_SLAB_BYTES, 4096u);
@@ -1769,6 +1880,31 @@ static void wf_engine_destroy(WfEngine* eng)
     free(eng->f128_lit_pool);
     eng->f128_lit_pool = NULL;
     eng->f128_lit_cap = 0u;
+    if (eng->f64_heap_raw != NULL)
+    {
+        (void)munmap(eng->f64_heap_raw, (size_t)eng->f64_heap_bytes);
+        eng->f64_heap_raw = NULL;
+        eng->f64_heap_bytes = 0u;
+        eng->f64_pool = NULL;
+        eng->f64_src = NULL;
+        eng->f64_kind = NULL;
+        eng->f64_ld_hi = NULL;
+        eng->f64_cap = 0u;
+    }
+    if (eng->data_reloc_heap_bytes != 0u && eng->data_relocs != NULL)
+    {
+        (void)munmap(eng->data_relocs, (size_t)eng->data_reloc_heap_bytes);
+        eng->data_relocs = NULL;
+        eng->data_reloc_heap_bytes = 0u;
+        eng->data_reloc_cap = 0u;
+    }
+    if (eng->init_other.reloc_heap_bytes != 0u && eng->init_other.relocs != NULL)
+    {
+        (void)munmap(eng->init_other.relocs, (size_t)eng->init_other.reloc_heap_bytes);
+        eng->init_other.relocs = NULL;
+        eng->init_other.reloc_heap_bytes = 0u;
+        eng->init_other.reloc_cap = 0u;
+    }
     if (eng->pp_sys_dirs_inited)
     {
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
@@ -2497,7 +2633,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->keep_fn_count = 0u;
     eng->emitting_deferred = false;
     wf_reset_dead_code(eng);
-    eng->decl_vec_size = 0u;
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
     eng->decl_alias_target_id = 0u;
@@ -2520,6 +2655,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->cleanup_count = 0u;
     eng->push_bytes = 0u;
     eng->stmt_expr = NULL;
+    eng->lane_checks = 0u; // an expression that isn't a whole statement, as in a `return`, leaves its marks
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;
@@ -2550,6 +2686,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->hidden_tag_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
+    eng->statement_base = 0u;
+    eng->statement_count = 0u;
     eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
@@ -4260,9 +4398,14 @@ struct WfPipeSlot
 {
     uint8_t* kind;
     uint32_t* data;
+    uint64_t* f64_pool;
+    uint64_t* f64_src;
+    uint8_t* f64_kind;
+    uint16_t* f64_ld_hi;
     uint32_t count;
     uint32_t i64_count;
     uint32_t f64_count;
+    uint32_t f64_cap;
     uint32_t main_ident_id;
     uint32_t ident_count;
     bool saw_float;
@@ -4282,6 +4425,7 @@ struct WfPipe
     bool timed;
     uint64_t ident_bounds __attribute__((aligned(64)));
     WfPipeSlot slots[BUSTER_WF_PIPE_SLOTS];
+    WfPipeF64Retire f64_retire;
     uint8_t* fe_alt_kind;
     uint32_t* fe_alt_data;
     WfEngine fe_eng;
@@ -4630,7 +4774,12 @@ static void* wf_pipe_fe_thread(void* arg)
         s->count = fe->failed ? 0u : lower_end;
         s->saw_float = tile->saw_float;
         s->i64_count = fe->i64_count;
+        s->f64_pool = fe->f64_pool;
+        s->f64_src = fe->f64_src;
+        s->f64_kind = fe->f64_kind;
+        s->f64_ld_hi = fe->f64_ld_hi;
         s->f64_count = fe->f64_count;
+        s->f64_cap = fe->f64_cap;
         s->main_ident_id = fe->main_ident_id;
         s->ident_count = fe->ident_count;
         s->failed = fe->failed;
@@ -4674,7 +4823,15 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->has_macros = fe->has_macros;
     eng->has_defines = fe->has_defines;
     eng->i64_count = fe->i64_count;
+    eng->f64_pool = fe->f64_pool;
+    eng->f64_src = fe->f64_src;
+    eng->f64_kind = fe->f64_kind;
+    eng->f64_ld_hi = fe->f64_ld_hi;
     eng->f64_count = fe->f64_count;
+    eng->f64_cap = fe->f64_cap;
+    eng->f64_heap_raw = fe->f64_heap_raw;
+    eng->f64_heap_bytes = fe->f64_heap_bytes;
+    eng->pipe_f64_retire = NULL;
     eng->raw_bytes_count = fe->raw_bytes_count;
     eng->raw_byte_buf_used = fe->raw_byte_buf_used;
     eng->src_arena_used = fe->src_arena_used;
@@ -4760,10 +4917,12 @@ static bool wf_compile_memory_pipe_cold(
         const uint32_t init_fe_lim = eng->ident_count + 1024u < syn0 ? eng->ident_count + 1024u : syn0;
         pipe->ident_bounds = ((uint64_t)syn0 << 32) | (uint64_t)init_fe_lim;
 
+        pipe->f64_retire.count = 0u;
         pipe->fe_eng = *eng;
         pipe->fe_eng.tile = &pipe->fe_tile;
         pipe->fe_eng.ident_cap = init_fe_lim;
         pipe->fe_eng.pipe_ident_bounds = &pipe->ident_bounds;
+        pipe->fe_eng.pipe_f64_retire = &pipe->f64_retire;
         eng->pipe_ident_bounds = &pipe->ident_bounds;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
         {
@@ -4810,7 +4969,12 @@ static bool wf_compile_memory_pipe_cold(
                     wf_pipe_wait_for(&pipe->published, be_seq + 1u);
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
                     eng->i64_count = s->i64_count;
+                    eng->f64_pool = s->f64_pool;
+                    eng->f64_src = s->f64_src;
+                    eng->f64_kind = s->f64_kind;
+                    eng->f64_ld_hi = s->f64_ld_hi;
                     eng->f64_count = s->f64_count;
+                    eng->f64_cap = s->f64_cap;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
                     if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
@@ -4904,7 +5068,12 @@ static bool wf_compile_memory_pipe_cold(
                     wf_pipe_wait_for(&pipe->published, be_seq + 1u);
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
                     eng->i64_count = s->i64_count;
+                    eng->f64_pool = s->f64_pool;
+                    eng->f64_src = s->f64_src;
+                    eng->f64_kind = s->f64_kind;
+                    eng->f64_ld_hi = s->f64_ld_hi;
                     eng->f64_count = s->f64_count;
+                    eng->f64_cap = s->f64_cap;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
                     if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
@@ -5013,6 +5182,10 @@ static bool wf_compile_memory_pipe_cold(
             eng->pipe_active = false;
             eng->pipe_ident_bounds = NULL;
             wf_pipe_sync_fe_back(eng, &pipe->fe_eng);
+            for (uint32_t r = 0u; r < pipe->f64_retire.count; r += 1u)
+            {
+                (void)munmap(pipe->f64_retire.ptrs[r], (size_t)pipe->f64_retire.sizes[r]);
+            }
             (void)munmap(pipe, pipe_bytes);
             result = true;
         }

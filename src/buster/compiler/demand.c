@@ -2615,7 +2615,9 @@ static void wf_hdr_copy_lits_cold(WfEngine* eng, const WfHdrVariant* v, uint32_t
     const WfHdrReplayPool* const pool = eng->hdr_pool;
     *i64_base = eng->i64_count;
     *f64_base = eng->f64_count;
-    if (eng->i64_count + v->i64_count >= BUSTER_WF_MAX_I64_POOL || eng->f64_count + v->f64_count >= BUSTER_WF_MAX_F64_POOL)
+    if (eng->i64_count + v->i64_count >= BUSTER_WF_MAX_I64_POOL ||
+        (BUSTER_UNLIKELY(eng->f64_count + v->f64_count > eng->f64_cap) &&
+         !wf_grow_f64_pool_cold(eng, eng->f64_count + v->f64_count)))
     {
         wf_fail_cold(eng, "literal pool exhausted");
     }

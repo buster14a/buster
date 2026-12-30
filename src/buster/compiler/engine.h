@@ -167,6 +167,8 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
+// What hardly any unit runs. Among the cold functions that every unit runs a few times, it would only move those.
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
@@ -186,6 +188,7 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_end")))
@@ -266,13 +269,15 @@ __asm__(
 #define BUSTER_WF_MAX_ARRAYS 2048u
 #define BUSTER_WF_MAX_SYMS 65536u
 #define BUSTER_WF_MAX_RELOCS 524288u
-#define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_DATA_CAP (UINT32_C(16) << 20)
+#define BUSTER_WF_DATA_RELOC_SLAB_CAP 131072u
+#define BUSTER_WF_DATA_RELOC_MAX (BUSTER_WF_DATA_CAP / 4u)
 #define BUSTER_WF_DATA_RELOC_WORDS (BUSTER_WF_DATA_CAP / 8u)
 #define BUSTER_WF_DATA_RELOC_LOOKS 65536u // that a unit makes before it pays for data_reloc_index: sqlite3.c makes 270,000
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
-#define BUSTER_WF_MAX_F64_POOL 32768u
+#define BUSTER_WF_F64_POOL_INIT 32768u
+#define BUSTER_WF_F64_POOL_MAX (UINT32_C(1) << 24)
 #define BUSTER_WF_MAX_LABELS 32768u
 // Free labels a function of up to 4,096 tokens starts with. The always_inline bodies in it have labels too (#5830).
 #define BUSTER_WF_FN_LABEL_ROOM 16384u
@@ -592,6 +597,7 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_NUMBER_MASK 0x3fffu
 #define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
 #define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
+#define BUSTER_WF_MAX_VECTOR 4096u     // bytes of a vector_size, which is also its alignment: as many as `aligned` takes
 // ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility,
 // `weak` or an object's alignment that a declaration gave it (#5303, #5572, #6063).
 #define BUSTER_WF_IDENT_LINK_BIT 0x8000u
@@ -2073,6 +2079,18 @@ struct WfTagUndo
     uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
 
+// A statement that is a scope and declares tags or enumerators without a block's braces (C17 6.8.4p3, 6.8.5p5): in its header, or in what it
+// controls. They end behind it, at token end, and are the undo logs' entries from the two marks on.
+typedef struct WfStatementNames WfStatementNames;
+struct WfStatementNames
+{
+    uint32_t statement; // wf_scope_of_token_cold's low half
+    uint32_t end;
+    uint32_t undo_mark;
+    uint32_t tag_mark;
+};
+#define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
+
 // The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
 // scopes are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenScopes WfHiddenScopes;
@@ -2080,7 +2098,8 @@ struct WfHiddenScopes
 {
     uint32_t names;
     uint32_t tags;
-    uint32_t base; // undo_base
+    uint32_t base;       // undo_base
+    uint32_t statements; // statement_base
     bool no_room;
 };
 
@@ -2358,6 +2377,9 @@ enum WfMacroKind
 // macros are replaced (wf_flat_mark_arg_pastes).
 #define BUSTER_WF_PP_PASTE_OPENS 0x40u
 #define BUSTER_WF_PP_PASTE_CLOSES 0x80u
+// While a plan is made, of a WF_TOK_PP_PARAM (the bit is a `##`'s above): a collapsed standalone GNU `, ## __VA_ARGS__`
+// (or named `, ## args`) triplet that emits BUSTER_WF_BC_VA_COMMA without prescanning the variadic argument (#6980).
+#define BUSTER_WF_PP_PARAM_VA_COMMA 0x40u
 
 #define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -2855,6 +2877,7 @@ struct WfInitSection
 {
     uint8_t* sec;
     WfObjReloc* relocs;
+    uint64_t reloc_heap_bytes;
     uint32_t used;
     uint32_t cap;
     uint32_t reloc_count;
@@ -3380,7 +3403,6 @@ struct WfStreamInit
     uint32_t spec_req_align;
     uint32_t spec_attr_align;
     uint32_t spec_alias;
-    uint32_t spec_vec_size;
     uint32_t spec_section_id;
     uint32_t spec_ctor_prio;
     uint32_t spec_dtor_prio;
@@ -3808,6 +3830,7 @@ struct WfEngine
     uint64_t expr_io[6];
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
+    uint64_t lane_checks; // tokens of operators with a scalar beside a vector that may be no constant which its lanes hold (wf_check_lanes_cold)
     const uint8_t* tok_kind;
     const uint32_t* tok_data;
     // The bits of a pointer's word with which the walks leave an assignment to it to wf_expr_binop_io_cold: BUSTER_WF_TY_ARRAY, and
@@ -3841,7 +3864,6 @@ struct WfEngine
     uint32_t label_data_end; // past every element in label_data_fixups, while there are any
     uint32_t sym_alias_count;
     uint32_t decl_alias_target_id;
-    uint32_t decl_vec_size;
     uint32_t decl_attr_align;
     bool decl_is_weak;
     bool decl_is_inline;
@@ -3925,6 +3947,7 @@ struct WfEngine
     uint64_t* f64_pool;
     uint8_t* f64_kind;
     uint32_t f64_count;
+    uint32_t f64_cap;
     uint16_t* ident_ty_extra; // the type's code, and BUSTER_WF_IDENT_LINK_BIT
     WfMacro* macros;
     struct WfMacFast* mac_fast;
@@ -4521,6 +4544,11 @@ struct WfEngine
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
     uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
+    // The statements around the current token that declare names, the innermost last. Those before statement_base are of the function that
+    // this one is expanded in. While there is one, a tag is bound too, so tag_undo_count asks for both.
+    uint32_t statement_base;
+    uint32_t statement_count;
+    WfStatementNames statements[BUSTER_WF_MAX_STATEMENT_NAMES];
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
@@ -4711,6 +4739,11 @@ struct WfEngine
     bool has_overloads;
     uint32_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading.
     WfOwnText own_text;
+    // Heap-grown floating-point literal pool and data relocation backing (#6966); NULL/0 for ordinary units.
+    uint8_t* f64_heap_raw;
+    uint64_t f64_heap_bytes;
+    uint64_t data_reloc_heap_bytes;
+    struct WfPipeF64Retire* pipe_f64_retire;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -5643,6 +5676,12 @@ struct WfPlanDep
 #define BUSTER_WF_BC_DYN 5u
 #define BUSTER_WF_BC_PASTE 6u
 #define BUSTER_WF_BC_CALL_OBJ 7u
+// Standalone GNU `, ## __VA_ARGS__` (or named `, ## args`) in a compiled plan: payload is va_pid; elides `,` when omitted
+// (respecting -std=c17 for zero-fixed variadic macros), copies raw tokens when no macro is in the variadic argument, and
+// rolls back to Prosser when the variadic argument contains any macro so rescan applies the active hide set (#6980).
+#define BUSTER_WF_BC_VA_COMMA 8u
+// Bit 16 of the arg_mac_mask returned by wf_pp_collect_args_soa: variadic argument was omitted (not explicitly empty) (#6980).
+#define BUSTER_WF_ARG_VA_OMITTED (UINT32_C(1) << 16)
 // A paste's payload is the number of its operands, which come next, and that of the names behind them (at BUSTER_WF_BC_PASTE_HIDES):
 // the macros written out around the paste, which what it makes can't call again.
 #define BUSTER_WF_BC_PASTE_HIDES 8u

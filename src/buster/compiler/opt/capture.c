@@ -600,16 +600,70 @@ static inline bool wf_opt_fn_in_bisect(const WfOptCfg* cfg, uint32_t fn_index)
 // SSE in the first eightbyte, or a vector register's worth at the start. An empty member or an array of no elements has no
 // class. *IN_ARRAY says that the vector is an array's element, whose address needs no `&`. Where clang differs from that (it puts a union of a vector and int[8] in a register, and a vector beside an empty
 // member in memory), gcc doesn't.
+typedef struct WfOptWideFrame WfOptWideFrame;
+struct WfOptWideFrame
+{
+    uint32_t id;
+    uint32_t idx;
+    uint32_t off;
+    bool is_arr;
+};
+
+BUSTER_WF_COLD_END
+static bool wf_opt_wide_grow_stack_cold(
+    WfEngine* eng, WfOptWideFrame** stk_io, const WfOptWideFrame* inline_buf, uint32_t* cap_io, uint32_t depth, size_t* bytes_io)
+{
+    const uint32_t new_cap = *cap_io < 128u ? 256u : (*cap_io * 2u);
+    const size_t new_bytes = (size_t)new_cap * sizeof(WfOptWideFrame);
+    void* const m = mmap(NULL, new_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool ok = m != MAP_FAILED;
+    if (ok)
+    {
+        memcpy(m, *stk_io, (size_t)depth * sizeof(WfOptWideFrame));
+        if (*stk_io != inline_buf)
+        {
+            (void)munmap(*stk_io, *bytes_io);
+        }
+        *stk_io = (WfOptWideFrame*)m;
+        *cap_io = new_cap;
+        *bytes_io = new_bytes;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV wide ABI classification");
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD_END
+static uint64_t* wf_opt_wide_alloc_seen_cold(WfEngine* eng, size_t* bytes_io)
+{
+    const size_t bytes = ((size_t)eng->struct_count + 1u) * 2u * sizeof(uint64_t);
+    void* const m = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint64_t* out = NULL;
+    if (m != MAP_FAILED)
+    {
+        *bytes_io = bytes;
+        out = (uint64_t*)m;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV wide ABI classification");
+    }
+    return out;
+}
+
 BUSTER_WF_COLD
 static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array)
 {
-    typedef struct WfOptWideFrame WfOptWideFrame;
-    struct WfOptWideFrame
-    {
-        uint32_t field;
-        uint32_t off;
-    };
-    WfOptWideFrame stack[32]; // the next member of each open struct, and where the struct is
+    WfOptWideFrame stack_buf[32]; // the next member or element of each open aggregate, and where it sits
+    WfOptWideFrame* stack = stack_buf;
+    uint32_t cap = 32u;
+    size_t stack_bytes = 0u;
+    uint64_t* seen = NULL;
+    size_t seen_bytes = 0u;
+    uint32_t seen_limit = 0u;
+    uint32_t steps = 0u;
     uint32_t depth = 0u;
     const uint32_t size = eng->structs[sid].size;
     const uint64_t isa = eng->opt != NULL ? eng->opt->cfg.isa_mask : 0u;
@@ -620,17 +674,43 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
     bool have_item = fits;
     while (fits && (have_item || depth > 0u))
     {
+        steps += 1u;
+        if (BUSTER_UNLIKELY(steps == 64u && seen == NULL))
+        {
+            seen_limit = eng->struct_count;
+            seen = wf_opt_wide_alloc_seen_cold(eng, &seen_bytes);
+            if (seen == NULL)
+            {
+                fits = false;
+                break;
+            }
+        }
         if (!have_item)
         {
             WfOptWideFrame* const top = &stack[depth - 1u];
-            if (top->field == 0u)
+            if (top->is_arr)
+            {
+                const WfArrayInfo ai = eng->arr_info[top->id];
+                if (top->idx >= ai.elem_count)
+                {
+                    depth -= 1u;
+                }
+                else
+                {
+                    item = ai.elem_type;
+                    off = top->off + top->idx * ai.elem_stride;
+                    top->idx += 1u;
+                    have_item = true;
+                }
+            }
+            else if (top->idx == 0u)
             {
                 depth -= 1u;
             }
             else
             {
-                const WfStructField* const sf = &eng->struct_fields[top->field];
-                top->field = sf->next_field;
+                const WfStructField* const sf = &eng->struct_fields[top->idx];
+                top->idx = sf->next_field;
                 item = sf->field_type;
                 off = top->off + sf->byte_off;
                 have_item = !wf_ty_is_bitfield(item);
@@ -644,11 +724,36 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
             if (fits)
             {
                 const WfArrayInfo ai = eng->arr_info[aid];
-                item = ai.elem_type;
-                have_item = ai.elem_count != 0u && ai.total_bytes != 0u;
-                // More than one element has to be inside the first eightbyte, where all have the first one's class.
-                fits = !have_item || ai.elem_count == 1u || off + ai.total_bytes <= 8u;
-                *in_array = *in_array || (have_item && ai.total_bytes > 16u);
+                if (ai.elem_count == 0u)
+                {
+                    const uint32_t al = wf_type_align(eng, item);
+                    fits = al <= 1u || (off & (al - 1u)) == 0u;
+                    have_item = false;
+                }
+                else if (ai.elem_count == 1u || ai.total_bytes == 0u)
+                {
+                    item = ai.elem_type;
+                    have_item = true;
+                    *in_array = *in_array || ai.total_bytes > 16u;
+                }
+                else
+                {
+                    // More than one element has to be inside the first eightbyte, where each element is checked.
+                    fits = off + ai.total_bytes <= 8u &&
+                           (BUSTER_LIKELY(depth < cap) ||
+                            wf_opt_wide_grow_stack_cold(eng, &stack, stack_buf, &cap, depth, &stack_bytes));
+                    have_item = false;
+                    if (fits)
+                    {
+                        stack[depth] = (WfOptWideFrame){
+                            .id = aid,
+                            .idx = 0u,
+                            .off = off,
+                            .is_arr = true,
+                        };
+                        depth += 1u;
+                    }
+                }
             }
         }
         else if ((item & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
@@ -659,12 +764,22 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
             if (fits)
             {
                 wf_ensure_struct_parsed(eng, id);
-                const WfStructInfo si = eng->structs[id];
+                WfStructInfo si = eng->structs[id];
+                uint32_t eff_item = item;
+                if (wf_si_is_atomic(&si) && si.first_field == 0u)
+                {
+                    const uint32_t usid = (si.vec_elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                    if (usid != 0u && usid <= eng->struct_count)
+                    {
+                        eff_item = si.vec_elem_ty;
+                        si = eng->structs[usid];
+                    }
+                }
                 if (si.is_vector)
                 {
                     // One of 4 bytes or fewer is INTEGER, one of a single double is MEMORY (#6048), and of __int128 lanes only
                     // 16 bytes go in a register.
-                    const uint32_t lane = wf_vec_elem_ty(eng, item);
+                    const uint32_t lane = wf_vec_elem_ty(eng, eff_item);
                     fits = si.size == 0u || (off == 0u && (si.size == 8u ? !wf_ty_is_f64(lane) : si.size == 16u || (si.size > 16u && !wf_ty_is_i128(lane))));
                     whole = whole || (fits && si.size == size);
                 }
@@ -672,16 +787,30 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
                 {
                     fits = si.size == 8u && off == 0u; // float _Complex
                 }
-                else if (si.size != 0u && si.first_field != 0u)
+                else if (si.first_field != 0u)
                 {
-                    fits = depth < 32u;
-                    if (fits)
+                    bool visit = true;
+                    if (BUSTER_UNLIKELY(seen != NULL) && id <= seen_limit && off <= 64u)
                     {
-                        stack[depth] = (WfOptWideFrame){
-                            .field = si.first_field,
-                            .off = off,
-                        };
-                        depth += 1u;
+                        const size_t slot = (size_t)id * 2u + (off >> 6);
+                        const uint64_t bit = UINT64_C(1) << (off & 63u);
+                        visit = (seen[slot] & bit) == 0u;
+                        seen[slot] |= bit;
+                    }
+                    if (visit)
+                    {
+                        fits = BUSTER_LIKELY(depth < cap) ||
+                               wf_opt_wide_grow_stack_cold(eng, &stack, stack_buf, &cap, depth, &stack_bytes);
+                        if (fits)
+                        {
+                            stack[depth] = (WfOptWideFrame){
+                                .id = id,
+                                .idx = si.first_field,
+                                .off = off,
+                                .is_arr = false,
+                            };
+                            depth += 1u;
+                        }
                     }
                 }
             }
@@ -692,6 +821,14 @@ static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_arr
             have_item = false;
             fits = wf_ty_is_float128(item) ? off == 0u : wf_ty_is_float(item) && !wf_ty_is_ldouble(item) && off + bytes <= 8u && (off & (bytes - 1u)) == 0u;
         }
+    }
+    if (BUSTER_UNLIKELY(stack != stack_buf))
+    {
+        (void)munmap(stack, stack_bytes);
+    }
+    if (BUSTER_UNLIKELY(seen != NULL))
+    {
+        (void)munmap(seen, seen_bytes);
     }
     return fits && whole ? WF_SYSV_WIDE : WF_SYSV_MEMORY;
 }
@@ -1166,7 +1303,7 @@ static inline uint32_t wf_opt_default_tbaa(uint8_t kind, uint8_t flags, uint32_t
         [WF_OPT_TY_POINTER] = BUSTER_WF_TBAA_POINTER,
         [WF_OPT_TY_ARRAY] = BUSTER_WF_TBAA_UNIVERSAL,
         [WF_OPT_TY_FUNC] = BUSTER_WF_TBAA_UNIVERSAL,
-        [WF_OPT_TY_VECTOR] = BUSTER_WF_TBAA_VECTOR,
+        [WF_OPT_TY_VECTOR] = BUSTER_WF_TBAA_UNIVERSAL, // its lanes are also reached as objects of their own type (#5573)
     };
     uint32_t cls = BUSTER_WF_TBAA_UNIVERSAL;
     if ((flags & BUSTER_WF_OPT_TF_MAY_ALIAS) == 0u)
@@ -1554,11 +1691,17 @@ static uint32_t wf_opt_record_attr(WfOptCtx* opt, const WfOptDeclAttr* attr)
 }
 
 // Synthesize a baseline WfOptType from a legacy 24-bit WfType (fallback when a decl wasn't pre-recorded).
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_make_vector_cold(WfOptCtx* opt, WfOptTypeId lane, uint8_t quals, uint8_t flags, uint32_t bytes, uint32_t align);
+
 static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, uint32_t wf_ty)
 {
     uint32_t depth = (wf_ty & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT;
     WfOptTypeId base = 0u;
-    if ((wf_ty & BUSTER_WF_TY_STRUCT) != 0u)
+    const uint32_t record = (wf_ty & BUSTER_WF_TY_STRUCT) != 0u ? (wf_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+    const bool vector = record != 0u && record <= eng->struct_count && eng->structs[record].is_vector;
+    const uint32_t of = vector ? eng->structs[record].vec_elem_ty : wf_ty; // the lanes, which are no vectors themselves
+    if ((wf_ty & BUSTER_WF_TY_STRUCT) != 0u && !vector)
     {
         const uint32_t sid = (wf_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         const bool is_u = (sid < opt->struct_meta_cap) && (opt->struct_meta[sid].is_union != 0u);
@@ -1575,36 +1718,36 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         };
         base = wf_opt_intern_type(opt, st);
     }
-    else if (wf_ty == BUSTER_WF_TY_VOID)
+    else if (of == BUSTER_WF_TY_VOID)
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_VOID, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_bool(wf_ty))
+    else if (wf_ty_is_bool(of))
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_BOOL, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_ldouble(wf_ty))
+    else if (wf_ty_is_ldouble(of))
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_LDOUBLE, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_float(wf_ty))
+    else if (wf_ty_is_float(of))
     {
-        base = wf_opt_make_prim(opt, wf_ty_is_f64(wf_ty) ? WF_OPT_TY_DOUBLE : WF_OPT_TY_FLOAT, 0u, 0u, 0u);
+        base = wf_opt_make_prim(opt, wf_ty_is_f64(of) ? WF_OPT_TY_DOUBLE : WF_OPT_TY_FLOAT, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_i128(wf_ty))
+    else if (wf_ty_is_i128(of))
     {
-        base = wf_opt_make_prim(opt, (wf_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128, 0u, 0u, 0u);
+        base = wf_opt_make_prim(opt, (of & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128, 0u, 0u, 0u);
     }
-    else if (depth > 0u)
+    else if ((of & BUSTER_WF_TY_PTR_MASK) != 0u)
     {
-        const uint32_t plog = (wf_ty >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
-        const bool puns = (wf_ty & BUSTER_WF_TY_PUNSIGNED) != 0u;
+        const uint32_t plog = (of >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
+        const bool puns = (of & BUSTER_WF_TY_PUNSIGNED) != 0u;
         uint8_t k = WF_OPT_TY_INT;
-        if (wf_ty_is_bool_pointee(wf_ty))
+        if (wf_ty_is_bool_pointee(of))
         {
             k = WF_OPT_TY_BOOL;
         }
-        else if ((wf_ty & BUSTER_WF_TY_FLOAT) != 0u)
+        else if ((of & BUSTER_WF_TY_FLOAT) != 0u)
         {
             k = plog == 3u ? WF_OPT_TY_DOUBLE : (plog == 2u ? WF_OPT_TY_FLOAT : (plog == 1u ? WF_OPT_TY_LDOUBLE : (puns ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128)));
         }
@@ -1628,8 +1771,8 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
     }
     else
     {
-        const uint32_t slog = wf_ty & 3u;
-        const bool uns = (wf_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+        const uint32_t slog = of & 3u;
+        const bool uns = (of & BUSTER_WF_TY_UNSIGNED) != 0u;
         uint8_t k = WF_OPT_TY_INT;
         if (slog == 0u)
         {
@@ -1649,7 +1792,10 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         }
         base = wf_opt_make_prim(opt, k, 0u, 0u, 0u);
     }
-    BUSTER_UNUSED(eng);
+    if (vector)
+    {
+        base = wf_opt_make_vector_cold(opt, base, 0u, 0u, eng->structs[record].size, 0u);
+    }
     WfOptTypeId out = base;
     for (uint32_t d = 0u; d < depth; d += 1u)
     {
@@ -2818,7 +2964,7 @@ static void wf_opt_parse_attrs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                             if (arg_s < arg_e && out_vec_bytes != NULL)
                             {
                                 const int64_t vs = wf_opt_eval_const_leaf(eng, arg_s, arg_e);
-                                if (vs > 0 && vs <= 64)
+                                if (vs > 0 && vs <= (int64_t)BUSTER_WF_MAX_VECTOR)
                                 {
                                     *out_vec_bytes = (uint32_t)vs;
                                 }
@@ -2847,6 +2993,21 @@ static void wf_opt_parse_attrs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
         }
     }
     *pos_io = p;
+}
+
+// The vector of BYTES bytes whose lanes are LANE.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_make_vector_cold(WfOptCtx* opt, WfOptTypeId lane, uint8_t quals, uint8_t flags, uint32_t bytes, uint32_t align)
+{
+    const WfOptType vector = {
+        .kind = WF_OPT_TY_VECTOR,
+        .quals = quals,
+        .flags = flags,
+        .target = lane,
+        .aux = bytes,
+        .align = align,
+    };
+    return wf_opt_intern_type(opt, vector);
 }
 
 // Iterative type-specifier parser preserving exact C17 type, qualifiers (incl. _Atomic / _Atomic(T)), and attributes.
@@ -3317,17 +3478,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         }
         if (res.vec_bytes != 0u && res.base_ty != 0u)
         {
-            const WfOptType vt = {
-                .kind = WF_OPT_TY_VECTOR,
-                .quals = quals,
-                .flags = tflags,
-                .meta_flags = 0u,
-                .target = res.base_ty,
-                .aux = res.vec_bytes,
-                .tbaa_class = 0u,
-                .align = res.attr.align,
-            };
-            res.base_ty = wf_opt_intern_type(opt, vt);
+            res.base_ty = wf_opt_make_vector_cold(opt, res.base_ty, quals, tflags, res.vec_bytes, res.attr.align);
         }
     }
     *pos_io = p;
@@ -3928,6 +4079,7 @@ static void wf_opt_parse_declarator_slow_cold(
     };
     WfOptLayer layers[8];
     uint32_t nlayers = 0u;
+    uint32_t vec_bytes = 0u;
     uint32_t cur_lo = decl_lo;
     uint32_t cur_hi = limit;
 
@@ -3944,7 +4096,7 @@ static void wf_opt_parse_declarator_slow_cold(
         {
             if (kinds[q] == WF_TOK_KW_ATTRIBUTE)
             {
-                wf_opt_parse_attrs(eng, &q, cur_hi, &out->attr, NULL);
+                wf_opt_parse_attrs(eng, &q, cur_hi, &out->attr, &vec_bytes);
             }
             else if (kinds[q] == WF_TOK_STAR)
             {
@@ -4057,7 +4209,7 @@ static void wf_opt_parse_declarator_slow_cold(
         {
             if (kinds[sq] == WF_TOK_KW_ATTRIBUTE || kinds[sq] == WF_TOK_KW_ALIGNAS || kinds[sq] == WF_TOK_KW_NORETURN)
             {
-                wf_opt_parse_attrs(eng, &sq, se, &out->attr, NULL);
+                wf_opt_parse_attrs(eng, &sq, se, &out->attr, &vec_bytes);
             }
             else if (kinds[sq] == WF_TOK_KW_ASM)
             {
@@ -4073,6 +4225,11 @@ static void wf_opt_parse_declarator_slow_cold(
                 break;
             }
         }
+    }
+    if (vec_bytes != 0u && ty != 0u && ty < opt->type_count)
+    {
+        // `int v __attribute__((vector_size(16)))`: the engine refuses a declarator whose lanes these can't be.
+        ty = wf_opt_make_vector_cold(opt, ty, opt->types[ty].quals, opt->types[ty].flags, vec_bytes, 0u);
     }
     if ((out->attr.flags & (BUSTER_WF_OPT_ATTR_MAY_ALIAS | BUSTER_WF_OPT_ATTR_PACKED | BUSTER_WF_OPT_ATTR_ALIGNED)) != 0u)
     {
