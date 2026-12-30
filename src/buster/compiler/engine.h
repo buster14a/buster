@@ -3290,6 +3290,14 @@ struct WfJumpExpr
     bool placed;
 };
 
+// The scope that wf_scope_of_token_cold found for a token of a body, whose neighbours in one declaration have the same one. At 0 nothing is known.
+typedef struct WfScopeNote WfScopeNote;
+struct WfScopeNote
+{
+    uint32_t at;
+    uint64_t scope;
+};
+
 typedef struct WfJumpFacts WfJumpFacts;
 struct WfJumpFacts
 {
@@ -3316,6 +3324,9 @@ struct WfJumpFacts
     WfJumpTarget* targets;
     WfJumpScope* scopes;
     WfJumpExpr expr;
+    const uint8_t* text; // the body's kinds, which the two notes are about: for names declared again, and for where they were declared before
+    WfScopeNote scope_notes[2];
+    uint32_t scope_steps; // of the walks to a scope's start, for wf_test_type_work
 #if BUSTER_WF_OPT
     const uint8_t* stored;
     uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit
