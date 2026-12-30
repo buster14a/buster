@@ -2459,11 +2459,11 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
     }
     if (BUSTER_LIKELY(!done && mid == 0u))
     {
-        if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+        if (BUSTER_UNLIKELY(eng->macro_count + eng->macro_waits + 1u >= eng->macro_cap))
         {
-            (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + 2u);
+            (void)wf_grow_cold(eng, WF_TABLE_MACRO, eng->macro_count + eng->macro_waits + 2u);
         }
-        if (BUSTER_UNLIKELY(eng->macro_count + 1u >= eng->macro_cap))
+        if (BUSTER_UNLIKELY(eng->macro_count + eng->macro_waits + 1u >= eng->macro_cap))
         {
             wf_fail_cold(eng, "macro table capacity exceeded");
             done = true;
