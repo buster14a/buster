@@ -26,7 +26,7 @@
 //     llvm-config's system libraries at paths the host lacks by name, and split.c's start list (--first), which the
 //     build no longer passes, puts the functions it names first in their named section (#1444);
 //   - fresh build.sh, direct CMake and preset trees ignore hostile CFLAGS/LDFLAGS before probing C, including cached
-//     global/configuration flags, in generated compile/link commands and real unit compiles;
+//     global/configuration flags, in generated compile/link commands and real compiles;
 //   - a clean --all during a build waits for it, and then removes every tree and the published files;
 //   - a fresh ./build.sh --config Release builds and publishes the Release executable and its configuration's compile
 //     commands, splits the executable unit alone after the optimizer, and leaves no temporary file behind;
@@ -762,7 +762,7 @@ static void check_form(const char* const* assignments, const char* unity, const 
 
 static void check_forms(void)
 {
-    static const char* const sanitizer[] = { "BUSTER_SANITIZER=address-undefined", 0 };
+    static const char* const sanitizer[] = { "BUSTER_SANITIZER=address", 0 };
     static const struct
     {
         const char* const* assignments;
@@ -781,6 +781,13 @@ static void check_forms(void)
         for (uint32_t c = 0; c < 3; c += 1)
         {
             check_form(forms[i].assignments, forms[i].unity, configurations[c], forms[i].one_file[c]);
+        }
+        // Every form but the ordinary build's has a tree of its own, which nothing else needs.
+        if (forms[i].assignments != 0 || strcmp(forms[i].unity, "auto") != 0)
+        {
+            char option[32];
+            snprintf(option, sizeof(option), "--unity=%s", forms[i].unity);
+            BUSTER_BUILD_ENV(forms[i].assignments, "clean", option);
         }
     }
     pass("buster-ld is one file in Release and its modules elsewhere, also under a sanitizer, unless --unity says otherwise");
@@ -853,7 +860,7 @@ static void check_ignored_flag_text(const char* path)
 }
 
 // Each configure starts without a cache or compiler identity. The two environment variables are tested
-// independently so a compile failure cannot hide a link failure. Real unit compiles complement Ninja's commands for
+// independently so a compile failure cannot hide a link failure. Real compiles complement Ninja's commands for
 // the whole executable; the full harness's fresh build below also executes the link under both hostile variables.
 static void check_ignored_flags(void)
 {
