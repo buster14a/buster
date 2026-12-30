@@ -82,9 +82,9 @@ The noise sets which comparison to use.
   run each placement from several fresh copies, interleaved. `./build.sh shifts DIRECTORY SOURCE SHIFT...` builds
   `build/compiler`, then links the same objects into `DIRECTORY/compiler-SHIFT` for each SHIFT, with that many bytes
   of padding before SOURCE's code: a section of its own with `SHF_GNU_RETAIN` (wild collects sections nothing refers
-  to, and wild 0.10, the 9700X's, even one that `-u` names) and the unit's alignment (wild places `.text` sections by
-  alignment, the largest first), so that it moves exactly the unit and what wild puts after it, code and data, but not
-  `.rodata`. A shift must be a multiple of that alignment, which it prints (16 for the checker's unit), and it fails
+  to, and wild 0.10, the 9700X's, even one that `-u` names) and the object's alignment (wild places `.text` sections by
+  alignment, the largest first), so that it moves exactly that object and what the linker puts after it, code and data, but not
+  `.rodata`. A shift must be a multiple of that alignment, which it prints, and it fails
   if the linker drops the padding. Build each tree with its own `build.sh` (an older tree's has `shifts` too), each
   build under the lock as any other. Spread the shifts over a page: two trees' code starts an arbitrary distance apart,
   and a few shifts near 0 sample a few offsets of each. Then `time-runs` takes each placement of a build as
@@ -99,8 +99,8 @@ The noise sets which comparison to use.
 
   ```sh
   shifts="0 688 1376 2064 2752 3440"
-  (cd ../main && ./build.sh shifts ../shifts/main main_unit_executable.c $shifts)
-  ./build.sh shifts ../shifts/mine main_unit_executable.c $shifts
+  (cd ../main && ./build.sh shifts ../shifts/main linker/write_impl.c $shifts)
+  ./build.sh shifts ../shifts/mine linker/write_impl.c $shifts
   builds=()
   for b in main:main mine:mine main-again:main; do
       for s in $shifts; do builds+=(--build "${b%%:*}" "../shifts/${b#*:}/compiler-$s"); done

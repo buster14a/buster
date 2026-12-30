@@ -3,8 +3,10 @@
 // Diagnostic failure injection must affect compiler resources alone, preserve
 // one-lane work, and leave normal reservations available after restoration.
 #define _GNU_SOURCE
+#include <buster/arena_internal.h>
+#include <buster/lane_internal.h>
+#include <errno.h>
 #include <stdio.h>
-#include <buster/base_unity.c>
 
 static void test_entry(void* argument)
 {

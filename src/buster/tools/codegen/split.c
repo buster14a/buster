@@ -19,7 +19,7 @@
 //   the other parts, which refer to that name. Other local symbols another part refers to become hidden external ones;
 // - a code part keeps the initializer of each strong constant global, available_externally, so that the code generator
 //   folds what it reads from one (a string's bytes into immediate stores) as before, and emits none of them;
-// - the module's inline assembly (the checker section's placement, main.c) stays in part 0, before every function;
+// - the module's inline assembly stays in part 0, before every function;
 // - a part starts, in each of its text sections, at a function of the greatest alignment it holds there, so that the
 //   relocatable link's section alignment adds no padding the single module didn't have;
 // - the bitcode keeps the use-list order (split_bitcode.cpp), which instruction selection follows;
@@ -32,9 +32,8 @@
 // so the items after a part boundary can move by less than that alignment. The build's comparison (build-regression) checks the rest: identical functions at
 // identical addresses.
 //
-// --first LIST is the start's order (#1444, cmake/BusterStartOrder.cmake): LIST names functions, one a line, the ones
-// small compiles run. Each the module defines in a named section (main.c's .text.buster_checker, one section of each
-// unit, which the link's script can't reorder) goes first in that section, in LIST's order, before the parts are
+// --first LIST is a start's order (#1444), which no build passes any more: LIST names functions, one a line, the ones
+// small runs need. Each the module defines in a named section (which the link's script can't reorder) goes first in that section, in LIST's order, before the parts are
 // planned (split_order_first). That is the one change to the single module's order: those functions are together, in
 // fewer of the 64 KB windows the kernel's fault-around maps, and every function's code is what it was.
 //
@@ -1130,11 +1129,11 @@ int main(int argc, char** argv)
         }
         else
         {
-            // A list that moves nothing no longer names the module's functions (cmake/BusterStartOrder.txt is stale).
+            // A list that moves nothing no longer names the module's functions (it is stale).
             const uint32_t moved = first != 0 ? split_order_first(module, first) : 0;
             if (first != 0 && moved == 0)
             {
-                fprintf(stderr, "split: %s names no function of %s's named sections: refresh cmake/BusterStartOrder.txt\n", first, argv[1]);
+                fprintf(stderr, "split: %s names no function of %s's named sections, so it is stale\n", first, argv[1]);
             }
             else if (moved != UINT32_MAX)
             {

@@ -38,8 +38,7 @@ extern ArenaTestResources arena_test_resources;
 // multiple of BUSTER_ARENA_PAGE_BYTES). A thread whose arenas each hold a small and sparse part of its work, as a lane
 // of the C driver's translation units does for a small unit (#152: a few kilobytes of each of about 70 arenas per
 // unit, past their first 64 KB), sets it, so that such an arena's first touch past BUSTER_ARENA_SMALL_BYTES takes a
-// base page rather than a huge page the kernel clears whole. Only the thread sets and reads it. main.c's units share
-// it, as they share the thread context (below): an arena that one unit's code reserves is another's to use.
+// base page rather than a huge page the kernel clears whole. Only the thread sets and reads it.
 extern _Thread_local uint64_t arena_small_floor;
 
 // Linux imports at most MAX_RW_COUNT bytes from an iovec on this 4 KiB-page host.
@@ -50,13 +49,13 @@ extern _Thread_local uint64_t arena_small_floor;
 #define BUSTER_ARENA_ZERO_SMALL_BUDGET (UINT64_C(24) << 20)
 
 // The thread's pool, or null for none: set by the code that owns the pool (a units lane), which unmaps what it holds with
-// arena_pool_release once it is done. Only the thread sets and reads it, and main.c's units share it, as
+// arena_pool_release once it is done. Only the thread sets and reads it, as
 // arena_small_floor.
 extern _Thread_local ArenaPool* arena_pool;
 
 // Whether arena_page_policy found the host busy (#672): then every arena the process reserves is advised base pages
 // (MADV_NOHUGEPAGE over its mapping) and never huge ones, which --time-stages reports as `busy`. Set once, before the
-// process starts any thread; main.c's units share it. BUSTER_TEST_HOST_BUSY ("1" or "0") decides it instead, for tests.
+// process starts any thread. BUSTER_TEST_HOST_BUSY ("1" or "0") decides it instead, for tests.
 extern bool arena_pages_busy;
 // Whether the arenas take the kernel's medium pages (#2536): on a busy host that gives them (arena_medium_offered), the
 // pages of 64 KB where an idle host's arenas take huge pages, and base pages where those take base pages. The arenas are
@@ -65,7 +64,7 @@ extern bool arena_pages_busy;
 // is the next size it has: a fault takes 16 pages where a busy host's base pages took one, each cleared as it is first
 // written still, and none of 2 MB that the other cores' traffic evicts before the arena writes it. An arena of tables
 // stays base pages, as on a busy host: its tables are committed whole. --time-stages reports `medium`.
-// arena_page_policy sets it once, before the process starts any thread; main.c's units share it.
+// arena_page_policy sets it once, before the process starts any thread.
 extern bool arena_pages_medium;
 // The most 2 MB of its arenas a process keeps out of huge pages so (16 GB), and how many it has: each leaves two
 // mappings where there was one, and a process may have vm.max_map_count of them (65,530 unless the host raised it),
@@ -79,8 +78,7 @@ extern uint32_t arena_medium_splits;
 // host's arenas, an arena of tables of 2 MB or more) is mapped so, rather than advised MADV_NOHUGEPAGE by a call of its
 // own, which split its mapping and took the address space's lock for writing. A later MADV_HUGEPAGE replaces it where
 // an arena's huge pages start, as it replaced the advice. arena_page_policy sets it from the kernel's release, once,
-// before the process starts any thread; elsewhere, or on an older kernel, the reservations advise as before. main.c's
-// units share it.
+// before the process starts any thread; elsewhere, or on an older kernel, the reservations advise as before.
 extern bool arena_stack_base_pages;
 // Whether a compile's arenas take their huge pages unadvised (#1213): where the host gives every mapping huge pages
 // (transparent huge pages `always`), the advice MADV_HUGEPAGE adds only that a fault of an advised mapping may reclaim
@@ -96,7 +94,7 @@ extern bool arena_stack_base_pages;
 // before. Only a command that compiles a source decides so, and link-foreign (#4273: on a debug link of 777 MB the
 // advised arenas' faults compacted the 9700X's memory for 18% of one lane's samples and 24% of eight lanes'); a test or
 // a benchmark keeps the advice, whose flags it checks. BUSTER_TEST_HUGE_ADVICE ("1" or "0") decides it instead of the
-// host's knob, for tests. arena_page_policy sets it once, before the process starts any thread; main.c's units share it.
+// host's knob, for tests. arena_page_policy sets it once, before the process starts any thread.
 extern bool arena_pages_unadvised;
 
 // The most bytes arena_clear clears in place: past them, the whole pages of a longer stretch go back to the kernel.
@@ -173,8 +171,7 @@ struct ArenaWarm
     bool fill;
     ArenaWarmSlot slots[BUSTER_ARENA_WARM_SLOTS];
 };
-// The process's warm arenas. main.c's units share it, as an arena that one unit's code reserves is another's to commit
-// and release.
+// The process's warm arenas.
 extern ArenaWarm arena_warm;
 
 uint64_t arena_mapping_bytes(uint64_t capacity);
@@ -199,7 +196,7 @@ extern _Thread_local bool arena_commit_refused;
 // arena_limits_fix (#652). A compile's commands call it first: they don't change their limits, and their reservations
 // without a pool (about 30 for an empty file's -fsyntax-only) each made a getrlimit call before. Without it, as in the
 // tests that lower RLIMIT_AS in-process or in a forked child, every reservation reads the limit, and each pool reads it
-// once (arena_pool_limits). Written before the process starts any thread; main.c's units share it.
+// once (arena_pool_limits). Written before the process starts any thread.
 typedef struct ArenaLimits ArenaLimits;
 struct ArenaLimits
 {
@@ -237,7 +234,7 @@ extern ArenaLimits arena_limits;
 // The slots of growing arenas: each one's bytes mapped from the start of its arena's mapping (base - mapping_offset), 0 for
 // a free slot and 1 for one claimed with nothing of an arena's mapped yet (or held by something else's mapping). The slot,
 // not the arena, records how far its mapping reaches, since a copy of the arena may have grown it (arena_grow).
-// Reservations on every thread claim and free them, so they are read and written atomically; main.c's units share them.
+// Reservations on every thread claim and free them, so they are read and written atomically.
 typedef struct ArenaSlots ArenaSlots;
 struct ArenaSlots
 {
@@ -273,7 +270,7 @@ extern ArenaSlots arena_slots;
 #define BUSTER_ARENA_REGION_BYTES (8ull << 40)
 // The stretch: its middle, 0 before the first reservation and BUSTER_ARENA_REGION_REFUSED once the kernel refused it,
 // and the bytes carved from each half, upwards (0) and downwards (1). Reservations on every thread carve, so all are
-// read and written atomically; main.c's units share them.
+// read and written atomically.
 typedef struct ArenaRegions ArenaRegions;
 struct ArenaRegions
 {

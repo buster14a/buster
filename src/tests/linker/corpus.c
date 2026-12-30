@@ -33,8 +33,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BUSTER_FOREIGN_CORPUS_MAX_SOURCES 64
-#define BUSTER_FOREIGN_CORPUS_MAX_ARGUMENTS 160
+#define BUSTER_FOREIGN_CORPUS_MAX_SOURCES 128
+#define BUSTER_FOREIGN_CORPUS_MAX_ARGUMENTS 192
 #define BUSTER_FOREIGN_CORPUS_RUN_SECONDS 120
 
 typedef struct ForeignCorpusRun ForeignCorpusRun;
@@ -672,6 +672,16 @@ static bool foreign_corpus_link(ForeignCorpus* corpus, const ForeignCorpusProgra
     return foreign_corpus_spawn_all(lines, logs, 1, 1);
 }
 
+// The name of a source's files in the program's directory: its path with `-` for each slash, since two directories can have a file of one name.
+static void foreign_corpus_file_name(char* name, uint64_t capacity, const char* source)
+{
+    snprintf(name, capacity, "%s", source);
+    for (char* slash = strchr(name, '/'); slash != 0; slash = strchr(slash, '/'))
+    {
+        *slash = '-';
+    }
+}
+
 // Builds the program's objects with `compiler` (and its archive), in `directory`: their paths in `inputs`, how many.
 static uint32_t foreign_corpus_build(ForeignCorpus* corpus, const ForeignCorpusProgram* program, const char* compiler, const char* directory, char** inputs)
 {
@@ -695,7 +705,8 @@ static uint32_t foreign_corpus_build(ForeignCorpus* corpus, const ForeignCorpusP
             built = line != 0 && source != 0 && object != 0 && log != 0;
             if (built)
             {
-                const char* base = strrchr(sources[i], '/') != 0 ? strrchr(sources[i], '/') + 1 : sources[i];
+                char base[BUSTER_FOREIGN_TEST_PATH_BYTES / 2];
+                foreign_corpus_file_name(base, sizeof(base), sources[i]);
                 snprintf(source, BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s", program->directory != 0 ? program->directory : corpus->directory, sources[i]);
                 snprintf(object, BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s.o", directory, base);
                 snprintf(log, BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s.compile", directory, base);
@@ -787,7 +798,8 @@ static bool foreign_corpus_build_library(ForeignCorpus* corpus, const ForeignCor
         const char* const* sources = part == 0 ? program->sources : program->archived;
         for (uint32_t i = 0; built && i < BUSTER_FOREIGN_CORPUS_MAX_SOURCES && sources[i] != 0; i += 1)
         {
-            const char* base = strrchr(sources[i], '/') != 0 ? strrchr(sources[i], '/') + 1 : sources[i];
+            char base[BUSTER_FOREIGN_TEST_PATH_BYTES / 2];
+            foreign_corpus_file_name(base, sizeof(base), sources[i]);
             char* object = arena_push(arena, BUSTER_FOREIGN_TEST_PATH_BYTES, 1);
             built = object != 0;
             const bool pic = built && foreign_corpus_in_library(program, sources[i]);
@@ -833,6 +845,25 @@ static bool foreign_corpus_build_library(ForeignCorpus* corpus, const ForeignCor
         }
     }
     return built && *library_count != 0 && foreign_corpus_spawn_all(lines, logs, count, corpus->jobs);
+}
+
+// The sources of `directory`'s build/compiler, as its build prints them, into `sources`: all but buster-ld's own.
+static bool foreign_corpus_self_sources(Arena* arena, const char* directory, const char** sources)
+{
+    char command[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+    snprintf(command, sizeof(command), "cd '%s' && ./build.sh print-sources", directory);
+    char* text = arena_push(arena, 1u << 16, 1);
+    FILE* output = text != 0 ? popen(command, "r") : 0;
+    const uint64_t length = output != 0 ? fread(text, 1, (1u << 16) - 1, output) : 0;
+    const bool read = output != 0 && pclose(output) == 0 && length != 0;
+    uint32_t count = 0;
+    for (uint64_t at = 0; read && at < length && count < BUSTER_FOREIGN_CORPUS_MAX_SOURCES; at += strlen(text + at) + 1)
+    {
+        const bool other = strcmp(text + at, "src/buster/app/ld.c") == 0 || strcmp(text + at, "src/buster/unity/buster-ld.c") == 0;
+        sources[count] = text + at;
+        count += other ? 0 : 1;
+    }
+    return read && count < BUSTER_FOREIGN_CORPUS_MAX_SOURCES;
 }
 
 // The kinds of field that the contents check skips: thread-local ones, those to merged strings, constants and other sections
@@ -1930,10 +1961,6 @@ int run_foreign_corpus_tests(int argc, char** argv)
                 .name = "self",
                 .directory = corpus->self,
                 .only_compiler = "clang",
-                .sources = { "src/buster/app/main.c", "src/buster/app/main_unit_link.c", "src/buster/app/main_unit_executable.c",
-                             "src/buster/app/main_unit_dynamic.c", "src/buster/tools/dev/lane_benchmark.c",
-                             "src/buster/tools/dev/write_benchmark.c", "src/buster/tools/dev/import_benchmark.c",
-                             "src/buster/tools/dev/link_benchmark.c", "src/buster/tools/dev/resolve_benchmark.c", "src/buster/tools/dev/floors_benchmark.c" },
                 .libraries = { "-lm", "-ldl" },
                 .runs = {
                     { .arguments = { "test-floors-input" } },
@@ -1942,8 +1969,9 @@ int run_foreign_corpus_tests(int argc, char** argv)
             };
             char* include = arena_push(&arena, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, 1);
             snprintf(include, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, "-I%s/src", corpus->self);
-            const char* flags[] = { "-march=native", include, "-fwrapv", "-funsigned-char", "-fno-strict-aliasing" };
+            const char* flags[] = { "-march=native", include, "-fwrapv", "-funsigned-char", "-fno-strict-aliasing", "-D_GNU_SOURCE" };
             memcpy(program->flags, flags, sizeof(flags));
+            foreign_test_expect(&corpus->tally, foreign_corpus_self_sources(&arena, corpus->self, program->sources), "read build/compiler's sources", corpus->self);
         }
         if (llvm != 0)
         {

@@ -19,7 +19,6 @@ typedef enum InflateError
     INFLATE_ERROR_CHECKSUM,
 } InflateError;
 
-// Decompresses the zlib stream `input` into `output`, which must come out exactly `size` bytes long. Weak:
-// import.c's ELF32 normalization calls it from unity units that may not include inflate.c, where the
-// definition (in the units that do) still resolves it; a unit with neither must not fail to link for it.
+// Decompresses the zlib stream `input` into `output`, which must come out exactly `size` bytes long. Weak, as it was while import.c was compiled in units
+// without inflate.c: a strong one would change what clang inlines in buster-ld.
 __attribute__((weak)) InflateError inflate_zlib(const uint8_t* input, uint64_t input_length, uint8_t* output, uint64_t size);

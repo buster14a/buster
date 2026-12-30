@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Private executable writer bodies. linker/write.c includes these for DYNAMIC, EXECUTABLE, fuzz DRIVER and standalone
-// users.
+//
+// The executable writer itself, a part of linker/write.c's module, whose first comment describes it.
 
 #include <buster/linker/write.h>
 #include <buster/linker/write_internal.h>

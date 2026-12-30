@@ -23,7 +23,7 @@
 // What an INSERT script may hold is checked as the option is read (foreign_place_script_valid): sections before or after
 // .text, before or after .data and after .bss, of `label = .;`, `. += NUMBER;` and input descriptions without a SORT,
 // an ALIGN(NUMBER), and ASSERTs that compare numbers and SIZEOFs of the inserted sections. Anything else is refused by
-// name. linker/driver.c includes this file.
+// name.
 
 #include <buster/linker/place.h>
 #include <buster/base.h>

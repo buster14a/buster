@@ -6,7 +6,7 @@
 //
 // BUSTER_REVISION_PLACES is a command for a shell in the revision's tree. It sets
 //
-//   rev_cc rev_opt rev_cxx rev_ld rev_ldc   the programs' entry files
+//   rev_cc rev_opt rev_cxx rev_ld rev_ldc   the programs' files, from which one compile makes each: buster-ld's is in src/buster/unity/ since Mod 4
 //   rev_flags                               the drivers' flags, a line for each driver
 //   rev_name                                what the drivers' names begin with there
 //   rev_pad                                 the padding that a comparison puts in front of a program's code
@@ -17,7 +17,8 @@
 
 #define BUSTER_REVISION_PLACES                                                                                                                                                \
     "{ if [ -e src/buster/app/cc.c ]; then "                                                                                                                                  \
-    "rev_cc=src/buster/app/cc.c rev_opt=src/buster/app/opt.c rev_cxx=src/buster/app/cxx.c rev_ld=src/buster/app/ld.c rev_ldc=src/buster/app/ldc.c "                            \
+    "rev_cc=src/buster/app/cc.c rev_opt=src/buster/app/opt.c rev_cxx=src/buster/app/cxx.c rev_ldc=src/buster/app/ldc.c "                                                      \
+    "rev_ld=src/buster/unity/buster-ld.c; [ -e $rev_ld ] || rev_ld=src/buster/app/ld.c; "                                                                                     \
     "rev_flags=src/buster/app/drivers.flags rev_name=buster- rev_pad=src/buster/tools/dev/pad.c rev_cache=ci-tools-2; else "                                                  \
     "rev_cc=tools/wavefront/wf_cc.c rev_opt=tools/wavefront/wf_opt_cc.c rev_cxx=tools/wavefront/wf_cxx.c rev_ld=src/buster/compiler/buster_ld.c "                              \
     "rev_ldc=src/buster/compiler/buster_ld_client.c rev_flags=tools/wavefront/drivers.flags rev_name=buster-wf- rev_pad=tools/wavefront/wf_pad.c rev_cache=ci-tools; fi; } "

@@ -14,7 +14,7 @@
 
 //
 // Why one linker's garbage collection keeps a definition that the other's drops, for test-foreign-corpus
-// (tests/linker/corpus_compare.c includes this file). Both keep what they reach, and may reach different things for two reasons:
+// (tests/linker/corpus_compare.c asks it). Both keep what they reach, and may reach different things for two reasons:
 //
 // - Several files have a COMDAT group or a weak definition, and each linker keeps a copy of its own. The copies may refer to
 //   different definitions, or have different ones: a destructor's second name is only in the file that uses it.

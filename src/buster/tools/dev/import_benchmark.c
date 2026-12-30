@@ -27,34 +27,29 @@
 // to time (#3453).
 // The exit status is 1 if the arguments are invalid, or a case or a file can't be made or read.
 
+#include <buster/base.h>
+#include <buster/string.h>
 #include <buster/isa.h>
-#include <stdint.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/import_internal.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/tools/dev/benchmarks.h>
+#include <tests/linker/link_program.h>
+#include <fcntl.h>
+#include <linux/perf_event.h>
 #include <stdbool.h>
-#include <string.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <assert.h>
-
-// OS-dependent includes
-#include <time.h>
-#include <fcntl.h>
-#include <unistd.h>
+#include <string.h>
 #include <sys/stat.h>
-#include <linux/perf_event.h>
 #include <sys/syscall.h>
-
-typedef struct String8 String8;
-struct String8
-{
-    char* pointer;
-    uint64_t length;
-};
-
-#include <buster/base_unity.c>
-#include <buster/linker/link.c>
-#include <buster/linker/import.c>
-#include <buster/linker/runtime.c>
-#include <tests/linker/link_program.c>
+#include <time.h>
+#include <unistd.h>
 
 #define BUSTER_IMPORT_BENCHMARK_DEFAULT_UNITS 64
 #define BUSTER_IMPORT_BENCHMARK_DEFAULT_FUNCTIONS 200
@@ -571,8 +566,6 @@ static bool import_benchmark_parse(const char* text, uint64_t* value)
     *value = result ? (uint64_t)parsed : *value;
     return result;
 }
-
-int run_import_benchmark(int argc, char** argv);
 
 int run_import_benchmark(int argc, char** argv)
 {

@@ -8,7 +8,7 @@ over it, and refuses what comes to an old place.
 | --- | --- | --- |
 | Files, directories and programs got new places and names (Mod 2) | `restructure.map` | In force since December 27, 2026 |
 | Definitions go from the base's files to [modules](../modules.md#mod-3-the-base) (Mod 3) | `restructure.names` | In force since December 28, 2026 |
-| The same for [the linker and its tests](../modules.md#mod-4-the-linker) (Mod 4) | `restructure.linker.names` | Staged |
+| The same for [the linker and its tests](../modules.md#mod-4-the-linker) (Mod 4) | `restructure.linker.names` | In force since Mod 4b |
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md). [Command index](README.md).
 

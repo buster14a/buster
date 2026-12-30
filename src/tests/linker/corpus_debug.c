@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The debug sections of an output for test-foreign-corpus: a part of tests/linker/corpus_contents.c, which includes this file.
+// The debug sections of an output for test-foreign-corpus: a part of tests/linker/corpus_contents.c's checks.
 //
 // Each linker has the inputs' parts of a debug section in an order of its own, but the output says where they are:
 //   - an object's .debug_info is where the output has a unit of the same size, and the same bytes outside the relocated fields.
