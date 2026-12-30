@@ -38,6 +38,20 @@ Part of [the wavefront guide](wavefront.md).
 - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
   round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
   lines hung the driver at 17 of those targets before #5312's fix (below).
+- `pp_grow.c` has 24 macros of 58 new names each, so that the first use of one of them fills the table of names while the
+  loop that replaces macros reads it.
+- `pp_made_names.c`: names that `##` makes in a macro's text before the macro is used, which become a macro's later, and a chain of `##` in whose middle a macro's name is made.
+- `pp_open_call.c`: a macro's text opens a call that the tokens behind the macro's use close (`#define F G(` and `F 1)`), with nested
+  parentheses, several arguments, `#`, `##` and `__COUNTER__`, and with a call of what the first one leaves. Every tile target from 16 to 80
+  must give the same object, since the call's end can lie in a later tile.
+- `pp_order.c` checks what a macro call reads of its arguments, and when: a `__LINE__` in an argument, behind an alias or where its macro
+  is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
+  a macro that a call's own text names where its plan was made outside of that call, and macros that are the name of another one, used for the
+  first time and again.
+- `pp_replaced.c`: the name at the end of a pasted argument that came out of its own macro, which nothing replaces again, and `__LINE__` through an
+  argument's macro in front of an `#if` that asks for its own line first.
+- `pp_read_again.c`: macros whose text becomes one that calls another macro: the name comes from an argument, from the number of the arguments or from a `##`, and may be hidden there;
+  and long object-like macros in a macro's text.
 - `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
   at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
   nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before
