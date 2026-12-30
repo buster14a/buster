@@ -544,8 +544,8 @@ What is never read is held to the pairs alone: the body of a struct that nothing
 Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
 are read only for the attributes that change the object.
 
-- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has 292 invalid one-line units, each refused by clang and
-  gcc, and `tokens-ok.txt` 108 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
+- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has invalid one-line units, each refused by clang and
+  gcc, and `tokens-ok.txt` has valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
   declarators'
   values with clang's.
 - **Cost** on the 9700X against `47ced26bf`: 0.49% more user instructions on `sqlite3.c`, 0.39% on `shell.c`, 0.53% on
