@@ -85,6 +85,10 @@ static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const cha
         { "overloaded calls", "(int)sizeof(ov(", "))", BUSTER_WF_BESIDE, true, false },
         { "overloaded calls in parentheses", "(int)sizeof((ov)(", "))", BUSTER_WF_BESIDE, false, false },
         { "overloaded calls that run", "ov(", ")", BUSTER_WF_BESIDE, true, false },
+        { "lists that nobody reads", "(int)sizeof((int[]){ 1, (int)(", ") })", BUSTER_WF_BESIDE, false, false },
+        { "statements that nobody reads", "(int)sizeof(({ if (1) { int k = (int)(", "); (void)k; } 1; }))", BUSTER_WF_BESIDE, true, false },
+        { "values without a place", "(int)sizeof((int[1]){ 1, (int)(", ") })", BUSTER_WF_BESIDE, true, false },
+        { "what __builtin_choose_expr leaves out", "(int)sizeof(__builtin_choose_expr(1, 2, (int)(", ")))", BUSTER_WF_BESIDE, false, false },
     };
     static const uint32_t besides[] = { 0u, 1u, 7u, 70u };
     bool ok = true;
