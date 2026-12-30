@@ -6108,8 +6108,42 @@ static void wf_vl_prototype_declarators(WfFx* fx)
 static void wf_vl_old_declarators(WfFx* fx)
 {
     wf_vl_pairs(fx, "kr_declarator");
-    // A declaration list of 60 function pointers is about 720 tokens long. Tile targets that end inside it, up to its far end,
-    // must not cut it from its body: every object is the default target's (#5859).
+    wf_vl_tile(fx, "krd_pick", BUSTER_WF_VL_SOURCE(fx, "kr_declarator_callee.c"), "-std=c17", 135u, wf_dr_at(fx, "callee-wf.o"));
+
+    // The small reproducer at 26 and the same cut at the default target (#6486).
+    wf_dr_write(fx, "call_factory.c", "int use(void); int main(void) { return use() != 42; }\n");
+    const uint32_t callers = wf_dr_run(fx, "gcc", "", "--version") == 127 ? 1u : 2u;
+    for (uint32_t pad = 0u; pad < 2u; pad += 1u)
+    {
+        FILE* const file = fopen(wf_dr_at(fx, "factory.c"), "wb");
+        if (wf_fx_need(fx, file != NULL ? 0 : 1, "writing factory.c"))
+        {
+            for (uint32_t i = 0u; i < pad * 16376u; i += 1u)
+            {
+                fputs("int tentative;\n", file);
+            }
+            fputs("static int g(int n) { return n; }\n", file);
+            fprintf(file, "int (*factory(k))(int) char k;%*s{ return k ? g : 0; }\n", pad != 0u ? 128 : 1, "");
+            fputs("int use(void) { return factory(1)(42); }\n", file);
+            fclose(file);
+            if (wf_dr_need(fx, "factory", fx->cc, "", "-std=c17 -w -c factory.c -o factory.o"))
+            {
+                wf_vl_tile(fx, "factory", wf_dr_at(fx, "factory.c"), "-std=c17", pad != 0u ? 131072u : 26u, wf_dr_at(fx, "factory.o"));
+                const char* const cut = pad != 0u ? "factory.o" : "tile.o";
+                for (uint32_t c = 0u; c < callers; c += 1u)
+                {
+                    const char* const cc = c == 0u ? fx->clang : "gcc";
+                    if (wf_dr_need(fx, "factory caller", cc, "", "-std=c17 call_factory.c %s -o call_factory", cut))
+                    {
+                        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, wf_dr_at(fx, "call_factory")), "factory must return 42");
+                    }
+                }
+            }
+        }
+    }
+
+    // Nested function pointer parameters put the last declarations more than
+    // 1,024 tokens from the head. Every cut must give the uncut object (#5859, #6486).
     FILE* const fp = fopen(wf_dr_at(fx, "long.c"), "wb");
     if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing long.c"))
     {
@@ -6121,14 +6155,14 @@ static void wf_vl_old_declarators(WfFx* fx)
         fputs(")\n", fp);
         for (uint32_t i = 0u; i < 60u; i += 1u)
         {
-            fprintf(fp, "int (*f%u)(int, int*);\n", i);
+            fprintf(fp, "int (*f%u)(int, int*, int (*)(int, int*));\n", i);
         }
-        fputs("{ return f59(1, 0) * 10 + (*f0)(2, 0); }\n", fp);
+        fputs("{ return f59(1, 0, 0) * 10 + (*f0)(2, 0, 0); }\n", fp);
         fclose(fp);
         wf_vl_clang(fx, "a long declaration list", wf_dr_at(fx, "long.c"), "-std=c17", true);
         if (wf_dr_need(fx, "a long declaration list", fx->cc, "", "-std=c17 -w -c long.c -o long.o"))
         {
-            for (uint32_t t = 100u; t <= 900u; t += 10u)
+            for (uint32_t t = 100u; t <= 1500u; t += 10u)
             {
                 wf_vl_tile(fx, "a long declaration list", wf_dr_at(fx, "long.c"), "-std=c17", t, wf_dr_at(fx, "long.o"));
             }

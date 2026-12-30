@@ -520,8 +520,9 @@ also find a line across a macro or directive by the search above.
   `*`, `float` after `int`), and `name name` after a token that starts no declaration (`int a b`). A token has one of 32
   classes as the left neighbour and one of 27 as the right; `BUSTER_WF_PAIR_LEFTS` lists, by left class, the right ones
   that never follow, and one `vpermi2b` looks the two up together. So the body of a function that is never emitted is
-  held to them too. The table must accept every valid program, GNU extensions included. A pair that is valid anywhere
-  is not in it, except for an attribute's list, whose empty items `wf_pair_loose_cold` lets pass.
+  held to them too. The table must accept every valid program, GNU extensions included. For two cases `wf_pair_loose_cold`
+  checks the context. It lets empty items through in an attribute list and accepts a type after `]` when an old-style
+  function returning a pointer to an array starts its parameter declarations there (`int (*f(i))[3] int i;`, #6486).
 - **Ends.** Each reader's end is checked by the one that called it: an expression slice is read to its end, an operand
   exists, a statement ends at its `;`, an item of a declarator, member or enumerator list starts after a `,`
   (`wf_expect_item`), an initializer's element after a `,`, a `{` or its designator (`wf_expect_init_item`), and a
@@ -543,8 +544,8 @@ What is never read is held to the pairs alone: the body of a struct that nothing
 Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
 are read only for the attributes that change the object.
 
-- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has 288 invalid one-line units, each refused by clang and
-  gcc, and `tokens-ok.txt` 108 valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
+- **Fixtures:** `src/samples/compiler/diag/tokens-bad.txt` has invalid one-line units, each refused by clang and
+  gcc, and `tokens-ok.txt` has valid neighbours. `wf_gates --fixture diag` runs both. `paren_declarators.c` compares the
   declarators'
   values with clang's.
 - **Cost** on the 9700X against `47ced26bf`: 0.49% more user instructions on `sqlite3.c`, 0.39% on `shell.c`, 0.53% on
