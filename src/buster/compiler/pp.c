@@ -22752,6 +22752,7 @@ static uint32_t wf_pp_exec_mac_soa(
     if (!done && mac->mac_kind == WF_MAC_SINGLE)
     {
         const WfMacro* const term = wf_pp_resolve_single_fast(eng, mac);
+        mac = &eng->macros[mid]; // a macro that it asked for can have waited, whose definition moves the rows
         if (term != NULL)
         {
             const uint32_t inc = (uint32_t)(term->mac_kind - 1u);
