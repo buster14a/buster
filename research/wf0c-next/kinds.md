@@ -29,9 +29,10 @@ right. The lines in `src/samples/compiler/diag/errors.txt` are `keyword_as_value
 
 ## How it was asked
 
-* `tools/kindplaces.c` is the engine with another `main`: it calls the readers and tables themselves with each of the 256 kinds, all pairs, all triples and strings of
+* `research/wf0c-next/tools/kindplaces.c` is the engine with another `main`: it calls the readers and tables themselves with each of the 256 kinds, all pairs, all triples and strings of
   four, and prints which they take.
-* `tools/kindsweep.c` (programs in `tools/kindsweep.txt`, places in `tools/kindslots.txt`) changes small programs and compares two builds (exit code, message, object); `tools/kindsweep.py` asks clang about what they take.
+* `research/wf0c-next/tools/kindsweep.c` (programs in `research/wf0c-next/tools/kindsweep.txt`, places in `research/wf0c-next/tools/kindslots.txt`) changes small programs and
+  compares two builds (exit code, message, object); `research/wf0c-next/tools/kindsweep.py` asks clang about what they take.
 
 | programs | how many | that only the branch takes |
 | --- | --- | --- |
