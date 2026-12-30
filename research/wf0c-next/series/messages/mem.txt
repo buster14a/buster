@@ -35,6 +35,12 @@ A header that begins with a string literal crashed main if its text was the
 first in the mapping behind the static front, as a literal's prefix is read
 back from the bytes before it. The text starts 64 bytes later now.
 
+The encoder asked for no room behind groups of micro-ops that address the
+stack, so calls that all pass an argument there ran over the tables of branches
+and relocations: main crashes on 700 calls
+`if (a) f("a", "b", "c", "d", "e", "f", a++);` in one function. It asks behind
+those, too. Fixture: values/stack_args_dense.c.
+
 Small pages of 4 KiB that a file compiled alone touches, in a container with an
 empty environment, main's and with the whole series: c-testsuite 69.0 and 30.2
 without an `#include`, 34.9 and 5.2 with one, musl 35.7 and 5.0, Lua 113.0 and

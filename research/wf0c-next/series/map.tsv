@@ -2262,6 +2262,8 @@ src/samples/compiler/values/pp_replaced.c	file	mac=head
 src/samples/compiler/values/pp_replaced_main.c	file	mac=head
 src/samples/compiler/values/pp_tmpl.c	file	mac=head
 src/samples/compiler/values/pp_tmpl_main.c	file	mac=head
+src/samples/compiler/values/stack_args_dense.c	file	mem=head
+src/samples/compiler/values/stack_args_dense_main.c	file	mem=head
 src/samples/compiler/values/vla_types.c	file	walk=head
 src/samples/compiler/values/vla_types_main.c	file	walk=head
 src/tests/compiler/driver.c	def:main	cr=head
@@ -2301,7 +2303,7 @@ src/tests/compiler/gates_driver.c	def:wf_dr_waiting_macros	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_write_large_header	mem=head
 src/tests/compiler/gates_fixtures.c	data:wf_fx_batches	name=bridge bat=head
 src/tests/compiler/gates_opt.c	data:wf_opt_fallbacks	walk=bridge low=head
-src/tests/compiler/gates_values.c	data:wf_vl_units	mac=bridge late=bridge low=bridge decl=head
+src/tests/compiler/gates_values.c	data:wf_vl_units	mem=bridge mac=bridge late=bridge low=bridge decl=head
 src/tests/compiler/gates_values.c	def:wf_vl_depths	low=head
 src/tests/compiler/mops.c	def:wf_mop_rec_sink	mem=head
 src/tests/compiler/mops.c	def:wf_mop_replay	mem=head
