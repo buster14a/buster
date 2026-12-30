@@ -28,12 +28,22 @@ int lb_beside_static(const char* text);
 int lb_ends(int x);
 int lb_unless(int x);
 void lb_goodbye(int status);
+void lb_round_even(double x, float* f, double* d, long double* l);
 
 int main(void)
 {
     char text[32];
     int a = 0;
     double b = 0;
+    for (int i = -4; i < 4; i += 1)
+    {
+        float single;
+        double normal;
+        long double extended;
+        const double x = i + 0.5;
+        lb_round_even(x, &single, &normal, &extended);
+        printf("roundeven %a %a %a %La\n", x, (double)single, normal, extended);
+    }
     printf("print %d\n", lb_print(-7, 2.5f, 65535));
     printf("forward %d", lb_forward(text, "%d %s %.1f", 3, "x", 0.5));
     printf(" %s\n", text);

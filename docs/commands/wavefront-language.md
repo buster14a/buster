@@ -189,6 +189,8 @@ where it is called, and one count of arguments.
   write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
   taken, which clang refuses. A call is a constant expression only if the reader
   of constants folds it, as `strlen` of a literal, `abs` and `copysign` (`wf_ce_builtins`).
+- **`__builtin_roundeven`, `__builtin_roundevenf` and `__builtin_roundevenl`** ([#6879](https://github.com/buster14a/buster/issues/6879))
+  use the target math library for nearest-even rounding independent of the current rounding mode. Link with a libm that provides all three names.
 - **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
