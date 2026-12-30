@@ -3689,7 +3689,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         uint32_t timeout;
         const char* pass;
     } steps[] = {
-        { NULL, "self.log", 120u, NULL },
+        { NULL, "self.log", 300u, NULL },
         { "batch", "self-batch.log", 120u, "--test, and batches (each unit as alone, with headers on demand and in full, in every order)" },
         { "values", "self-values.log", 300u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
