@@ -4,7 +4,7 @@ Two contracts for the wavefront engine ([#4961](https://github.com/buster14a/bus
 what a constant expression is. Each rule gets one implementation, which every reader, the typer, the evaluators and the
 lowering use. [The slices](#the-slices) at the end split the work.
 
-Status, on December 28, 2026:
+Status, on December 30, 2026: every slice is built.
 
 - **Built:** the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0), and T1:
   `compiler/type.c` has contract 1's rules, and this document says what T1 found that the plan didn't have.
@@ -21,7 +21,9 @@ Status, on December 28, 2026:
 - **Built:** **C3**, the contexts, which `wf_const_int_cold` has as a table, with the same reader.
 - **Built:** **C5**, one walk through an initializer at `-O0`, in `compiler/lower_initializer.c`.
 - **Built:** **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
-- **Designed, with a prototype:** **O2**, [buster-opt's constants and initializers](#buster-opts-constants-and-initializers).
+- **Built:** **C4**, one typer for what isn't evaluated, and **T5**, C17's limits on parameters, dimensions and nested definitions.
+- **Built:** **O1**, [buster-opt's types](#buster-opts-types), and **O2**, [its constants and
+  initializers](#buster-opts-constants-and-initializers): it has no reader of its own any more.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -1171,8 +1173,7 @@ compiled alone.
 
 ## buster-opt's constants and initializers
 
-Slice O2, designed, with a prototype that has all of it. The numbers compare that with O1, its quick reader of declarations included, on
-2026-12-30.
+Slice O2, built. The numbers compare it with O1, on 2026-12-30.
 
 B1 makes the IR for what a function evaluates. Before O2 it also answered questions that C's rules alone decide:
 
@@ -1260,6 +1261,8 @@ compiles in 0.018 s instead of 0.40 s, because the walk finds a member by the ta
   calls, `?:`, `&&`, statement expressions, loops and `goto` in their initializers. Each has the value that clang or gcc gives.
 - 55,495 random functions that ask for constants as a result, an extent, a `case`, an enumerator, a width, a designator or a static object's
   value. Each has clang's value.
+- `src/samples/compiler/values/init_variables.c` has 28 of these forms for good, and `wf_opt_b1_test` the lists that the lexer packs. 19 faults planted in
+  O2's code, a lane that isn't written or zeros that go too early for example, are found by these two and the older fixtures.
 - A build with sanitizers finds nothing in 4,866, 3,746 and 8,136 more of these, and in 332 of the samples.
 - `volatile`: 24 forms have the stores that they had, but one: a vector without braces of its own lost its `volatile`, and has clang's now.
 
@@ -1314,8 +1317,7 @@ column adds holds.
 | **O1** | [buster-opt's types](#buster-opts-types) on the shared table | `WfOptType`'s table, the capture's readers, B1's, and their five dimension loops, `wf_opt_eval_const_leaf`; the alias classes | #6078; what is left of #6229 | **built.** The IR is unchanged or [explained](#what-changes-in-the-objects) |
 | **O2** | [buster-opt's constants and initializers](#buster-opts-constants-and-initializers) | B1's `sizeof`, `_Alignof`, `offsetof`, selection and brace walks | #6592, #6593, #6871 and what B1 can know of #6123. (#5958, #6168, #6196, #5948 and #6115 were fixed in B1's copies.) | B1's fixtures are right. No function takes `-O0`'s code for an initializer |
 
-**Order.** T1 to T5, C1 to C5 and O1 are built. O2 is last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
-slice keeps, not into a new copy.
+**Order.** T1 to T5, C1 to C5, O1 and O2: all are built. A fix goes into the one reader or evaluator that each rule has now, never into a new copy.
 
 **Late readings** are the second slice of [the other design](wavefront-one-front-end.md#slices). It brings the
 positions and the four steps. T1 brings `wf_type_complete` and leaves `now` at "everything".
