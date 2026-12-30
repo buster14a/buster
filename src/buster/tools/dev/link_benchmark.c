@@ -3,8 +3,12 @@
 
 //
 // The link benchmark (docs/object-writer-and-linker.md, step 5 of "Plan"): what linking a generated program that calls
-// libc costs: writing its objects, and linking them with link-foreign and the linkers of the document's baselines, as
+// libc costs: writing its objects, and linking them with buster-ld and the linkers of the document's baselines, as
 // its appendix links them. It takes over the appendix's harness.
+//
+// The rows of buster-ld are called link-foreign, after the command of this executable that they measured until Mod 4a (#6269), so that a history
+// of them goes on. The two are the same linker, but that buster-ld is the program that ships: static, with its functions in the order that a link
+// first calls them. It is the one beside this executable, which a Release build makes.
 //
 // Usage: build/compiler benchmark-link [--functions LIST [--filler N]] [--seed N] [--directory PATH] [--cpus LIST]
 //                                      [--linkers LIST] [--runs N] [--kinds LIST] [--no-linker-fork] [--keep]
@@ -30,8 +34,8 @@
 //     crti.o and crtbeginS.o, the same -L options, objects and group, then crtendS.o and crtn.o. Each figure is the
 //     wall time from posix_spawn to the wait's return, as the caller sees it: the median of the runs after a warm-up,
 //     with a pause before each, over the output of the run before. Each linker runs with its own threads, and on one
-//     (lld's --threads=1, mold's and wild's --no-threads; GNU ld has one anyway). link-foreign, this executable's own
-//     linker of other compilers' objects (#86, #394), takes the same command line as a process of its own, for every
+//     (lld's --threads=1, mold's and wild's --no-threads; GNU ld has one anyway). link-foreign, buster-ld
+//     (#86, #394), takes the same command line, for every
 //     kind: by default, on the lanes its objects' bytes pay for (#594), its threads; with --lanes=8, the most it takes
 //     by default; and with --lanes=1 on every CPU, as its threads run, and pinned, as one thread runs: its default runs
 //     one lane below the bytes that pay for more, and the 9700X's cores but CPU 2 run a short link up to 60% slower
@@ -48,7 +52,7 @@
 // more aligned than its .tdata, whose TLS segment wild 0.10 may start off its alignment (link_benchmark_wild_tls).
 // --no-linker-fork includes mold's and wild's teardown in each measured run, and --keep leaves the directory. The exit
 // status is 1 if the arguments are invalid, a runtime doesn't import, the lanes don't start, a link fails, or a program
-// doesn't print what it should.
+// doesn't print what it should. A socket in BUSTER_LD_SOCKET doesn't count: buster-ld would hand its links to the daemon there.
 
 #include <tests/paths.h>
 #include <buster/isa.h>
@@ -80,7 +84,7 @@ struct String8
     uint64_t length;
 };
 
-#include <buster/lane.c>
+#include <buster/base_unity.c>
 #include <buster/linker/link.c>
 // The snapshot's hash is linker/write.c's.
 #include <buster/linker/import.c>
@@ -199,8 +203,7 @@ static const LinkBenchmarkLinker link_benchmark_linkers[] = {
         .no_fork = "--no-fork",
         .slow = false,
     },
-    // This executable's own foreign linker (#86, #394), as a process of its own: by default on the lanes its objects'
-    // bytes pay for, on a lane per core of the 9700X, or on one.
+    // buster-ld (#86, #394): by default on the lanes its objects' bytes pay for, on a lane per core of the 9700X, or on one.
     {
         .name = "link-foreign",
         .one_thread = "--lanes=1",
@@ -221,6 +224,30 @@ static const LinkBenchmarkLinker link_benchmark_linkers[] = {
 };
 
 #define BUSTER_LINK_BENCHMARK_LINKERS BUSTER_ARRAY_LENGTH(link_benchmark_linkers)
+
+static bool link_benchmark_is_ours(const LinkBenchmarkLinker* linker)
+{
+    return linker->plain || strcmp(linker->name, "link-foreign") == 0;
+}
+
+// The path of the buster-ld beside this executable, or an empty text if there is none.
+static char link_benchmark_own[4096];
+
+static bool link_benchmark_find_own(void)
+{
+    static const char name[] = "buster-ld";
+    const ssize_t length = readlink("/proc/self/exe", link_benchmark_own, sizeof(link_benchmark_own) - 1);
+    link_benchmark_own[length > 0 ? length : 0] = 0;
+    char* const slash = strrchr(link_benchmark_own, '/');
+    const bool fits = slash != 0 && (size_t)(slash - link_benchmark_own) + 1u + sizeof(name) <= sizeof(link_benchmark_own);
+    if (fits)
+    {
+        memcpy(slash + 1, name, sizeof(name));
+    }
+    const bool found = fits && access(link_benchmark_own, X_OK) == 0;
+    link_benchmark_own[0] = found ? link_benchmark_own[0] : 0;
+    return found;
+}
 
 // Each kind's name in --kinds, and what its links are.
 static const char* const link_benchmark_kind_names[RUNTIME_KINDS] = {
@@ -329,10 +356,10 @@ static uint64_t link_benchmark_spawn(char* const* arguments, const char* output_
     struct rusage ignored;
     int waited_status = 0;
     pid_t child = 0;
-    const uint64_t start = executable_now();
+    const uint64_t start = os_now_ns();
     const bool spawned = ready && posix_spawnp(&child, arguments[0], &actions, 0, arguments, environ) == 0;
     const pid_t waited = spawned ? wait4(child, &waited_status, 0, usage != 0 ? usage : &ignored) : -1;
-    const uint64_t end = executable_now();
+    const uint64_t end = os_now_ns();
     if (initialized)
     {
         posix_spawn_file_actions_destroy(&actions);
@@ -454,12 +481,7 @@ static uint32_t link_benchmark_arguments(char** arguments, const LinkBenchmarkLi
         "--no-as-needed",
     };
     uint32_t count = 0;
-    const bool ours = linker->plain || strcmp(linker->name, "link-foreign") == 0;
-    arguments[count++] = ours ? (char*)"/proc/self/exe" : (char*)linker->name;
-    if (ours)
-    {
-        arguments[count++] = (char*)"link-foreign";
-    }
+    arguments[count++] = link_benchmark_is_ours(linker) ? link_benchmark_own : (char*)linker->name;
     if (linker->plain)
     {
         arguments[count++] = (char*)"--no-merge-strings";
@@ -1060,7 +1082,15 @@ int run_link_benchmark(int argc, char** argv)
         };
     }
     program_count = function_count != 0 ? function_count : program_count;
-    const bool known_cpus = valid && syscall(SYS_sched_getaffinity, 0, sizeof(settings.allowed), settings.allowed) > 0;
+    // The linkers' runs and the helper's inherit this process's environment.
+    unsetenv("BUSTER_LD_SOCKET");
+    bool wants_own = false;
+    for (uint32_t l = 0; l < BUSTER_LINK_BENCHMARK_LINKERS; l += 1)
+    {
+        wants_own = wants_own || ((settings.linkers >> l & 1) != 0 && link_benchmark_is_ours(&link_benchmark_linkers[l]));
+    }
+    const bool has_own = helper || !valid || !wants_own || link_benchmark_find_own();
+    const bool known_cpus = valid && has_own && syscall(SYS_sched_getaffinity, 0, sizeof(settings.allowed), settings.allowed) > 0;
     for (uint32_t word = 0; known_cpus && word < BUSTER_LANE_CPU_MASK_WORDS; word += 1)
     {
         settings.allowed_count += (uint32_t)__builtin_popcountll(settings.allowed[word]);
@@ -1107,6 +1137,11 @@ int run_link_benchmark(int argc, char** argv)
         fprintf(stderr, "usage: benchmark-link [--functions LIST] [--filler N] [--seed N] [--directory PATH] [--cpus LIST] [--linkers LIST] [--runs N] "
                         "[--kinds LIST of dynamic, static, static-pie and shared] [--no-linker-fork] [--keep]\n");
     }
+    else if (!has_own)
+    {
+        fprintf(stderr, "benchmark-link: there is no buster-ld beside this executable, whose links are the rows link-foreign: build with --config Release\n");
+        result = false;
+    }
     else if (!known_cpus)
     {
         fprintf(stderr, "benchmark-link: can't read this process's CPUs\n");
@@ -1138,7 +1173,7 @@ int run_link_benchmark(int argc, char** argv)
     }
     for (uint32_t l = 0; made && result && l < BUSTER_LINK_BENCHMARK_LINKERS; l += 1)
     {
-        if ((settings.linkers >> l & 1) != 0 && !link_benchmark_linkers[l].plain && strcmp(link_benchmark_linkers[l].name, "link-foreign") != 0)
+        if ((settings.linkers >> l & 1) != 0 && !link_benchmark_is_ours(&link_benchmark_linkers[l]))
         {
             result = link_benchmark_version(&settings, &link_benchmark_linkers[l]);
         }

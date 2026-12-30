@@ -6,6 +6,7 @@ typedef unsigned U4 __attribute__((vector_size(16)));
 typedef float F4 __attribute__((vector_size(16)));
 typedef short S4 __attribute__((vector_size(8)));
 typedef long L4 __attribute__((vector_size(32)));
+typedef long L4Near __attribute__((vector_size(32), aligned(1)));
 struct Held
 {
     char before;
@@ -38,6 +39,10 @@ S4 vi_small(S4 x)
 void vi_large(const L4* x, L4* out)
 {
     *out = (L4){ x[1] };
+}
+void vi_large_overlap(const L4Near* x, L4Near* out)
+{
+    *out = (L4Near){ *x };
 }
 V4 vi_unsigned(U4 x)
 {

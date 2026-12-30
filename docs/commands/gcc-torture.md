@@ -61,7 +61,9 @@ build/gcc-torture run \
   --require-pin --expect-programs 1680 --timeout 8 --compile-timeout 30 --jobs 4 \
   --clang "$(command -v clang)" --linker "$(command -v clang)" \
   --driver "buster-cc=build/buster-cc" \
+  --driver-arg "buster-cc=-Wno-error=int-conversion" --driver-arg "buster-cc=-Wno-error=incompatible-pointer-types" \
   --driver "buster-opt=build/buster-opt" --driver-arg "buster-opt=-O2" \
+  --driver-arg "buster-opt=-Wno-error=int-conversion" --driver-arg "buster-opt=-Wno-error=incompatible-pointer-types" \
   --reference "clang=$(command -v clang)" --reference-arg "clang=-std=gnu17" \
   --reference-arg "clang=-O0" \
   --reference-arg "clang=-Wno-error=implicit-int" \
@@ -85,7 +87,9 @@ build/gcc-torture run \
   its own directory under the timeout and file-size/stack bounds. `--jobs N`
   runs independent programs in N worker processes; the default is 1.
   `--driver NAME=PATH` and `--reference NAME=PATH` add compilers in order,
-  with repeated `--driver-arg`/`--reference-arg NAME=FLAG` flags. References
+  with repeated `--driver-arg`/`--reference-arg NAME=FLAG` flags. The two
+  `-Wno-error=` flags let programs run that convert between pointers, or
+  between a pointer and an integer, without a cast (#6497). References
   carry their own original/patched columns beside the drivers. `--timeout`
   bounds program execution and `--compile-timeout` bounds each compiler
   invocation as a whole, including draining its captured output.
@@ -116,7 +120,8 @@ build/gcc-torture run \
   class and both outcomes. A run timeout, exit or signal is the test program's
   result (`fails`).
 - **Patching** starts only for a diagnosed `compile:refused` original. It
-  writes out implicit `int` from clang's diagnostics, adds the historical
+  writes out implicit `int` from clang's diagnostics, for the parameters of old-style
+  definitions too, adds the historical
   libc prototypes and `__builtin_` mappings, applies the floating-builtin
   expressions (`isinf`, `isfinite`, `alloca`, ...), and drops an option the
   driver refuses. Each action is listed in `patch` (`implicit-int`,

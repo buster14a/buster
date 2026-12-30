@@ -13,6 +13,10 @@
 // Every fourth turn goes to the one that joined the line first, until that is finished. So the oldest always gets on, and each one is
 // the oldest some day. That isn't the one that has gone longest without a turn: long ones that share those turns all end later.
 //
+// A job of CI that waits goes before all of them, by the owner's word of December 29, 2026: a request that is granted meanwhile gives the
+// machine back and asks again. exclusive.sh serves CI like everybody else, so each job had waited for as long as a dozen comparisons took. In one night
+// CI waited five hours for 13 minutes of work, and two of its eight runs were completed.
+//
 // The line is a directory. Each controller has a ticket there, with its time left and how to do a hold of its, and keeps the ticket's file
 // locked while it lives. So a ticket that can be locked is a dead one's and is removed. Whoever serves a turn has the machine, so there is
 // only one at a time. It chooses a ticket, notes that its controller doesn't wait any more, does the hold, and tells the controller the
@@ -42,6 +46,8 @@
 #define BUSTER_WFL_LOOK_S 300 // so often a controller that hears nothing looks what has become of its hold
 #define BUSTER_WFL_NO_HOLD 126 // the status of a hold that didn't start
 #define BUSTER_WFL_ASKED "BUSTER_WFL_ASKED"
+#define BUSTER_WFL_CI_LOCK "BUSTER_WFL_CI_LOCK" // names the lock that CI asks for in a trial
+#define BUSTER_WFL_GIVES 60u // so often in a row the machine is given back for a job of CI. One that doesn't take it then is stuck
 #define BUSTER_WFL_ENDED (SIGRTMIN + 3) // tells a controller that a hold of its has ended, with the status
 
 typedef struct WflTicket WflTicket;
@@ -376,7 +382,56 @@ static void wfl_end(int file, const char* path, const WflTicket* ticket, int pro
     }
 }
 
-// Serves one turn, with the machine: `wf_bench --line serve DIRECTORY` under exclusive.sh. Its own status says only whether it could.
+// Whether a job of CI waits for the machine, which this process has. The hook of CI's runner asks with `flock LOCK bash ...` and exclusive.sh with
+// `flock 9`, so the command line tells them apart. Nothing is left behind by a job that ends while it waits, unlike the hook's file ci-waiting.
+static bool wfl_ci_waits(void)
+{
+    const char* const lock = wfb_corpora_setting(BUSTER_WFL_CI_LOCK, "/var/lib/buster-9700x/lock");
+    bool waits = false;
+    DIR* const processes = opendir("/proc");
+    for (struct dirent* entry = processes != NULL ? readdir(processes) : NULL; entry != NULL && !waits; entry = readdir(processes))
+    {
+        const bool numbered = entry->d_name[0] >= '1' && entry->d_name[0] <= '9';
+        const int file = numbered ? open(wfb_text("/proc/%s/cmdline", entry->d_name), O_RDONLY | O_CLOEXEC) : -1;
+        char words[4096] = "";
+        const ssize_t length = file >= 0 ? read(file, words, sizeof(words) - 2u) : 0;
+        const char* const name = strrchr(words, '/') != NULL ? strrchr(words, '/') + 1 : words;
+        const char* const second = words + strlen(words) + 1u;
+        waits = length > 0 && strcmp(name, "flock") == 0 && strcmp(second, lock) == 0 && second[strlen(second) + 1u] != '\0';
+        if (file >= 0)
+        {
+            close(file);
+        }
+    }
+    if (processes != NULL)
+    {
+        closedir(processes);
+    }
+    return waits;
+}
+
+// Whether this turn goes to a job of CI. The file `ci` of the line has how many went to one since the last hold.
+static bool wfl_gives(const char* directory)
+{
+    const int file = open(wfb_text("%s/ci", directory), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    char text[16] = "";
+    if (file < 0 || pread(file, text, sizeof(text) - 1u, 0) < 0)
+    {
+        wfb_corpora_die("can't read how often CI went first in %s: %s", directory, strerror(errno));
+    }
+    const unsigned long given = strtoul(text, NULL, 10);
+    const bool gives = given < BUSTER_WFL_GIVES && wfl_ci_waits();
+    const int length = snprintf(text, sizeof(text), "%08lu\n", gives ? given + 1u : 0u);
+    if (pwrite(file, text, (size_t)length, 0) != length)
+    {
+        wfb_corpora_die("can't write how often CI went first: %s", strerror(errno));
+    }
+    close(file);
+    return gives;
+}
+
+// Serves one turn, with the machine: `wf_bench --line serve DIRECTORY` under exclusive.sh. Its own status says only whether it could. If a job of
+// CI waits, it does no hold, and its controller asks again.
 static int wfl_serve(const char* directory)
 {
     wfl_expect_private(directory);
@@ -390,7 +445,11 @@ static int wfl_serve(const char* directory)
         wfb_corpora_die("can't read whose turn it is in %s: %s", directory, strerror(errno));
     }
     const unsigned long long turn = strtoull(text, NULL, 10);
-    bool served = false;
+    bool served = wfl_gives(directory);
+    if (served)
+    {
+        puts("line: a job of CI waits, so it goes first");
+    }
     // One that ends or gives up between the two looks isn't the one any more.
     for (unsigned tries = 0u; !served && tries < 100u; tries += 1u)
     {
@@ -949,6 +1008,87 @@ static bool wfl_test_cleaned(const char* directory)
     return ok && strcmp(wfl_test_log(&trial), "cddd") == 0 && access(wfb_text("%s/c", directory), F_OK) != 0 && wfl_test_count(&trial, true) == 0u;
 }
 
+// Starts what waits for the trial's machine as a job of CI does, and writes `C` into the log once it has it.
+static pid_t wfl_test_ci_job(const WflTrial* trial)
+{
+    const char* const machine = wfb_text("%s/machine", trial->directory);
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+        execlp("flock", "flock", machine, "sh", "-c", wfb_text("printf C >> '%s/log'; sleep 0.05", trial->directory), (char*)NULL);
+        _exit(127);
+    }
+    return child;
+}
+
+static bool wfl_test_ci_waits(bool waits)
+{
+    unsigned tries = 0u;
+    while (tries < 1000u && wfl_ci_waits() != waits)
+    {
+        wfl_nap(5u);
+        tries += 1u;
+    }
+    return tries < 1000u;
+}
+
+// Two jobs of CI ask last, and both have the machine before the first hold. A job for another lock doesn't count, and what goes to one of CI
+// is no turn of the line.
+static bool wfl_test_ci(const char* directory)
+{
+    WflTrial trial;
+    bool ok = wfl_test_trial(directory, &trial) && setenv(BUSTER_WFL_CI_LOCK, wfb_text("%s/machine", directory), 1) == 0;
+    WflTrial other;
+    ok = ok && wfl_test_trial(wfb_text("%s/other", directory), &other);
+    const pid_t stranger = ok ? wfl_test_ci_job(&other) : -1;
+    wfl_nap(100u);
+    ok = ok && !wfl_ci_waits() && access(wfb_text("%s/other/log", directory), F_OK) != 0;
+    if (stranger > 0)
+    {
+        wfl_test_free(&other);
+    }
+    ok = wfl_test_ends(stranger) && ok;
+    pid_t children[4] = { -1, -1, -1, -1 };
+    children[0] = ok ? wfl_test_controller(&trial, 'g', 2u, "") : -1;
+    ok = ok && wfl_test_waiting(&trial, 1u);
+    children[1] = ok ? wfl_test_controller(&trial, 'h', 1u, "") : -1;
+    ok = ok && wfl_test_waiting(&trial, 2u) && !wfl_ci_waits();
+    children[2] = ok ? wfl_test_ci_job(&trial) : -1;
+    children[3] = ok ? wfl_test_ci_job(&trial) : -1;
+    ok = ok && wfl_test_ci_waits(true);
+    wfl_nap(100u); // so that the second one waits, too
+    wfl_test_free(&trial);
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        ok = wfl_test_ends(children[i]) && ok;
+    }
+    ok = ok && strcmp(wfl_test_log(&trial), "CChgg") == 0 && !wfl_ci_waits() && strtoul(wfb_corpora_ask(wfb_text("cat '%s/line/turns'", directory)), NULL, 10) == 3u;
+    return ok && unsetenv(BUSTER_WFL_CI_LOCK) == 0;
+}
+
+// A job of CI that is stopped while it waits never takes the machine. The holds come after all, each after so many requests that gave it back.
+static bool wfl_test_stuck(const char* directory)
+{
+    WflTrial trial;
+    bool ok = wfl_test_trial(directory, &trial) && setenv(BUSTER_WFL_CI_LOCK, wfb_text("%s/machine", directory), 1) == 0;
+    const pid_t job = ok ? wfl_test_ci_job(&trial) : -1;
+    ok = ok && wfl_test_ci_waits(true) && kill(job, SIGSTOP) == 0;
+    const pid_t controller = ok ? wfl_test_controller(&trial, 'k', 2u, "") : -1;
+    ok = ok && wfl_test_waiting(&trial, 1u);
+    wfl_test_free(&trial);
+    ok = wfl_test_ends(controller) && ok;
+    ok = ok && strcmp(wfl_test_log(&trial), "kk") == 0;
+    ok = ok && strtoul(wfb_corpora_ask(wfb_text("grep -c 'a job of CI waits' '%s/k/line.log'", directory)), NULL, 10) == 2u * BUSTER_WFL_GIVES;
+    if (job > 0)
+    {
+        (void)kill(job, SIGCONT);
+    }
+    ok = wfl_test_ends(job) && ok;
+    return ok && unsetenv(BUSTER_WFL_CI_LOCK) == 0;
+}
+
 // Whether a process that adopts OTHER's circumstances, after `changes` as exclusive.sh might make them, passes the shell's `test`.
 static bool wfl_test_adopted(pid_t other, bool changes, const char* test)
 {
@@ -1065,7 +1205,7 @@ static bool wfl_test(const char* work)
 {
     // A line that keeps somebody for ever ends the self-test, which takes seconds here.
     (void)alarm(60u);
-    static bool (*const tests[])(const char*) = { wfl_test_order, wfl_test_turns, wfl_test_stopped, wfl_test_killed, wfl_test_late, wfl_test_slow, wfl_test_cleaned, wfl_test_adopt, wfl_test_mute, wfl_test_nothing };
+    static bool (*const tests[])(const char*) = { wfl_test_order, wfl_test_turns, wfl_test_stopped, wfl_test_killed, wfl_test_late, wfl_test_slow, wfl_test_cleaned, wfl_test_adopt, wfl_test_mute, wfl_test_nothing, wfl_test_ci, wfl_test_stuck };
     bool ok = true;
     for (size_t i = 0u; i < sizeof(tests) / sizeof(tests[0]); i += 1u)
     {

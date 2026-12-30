@@ -48,7 +48,8 @@ struct CxWidths
     unsigned d : (int){ 7 };
 };
 
-int cx_file[cx_five];
+int cx_file[cx_five], cx_file_second[cx_five], (*cx_file_third)[(1, 2)]; // the second one had no elements
+typedef int CxFirst[cx_five], CxSecond[(int)(1.5 + 2)];
 int cx_extents[__builtin_popcount(255)][1 ? 2 : cx_variable];
 int cx_designated[] = { [cx_five] = 1, [cx_record.a[1] ... (int){ 3 }] = 2 };
 _Static_assert(cx_five == 5 && cx_record.b == 4, "");
@@ -180,6 +181,7 @@ int const_contexts_run(void)
     printf("%d %d %d %d %d %d %d %d\n", CX_I, CX_J, CX_K, CX_L, CX_M, CX_N, CX_O, CX_P);
     printf("%u %u %u %u %d\n", widths.a, widths.b, widths.c, widths.d, (int)sizeof widths);
     printf("%d %d %d", (int)sizeof cx_file, (int)sizeof cx_extents, (int)sizeof cx_designated);
+    printf(" %d %d %d %d\n", (int)sizeof cx_file_second, (int)sizeof *cx_file_third, (int)sizeof(CxFirst), (int)sizeof(CxSecond));
     for (int i = 0; i < 6; i += 1)
     {
         printf(" %d", cx_designated[i]);
