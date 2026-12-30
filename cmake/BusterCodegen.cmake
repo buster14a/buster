@@ -250,7 +250,7 @@ endfunction()
 # unit's (48 s of a 48 s Release build in one session's container, the next 20 s), but in a tree whose Release units
 # are in parts (buster_split_parts, which CMakeLists.txt sets).
 function(buster_codegen_split_unit name output)
-    if(buster_split_parts AND name STREQUAL "main_unit_executable")
+    if(buster_split_parts)
         set(${output} TRUE PARENT_SCOPE)
     else()
         set(${output} FALSE PARENT_SCOPE)
@@ -262,7 +262,7 @@ endfunction()
 # sanitizer build, or one without the splitter's tools).
 function(buster_unit_partitions name output)
     set(parts 0)
-    if(buster_unit_parts AND name MATCHES "^main(_unit_[a-z0-9_]+)?$")
+    if(buster_unit_parts)
         set(parts ${BUSTER_DEFAULT_PARTITIONS})
     endif()
     set(${output} ${parts} PARENT_SCOPE)
