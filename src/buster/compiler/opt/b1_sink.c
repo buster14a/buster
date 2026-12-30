@@ -1725,7 +1725,9 @@ static WfB1Val wf_sink_offsetof_cold(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t
     {
         uint32_t next = indexes[i].s;
         sink->body_limit = indexes[i].e;
+        const WfHiddenRows hidden = wf_hide_names(fc->eng, next);
         const WfB1Val index = wf_b1_emit_cast(fc, wf_sink_eval_expr_val(sink, indexes[i].s, 0u, &next), size_ty, 0u);
+        wf_show_names(fc->eng, hidden);
         wf_expect(fc->eng, next == indexes[i].e, next);
         const WfB1Val scaled = wf_b1_emit_binop(fc, WF_TOK_STAR, index, wf_b1_make_imm_i((int64_t)indexes[i].size, size_ty));
         result = wf_b1_emit_binop(fc, WF_TOK_PLUS, scaled, result);
@@ -3000,16 +3002,13 @@ static WfB1Null wf_sink_null_constant(WfB1SinkCtx* sink, WfB1Val v, uint32_t p, 
             }
             else
             {
-                const uint32_t binds = eng->undo_count;
-                const uint32_t tags = eng->tag_undo_count;
+                const WfHiddenRows hidden = wf_hide_names(eng, p); // it has been evaluated
+                const WfNames names = wf_names_now(eng);
                 uint32_t next = p;
                 const WfConst c = wf_eval_const_expr_named_cold(eng, p, end, &next);
                 null = next == end && wf_const_known(&c) && c.kind == WF_CONST_ADDRESS && c.address.null ? WF_B1_NULL_YES : WF_B1_NULL_NO;
-                wf_bind_pop_to(eng, binds);
-                if (tags < eng->tag_undo_count)
-                {
-                    wf_tag_pop_to(eng, tags);
-                }
+                wf_names_take_back(eng, names);
+                wf_show_names(eng, hidden);
             }
         }
     }
@@ -4507,7 +4506,11 @@ static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t en
             q += 1u;
         }
     }
-    *whole = clean && (count == 0u || !wf_asm_hides_name_cold(eng, ops[0].expr_s, ops[count - 1u].expr_e));
+    if (count != 0u)
+    {
+        wf_declare_operand(eng, ops[0].expr_s, ops[count - 1u].expr_e); // they are evaluated in an order of their own
+    }
+    *whole = clean;
     return count;
 }
 
@@ -4545,9 +4548,11 @@ static WfB1Val wf_sink_asm_expr_cold(WfB1SinkCtx* sink, const WfAsmOp* op)
     const uint32_t limit = sink->body_limit;
     sink->body_limit = op->expr_e;
     uint32_t end_p = op->expr_s;
-    const WfB1Val v = wf_sink_eval_expr_val(sink, op->expr_s, 0x40u, &end_p);
-    sink->body_limit = limit;
     WfB1FnCtx* const fc = wf_sink_fc(sink);
+    const WfHiddenRows hidden = wf_hide_names(fc->eng, end_p);
+    const WfB1Val v = wf_sink_eval_expr_val(sink, op->expr_s, 0x40u, &end_p);
+    wf_show_names(fc->eng, hidden);
+    sink->body_limit = limit;
     if (end_p != op->expr_e && wf_b1_ok(fc) && !fc->eng->failed)
     {
         wf_expect(fc->eng, false, end_p);
@@ -8418,6 +8423,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_id = fn->name_id;
         eng->cur_fn_name_sym = 0u;
         eng->cur_fn_name_ty = 0u;
+        eng->constants->bodies.count = 0u;
         eng->ov_visible_limit = fn->ov_limit;
         if (wf_b1_ok(&fc) && !eng->failed && fn->tok_count >= 2u)
         {

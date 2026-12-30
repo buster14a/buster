@@ -2247,7 +2247,7 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 {
     const WfHiddenScopes hidden = wf_hide_scopes(eng);
     // Without room for the scopes' names the tables stay those of the function that they are for.
-    const uint32_t was = wf_opt_names_for(eng, hidden.no_room && eng->opt != NULL ? eng->opt->store.name_fn : fi);
+    const uint32_t was = wf_opt_names_for(eng, hidden.rows.no_room && eng->opt != NULL ? eng->opt->store.name_fn : fi);
     wf_show_scopes(eng, hidden);
     return was;
 }
@@ -4802,7 +4802,7 @@ static void wf_opt_flush_pending_decls_cold(WfEngine* eng)
     WfOptCtx* const opt = eng->opt;
     const bool pending = opt != NULL && opt->pending_decl_active != 0u;
     const WfHiddenScopes hidden = pending ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
-    if (pending && !hidden.no_room)
+    if (pending && !hidden.rows.no_room)
     {
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;
@@ -4836,7 +4836,7 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id)
     WfOptCtx* const opt = eng->opt;
     const bool pending = opt != NULL && id < opt->ident_meta_cap && opt->pending_decl_head[id] != 0u;
     const WfHiddenScopes hidden = pending ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
-    if (pending && !hidden.no_room)
+    if (pending && !hidden.rows.no_room)
     {
         const uint32_t saved_name_fn = wf_opt_names_for(eng, BUSTER_WF_OPT_NAMES_END);
         uint8_t* const saved_kind = eng->tile->kind;

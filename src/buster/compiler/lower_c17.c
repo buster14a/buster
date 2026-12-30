@@ -5593,6 +5593,7 @@ static uint32_t wf_ty_fnptr_for_cold(WfEngine* eng, uint32_t id, uint32_t to)
 BUSTER_WF_PRESERVE_COLD
 static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_t* out_value)
 {
+    const WfHiddenRows hidden = wf_hide_names(eng, s);
     const WfFailure was = wf_failure_now(eng);
     const WfNames names = wf_names_now(eng);
     uint32_t next = s;
@@ -5604,6 +5605,7 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
     {
         wf_names_take_back(eng, names);
     }
+    wf_show_names(eng, hidden);
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }
@@ -5682,6 +5684,7 @@ static int64_t wf_offsetof_walk_cold(
                 }
                 else if (!wf_try_const_expr_cold(eng, s, e, &idx))
                 {
+                    wf_declare_operand(eng, s, e);
                     if (*count < BUSTER_WF_OFFSETOF_INDEXES)
                     {
                         indexes[*count] = (WfOffsetofIndex){
@@ -10961,38 +10964,6 @@ static uint32_t wf_fail_file_scope_asm_cold(WfEngine* eng, uint32_t p, uint32_t 
     return p;
 }
 
-// Whether the tokens [p, end) have the name ID, a tag's or an ordinary one.
-BUSTER_WF_COLD
-static bool wf_has_name_cold(const WfTile* tile, uint32_t p, uint32_t end, uint32_t id, bool is_tag)
-{
-    bool found = false;
-    for (uint32_t t = p; t < end && !found; t += 1u)
-    {
-        found = tile->kind[t] == WF_TOK_IDENT && tile->data[t] == id && wf_tok_is_tag_kw(tile->kind[t - 1u]) == is_tag;
-    }
-    return found;
-}
-
-// Whether the operands of an `asm` statement, the tokens [p, end), use a name in front of a declaration that hides it: `"r"(K), "r"(sizeof(enum { K }))`.
-// The operands' types are inferred first, and they are evaluated in an order of their own, so that the first one would have the new name.
-BUSTER_WF_COLD
-static bool wf_asm_hides_name_cold(WfEngine* eng, uint32_t p, uint32_t end)
-{
-    const WfNames names = wf_names_now(eng);
-    bool hides = false;
-    wf_declare_operand(eng, p, end);
-    for (uint32_t u = names.binds; u < eng->undo_count; u += 1u)
-    {
-        hides = hides || (eng->undo[u].prev != 0u && wf_has_name_cold(eng->tile, p, (eng->undo_at[u] - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR, eng->undo[u].ident_id, false));
-    }
-    for (uint32_t t = names.tags; t < eng->tag_undo_count; t += 1u)
-    {
-        hides = hides || (eng->tag_undo[t].prev != 0u && wf_has_name_cold(eng->tile, p, eng->tag_undo[t].at - 1u, eng->tag_undo[t].ident_id, true));
-    }
-    wf_names_take_back(eng, names);
-    return hides;
-}
-
 #include <buster/compiler/lower_asm.c>
 
 BUSTER_WF_PRESERVE_COLD
@@ -11140,7 +11111,11 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             q += 1u;
         }
 
-        if (bad || n_total > 16u || (n_ops != 0u && wf_asm_hides_name_cold(eng, ops[0].expr_s, ops[n_ops - 1u].expr_e)))
+        if (n_ops != 0u)
+        {
+            wf_declare_operand(eng, ops[0].expr_s, ops[n_ops - 1u].expr_e); // they are evaluated in an order of their own
+        }
+        if (bad || n_total > 16u)
         {
             wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
         }

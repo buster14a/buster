@@ -2072,7 +2072,8 @@ struct WfTagUndo
 {
     uint32_t ident_id;
     uint32_t prev;
-    uint32_t at;      // the token of the tag where the scope declared it, or of its body once that was read, plus one; 0 for none
+    uint32_t from;    // the token of the tag where the scope declared it, plus one; 0 for none
+    uint32_t at;      // the same, or of its body once that was read
     uint16_t scope;   // wf_tag_scope_at's
     uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
@@ -2089,16 +2090,25 @@ struct WfStatementNames
 };
 #define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
 
-// The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
-// scopes are still bound, so the caller leaves the declaration as it is, unread.
-typedef struct WfHiddenScopes WfHiddenScopes;
-struct WfHiddenScopes
+// The rows of the two undo logs that wf_hide_rows_cold has put aside: how many, and where they began. With no_room there are none, the unit has
+// failed, and the names are still bound, so the caller leaves the declaration as it is, unread.
+typedef struct WfHiddenRows WfHiddenRows;
+struct WfHiddenRows
 {
     uint32_t names;
     uint32_t tags;
+    uint32_t name_mark;
+    uint32_t tag_mark;
+    bool no_room;
+};
+
+// The same for whole scopes (wf_hide_scopes).
+typedef struct WfHiddenScopes WfHiddenScopes;
+struct WfHiddenScopes
+{
+    WfHiddenRows rows;
     uint32_t base;       // undo_base
     uint32_t statements; // statement_base
-    bool no_room;
 };
 
 // A tag or an enumerator that the parameter list of a definition declares, whose scope is the list and the function's body
@@ -2301,6 +2311,16 @@ struct WfTypeLog
 #define BUSTER_WF_TYPE_FAILED 0x02u
 
 // What constant expressions read: one allocation, of which most units use no page.
+// The records and enums whose bodies the function has read, the last ones: each by its text and the token of its `{` (wf_body_known_cold).
+#define BUSTER_WF_BODIES 64u
+typedef struct WfBodies WfBodies;
+struct WfBodies
+{
+    _Alignas(64) uint64_t keys[BUSTER_WF_BODIES];
+    uint32_t types[BUSTER_WF_BODIES]; // a record's or an enum's number
+    uint32_t count;                   // of those that were noted, which can be more
+};
+
 typedef struct WfConstTables WfConstTables;
 struct WfConstTables
 {
@@ -2317,10 +2337,8 @@ struct WfConstTables
     _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
     WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
     _Alignas(4096) uint8_t const_lanes[BUSTER_WF_CONST_LANE_BYTES]; // the vectors that an expression computes
+    WfBodies bodies;
     _Alignas(4096) uint32_t const_not_null[BUSTER_WF_MAX_CONST_NOT_NULL]; // the names whose address a constant took for one that isn't null (#6163)
-    _Alignas(4096) WfUndo const_aside[BUSTER_WF_MAX_UNDO]; // the bindings that came after an object, while its initializer is read
-    _Alignas(4096) WfTagUndo const_aside_tags[BUSTER_WF_MAX_TAG_UNDO];
-    _Alignas(4096) uint32_t const_aside_at[BUSTER_WF_MAX_UNDO]; // undo_at of const_aside
 };
 
 // An object at file scope that the end of the unit may have to place again (wf_place_late_objects_cold).

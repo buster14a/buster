@@ -162,6 +162,33 @@ static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
     }
 }
 
+// The number of the record or enum whose body begins at token P if the function has read it before, or 0. An expression's text is read for its type
+// and then for its code, for example, and what it defines is one type all the same: `__auto_type s = (struct { int a; }){ 1 };`.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_body_known_cold(WfEngine* eng, uint32_t p)
+{
+    const WfBodies* const bodies = &eng->constants->bodies;
+    const __m512i key = _mm512_set1_epi64((int64_t)((uint64_t)wf_type_slice(eng) << 32 | p));
+    uint64_t found = 0u;
+    for (uint32_t i = 0u; i < BUSTER_WF_BODIES; i += 8u)
+    {
+        found |= (uint64_t)_mm512_cmpeq_epi64_mask(_mm512_load_si512((const void*)(bodies->keys + i)), key) << i;
+    }
+    found = eng->cur_fn_name_id != 0u ? _bzhi_u64(found, bodies->count) : 0u;
+    return found != 0u ? bodies->types[__builtin_ctzll(found)] : 0u;
+}
+
+// Notes that the function has read the body at token P, which is that of TYPE.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_body_cold(WfEngine* eng, uint32_t p, uint32_t type)
+{
+    WfBodies* const bodies = &eng->constants->bodies;
+    const uint32_t at = bodies->count % BUSTER_WF_BODIES;
+    bodies->keys[at] = (uint64_t)wf_type_slice(eng) << 32 | p;
+    bodies->types[at] = type;
+    bodies->count += 1u;
+}
+
 // Refuses the definition of the tag or enumerator id, which has one already. That stays: the text of a constant is read again if the first
 // reading failed, and the notes of what has been defined would say then that this definition is the one that was read.
 BUSTER_WF_PRESERVE_COLD

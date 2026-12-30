@@ -464,65 +464,6 @@ static inline __attribute__((always_inline)) void wf_note_const_local(WfEngine* 
     }
 }
 
-// Sets aside what was bound after the first UNDO names and TAGS tags, as if their scopes had ended: the logs then end there. Returns how
-// many names and, above 16 bits, how many tags wf_ce_bind_again_cold has to bring back.
-BUSTER_WF_COLD
-static uint32_t wf_ce_bind_aside_cold(WfEngine* eng, uint32_t undo, uint32_t tags)
-{
-    WfUndo* const aside = eng->constants->const_aside;
-    WfTagUndo* const aside_tags = eng->constants->const_aside_tags;
-    const uint32_t names = eng->undo_count - undo;
-    const uint32_t tag_names = eng->tag_undo_count - tags;
-    for (uint32_t i = names; i > 0u; i -= 1u)
-    {
-        const WfUndo e = eng->undo[undo + i - 1u];
-        aside[i - 1u] = e;
-        aside[i - 1u].prev = eng->binds[e.ident_id];
-        aside[i - 1u].prev_code = wf_swap_local_ex(eng, e.ident_id, e.prev_code);
-        eng->constants->const_aside_at[i - 1u] = eng->undo_at[undo + i - 1u];
-        eng->binds[e.ident_id] = e.prev;
-    }
-    for (uint32_t i = tag_names; i > 0u; i -= 1u)
-    {
-        const WfTagUndo e = eng->tag_undo[tags + i - 1u];
-        aside_tags[i - 1u] = e;
-        aside_tags[i - 1u].prev = eng->tag_struct_id[e.ident_id];
-        eng->tag_struct_id[e.ident_id] = e.prev;
-    }
-    eng->undo_count = undo;
-    eng->tag_undo_count = (uint16_t)tags;
-    return names | tag_names << 16u;
-}
-
-BUSTER_WF_COLD
-static void wf_ce_bind_again_cold(WfEngine* eng, uint32_t aside_count)
-{
-    const WfUndo* const aside = eng->constants->const_aside;
-    const WfTagUndo* const aside_tags = eng->constants->const_aside_tags;
-    const uint32_t names = aside_count & 0xffffu;
-    const uint32_t tag_names = aside_count >> 16u;
-    for (uint32_t i = 0u; i < names; i += 1u)
-    {
-        WfUndo e = aside[i];
-        const WfBind now = e.prev;
-        e.prev = eng->binds[e.ident_id];
-        e.prev_code = wf_swap_local_ex(eng, e.ident_id, e.prev_code);
-        eng->binds[e.ident_id] = now;
-        eng->undo[eng->undo_count + i] = e;
-        eng->undo_at[eng->undo_count + i] = eng->constants->const_aside_at[i];
-    }
-    for (uint32_t i = 0u; i < tag_names; i += 1u)
-    {
-        WfTagUndo e = aside_tags[i];
-        const uint32_t now = e.prev;
-        e.prev = eng->tag_struct_id[e.ident_id];
-        eng->tag_struct_id[e.ident_id] = now;
-        eng->tag_undo[eng->tag_undo_count + i] = e;
-    }
-    eng->undo_count += names;
-    eng->tag_undo_count = (uint16_t)(eng->tag_undo_count + tag_names);
-}
-
 // Copies the SIZE bytes at OFF in .data, with their relocations from FIRST on, to const_images as LOCAL's value, and the string literals from
 // STRINGS on in .rodata, which are all its own, behind them. False if one is no constant address in a function, a compound literal's, or if there is no room.
 BUSTER_WF_COLD
@@ -596,7 +537,7 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     {
         wf_tls_init_swap_cold(eng);
     }
-    const uint32_t aside = wf_ce_bind_aside_cold(eng, local->undo + 1u, local->tag_undo);
+    const WfHiddenRows aside = wf_hide_rows_cold(eng, local->undo + 1u, local->tag_undo); // as if their scopes had ended
     wf_type_answers_drop(eng); // other names are visible, and those that it reads may have got their values
     const uint32_t statements = eng->statement_base;
     eng->statement_base = eng->statement_count; // those around the current token have their marks behind the logs' ends now
@@ -654,9 +595,7 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     eng->const_lit_count = lits;
     wf_init_note_rewind(eng, notes);
     eng->init_self_id = self;
-    wf_bind_pop_to(eng, local->undo + 1u);
-    wf_tag_pop_to(eng, local->tag_undo);
-    wf_ce_bind_again_cold(eng, aside);
+    wf_show_rows_cold(eng, aside);
     eng->statement_count = eng->statement_base;
     eng->statement_base = statements;
     eng->fn_next_callee = callee;
@@ -3768,6 +3707,7 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
 BUSTER_WF_COLD
 static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
+    const WfHiddenRows hidden = wf_hide_names(eng, s);
     const WfFailure was = wf_failure_now(eng);
     const WfNames names = wf_names_now(eng);
     uint32_t next = s;
@@ -3779,6 +3719,7 @@ static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e)
         wf_names_take_back(eng, names);
         c = wf_ce_fold_cold(eng, s, e);
     }
+    wf_show_names(eng, hidden);
     return c;
 }
 

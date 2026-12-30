@@ -1600,6 +1600,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
                 if (wf_b1d_extent_is_runtime(fc, kinds, datas, s, e) || !wf_try_const_expr_cold(fc->eng, s, e, &idx))
                 {
                     idx = 0;
+                    wf_declare_operand(fc->eng, s, e);
                     if (*count < BUSTER_WF_OFFSETOF_INDEXES)
                     {
                         indexes[*count] = (WfOffsetofIndex){

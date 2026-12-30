@@ -1354,6 +1354,7 @@ static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, 
             {
                 nargs = wf_call_cuts(eng, lparen, rp, cuts);
             }
+            const WfNames names = wf_names_now(eng);
             WfType arg_types[BUSTER_WF_MAX_PARAMS];
             uint8_t arg_npcs[BUSTER_WF_MAX_PARAMS];
             for (uint32_t a = 0u; a < nargs && !eng->failed; a += 1u)
@@ -1373,6 +1374,7 @@ static uint32_t wf_ov_resolve_direct_call_cold(WfEngine* eng, uint32_t base_id, 
                 }
                 arg_npcs[a] = npc;
             }
+            wf_names_take_back(eng, names); // the call reads its arguments behind this
             if (!eng->failed)
             {
                 winner = wf_ov_resolve_with_types_cold(eng, base_id, arg_types, arg_npcs, nargs);

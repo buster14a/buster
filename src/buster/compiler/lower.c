@@ -73,6 +73,7 @@ static inline void wf_tag_bind_local(WfEngine* eng, uint32_t tid, uint32_t val, 
         eng->tag_undo[tc].prev = old;
         eng->tag_undo[tc].scope = (uint16_t)scope;
         eng->tag_undo[tc].defined = 0u;
+        eng->tag_undo[tc].from = at;
         eng->tag_undo[tc].at = at;
         eng->tag_undo_count = (uint16_t)(tc + 1u);
         if (old == 0u && val != 0u && eng->tag_dirty_count <= 1024u)
@@ -237,52 +238,97 @@ static inline WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars
     return BUSTER_LIKELY(one) ? wf_type_pointer_to(eng, t) : stars.count == 0u ? t : wf_type_behind_stars_cold(eng, t, stars);
 }
 
-// Restores the file's bindings and tags for a declaration of the file that is read from inside of a function, or of another such declaration.
-// The logs are empty then, since a parameter list in it declares names, too, and so the rows go aside. Without room for them the unit fails,
-// and everything stays as it is.
+// Puts the rows of the two undo logs from the marks NAMES and TAGS on aside, and what their names meant in front of them is bound again. Without
+// room for them the unit fails, and everything stays as it is.
 BUSTER_WF_PRESERVE_COLD
-static WfHiddenScopes wf_hide_scopes_cold(WfEngine* eng)
+static WfHiddenRows wf_hide_rows_cold(WfEngine* eng, uint32_t names, uint32_t tags)
 {
-    const uint32_t names = eng->hidden_name_count;
-    const uint32_t tags = eng->hidden_tag_count;
-    WfHiddenScopes was = {
-        .names = eng->undo_count,
-        .tags = eng->tag_undo_count,
-        .base = eng->undo_base,
-        .statements = eng->statement_base,
+    const uint32_t name_at = eng->hidden_name_count;
+    const uint32_t tag_at = eng->hidden_tag_count;
+    WfHiddenRows was = {
+        .names = eng->undo_count - names,
+        .tags = eng->tag_undo_count - tags,
+        .name_mark = names,
+        .tag_mark = tags,
     };
-    if (names + was.names > BUSTER_WF_MAX_HIDDEN || tags + was.tags > BUSTER_WF_MAX_HIDDEN)
+    if (name_at + was.names > BUSTER_WF_MAX_HIDDEN || tag_at + was.tags > BUSTER_WF_MAX_HIDDEN)
     {
         wf_fail_cold(eng, "too many names are hidden by declarations that need each other");
-        was = (WfHiddenScopes){ .no_room = true };
-    }
-    else
-    {
-        eng->undo_base = 0u;
-        eng->statement_base = eng->statement_count; // those around the current token end behind it
+        was = (WfHiddenRows){ .name_mark = eng->undo_count, .tag_mark = eng->tag_undo_count, .no_room = true };
     }
     for (uint32_t t = was.tags; t > 0u; t -= 1u)
     {
-        WfTagUndo row = eng->tag_undo[t - 1u];
+        WfTagUndo row = eng->tag_undo[tags + t - 1u];
         const uint32_t outer = row.prev;
         row.prev = eng->tag_struct_id[row.ident_id];
         eng->tag_struct_id[row.ident_id] = outer;
-        eng->hidden_tags[tags + t - 1u] = row;
+        eng->hidden_tags[tag_at + t - 1u] = row;
     }
     for (uint32_t u = was.names; u > 0u; u -= 1u)
     {
-        WfUndo row = eng->undo[u - 1u];
+        WfUndo row = eng->undo[names + u - 1u];
         const WfBind outer = row.prev;
         row.prev = eng->binds[row.ident_id];
         eng->binds[row.ident_id] = outer;
         wf_undo_swap_ex(eng, &row);
-        eng->hidden_names[names + u - 1u] = row;
-        eng->hidden_at[names + u - 1u] = eng->undo_at[u - 1u];
+        eng->hidden_names[name_at + u - 1u] = row;
+        eng->hidden_at[name_at + u - 1u] = eng->undo_at[names + u - 1u];
     }
-    eng->hidden_name_count = names + was.names;
-    eng->hidden_tag_count = tags + was.tags;
+    eng->hidden_name_count = name_at + was.names;
+    eng->hidden_tag_count = tag_at + was.tags;
     eng->undo_count -= was.names;
     eng->tag_undo_count = (uint16_t)(eng->tag_undo_count - was.tags);
+    return was;
+}
+
+// Takes wf_hide_rows_cold back, which returned WAS, and forgets what has been declared since.
+BUSTER_WF_PRESERVE_COLD
+static void wf_show_rows_cold(WfEngine* eng, WfHiddenRows was)
+{
+    const uint32_t names = was.name_mark;
+    const uint32_t tags = was.tag_mark;
+    const uint32_t name_at = eng->hidden_name_count - was.names;
+    const uint32_t tag_at = eng->hidden_tag_count - was.tags;
+    wf_forget_names_cold(eng, names, tags);
+    for (uint32_t t = 0u; t < was.tags; t += 1u)
+    {
+        WfTagUndo row = eng->hidden_tags[tag_at + t];
+        const uint32_t here = row.prev;
+        row.prev = eng->tag_struct_id[row.ident_id];
+        eng->tag_struct_id[row.ident_id] = here;
+        eng->tag_undo[tags + t] = row;
+    }
+    for (uint32_t u = 0u; u < was.names; u += 1u)
+    {
+        WfUndo row = eng->hidden_names[name_at + u];
+        const WfBind here = row.prev;
+        row.prev = eng->binds[row.ident_id];
+        eng->binds[row.ident_id] = here;
+        wf_undo_swap_ex(eng, &row);
+        eng->undo[names + u] = row;
+        eng->undo_at[names + u] = eng->hidden_at[name_at + u];
+    }
+    eng->hidden_name_count = name_at;
+    eng->hidden_tag_count = tag_at;
+    eng->undo_count = names + was.names;
+    eng->tag_undo_count = (uint16_t)(tags + was.tags);
+}
+
+// Restores the file's bindings and tags for a declaration of the file that is read from inside of a function, or of another such declaration.
+// The logs are empty then, since a parameter list in it declares names, too, and so the rows go aside.
+BUSTER_WF_PRESERVE_COLD
+static WfHiddenScopes wf_hide_scopes_cold(WfEngine* eng)
+{
+    const WfHiddenScopes was = {
+        .rows = wf_hide_rows_cold(eng, 0u, 0u),
+        .base = eng->undo_base,
+        .statements = eng->statement_base,
+    };
+    if (!was.rows.no_room)
+    {
+        eng->undo_base = 0u;
+        eng->statement_base = eng->statement_count; // those around the current token end behind it
+    }
     return was;
 }
 
@@ -297,44 +343,56 @@ static inline WfHiddenScopes wf_hide_scopes(WfEngine* eng)
 }
 
 // Takes wf_hide_scopes back, which returned WAS.
-BUSTER_WF_PRESERVE_COLD
-static void wf_show_scopes_cold(WfEngine* eng, WfHiddenScopes was)
+static inline void wf_show_scopes(WfEngine* eng, WfHiddenScopes was)
 {
-    const uint32_t names = eng->hidden_name_count - was.names;
-    const uint32_t tags = eng->hidden_tag_count - was.tags;
-    wf_forget_names_cold(eng, 0u, 0u); // of a declaration that wasn't read to its end
-    for (uint32_t t = 0u; t < was.tags; t += 1u)
+    if (BUSTER_UNLIKELY((was.rows.names | was.rows.tags) != 0u))
     {
-        WfTagUndo row = eng->hidden_tags[tags + t];
-        const uint32_t here = row.prev;
-        row.prev = eng->tag_struct_id[row.ident_id];
-        eng->tag_struct_id[row.ident_id] = here;
-        eng->tag_undo[t] = row;
+        wf_show_rows_cold(eng, was.rows);
+        eng->undo_base = was.base;
+        eng->statement_count = eng->statement_base;
+        eng->statement_base = was.statements;
     }
-    for (uint32_t u = 0u; u < was.names; u += 1u)
-    {
-        WfUndo row = eng->hidden_names[names + u];
-        const WfBind here = row.prev;
-        row.prev = eng->binds[row.ident_id];
-        eng->binds[row.ident_id] = here;
-        wf_undo_swap_ex(eng, &row);
-        eng->undo[u] = row;
-        eng->undo_at[u] = eng->hidden_at[names + u];
-    }
-    eng->hidden_name_count = names;
-    eng->hidden_tag_count = tags;
-    eng->undo_count = was.names;
-    eng->undo_base = was.base;
-    eng->statement_count = eng->statement_base;
-    eng->statement_base = was.statements;
-    eng->tag_undo_count = (uint16_t)was.tags;
 }
 
-static inline void wf_show_scopes(WfEngine* eng, WfHiddenScopes was)
+// Text is often read more than once: for its type, as a constant, and for its code. A name is in scope behind its declaration (C17 6.2.1p7), so
+// whoever begins to read at token P must not see what an earlier reading has declared there or behind: `K + sizeof(enum { K = 3 })` begins with
+// the outer K. This puts those names aside, whose rows are the logs' last ones, and wf_show_names binds them again as they were. What the
+// reader declares meanwhile goes then. Where nothing has been read before, nothing is aside, and what the reader declares stays.
+BUSTER_WF_PRESERVE_COLD
+static WfHiddenRows wf_hide_names_cold(WfEngine* eng, uint32_t p)
+{
+    uint32_t names = eng->undo_count;
+    uint32_t tags = eng->tag_undo_count;
+    while (names > eng->undo_base && (eng->undo_at[names - 1u] & ~BUSTER_WF_UNDO_AT_ENUMERATOR) > p)
+    {
+        names -= 1u;
+    }
+    while (tags > 0u && eng->tag_undo[tags - 1u].from > p)
+    {
+        tags -= 1u;
+    }
+    return wf_hide_rows_cold(eng, names, tags);
+}
+
+static inline WfHiddenRows wf_hide_names(WfEngine* eng, uint32_t p)
+{
+    WfHiddenRows was = { 0 };
+    const uint32_t names = eng->undo_count;
+    const uint32_t tags = eng->tag_undo_count;
+    const bool name = names > eng->undo_base && (eng->undo_at[names - 1u] & ~BUSTER_WF_UNDO_AT_ENUMERATOR) > p;
+    const bool tag = tags != 0u && eng->tag_undo[tags - 1u].from > p;
+    if (BUSTER_UNLIKELY(name || tag))
+    {
+        was = wf_hide_names_cold(eng, p);
+    }
+    return was;
+}
+
+static inline void wf_show_names(WfEngine* eng, WfHiddenRows was)
 {
     if (BUSTER_UNLIKELY((was.names | was.tags) != 0u))
     {
-        wf_show_scopes_cold(eng, was);
+        wf_show_rows_cold(eng, was);
     }
 }
 
@@ -5493,6 +5551,20 @@ static uint32_t wf_enum_type_for_cold(__int128 min, __int128 max, bool packed)
     return wf_ty_scalar(size, !negative);
 }
 
+// The number of the enum whose body begins at token P, which has none: that of an earlier reading of it, or a new one.
+BUSTER_WF_COLD
+static uint32_t wf_enum_body_number_cold(WfEngine* eng, uint32_t p)
+{
+    const bool local = eng->local_scope_depth != 0u;
+    const uint32_t known = local ? wf_body_known_cold(eng, p) : 0u;
+    const uint32_t number = known != 0u ? known : wf_enum_new_cold(eng);
+    if (local && known == 0u)
+    {
+        wf_note_body_cold(eng, p, number);
+    }
+    return number;
+}
+
 // Enumerator constants are int while all fit int, else that enumeration type (wf_enum_type_for_cold). Local enumerators and tags shadow outer ones
 // through the undo log.
 BUSTER_WF_COLD
@@ -5531,7 +5603,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             const bool open = existing != 0u && eng->types->slots[existing].info.word == BUSTER_WF_ENUM_OPEN;
             const bool same = existing != 0u && in_scope && (open || wf_tag_body_is_read_again(eng, tag_id, tag_tok));
             wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, in_scope, true);
-            number = same ? existing : wf_enum_new_cold(eng);
+            number = same ? existing : wf_enum_body_number_cold(eng, p);
             if (!same && local)
             {
                 wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), scope, tag_tok + 1u);
@@ -5547,7 +5619,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         }
         else
         {
-            number = wf_enum_new_cold(eng);
+            number = wf_enum_body_number_cold(eng, p);
         }
         p += 1u;
         const uint32_t enum_start = p;
@@ -7116,6 +7188,29 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
     return p;
 }
 
+// The number of the record whose body begins at token P: that of SID, a tag's in this scope, or of an earlier reading of the same body, which begins
+// anew then, or a new one.
+BUSTER_WF_COLD
+static uint32_t wf_body_sid_cold(WfEngine* eng, uint32_t sid, uint32_t p)
+{
+    const bool local = eng->local_scope_depth != 0u;
+    const uint32_t known = local ? wf_body_known_cold(eng, p) : 0u;
+    if (known != 0u && (sid == 0u || sid == known))
+    {
+        sid = known;
+        eng->structs[sid] = (WfStructInfo){ .align = 1u };
+    }
+    else
+    {
+        sid = sid != 0u ? sid : wf_new_struct_sid(eng);
+        if (local)
+        {
+            wf_note_body_cold(eng, p, sid);
+        }
+    }
+    return sid;
+}
+
 // Opens the body of the struct or union whose keyword stands at `scan`, as frame `sp`, and returns its first token, or 0
 // if it has no body.
 BUSTER_WF_COLD
@@ -7164,9 +7259,9 @@ static uint32_t wf_open_nested_cold(
             wf_meet_tag(eng, tag_tok, after_kw - 1u, nested_union ? BUSTER_WF_TAG_UNION_BIT : 0u, in_scope, true);
             if (local)
             {
+                nsid = wf_body_sid_cold(eng, same ? nsid : 0u, after_kw);
                 if (!same)
                 {
-                    nsid = wf_new_struct_sid(eng);
                     const uint32_t entered = wf_enter_statement_cold(eng, after_kw - 1u, scope);
                     wf_tag_bind_local(eng, tag_tok, wf_tag_pack_record(nsid, nested_union), entered, after_kw);
                 }
@@ -7183,7 +7278,7 @@ static uint32_t wf_open_nested_cold(
         }
         else
         {
-            nsid = wf_new_struct_sid(eng);
+            nsid = wf_body_sid_cold(eng, 0u, after_kw);
         }
         body = after_kw + 1u;
         nested_packed = nested_packed || wf_body_packed_after_cold(eng, body, limit);
@@ -7477,7 +7572,7 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
 #endif
     // Inside of a function's body the file's names and tags are the ones that count.
     const WfHiddenScopes hidden = parse ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
-    if (parse && !hidden.no_room)
+    if (parse && !hidden.rows.no_room)
     {
         const uintptr_t stack_used = stack_now < eng->stack_base ? eng->stack_base - stack_now : 0u;
         if (BUSTER_UNLIKELY(stack_used > eng->stack_room && !wf_stack_room_cold(eng, stack_used)))
@@ -7712,13 +7807,10 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
             if (local)
             {
                 const bool same = esid != 0u && in_scope;
-                if (same)
+                sid = same ? esid : 0u;
+                sid = has_body ? wf_body_sid_cold(eng, sid, p) : same ? sid : wf_new_struct_sid(eng);
+                if (!same)
                 {
-                    sid = esid;
-                }
-                else
-                {
-                    sid = wf_new_struct_sid(eng);
                     const uint32_t entered = wf_enter_statement_cold(eng, tag_tok_i, scope);
                     wf_tag_bind_local(eng, tid, wf_tag_pack_record(sid, top_is_union), entered, tag_tok_i + 1u);
                 }
@@ -7757,7 +7849,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     }
     else
     {
-        sid = wf_new_struct_sid(eng);
+        sid = has_body ? wf_body_sid_cold(eng, 0u, p) : wf_new_struct_sid(eng);
         if (eng->local_scope_depth != 0u)
         {
             body_tag_scope = wf_tag_scope_at(eng, decl_tok - (decl_tok != 0u && decl_tok < limit && kinds[decl_tok] == WF_TOK_LBRACE ? 1u : 0u));
@@ -13394,6 +13486,7 @@ static WfVal wf_lower_expr_slice_ex(
         tile->kind[end] = WF_TOK_SEMI;
         eng->expr_end = end;
         uint32_t d_osp = ((uint32_t)dst_reg << 8) | BUSTER_WF_EXPR_UNUSED;
+        const WfHiddenRows hidden = wf_hide_names(eng, start);
         const uint32_t saved_ol = eng->expr_outer_live;
         if (outer_live != BUSTER_WF_LIVE_UNUSED)
         {
@@ -13405,6 +13498,7 @@ static WfVal wf_lower_expr_slice_ex(
         eng->expr_outer_live = saved_ol;
         tile->kind[end] = saved_k;
         eng->expr_end = saved_end;
+        wf_show_names(eng, hidden);
         wf_expect(eng, er.next_p == end, er.next_p);
         result = er.v;
         if (BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) && (outer_live & (BUSTER_WF_LIVE_UNUSED | BUSTER_WF_LIVE_PLACE)) == 0u)
@@ -21421,7 +21515,9 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                     wf_declare_local(eng, name_id, is_typedef ? wf_bind_typedef(eng, t, eng->decl_req_align) : wf_bind_local_stack(0, t.word), t.code, dp - 1u);
                 }
             }
-            dp = wf_find_comma(kinds, dp, end) + 1u;
+            const uint32_t comma = wf_find_comma(kinds, dp, end);
+            wf_declare_operand(eng, dp, comma); // its initializer
+            dp = comma + 1u;
         }
     }
 }
@@ -21447,6 +21543,10 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         if (kind == WF_STMT_DECLARATION && next < end)
         {
             wf_stmt_expr_declare_cold(eng, p, next - 1u);
+        }
+        else if (kind == WF_STMT_EXPRESSION && next < end)
+        {
+            wf_declare_operand(eng, p, next - 1u);
         }
         if (kind == WF_STMT_EXPRESSION && next >= end && kinds[end - 1u] == WF_TOK_SEMI)
         {
@@ -22202,20 +22302,6 @@ static uint32_t wf_infer_expr_word_cold(WfEngine* eng, uint32_t s, uint32_t e)
     return (x.category == WF_CAT_FUNCTION ? wf_type_value(eng, x.type) : x.type).word;
 }
 
-// Whether T is a record or an enum that was declared behind KNOWN (wf_tags_known), or a pointer or an array that leads to one.
-BUSTER_WF_COLD
-static bool wf_type_is_newer_cold(WfEngine* eng, WfType t, uint32_t known)
-{
-    while (wf_type_is_pointer(t) || wf_type_is_array(t))
-    {
-        t = wf_type_target(eng, t);
-    }
-    t = wf_type_canonical(eng, t);
-    const bool record = (t.word & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    return record ? ((t.word & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) > (known & UINT32_C(0xffff))
-                  : wf_type_kind(eng, t) == WF_ROW_ENUM && ((uint32_t)t.code & ~(uint32_t)BUSTER_WF_TYPE_ROW) > known >> 16;
-}
-
 // The type `__auto_type` at p stands for (#5576): its declarator's initializer's type after lvalue, array and function
 // conversions, as in gcc and clang. Only `__auto_type [qualifiers] name [attributes] = initializer` is taken; the
 // initializer ends at the first `,` or `;` at the declaration's paren and brace depth.
@@ -22264,15 +22350,8 @@ static WfType wf_parse_auto_type_cold(WfEngine* eng, uint32_t p, uint32_t limit)
         }
         else
         {
-            // The initializer is read behind this and declares its names in order, but for a type of its own: read again, that would be another.
-            const uint32_t known = wf_tags_known(eng);
-            const WfNames names = wf_names_now(eng);
-            const WfExprInfo init = wf_infer_expr_type_cold(eng, init_s, e, NULL);
+            const WfExprInfo init = wf_peek_expr_type_cold(eng, init_s, e);
             type = wf_type_value(eng, init.type);
-            if (!wf_type_is_newer_cold(eng, type, known))
-            {
-                wf_names_take_back(eng, names);
-            }
             if ((init.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u)
             {
                 wf_fail_cold(eng, "cannot pass bit-field as __auto_type initializer in C");
@@ -27077,7 +27156,9 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static void wf_evaluate_specs_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
     WfType ignored;
+    const WfHiddenRows hidden = wf_hide_names(eng, p); // the declarators' too
     (void)wf_read_specs(eng, &p, end, WF_SPEC_IN_BLOCK, (WfWalk){ .mode = WF_WALK_AGAIN }, &ignored);
+    wf_show_names(eng, hidden);
 }
 
 // The pointer ID, whose initializer has the type FROM, has the sizes that the initializer's code computed: `__auto_type` found
@@ -30534,6 +30615,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         wf_const_locals_drop(eng);
     }
     eng->undo_count = 0u;
+    eng->constants->bodies.count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
     eng->cur_fn_target_bits = wf_fn_target_of(eng, fn_id);
@@ -34688,7 +34770,7 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 {
     const uint16_t pidx = eng->fn_proto_idx[name_id];
     const WfHiddenScopes hidden = pidx != 0u ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
-    if (pidx != 0u && !hidden.no_room)
+    if (pidx != 0u && !hidden.rows.no_room)
     {
         wf_set_fn_proto_idx(eng, name_id, 0u);
         const WfLazyProto lp = eng->lazy_protos[pidx];
