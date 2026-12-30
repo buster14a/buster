@@ -2737,11 +2737,13 @@ static void wf_sink_decide(WfB1SinkCtx* sink, WfB1Val v, uint32_t ways[2])
                     wf_sink_close(sink, (WfB1SinkSide){ .v = join.left, .row = join.left_row, .arm = join.left_arm, .flip = flip }, ways);
                 }
             }
-            wf_opt_ssa_go_back(ssa, join.from, join.end, join.blocks);
+            // The way to a second side that is only a constant leads on from the condition: its block has no rows any more, not even that of `(int)1`.
+            const uint32_t end = known && join.right_arm != 0u ? ssa->bb_head[join.from] : join.end;
+            wf_opt_ssa_go_back(ssa, join.from, end, join.blocks);
             sink->join_seen = UINT32_MAX;
             for (uint32_t i = 0u; i < BUSTER_WF_SINK_JOINS && i < sink->join_next; i += 1u)
             {
-                sink->joins[i].seen = sink->joins[i].seen >= join.end ? UINT32_MAX : sink->joins[i].seen;
+                sink->joins[i].seen = sink->joins[i].seen >= end ? UINT32_MAX : sink->joins[i].seen;
             }
             v = join.right;
             if (known)
