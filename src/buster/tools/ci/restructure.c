@@ -3295,9 +3295,11 @@ static Pairs tops_define(const Names* names)
         const Code code = code_read(names->tops[i].file, (Slice){ names->tops[i].text.bytes, names->tops[i].text.length }, &none, NULL, &dropped);
         for (size_t p = 0u; p < code.piece_count; p += 1u)
         {
-            if (gives_definition(code.pieces[p].gives))
+            // `typedef struct X X;` for a structure of a later header is a definition too, though of nothing but a name.
+            const bool alias = code.pieces[p].gives == GIVES_NAME && code.pieces[p].alias.length != 0u;
+            if (gives_definition(code.pieces[p].gives) || alias)
             {
-                pairs_add(&defined, code.pieces[p].name, names->tops[i].file);
+                pairs_add(&defined, alias ? code.pieces[p].alias : code.pieces[p].name, names->tops[i].file);
             }
         }
     }
@@ -3487,7 +3489,8 @@ static Rows rows_read(const char* path, const Pairs* files, const Pairs* program
             }
             // clang says `body` of a function and of a type.
             row.gives = row.gives == GIVES_BODY && slice_compare(kind, slice_of("type")) == 0 ? GIVES_TYPE : row.gives;
-            const bool inside = slice_compare(gives, slice_of("inside")) == 0;
+            // A structure without a name is a part of the object or the typedef that it stands in.
+            const bool inside = slice_compare(gives, slice_of("inside")) == 0 || (row.gives == GIVES_TYPE && slice_compare(row.name, slice_of("unnamed")) == 0);
             if (row.name.length == 0u || (row.gives == GIVES_KINDS && !inside))
             {
                 die("%s has a line that `modules raw` of this revision doesn't write", path);
@@ -3539,6 +3542,22 @@ static void cuts_add(Cuts* cuts, Code code)
         die("out of memory");
     }
     cuts->count += 1u;
+}
+
+// The piece that a row is about, as the first cut has it that agrees, or NULL.
+static const Piece* cuts_piece(const Cuts* cuts, const Row* row, const Code** code)
+{
+    const Piece* found = NULL;
+    for (size_t c = 0u; found == NULL && c < cuts->count; c += 1u)
+    {
+        const Code* const cut = &cuts->items[c];
+        for (size_t p = 0u; found == NULL && slice_compare(cut->path, row->file) == 0 && p < cut->piece_count; p += 1u)
+        {
+            found = piece_is(cut, &cut->pieces[p], row) ? &cut->pieces[p] : NULL;
+            *code = found != NULL ? cut : *code;
+        }
+    }
+    return found;
 }
 
 static Text tree_text(const char* root, Slice path)
@@ -3860,16 +3879,26 @@ static bool account(const Names* names, const char* old_root, const char* old_li
             if (defines && slice_compare(row->build, build) == 0)
             {
                 Slice file = row->file;
+                Slice name = row->name;
                 const Section* const section = is_old ? section_of(names, row->file) : NULL;
                 const bool given_up = section != NULL && is_given_up(section, build, row->name);
+                const Code* code = NULL;
+                const Piece* const piece = is_old || row->gives == GIVES_ASSERTION ? cuts_piece(is_old ? &old_cuts : &new_cuts, row, &code) : NULL;
                 if (section != NULL)
                 {
+                    // The list says what a macro in front of a definition means. For clang that can be `inline` in one unit and something else in another.
                     const Place place = place_of(names, section, row->name);
-                    file = place_for(&place, row->gives, row->is_inline);
+                    file = place_for(&place, row->gives, piece != NULL ? piece->is_inline : row->is_inline);
+                }
+                if (row->gives == GIVES_ASSERTION)
+                {
+                    // It has no name. clang's list says which definition stands before it, and that can be another one after the move. It holds in any file.
+                    file = (Slice){ 0 };
+                    name = piece != NULL ? code_of(code, piece->first) : row->name;
                 }
                 if (!given_up)
                 {
-                    pairs_add(is_old ? &old_items : &new_items, slice_of(formatted("%.*s %s", (int)row->name.length, row->name.bytes, gives_names[row->gives])), file);
+                    pairs_add(is_old ? &old_items : &new_items, slice_of(formatted("%.*s %s", (int)name.length, name.bytes, gives_names[row->gives])), file);
                 }
                 given_count += given_up ? 1u : 0u;
             }
@@ -4398,7 +4427,7 @@ static const char test_names[] =
     "new src/buster/arena.c\n| #include \"arena.h\"\n"
     "new src/buster/arena_state.c\n| #include \"arena.h\"\n"
     "new src/buster/lane.h\n| #pragma once\n| #include \"arena.h\"\n"
-    "new src/buster/lane.c\n| #include \"lane.h\"\n| #define ARENA_TOP 1\n"
+    "new src/buster/lane.c\n| #include \"lane.h\"\n| #define ARENA_TOP 1\n| typedef struct Arena Arena;\n"
     "new src/buster/text.h\n| #pragma once\n"
     "new src/buster/text.c\n| #include \"text.h\"\n"
     "new src/tests/old_text.c\n| // Its tests.\n";
@@ -4612,6 +4641,7 @@ static const Sample names_after[] = {
     { BUSTER_TEST_LANE,
       "#include \"lane.h\"\n"
       "#define ARENA_TOP 1\n"
+      "typedef struct Arena Arena;\n"
       "\n"
       "#if FAST\n"
       "static int lane_fast = 1;\n"
@@ -4750,16 +4780,25 @@ static void test_rows(const char* root, const Pairs* files, const Values* values
             const Piece* const piece = &code.pieces[p];
             const bool there = piece->gives < GIVES_OTHER && (piece->branch == BUSTER_RESTRUCTURE_NONE || code.branches[piece->branch].order != 0u);
             const bool assertion = piece->gives == GIVES_ASSERTION;
-            const char* const kind = piece->gives == GIVES_BODY && piece->is_inline ? "inline body" : piece->gives < GIVES_OTHER ? kinds[piece->gives] : "";
+            // For clang a macro can make a function inline in one unit alone.
+            const bool is_inline = piece->is_inline || (strcmp(build, "app/side") == 0 && slice_compare(piece->name, slice_of("arena_size")) == 0);
+            const char* const kind = piece->gives == GIVES_BODY && is_inline ? "inline body" : piece->gives < GIVES_OTHER ? kinds[piece->gives] : "";
             const bool object = piece->gives == GIVES_BODY || piece->gives == GIVES_PROTOTYPE || piece->gives == GIVES_INITIALIZED || piece->gives == GIVES_TENTATIVE || piece->gives == GIVES_EXTERN;
             // arena_limit is each unit's own, as a program that is one file makes it by a pragma.
             const bool external = object && !has_word(code_of(&code, piece->first), slice_of("static")) && slice_compare(piece->name, slice_of("arena_limit")) != 0;
             const size_t first = code.lines[piece->first].number;
             const char* const start = formatted("%s %.*s %zu-%zu %zu", build, (int)path.length, path.bytes, first, code.lines[piece->last].number, assertion ? 0u : first);
-            const Slice name = assertion ? slice_of("Arena") : piece->name;
+            // clang's list says what stands before an assertion, and after a move that is something else.
+            const Slice name = assertion ? slice_of(values->count != 0u ? "Arena" : "unnamed") : piece->name;
             if (there)
             {
                 const char* const row = formatted("%s %s %s %.*s\n", start, kind, external ? "external" : "internal", (int)name.length, name.bytes);
+                text_add(rows, row, strlen(row));
+            }
+            if (there && object && piece->last != piece->first && has_word(code_of(&code, piece->first), slice_of("struct")) && !slice_starts(code_of(&code, piece->first + 1u), slice_of("(")))
+            {
+                // clang has the structure of such an object as one of its own, without a name.
+                const char* const row = formatted("%s type body internal unnamed\n", start);
                 text_add(rows, row, strlen(row));
             }
             if (there && piece->alias.length != 0u)
@@ -4810,6 +4849,7 @@ static const struct
       "tool: in its place, arena_size body: the old tree has it, and the new one doesn't" },
     { "an object that becomes a declaration", "src/buster/arena_state.c", "_Thread_local uint32_t arena_shared;", "extern _Thread_local uint32_t arena_shared;", "app: 0 of its units define arena_shared, and it has to be one" },
     { "what the top of one file defines, in another file", "src/buster/arena.h", "#define ARENA_BYTES 64u\n", "#define ARENA_BYTES 64u\n#define ARENA_TOP 1\n", "tool: in its place, ARENA_TOP text: the new tree has it, and the old one doesn't" },
+    { "a structure's name alone, in another file than the one whose top has it", "src/buster/text.c", "unsigned text_length(", "typedef struct Arena Arena;\n\nunsigned text_length(", "tool: in its place, Arena typedef: the new tree has it, and the old one doesn't" },
     { "a line that goes", "src/buster/arena.c", "    arena->used += arena_step(size);\n", "\n", "text: the text of arena_take body: the old tree has it, and the new one doesn't" },
     { "another blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an arena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
     { "a tab for a blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an \tarena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
@@ -4918,6 +4958,20 @@ static bool self_test_names(const char* root)
     file_write(new_list, (Slice){ rows.bytes, rows.length }, 0644);
     const char* const words[] = { old_tree, old_list, root, new_list };
     ok = test_says(test_account(&names, words, &said), 1, &said, "after: clang has the prototype ghost at src/buster/lane.c:3, and the cut doesn't", "a cut that differs from clang's list") && ok;
+    // An assertion that one program doesn't see any more.
+    (void)test_list(root, &new_files, new_list, true);
+    Text seen;
+    Text left = { 0 };
+    (void)file_read(new_list, &seen);
+    Slice lines = { seen.bytes, seen.length };
+    for (Slice line; slice_line(&lines, &line);)
+    {
+        const bool goes = slice_starts(line, slice_of("tool ")) && memmem(line.bytes, line.length, " assertion ", strlen(" assertion ")) != NULL;
+        text_add(&left, line.bytes, goes ? 0u : line.length);
+        text_add(&left, "\n", goes ? 0u : 1u);
+    }
+    file_write(new_list, (Slice){ left.bytes, left.length }, 0644);
+    ok = test_says(test_account(&names, words, &said), 1, &said, "tool: in its place, _Static_assert(sizeof(Arena) == 68", "an assertion that one program doesn't see any more") && ok;
     // A program that has given up an old file: the list has to name each definition, and the program has to have given it up.
     static const struct
     {
@@ -5114,6 +5168,10 @@ static const Sample lists_before[] = {
       "    \"b\",\n"
       "};\n"
       "static const int link_lengths[] = { 1 };\n"
+      "static const struct\n"
+      "{\n"
+      "    int one;\n"
+      "} link_places[] = { { 1 } };\n"
       "\n"
       "ALWAYS int link_fast(int a)\n"
       "{\n"
@@ -5181,6 +5239,10 @@ static const Sample lists_after[] = {
       "    \"b\",\n"
       "};\n"
       "static const int link_lengths[] = { 1 };\n"
+      "static const struct\n"
+      "{\n"
+      "    int one;\n"
+      "} link_places[] = { { 1 } };\n"
       "\n"
       "int link_open(int a)\n"
       "{\n"
@@ -5678,7 +5740,7 @@ int main(int argc, char** argv)
                 left += check_names(root, &lists[i]);
                 waiting += lists[i].staged ? 1u : 0u;
             }
-            printf("restructure: %zu definitions in files that they have left%s\n", left, waiting != 0u ? formatted(". %zu of the %zu lists of names aren't in force yet", waiting, list_count) : "");
+            printf("restructure: %zu definitions in files that they have left%s\n", left, waiting != 0u ? formatted(". %zu of %zu lists of names not in force yet", waiting, list_count) : "");
             status = files && left == 0u ? 0 : 1;
         }
         else
