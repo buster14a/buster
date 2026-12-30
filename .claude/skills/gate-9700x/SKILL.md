@@ -24,7 +24,8 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
   add `raddbg,radbin,lnk` for big units. All eight take 4.4 and 12.6 minutes: don't take them to be safe.
 - **Every driver that compiles the change:** all of `src/buster/compiler/` but `opt/`, `cxx/` and `predefs.h` is shared by the three. A change
   there needs two more sweeps, each in a directory of its own: `BUSTER_SWEEP_DRIVER=buster-opt`, and `BUSTER_SWEEP_DRIVER=buster-cxx`,
-  22 s, without `BUSTER_SWEEP_CORPORA`. `predefs.h` needs `buster-opt`'s, and `opt/` and `cxx/` only their own driver's.
+  22 s, without `BUSTER_SWEEP_CORPORA`. `predefs.h` needs both C drivers' sweeps, and `opt/` and `cxx/` only
+  their own driver's.
 - **What `buster-opt` generates:** each change of `buster-opt` also needs speedtest1, radbin and Lua compiled to the same objects by both
   builds, or else timed. The guide says how (docs/commands/wavefront-timing.md, "Which programs").
 - **`report` exits 3 while it waits** for the lock or runs. Check back in a few minutes; don't poll in a loop.

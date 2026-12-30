@@ -25,6 +25,7 @@
 #include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
+#include <time.h>
 
 BUSTER_TEST(os_form)
 {
@@ -156,6 +157,106 @@ BUSTER_TEST(os_late_start)
     wf_libc_need();
     BUSTER_CHECK(os_test_starts == 1);
     wf_libc_late_init = NULL;
+}
+
+static uint64_t os_test_random(uint64_t* state)
+{
+    *state = *state * UINT64_C(6364136223846793005) + UINT64_C(1442695040888963407);
+    return *state >> 20;
+}
+
+static bool os_test_same_time(const WfLocalTime* ours, const struct tm* theirs)
+{
+    return ours->year == theirs->tm_year + 1900 && ours->month == (uint32_t)theirs->tm_mon && ours->day == (uint32_t)theirs->tm_mday &&
+           ours->hour == (uint32_t)theirs->tm_hour && ours->minute == (uint32_t)theirs->tm_min && ours->second == (uint32_t)theirs->tm_sec;
+}
+
+BUSTER_TEST(os_calendar)
+{
+    uint64_t state = 1;
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < 200000; i += 1)
+    {
+        // From the year -1200 to 5100, and each day around 1970 and 2000.
+        const time_t seconds = i < 100000 ? (time_t)(os_test_random(&state) % UINT64_C(200000000000)) - INT64_C(100000000000) : ((time_t)i - 130000) * 43201;
+        struct tm theirs;
+        const WfLocalTime ours = wf_os_calendar(seconds);
+        wrong += gmtime_r(&seconds, &theirs) == NULL || !os_test_same_time(&ours, &theirs) ? 1 : 0;
+    }
+    BUSTER_CHECK(wrong == 0);
+}
+
+// What a zone's table says, against the C library's reading of the same file. A file that isn't there is left out: some hosts have no zones.
+BUSTER_TEST(os_zones)
+{
+    static const char* const names[] = {
+        "Africa/Casablanca", "America/New_York", "America/Sao_Paulo", "America/St_Johns", "Asia/Kolkata", "Asia/Tehran", "Asia/Tokyo",
+        "Australia/Lord_Howe", "Etc/GMT+12", "Etc/UTC", "Europe/Dublin", "Europe/London", "Europe/Madrid", "Pacific/Apia", "Pacific/Kiritimati",
+        "right/Europe/Madrid",
+    };
+    uint64_t state = 2;
+    uint32_t wrong = 0;
+    uint32_t cut = 0;
+    for (uint32_t i = 0; i < sizeof(names) / sizeof(names[0]); i += 1)
+    {
+        char path[128];
+        snprintf(path, sizeof(path), ":/usr/share/zoneinfo/%s", names[i]);
+        uint8_t zone[16384];
+        const int file = open(path + 1, O_RDONLY);
+        const ssize_t size = file >= 0 ? read(file, zone, sizeof(zone)) : -1;
+        if (file >= 0)
+        {
+            close(file);
+        }
+        if (size > 0)
+        {
+            setenv("TZ", path, 1);
+            tzset();
+            for (uint32_t k = 0; k < 3000; k += 1)
+            {
+                const time_t seconds = (time_t)(os_test_random(&state) % UINT64_C(10000000000)) - INT64_C(4000000000); // 1843 to 2160
+                struct tm theirs;
+                int32_t offset = 0;
+                if (wf_os_zone_offset(zone, (size_t)size, seconds, &offset))
+                {
+                    wrong += localtime_r(&seconds, &theirs) == NULL || theirs.tm_gmtoff != offset ? 1 : 0;
+                }
+            }
+            // A file that ends too early has no answer, and none of it is read behind its end.
+            for (ssize_t length = 0; length < size; length += 1)
+            {
+                uint8_t* const part = malloc((size_t)length + 1);
+                int32_t offset = 0;
+                memcpy(part, zone, (size_t)length);
+                cut += zone[size - 1] == '\n' && wf_os_zone_offset(part, (size_t)length, 1000000000, &offset) && length < size - 64 ? 1 : 0;
+                free(part);
+            }
+        }
+    }
+    unsetenv("TZ");
+    tzset();
+    BUSTER_CHECK(wrong == 0);
+    BUSTER_CHECK(cut == 0);
+}
+
+BUSTER_TEST(os_local_time)
+{
+    char* plain[] = { (char[]){ "HOME=/" }, (char[]){ "TZX=1" }, NULL };
+    char* set[] = { (char[]){ "TZ=Asia/Tokyo" }, NULL };
+    const time_t now = time(NULL);
+    WfLocalTime ours;
+    BUSTER_CHECK(wf_os_now() - now <= 1);
+    // The C library has started: it is asked.
+    BUSTER_CHECK(!wf_os_local_time(now, &ours));
+    wf_libc_late = true;
+    BUSTER_CHECK(wf_os_now() - now <= 1);
+    wf_libc_late_environment = set;
+    BUSTER_CHECK(!wf_os_local_time(now, &ours));
+    wf_libc_late_environment = plain;
+    struct tm theirs;
+    BUSTER_CHECK(!wf_os_local_time(now, &ours) || (localtime_r(&now, &theirs) != NULL && os_test_same_time(&ours, &theirs)));
+    wf_libc_late_environment = NULL;
+    wf_libc_late = false;
 }
 
 static void os_test_at_exit(void)

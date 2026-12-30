@@ -177,7 +177,7 @@ Today's files begin with `c_wavefront_`, but for `compiler/unit.c`.
 | Module | Is for | Today | Then, in `compiler/` |
 | --- | --- | --- | --- |
 | `number` | The arithmetic of floating constants, the same on every host | `number.{h,c}`, part of `constant.c` | `number.{h,c}` |
-| `engine` | `WfEngine`, the tile, C's token kinds, failures, counters | `base.h`, part of `compiler/unit.c` | `engine.{h,c}` |
+| `engine` | `WfEngine`, the tile, C's token kinds, failures, counters, and how the engine's memory grows | `base.h`, `compiler/memory.c` | `engine.{h,c}`, `memory.c` |
 | `integer` | One operation on two integers of a size and a sign | `integer.c` | `integer.{h,c}` |
 | `type` | C's types: the type word, structures, arrays, signatures, and what the target says of them | `type.c`, `target.h`, parts of `base.h`, `constant.c`, `c17_cold.c`, `lower.c` and `compiler/unit.c` | `type.{h,c}`, `type_target.h` |
 | `predefs` | The predefined macros, made ready (generated) | `predefs_baked.h` | `predefs.{h,c}` |
@@ -190,7 +190,7 @@ Today's files begin with `c_wavefront_`, but for `compiler/unit.c`.
 | `lex` | Source bytes to tokens | `lex.c` | `lex.{h,c}` |
 | `constant` | Constant values, what is known of them, and the operations on them | `constant.c` | `constant.{h,c}` |
 | `lower` | Tokens to micro-operations | `lower.c`, `c17_cold.c`, `always_inline.c`, `decl_phrase.c`, `token_pairs.c`, `walk_expr.c`, `walk_body.c`, `lower_entity.{h,c}`, part of `base.h` | `lower.{h,c}`, `lower_c17.c`, and the others with `lower_` in front |
-| `unit` | Compiles one file, stage by stage | `compiler/unit.c` | `unit.{h,c}` |
+| `unit` | Compiles one file, stage by stage, with its tables as large as the file asks for | `compiler/unit.c`, `compiler/tables.c` | `unit.{h,c}`, `tables.c` |
 | `trace` | The tracing of `buster-wf` | parts of `compiler/unit.c` and `base.h` | `trace.{h,c}`, until `buster-wf` goes |
 
 ### Optimizer
