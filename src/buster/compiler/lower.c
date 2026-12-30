@@ -243,6 +243,16 @@ static inline WfType wf_type_behind_stars(WfEngine* eng, WfType t, WfStars stars
     return BUSTER_LIKELY(one) ? wf_type_pointer_to(eng, t) : stars.count == 0u ? t : wf_type_behind_stars_cold(eng, t, stars);
 }
 
+// The names from entry MARK of the undo log on have left their scope. The notes about the `const` objects among them go too: a parameter, which has
+// none, can come to the same place with the same name. Whatever shortens the log calls this.
+static inline __attribute__((always_inline)) void wf_const_locals_end(WfEngine* eng, uint32_t mark)
+{
+    while (BUSTER_UNLIKELY(eng->const_local_count > eng->const_local_first) && eng->constants->const_locals[eng->const_local_count - 1u].undo >= mark)
+    {
+        eng->const_local_count -= 1u;
+    }
+}
+
 // Restores the file's bindings and tags for a declaration of the file that is read from inside of a function, or of another such declaration.
 // The logs are empty then, since a parameter list in it declares names, too, and so the rows go aside. Without room for them the unit fails,
 // and everything stays as it is.
@@ -16775,6 +16785,7 @@ static WfVal wf_eval_stmt_expr_cold(WfEngine* eng, uint32_t p, uint32_t end, uin
             eng->binds[u.ident_id] = u.prev;
             (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
         }
+        wf_const_locals_end(eng, saved_undo);
         if (BUSTER_UNLIKELY(saved_tag_undo < eng->tag_undo_count))
         {
             wf_tag_pop_to(eng, saved_tag_undo);
@@ -19687,10 +19698,7 @@ static void wf_bind_pop_warm(WfEngine* eng, uint32_t mark)
     // Any label inside this block or goto targeting/leaving it sets fn_pad0 bit 1 before block close.
     eng->fn_next_callee = (eng->fn_pad0 & 2u) == 0u ? (uint8_t)(oldest->prev_next_callee & 15u) : eng->fn_next_callee;
     eng->undo_count = mark;
-    while (BUSTER_UNLIKELY(eng->const_local_count > eng->const_local_first) && eng->constants->const_locals[eng->const_local_count - 1u].undo >= mark)
-    {
-        eng->const_local_count -= 1u;
-    }
+    wf_const_locals_end(eng, mark);
 }
 
 static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, uint32_t mark)
@@ -31136,7 +31144,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     const uint64_t mops_before = eng->stats.total_mops + (uint64_t)eng->mop_count;
     const uint32_t fn_start_lbl = eng->label_count++;
-    if (BUSTER_UNLIKELY(eng->const_image_used != 0u))
+    if (BUSTER_UNLIKELY(eng->const_image_used != 0u) || BUSTER_WF_CHECK_TABLES)
     {
         wf_const_images_drop(eng);
     }

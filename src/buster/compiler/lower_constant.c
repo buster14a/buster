@@ -435,7 +435,7 @@ static void wf_rodata_rewind(WfEngine* eng, uint32_t to)
 }
 
 // Notes the object ID of type T, `const` itself, which a function has just bound: its initializer starts at token INIT, or it has none
-// (0), and its declaration ends at LIMIT. Its note goes with its scope (wf_bind_pop_warm). One too many isn't noted, and then has no value.
+// (0), and its declaration ends at LIMIT. Its note goes with its scope (wf_const_locals_end). One too many isn't noted, and then has no value.
 BUSTER_WF_COLD
 static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint32_t init, uint32_t limit)
 {
