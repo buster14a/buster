@@ -51,6 +51,12 @@ Mistakes of main that end here:
   read again to find the error's line, and the reset cleared as much as the
   object had asked for: `static char g[0x7fffff00] = { 1`, with a brace that
   nothing closes, crashed the compiler. Fixture: diag/errors.txt.
+- Keywords and the names of types compiled as values: `x = auto;`,
+  `return double;`, `a = T;` with a typedef T. So did a word of a type behind
+  an operand that is only typed: `sizeof(a const)`, `_Generic(T x, ...)`. All
+  are errors now (diag/errors.txt).
+- A local typedef with `vector_size` made a vector of each typedef behind it in
+  the function. Fixture: values/local_vector_size.c.
 
 Each step was compared with its base on the eight corpora and on generated
 programs. buster-opt's test asks wf_is_addr_taken_fast, the one function that

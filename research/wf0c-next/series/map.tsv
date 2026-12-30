@@ -1137,7 +1137,7 @@ src/buster/compiler/lower.c	def:wf_expr_postfix_rare_cold	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_expr_postfix_slow_io_cold	walk=head
 src/buster/compiler/lower.c	def:wf_expr_prefix_cold	walk=head
 src/buster/compiler/lower.c	def:wf_expr_push_room	walk=head
-src/buster/compiler/lower.c	def:wf_expr_rare_atom_io_cold	walk=head
+src/buster/compiler/lower.c	def:wf_expr_rare_atom_io_cold	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_expr_rare_atom_warm	walk=head
 src/buster/compiler/lower.c	def:wf_expr_sc_push_io_cold	walk=head
 src/buster/compiler/lower.c	def:wf_expr_sc_reduce_io_cold	walk=head
@@ -1180,7 +1180,7 @@ src/buster/compiler/lower.c	def:wf_is_declared_operand	low=head
 src/buster/compiler/lower.c	def:wf_kept_find	low=head
 src/buster/compiler/lower.c	def:wf_kept_rank	low=head
 src/buster/compiler/lower.c	def:wf_lazy_prepare_tile_slice_cold	walk=head
-src/buster/compiler/lower.c	def:wf_leaf_slow	walk=head
+src/buster/compiler/lower.c	def:wf_leaf_slow	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_load_widen_if	low=head
 src/buster/compiler/lower.c	def:wf_load_widen_other_rare	walk=head
 src/buster/compiler/lower.c	def:wf_load_widen_warm	walk=bridge low=head
@@ -1191,7 +1191,7 @@ src/buster/compiler/lower.c	def:wf_lower_function	name=bridge decl=head
 src/buster/compiler/lower.c	def:wf_lower_global_decl	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_lower_global_decl_slow_ex	low=head
 src/buster/compiler/lower.c	def:wf_lower_global_fn_proto_cold	decl=head
-src/buster/compiler/lower.c	def:wf_lower_local_decl_cold	walk=bridge decl=head
+src/buster/compiler/lower.c	def:wf_lower_local_decl_cold	walk=bridge low=bridge decl=head
 src/buster/compiler/lower.c	def:wf_lower_local_decl_loop_cold	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_lower_stmt_other_cold	mem=bridge walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_lower_tile	mem=bridge decl=head
@@ -1269,6 +1269,7 @@ src/buster/compiler/lower.c	def:wf_unit_c_includes	mem=head
 src/buster/compiler/lower.c	def:wf_unit_is_unity	mem=head
 src/buster/compiler/lower.c	def:wf_unit_resolve_unity_cold	mem=bridge walk=head
 src/buster/compiler/lower.c	def:wf_unreached	walk=head
+src/buster/compiler/lower.c	def:wf_untyped_type_goes_on_cold	low=head
 src/buster/compiler/lower.c	def:wf_vm_keep_cold	mem=head
 src/buster/compiler/lower.c	def:wf_vstk_live_mask_warm	low=head
 src/buster/compiler/lower.c	define:BUSTER_WF_BCMP32	walk=head
@@ -1333,7 +1334,7 @@ src/buster/compiler/lower_c17.c	def:wf_array_word_cold	mem=bridge walk=head
 src/buster/compiler/lower_c17.c	def:wf_attr_str_arg_cold	name=head
 src/buster/compiler/lower_c17.c	def:wf_call_cuts	walk=head
 src/buster/compiler/lower_c17.c	def:wf_call_emit_stack_args_cold	walk=head
-src/buster/compiler/lower_c17.c	def:wf_emit_call_full_cold	walk=head
+src/buster/compiler/lower_c17.c	def:wf_emit_call_full_cold	walk=bridge low=head
 src/buster/compiler/lower_c17.c	def:wf_emit_cast_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_emit_copy_gp_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_emit_fp_arith_cold	walk=head
@@ -1742,6 +1743,7 @@ src/buster/compiler/pp.c	def:wf_pp_plan_add_deps	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_again	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_call	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_calls_argument	mac=head
+src/buster/compiler/pp.c	def:wf_pp_plan_came_before	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_can_ask	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_chain	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_chains	mac=head
@@ -2238,8 +2240,12 @@ src/samples/compiler/tokfuzz/known.tsv	file	line=head
 src/samples/compiler/values/condition_groups.c	file	fix=bridge cond=head
 src/samples/compiler/values/condition_groups_main.c	file	cond=head
 src/samples/compiler/values/elide_refuse.c	file	low=head
+src/samples/compiler/values/local_vector_size.c	file	low=head
+src/samples/compiler/values/local_vector_size_main.c	file	low=head
 src/samples/compiler/values/nested_room.c	file	decl=head
 src/samples/compiler/values/nested_room_main.c	file	decl=head
+src/samples/compiler/values/pp_called_results.c	file	mac=head
+src/samples/compiler/values/pp_called_results_main.c	file	mac=head
 src/samples/compiler/values/pp_grow.c	file	mac=head
 src/samples/compiler/values/pp_grow_main.c	file	mac=head
 src/samples/compiler/values/pp_late.c	file	late=head
@@ -2285,16 +2291,17 @@ src/tests/compiler/gates_driver.c	def:wf_dr_many_inlines	mem=head
 src/tests/compiler/gates_driver.c	def:wf_dr_mapped_rewrites	cr=head
 src/tests/compiler/gates_driver.c	def:wf_dr_named_tags	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_nesting	fix=bridge mem=head
-src/tests/compiler/gates_driver.c	def:wf_dr_options	bat=bridge low=head
+src/tests/compiler/gates_driver.c	def:wf_dr_options	bat=bridge low=bridge decl=head
 src/tests/compiler/gates_driver.c	def:wf_dr_pipe_names	name=head
 src/tests/compiler/gates_driver.c	def:wf_dr_same_headers	inc=head
+src/tests/compiler/gates_driver.c	def:wf_dr_signature_rows	decl=head
 src/tests/compiler/gates_driver.c	def:wf_dr_trigraphs	cr=head
 src/tests/compiler/gates_driver.c	def:wf_dr_unity_names	mem=head
 src/tests/compiler/gates_driver.c	def:wf_dr_waiting_macros	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_write_large_header	mem=head
 src/tests/compiler/gates_fixtures.c	data:wf_fx_batches	name=bridge bat=head
-src/tests/compiler/gates_opt.c	data:wf_opt_fallbacks	walk=head
-src/tests/compiler/gates_values.c	data:wf_vl_units	mac=bridge late=bridge decl=head
+src/tests/compiler/gates_opt.c	data:wf_opt_fallbacks	walk=bridge low=head
+src/tests/compiler/gates_values.c	data:wf_vl_units	mac=bridge late=bridge low=bridge decl=head
 src/tests/compiler/gates_values.c	def:wf_vl_depths	low=head
 src/tests/compiler/mops.c	def:wf_mop_rec_sink	mem=head
 src/tests/compiler/mops.c	def:wf_mop_replay	mem=head

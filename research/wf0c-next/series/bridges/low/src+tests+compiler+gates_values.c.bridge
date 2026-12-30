@@ -1,0 +1,790 @@
+@@@@ data:wf_vl_units
+
+// Value fixtures (#4961): each unit's functions, built by the wavefront production driver and by clang and linked
+// with the same clang-built harness, must print the same values. For tiles.c, dense.c, pp_tmpl.c, two_phase.c,
+// unity.c, zero_fill.c, counter_if.c, counter_args.c, splice_skip.c, splice_escape.c, splice_stringize.c, hash_line.c
+// splice_comment.c and splice_token.c (LF and CRLF), t1l_pp.c and hide_chain.c every tile target from 16 to 80 must give the default
+// target's object. unity.c links only if the functions nothing names are left out, and its two `used` functions must
+// be in the object. elide.c is checked at every tile target too, and each case of elide_refuse.c must be refused
+// within 10 seconds with clang's diagnostic, as clang refuses it (#5375). if_depth.c nests #if conditions past the
+// general evaluator's old limits (#5374, #5364).
+// cl_elide.c, unsized array compound literals of aggregates under brace elision (#5421), is checked at every
+// tile target too.
+// scalar_excess.c's braced scalars hold excess values, which clang discards (#5422).
+// anon_member.c's braces initialize anonymous struct and union members, not their first fields (#5474).
+// agg_copy.c copies aggregates of 8 to 72 bytes at every copy site and zeroes 8 to 520 bytes, with guard bytes around
+// each destination: copies of 9 to 64 bytes are 8-byte moves and zeroing of 16 to 504 goes through xmm15, both with
+// overlapping tails (#5287); also checked at every tile target, since its copies to stack arguments mix ordinary mops
+// with raw ones.
+// macro_nest.c nests function-like invocations in arguments past the 16 prescans the expander once kept (#5378); a
+// nest 600 deep, which clang compiles, needs more scratch than the expander has and must fail with its diagnostic
+// instead of compiling an argument cut short. A function-like macro's '#' without a parameter is refused with clang's
+// diagnostic (#5468).
+// A unit named X_crlf is X.c with CR LF line ends, written with its X*.h headers to the scratch directory; it uses
+// X_main.c.
+// digraph.c (#5303) holds digraphs as punctuators and directive introducers (active, skipped, in a header included
+// twice), in stringizing and pasting; also at every tile target.
+// pragma_op.c (#5303) holds the _Pragma operator in declarations, statements and expressions, also at every tile target;
+// a _Pragma that acts on the preprocessor (once, push_macro, pop_macro) or whose operand isn't a string literal must
+// fail with a diagnostic.
+// def_burst.c (LF and CRLF) exercises consecutive #define bursts across T1S/T1M/T1L/>56B tiers, duplicate-in-burst
+// last-write-wins transitions, comment/splice gaps, keyword define/undef, and header bursts (#5271).
+// lit_prefix.c places L, u, U and u8 literals so that each prefix ends a lexer tile at some target, which must leave
+// the prefix to the next tile with its literal (#5452); it is checked at every tile target too.
+// paren_depth.c nests parentheses 255 deep and is checked at every tile target too; at 256 and beyond, where the tile's byte paren depth would wrap, the engine
+// must fail with its diagnostic while clang compiles the unit (#5373).
+// brace_depth.c nests compound statements 253 deep in function bodies and is checked at every tile target too; at 254
+// and beyond, with and without a local per level, where the tile's byte brace depth reaches the control stack's 255
+// sentinel or wraps, the engine must fail with its diagnostic while clang compiles and runs the unit (#5418).
+// An unmatched ')' or '}' is refused as an unmatched closing delimiter, not as a nesting-depth limit (#5468), even
+// when a later opener wraps the depth byte in the same scan; the first token-order fault decides the diagnostic.
+// pragma_pack_body.c puts #pragma pack inside struct bodies; each struct keeps the packing of its opening brace,
+// as clang does (#5430).
+// line.c checks direct and macro-expanded #line leading-zero decimal line numbers (0007, 0010, 0009 and a
+// 70-zero spelling) against clang (#5448). line_sat.c checks that huge and maximum #line operands saturate at
+// INT32_MAX instead of overflowing when lines move on (#5527).
+// A #line filename that does not close on its line is refused with clang's "invalid filename for #line directive"
+// (#5761's merge-queue fuzz campaign).
+// line_marker.c checks GNU line markers `# N "file" [flags]` in the main file and in an included header against
+// clang (#5613).
+// directive_name.c has null directives, blanks and splices around macro names, the forms of a parameter list and names that
+// are no identifiers in skipped groups, beside the directive name refusal rows (#6340).
+// directive_text.c puts strings in #line, in #include through a macro and in spliced #if and #elif lines, whose text
+// is copied to a buffer before it is lexed (#6240), and macros in __has_include (#6208).
+// numeric_literals.c holds valid C17 constants beside #5719's malformed shapes and malformed pp-numbers kept only in
+// stringizing, skipped groups and unused macro bodies; its values match clang's, and the suite refuses the malformed
+// shapes with clang's ordinary numeric-literal diagnostic.
+// str_char.c stringizes character constants, which keep their exact spelling, prefix and escapes included, in
+// arguments and replacement lists and through nested expanded operands (#5448).
+// str_int.c stringizes hex, octal and binary constants written in an argument or a replacement list, which keep their
+// spelling at every macro level (#5448).
+// spell_batch.c's spelled literals are restored in batches (#5704): 133 in one tile, so a batch passes 64 entries and
+// carries the rest, cold fallbacks on both sides of the flush, and the last batch is a partial chunk of fast and cold
+// lanes whose last literal is the last byte of spell_batch_tail.h; checked at every tile target too.
+// str_lit.c stringizes literals the engine keeps in its pools (suffixed and wide integers, floating constants, u, U and
+// negative character constants, and plain integers and character constants in a replacement list), which keep their
+// exact spelling at every macro level (#5448); the suite also generates a non-stringizing 138,240-literal TU to check
+// that ordinary 32-bit macro-body literals do not consume the fixed i64 pool.
+// str_prefix.c stringizes string literals, which keep their encoding prefix and spacing, in arguments and replacement
+// lists (#5448).
+// stray.c keeps '@', '`', '\\' and non-ASCII bytes where clang accepts them, including discarded, stringized and
+// expanded macro arguments and a '\' in a replacement list; each stray refusal row (printf %b, so \\n ends a line) puts
+// one, or a '#' or '%:' that starts no directive (#5912), in active code, a used macro's body, a macro argument that
+// survives, or a #if line, clang refuses it, and the engine must fail with its stray diagnostic; a non-ASCII byte in an
+// identifier or a used macro argument must fail with the engine's own (#5450).
+// addr_const.c initializes static objects from address constants that are cast, offset, subtracted, compared or
+// tested for truth, and each case of the address refusal list below, which clang refuses too, must fail with the
+// engine's not-a-compile-time-constant diagnostic and leave no object (#5577). It also takes the address of string
+// literals' elements, plain and wide, by subscript, dereference and offset (#5860).
+// tls_addr.c (#5850) initializes thread-local objects at file and block scope from address constants: objects, string
+// literals, functions, compound literals and labels, in scalars, arrays and structures. It prints them beside the .data
+// objects at the same offsets, in two threads; it is checked at every tile target too. The tls_addr checks also want
+// every such relocation in .rela.tdata with none in .rela.data, in a batch as well, and an address of a thread-local
+// object refused.
+// tls_label.c (#5850, #5857) has label tables, thread-local and shared, whose relocations have the same indexes in their
+// sections' tables, and replaces elements of each: addresses by null, another label or a difference, and back. It is
+// checked at every tile target, and with tls_addr.c through buster-opt -O2, whose functions fall back to this lowering.
+// label_diff.c (#5857) initializes static objects with differences of GNU label addresses, `&&a - &&b`: int, long and
+// unsigned tables, casts, structures, ranges, thread-local objects, later initializers that replace them, differences
+// past 127 and 32767, and more tables in one tile than one function's fix-ups. Every tile target too. The check below
+// requires no relocation for a difference and a batch's objects to be the cold ones, and refuses what clang refuses:
+// elements of one or two bytes, arithmetic on a difference, a widened one and an address in a narrow element.
+// narrow_cast.c initializes static objects, enumerators and case labels through narrowing integer casts, which
+// convert their operand to the cast type before the object's, integer or floating (#5449).
+// bitfield_promote.c checks ordinary integer promotions of unsigned bit-field values: widths 1, 3 and 31 promote
+// to signed int and width 32 stays unsigned int in unary, comparison, division and long/double widenings (#5582), and in
+// the types of operands that are not evaluated, for every width class (#6302, #6024).
+// packed_bitfield.c holds char, short, int and long bit-fields of packed structs whose bits cross the end of their
+// unit: each is read and written in full, never past its last byte, which its harness puts before a PROT_NONE page
+// (#5558).
+// return_bounds.c returns structures of 1 to 16 bytes in general registers from either end of a page between two PROT_NONE ones:
+// no load may leave the structure (#6257). The opt gate runs it through buster-opt -O2, too. The check of its object below wants
+// each byte loaded once, as a volatile object's must be, and an _Atomic object of up to 8 bytes in one load.
+// record_layout.c holds structs and unions whose members are nested, anonymous or bit-fields, with packed, `aligned`
+// and `#pragma pack`: sizes, alignments, offsets, initializers and values passed to and from clang's main (#6117, #6118,
+// #6119); checked at every tile target too.
+// bitfield_bounds.c reads and writes bit-fields of packed structs and unions whose bits need one to seven bytes, fewer
+// than their type's unit has, right before a PROT_NONE page: no access may leave the record (#6006). Every tile target too.
+// bitfield_neighbours.c does the same with the member before a run of bit-fields, or behind it, on a page without access:
+// no access may leave the run (#6255). Every tile target too.
+// bitfield_cond.c has a bit-field of each width as the condition of `if`, `while`, `for` and `do`, with each of its bits
+// alone set (#6260). Every tile target too.
+// call_conversion.c checks ordinary function calls through function pointers convert each argument to the parameter
+// types of variables, struct members, array elements, callback parameters, typedefs, dereferences and address-of
+// expressions, including variadic, struct-returning and long double calls (#5586); checked at every tile target too.
+// kr_call.c checks old-style (K&R) function definitions after a call in the same unit: the call applies default
+// argument promotions, definitions keep their declared parameter types after queued functions flush, and promoted
+// float parameters are converted at entry both from SSE registers and from stack slots past the eighth FP argument
+// (#5614); checked at every tile target too.
+// kr_declarator_callee.c and kr_declarator_caller.c are the two sides of calls to old-style definitions whose
+// parameters have full declarators (#5859): pointers to functions (prototyped, unprototyped, variadic) and to arrays,
+// arrays and functions adjusted to pointers, several declarators in one declaration, any declaration order, promoted
+// char, short and float parameters, and more than six integer and eight floating arguments. Every pairing of the two
+// built by wavefront, clang and gcc must print the same, and both are checked at every tile target too.
+// proto_declarator_callee.c and proto_declarator_caller.c are the same for prototyped definitions (#5880, #5881): named
+// and abstract declarators, functions and arrays adjusted to pointers, names in parentheses, typedef names in a list
+// and as a parameter's name, and block-scope prototypes, members and pointers to functions with such lists. Lists that
+// can't be read must fail the compile, each with its diagnostic and no object.
+// fn_typedef_decl.c checks functions declared through function typedefs (#5740): `F f;`, `extern F f;`, `static F g, h;`,
+// declarator lists, attributes, asm labels and block-scope declarations (also hiding a local object) declare functions
+// with no storage whose calls convert arguments by the typedef's parameters; checked at every tile target too.
+// fn_designator.c checks plain and lazy function designators with nonempty parameter lists: _Generic matches their
+// function pointer types, and pointer assignment/calls keep the declared parameters, including a ten-parameter plain
+// function, at every tile target too.
+// fn_declarators.c declares objects, members, locals, parameters and functions with a function inside another declarator,
+// `short (*(*p)(int))[5]` (#6041, #5960), and through `__typeof__` of a function (#6042), calls through each and asks for its
+// type; at every tile target too.
+// one_reader.c (#6202) has what one reader of declarators gets right in every place: functions declared through a typedef anywhere in
+// a list (#5784), sizes in type names that are computed once (#6223), `__typeof__` of an expression whose type has a variable size
+// (#6227) and 63 parentheses around a name; at every tile target too.
+// fnptr_result.c calls functions that return a pointer to a function returning void, however they are reached (#5829); at
+// every tile target too.
+// high_fn_arg.c passes a function above 4 GiB to every kind of parameter that is a pointer to a function (#5524); the
+// optimizing path passed the low 32 bits of it to `int g(int)`.
+// fn_typedef.c checks that a function typedef names a function type (#5598): `*p` on an `F*` (tables, members,
+// `**p`) calls the function, and a parameter declared `F f` is adjusted to the pointer; at every tile target too.
+// va_opt.c checks C23 `__VA_OPT__` in variadic macro replacement lists (#5599): empty and comma-only variable
+// arguments, parameters inside and beside it, stringizing, pasting and placemarkers at its edges, spacing seen by a
+// later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
+// taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
+// either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
+// and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
+// local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
+// designators, bit-field widths and the types a body declares (#5958); at every tile target too.
+// enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
+// own scope, so a body declaration can shadow the loop variable (#5596), and that the condition of a `do` stands outside
+// it (#6202). tag_scope.c checks scoped struct, union and enum tags, including lazy file-scope layouts and pointers
+// declared before a shadowing local definition (#5597).
+// late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
+// size or that never get one (#6154).
+// enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
+// (#5602), and `packed` enums (#6691).
+// expr_depth.c (#5437) nests conditional operators, GNU ?:, && and ||, assignments and unary operators 63 deep and
+// casts 15 deep, as deep as the expression evaluator's stacks hold, and is checked at every tile target too;
+// one more of each, and the 968- and 2000-term ?: chains that once hung the compile, must fail within 10 seconds with
+// its diagnostic while clang compiles the unit.
+// stream_depth.c's file-scope initializers are longer than a tile and checked at every tile target too: the tile
+// after one stops inside them must start at the braces still open, not at depth 0 (#5453).
+// stream_self.c's initializers, longer than a tile, name the object that they initialize (#6178).
+// Each one-line unit in the refusal list subscripts a string literal in a constant expression in a way the engine
+// does not fold (#5343), or holds a wide literal clang refuses (#5345): a \x escape too wide for its code unit, or
+// adjacent pieces with two encoding prefixes, or holds a narrow or u8 literal's \x or octal escape past a byte, which
+// clang refuses (#5429). Each must fail with a diagnostic instead of compiling. str_subscript.c also writes the element
+// in every other way and in floating initializers (#5979), at every tile target too. esc_range.c also checks GNU \e and
+// \E as ESC (27) in narrow, u8 and wide string literals (#5610).
+// char_const.c is checked at every tile target too, LF and CRLF. Each unit of the character constant refusal list
+// (#5419), whose lines are joined at @@, is refused by clang and must fail with a diagnostic; each of the acceptance
+// list compiles under clang and must compile, since a constant clang refuses in an unused macro body or a skipped
+// #if group is never decoded. The refusal list includes an empty constant, ''', a raw newline between quotes, and
+// constants cut short at a newline.
+// char_residual.c (#5451), checked at every tile target too, holds u'a' and U'a' where the lexer's 3-byte path read
+// them, and negative constants of macro bodies in long arrays and #if; prefixed constants holding one byte that is not
+// UTF-8 must fail, and char_raw.c, written here, holds plain ones, whose values must be clang's.
+// uint_fold.c folds unsigned and 64-bit integer constant expressions in static initializers, case labels, enumerators
+// and array sizes with C's types, and matches case values outside int32_t in a long switch (#5495).
+// array_param.c parses C17 6.7.6.3 array parameter static/const/restrict/volatile qualifiers and [*] prototypes without
+// creating phantom parameters or shifting later SysV ABI registers, and matches clang at every tile target (#5531). An
+// array-parameter bracket with no closing ']' before its parameter boundary is refused with its diagnostic, not swallowed.
+// array_typedef_ptr.c takes pointers to arrays named through a typedef (va_list*, jmp_buf*, a row pointer) and spelled
+// out, and pointers to those pointers, in locals, globals, typedefs, members and parameters (#5589).
+// hash_line.c (LF and CRLF, #5912) puts a '#' behind white space, comments and splices, where it starts a directive, and
+// behind tokens, in macro arguments and in object-like bodies, where it is a punctuator that `#` spells.
+// splice_escape.c (LF and CRLF, #5775) puts a splice right after an escape's backslash, in every kind of literal, macro
+// bodies and arguments, #if, #line and skipped groups; at every tile target too. The splice_5308 cases include it.
+// splice_stringize.c (LF and CRLF, #5893) puts splices in the operand of #: inside plain and prefixed strings, and
+// between tokens with and without white space beside them, through nested and variadic macros; at every tile target too.
+// open_string.c (LF and CRLF, #5894) holds strings a line leaves open where clang accepts them, and strings continued
+// with a splice that has blanks before its newline; at every tile target too. The open_string rows below must be refused
+// with clang's diagnostic or compile to clang's symbols, LF and CRLF, and a sweep moves an open string's quote and
+// newline over a 64-byte block edge.
+// splice_comment.c (LF and CRLF, #5968, #5969, #5970) puts splices in comment ends and openers, before a #define's name and
+// in pragmas; at every tile target too. A sweep moves them over the edges of a 64-byte block.
+// splice_digraph.c (#5937) cuts digraphs. A unit named X_blank is X.c with blanks behind each splice's backslash, which clang
+// and gcc accept (#5980), and uses X_main.c. The splice_5308 rows hold block comments that never close too (#6185).
+// The splice_5308 cases (#5308) compile spliced or comment-spaced skipped directives and compare the wavefront driver's
+// exit status and global symbols with clang's and gcc's, LF and CRLF.
+// lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
+// member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
+// gnu_asm.c checks the GNU `asm` keyword and empty inline-asm barriers keep operand values and renames (#5588);
+// asm_ident.c is compiled as strict C17 to check that `asm` stays an ordinary identifier while __asm__ works (#5588).
+// Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
+// (#5574), as are near misses of musl's templates (matched whole, with their constraints and operand types);
+// gnu_asm.c checks musl's atomics and the accepted cpuid forms against clang.
+// empty_asm.c checks `asm` statements with an empty template (#5856): a matrix of matching, in-out, memory and input
+// constraints over the scalar, pointer, floating, struct and vector types and storage classes, crossed and named ties,
+// one evaluation of each operand in order, bit-fields, register variables and the Linux and benchmark idioms; at every
+// tile target too. The forms outside it are refused, below.
+// syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
+// asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
+// memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
+// offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
+// unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
+// deferred_asm_asc.c and deferred_asm_desc.c check deferred-inline emission across the 64-entry worklist threshold
+// with default- and hidden-visibility __asm__ labels in ascending (single-tile/tiled) and descending far_store unity order (#6506).
+// prefetch.c checks that __builtin_prefetch evaluates its argument expressions for their side effects (#5592).
+// builtin_args.c checks that va_end evaluates its argument and __builtin_expect its second one, once each, without
+// disturbing the first one's value (#5862), and that __builtin_nondeterministic_value evaluates none (#6088).
+// static_lit.c holds static compound literals that name more compound literals (#5443): chains three deep, a member or
+// element selected after the literal, grouped literals and members, array-member decay and pointer arithmetic with
+// casts, and the plain and literal siblings after it; checked at every tile target too.
+// init_walk.c has 108 initializers in static and automatic objects whose values replace earlier ones, change a union's
+// member, go behind a union or into anonymous members, or fill GNU ranges (#6113, #6114, #6115, #6120, #6205);
+// init_range_gnu.c, against gcc, has ranges of addresses, labels and values with side effects (#5760).
+// init_none.c has members `[0]`, whose values are dropped, and flexible ones (#6495).
+// init_outer.c has arrays of 20 or more elements that outer designators come back to in other orders (#6254).
+// later_types.c has structures and prototypes, its own and a header's, whose sizes ask for a type that a later declaration completes (#6490).
+// init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
+// braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
+// complex numbers (#6913), and values that replace others; at every tile target too.
+// open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
+// lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
+// open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
+// with sizes, which are read once, and both units' objects must be the same from a batch.
+// str_address.c takes the address of string literals, which is a pointer to their array (#6167).
+// block_extern.c declares objects in a block first and in the file after it (#6154).
+// stringize_escape.c has backslashes outside of literals in the operand of # (#5917).
+// for_extension_gnu.c, against gcc, has `__extension__` in front of the declaration that starts a `for`, which clang refuses.
+// open_array_gnu.c, compiled by wavefront and by gcc, has compound literals with a flexible array member, which gcc
+// accepts and clang refuses. Its block-scope static objects are wavefront's own extension, which neither accepts: their
+// values are the fixture's, and no evidence of conformance.
+// overflow.c has __builtin_add_overflow and its like for each pair of integer types and each type of the result (#5638).
+// builtins.c checks the supported ordinary builtins still compile and run, including <math.h> signbit and its
+// __builtin_signbit* expansion, while unknown __builtin_* calls are refused with a diagnostic naming the builtin
+// and no object (#5565).
+// case_range.c checks GNU case ranges over signed, unsigned, promoted and 64-bit switch types (#5569).
+// switch_table.c checks jump-table dispatch (#5744) at each edge of its rule (48 cases, a span of 10 times the values
+// covered, 4096 entries), with holes, ranges, fall through, nesting and every selector width; also at every tile target.
+// switch_i128.c checks 128-bit switch dispatch (#6239) on signed and unsigned __int128: high-64-bit discrimination,
+// negative and extreme constants, GNU ranges (empty, full, wide and boundary-crossing), enums, fall through, nesting,
+// loops with mutation, constant selectors, >= 48 cases, pointers and globals; also at every tile target.
+// long_double.c checks long double floating literals (#5559): type in sizeof/_Generic, 80-bit values, conversions,
+// global/static/local initializers and prototyped calls, at every tile target too.
+// long_double_conv.c checks ordinary scalar long-double conversions (#5575): every integer width/signedness and
+// float/double to and from long double through x87 conversions, _Bool and conditional truth, bit-fields (including
+// automatic initialization and compound assignment), __int128 compound assignment, floating casts in integer
+// constant expressions (enums, array bounds, case labels and _Static_assert), assignments, arguments, returns and
+// conditional arms, at every tile target too.
+// i128_array.c checks one-dimensional signed and unsigned __int128 array elements (#5575): subscript expressions have
+// 16-byte width and __int128/unsigned __int128 type in _Generic for file-scope and local arrays, and values with
+// nonzero high 64 bits round-trip through array stores and loads with both 64-bit halves preserved, without going
+// through floating point; checked at every tile target too.
+// variadic_long_double_callee.c and variadic_long_double_caller.c are the two sides of variadic calls with
+// long double fixed parameters and trailing long-double arguments (#5575): each listed source type converts to the
+// named parameter types, each trailing long double crosses in a 16-byte stack slot, and the callee reads both fixed
+// and va_arg long doubles (mixed with int, double and __int128 arguments and va_copy). Each file is built by
+// wavefront, clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's main, must print the
+// same values; both files are checked at every tile target too.
+// aligned_args_callee.c and aligned_args_caller.c are the two sides of calls with arguments whose types are aligned to more
+// than 16 bytes (#6029): named and variadic, first in the argument area, after eightbytes that leave a gap and more than 255
+// eightbytes into it, at eight depths of the stack, and in the callee beside locals that need more, less and as much. Every
+// pairing must print the same values, and each parameter's address must be a multiple of its alignment.
+// double_vector_callee.c and double_vector_caller.c are the two sides of calls with vectors of one double (#6048), named,
+// variadic and in structures, unions and arrays. A pairing without gcc also returns the vector itself, which clang and
+// wavefront do in xmm0 and gcc in memory.
+// aligned_results_callee.c and aligned_results_caller.c are the two sides of calls whose result is in memory and of a type
+// aligned to more than 16 bytes (#6043), wherever such a call can stand in an expression, at eight depths of the stack and in
+// functions whose frame can't be realigned too. Every pairing must print the same values, and each result's address must be a
+// multiple of its alignment.
+// target_vec_abi_callee.c and target_vec_abi_caller.c are the two sides of calls to functions with __attribute__((target(...)))
+// returning 32- and 64-byte vectors (#6793), directly, through function pointers, variadic, with cleanup, and always_inline;
+// -DTVA_WIDE_ARGS also pairs wide vector arguments and struct-wrapped vector returns against clang.
+// bool_conversion.c converts every store, ++/--, compound assignment and initializer to a _Bool object, array element,
+// pointer target or bit-field to 0 or 1 (#5563, #5593).
+// expr_type.c checks ordinary expression typing in _Generic controlling expressions (#5583) and __typeof__ (#5604):
+// lvalue conversion, integer promotions, usual arithmetic conversions, pointer/array/function typing, casts, shifts,
+// comparisons, conditionals, comma, calls, member access and string literals. declarator_types.c checks function
+// definitions and prototypes returning pointers to arrays, multi-dimensional and struct arrays, static and typedef
+// array returns, pointer-to-array objects and function-returning-function-pointer controls (#5594).
+// types.c computes with types that have a row in the unit's table, and by the rules that are written once (#6202): enums that
+// a pointer names before their bodies, typedefs' alignments, vectors, `_Atomic` pointers, `?:` and pointer steps.
+// redeclare.c has names that are declared more than once at file scope (#6202, T4): what their composite type is, seen from another
+// unit too, functions declared through a typedef anywhere in a list, and which of two bodies counts. scopes.c has names that blocks
+// and parameter lists declare again: which declaration each use means.
+// block_linkage.c has objects and functions that blocks declare: which object that is, and its type and its name behind the block.
+// init_string.c and init_arith.c cover the short string initializer and constant arithmetic slices of #5578:
+// brace-enclosed strings for declared and unsized arrays (file-scope, static locals, automatic, nested members and rows
+// with trailing commas, and compound literals), the address of a string literal, and mixed floating/integer constant
+// expressions converted only after evaluation.
+// long_tokens.c has names that differ behind their 255th character only, and `#`, `##` and __FILE__ on both sides of the
+// preprocessor's buffers of 256, 1,024 and 4,096 bytes and far beyond them (#5971, #6175). Names of
+// 65,535 characters, whose length just fits its 16 bits, are written by wf_vl_long_names.
+// long_string.c initializes character arrays from literals of more than 4,096 characters (one long literal,
+// concatenated pieces, escapes, a universal character name cut by the array's end, wide), unsized, larger and
+// shorter, at file scope, as locals and as struct members (#5606).
+// paren_str.c initializes character arrays from string literals in parentheses (#5892), directly and by macros, nested,
+// concatenated and with every prefix, at file scope, `static`, thread-local, automatic, as rows, members and compound
+// literals, and from bare literals in rows of 1, 2 and 4 bytes under brace elision; at every tile target too. Its
+// file-scope forms are also compiled with and without the parentheses, which must give the same object, symbol sizes
+// included. Arrays of _Bool and of an enumeration take literals their own way, and bare literals of another type are
+// refused (#5977).
+// string_value.c completes arrays of unknown size from a string literal in the later declarators of a list and through
+// typedefs (#5938), and starts character-array members, rows and elements with a subscripted literal, `"abc"[2]`, which
+// is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
+// target too.
+// expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
+// `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// offsetof_index.c has __builtin_offsetof with subscripts that vary (#6109), at every tile target too.
+// vla_scope.c has arrays of variable length (#5560): their storage, left in every way 20,000 times, and vla_types.c variably
+// modified types: sizes at run time, steps over arrays of such sizes, typedefs, casts and parameters. vla_align.c asks for more
+// alignment than the stack's (#5994). All at every tile target too; what the engine leaves out is refused below.
+// edge_borrow.c has loops with more floating-point values than registers and a 16-byte one among them, whose register the
+// optimizer borrows on the back edge (#6100).
+// declared_scope.c has variables that only their declaration defines, and labels that enter their scope behind it (#5601).
+// homes_start.c has loops with more variables than registers, which one block writes together: in pairs from one constant, as
+// copies, and with addresses of local arrays, and a switch on a constant among them (#5601).
+// pragma_in_body.c has `#pragma STDC` and `#pragma pack` inside functions (#6124), and declarations after them (#6139), at every
+// tile target too.
+// omitted_init.c has `c ?: b` in floating and address initializers (#6101), at every tile target too.
+// case_conditional.c has case labels with a `?:` in them (#6079), at every tile target too, where the optimizer ended the
+// label at the first colon, and `c ?: b` in integer constants, which neither compiler read.
+// stmt_expr_goto.c jumps out of statement expressions with values live around them (#6051), in loops, and prints how far the
+// stack pointer has moved; at every tile target too. The computed gotos that the engine cannot tell apart are refused below.
+// stmt_expr_jump.c breaks and continues out of statement expressions (#6253) across loops, switches, nested expressions,
+// cleanups and variable-length arrays, checking values, cleanup order and stack-pointer movement; at every tile target too.
+// stmt_expr_return.c returns from inside statement expressions (#6035), under every kind of statement and with every kind
+// of type, and stmt_expr_live.c while other values are live around them; both check the callee-saved registers, and at
+// every tile target too.
+// stmt_expr_value.c ends statement expressions in statements that hold compound literals, `({ (int){7}; })` (#6020), of
+// every kind of type, after statements that end in a `}` and beside live values; at every tile target too.
+// always_inline.c calls always_inline functions (#5830), whose bodies are expanded where they stand: parameters and
+// results of every kind of type, names the caller shares, and bodies that stay calls. always_inline_needed.c makes them C17
+// inline definitions without an external one, as always_inline_c99.c's are, which have loops and early returns: those
+// programs link only if every call is expanded, as do always_inline_paren.c (parenthesised/dereferenced/address-of
+// calls `(f)(x)`, `(*f)(x)`, `(&f)(x)`, #6151) and always_inline_scope.c, whose bodies close blocks in the scope of the
+// caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
+// dead_code.c has code that can't run (#6319) before and between code that uses the same strings, constants, static objects and
+// tables, and around the ends of such code, which is longer than the buffer of micro-ops; at every tile target too. What it
+// leaves in the object is checked by references/dead_code.txt.
+// generic_const.c puts _Generic in constant expressions of every kind (#6052), at every tile target too; a selection whose
+// result expression is no constant, or that picks nothing, is refused.
+// sizeof_operand.c gives sizeof and _Alignof operands that go on after their parentheses, `sizeof (a)[i]` (#5989), in
+// functions and constant expressions; at every tile target too.
+// index_first.c writes subscripts with the index first, `(i + 1)[p]` (#5982), and asks their types, over every kind of
+// index, pointer and element; at every tile target too.
+// assign_operand.c uses assignments, compound assignments, ++ and -- on double, float, _Bool and narrow objects as operands
+// (#5751), with every arithmetic right side and up to three operands waiting to their left; at every tile target too.
+// list_commas.c has commas in the parentheses and subscripts, and between the `?` and `:`, of elements, arguments and declarators (#6717, #6727);
+// at every tile target too.
+// loop_return.c returns from loops without braces that end their function (#6715); at every tile target too.
+// comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
+// init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
+// transparent_union.c passes pointers and numbers for parameters of a transparent union, as bind and accept have (#6261); at every tile target too.
+// value_type.c uses the value of an assignment to a narrow object, and of unary +, - and ~ on a _Bool or an atomic object, in each
+// context that takes one (#5741, #5839, #5853); at every tile target too.
+// compound_wide.c has every compound assignment operator with a right operand wider than the object (#6060).
+// deep_operand.c has assignments, steps, shifts, divisions, subscripts, struct, vector and __int128 operands with up to 12
+// operands waiting to their left (#5852); at every tile target too.
+// elvis_wide.c has GNU `a ?: b` with an __int128, long double, __float128 or complex `a` (#6111).
+// static_int128.c has static initializers with a 128-bit operand or object (#6011).
+// ternary_wide.c has `c ? a : b` with an __int128 arm and one of every other kind of arithmetic type (#6181).
+// init_addr.c covers the ordinary static object/array/member address-constant slice of #5578 with real objects:
+// &, *, [], ., ->, pointer casts and parentheses in combinations, parenthesized element addresses, commutative
+// subscripts, cast null-free member chains and static-local forms, all compared with the runtime object addresses.
+// decl_list.c covers #5609: every declarator in a mixed file-scope comma-separated list keeps its own function or
+// object type and initializer, including arrays of function pointers and pointers to arrays.
+// decl_phrase.c covers #5928: prototypes, typedefs, `extern` objects and inline functions with types, pointers,
+// qualifiers, tags and attribute lists in every place in front of and behind the name, their types by _Generic and
+// their calls; also checked at every tile target.
+// type_quals.c covers #5959: `const` and `volatile` at every level of a pointer, and `signed char` and `long long` behind
+// one, as _Generic sees them in declarations at every scope, parameters, members, typedefs, calls and expressions, and
+// #6008: `restrict` there, and the qualifiers of a function type's parameters and result; also checked at every tile target.
+// func_name.c covers the ordinary __func__, __FUNCTION__ and __PRETTY_FUNCTION__ name, const array type
+// (`sizeof`, `_Alignof`, `_Generic`, `__typeof__`) and static-initializer semantics of #5561, including
+// conditional address initializers, using defined non-crashing checks only.
+// atomic_layout.c covers the compile-time `_Atomic` slice of #5570: `_Atomic T`, `T _Atomic` and `_Atomic(T)` in
+// file-scope/static/local/typedef/parameter/struct-member/array/pointer forms, type names (`sizeof`/`_Alignof`) and
+// the <stdatomic.h> typedefs have clang's x86-64 atomic size and alignment. atomic_rmw.c covers the ordinary `_Atomic`
+// read-modify-write slice: `++`, `--` and compound assignment on integer, float and double objects in all declaration
+// forms, members, array elements, pointer dereferences and shared globals across four pthreads, floating operands on
+// integer objects, seq_cst stores, and a store-buffering litmus test that plain stores fail. atomic_paths.c reaches an
+// `_Atomic` scalar of each kind by eleven kinds of expression and in inlined functions; wf_opt_atomic reads the locks from its
+// object (#6229). atomic_objects.c has pointers, __int128, long double, __float128, complex numbers, structs of 1 to 40 bytes and
+// unions behind _Atomic (#5754), reached the same ways, with every byte of each object printed, padding included, updates in four
+// threads and objects at the end of a page; the instructions and libatomic's functions are read from its object as well.
+// atomic_members.c reads members behind atomic pointers of 320 structs before and after the tables of structs and members grow.
+// extra/atomic_exact_main.c has C17's results for atomic_exact.c, where clang 23's aren't. compare_exchange.c has __atomic_compare_exchange_n at every width, which writes `*expected` only when it
+// fails (#6259), with operands, arguments and stepped variables that wait for its value.
+// volatile_unused.c has volatile objects whose value nobody uses, in 133 functions (#6230): its main closes the objects' pages and prints every
+// access of each function in order.
+// narrow_call_callee.c and narrow_call_caller.c are the two sides of calls with _Bool, char and short parameters and
+// results (#5557, #5669): the caller extends each such argument to 32 bits by the parameter's type and each such result
+// from al or ax, direct, variadic and through pointers, in registers and on the stack. Each file is built by wavefront,
+// clang -O0 and -O2 and gcc -O0 and -O2, and all 25 pairings, linked with clang's narrow_call_main.c, must print the
+// same values; both files are checked at every tile target too.
+// Packed enums (#6691) and a struct of them cross in both directions as well.
+// vector_cast.c covers casts between a vector and an integer of its size (#6038), in both directions and with every
+// kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
+// double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
+// which clang refuses in C.
+// local_vector_size.c has typedefs in functions beside others that are vectors.
+// vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
+// union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
+// covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too, and literal_init.c
+// static objects of every kind (#6664). What clang refuses of these is refused below. array_static.c has the static arrays that a
+// literal or an earlier declaration sizes, and those of complex numbers; empty_init.c has `{}` for a scalar inside an object, also
+// behind an earlier value (#6388).
+// vector_mul.c covers ordinary integer GCC/clang vector multiplication (#5573): signed and unsigned byte, short,
+// int, long and long long lanes at 8, 16, 32 and 64 bytes, vector by vector, vector by scalar on both sides,
+// compound assignment and nested expressions.
+// vector_div.c covers ordinary float and double GCC/clang vector division (#5573): 8, 16, 32 and 64-byte
+// vectors, vector by vector, vector by scalar on both sides, compound assignment and nested expressions; 8-byte
+// divides also check MXCSR so absent lanes cannot raise FE_INVALID.
+// vector_divmod.c covers ordinary integer GCC/clang vector division and remainder (#5573): signed and unsigned
+// byte, short, int, long, long long lanes at 8, 16, 32 and 64 bytes, vector by vector, scalar on both sides,
+// compound assignment and nested expressions, with defined-behavior inputs (nonzero divisors, no signed min/-1).
+// vector_arith.c covers the rest of the supported ordinary vector arithmetic slice (#5573): integer + - * / % & | ^,
+// scalar and per-lane shifts, unary - and ~, comparisons, compound assignments and scalar broadcasts at 8, 16, 32 and
+// 64 bytes; float and double + - * /, unary minus, all comparisons (including signed zero, infinity and NaN) and
+// comparison result types and composition at 4, 8, 16, 32 and 64 bytes, with defined operands (signed arithmetic in
+// range, nonzero divisors, shift counts below the lane width).
+// baseline_isa.c covers what baseline x86-64 has no instruction for (#5981): 32-bit lane multiplication, 64-bit lane
+// comparisons over every pair of 64 edge values, population counts beside live registers, and floor and ceil of edge
+// values in every rounding mode, which its harness sets, so the units link with -lm.
+// float128.c checks IEEE binary128 (__float128, #5600) through libgcc's soft-float routines: q/Q literals, arithmetic,
+// NaN-exact comparisons, truth, conversions to and from every integer width, __int128, float, double and long double,
+// compound assignment, ++/--, file-scope, static and local initializers folded in binary128, _Generic, pointers, XMM
+// arguments and results (also on the stack and through va_arg), struct { __float128 } by value and calls to and from
+// the clang-built harness; at every tile target too. float128_gnu.c, compiled by wavefront and by gcc, checks the
+// spellings clang lacks (_Float128, the f128/F128 suffix), pasted and stringized binary128 tokens and conversions
+// between __float128 and the complex types; mixing __float128 with complex arithmetic, a binary128 imaginary constant
+// and _Complex __float128 must fail with a diagnostic and no object, in functions and static initializers alike.
+// unwind.c (#5615) is compiled with the C++ harness unwind_main.cpp: a throw through its ordinary C frames must
+// unwind to the caller's handler, and backtrace() from a callback must walk through the wavefront frames.
+// returns_twice.c (#6090) has values that only a second return needs, for a function that its declaration alone says returns twice.
+// request_align.c (#5571) checks `_Alignas` and `aligned` on members, typedefs, globals, static, thread-local and
+// automatic objects against clang; unwind.c's uw_aligned throws and walks through a frame realigned for its local.
+// Its support boundary is pinned too: each refusal (a request above 4096 or not a power of two, an over-aligned local
+// in a variadic function or beside over 96 bytes of stack arguments) fails with its diagnostic and no object, and
+// the largest supported cases run as clang's.
+// paren_declarators.c (#5835, #5836): parenthesized declarators of members, locals and typedefs, and sizeof of a
+// compound literal.
+// complex.c (#5562) covers float, double and long double _Complex: SysV argument and return classes (long double
+// _Complex returns in st(0) and st(1)), imaginary constants, GNU __real__/__imag__ (parts as lvalues and rvalues,
+// real operands and their +0 imaginary parts, static folding and integer constant expressions), + - * / with complex
+// and real operands (two complex operands multiply and divide through libgcc's __mul?c3/__div?c3 as clang -O0 does,
+// Annex G infinities included), == and !=, unary operators, conversions, conditions, compound assignment and static,
+// automatic and braced initializers. __STDC_NO_COMPLEX__ stays undefined; integer imaginary constants (including in
+// unevaluated sizeof/_Alignof/_Generic/__typeof__ operands), _Complex or GNU __complex__/__complex with an integer
+// type, imaginary constants in #if and __real__/__imag__ of pointers or aggregates are refused with a diagnostic and
+// no object, while dormant macro bodies, skipped groups and stringized and unused macro arguments compile.
+// predefines.c (#5611) checks the ordinary floating-point DECIMAL_DIG predefines, the long-double
+// __LDBL_*/__DECIMAL_DIG__/__SIZEOF_FLOAT128__ and <float.h> LDBL_* values, types and spellings, the x86-64 target,
+// atomic, integer-width and common supported predefines against clang's values, and the check below keeps the
+// unsupported capability macros (redefine_extname, asm flag outputs/DWARF CFI, #embed, segment asm) absent.
+// inline_linkage_a/b/c/d.c and inline_linkage.h are ordinary C99 multi-TU fixtures (#5605): a pure `inline` definition
+// has no external definition and calls the external one, while `extern inline` and plain file-scope declarations make
+// the definition external. They check bindings against clang, both ordinary and `--wf-opt -O2` cold/batch objects,
+// batch order and headers on demand and in full, every tile target, cross-linkings, and that linking without an external
+// definition fails like clang.
+// always_linkage_a/b.c and always_linkage.h are the same with always_inline (#6080): every direct call has the body of its
+// own unit, an address is the external definition's, a declaration behind the calls makes one, and a function that nobody
+// defines needs none. Objects of clang, buster-cc and buster-opt -O2 are linked in every pairing.
+// attr_cleanup.c (#5572) runs cleanup(fn) on every way out of a scope (closing brace, return of each value class,
+// break, continue, goto both ways, switch, do-while) and attr_init.c checks constructor/destructor priorities,
+// section(...) objects walked through __start_/__stop_, integer mode(...) typedefs and an ifunc; both at every tile
+// target too.
+// attr_place.c (#6176) has attributes behind a declarator's `*`, in its parentheses and in front of later declarators, own_align.c
+// (#6063) `_Alignof` of objects and members with an alignment of their own.
+// auto_type.c covers GNU __auto_type (#5576): objects at file scope, in blocks and in for-init clauses take their
+// initializer's type after lvalue, array and function conversions, statement-expression initializers and the
+// temporaries of a type-generic MAX macro and block-local arrays in a statement expression's last expression
+// included, at every tile target too. A declaration without a name and an
+// initializer, a braced, void or bit-field initializer, or a pointer declarator is refused with a diagnostic and no
+// object.
+// limits.c (#5607) has C17 5.2.4.1's limits: 127 parameters and arguments of ten types between our code and clang's, in a prototype,
+// an old-style definition and `...`, a macro with 127 parameters, 63 struct definitions inside one another, and 12 pointers, arrays
+// and functions in a declarator. wf_vl_limits has the last sizes that are taken and the first that aren't.
+static const WfVlUnit wf_vl_units[] = {
+    { "always_inline", true },
+    { "always_inline_c99", true },
+    { "always_inline_needed", true },
+    { "always_inline_paren", true },
+    { "always_inline_scope", true },
+    { "addr_const", false },
+    { "agg_copy", true },
+    { "anon_member", false },
+    { "array_literal", true },
+    { "array_static", true },
+    { "array_param", true },
+    { "array_typedef_ptr", false },
+    { "asm_atomics", true },
+    { "asm_lea", true },
+    { "asm_multi", true },
+    { "assign_operand", true },
+    { "attr_cleanup", true },
+    { "attr_front", true },
+    { "attr_init", true },
+    { "attr_place", true },
+    { "atomic_128", true },
+    { "atomic_family", true },
+    { "sync_builtins", true },
+    { "atomic_layout", true },
+    { "atomic_members", true },
+    { "atomic_builtin_args", false },
+    { "atomic_objects", true },
+    { "atomic_paths", false },
+    { "atomic_rmw", false },
+    { "compare_exchange", false },
+    { "stdatomic_c11", true },
+    { "auto_type", true },
+    { "baseline_isa", true },
+    { "bitfield_bounds", true },
+    { "block_extern", true },
+    { "bitfield_neighbours", true },
+    { "bitfield_cond", true },
+    { "bitfield_promote", true },
+    { "bool_conversion", false },
+    { "builtins", false },
+    { "builtin_convert", true },
+    { "overflow", true },
+    { "one_reader", true },
+    { "own_align", true },
+    { "builtin_types", true },
+    { "later_types", true },
+    { "library_builtins", true },
+    { "brace_depth", true },
+    { "enum_scope", true },
+    { "enum_type", true },
+    { "call_abi", true },
+    { "call_conversion", true },
+    { "callee_save", true },
+    { "case_conditional", true },
+    { "case_range", false },
+    { "comma_inside", true },
+    { "complex", true },
+    { "complex_fold", true },
+    { "const_arith", true },
+    { "const_fold", true },
+    { "const_ptr", true },
+    { "const_ptr_addr", true },
+    { "const_contexts", true },
+    { "const_values", true },
+    { "char_const", true },
+    { "char_const_crlf", true },
+    { "char_residual", true },
+    { "cl_elide", true },
+    { "compact_encode", true },
+    { "compound_wide", false },
+    { "cond", false },
+    { "dead_code", true },
+    { "decl_list", true },
+    { "decl_phrase", true },
+    { "counter_args", true },
+    { "counter_if", true },
+    { "def_burst", true },
+    { "def_burst_crlf", true },
+    { "declarator_types", true },
+    { "declared_scope", false },
+    { "deep_operand", true },
+    { "deep_pointers", true },
+    { "deferred_asm_asc", true },
+    { "deferred_asm_desc", false },
+    { "dense", true },
+    { "digraph", true },
+    { "directive_name", true },
+    { "directive_text", true },
+    { "edge_borrow", false },
+    { "fenv_compare", true },
+    { "elide", true },
+    { "elvis_wide", false },
+    { "empty_asm", true },
+    { "esc_range", false },
+    { "expr_depth", true },
+    { "expr_type", true },
+    { "expr_types", true },
+    { "float128", true },
+    { "float_init", true },
+    { "float_once", true },
+    { "fn_declarators", true },
+    { "fn_designator", true },
+    { "fn_typedef", true },
+    { "fnptr_result", true },
+    { "half_float_fn_type", false },
+    { "fn_typedef_decl", true },
+    { "fold64", true },
+    { "fold_reloc", true },
+    { "for_scope", true },
+    { "func_name", true },
+    { "function_name_sum", true },
+    { "function_step", true },
+    { "function_truth", true },
+    { "generic_arms", true },
+    { "generic_const", true },
+    { "gnu_field_designator", false },
+    { "gnu_asm", true },
+    { "homes_start", false },
+    { "hide_chain", true },
+    { "high_fn_arg", false },
+    { "holes", false },
+    { "i128_array", true },
+    { "if_depth", false },
+    { "index_first", true },
+    { "init_addr", true },
+    { "empty_init", true },
+    { "open_array_len", true },
+    { "init_again", true },
+    { "init_arith", true },
+    { "init_none", true },
+    { "init_outer", true },
+    { "init_places", true },
+    { "init_range_struct", true },
+    { "init_string", true },
+    { "init_str_reuse", true },
+    { "init_walk", true },
+    { "kr_call", true },
+    { "label_table", true },
+    { "label_diff", true },
+    { "late_type", true },
+    { "lazy_member", true },
+    { "limits", true },
+    { "limits_held", true },
+    { "line", true },
+    { "line_marker", true },
+    { "literal_init", true },
+    { "lit_prefix", true },
+    { "list_commas", true },
+    { "literals", false },
+    { "local_init", true },
+    { "local_sizeof", true },
+    { "local_vector_size", true },
+    { "loop_return", true },
+    { "long_double", true },
+    { "long_double_conv", true },
+    { "long_string", false },
+    { "long_tokens", true },
+    { "macro_nest", true },
+    { "memb_sat", false },
+    { "nan_fold", true },
+    { "narrow_cast", true },
+    { "nested_regs", true },
+    { "numeric_literals", true },
+    { "offsetof_index", true },
+    { "omitted_init", true },
+    { "overloadable", true },
+    { "packed_bitfield", false },
+    { "paren_depth", true },
+    { "paren_str", true },
+    { "pointee_addr", true },
+    { "pp_called_results", true },
+    { "pp_grow", true },
+    { "pp_late", true },
+    { "pp_made_names", true },
+    { "pp_open_call", true },
+    { "pp_order", true },
+    { "pp_read_again", true },
+    { "pp_replaced", true },
+    { "pp_runs", true },
+    { "pp_spill", false },
+    { "pp_tmpl", true },
+    { "pragma_in_body", true },
+    { "pragma_op", true },
+    { "pragma_pack_body", false },
+    { "predefines", false },
+    { "prefetch", false },
+    { "prototypes", true },
+    { "prototypes_gnu", true },
+    { "builtin_args", false },
+    { "paren_declarators", false },
+    { "record_layout", true },
+    { "redeclare", true },
+    { "list_names", true },
+    { "read_again", true },
+    { "hidden_scopes", true },
+    { "request_align", false },
+    { "returns_twice", true },
+    { "return_bounds", false },
+    { "return_expressions", false },
+    { "scalar_excess", true },
+    { "block_linkage", true },
+    { "scopes", true },
+    { "sizeof_operand", true },
+    { "spell_batch", true },
+    { "splice_skip", true },
+    { "splice_skip_crlf", true },
+    { "splice_skip_blank", true },
+    { "open_array", true },
+    { "open_array_types", true },
+    { "open_string", true },
+    { "open_string_crlf", true },
+    { "open_string_blank", true },
+    { "dollar_names", true },
+    { "condition_groups", true },
+    { "operand_blanks", true },
+    { "pp_number", true },
+    { "splice_comment", true },
+    { "splice_comment_crlf", true },
+    { "splice_comment_blank", true },
+    { "splice_digraph", true },
+    { "splice_digraph_crlf", true },
+    { "splice_digraph_blank", true },
+    { "splice_escape", true },
+    { "splice_escape_crlf", true },
+    { "splice_escape_blank", true },
+    { "splice_stringize", true },
+    { "splice_stringize_crlf", true },
+    { "splice_stringize_blank", true },
+    { "hash_line", true },
+    { "hash_line_crlf", true },
+    { "hash_line_blank", true },
+    { "members", true },
+    { "specifiers", true },
+    { "splice_token", true },
+    { "splice_token_crlf", true },
+    { "splice_token_blank", true },
+    { "static_int128", false },
+    { "static_linkage", true },
+    { "static_lit", true },
+    { "stmt_expr_goto", true },
+    { "stmt_expr_jump", true },
+    { "stmt_expr_live", true },
+    { "stmt_expr_return", true },
+    { "stmt_expr_value", true },
+    { "param_align", true },
+    { "str_address", true },
+    { "str_char", false },
+    { "str_int", false },
+    { "str_lit", false },
+    { "str_prefix", false },
+    { "str_subscript", true },
+    { "stray", true },
+    { "stream_depth", true },
+    { "stream_self", true },
+    { "string_value", true },
+    { "stringize_escape", true },
+    { "switch_i128", true },
+    { "switch_table", true },
+    { "syscalls", true },
+    { "t1l_pp", true },
+    { "tag_scope", true },
+    { "tgmath_ctrl", true },
+    { "ternary_wide", false },
+    { "tiles", true },
+    { "tls_addr", true },
+    { "tls_label", true },
+    { "transparent_union", true },
+    { "two_phase", true },
+    { "type_quals", true },
+    { "union_cast", true },
+    { "types", true },
+    { "ucn", false },
+    { "uint_fold", false },
+    { "unity", true },
+    { "unity_grow", false },
+    { "va_opt", true },
+    { "value_type", true },
+    { "vector_arith", true },
+    { "vector_cast", true },
+    { "vector_init", true },
+    { "vector_div", true },
+    { "vector_divmod", true },
+    { "vector_mul", true },
+    { "x86_builtins", true },
+    { "wide", false },
+    { "zero_fill", true },
+    { "aligned_compound", true },
+    { "vla_align", true },
+    { "vla_scope", true },
+    { "vla_types", true },
+    { "volatile_unused", true },
+};

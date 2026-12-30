@@ -1,0 +1,470 @@
+@@@@ def:wf_emit_call_full_cold
+
+BUSTER_WF_COLD_OZ
+static WfVal wf_emit_call_full_cold(
+    WfEngine* eng, uint32_t fn_id, uint32_t lparen_pos, uint32_t rparen_pos,
+    uint8_t dst_reg, uint32_t outer_live, WfVal indirect_callee, bool is_indirect)
+{
+    WfVal result = 0u;
+    bool done = false;
+    const WfTile* const tile = eng->tile;
+    uint32_t cuts[BUSTER_WF_MAX_PARAMS + 1u];
+    cuts[0] = lparen_pos;
+    uint32_t nargs = 0u;
+    const uint32_t astart = lparen_pos + 1u;
+    WfBind fb = !is_indirect ? eng->binds[fn_id] : 0u;
+    if (BUSTER_UNLIKELY(!is_indirect && fn_id != 0u && wf_bind_sym_kind(fb) == WF_SYM_NONE))
+    {
+        const WfNamedBuiltinRow* const row = wf_named_builtin_find_cold(eng, fn_id);
+        done = row != NULL && wf_eval_named_builtin_cold(eng, row, lparen_pos, rparen_pos, dst_reg, outer_live, &result);
+        if (!done)
+        {
+            const WfAtomicBuiltin* const ab = wf_atomic_builtin_of(eng, fn_id);
+            done = ab != NULL && wf_eval_named_atomic_cold(eng, ab, lparen_pos, rparen_pos, dst_reg, outer_live, &result);
+            if (!done)
+            {
+                const WfSyncBuiltin* const sb = wf_sync_builtin_of(eng, fn_id);
+                if (sb != NULL)
+                {
+                    result = wf_eval_sync_builtin_cold(eng, sb, lparen_pos, rparen_pos, dst_reg, outer_live);
+                    done = true;
+                }
+            }
+            if (!done)
+            {
+                const WfC11AtomicBuiltin* const cb = wf_c11_atomic_of(eng, fn_id);
+                if (cb != NULL)
+                {
+                    result = wf_eval_c11_atomic_cold(eng, cb, lparen_pos, rparen_pos, dst_reg, outer_live);
+                    done = true;
+                }
+            }
+        }
+    }
+    if (!done && astart < rparen_pos)
+    {
+        nargs = wf_call_cuts(eng, lparen_pos, rparen_pos, cuts);
+    }
+
+    if (!done)
+    {
+        if (BUSTER_UNLIKELY(!is_indirect && fn_id != 0u && eng->fn_proto_idx[fn_id] != 0u))
+        {
+            wf_materialize_fn_proto_cold(eng, fn_id);
+            fb = eng->binds[fn_id];
+        }
+        if (!is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC)
+        {
+            wf_call_count_check_cold(eng, fb, nargs);
+        }
+        const uint32_t cal_ty = is_indirect ? wf_val_type(indirect_callee) : 0u;
+        if (BUSTER_UNLIKELY(is_indirect && (cal_ty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_fn_type(cal_ty) && wf_checks_on(eng)))
+        {
+            wf_fail_cold(eng, "called object is not a function or function pointer");
+        }
+        uint32_t sig_idx = !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC ? wf_bind_fn_sig(fb) : 0u;
+        const bool plain_sig = !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC && wf_bind_fn_has_plain_sig(fb);
+        const uint32_t plain_off = plain_sig ? wf_bind_fn_plain_off(fb) : 0u;
+        const uint32_t plain_np = plain_sig ? wf_bind_fn_plain_nparams(fb) : 0u;
+        uint32_t fn_ret_ty = 0u;
+        const bool fn_ret_ok = is_indirect && wf_ty_fnptr_desc_get(eng, cal_ty, &fn_ret_ty);
+        if (fn_ret_ok)
+        {
+            const uint32_t did = wf_ty_fnptr_desc_id(cal_ty);
+            sig_idx = eng->arr_info[did].elem_stride;
+        }
+        const WfFnSig* const sig = (sig_idx != 0u && sig_idx <= eng->fn_sig_count) ? &eng->fn_sigs[sig_idx] : NULL;
+        const uint32_t rty = is_indirect
+                                 ? (fn_ret_ok
+                                        ? fn_ret_ty
+                                        : ((cal_ty & BUSTER_WF_TY_PTR_MASK) != 0u
+                                               ? wf_ty_deref(cal_ty & ~BUSTER_WF_TY_VOID)
+                                               : wf_ty_scalar(2u, false)))
+                                 : (wf_bind_sym_kind(fb) == WF_SYM_FUNC ? wf_val_type(fb) : wf_ty_scalar(2u, false));
+        const bool ret_is_ld = wf_ty_is_ldouble(rty);
+        const bool ret_is_struct = ((rty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) || wf_ty_is_i128(rty) || ret_is_ld;
+        uint32_t ret_cls = 0u;
+        uint32_t ret_st_sz = 0u;
+        if (ret_is_struct)
+        {
+            const uint8_t call_target_bits = is_indirect ? eng->cur_fn_target_bits : wf_fn_target_of(eng, fn_id);
+            if (call_target_bits == 0u && !is_indirect && sig != NULL && !ret_is_ld && !wf_ty_is_i128(rty) && sig->ret_plan != 0u)
+            {
+                ret_cls = (uint32_t)(sig->ret_plan & 15u);
+                ret_st_sz = (uint32_t)(sig->ret_plan >> 4);
+            }
+            else
+            {
+                ret_st_sz = wf_type_byte_size(eng, rty);
+                ret_cls = wf_sysv_ret_class(eng, rty, call_target_bits);
+            }
+        }
+        const bool ret_is_x87 = ret_is_struct && (ret_cls == WF_SYSV_X87 || ret_cls == WF_SYSV_X87_PAIR);
+        const bool use_sret = ret_is_struct && ret_cls == WF_SYSV_MEMORY;
+
+        // A result in memory that asks for more than 16 bytes has an address known only at the call, in dst_reg after it.
+        const uint32_t ret_align = use_sret ? wf_type_align(eng, rty) : 0u;
+        const bool ret_in_reg = !ret_is_struct || ret_align > 16u;
+
+        int32_t ret_slot = 0;
+        if (ret_is_struct)
+        {
+            eng->fn_next_slot = (eng->fn_next_slot - 15) & ~15;
+            (void)wf_frame_sub(eng, (ret_st_sz > 0u ? ((ret_st_sz + 15u) & ~15u) : 16u) + (ret_align > 16u ? ret_align - 16u : 0u));
+            ret_slot = eng->fn_next_slot;
+        }
+
+        const uint32_t save_mask = ret_in_reg ? (outer_live & ~(UINT32_C(1) << dst_reg)) : outer_live;
+        if (save_mask != 0u)
+        {
+            wf_call_save_regs_cold(eng, save_mask);
+        }
+
+        // Reuse stack slot or callee-saved reg directly for indirect callee; only spill scratch/memory callees.
+        int32_t fn_ptr_slot = 0;
+        uint8_t fn_ptr_reg = 0xffu;
+        if (is_indirect)
+        {
+            const uint8_t cr = wf_val_reg(indirect_callee);
+            if ((indirect_callee & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u &&
+                (cr == WF_REG_RBX || cr >= WF_REG_R12))
+            {
+                fn_ptr_reg = cr;
+            }
+            else if (wf_val_is_stack(indirect_callee) && (indirect_callee & BUSTER_WF_VAL_LVAL) != 0u &&
+                     (cal_ty & BUSTER_WF_TY_ARRAY) == 0u && wf_ty_size_log2(cal_ty) == 3u)
+            {
+                fn_ptr_slot = wf_val_disp(indirect_callee);
+            }
+            else
+            {
+                eng->fn_next_slot -= 8;
+                fn_ptr_slot = eng->fn_next_slot;
+                wf_emit_load_warm(eng, indirect_callee, WF_REG_RAX);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, fn_ptr_slot));
+            }
+        }
+
+        static const uint8_t gp_regs[6] = {
+            WF_REG_RDI,
+            WF_REG_RSI,
+            WF_REG_RDX,
+            WF_REG_RCX,
+            WF_REG_R8,
+            WF_REG_R9,
+        };
+        const uint8_t* const kinds = tile->kind;
+        const uint32_t* const datas = tile->data;
+        const WfBind* const binds = eng->binds;
+        const bool known_nonvar_gp = (sig == NULL && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC);
+        uint32_t n_gp = use_sret ? 1u : 0u;
+        uint32_t n_fp = 0u;
+        uint32_t stack_qwords = 0u;
+        uint32_t stack_align = 16u;
+        int32_t arg_slots[BUSTER_WF_MAX_PARAMS];
+        WfVal arg_leaf[BUSTER_WF_MAX_PARAMS];
+        uint32_t arg_tys[BUSTER_WF_MAX_PARAMS];
+        uint32_t arg_szs[BUSTER_WF_MAX_PARAMS];
+        uint8_t arg_cls[BUSTER_WF_MAX_PARAMS]; // 0=GP1 slot, 1=SysV reg struct, 2=XMM slot, 3=STACK, 4=leaf GP, 5=leaf GP w64, 6=leaf STR, 7=empty
+        uint32_t arg_loc[BUSTER_WF_MAX_PARAMS]; // the register, or on the stack the offset in eightbytes
+        uint8_t arg_st_cls[BUSTER_WF_MAX_PARAMS];
+        for (uint32_t a = 0u; a < nargs; a += 1u)
+        {
+            if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 128u)))
+            {
+                wf_flush_mops_cold(eng);
+            }
+            const uint32_t as = cuts[a] + 1u;
+            const uint32_t ae = cuts[a + 1u];
+            const bool single_tok = (ae == as + 1u);
+            const uint8_t k0 = single_tok ? kinds[as] : 0u;
+            const bool has_param_ty = (sig != NULL && a < sig->nparams) || (plain_sig && a < plain_np);
+            const uint32_t pword = (sig != NULL && a < sig->nparams)
+                                       ? wf_fn_sig_param_word(eng, sig, a)
+                                       : ((plain_sig && a < plain_np) ? eng->fn_sig_ext_words[plain_off + a] : 0u);
+            const uint32_t pty = has_param_ty ? wf_param_word_type(eng, pword) : 0u;
+            const bool pty_plain_gp =
+                !has_param_ty ||
+                (((pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_FLOAT | BUSTER_WF_TY_I128 | BUSTER_WF_TY_ARRAY)) == 0u) &&
+                 !wf_ty_is_ldouble(pty) && !wf_ty_is_bool(pty) && wf_ty_size_log2(pty) >= 2u);
+
+            // Unified single-token leaf check: zero-spill deferred GP/imm/str leaves + single binds[] lookup for struct/FP leaves!
+            WfVal av = 0u;
+            bool is_leaf_ident = false;
+            bool have_av = false;
+            if (BUSTER_LIKELY(single_tok))
+            {
+                if (k0 == WF_TOK_IDENT)
+                {
+                    const WfVal lv = binds[datas[as]];
+                    if (wf_bind_is_fast(lv))
+                    {
+                        const uint32_t raw_ty = wf_val_type(lv);
+                        const uint32_t rm = (raw_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
+                        if (n_gp < 6u && pty_plain_gp && (raw_ty & rm) == 0u)
+                        {
+                            const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u && wf_ty_size_log2(raw_ty) < 3u;
+                            arg_leaf[a] = lv;
+                            arg_cls[a] = w64 ? 5u : 4u;
+                            arg_loc[a] = n_gp++;
+                            continue;
+                        }
+                        av = BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) ? wf_emit_atomic_read_cold(eng, lv) : lv;
+                        is_leaf_ident = true;
+                        have_av = true;
+                    }
+                }
+                else if (k0 == WF_TOK_INT)
+                {
+                    if (n_gp < 6u && pty_plain_gp)
+                    {
+                        const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u;
+                        arg_leaf[a] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
+                        arg_cls[a] = w64 ? 5u : 4u;
+                        arg_loc[a] = n_gp++;
+                        continue;
+                    }
+                    av = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
+                    have_av = true;
+                }
+                else if (k0 == WF_TOK_STR && n_gp < 6u && pty_plain_gp)
+                {
+                    arg_cls[a] = 6u;
+                    arg_loc[a] = n_gp++;
+                    continue;
+                }
+            }
+            if (!have_av)
+            {
+                av = wf_lower_expr_slice(eng, as, ae, WF_REG_RAX);
+            }
+            uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
+            // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
+            // A computed value of the parameter's own narrow type is converted too: the caller owns the extension to
+            // 32 bits (#5557), and the register of such a value is not always extended (an assignment's value).
+            if ((has_param_ty && (pty != aty || (wf_ty_is_narrow_int(pty) && (av & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) == 0u))) ||
+                (!has_param_ty && BUSTER_UNLIKELY(wf_ty_is_float(aty) || wf_ty_is_ldouble(aty) ||
+                                                  ((aty & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID))))
+            {
+                const WfType param_full = has_param_ty ? wf_param_word_full(eng, pword) : (WfType){ 0u, 0u };
+                av = wf_call_full_cast_arg_cold(eng, av, aty, has_param_ty, pty, param_full, known_nonvar_gp, &aty);
+            }
+
+            const bool is_ld = wf_ty_is_ldouble(aty);
+            const bool is_st = ((aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT) || wf_ty_is_i128(aty) || is_ld;
+            uint32_t* arg_n_fp = &n_fp;
+#if BUSTER_WF_OPT
+            // A variadic function's unnamed argument never goes in a ymm or zmm register: no vector register is left for it.
+            // An old-style function's signature is variadic too, but has no parameters.
+            uint32_t no_fp_left = 8u;
+            if (is_st && !has_param_ty && sig != NULL && sig->nparams != 0u && wf_fn_sig_is_variadic(sig) && wf_sysv_is_wide(wf_sysv_struct_class(eng, aty)))
+            {
+                arg_n_fp = &no_fp_left;
+            }
+#endif
+            if (is_st)
+            {
+                wf_call_full_struct_arg_cold(eng, av, aty, is_leaf_ident || a + 1u == nargs, a,
+                                             &n_gp, arg_n_fp, &stack_qwords, &stack_align, arg_slots, arg_tys, arg_szs, arg_cls, arg_loc, arg_st_cls);
+            }
+            else
+            {
+                wf_emit_load_warm(eng, av, WF_REG_RAX);
+                eng->fn_next_slot -= 8;
+                const int32_t slot = eng->fn_next_slot;
+                arg_slots[a] = slot;
+                wf_em_d(eng, WF_MOP_STORE_DISP | (3u << 6), WF_REG_RAX, WF_REG_RBP, slot);
+                if (BUSTER_UNLIKELY(wf_ty_is_float(aty)))
+                {
+                    arg_tys[a] = aty;
+                    if (n_fp < 8u)
+                    {
+                        arg_cls[a] = 2u;
+                        arg_loc[a] = n_fp++;
+                    }
+                    else
+                    {
+                        arg_cls[a] = 3u;
+                        arg_loc[a] = stack_qwords;
+                        stack_qwords += 1u;
+                    }
+                }
+                else if (BUSTER_LIKELY(n_gp < 6u))
+                {
+                    arg_cls[a] = 0u;
+                    arg_loc[a] = n_gp++;
+                }
+                else
+                {
+                    arg_tys[a] = aty;
+                    arg_cls[a] = 3u;
+                    arg_loc[a] = stack_qwords;
+                    stack_qwords += 1u;
+                }
+            }
+        }
+
+        // Reserve the outgoing stack argument area, aligned to 16 or its most aligned argument, if any stack args exist!
+        int32_t rsp_slot = 0;
+        const uint32_t stack_bytes = ((stack_qwords * 8u) + 15u) & ~15u;
+#if BUSTER_WF_ENABLE_TRACE
+        if (BUSTER_UNLIKELY(eng->trace_on != 0u))
+        {
+            const uint8_t cf = (uint8_t)(2u | (nargs > 6u || use_sret || n_fp > 0u ? 1u : 0u) | (is_indirect ? 4u : 0u) | (use_sret ? 8u : 0u));
+            wf_rec_event_cold(eng, WF_REV_CALL, WF_TOK_LPAREN, rty, 0u, 0u, cf, lparen_pos, nargs);
+            if (eng->census != NULL)
+            {
+                uint32_t starts[BUSTER_WF_MAX_PARAMS];
+                for (uint32_t a = 0u; a < nargs; a += 1u)
+                {
+                    starts[a] = cuts[a] + 1u;
+                }
+                wf_census_call_args_cold(eng, starts, cuts + 1u, nargs);
+            }
+        }
+#endif
+        if (BUSTER_UNLIKELY(stack_bytes != 0u))
+        {
+            rsp_slot = wf_call_emit_stack_args_cold(eng, nargs, stack_bytes, stack_align, arg_cls, arg_loc, arg_tys, arg_szs, arg_slots);
+        }
+        if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 256u)))
+        {
+            wf_flush_mops_cold(eng);
+        }
+
+        // Load GP & XMM argument registers (ordered branches eliminate indirect jump table mispredicts):
+        if (BUSTER_UNLIKELY(ret_align > 16u))
+        {
+            wf_call_align_ret_cold(eng, ret_slot, ret_align);
+        }
+        else if (use_sret)
+        {
+            wf_em_d(eng, WF_MOP_LEA_DISP | (3u << 6), WF_REG_RDI, WF_REG_RBP, ret_slot);
+        }
+        for (uint32_t a = 0u; a < nargs; a += 1u)
+        {
+            const uint8_t cls = arg_cls[a];
+            if (cls >= 4u && cls <= 6u)
+            {
+                const uint8_t areg = gp_regs[arg_loc[a]];
+                if (BUSTER_UNLIKELY(cls == 6u))
+                {
+                    wf_emit_str_lit_warm(eng, cuts[a] + 1u, areg);
+                }
+                else
+                {
+                    const WfVal lv = arg_leaf[a];
+                    if (cls == 5u && wf_val_is_imm(lv) && (wf_val_type(lv) & BUSTER_WF_TY_UNSIGNED) == 0u)
+                    {
+                        wf_em_d(eng, WF_MOP_MOV_RI32 | (3u << 6), areg, 0u, wf_val_disp(lv));
+                    }
+                    else
+                    {
+                        wf_load_widen_warm(eng, lv, areg, cls == 5u);
+                    }
+                }
+            }
+            else if (cls == 0u)
+            {
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), gp_regs[arg_loc[a]], WF_REG_RBP, arg_slots[a]);
+            }
+            else if (cls == 1u)
+            {
+                wf_emit_sysv_struct_arg_load_warm(eng, arg_st_cls[a], arg_szs[a], arg_loc[a] & 7u, arg_loc[a] >> 4, arg_slots[a]);
+            }
+            else if (cls == 2u)
+            {
+                wf_emit_xmm_mem_cold(eng, false, wf_ty_is_f64(arg_tys[a]), (uint8_t)arg_loc[a], WF_REG_RBP, arg_slots[a]);
+            }
+        }
+
+        // Set al = n_fp for SysV variadic / unknown-sig / indirect / FP calls; omit for known non-variadic GP calls.
+        if (is_indirect || sig == NULL || wf_fn_sig_is_variadic(sig) || n_fp != 0u)
+        {
+            wf_em_d(eng, WF_MOP_MOV_RI32 | (2u << 6), WF_REG_RAX, 0u, (int32_t)n_fp);
+        }
+
+        if (is_indirect)
+        {
+            if (fn_ptr_reg != 0xffu)
+            {
+                wf_em_rr(eng, WF_MOP_CALL_REG | (3u << 6), fn_ptr_reg, 0u);
+            }
+            else
+            {
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_R11, WF_REG_RBP, fn_ptr_slot);
+                wf_em_rr(eng, WF_MOP_CALL_REG | (3u << 6), WF_REG_R11, 0u);
+            }
+            BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
+        }
+        else
+        {
+            uint32_t sym_idx = eng->ident_sym_idx[fn_id];
+            if (sym_idx == 0u)
+            {
+                sym_idx = wf_intern_undef_sym_cold(eng, fn_id);
+            }
+            wf_em_raw(eng, WF_MOP_CALL_REL32 | (3u << 6) | (BUSTER_WF_MOP_FLAG_RELOC << 20), sym_idx);
+            BUSTER_WF_CENSUS_NOTE_CALL(eng, false);
+        }
+
+        if (BUSTER_UNLIKELY(stack_bytes != 0u))
+        {
+            if (BUSTER_UNLIKELY(rsp_slot != 0))
+            {
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), WF_REG_RSP, WF_REG_RBP, rsp_slot);
+            }
+            else
+            {
+                wf_em_d(eng, WF_MOP_ADD_RI | (3u << 6), WF_REG_RSP, 0u, (int32_t)stack_bytes);
+            }
+        }
+
+        if (!ret_in_reg)
+        {
+            if (BUSTER_UNLIKELY(ret_is_x87))
+            {
+                wf_call_full_ret_x87_cold(eng, ret_slot);
+                if (ret_cls == WF_SYSV_X87_PAIR)
+                {
+                    wf_call_full_ret_x87_cold(eng, ret_slot + 16); // st(1), the imaginary part, is now st(0)
+                }
+            }
+            else if (!use_sret)
+            {
+                wf_emit_sysv_struct_ret_store_warm(eng, ret_cls, ret_st_sz, ret_slot);
+            }
+            if (save_mask != 0u)
+            {
+                wf_call_restore_regs_cold(eng, save_mask);
+            }
+            result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, ret_slot);
+        }
+        else
+        {
+            uint8_t out_r = WF_REG_RAX;
+            if (BUSTER_UNLIKELY(wf_ty_is_float(rty)))
+            {
+                wf_emit_xmm_mov_gp_cold(eng, false, wf_ty_is_f64(rty), 0u, dst_reg);
+                out_r = dst_reg;
+            }
+            else if (wf_ty_is_narrow_int(rty))
+            {
+                wf_emit_call_ret_narrow_cold(eng, rty, dst_reg);
+                out_r = dst_reg;
+            }
+            else if (dst_reg != WF_REG_RAX)
+            {
+                wf_em_rr(eng, WF_MOP_MOV_RR | (3u << 6), dst_reg, WF_REG_RAX);
+                out_r = dst_reg;
+            }
+            if (save_mask != 0u)
+            {
+                wf_call_restore_regs_cold(eng, save_mask);
+            }
+            // A callee returns the address of its result in memory in rax.
+            result = wf_val_pack(out_r, ret_is_struct ? BUSTER_WF_VAL_LVAL : 0u, rty, 0);
+        }
+    }
+    return result;
+}
