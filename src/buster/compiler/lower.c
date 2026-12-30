@@ -30960,7 +30960,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->ctrl_floor = 0u;
     eng->fn_ret_type = ret_type;
     eng->fn_epilogue_label = epilogue_label;
-    eng->fn_return_jumps = fn_id == eng->main_ident_id; // its implicit `return 0`
+    eng->fn_return_jumps = wf_ident_is_main(eng, fn_id); // its implicit `return 0`
     eng->fn_used_callee = (uint8_t)used_callee;
     eng->fn_peak_callee = eng->fn_next_callee;
     if (BUSTER_UNLIKELY(has_special_params) && BUSTER_UNLIKELY(flags_nparams >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u))
@@ -31057,7 +31057,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         }
     }
 
-    if (BUSTER_UNLIKELY(fn_id == eng->main_ident_id))
+    if (BUSTER_UNLIKELY(wf_ident_is_main(eng, fn_id)))
     {
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
     }

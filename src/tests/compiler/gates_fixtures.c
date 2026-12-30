@@ -2778,6 +2778,12 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 4u,
         .units = { "m1.c", "m2.c", "m3.c", "m4.c" },
     },
+    // A word that isn't a macro and has a kind of its own keeps it for the next unit where one before defined it as a macro.
+    {
+        .name = "words",
+        .unit_count = 4u,
+        .units = { "w1.c", "w2.c", "w3.c", "w4.c" },
+    },
     // A header macro's long-double literal keeps its source spelling in a batch (#5448, #5611): stringizing an ordinary header
     // macro written as 1.2500L must keep 1.2500L, not reformat the value.
     {
