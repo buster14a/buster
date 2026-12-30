@@ -707,6 +707,15 @@ static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
                                         : (i == WF_TABLE_LABEL_OFF ? wf_grow_label_off_cold(eng, most) : wf_grow_cold(eng, (WfTableId)i, most));
         }
     }
+    // The binary128 literals have memory of their own (wf_f128_lit_put_cold). Each has a place among the f64 literals, too, so there are no more of them.
+    const uint32_t f128_most = BUSTER_WF_F64_POOL_MAX * 2u;
+    if (ok && eng->f128_lit_cap < f128_most)
+    {
+        WfF128* const pool = (WfF128*)realloc(eng->f128_lit_pool, (size_t)f128_most * sizeof(WfF128));
+        ok = pool != NULL;
+        eng->f128_lit_pool = ok ? pool : eng->f128_lit_pool;
+        eng->f128_lit_cap = ok ? f128_most : eng->f128_lit_cap;
+    }
     return ok;
 }
 
