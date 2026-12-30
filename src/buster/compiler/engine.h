@@ -205,6 +205,15 @@ __asm__(
 #define BUSTER_WF_UNLIKELY_OZ __attribute__((noinline, section(".text.unlikely.")))
 #define BUSTER_WF_PRESERVE_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
 #endif
+// A PRESERVE function saves each register that it uses for its caller, which is free where the function nearly never runs and keeps the caller from
+// saving any. One that runs is better without: its caller knows what it changes (-enable-ipra) and has little to keep. The lowering's 160 functions
+// that ran most had 0.6% of sqlite3.c's instructions in such saves and 1.4% of the RAD units'. These are for them, by section.
+#define BUSTER_WF_NOINLINE __attribute__((noinline))
+#define BUSTER_WF_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
+#define BUSTER_WF_COLD_END_OZ __attribute__((noinline, cold, minsize, section(".text.wf_cold_end")))
+#define BUSTER_WF_UNLIKELY __attribute__((noinline, section(".text.unlikely.")))
+// For speed: `minsize` cost the walk over an expression 1.8% of the lowering's instructions on sqlite3.c, to save 140 bytes of 3,000.
+#define BUSTER_WF_HOT_BE_FAST __attribute__((noinline, aligned(64), section(".text.wf_hot_be"))) BUSTER_WF_HOT_SUBLINE
 #define BUSTER_WF_WARM __attribute__((noinline, section(".text.wf_warm_be")))
 #define BUSTER_WF_WARM_FE __attribute__((noinline, section(".text.wf_warm_fe")))
 #define BUSTER_WF_COLD __attribute__((noinline, cold))
@@ -1220,7 +1229,17 @@ BUSTER_WF_COLD_OZ BUSTER_MAYBE_UNUSED
 static uint32_t wf_ty_ptr_slow_cold(uint32_t base)
 {
     uint32_t result;
-    if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
+    const uint32_t depth_bits = base & BUSTER_WF_TY_PTR_MASK;
+    if (BUSTER_LIKELY(depth_bits != 0u && depth_bits != BUSTER_WF_TY_PTR_MASK && (base & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == 0u))
+    {
+        // A pointer to a pointer: nearly all that comes here, and one more level is all that its word changes.
+        result = base + (1u << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if (BUSTER_LIKELY(base == wf_ty_void()))
+    {
+        result = 3u | (1u << BUSTER_WF_TY_PTR_SHIFT);
+    }
+    else if ((base & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_PTR_MASK || (wf_ty_is_fnptr(base) && (base & 3u) == 0u))
     {
         result = BUSTER_WF_TY_DEEP_POINTER;
     }
@@ -3829,6 +3848,7 @@ struct WfEngine
     const char* cli_defines[BUSTER_WF_MAX_CLI_DEFS];
     WfFnSymFixup fn_fixups[BUSTER_WF_MAX_FN_FIXUPS];
     uint64_t expr_io[6];
+    uint32_t expr_os; // the next free entry of expr_ostk, for the helpers of the walk that expr_io speaks to
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
     const uint8_t* tok_kind;
