@@ -74,6 +74,31 @@
 extern bool wf_libc_late;
 extern void (*wf_libc_late_init)(void);
 
+extern char** wf_libc_late_environment; // the process's, while wf_libc_late
+
+// A time of the calendar, as `struct tm` has it but for the names' own ranges: the year is the one that is written, the month from 0 on.
+typedef struct WfLocalTime WfLocalTime;
+struct WfLocalTime
+{
+    int32_t year;
+    uint32_t month;
+    uint32_t day;
+    uint32_t hour;
+    uint32_t minute;
+    uint32_t second;
+};
+
+// The seconds since 1970, as time(NULL) has them, without glibc's start-up.
+int64_t wf_os_now(void);
+// The local time at NOW without glibc's start-up. False if only glibc can say it: it has started already, TZ is set, or /etc/localtime needs more than
+// its table (wf_os_zone_offset).
+bool wf_os_local_time(int64_t now, WfLocalTime* out);
+// What a zone file's SIZE bytes (RFC 9636) add to UTC at NOW. False for what isn't in its table: leap seconds, a time before the first change, and one
+// after the last if a rule goes on from there.
+bool wf_os_zone_offset(const uint8_t* zone, size_t size, int64_t now, int32_t* offset);
+// The day and time that are SECONDS after the start of 1970.
+WfLocalTime wf_os_calendar(int64_t seconds);
+
 static inline void wf_libc_need(void)
 {
     if (BUSTER_UNLIKELY(wf_libc_late))
