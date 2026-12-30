@@ -167,7 +167,7 @@ atomic_exchange_of_struct|a struct or union value cannot be converted to a scala
 atomic_add_of_void|a void expression cannot be used as a value||void g(void); int f(int* p) { return __atomic_add_fetch(p, g(), 5); }
 compare_exchange_of_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(int* p, int* q) { return __atomic_compare_exchange_n(p, q, s, 0, 5, 5); }
 fence_with_two|use of undeclared identifier 'nope'||void f(void) { __atomic_thread_fence(5, nope); }
-va_copy_with_one|expected an expression after 'q'||void f(__builtin_va_list q) { __builtin_va_copy(q); }
+va_copy_with_one|too few arguments to function call||void f(__builtin_va_list q) { __builtin_va_copy(q); }
 if_without_statement|unexpected '}' after ')'||void f(int i) { if (i) }
 while_without_statement|unexpected '}' after ')'||void f(int i) { while (i) }
 for_without_statement|unexpected '}' after ')'||void f(int i) { for (; i;) }
@@ -1885,6 +1885,9 @@ sizeof_operand_17|unexpected 'x' after 'int'||int g(int x) { return sizeof(int x
 sizeof_operand_21|unexpected 'P' after 'P'||struct P { int n; }; int g(void) { return sizeof(struct P P); }
 
 sizeof_operand_25|unexpected 'x' after 'int'||int g(int x) { return _Alignof(int x); }
+sizeof_operand_18|unexpected '1' after 'x'||int g(int x) { return sizeof(x 1); }
+sizeof_operand_19|unexpected 'x' after 'x'||int g(int x) { return sizeof(x) + sizeof x x; }
+sizeof_operand_20|unexpected 'x' after ')'||int g(int x) { return sizeof((x) x); }
 
 # `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
 types_compatible_1|__builtin_types_compatible_p takes two type names||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }

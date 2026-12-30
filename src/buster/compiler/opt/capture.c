@@ -5671,6 +5671,7 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
 static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
 {
     WfOptCtx* const opt = eng->opt;
+    eng->stmt_p = UINT32_MAX; // these tokens have no statement yet that a call without a return could end
     WfOptUnitStore* const s = &opt->store;
     WfTile* const tile = eng->tile;
     const WfLinkedReading reading = wf_linked_begin(eng, fn->name_id);

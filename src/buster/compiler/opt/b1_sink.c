@@ -542,6 +542,8 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             {
                 (void)wf_b1_emit_imm(fc, WF_IR_OP_UNREACHABLE, WF_IR_TY_VOID, 0u);
                 fc->cur_terminated = true;
+                const uint8_t before = kinds[behind - 4u];
+                fc->unread = fc->unread || before == WF_TOK_KW_RETURN || before == WF_TOK_ASSIGN; // nothing asks for its value from here on
             }
             break;
             case WF_BUILTIN_PREFETCH:
@@ -5944,6 +5946,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
                 hi = wf_const_count_cold(eng, q, after - 1u, WF_CONTEXT_CASE, &q);
             }
             wf_expect(eng, q == after - 1u, q);
+            fc->unread = fc->unread || after == p + 2u; // `[] = 1`
             if (!lv[top].is_array || lo < 0 || hi < lo || (uint64_t)hi >= lv[top].count)
             {
                 wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "an array designator outside its array");
@@ -5959,6 +5962,7 @@ static uint32_t wf_sink_init_designators(WfB1FnCtx* fc, WfB1InitLevel* lv, uint3
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a designator of no member");
         }
     }
+    fc->unread = fc->unread || p >= limit || kinds[p] != WF_TOK_ASSIGN; // -O0's reader tells whether the `=` may be missing
     *p_io = p < limit && kinds[p] == WF_TOK_ASSIGN ? p + 1u : p;
     return top;
 }

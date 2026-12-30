@@ -222,6 +222,7 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
     bool stale = false;
     bool some = false; // a union was taken back, in an element of the ranges or in all of them
     bool all = false;
+    bool named = false; // the designator needs an `=` behind it
     wf_init_note_run(eng, fr);
     while (!eng->failed && p < limit && (kinds[p] == WF_TOK_DOT || kinds[p] == WF_TOK_LBRACKET || (p == start && wf_init_old_designator(kinds, p, limit))))
     {
@@ -235,6 +236,7 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
         if (kinds[p] != WF_TOK_LBRACKET)
         {
             int32_t disp = 0;
+            named = kinds[p] == WF_TOK_DOT;
             const bool read = wf_init_member_designator_cold(eng, kinds, datas, &p, limit, &ty, fr, &disp);
             off += disp;
             lo = (uint32_t)disp;
@@ -254,8 +256,14 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
         }
         else
         {
-            const int64_t first = wf_const_count_cold(eng, p + 1u, limit, WF_CONTEXT_DESIGNATOR, &p);
+            const uint32_t index = p + 1u;
+            named = named || p != start;
+            const int64_t first = wf_const_count_cold(eng, index, limit, WF_CONTEXT_DESIGNATOR, &p);
             int64_t last = first;
+            if (BUSTER_UNLIKELY(p == index))
+            {
+                wf_fail_no_operand_cold(eng, p); // `[] = 1`
+            }
             if (p + 2u < limit && kinds[p] == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT)
             {
                 last = wf_const_count_cold(eng, p + 3u, limit, WF_CONTEXT_DESIGNATOR, &p);
@@ -302,6 +310,10 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
     if (p < limit && kinds[p] == WF_TOK_ASSIGN)
     {
         p += 1u;
+    }
+    else if (named && !eng->failed)
+    {
+        wf_expect(eng, false, p); // GNU C has only `[1] 5` and `x: 5` without the `=`
     }
     if (rep->n != 0u && (stale || some))
     {
