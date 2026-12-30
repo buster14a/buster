@@ -21,13 +21,14 @@
 #include <buster/lane_internal.h>
 #include <buster/exit_helper.h>
 #include <buster/exit_helper_internal.h>
+#include <buster/tools/dev/floors_input.h>
 #pragma clang attribute pop
 
 #pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
 #include <buster/arena.c>
 #include <buster/lane.c>
 #include <buster/exit_helper.c>
+#include <buster/tools/dev/floors_input.c>
 #pragma clang attribute pop
 
-#include <buster/tools/dev/floors_input.c>
 #include <buster/tools/dev/floors_benchmark.c>

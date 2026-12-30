@@ -71,13 +71,14 @@ set(BUSTER_SANITIZER "" CACHE STRING "none, address, undefined, thread or memory
 set(BUSTER_SANITIZER_OPTIMIZATION 3 CACHE STRING "A sanitizer build's Release optimization level: 1, 2 or 3")
 set(BUSTER_FUZZ_AVAILABLE 0 CACHE STRING "1 builds in libFuzzer and the --fuzz driver")
 set(BUSTER_FUZZ_ENTRY "" CACHE FILEPATH "The fuzzing entry's C file (src/tests/fuzz.c when empty)")
-set(BUSTER_OMIT_BENCHMARKS 0 CACHE STRING "1 leaves the benchmark units a sanitizer tree leaves out of every configuration's executable (a -nobench tree)")
-set(BUSTER_PARALLEL_CODEGEN auto CACHE STRING "auto, 1 or 0: the two longest Release units' native code, and Develop's units, in parallel parts")
+set(BUSTER_OMIT_BENCHMARKS 0 CACHE STRING "1 leaves the benchmarks out of every configuration's executable, as a sanitizer tree does (a -nobench tree)")
+set(BUSTER_UNITY auto CACHE STRING "auto: the programs that ship are one file each in Release; on or off: in every configuration, or in none")
+set(BUSTER_PARALLEL_CODEGEN 0 CACHE STRING "auto, 1 or 0: a one-file program's code in parallel parts")
 set(BUSTER_CI_OBJECT_LAUNCHER "" CACHE FILEPATH "Verified first-parent object launcher for hosted sanitizer products")
 if(BUSTER_CI_OBJECT_LAUNCHER)
     set(CMAKE_C_COMPILER_LAUNCHER "${BUSTER_CI_OBJECT_LAUNCHER}")
 endif()
-set(BUSTER_RELEASE_PARTS 0 CACHE STRING "1 builds Release's main.c units in parts before the optimizer, as Develop's (a -parts tree)")
+set(BUSTER_RELEASE_PARTS 0 CACHE STRING "1 builds Release's one-file programs in parts before the optimizer, as Develop's (a -parts tree)")
 set(BUSTER_SHIFT_SOURCE "" CACHE STRING "The source whose code the shifted links move (build.sh shifts)")
 set(BUSTER_SHIFTS "" CACHE STRING "The shifted links' padding sizes in bytes (build.sh shifts)")
 
@@ -85,36 +86,33 @@ include(cmake/BusterSettings.cmake)
 buster_settings_normalize()
 buster_settings_tools("${CMAKE_C_COMPILER}")
 buster_settings_linker()
-# The start's code order (#1444, cmake/BusterStartOrder.cmake): in a static link, whatever the linker, so that switching
-# it relinks alone, every unit's functions in sections of their own; and with lld or buster-ld (#5848), the functions
-# the commands run at their start (cmake/BusterStartOrder.txt) placed together before .text.
+# In a static link every function is in a section of its own, whatever the linker, so that switching it relinks alone. With lld or buster-ld (#5848), buster-ld's
+# functions that a small link calls stand together: 15 fewer page faults, about 2% to 3% of the smallest (cmake/BusterLdStartOrder.txt).
 #
 # The executable's pages in huge pages (#2873, docs/commands/build.md): a static link places each segment as far from
 # its bytes in the file as a multiple of 2 MB (-z max-page-size), which is what lets the kernel map a 2 MB range of the
 # file that the page cache holds as one huge page by one fault, where main's text was a page off. The segments' sizes
 # and contents are the same; the addresses between them skip to the next 2 MB.
-set(buster_start_order FALSE)
 set(ld_start_order_options "")
 if(buster_static)
     list(APPEND buster_host_flags -ffunction-sections)
     list(APPEND buster_flags -ffunction-sections)
     list(APPEND buster_linker_flags -Wl,-z,max-page-size=0x200000)
-    include(cmake/BusterStartOrder.cmake)
-    set(start_order_list "${CMAKE_SOURCE_DIR}/cmake/BusterStartOrder.txt")
-    set(ld_start_order_list "${CMAKE_SOURCE_DIR}/cmake/BusterLdStartOrder.txt")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${start_order_list}" "${ld_start_order_list}" "${CMAKE_SOURCE_DIR}/cmake/BusterStartOrder.cmake")
 endif()
 if(buster_static AND (buster_lld OR buster_own_linker))
-    set(buster_start_order TRUE)
-    set(start_order_script "${CMAKE_BINARY_DIR}/start-order.ld")
-    set(start_order_symbols "${CMAKE_BINARY_DIR}/start-order.symbols")
-    buster_start_order_files("${start_order_list}" "${start_order_script}" "${start_order_symbols}" "${BUSTER_SHIFT_SOURCE}")
-    # buster-ld's, in which a small link's functions are together: 15 fewer page faults, about 2% to 3% of the smallest (#5848).
+    set(ld_start_order "${CMAKE_SOURCE_DIR}/cmake/BusterLdStartOrder.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ld_start_order}")
+    file(STRINGS "${ld_start_order}" names REGEX "^- [A-Za-z_.][A-Za-z0-9_.@]*$")
+    if(NOT names)
+        message(FATAL_ERROR "buster: ${ld_start_order} has no `- NAME` line")
+    endif()
+    list(TRANSFORM names REPLACE "^- " "")
+    list(JOIN names "\n" names)
     set(ld_start_order_symbols "${CMAKE_BINARY_DIR}/ld-start-order.symbols")
-    buster_start_order_names("${ld_start_order_symbols}" "${ld_start_order_list}" "${start_order_list}")
+    file(CONFIGURE OUTPUT "${ld_start_order_symbols}" CONTENT "${names}\n" @ONLY)
     set(ld_start_order_options "-Wl,--symbol-ordering-file=${ld_start_order_symbols}" -Wl,--no-warn-symbol-ordering)
 endif()
-message(STATUS "buster: variant ${buster_variant}, stage 1 linker: ${buster_linker}, static: ${buster_static}, start order: ${buster_start_order}")
+message(STATUS "buster: variant ${buster_variant}, stage 1 linker: ${buster_linker}, static: ${buster_static}, one-file programs: ${buster_unity}")
 
 find_program(BUSTER_NM NAMES nm llvm-nm NO_CACHE REQUIRED)
 
@@ -161,9 +159,8 @@ endif()
 buster_shell_group(flags_group ${cmake_flags})
 buster_shell_group(defines_group ${buster_defines})
 
-# The compile options of a unit of the executable: the Release configuration's debug information and optimization
-# (BusterSettings.cmake), the Debug configuration's or the Develop configuration's (Release's optimization with line
-# tables), around the flags, then the definitions, as print-compile-flags prints them.
+# The compile options of a one-file program that the splitters take, and of buster-ldc's neighbours: the Release configuration's debug information and optimization
+# (BusterSettings.cmake), the Debug configuration's or the Develop configuration's, around the flags, then the definitions, as print-compile-flags prints them.
 buster_shell_group(develop_debug_group ${BUSTER_DEVELOP_CONFIGURATION_DEBUG} ${BUSTER_LINE_TABLES_CODEGEN})
 # The configurations whose debug information is line tables alone take BUSTER_LINE_TABLES_CODEGEN
 # (BusterSettings.cmake): Develop always, and Release in a sanitizer build; buster_release_line_tables is Release's,
@@ -189,7 +186,9 @@ function(buster_unit_options target definitions)
         "$<$<CONFIG:Debug>:${BUSTER_DEBUG_CONFIGURATION_DEBUG}>"
         "$<$<CONFIG:Develop>:${develop_debug_group}>"
         "${flags_group}"
-        "$<IF:$<CONFIG:Debug>,${BUSTER_DEBUG_CONFIGURATION_OPTIMIZATION},${buster_optimization}>"
+        "$<$<CONFIG:Debug>:${BUSTER_DEBUG_CONFIGURATION_OPTIMIZATION}>"
+        "$<$<CONFIG:Release>:${buster_optimization}>"
+        "$<$<CONFIG:Develop>:${BUSTER_DEVELOP_CONFIGURATION_OPTIMIZATION}>"
         ${definitions}
         "-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=")
 endfunction()
@@ -208,18 +207,10 @@ if(buster_parallel_codegen)
     endif()
 endif()
 message(STATUS "buster: parallel native generation: ${buster_parallel_codegen}")
-# The Develop configuration (docs/commands/build.md, "Develop"): its main.c units in parts before the optimizer where
-# the parts' tools are (BusterCodegen.cmake), else whole, and the benchmark units BUSTER_DEVELOP_ON_DEMAND names left
-# out of its executable, whose commands then name the configurations that have them.
-set(buster_develop FALSE)
-if("Develop" IN_LIST CMAKE_CONFIGURATION_TYPES)
-    set(buster_develop TRUE)
-endif()
-# The units in parts (BusterCodegen.cmake, #2559): Develop's main.c units split before the optimizer, and Release's
-# too with BUSTER_RELEASE_PARTS=1 (buster_release_parts). Otherwise Release's units pass the optimizer whole and the
-# two longest generate their native code in parts after it (split.c, buster_split_parts): the 9700X's gate measured
-# Release in parts outside its floor (docs/commands/build.md, "Release in parts"). A sanitizer tree's parts would be
-# instrumented apart, after inlining across parts was lost: its Develop compiles every unit whole.
+# A one-file program in parts (BusterCodegen.cmake, #2559): Develop's is split before the optimizer, and Release's too with BUSTER_RELEASE_PARTS=1
+# (buster_release_parts). Otherwise Release's passes the optimizer whole and generates its native code in parts after it (split.c, buster_split_parts): the 9700X's
+# gate measured Release in parts outside its floor (docs/commands/build.md, "Release in parts"). A sanitizer tree's parts would be instrumented apart, after
+# inlining across parts was lost, so its Develop compiles the program whole.
 set(buster_unit_parts FALSE)
 set(buster_release_parts FALSE)
 set(buster_split_parts FALSE)
@@ -230,88 +221,94 @@ if(buster_parallel_codegen AND buster_sanitizer STREQUAL "none")
     endif()
 endif()
 if(buster_release_parts_required AND NOT buster_release_parts)
-    message(FATAL_ERROR "buster: BUSTER_RELEASE_PARTS=1 needs the units in parts, which this tree hasn't: no ${codegen_missing}")
+    message(FATAL_ERROR "buster: BUSTER_RELEASE_PARTS=1 needs the splitters, which this tree hasn't: no ${codegen_missing}")
 endif()
 if(buster_parallel_codegen AND NOT buster_release_parts)
     set(buster_split_parts TRUE)
 endif()
-message(STATUS "buster: Develop configuration: ${buster_develop}, units in parts: ${buster_unit_parts}, Release in parts: ${buster_release_parts}")
+message(STATUS "buster: one-file programs in parts: ${buster_unit_parts}, Release's before the optimizer: ${buster_release_parts}")
 
-# The benchmark units a tree leaves out, which stand-ins replace (build_step absent): a sanitizer tree's
-# BUSTER_SANITIZER_ON_DEMAND in every configuration (#2639), and a BUSTER_OMIT_BENCHMARKS=1 tree's the same (#4617),
-# else Develop's BUSTER_DEVELOP_ON_DEMAND in Develop alone. absent_tree: the tree leaves them out of every configuration.
-set(absent_reason "")
-set(absent_units "")
-set(absent_tree FALSE)
+# The objects (BusterModules.cmake). build/compiler and buster-ld have the same ones of the base and the linker.
+include(cmake/BusterModules.cmake)
+buster_precompile()
+# In which configurations buster-ld is one file, as a generator expression's condition: Release, but not in a sanitizer's or a fuzzer's tree.
+set(one_file "$<CONFIG:Release>")
+if(buster_unity STREQUAL "on")
+    set(one_file 1)
+elseif(buster_unity STREQUAL "off" OR NOT buster_sanitizer STREQUAL "none" OR buster_fuzz)
+    set(one_file 0)
+endif()
+if(buster_parallel_codegen)
+    # The splitters read the object target's bitcode.
+    add_library(buster_buster-ld OBJECT EXCLUDE_FROM_ALL ${BUSTER_LINKER_PROGRAM})
+    buster_unit_options(buster_buster-ld "${defines_group}")
+    buster_codegen_split_unit(buster-ld split)
+    if(split)
+        # This is the ordinary O3 pipeline through optimized IR, not LTO's pre-link pipeline.
+        target_compile_options(buster_buster-ld PRIVATE "$<$<CONFIG:Release>:-emit-llvm>")
+        buster_codegen_unit(buster-ld)
+    endif()
+    buster_unit_partitions(buster-ld partitions)
+    if(NOT partitions EQUAL 0)
+        # Develop's (and Release's in parts) stops before LLVM's optimizer, which its parts' jobs run.
+        buster_parts_unit(buster-ld)
+    endif()
+    buster_native_object(linker_program buster-ld)
+else()
+    buster_object(linker_program ${BUSTER_LINKER_PROGRAM} WHOLE)
+endif()
+buster_parts(linker_sources ${BUSTER_LINKER_PROGRAM})
+list(FILTER linker_sources INCLUDE REGEX "^src/buster/app/")
+set(linker_entry ${linker_sources})
+buster_parts(linker_sources ${BUSTER_LINKER_PROGRAM})
+list(REMOVE_ITEM linker_sources ${linker_entry} ${BUSTER_LONGEST_SOURCES})
+set(linker_sources ${BUSTER_LONGEST_SOURCES} ${linker_sources})
+buster_objects(linker_objects FILES ${linker_sources})
+buster_objects(linker_entry_objects FILES ${linker_entry})
+set(linker_program "$<IF:${one_file},${linker_program},${linker_entry_objects};${linker_objects}>")
+
+# build/compiler: its entry and its tools, buster-ld's modules, the tests, and the benchmarks.
+buster_objects(compiler_objects FILES ${BUSTER_COMPILER_SOURCES})
+buster_objects(test_objects TEST FILES ${BUSTER_COMPILER_TESTS})
+set(objects ${compiler_objects} ${linker_objects} ${test_objects})
+if(buster_fuzz)
+    buster_object(fuzz_object "${buster_fuzz_entry}" NAME fuzz_entry)
+    list(APPEND objects "${fuzz_object}")
+endif()
+# A tree leaves the benchmarks out of its executables, and stand-ins say which builds have their commands (build_step absent): a sanitizer tree's in every
+# configuration (#2639), and a BUSTER_OMIT_BENCHMARKS=1 tree's (#4617), else Develop's alone. The benchmarks never had _GNU_SOURCE, which gives them other
+# functions of the C library.
+set(benchmark_objects "")
+if(buster_sanitizer STREQUAL "none" AND NOT buster_omit_benchmarks AND NOT buster_fuzz)
+    foreach(program IN LISTS BUSTER_BENCHMARK_PROGRAMS)
+        buster_object(object ${program} WHOLE FLAGS -U_GNU_SOURCE)
+        list(APPEND benchmark_objects "${object}")
+    endforeach()
+endif()
+set(absent_reason develop)
 if(NOT buster_sanitizer STREQUAL "none")
     set(absent_reason sanitizer)
-    set(absent_units ${BUSTER_SANITIZER_ON_DEMAND})
-    set(absent_tree TRUE)
 elseif(buster_omit_benchmarks)
     set(absent_reason omitted)
-    set(absent_units ${BUSTER_SANITIZER_ON_DEMAND})
-    set(absent_tree TRUE)
-elseif(buster_develop)
-    set(absent_reason develop)
-    set(absent_units ${BUSTER_DEVELOP_ON_DEMAND})
 endif()
-
-# Each source is an object library of its own, defined in the compile order, which is the order a clean build starts
-# them in; the executable links their objects in the sources' order.
-buster_compile_order(order)
-set(develop_absent_sources "")
-foreach(index IN LISTS order)
-    list(GET BUSTER_SOURCES ${index} source)
-    get_filename_component(name "${source}" NAME_WE)
-    get_filename_component(file "${source}" NAME)
-    if(absent_tree AND file IN_LIST absent_units)
-        # No object library in a sanitizer or BUSTER_OMIT_BENCHMARKS tree, and no object in its link (unit_names
-        # below): no configuration compiles the unit.
-        list(APPEND develop_absent_sources "${CMAKE_SOURCE_DIR}/${source}")
-        continue()
-    elseif(absent_reason STREQUAL "develop" AND file IN_LIST absent_units)
-        # No source in Develop: the link names this object library's objects in every configuration, which would
-        # otherwise make Develop's executable wait for the unit's compile, though it doesn't link it.
-        add_library(buster_${name} OBJECT "$<$<NOT:$<CONFIG:Develop>>:${CMAKE_SOURCE_DIR}/${source}>")
-        set_target_properties(buster_${name} PROPERTIES LINKER_LANGUAGE C)
-        list(APPEND develop_absent_sources "${CMAKE_SOURCE_DIR}/${source}")
-    else()
-        add_library(buster_${name} OBJECT "${source}")
-    endif()
-    buster_unit_options(buster_${name} "${defines_group}")
-    # A fuzzing build's entry (BUSTER_FUZZ_ENTRY) is the driver unit's alone, which includes it: switching the entry
-    # recompiles main.c and relinks, and no other unit's command changes (#4616).
-    if(name STREQUAL "main" AND buster_fuzz_entry_flags)
-        buster_shell_group(entry_group ${buster_fuzz_entry_flags})
-        target_compile_options(buster_${name} PRIVATE "${entry_group}")
-    endif()
-    buster_codegen_split_unit("${name}" split)
-    buster_unit_partitions("${name}" partitions)
-    if(split)
-        # This is the ordinary O3 pipeline through optimized IR, not LTO's pre-link pipeline. The source target
-        # remains the dependency owner and the sole compile database entry for this C translation unit.
-        target_compile_options(buster_${name} PRIVATE "$<$<CONFIG:Release>:-emit-llvm>")
-        buster_codegen_unit("${name}")
-    endif()
-    if(NOT partitions EQUAL 0)
-        # Develop's unit (and Release's in parts) stops before LLVM's optimizer, which its parts' jobs run
-        # (BusterCodegen.cmake).
-        buster_parts_unit("${name}")
-    endif()
+set(absent_sources "")
+foreach(program IN LISTS BUSTER_BENCHMARK_PROGRAMS)
+    buster_parts(sources ${program})
+    list(FILTER sources INCLUDE REGEX "_benchmark\\.c$")
+    list(TRANSFORM sources PREPEND "${CMAKE_SOURCE_DIR}/")
+    list(APPEND absent_sources ${sources})
 endforeach()
-set(unit_names "")
-# The units the executable links: all but those a sanitizer or BUSTER_OMIT_BENCHMARKS tree leaves out (#2639, #4617).
-# unit_names stays BUSTER_SOURCES' names, index for index.
-set(linked_names "")
-foreach(source IN LISTS BUSTER_SOURCES)
-    get_filename_component(name "${source}" NAME_WE)
-    get_filename_component(file "${source}" NAME)
-    list(APPEND unit_names ${name})
-    if(NOT (absent_tree AND file IN_LIST absent_units))
-        list(APPEND linked_names ${name})
-    endif()
-endforeach()
-
+set(absent "${CMAKE_BINARY_DIR}/$<CONFIG>/objects/absent.o")
+add_custom_command(OUTPUT "${absent}"
+    COMMAND "${BUSTER_BUILD_STEP}" absent "OUTPUT=${absent}" "SOURCES=${absent_sources}" "CLANG=${CMAKE_C_COMPILER}" "FLAGS=${flags}" "REASON=${absent_reason}"
+    DEPENDS ${absent_sources} "${BUSTER_BUILD_STEP}"
+    COMMENT "Writing the stand-ins for the benchmarks that the build leaves out"
+    VERBATIM)
+if(benchmark_objects)
+    list(APPEND objects "$<IF:$<CONFIG:Develop>,${absent},${benchmark_objects}>")
+else()
+    list(APPEND objects "${absent}")
+endif()
 
 # The link of `target`, an executable of objects: fixed-address (-no-pie) but for TSan's and MSan's PIEs, by the
 # selected linker. As a PIE, its 10.6 MB of pointer tables (.data.rel.ro) took 366,684 relative relocations at every
@@ -323,17 +320,11 @@ endforeach()
 # libm (a fuzzing runtime) takes it.
 function(buster_link_arguments before after)
     set(options ${buster_sysroot_flags} ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags})
-    if(buster_start_order)
-        list(APPEND options "-Wl,-T,${start_order_script}" "-Wl,--symbol-ordering-file=${start_order_symbols}" -Wl,--no-warn-symbol-ordering)
-    endif()
     set(${before} ${options} PARENT_SCOPE)
     set(${after} ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl PARENT_SCOPE)
 endfunction()
 
 function(buster_link target)
-    if(ARGC GREATER 1)
-        set(start_order_script "${ARGV1}")
-    endif()
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
     buster_link_arguments(before after)
     if(buster_sysroot_flags)
@@ -341,9 +332,6 @@ function(buster_link target)
     endif()
     target_link_options(${target} PRIVATE ${before})
     target_link_libraries(${target} PRIVATE ${after})
-    if(buster_start_order)
-        set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${start_order_script}" "${start_order_symbols}")
-    endif()
 endfunction()
 
 # The post-link step (build_step post-link) of `target`'s linked file into `output`: a copy, with the stack
@@ -359,31 +347,6 @@ function(buster_post_link target output)
         VERBATIM)
 endfunction()
 
-set(objects "")
-foreach(name IN LISTS linked_names)
-    buster_native_object(object "${name}")
-    list(APPEND objects "${object}")
-endforeach()
-# The stand-ins for the benchmark units the tree leaves out (build_step absent): each of their run_*
-# entry points says which builds have its command. Develop's in Develop alone; a sanitizer or BUSTER_OMIT_BENCHMARKS
-# tree's in every configuration (#2639, #4617).
-if(develop_absent_sources)
-    set(absent "${CMAKE_BINARY_DIR}/$<CONFIG>/develop/absent.o")
-    add_custom_command(OUTPUT "${absent}"
-        COMMAND "${BUSTER_BUILD_STEP}" absent "OUTPUT=${absent}" "SOURCES=${develop_absent_sources}" "CLANG=${CMAKE_C_COMPILER}"
-            "FLAGS=${flags};${buster_optimization}" "REASON=${absent_reason}"
-        DEPENDS ${develop_absent_sources} "${BUSTER_BUILD_STEP}"
-        COMMENT "Writing the stand-ins for the benchmark units the build leaves out"
-        VERBATIM)
-    # Joined to the last object, so that Release's and Debug's lists, the post-link step's argument among them, stay
-    # as they were rather than gain an empty element (in a tree that leaves no unit out of every configuration).
-    list(POP_BACK objects last)
-    if(absent_tree)
-        list(APPEND objects "${last}" "${absent}")
-    else()
-        list(APPEND objects "${last}$<$<CONFIG:Develop>:$<SEMICOLON>${CMAKE_BINARY_DIR}/Develop/develop/absent.o>")
-    endif()
-endif()
 set(compiler "${CMAKE_BINARY_DIR}/$<CONFIG>/compiler")
 add_executable(compiler_link ${objects})
 set_target_properties(compiler_link PROPERTIES OUTPUT_NAME compiler.link)
@@ -391,39 +354,26 @@ buster_link(compiler_link)
 buster_post_link(compiler_link "${compiler}" OBJECTS ${objects})
 add_custom_target(compiler ALL DEPENDS "${compiler}")
 
-# Filter the multi-config database only when CMake regenerates it or the filter changes. Keeping this in Ninja's graph
-# avoids parsing the whole JSON again after every unchanged build or source edit. Direct CMake builds may leave
-# export disabled; build.sh and the presets enable it and publish the selected configuration's cached copy. The target
-# and every further argument, each a target build.sh publishes after (compiler and buster-ld), depend on it, so that a
-# build of either alone, in a tree that has never built the other, leaves the database to publish (#5708).
-function(buster_compile_commands target)
-    if(CMAKE_EXPORT_COMPILE_COMMANDS)
-        set(commands "${CMAKE_BINARY_DIR}/$<CONFIG>/compile_commands.json")
-        add_custom_command(OUTPUT "${commands}"
-            COMMAND "${BUSTER_BUILD_STEP}" compile-commands "INPUT=${CMAKE_BINARY_DIR}/compile_commands.json" "OUTPUT=${commands}"
-                "CONFIG=$<CONFIG>"
-            DEPENDS "${CMAKE_BINARY_DIR}/compile_commands.json" "${BUSTER_BUILD_STEP}"
-            COMMENT "Selecting $<CONFIG> compile commands"
-            VERBATIM)
-        add_custom_target(${target}_compile_commands DEPENDS "${commands}")
-        foreach(dependent IN ITEMS ${target} ${ARGN})
-            add_dependencies(${dependent} ${target}_compile_commands)
-        endforeach()
-    endif()
-endfunction()
+# What an editor reads (docs/commands/build.md, "Editor"): each file of the base, the linker, their tests and their tools.
+file(GLOB editor_sources RELATIVE "${CMAKE_SOURCE_DIR}" CONFIGURE_DEPENDS src/buster/*.c src/tests/*.c)
+foreach(program IN LISTS BUSTER_LINKER_PROGRAM BUSTER_BENCHMARK_PROGRAMS)
+    buster_parts(sources ${program})
+    list(APPEND editor_sources ${program} ${sources})
+endforeach()
+list(APPEND editor_sources ${BUSTER_COMPILER_SOURCES} ${BUSTER_COMPILER_TESTS})
+list(REMOVE_DUPLICATES editor_sources)
+list(SORT editor_sources)
+buster_editor_database(${editor_sources})
 
-# buster-ld, the linker's executable (docs/commands/driver.md): one unity unit with the compiler's host ISA, sanitizer,
-# optimization, linker and launcher. build.sh builds it with the compiler in Release, outside fuzzing trees, and
-# publishes it as build/buster-ld, so that the correctness inventory runs the configuration's own (#5465). It is out
-# of `all` because it is one whole -O3 unit: in Develop it took an edit of linker/resolve.c from 4 s to 25 s.
-add_executable(buster-ld EXCLUDE_FROM_ALL src/buster/app/ld.c)
-buster_unit_options(buster-ld "")
+# buster-ld, the linker's executable (docs/commands/driver.md), with the compiler's host ISA, sanitizer, optimization and linker. build.sh publishes it as
+# build/buster-ld, so that the correctness inventory runs the configuration's own (#5465).
+add_executable(buster-ld EXCLUDE_FROM_ALL ${linker_program})
 set_target_properties(buster-ld PROPERTIES
     LINKER_LANGUAGE C
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>"
 )
 target_link_options(buster-ld PRIVATE ${buster_link_mode} ${buster_sanitizer_flags} ${buster_linker_flags} ${ld_start_order_options})
-if(buster_start_order)
+if(ld_start_order_options)
     set_property(TARGET buster-ld APPEND PROPERTY LINK_DEPENDS "${ld_start_order_symbols}")
 endif()
 # The static executable enters at buster_ld_entry before glibc's startup, which can itself need an ISA variant
@@ -438,7 +388,6 @@ if(buster_static)
     endif()
 endif()
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
-buster_compile_commands(compiler buster-ld)
 
 # Local Wavefront fixtures. Keep these out of all, the published compile database and the
 # Release gate's directory. Ninja follows the unity includes and rebuilds just the edited side.
@@ -506,14 +455,14 @@ if(buster_static)
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:buster-ld>")
         add_dependencies(${target} buster-ld)
     endfunction()
+    # build/compiler's link there has a script that asks for what scripts can (cmake/OwnLinker.ld).
+    set(own_script "${CMAKE_SOURCE_DIR}/cmake/OwnLinker.ld")
     buster_link_arguments(own_before own_after)
     add_executable(compiler_own EXCLUDE_FROM_ALL ${objects})
     set_target_properties(compiler_own PROPERTIES OUTPUT_NAME compiler)
-    buster_own_link(compiler_own OPTIONS ${own_before} LIBRARIES ${own_after})
-    if(buster_start_order)
-        set_property(TARGET compiler_own APPEND PROPERTY LINK_DEPENDS "${start_order_script}" "${start_order_symbols}")
-    endif()
-    add_executable(buster_ld_own EXCLUDE_FROM_ALL $<TARGET_OBJECTS:buster-ld>)
+    buster_own_link(compiler_own OPTIONS ${own_before} "-Wl,-T,${own_script}" LIBRARIES ${own_after})
+    set_property(TARGET compiler_own APPEND PROPERTY LINK_DEPENDS "${own_script}")
+    add_executable(buster_ld_own EXCLUDE_FROM_ALL ${linker_program})
     set_target_properties(buster_ld_own PROPERTIES OUTPUT_NAME buster-ld)
     buster_own_link(buster_ld_own OPTIONS ${buster_link_mode} ${buster_linker_flags} ${ld_start_order_options} -Wl,-e,buster_ld_entry -Wl,--startup-applies-irelative
         LIBRARIES -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
@@ -528,13 +477,27 @@ if(NOT BUSTER_SHIFTS STREQUAL "")
     # A shift given twice is linked once.
     set(shifts ${BUSTER_SHIFTS})
     list(REMOVE_DUPLICATES shifts)
-    get_filename_component(shift_name "${BUSTER_SHIFT_SOURCE}" NAME_WE)
-    list(FIND unit_names "${shift_name}" shift_index)
-    if(shift_index EQUAL -1 OR NOT BUSTER_SHIFT_SOURCE STREQUAL "${shift_name}.c")
+    # The first source of that name, or of that end of its path: `resolve.c` is the linker's and `tests/linker/resolve.c` its tests.
+    set(shift_index 0)
+    set(shift_found "")
+    foreach(source IN LISTS BUSTER_COMPILER_SOURCES linker_sources BUSTER_COMPILER_TESTS)
+        string(LENGTH "/${BUSTER_SHIFT_SOURCE}" length)
+        string(LENGTH "${source}" whole)
+        math(EXPR start "${whole} - ${length}")
+        if(NOT BUSTER_SHIFT_SOURCE STREQUAL "" AND start GREATER_EQUAL 0)
+            string(SUBSTRING "${source}" ${start} -1 end)
+            if(end STREQUAL "/${BUSTER_SHIFT_SOURCE}")
+                set(shift_found "${source}")
+                break()
+            endif()
+        endif()
+        math(EXPR shift_index "${shift_index} + 1")
+    endforeach()
+    if(shift_found STREQUAL "")
         message(FATAL_ERROR "build.sh shifts: ${BUSTER_SHIFT_SOURCE} isn't a source's file name")
     endif()
     find_program(BUSTER_READELF NAMES readelf llvm-readelf NO_CACHE REQUIRED)
-    buster_native_object(shift_object "${shift_name}")
+    list(GET objects ${shift_index} shift_object)
     foreach(bytes IN LISTS shifts)
         if(NOT bytes MATCHES "^(0|[1-9][0-9]?[0-9]?[0-9]?[0-9]?[0-9]?[0-9]?)$")
             message(FATAL_ERROR "build.sh shifts: ${bytes} isn't a shift of 0 to 9,999,999 bytes")
@@ -542,32 +505,25 @@ if(NOT BUSTER_SHIFTS STREQUAL "")
         set(directory "${CMAKE_BINARY_DIR}/$<CONFIG>/shifts")
         set(output "${directory}/compiler-${bytes}")
         set(shift_objects ${objects})
-        set(shift_script "${start_order_script}")
         set(post_link_args "")
         set(post_link_depends "")
         set(padding "${directory}/padding-${bytes}.o")
-        # Where the start's code order puts the padding before the source's start-ordered functions, the padding
-        # also goes first in .text, which every unit's other code sits in (#2728).
-        set(text_padding 0)
-        if(buster_start_order AND buster_start_order_shift_padded)
-            set(text_padding 1)
-        endif()
         add_custom_command(OUTPUT "${padding}"
             COMMAND "${BUSTER_BUILD_STEP}" shift-padding "OBJECT=${shift_object}" "SOURCE=${BUSTER_SHIFT_SOURCE}" "SHIFT=${bytes}"
                 "OUTPUT=${padding}" "CLANG=${CMAKE_C_COMPILER}" "CLANG_FLAGS=${buster_sysroot_flags}"
-                "READELF=${BUSTER_READELF}" "TEXT=${text_padding}"
+                "READELF=${BUSTER_READELF}"
             DEPENDS "${shift_object}" "${BUSTER_BUILD_STEP}"
             VERBATIM)
         list(INSERT shift_objects ${shift_index} "${padding}")
         set(post_link_args PADDING=1)
         if(NOT bytes EQUAL 0)
-            list(APPEND post_link_args "UNSHIFTED=${compiler}" "MOVED=${text_padding}" "SHIFT=${bytes}")
+            list(APPEND post_link_args "UNSHIFTED=${compiler}" "SHIFT=${bytes}")
             set(post_link_depends "${compiler}")
         endif()
         add_executable(compiler_shift_${bytes} EXCLUDE_FROM_ALL ${shift_objects})
         set_target_properties(compiler_shift_${bytes} PROPERTIES OUTPUT_NAME compiler-${bytes}.link
             RUNTIME_OUTPUT_DIRECTORY "${directory}")
-        buster_link(compiler_shift_${bytes} "${shift_script}")
+        buster_link(compiler_shift_${bytes})
         buster_post_link(compiler_shift_${bytes} "${output}" ARGUMENTS ${post_link_args}
             DEPENDS ${post_link_depends} OBJECTS ${shift_objects})
         list(APPEND shifted "${output}")
@@ -576,10 +532,9 @@ if(NOT BUSTER_SHIFTS STREQUAL "")
     add_dependencies(shifts compiler)
 endif()
 
-# check-call-graph: each unit's LLVM IR, before any LLVM pass, at the Release configuration's optimization, with the
-# flags but debug information and BUSTER_BUILD_DEFINES, and without sanitizer instrumentation, whose generated globals
-# and runtime calls are not compiler state or source recursion (build_step call-graph). The IR is the same for
-# both configurations; the check runs the configuration's executable on it.
+# check-call-graph: the LLVM IR of each file, before any LLVM pass, without sanitizer instrumentation, whose generated globals and runtime calls are not compiler
+# state or source recursion (build_step call-graph). build/compiler's files have it from the first step of their Develop compile. The check runs the configuration's
+# executable on it.
 set(call_graph "${CMAKE_BINARY_DIR}/call-graph")
 set(captures "")
 function(buster_capture source output)
@@ -594,22 +549,19 @@ function(buster_capture source output)
 endfunction()
 buster_capture(src/samples/tools/dev/call-graph/inline.c "${call_graph}/capture/inline.ll")
 buster_capture(src/samples/tools/dev/call-graph/strong.c "${call_graph}/capture/strong.ll")
-# The units' captures in the sources' order, which the check reads them in.
+# The files' texts in the sources' order, which the check reads them in. A tree whose Develop has one step has none, so there each is captured.
 set(call_graph_units "")
-foreach(name IN LISTS unit_names)
-    string(APPEND call_graph_units "${name}.ll\n")
+foreach(source IN LISTS BUSTER_COMPILER_SOURCES linker_sources BUSTER_COMPILER_TESTS)
+    string(REGEX REPLACE "^src/(.*)\\.c$" "\\1.ll" name "${source}")
+    if(buster_two_steps)
+        string(APPEND call_graph_units "${CMAKE_BINARY_DIR}/Develop/objects/${name}\n")
+        list(APPEND captures "${CMAKE_BINARY_DIR}/Develop/objects/${name}")
+    else()
+        string(APPEND call_graph_units "${name}\n")
+        buster_capture("${source}" "${call_graph}/${name}")
+    endif()
 endforeach()
 file(CONFIGURE OUTPUT "${call_graph}/units.txt" CONTENT "${call_graph_units}" @ONLY)
-foreach(index IN LISTS order)
-    list(GET BUSTER_SOURCES ${index} source)
-    get_filename_component(name "${source}" NAME_WE)
-    # main.c with its unit's own definitions too: a fuzzing build's entry.
-    set(unit_flags "")
-    if(name STREQUAL "main")
-        set(unit_flags ${buster_fuzz_entry_flags})
-    endif()
-    buster_capture("${source}" "${call_graph}/${name}.ll" ${unit_flags})
-endforeach()
 # The wavefront engine's drivers & IR stack, each checked one at a time against the engine's own allowlist (#5365, #5522, #5523, #5524).
 buster_capture(src/buster/app/cc.c "${call_graph}/wavefront/wf_cc.ll")
 buster_capture(src/buster/app/opt.c "${call_graph}/wavefront/wf_opt_cc.ll")
@@ -622,8 +574,8 @@ buster_capture(src/tests/compiler/opt/x86_64/enc.c "${call_graph}/wavefront/wf_o
 buster_capture(src/tests/compiler/objcheck.c "${call_graph}/wavefront/wf_objcheck.ll" -Wno-unused-function)
 buster_capture(src/tests/compiler/equiv.c "${call_graph}/wavefront/wf_equiv.ll" -Wno-unused-function)
 buster_capture(src/tests/compiler/number.c "${call_graph}/wavefront/wf_number_test.ll" -Wno-unused-function)
-# buster-ld's unity unit, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
-buster_capture(src/buster/app/ld.c "${call_graph}/buster-ld/buster_ld.ll")
+# buster-ld's one file, the linker's sources with its own main, checked alone against the compiler's allowlist (#5465).
+buster_capture(${BUSTER_LINKER_PROGRAM} "${call_graph}/buster-ld/buster_ld.ll")
 add_custom_target(call-graph-ir DEPENDS ${captures} "${BUSTER_BUILD_STEP}")
 add_custom_target(check-call-graph
     COMMAND "${BUSTER_BUILD_STEP}" call-graph "COMPILER=${compiler}" "IR=${call_graph}"
@@ -650,6 +602,7 @@ set(settings_environment
     "BUSTER_FUZZ_AVAILABLE=${BUSTER_FUZZ_AVAILABLE}"
     "BUSTER_FUZZ_ENTRY=${BUSTER_FUZZ_ENTRY}"
     "BUSTER_OMIT_BENCHMARKS=${BUSTER_OMIT_BENCHMARKS}"
+    "BUSTER_UNITY=${BUSTER_UNITY}"
     "BUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN}")
 add_test(NAME parallel-runner COMMAND "${compiler}" test-parallel)
 set_tests_properties(parallel-runner PROPERTIES LABELS build)

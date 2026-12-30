@@ -4,7 +4,7 @@
 #
 # The front end of the CMake build (CMakeLists.txt, CMakePresets.json; docs/commands/build.md has the details):
 #
-#   ./build.sh [build] [--config Debug|Release|Develop] [--target TARGET]... [--jobs N] [--verbose]
+#   ./build.sh [build] [--config Debug|Release|Develop] [--unity[=on|off|auto]] [--target TARGET]... [--jobs N] [--verbose]
 #   ./build.sh test [--config Debug|Release|Develop] [--jobs N] [-- CTEST_ARGUMENT...]
 #   ./build.sh clean [--config Debug|Release|Develop | --all]
 #   ./build.sh configure
@@ -98,6 +98,7 @@ esac
 config=""
 config_given=0
 jobs=""
+unity="${BUSTER_UNITY:-auto}"
 targets=()
 verbose=0
 clean_all=0
@@ -118,6 +119,8 @@ while [ $# -gt 0 ]; do
         --jobs=*) jobs="${1#*=}"; shift ;;
         -j?*) jobs="${1#-j}"; shift ;;
         --verbose|-v) verbose=1; shift ;;
+        --unity) unity=on; shift ;;
+        --unity=*) unity="${1#*=}"; shift ;;
         --all) clean_all=1; shift ;;
         --) shift; arguments+=("$@"); break ;;
         -*) die "unknown option $1; ./build.sh --help lists the commands" ;;
@@ -233,7 +236,8 @@ settings=(
     "-DBUSTER_FUZZ_ENTRY=$fuzz_entry"
     "-DBUSTER_OMIT_BENCHMARKS=${BUSTER_OMIT_BENCHMARKS:-0}"
     "-DBUSTER_CI_OBJECT_LAUNCHER=${BUSTER_CI_OBJECT_LAUNCHER:-}"
-    "-DBUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN:-auto}"
+    "-DBUSTER_UNITY=$unity"
+    "-DBUSTER_PARALLEL_CODEGEN=${BUSTER_PARALLEL_CODEGEN:-0}"
     "-DBUSTER_RELEASE_PARTS=${BUSTER_RELEASE_PARTS:-0}"
 )
 
@@ -410,7 +414,6 @@ configure_arguments=(
     "-DCMAKE_C_COMPILER=$clang"
     "-DCMAKE_CONFIGURATION_TYPES=$configurations"
     "-DCMAKE_DEFAULT_BUILD_TYPE=$default_config"
-    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     # CMake would take these from the environment once, at the first configure, and keep them.
     -DCMAKE_C_COMPILER_LAUNCHER=
     -DCMAKE_C_LINKER_LAUNCHER=

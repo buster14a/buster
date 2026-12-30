@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The build's own steps, which CMakeLists.txt and cmake/BusterCodegen.cmake run (docs/commands/build.md):
+// The build's own steps, which CMakeLists.txt and the files in cmake/ run (docs/commands/build.md):
 //
-//   build_step split | merge | post-link | absent | call-graph | shift-padding | compile-commands NAME=VALUE...
+//   build_step ir | split | merge | post-link | absent | call-graph | shift-padding | compile-commands NAME=VALUE...
 //
 // Each step's comment has its settings; a list's elements are separated by semicolons, as CMake's are, and empty ones
 // are dropped. A step that fails says why, removes what it had begun to write and exits with 1. An output is written
@@ -384,6 +384,96 @@ static void publish(const char* directory, const char* name)
     }
     free(input);
     free(output);
+}
+
+// The number behind `text`, up to `end`, and where it ends. It is UINT32_MAX if there is none.
+static uint32_t ir_number(const char** text, const char* end)
+{
+    uint64_t number = 0;
+    const char* at = *text;
+    while (at < end && *at >= '0' && *at <= '9' && number < UINT32_MAX)
+    {
+        number = number * 10 + (uint64_t)(*at - '0');
+        at += 1;
+    }
+    const bool found = at != *text && number < UINT32_MAX;
+    *text = at;
+    return found ? (uint32_t)number : UINT32_MAX;
+}
+
+// ir OUTPUT=FILE COMMAND=LIST
+//
+// The first step of a file's compile in Develop: COMMAND writes the file's LLVM IR as text to standard output, and OUTPUT gets it if it is another one than
+// before. An unchanged one keeps its time, so that Ninja doesn't optimize it again. The text of a file is the same after an edit that only moves its code in the
+// files that it includes, but for the places of inline assembly, which clang numbers through all of them (`!7 = !{i64 PLACE}` for a `!srcloc !7`) for messages
+// that no build here gives. Those become 0.
+static void step_ir(void)
+{
+    static const char mark[] = "!srcloc !";
+    char* output = required("OUTPUT");
+    const StepList command = split_text(required("COMMAND"), ';');
+    StepText text;
+    const int status = run(&command, 0, &text);
+    if (status != 0)
+    {
+        // The compiler has said why.
+        exit(1);
+    }
+    const char* const end = text.data + text.length;
+    uint32_t last = 0;
+    for (const char* at = memmem(text.data, text.length, mark, sizeof(mark) - 1); at != 0; at = memmem(at, (size_t)(end - at), mark, sizeof(mark) - 1))
+    {
+        at += sizeof(mark) - 1;
+        const uint32_t node = ir_number(&at, end);
+        last = node != UINT32_MAX && node > last ? node : last;
+    }
+    bool* const places = calloc((size_t)last + 1, sizeof(bool));
+    char* const kept = malloc(text.length + 1);
+    if (places == 0 || kept == 0)
+    {
+        step_fail("out of memory");
+    }
+    for (const char* at = memmem(text.data, text.length, mark, sizeof(mark) - 1); at != 0; at = memmem(at, (size_t)(end - at), mark, sizeof(mark) - 1))
+    {
+        at += sizeof(mark) - 1;
+        const uint32_t node = ir_number(&at, end);
+        places[node <= last ? node : 0] |= node <= last;
+    }
+    size_t length = 0;
+    for (const char* line = text.data; line < end;)
+    {
+        const char* const stop = memchr(line, '\n', (size_t)(end - line));
+        const char* const next = stop != 0 ? stop + 1 : end;
+        const char* at = line + 1;
+        const uint32_t node = line[0] == '!' ? ir_number(&at, next) : UINT32_MAX;
+        const bool place = node <= last && places[node];
+        for (at = line; at < next;)
+        {
+            // Each `i64 NUMBER` of such a line.
+            const char* const value = place ? memmem(at, (size_t)(next - at), "i64 ", 4) : 0;
+            const char* number = value != 0 ? value + 4 : next;
+            memcpy(kept + length, at, (size_t)(number - at));
+            length += (size_t)(number - at);
+            at = number;
+            if (value != 0 && ir_number(&at, next) != UINT32_MAX)
+            {
+                kept[length] = '0';
+                length += 1;
+            }
+        }
+        line = next;
+    }
+    char* const partial = step_format("%s.partial", output);
+    list_add(&step_partial, partial);
+    write_file(partial, kept, length);
+    if (same_files(partial, output))
+    {
+        remove_file(partial);
+    }
+    else
+    {
+        rename_file(partial, output);
+    }
 }
 
 // split INPUT=MODULE DIRECTORY=OUTPUTS SPLIT=SPLITTER NM=LLVM-NM PARTITIONS=N [OPTIONS=LIST]
@@ -1184,6 +1274,7 @@ int main(int argc, char** argv)
         const char* name;
         void (*run)(void);
     } steps[] = {
+        { "ir", step_ir },
         { "split", step_split },
         { "merge", step_merge },
         { "post-link", step_post_link },
@@ -1206,7 +1297,7 @@ int main(int argc, char** argv)
     }
     if (result != 0)
     {
-        fprintf(stderr, "usage: build_step split | merge | post-link | absent | call-graph | shift-padding | compile-commands NAME=VALUE...\n");
+        fprintf(stderr, "usage: build_step ir | split | merge | post-link | absent | call-graph | shift-padding | compile-commands NAME=VALUE...\n");
     }
     return result;
 }

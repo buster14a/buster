@@ -7,7 +7,7 @@
 #
 # Writes WHAT's arguments to FILE, each on a line of its own (none holds a newline: BusterSettings.cmake rejects
 # them), which build.sh turns into NUL-delimited argv. WHAT is
-#   sources          the sources, in the order the executable links them
+#   sources          every file of build/compiler and buster-ld that an object is made of, in both forms of buster-ld
 #   compile-flags    a unit's compile arguments but -c, its source and its output, in the configuration's order
 #                    (Release by default): debug information, the flags, optimization, BUSTER_BUILD_DEFINES; with
 #                    -Isrc relative to the source directory, as a command run from there takes them
@@ -37,7 +37,7 @@ if(BUSTER_PRINT STREQUAL "variant")
 elseif(BUSTER_PRINT STREQUAL "host-flags")
     set(arguments ${buster_host_flags})
 elseif(BUSTER_PRINT STREQUAL "sources")
-    set(arguments ${BUSTER_SOURCES})
+    buster_settings_sources(arguments)
 elseif(BUSTER_PRINT MATCHES "^(compile|sanitizer)-flags$")
     if(NOT DEFINED BUSTER_C_COMPILER)
         message(FATAL_ERROR "BusterPrint.cmake: BUSTER_C_COMPILER is required")
@@ -50,6 +50,7 @@ elseif(BUSTER_PRINT MATCHES "^(compile|sanitizer)-flags$")
         set(buster_optimization ${BUSTER_DEBUG_CONFIGURATION_OPTIMIZATION})
     elseif(BUSTER_PRINT_CONFIG STREQUAL "Develop")
         set(buster_debug ${BUSTER_DEVELOP_CONFIGURATION_DEBUG})
+        set(buster_optimization ${BUSTER_DEVELOP_CONFIGURATION_OPTIMIZATION})
     endif()
     if(BUSTER_PRINT STREQUAL "compile-flags")
         set(arguments ${buster_debug} ${buster_flags} ${buster_optimization} ${buster_defines})
