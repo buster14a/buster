@@ -853,12 +853,11 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
                     continue;
                 }
 #if BUSTER_WF_WALK_MOPS
-                // An assignment, whose right side hasn't been read: the marks are of its left side. Both tests nearly never hold, whatever the operator is. One that asked
-                // first whether it assigns was mispredicted for every eighth operator.
-                uint32_t assigns = 0u - (push_op >> 6 & 1u);
-                __asm__("" : "+r"(assigns));
-                if (BUSTER_UNLIKELY((eng->place_mark & BUSTER_WF_PLACE_MARKS & assigns) != 0u) ||
-                    BUSTER_UNLIKELY((((uint32_t)vtop & (uint32_t)(BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_FAST_LOCAL)) | ~assigns) == 0u))
+                // An assignment, whose right side hasn't been read: the marks are of its left side, and that has to be an object. This nearly never holds, whatever the
+                // operator is. A test that asked first whether it assigns was mispredicted for every eighth operator.
+                const uint64_t odd = (eng->place_mark & BUSTER_WF_PLACE_MARKS) | ((uint64_t)((uint32_t)vtop & (uint32_t)(BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_FAST_LOCAL)) - 1u) >> 32;
+                _Static_assert((0x40u & 63u) == 0u, "the mark of an assignment is the 64 bits that bzhi keeps");
+                if (BUSTER_UNLIKELY(_bzhi_u64(odd, push_op & 0x40u) != 0u))
                 {
                     // By way of expr_io: two arguments cost the walk a register in its inner loop, 0.2% of all instructions.
                     eng->expr_io[0] = vtop;
