@@ -4835,9 +4835,6 @@ struct WfEngine
     uint32_t place_register_cap; // a power of two, or 0
     uint32_t place_register_count;
     uint32_t place_fn;        // the function whose body is being read, one that -O0 expands included
-    uint32_t place_list_fn;   // the function whose kept parameter list is being read, or 0 (wf_read_kept_list_cold)
-    uint32_t place_list_from; // and where that begins
-    uint32_t place_list_to;   // and ends
     // The members with a `const` in their types.
     bool place_own;        // whether one of them is `const` itself: nothing else of a member counts in `x->y = 1`, and most units have none
     bool place_marked;     // whether place_member has any

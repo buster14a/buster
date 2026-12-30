@@ -451,7 +451,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     }
     if (BUSTER_UNLIKELY((words & WF_SPEC_REGISTER) != 0u))
     {
-        wf_place_register_cold(eng, start);
+        eng->place_asks_register = BUSTER_WF_VAL_LVAL;
     }
     // long long and signed char have the engine types of long and char.
     const bool shares = keywords && (type.code & BUSTER_WF_TYPE_MARK) != 0u;

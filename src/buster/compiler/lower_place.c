@@ -284,68 +284,20 @@ static void wf_place_register_add_cold(WfEngine* eng, uint64_t key)
     }
 }
 
-// The name of the function in whose parameter list the specifiers at token P stand, if its body follows. It stands in front of the parentheses around them, or of those in
-// front of the first declaration of an old-style list, or this is the list that the optimizer has kept with a body. 0 for a list in a parameter's own type.
+// The function FN has a body, and of its parameters, whose words are PIDS, those of WHICH have `register`: no `&` may take the address of one, or of a member of it (C17 6.7.1p6).
+// They are noted with their function's name, since the optimizer's copy of a body has no list. A local's binding knows its declaration (WfEngine.undo_at).
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static uint32_t wf_place_list_of_cold(WfEngine* eng, uint32_t p)
+static void wf_place_note_registers_cold(WfEngine* eng, uint32_t fn, const uint32_t* pids, const WfParamMask* which)
 {
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    const bool kept = eng->place_list_fn != 0u;
-    const bool old_style = !kept && tile->paren_depth[p] == 0u;
-    const uint32_t from = kept ? eng->place_list_from : 1u;
-    uint32_t function = kept ? eng->place_list_fn : 0u;
-    uint32_t q = p;
-    bool more = true;
-    while (more && q > from)
+    _Static_assert(BUSTER_WF_MAX_PARAMS == 128u, "the function's reader asks both words");
+    const uint64_t function = (uint64_t)fn << 32;
+    for (uint32_t w = 0u; w < BUSTER_WF_MAX_PARAMS / 64u; w += 1u)
     {
-        const uint8_t k = kinds[q - 1u];
-        const uint8_t next = kinds[q];
-        const bool closes = k == WF_TOK_RPAREN || k == WF_TOK_RBRACE || k == WF_TOK_RBRACKET;
-        const bool list = k == WF_TOK_RPAREN && (next == WF_TOK_IDENT || next >= WF_TOK_KW_BASE);
-        q = closes ? wf_place_open_cold(eng, q - 1u) : q - 1u;
-        more = k != WF_TOK_LPAREN && (kept || (!(list && kinds[q - 1u] == WF_TOK_IDENT) && !(k == WF_TOK_SEMI && !old_style)));
-        function = more ? function : !kept && k != WF_TOK_SEMI && kinds[q - 1u] == WF_TOK_IDENT ? tile->data[q - 1u] : 0u;
-    }
-    uint32_t body = p;
-    while (!kept && !old_style && body < tile->count && kinds[body] != WF_TOK_LBRACE && kinds[body] != WF_TOK_SEMI)
-    {
-        body += 1u;
-    }
-    return kept || old_style || (body < tile->count && kinds[body] == WF_TOK_LBRACE) ? function : 0u;
-}
-
-// The specifiers at token P have a `register`: no `&` may take the address of what they declare, or of a member of it (C17 6.7.1p6). A local's binding knows its
-// declaration (WfEngine.undo_at). That of a parameter is noted here, with its function's name, if a body follows: the optimizer's copy of a body has no list.
-BUSTER_WF_PRESERVE_END_COLD_OZ
-static void wf_place_register_cold(WfEngine* eng, uint32_t p)
-{
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    const bool kept = eng->place_list_fn != 0u;
-    const bool local = !kept && tile->brace_depth[p] != 0u;
-    eng->place_asks_register = local ? BUSTER_WF_VAL_LVAL : eng->place_asks_register;
-    if (!local)
-    {
-        const uint64_t function = (uint64_t)wf_place_list_of_cold(eng, p) << 32;
-        const bool old_style = !kept && tile->paren_depth[p] == 0u;
-        // The names have a bracket, a comma or a semicolon behind them.
-        const uint32_t limit = kept ? eng->place_list_to : tile->count;
-        bool more = function != 0u;
-        for (uint32_t q = p + 1u; more && q + 1u < limit; q += 1u)
+        for (uint64_t left = which->word[w]; left != 0u; left &= left - 1u)
         {
-            const uint8_t k = kinds[q];
-            const uint8_t next = kinds[q + 1u];
-            if (k == WF_TOK_LBRACE || (k == WF_TOK_LPAREN && next != WF_TOK_STAR))
-            {
-                q = wf_group_end(kinds, q, limit) - 1u;
-            }
-            else if (k == WF_TOK_IDENT && (next == WF_TOK_RPAREN || next == WF_TOK_COMMA || next == WF_TOK_SEMI || next == WF_TOK_LBRACKET))
-            {
-                wf_place_register_add_cold(eng, function);
-                wf_place_register_add_cold(eng, function | tile->data[q]);
-            }
-            more = k != WF_TOK_SEMI && (old_style || (k != WF_TOK_COMMA && k != WF_TOK_RPAREN));
+            const uint32_t id = pids[w * 64u + (uint32_t)_tzcnt_u64(left)] & BUSTER_WF_PARAM_ID_MASK;
+            wf_place_register_add_cold(eng, function);
+            wf_place_register_add_cold(eng, function | id);
         }
     }
 }

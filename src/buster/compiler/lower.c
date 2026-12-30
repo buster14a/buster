@@ -1446,7 +1446,6 @@ BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_place_is_through_cold(const WfEngi
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_prefix_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_swapped_cold(WfEngine* eng, uint32_t t);
 static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id);
-BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_register_cold(WfEngine* eng, uint32_t p);
 BUSTER_WF_PRESERVE_END_COLD_OZ static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_address_cold(WfEngine* eng, bool value);
@@ -1793,7 +1792,6 @@ static inline void wf_place_members_drop(WfEngine* eng)
     eng->place_own = false;
     eng->place_registers = 0u;
     eng->place_asks_register = 0u;
-    eng->place_list_fn = 0u;
     if (BUSTER_UNLIKELY(eng->place_register_count != 0u))
     {
         memset(eng->place_register_set, 0, (size_t)eng->place_register_cap * sizeof(*eng->place_register_set));
@@ -34437,7 +34435,8 @@ static uint32_t wf_parse_fn_param_slow_cold(
     const uint32_t saved_req = eng->decl_req_align;
     eng->decl_req_align = 0u;
     uint32_t param_req = 0u;
-    if (wf_read_specs(eng, &tp, count, WF_SPEC_IN_PARAMETER, walk, &spec) != 0u)
+    const uint32_t words = wf_read_specs(eng, &tp, count, WF_SPEC_IN_PARAMETER, walk, &spec);
+    if (words != 0u)
     {
         const bool spec_runs = wf_type_runs_cold(eng, p, tp, spec.word);
         WfDeclItem item;
@@ -34532,6 +34531,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
     else if (nparams < BUSTER_WF_MAX_PARAMS)
     {
         dst_pids[nparams] = wf_param_pack(pid, pex);
+        list->registers.word[nparams / 64u] |= (uint64_t)((words & WF_SPEC_REGISTER) != 0u) << (nparams % 64u);
         if (list->walk.mode == WF_WALK_SIZES)
         {
             wf_type_vm_param_cold(eng, dst_pids[nparams], pty, dst_ptys[nparams]);
@@ -34820,7 +34820,7 @@ BUSTER_WF_COLD_OZ
 static uint32_t wf_parse_kr_params_cold(
     WfEngine* eng, uint32_t p, uint32_t count, uint32_t nparams, WfWalk walk,
     uint32_t* pids, uint32_t* ptys, uint8_t* dst_palign, bool* has_palign_io,
-    bool* has_special_io, bool* record_sig_io, bool* computes_io);
+    bool* has_special_io, bool* record_sig_io, bool* computes_io, WfParamMask* registers);
 
 // How many tokens the parameter list at list in the lazy token store has, with its end and without the `{` in front of old-style declarations.
 BUSTER_WF_COLD
@@ -34911,7 +34911,7 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
             bool computes = false;
             memcpy(ids, eng->cur_param_ids, (size_t)nparams * sizeof(uint32_t));
             pr.nparams = nparams;
-            (void)wf_parse_kr_params_cold(eng, base, rp + 1u, nparams, pr.walk, ids, tys, NULL, NULL, &special, &record, &computes);
+            (void)wf_parse_kr_params_cold(eng, base, rp + 1u, nparams, pr.walk, ids, tys, NULL, NULL, &special, &record, &computes, &pr.registers);
         }
         else
         {
@@ -35956,7 +35956,7 @@ BUSTER_WF_COLD_OZ
 static uint32_t wf_parse_kr_params_cold(
     WfEngine* eng, uint32_t p, uint32_t count, uint32_t nparams, WfWalk walk,
     uint32_t* pids, uint32_t* ptys, uint8_t* dst_palign, bool* has_palign_io,
-    bool* has_special_io, bool* record_sig_io, bool* computes_io)
+    bool* has_special_io, bool* record_sig_io, bool* computes_io, WfParamMask* registers)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -35974,7 +35974,8 @@ static uint32_t wf_parse_kr_params_cold(
         const uint32_t old_kp = p;
         WfType spec;
         eng->decl_req_align = 0u;
-        if (wf_read_specs(eng, &p, count, WF_SPEC_IN_PARAMETER, walk, &spec) != 0u)
+        const uint32_t words = wf_read_specs(eng, &p, count, WF_SPEC_IN_PARAMETER, walk, &spec);
+        if (words != 0u)
         {
             const uint32_t base_req = eng->decl_req_align;
             const bool spec_runs = wf_type_runs_cold(eng, old_kp, p, spec.word);
@@ -36023,6 +36024,7 @@ static uint32_t wf_parse_kr_params_cold(
                                 wf_refuse_again_cold(eng, item.name_id, BUSTER_WF_AGAIN_SCOPE);
                             }
                             declared_params.word[a / 64u] |= UINT64_C(1) << (a % 64u);
+                            registers->word[a / 64u] |= (uint64_t)((words & WF_SPEC_REGISTER) != 0u) << (a % 64u);
                             in_list = true;
                             pids[a] = wf_param_pack(item.name_id, dex);
                             if (walk.mode == WF_WALK_SIZES)
@@ -37135,6 +37137,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                     }
                     uint8_t palign[BUSTER_WF_MAX_PARAMS];
                     bool has_palign = false;
+                    WfParamMask registers = { 0 };
                     const uint32_t plen_def = rp < count ? (rp - (p + 1u)) : 2u;
                     if (BUSTER_UNLIKELY(pk_after == WF_TOK_LBRACE && item_end == 0u &&
                                          (plen_def == 0u || (plen_def == 1u && kinds[p + 1u] == WF_TOK_KW_VOID))))
@@ -37181,6 +37184,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                         has_special_param = pr.has_special;
                         record_sig = pr.record_sig;
                         names_alone = pr.has_names;
+                        registers = pr.registers;
                     }
                     if (BUSTER_UNLIKELY(item_end != 0u))
                     {
@@ -37216,7 +37220,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             bool kr_rs = record_sig;
                             bool kr_computes = false;
                             const uint32_t list_s = p;
-                            p = wf_parse_kr_params_cold(eng, p, count, nparams, wf_walk_type(), dst_pids, dst_ptys, palign, &has_palign, &kr_sp, &kr_rs, &kr_computes);
+                            p = wf_parse_kr_params_cold(eng, p, count, nparams, wf_walk_type(), dst_pids, dst_ptys, palign, &has_palign, &kr_sp, &kr_rs, &kr_computes, &registers);
                             if (BUSTER_UNLIKELY(kr_computes))
                             {
                                 vm_list = wf_vm_kr_list_cold(eng, list_s, p);
@@ -37274,6 +37278,10 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                                 wf_decl_attr_bits(eng);
                         }
                         again = WF_FN_OWN;
+                    }
+                    if (BUSTER_UNLIKELY((registers.word[0] | registers.word[1]) != 0u) && kinds[p] == WF_TOK_LBRACE)
+                    {
+                        wf_place_note_registers_cold(eng, name_id, dst_pids, &registers);
                     }
                     WfParamMask kr_promoted_mask = { 0 };
                     if (BUSTER_UNLIKELY(kr_definition))

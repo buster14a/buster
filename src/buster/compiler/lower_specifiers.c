@@ -573,9 +573,9 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             type = wf_type_vector_cold(eng, type, asked.vector);
         }
         words |= attributes ? WF_SPEC_EXTENSION : 0u;
-        if (BUSTER_UNLIKELY((words & WF_SPEC_REGISTER) != 0u))
+        if (BUSTER_UNLIKELY((words & WF_SPEC_REGISTER) != 0u) && place == WF_SPEC_IN_BLOCK)
         {
-            wf_place_register_cold(eng, start);
+            eng->place_asks_register = BUSTER_WF_VAL_LVAL;
         }
     }
     else
