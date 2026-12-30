@@ -44,7 +44,7 @@ $p build
 ```sh
 $p build --config Develop --jobs 4
 $p build --trace --report --config Develop --jobs 4
-$p build --trace --report --config Develop --target buster_main_unit_link
+$p build --trace --report --config Develop --target buster-ld
 ```
 
 Keep configuration, job count and timing options fixed between edits. The first
@@ -57,8 +57,8 @@ database as usual. Use Release for compiler throughput and generated-code work.
 | --- | --- |
 | `build.log` | End-to-end wall, user and system time inside the host grant. `--report` includes Clang's pass timing reports. |
 | `phases.tsv` | Build-driver wall time in microseconds for setup, tree lock, configure check, preparation, previous stage, Ninja, receipt collection and publication when applicable. |
-| `edges.tsv` | Start, finish and duration in milliseconds for each Ninja command in this invocation. The first output identifies a multi-output step. Splitting, compiling a part, joining and linking appear when those steps run. Parallel intervals overlap. |
-| `traces/` | With `--trace`, verbose Clang time-trace JSON for rebuilt C units and native IR parts. Open one in Perfetto or `chrome://tracing`. A no-op build emits no new traces. |
+| `edges.tsv` | Start, finish and duration in milliseconds for each Ninja command in this invocation. The first output identifies a multi-output step. In Develop a file's reading and optimizing are two steps. Parallel intervals overlap. |
+| `traces/` | With `--trace`, verbose Clang time-trace JSON for each file that was compiled. In Develop its reading has `FILE.read.json` and its optimizing `FILE.ll.json`. Open one in Perfetto or `chrome://tracing`. A no-op build emits no new traces. |
 
 If Ninja compacts its log during a build, the wrapper reports that the
 per-step receipt was unavailable. The build log and phase timings still apply.
@@ -175,10 +175,9 @@ must be exactly the expected one:
 - `branch-misses`: records mispredicted, predicted and neither, fields that
   aren't records, the load bias and the disassembly's instructions, and
   10,000 branches, which grow its table;
-- `start-order`: functions of main.c's units by their `FILE` symbols (one
-  unit in two parts), a global past its unit's locals, a parallel split's
-  alias, a benchmark's and the C library's functions, a name a unit's static
-  shares (left out), two sample files that repeat functions, the second's
+- `start-order`: static and global functions of three objects and the C
+  library's, a parallel split's alias, a name that three functions have
+  (listed once), two sample files that repeat functions, the second's
   new one listed after the first's, and symbols without functions (an
   error); a file of three traces, its functions by how many of them ran
   each (one that a trace ran twice counted once), alone and after a file
@@ -231,7 +230,7 @@ SAMPLES...` (the functions that `start-trace`'s traces or `perf script -F
 ip,brstack` samples ran, by their copies in `readelf -sW` of the executable,
 grouped by the first sample file that ran each, smallest command first,
 each group in address order, or for a file of several traces by how many of
-them ran each, for `cmake/BusterStartOrder.txt`: the build guide's "The
+them ran each, for `cmake/BusterLdStartOrder.txt`: the build guide's "The
 start's code order");
 `docs/profiling.md` has the
 perf and objdump commands that make their inputs. Run `ab` itself outside the

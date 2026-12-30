@@ -4,11 +4,12 @@ This is the design of the modules that [the structure](structure.md) is made of:
 it may use, and who is responsible for the state that they share.
 [#6269](https://github.com/buster14a/buster/issues/6269) tracks the steps that build it.
 
-**Status.** The base is made of modules since [Mod 3b](#mod-3-the-base). For the linker and the compiler
-[`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), the table that [the check](#the-check) reads,
-describes today's files, and says of each definition that is to move where it goes. So the design is held against the
-code that there is. The base and the linker reach the system through [`os.h`](hosts.md#the-system-layer) alone since
-Mod 3c. [Mod 4](#mod-4-the-linker) is next, and its tool and its list of names are there.
+**Status.** The base is made of modules since [Mod 3b](#mod-3-the-base), and the linker since [Mod 4b](#mod-4-the-linker).
+For the compiler [`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), the table that [the
+check](#the-check) reads, describes today's files, and says of each definition that is to move where it goes. So the design
+is held against the code that there is. The base and the linker reach the system through
+[`os.h`](hosts.md#the-system-layer) alone since Mod 3c. Mod 4c is next: the tests as programs of their own, and one for each
+module of the linker.
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
 trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers. They count the module
@@ -72,10 +73,10 @@ table lets hooks lead: [the rules](#uses-against-the-order).
 - **An inline function in a header has no static variable of its own.** clang's pragma for the one-file build can't make
   one internal, and the program wouldn't link. Ten functions have tables in them today. These go into the `.c` file, and
   the header declares them.
-- **`<assert.h>` stands in `base.h` alone** (later `system.h`), and in no other file of a module. It has no include
-  guard, and in some versions of glibc none around its declarations either, the 9700X's among them. Included again
-  inside the pragma, it declares them anew, and clang refuses that. The container's glibc and CI's have a guard there, so
-  neither finds the mistake.
+- **`<assert.h>` stands in `system.h` and `base.h` alone,** and a program's own file has both in front of the pragma. It has
+  no include guard, and in some versions of glibc none around its declarations either, the 9700X's among them. Included
+  again inside the pragma, it declares them anew, and clang refuses that. The container's glibc and CI's have a guard there.
+  So `modules check` looks for it.
 - **Switches come from the build,** such as `BUSTER_WF_OPT`, since a file that compiles alone doesn't see the entry file
   that defines them today.
 - **A text that is included more than once belongs to the module that includes it.** `lower_walk_expr.c` and `lower_walk_body.c`
@@ -124,18 +125,20 @@ them. Mod 2 gives whole files their new names, and Mod 3 to 5 cut out the parts.
 **What came out of `lane.c`** is under the MIT license, and stays in files under it. So its macros about sanitizers stand in
 `arena.h` and not in `base.h`.
 
-**Until Mod 4** `arena` and `lane` have a file more, [`NAME_state.c`](#programs-that-are-still-one-file).
+`arena` and `lane` had a file more from Mod 3b to Mod 4b ([why](#the-state-of-the-base)).
 
-**Three modules of [the layout](structure.md#layout-and-modules) can't be cut out of a file,** so they aren't in the
-table yet. `system.h` comes with Mod 4b, which has the build that needs it, `process` with the test programs of Mod 4c, and
-`elf.h` with Host 6. A header for time, for hashes or for CRC-32 isn't needed: compiler and linker share only tiny
+**`system.h`** lists the system's headers, which [the build](structure.md#build) precompiles. A file includes what it uses all
+the same.
+
+**Two modules of [the layout](structure.md#layout-and-modules) can't be cut out of a file,** so they aren't in the
+table yet: `process` comes with the test programs of Mod 4c, and `elf.h` with Host 6. A header for time, for hashes or for CRC-32 isn't needed: compiler and linker share only tiny
 functions, and the clock is in `os.h`.
 
 ### Linker
 
-All in `src/buster/linker/`, today and then.
+All in `src/buster/linker/`, before Mod 4b and since.
 
-| Module | Is for | Today | From Mod 4b on |
+| Module | Is for | Before | Now |
 | --- | --- | --- | --- |
 | `inflate`, `zstd` | Decompress debug sections | `inflate.{h,c}`, `zstd.c` | `inflate.{h,c}`, `zstd.{h,c}` |
 | `link` | A link's tables: names, symbols, sections, relocations | `link.c`, `link_x86.h` | `link.{h,c}`, `link_x86.h` |
@@ -381,29 +384,16 @@ them, such as `os.h` in [#6625](https://github.com/buster14a/buster/pull/6625). 
 merge. 3b takes the files apart again on the `main` that it merges into, accounts for the definitions there, and tries the
 merge of every open branch that changes one of these files.
 
-### Programs that are still one file
+### The state of the base
 
-Until Mod 4 brings the build table, `base_unity.c` puts the base into each program that is one file, by
-[the recipe of the one-file build](structure.md#build). It stands beside the modules, and Mod 4 deletes it.
+Mod 3b gave the shared variables of `arena` and `lane` files of their own, because `build/compiler` was four units that
+declared them and one that defined them. Mod 4b put them back into `arena.c` and `lane.c`: every program has these files once.
 
-**`build/compiler` is four units that share state.** The modules don't know of it, and have no line with `BUSTER_UNIT`:
-
-- **One unit defines the shared variables, and the other three declare them.** They stand in `os.c`, `arena_state.c` and
-  `lane_state.c`, which `base_unity.c` includes in the unit of `main` alone, and in every program that is one file. A
-  weak definition in each unit wouldn't do: thread-local data would take its space once per unit.
-- **There are 19 of them,** and 21 in sanitizer builds, with the two switches that let a test limit threads and memory.
-  `arena` and `lane` have one each, since `arena` may not use `lane`.
-- **The two of `os.c` are the benchmarks' too.** The C library starts once in a process,
-  while a benchmark has an arena and lanes of its own.
-- **The three variables of `exit_helper` are each unit's own.**
-- **The report of the threads,** which runs at the end of the process, stands in the unit of `main`.
-- **Mod 4 puts the variables back** into the `.c` files.
-
-`same-code` doesn't see this program. So 3b compared its thread-local data, its start page, and the functions that run at
-its start and end. `compiler test-lanes` stays until Mod 4. It also has the tests of this program (`src/tests/app/main.c`):
-the start page, which needs `arena`, `exit_helper` and the link script together, and the shared state. Every unit has to
-find each variable at the same address and read what the unit before it wrote, and a second thread finds thread-local
-state of its own.
+- **`src/tests/app/main.c` has the test of what threads share:** which six variables each thread has for itself, that all
+  others are shared, and what a new thread starts with. There are 19 variables, and 21 in sanitizer builds, with the two
+  switches that let a test limit threads and memory.
+- **A benchmark of `build/compiler` has an arena and lanes of its own,** as it is [one file](structure.md#build) with a copy of
+  the modules that it measures. Only the two variables of `os.c` are the program's: the C library starts once in a process.
 
 ### How definitions move
 
@@ -412,7 +402,7 @@ libclang, so every session can bring its branch over.
 
 - **The list** says which names go to which file. In a header a function or a variable is only declared, and its
   definition goes to the module's `.c`. It also has the top of each new file, what an `#include` of an old file becomes,
-  and which macro has which value (`BUSTER_UNIT`).
+  and which macro has which value (`BUSTER_UNIT`, when units had one).
 - **`apply` cuts a file** into definitions by its text, and takes `static` off what a header declares. A comment goes with
   what stands behind it, and an `#if` with everything inside it. What the tool can't name stops it, with the place.
 - **A list is staged first,** and begins with the line `staged`, as that of the linker does since 4a. `check` and `merge` pass
@@ -449,10 +439,11 @@ without a trace. So there is a second proof ([how to run it](commands/restructur
   of one name count apart, such as the two of `wf_sys_call6`. A piece that clang never sees needs a line with the reason.
   For the base that is one, a branch of `os.h` for GCC. What is changed by hand gets such a line too.
 - **An assertion has no name.** It is known by its text, and has to be in each build that had it, in any file.
-- **`build/compiler`'s four units become many in Mod 4.** So what its units have counts together there, and once.
+- **`build/compiler`'s four units have become many.** So what its units have counts together there, and once.
 
 **The builds** are those of `modules.txt` and of `modules-builds.txt` beside it: `buster-ld` and `buster-cc` under each
-sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, plain and with ASan, and a benchmark.
+sanitizer, and the engine as the static analyzer sees it. For a program of many files, such as `build/compiler`, a script
+writes a line for each.
 
 ### Their tests
 
@@ -631,6 +622,10 @@ has, and on one that no program has. A line without a reason isn't read, and nei
 **In an area whose modules have tests** it also looks at the `#include` lines. A file includes headers of its own module and
 of those that this one may use, but no `NAME_internal.h` of another one, no code, and nothing that is no module's.
 
+**It holds the programs' one files against the table** ([the recipe](structure.md#build)), by lines `whole`. A file of a module
+that is missing there, stands at the wrong place, or is there twice fails, and so does an entry that isn't the last. Such a
+program could compile and run, but clang would make other code of it, or a weak function would be a null pointer.
+
 **With the parent's table it also fails** on a circle that is new or in one more program, on such a hook without a new
 reason, on a hook that has become a circle, on the reverse without a new reason, and on a new direction between areas
 that were there. Programs count by their names. One that the parent's table lacks may have the circles and hooks of
@@ -645,6 +640,7 @@ clang -std=c17 -O2 -Wall -Wextra -Werror -I$llvm/include src/buster/tools/ci/mod
 build/modules check               # about 3 s
 build/modules check --before /tmp/parents-modules.txt
 build/modules check --area base --builds src/buster/tools/ci/modules-builds.txt   # as CI does: one area, in the sanitizer builds too
+build/modules check --area linker # and the other one
 build/modules offers buster-cc # what each module offers, by name, with its users and programs
 build/modules state WfEngine      # each field with its owner, writers and readers
 build/modules circles             # the circles and hooks behind their reasons, last those that lack a line
@@ -667,8 +663,8 @@ the system, and the areas where that counts, `calls` the C library's functions t
 with a reason each. A call counts by the name of a function that the program has no body of, whoever declares it, and so
 does a `syscall` instruction. An exception that nothing needs any more is a problem too.
 
-**CI runs it** for the base, in the static analyzer's job, also over the sanitizer builds, where `arena` uses more. The
-other areas follow with Mod 4 and 5. But who may reach the system is `os`'s rule, so there it covers the linker already.
+**CI runs it** for the base and the linker, in the static analyzer's job, for the base also over the sanitizer builds, where
+`arena` uses more. The other areas follow with Mod 5.
 The library is 43 MB compressed and 207 MB on disk. It comes with
 [the reduced toolchain](hosted-toolchain.md#reduced-inputs-5967), and only this job unpacks it
 (`BUSTER_HOSTED_LIBCLANG=1`).
@@ -711,7 +707,7 @@ inside functions, or the program doesn't link. The document has the new form.
   file. [Mod 3b and 3c](#mod-3-the-base) do time: every program with a hot function that has moved, and the builds.
 - **The first trial's script** is no tool of this repository. [`restructure`](commands/restructure.md) is, and it
   [converts branches](#how-definitions-move) too.
-- **The linker's and the compiler's modules have no tests of their own yet.** In the trial each compiles alone, but it is only
+- **The linker's and the compiler's modules have no tests of their own yet.** Each of the linker's compiles alone, but it is only
   linked with all others. The base's have them since Mod 3b, and the linker's come with [Mod 4c](#its-tests).
 
 ## Evidence

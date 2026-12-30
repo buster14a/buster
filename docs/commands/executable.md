@@ -12,14 +12,11 @@ requirements. [Command index](README.md).
   [symbol-output contract](../../docs/executable-symbols.md) records producer
   ownership, supported definitions and pending parallel/performance gates.
 
-- `src/buster/linker/write.c` provides the writer's shared types and
-  declaration, section names, hash helpers and unwind/debug readers.
-  `src/buster/linker/write_impl.c` contains the private layout, patching
-  and output implementation. DYNAMIC emits the same `executable_write` entry
-  point, while EXECUTABLE retains the private bodies for its direct tests.
-  Standalone consumers and a configured fuzz DRIVER retain the complete
-  implementation; other unity units use the shared interface. See the
-  [build ownership rules](build.md#production-parsing-and-implementation-dependencies).
+- `src/buster/linker/write.h` has the writer's types and what other modules
+  use, `write.c` the section names, hash helpers and unwind/debug readers, and
+  `write_impl.c` the layout, patching and output. What only these two and their
+  tests use stands in `write_internal.h`
+  ([files and programs](build.md#files-and-programs)).
 
   The writer produces the direct path's executables: a
   link in that representation laid out, patched and written with a build ID
