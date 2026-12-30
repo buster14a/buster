@@ -1021,11 +1021,26 @@ static void wf_diag_report(FILE* out, WfEngine* eng, const char* path, const cha
 #endif
 }
 
+// The search for an error's place reads all of the unit's text, and the compile has checked it for lone carriage returns (#6654) only up to
+// where it stopped: checks the rest, if there is any '\r'.
+BUSTER_WF_DIAG_COLD BUSTER_MAYBE_UNUSED
+static void wf_diag_check_returns(WfEngine* eng)
+{
+    WfIncFrame* const unit = &eng->inc_stack[0];
+    if (unit->cr_end != 0u && unit->cr_end != BUSTER_WF_CR_DONE)
+    {
+        const uint32_t size = unit->src_end - unit->src_start;
+        wf_normalize_lone_cr_cold(eng, eng->src_arena + unit->src_start, size, unit->cr_end - unit->src_start, size, eng->src_mapped_len != 0u);
+        unit->cr_end = BUSTER_WF_CR_DONE;
+    }
+}
+
 BUSTER_WF_DIAG_COLD BUSTER_MAYBE_UNUSED
 static void wf_cli_write_error(FILE* out, WfEngine* eng, const char* path, const char* reason, const char* request)
 {
     if (eng->failed && eng->in_file == path && eng->src_len != 0u && reason == eng->fail_reason && wf_diag_source_error(reason))
     {
+        wf_diag_check_returns(eng);
         const uint32_t len = (uint32_t)eng->src_len;
         const uint32_t lines = wf_pp_count_newlines_avx512(eng->src, len, false) + 1u;
         const size_t capacity = (size_t)len + BUSTER_WF_DIAG_RETRIES + BUSTER_WF_SRC_PAD;
