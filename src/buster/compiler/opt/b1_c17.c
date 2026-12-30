@@ -1602,6 +1602,7 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
             q += 1u;
         }
         (void)wf_generic_pick_cold(eng, q, glim, control, &sel_s, &sel_e);
+        wf_declare_operand(eng, q, sel_s);
     }
     *out_sel_s = sel_s;
     *out_sel_e = sel_e;

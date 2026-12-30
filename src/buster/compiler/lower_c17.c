@@ -5473,6 +5473,7 @@ static WfType wf_infer_value_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
     const WfExprInfo x = wf_infer_expr_type_cold(eng, s, e, NULL);
+    wf_declare_operand(eng, s, e);
     return x.category == WF_CAT_VALUE && !wf_type_is_array(x.type) ? wf_type_plain(eng, x.type) : wf_type_value(eng, x.type);
 }
 
@@ -5559,7 +5560,8 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
 }
 
 // The result expression [*out_s, *out_e) of the generic selection at p in a constant expression, whose type, value and
-// kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. False when the selection is
+// kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. The caller declares what the associations
+// behind the result do (wf_declare_operand). False when the selection is
 // malformed or no association is chosen. A constant expression can stand in the middle of a declaration, whose
 // specifiers' code the types read here must leave alone.
 BUSTER_WF_PRESERVE_TAIL_COLD
@@ -5577,6 +5579,7 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
             const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
             result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
             *out_next = close;
+            wf_declare_operand(eng, ctrl_e + 1u, *out_s);
         }
     }
     return result;
@@ -5617,7 +5620,9 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         uint32_t pick_e = 0u;
         if (wf_generic_pick_cold(eng, q, end_p, control, &pick_s, &pick_e))
         {
+            wf_declare_operand(eng, q, pick_s);
             result = wf_lower_expr_complex(eng, pick_s, pick_e, dst_reg, outer_live);
+            wf_declare_operand(eng, pick_e, end_p);
         }
         else
         {
@@ -8225,11 +8230,12 @@ static bool wf_eval_named_builtin_cold(
             }
         }
         break;
-        case WF_BUILTIN_ASSUME: break; // its argument isn't evaluated
+        case WF_BUILTIN_ASSUME: wf_declare_operand(eng, lparen + 1u, rparen); break; // its argument isn't evaluated
         case WF_BUILTIN_CONSTANT_P:
         case WF_BUILTIN_TYPES_COMPATIBLE_P:
         {
             const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
+            wf_declare_operand(eng, lparen + 1u, rparen);
             if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
             {
                 wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
@@ -9361,6 +9367,7 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                 {
                     result = wf_str_array_type_cold(eng, result, str_bytes);
                 }
+                wf_declare_operand(eng, inner_s, end_p);
             }
         }
     }

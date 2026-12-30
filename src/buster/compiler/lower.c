@@ -2832,6 +2832,19 @@ BUSTER_WF_PRESERVE_COLD static WfConst wf_eval_offsetof_cold(WfEngine* eng, uint
 BUSTER_WF_COLD static uint32_t wf_vec_int_ty_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst, uint32_t outer_live, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes);
+BUSTER_WF_PRESERVE_COLD static void wf_declare_unread_cold(WfEngine* eng, uint32_t p, uint32_t end, WfWalk walk);
+
+// The operand [p, end) isn't evaluated, and only what decides its type or value was read: `sizeof(f(sizeof(struct S { int a; })))`. What it
+// declares is in scope behind it all the same, up to the end of the block (C17 6.2.1p4). The shortest one that declares something in a part
+// of it, `-sizeof(enum { K })`, has eight tokens.
+static inline void wf_declare_operand(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    if (BUSTER_UNLIKELY(end > p + 7u))
+    {
+        wf_declare_unread_cold(eng, p, end, wf_walk_type());
+    }
+}
+
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_infer_expr_word_cold(WfEngine* eng, uint32_t s, uint32_t e);
 BUSTER_WF_PRESERVE_TAIL_COLD static WfType wf_str_array_type_cold(WfEngine* eng, WfType pointer, uint32_t bytes);
 BUSTER_WF_PRESERVE_COLD static void wf_check_strs_cold(WfEngine* eng, uint32_t p, uint32_t end);
@@ -4390,6 +4403,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             {
                 gsp -= 1u;
                 p = gstack[gsp].next;
+                wf_declare_operand(eng, limit, p - 1u);
                 limit = gstack[gsp].limit;
             }
             else
@@ -4609,10 +4623,14 @@ static void wf_declare_unread_cold(WfEngine* eng, uint32_t p, uint32_t end, WfWa
         }
         else if (kinds[p] == WF_TOK_KW_STRUCT || kinds[p] == WF_TOK_KW_UNION || kinds[p] == WF_TOK_KW_ENUM)
         {
+            const uint32_t behind = wf_body_that_was_read_cold(eng, p, end);
             uint32_t q = p;
             WfType type;
-            (void)wf_read_specs(eng, &q, end, WF_SPEC_IN_TYPE_NAME, walk, &type);
-            next = q > p ? q : next;
+            if (behind == 0u)
+            {
+                (void)wf_read_specs(eng, &q, end, WF_SPEC_IN_TYPE_NAME, walk, &type);
+            }
+            next = behind != 0u ? behind : (q > p ? q : next);
         }
         p = next;
     }
@@ -10359,6 +10377,7 @@ static uint32_t wf_eval_sizeof_size_cold(WfEngine* eng, uint32_t p, uint32_t end
             {
                 sz = wf_sizeof_type_cold(eng, x.type, sz, is_align);
             }
+            wf_declare_operand(eng, p, uend);
             if (BUSTER_UNLIKELY(is_align && eng->fn_align_count != 0u))
             {
                 sz = wf_expr_fn_align_cold(eng, kinds, datas, p, uend, sz);

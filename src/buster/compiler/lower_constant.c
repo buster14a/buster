@@ -2567,6 +2567,7 @@ static void wf_ce_call_builtin_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, const
         c->operand = c->p;
         c->p = next;
         wf_ce_push_val_cold(c, s, wf_ce_asked_cold(eng, c, wf_ce_asks_apart_cold(eng, from, end), from, end));
+        wf_declare_operand(eng, from, end);
         *expect = false;
     }
     else
@@ -2587,6 +2588,10 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     s->fsp -= 1u;
     WfCeFrame frame = s->frames[s->fsp];
     const uint32_t start = c->operand;
+    if (frame.kind == WF_CE_FRAME_ARM)
+    {
+        wf_declare_operand(eng, c->limit, frame.next - 1u); // what stands behind the one that counts
+    }
     c->limit = frame.limit;
     c->p = frame.next;
     *expect = false;
@@ -2609,6 +2614,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
             // The other operand isn't evaluated, but it is one: a name in it has to be declared.
             (void)wf_ce_opaque_cold(eng, first ? comma + 1u : frame.rest, first ? end : comma, WF_REASON_OPERANDS);
             c->p = start;
+            wf_declare_operand(eng, frame.rest, first ? frame.rest : comma);
             frame.kind = WF_CE_FRAME_ARM;
             wf_ce_enter_cold(eng, c, s, frame, first ? frame.rest : comma + 1u, first ? comma : end);
             *expect = true;
@@ -2622,6 +2628,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     {
         const WfConst x = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s)).c;
         c->dead -= 1u;
+        wf_declare_operand(eng, start + 2u, frame.next - 1u);
         wf_ce_push_val_cold(c, s, wf_ce_asked_cold(eng, c, wf_ce_is_constant(&x), start + 2u, frame.next - 1u));
     }
     else if (frame.kind == WF_CE_FRAME_ARG && frame.builtin == WF_CE_BUILTIN_ALWAYS_LOCK_FREE)

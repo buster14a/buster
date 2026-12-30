@@ -1184,6 +1184,40 @@ static void wf_end_for_names_cold(WfEngine* eng, uint32_t tag_mark, uint32_t p)
     wf_end_statements_cold(eng, p);
 }
 
+// The token behind the body of the `struct`, `union` or `enum` at token p if this function has read that: the logs have the tokens of the names
+// that are in scope. 0 if it hasn't, or if there is no body in front of end. The body of a struct without a tag declares nothing itself, so
+// the caller goes on inside of it.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_body_that_was_read_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    uint32_t q = p + 1u;
+    while (q + 1u < end && wf_is_attr_tok(kinds[q]))
+    {
+        q = kinds[q + 1u] == WF_TOK_LPAREN ? wf_group_end(kinds, q + 1u, end) : q + 1u;
+    }
+    const bool tagged = q < end && kinds[q] == WF_TOK_IDENT;
+    const uint32_t brace = q + (tagged ? 1u : 0u);
+    const bool has_body = brace < end && kinds[brace] == WF_TOK_LBRACE;
+    const bool is_enum = kinds[p] == WF_TOK_KW_ENUM;
+    bool read = false;
+    if (has_body && tagged)
+    {
+        for (uint32_t t = eng->tag_undo_count; t > 0u && !read; t -= 1u)
+        {
+            read = eng->tag_undo[t - 1u].at == q + 1u && eng->tag_undo[t - 1u].defined != 0u;
+        }
+    }
+    else if (has_body && is_enum)
+    {
+        for (uint32_t u = eng->undo_count; u > eng->undo_base && !read; u -= 1u)
+        {
+            read = eng->undo_at[u - 1u] != 0u && ((eng->undo_at[u - 1u] - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR) == brace + 1u;
+        }
+    }
+    return read ? wf_group_end(kinds, brace, end) : (has_body && !tagged && !is_enum ? brace + 1u : 0u);
+}
+
 // Whether two declarations, neither of which has left scope, stand in one, by tokens as in wf_declare_local.
 static bool wf_same_scope_cold(const WfTile* tile, uint32_t a, uint32_t b)
 {

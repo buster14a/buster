@@ -55,6 +55,7 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_own_cold(WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_body_that_was_read_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 // The number of the struct or union that the tag id means in the text that is read now, or 0 for wf_parse_struct_spec_cold to find out: nothing
 // has declared it, it is another kind of tag, or the file may declare it behind the function or the list that is read late now. The numbers tell
