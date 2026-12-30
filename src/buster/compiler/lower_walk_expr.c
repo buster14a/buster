@@ -839,15 +839,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
 #if BUSTER_WF_WALK_IR
                 if ((push_op & 0x40u) != 0u)
                 {
-                    if (BUSTER_UNLIKELY(wf_place_is_whole(vtop.wf_ty)))
-                    {
-                        wf_place_check_whole_cold(eng, vtop.wf_ty, false);
-                    }
-                    if (!wf_place_is_short(eng, p - 1u, BUSTER_WF_PLACE_STORE))
-                    {
-                        wf_place_mark_members(eng);
-                        wf_place_check_long_store_warm(eng, wf_b1_has_place(vtop) ? BUSTER_WF_VAL_LVAL : 0u, p - 1u);
-                    }
+                    wf_sink_check_store_warm(eng, vtop, p - 1u);
                 }
 #endif
                 if (BUSTER_UNLIKELY((push_op & 0xffffu) == 0u))

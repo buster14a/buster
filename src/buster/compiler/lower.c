@@ -1648,7 +1648,7 @@ static inline __attribute__((always_inline)) bool wf_place_names_mention_const(c
 #if BUSTER_WF_OPT
 // Whether the last four tokens in front of token END show that B1's store to an object, or `x++` (HOW), is right: `x = 1`, `x->y = 1`, `x.y = 1` or `*x = 1` behind what no
 // operand goes on from, and no `const` in the types. Three of four are.
-static inline bool wf_place_is_short(WfEngine* eng, uint32_t end, uint32_t how)
+static inline __attribute__((always_inline)) bool wf_place_is_short(WfEngine* eng, uint32_t end, uint32_t how)
 {
     // A cast's `)` can stand in front of a name as an `if`'s does.
     const uint64_t begins = UINT64_C(1) << WF_TOK_SEMI | UINT64_C(1) << WF_TOK_LBRACE | UINT64_C(1) << WF_TOK_RBRACE | UINT64_C(1) << WF_TOK_LPAREN | UINT64_C(1) << WF_TOK_COMMA |

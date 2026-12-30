@@ -187,17 +187,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                 (k1 == WF_TOK_ARROW && kinds[p + 2u] == WF_TOK_IDENT && kinds[p + 3u] == WF_TOK_ASSIGN) ||
                 ((k1 == WF_TOK_INC || k1 == WF_TOK_DEC) && kinds[p + 2u] == WF_TOK_SEMI))
             {
-                if (k1 == WF_TOK_ARROW)
-                {
-                    // Which members have a `const` is known once the body of the struct has been read.
-                    wf_ensure_struct_parsed(eng, wf_val_struct_id(eng->binds[id]));
-                }
-                const uint32_t changed = k1 == WF_TOK_ARROW ? p + 3u : p + 1u;
-                const uint32_t how = k1 == WF_TOK_INC || k1 == WF_TOK_DEC ? BUSTER_WF_PLACE_POSTFIX : BUSTER_WF_PLACE_STORE;
-                if (!wf_place_is_short(eng, changed, how))
-                {
-                    wf_place_check_cold(eng, changed, how);
-                }
+                wf_sink_check_plain_warm(eng, p);
                 const uint32_t next_p = wf_sink_try_fast_assign(sink, p, body_end);
                 p = BUSTER_LIKELY(next_p != 0u) ? next_p : BUSTER_WF_WALK_STMT_EXPR();
             }
