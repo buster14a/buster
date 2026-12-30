@@ -131,11 +131,14 @@ static WfTagUndo* wf_tag_entry(WfEngine* eng, uint32_t id)
     return found;
 }
 
-// Whether a list or a block of the function being read declares the tag id.
-BUSTER_WF_PRESERVE_RARE
-static bool wf_tag_is_own_cold(WfEngine* eng, uint32_t id)
+// SID, the number of the tag id, or 0 if the numbers say that the file may declare it behind what is read late now. The function's own tags are
+// newer than those that the file had at its definition, too.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid)
 {
-    return wf_tag_entry(eng, id) != NULL;
+    const uint32_t protos = (eng->tag_struct_id[id] & BUSTER_WF_TAG_PROTOS_MASK) >> BUSTER_WF_TAG_PROTOS_SHIFT;
+    const bool behind = sid - 1u > ((eng->tags_known - 1u) & UINT32_C(0xffff)) || protos > eng->late_proto - 1u;
+    return behind && (sid == 0u || wf_tag_entry(eng, id) == NULL) ? 0u : sid;
 }
 
 // Notes that the block which declares the tag id has its body behind token p.

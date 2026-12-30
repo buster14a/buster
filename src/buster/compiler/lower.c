@@ -7404,18 +7404,25 @@ static void wf_materialize_struct_cold(WfEngine* eng, uint32_t sid)
     }
 }
 
-// Declares the tag behind the `struct` or `union` at token AT of a body that waits to be read, if the file hasn't (C17 6.7.2.3p8). DEPTH is
-// the body's depth of parentheses. Returns false where the body can't wait: a new tag in parentheses may be a parameter list's.
-static inline bool wf_declare_waiting_tag(WfEngine* eng, uint32_t at, uint8_t depth)
+// TAGS are the `struct` and `union` among the 64 tokens from FROM on, in a body that waits to be read. Declares each tag behind one that the file
+// hasn't declared, since it is the file's from there on (C17 6.7.2.3p8). DEPTH is the body's depth of parentheses. Returns false where the body
+// can't wait: a new tag in parentheses may be a parameter list's.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_declare_waiting_tags_cold(WfEngine* eng, uint32_t from, uint64_t tags, uint8_t depth)
 {
     const WfTile* const tile = eng->tile;
-    const uint32_t id = tile->data[at + 1u];
-    const bool named = tile->kind[at + 1u] == WF_TOK_IDENT;
-    const bool is_new = named && eng->tag_struct_id[id] == 0u;
-    const bool waits = named && (!is_new || tile->paren_depth[at] == depth);
-    if (is_new && waits)
+    bool waits = true;
+    for (; waits && tags != 0u; tags &= tags - 1u)
     {
-        wf_set_tag_struct_id(eng, id, wf_tag_pack_record(wf_new_struct_sid(eng), tile->kind[at] == WF_TOK_KW_UNION));
+        const uint32_t at = from + (uint32_t)_tzcnt_u64(tags);
+        const uint32_t id = tile->data[at + 1u];
+        const bool named = tile->kind[at + 1u] == WF_TOK_IDENT;
+        const bool is_new = named && eng->tag_struct_id[id] == 0u;
+        waits = tile->kind[at + 1u] == WF_TOK_LBRACE || (named && (!is_new || tile->paren_depth[at] == depth));
+        if (is_new && waits)
+        {
+            wf_set_tag_struct_id(eng, id, wf_tag_pack_record(wf_new_struct_sid(eng), tile->kind[at] == WF_TOK_KW_UNION));
+        }
     }
     return waits;
 }
@@ -7714,13 +7721,8 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
                             }
                         }
                         // The tags that it mentions are declared here, although it's read later (C17 6.7.2.3p8).
-                        uint64_t tags = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_struct) | _mm512_mask_cmpeq_epi8_mask(rm, vk, v_union));
-                        while (defer_ok && tags != 0u)
-                        {
-                            const uint32_t at = si + (uint32_t)__builtin_ctzll(tags);
-                            tags &= tags - 1u;
-                            defer_ok = kinds[at + 1u] == WF_TOK_LBRACE || wf_declare_waiting_tag(eng, at, tile->paren_depth[p]);
-                        }
+                        const uint64_t tags = (uint64_t)(_mm512_mask_cmpeq_epi8_mask(rm, vk, v_struct) | _mm512_mask_cmpeq_epi8_mask(rm, vk, v_union));
+                        defer_ok = defer_ok && (tags == 0u || wf_declare_waiting_tags_cold(eng, si, tags, tile->paren_depth[p]));
                         if (!defer_ok)
                         {
                             break;
