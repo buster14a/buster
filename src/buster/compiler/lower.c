@@ -28298,24 +28298,6 @@ static uint32_t wf_lower_for_decl_cold(WfEngine* eng, uint32_t p)
     return result;
 }
 
-BUSTER_WF_PRESERVE_COLD
-static int32_t wf_lower_for_init_cold(WfEngine* eng, uint32_t init_s, uint32_t init_e, int32_t next_slot)
-{
-    const WfTile* const tile = eng->tile;
-    const uint8_t* const kinds = tile->kind;
-    const uint32_t* const datas = tile->data;
-    eng->fn_next_slot = next_slot;
-    if (wf_can_start_type(eng, kinds[init_s], datas[init_s]) || BUSTER_UNLIKELY(kinds[init_s] == WF_TOK_KW_ATTRIBUTE))
-    {
-        (void)wf_lower_for_decl_cold(eng, init_s);
-    }
-    else
-    {
-        wf_lower_expr_unused(eng, init_s, init_e);
-    }
-    return eng->fn_next_slot;
-}
-
 // The end of a `do` statement whose frame was idx, with its condition.
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint32_t wf_finish_do_while_cold(WfEngine* eng, uint32_t p, uint32_t body_end, uint32_t lbl_head, uint32_t idx, uint32_t lbl_end)
@@ -28829,6 +28811,107 @@ static uint32_t wf_lower_stmt_attribute(WfEngine* eng, uint32_t p, uint32_t body
     return p;
 }
 
+BUSTER_WF_WARM_OZ
+static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for_init);
+
+// The header of the `for` at token p, up to its body. TAGGED if the function may have bound a tag, which the hot caller has ruled out: then what a
+// statement around the `for` declares waits for its end, too. Returns the walk's state, as wf_stmt_ctrl_warm does.
+static inline __attribute__((always_inline)) uint64_t wf_lower_for_header(WfEngine* eng, uint32_t p, uint32_t ctrl_sp, bool tagged)
+{
+    uint64_t result;
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint8_t* const bdepths = tile->brace_depth;
+    const uint8_t* const pdepths = tile->paren_depth;
+    const uint32_t* const datas = tile->data;
+    WfCtrlFrame* const ctrl = eng->ctrl;
+    const uint32_t body_end = eng->fn_body_end;
+    p += 1u;
+    const uint8_t pd = pdepths[p];
+    const uint8_t for_bd = bdepths[p];
+    const uint32_t for_undo = eng->undo_count;
+    const uint32_t for_tag = tagged ? (uint32_t)eng->tag_undo_count : 0u;
+    wf_hold_statements(eng, for_tag);
+    p += 1u;
+    const uint32_t init_s = p;
+    p = wf_next_bit(tile->semi_mask, p, body_end);
+    while (p < body_end && bdepths[p] != for_bd)
+    {
+        p = wf_next_bit(tile->semi_mask, p + 1u, body_end);
+    }
+    const uint32_t init_e = p;
+    if (p < body_end && kinds[p] == WF_TOK_SEMI)
+    {
+        p += 1u;
+    }
+    if (init_s < init_e)
+    {
+        if (wf_can_start_type(eng, kinds[init_s], datas[init_s]))
+        {
+            (void)wf_stmt_local_decl_impl_warm(eng, init_s, true);
+        }
+        else if (BUSTER_UNLIKELY(kinds[init_s] == WF_TOK_KW_ATTRIBUTE))
+        {
+            (void)wf_lower_for_decl_cold(eng, init_s);
+        }
+        else
+        {
+            wf_lower_expr_unused(eng, init_s, init_e);
+        }
+    }
+    const uint32_t cond_s = p;
+    p = wf_next_bit(tile->semi_mask, p, body_end);
+    while (p < body_end && bdepths[p] != for_bd)
+    {
+        p = wf_next_bit(tile->semi_mask, p + 1u, body_end);
+    }
+    const uint32_t cond_e = p;
+    if (p < body_end && kinds[p] == WF_TOK_SEMI)
+    {
+        p += 1u;
+    }
+    const uint32_t step_s = p;
+    while (p < body_end && pdepths[p] >= pd)
+    {
+        p += 1u;
+    }
+    const uint32_t step_e = p;
+    // Both `;` are the header's own: a `for` with fewer would have found one of its body's.
+    wf_expect(eng, pdepths[init_e] == pd, init_e);
+    wf_expect(eng, pdepths[cond_e] == pd, cond_e);
+    if (p < body_end && kinds[p] == WF_TOK_RPAREN)
+    {
+        p += 1u;
+    }
+
+    const uint32_t lbl_head = eng->label_count++;
+    const uint32_t lbl_cont = eng->label_count++;
+    const uint32_t lbl_end = eng->label_count++;
+    wf_em_raw(eng, WF_MOP_LABEL | (BUSTER_WF_MOP_FLAG_LABEL << 20), lbl_head);
+    const uint32_t known = cond_s < cond_e ? wf_emit_branch_if_false(eng, cond_s, cond_e, lbl_end) : BUSTER_WF_COND_ALWAYS;
+    uint8_t top_bd = 255u;
+    if (BUSTER_UNLIKELY(ctrl_sp >= BUSTER_WF_MAX_CONTROL))
+    {
+        wf_fail_cold(eng, "control stack capacity exceeded");
+        result = ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
+    }
+    else
+    {
+        eng->ctrl_cont_lbl[ctrl_sp] = lbl_cont;
+        eng->ctrl_leaves[ctrl_sp] = known == BUSTER_WF_COND_ALWAYS ? 0u : BUSTER_WF_LEAVES_END;
+        if (p < body_end && kinds[p] == WF_TOK_LBRACE)
+        {
+            top_bd = bdepths[p];
+        }
+        wf_declare_step(eng, step_s, step_e);
+        wf_ctrl_push_mark(&ctrl[ctrl_sp++], 4u, top_bd, lbl_head, lbl_end, step_s, step_e, for_undo, for_tag);
+        eng->ctrl_sp = ctrl_sp;
+        result = BUSTER_UNLIKELY(known == BUSTER_WF_COND_NEVER) ? wf_close_known_for_cold(eng, p, ctrl_sp)
+                                                                : ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
+    }
+    return result;
+}
+
 // Outlined rare statement dispatcher (FOR/DO/SWITCH/CASE/DEFAULT/GOTO/BREAK/CONTINUE/general-decl/rare-expr-stmt).
 BUSTER_WF_PRESERVE_COLD_OZ
 static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
@@ -28844,108 +28927,14 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
     const uint32_t body_end = eng->fn_body_end;
     const uint8_t k = kinds[p];
 
-    if (k == WF_TOK_KW_FOR)
+    if (k == WF_TOK_KW_FOR && p + 1u < body_end && kinds[p + 1u] == WF_TOK_LPAREN)
     {
-        int32_t next_slot = eng->fn_next_slot;
-        p += 1u;
-        if (p < body_end && kinds[p] == WF_TOK_LPAREN)
-        {
-            const uint8_t pd = pdepths[p];
-            const uint8_t for_bd = bdepths[p];
-            const uint32_t for_undo = eng->undo_count;
-            const uint32_t for_tag = (uint32_t)eng->tag_undo_count;
-            wf_hold_statements(eng, for_tag);
-            p += 1u;
-            const uint32_t init_s = p;
-            p = wf_next_bit(tile->semi_mask, p, body_end);
-            while (p < body_end && bdepths[p] != for_bd)
-            {
-                p = wf_next_bit(tile->semi_mask, p + 1u, body_end);
-            }
-            const uint32_t init_e = p;
-            if (p < body_end && kinds[p] == WF_TOK_SEMI)
-            {
-                p += 1u;
-            }
-            if (init_s < init_e)
-            {
-                if (init_e == init_s + 4u && kinds[init_s] == WF_TOK_KW_INT &&
-                    kinds[init_s + 1u] == WF_TOK_IDENT && kinds[init_s + 2u] == WF_TOK_ASSIGN &&
-                    kinds[init_s + 3u] == WF_TOK_INT)
-                {
-                    next_slot -= 8;
-                    wf_declare_local(eng, datas[init_s + 1u], wf_bind_local_stack(next_slot, wf_ty_scalar(2u, false)), 0u, init_s + 1u);
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RI32, 2u, WF_REG_RAX, 0u, 0u, 0u, (int32_t)datas[init_s + 3u]));
-                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, next_slot));
-                }
-                else
-                {
-                    next_slot = wf_lower_for_init_cold(eng, init_s, init_e, next_slot);
-                }
-                eng->fn_next_slot = next_slot;
-            }
-            const uint32_t cond_s = p;
-            p = wf_next_bit(tile->semi_mask, p, body_end);
-            while (p < body_end && bdepths[p] != for_bd)
-            {
-                p = wf_next_bit(tile->semi_mask, p + 1u, body_end);
-            }
-            const uint32_t cond_e = p;
-            if (p < body_end && kinds[p] == WF_TOK_SEMI)
-            {
-                p += 1u;
-            }
-            const uint32_t step_s = p;
-            if (step_s + 3u < body_end && kinds[step_s + 3u] == WF_TOK_RPAREN && pdepths[step_s + 3u] < pd)
-            {
-                p = step_s + 3u;
-            }
-            else
-            {
-                while (p < body_end && pdepths[p] >= pd)
-                {
-                    p += 1u;
-                }
-            }
-            const uint32_t step_e = p;
-            wf_expect(eng, pdepths[init_e] == pd, init_e);
-            wf_expect(eng, pdepths[cond_e] == pd, cond_e);
-            if (p < body_end && kinds[p] == WF_TOK_RPAREN)
-            {
-                p += 1u;
-            }
-
-            const uint32_t lbl_head = eng->label_count++;
-            const uint32_t lbl_cont = eng->label_count++;
-            const uint32_t lbl_end = eng->label_count++;
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_head));
-            const uint32_t known = cond_s < cond_e ? wf_emit_branch_if_false(eng, cond_s, cond_e, lbl_end) : BUSTER_WF_COND_ALWAYS;
-            uint8_t top_bd = 255u;
-            if (BUSTER_UNLIKELY(ctrl_sp >= BUSTER_WF_MAX_CONTROL))
-            {
-                wf_fail_cold(eng, "control stack capacity exceeded");
-                result = ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
-            }
-            else
-            {
-                eng->ctrl_cont_lbl[ctrl_sp] = lbl_cont;
-                eng->ctrl_leaves[ctrl_sp] = known == BUSTER_WF_COND_ALWAYS ? 0u : BUSTER_WF_LEAVES_END;
-                if (p < body_end && kinds[p] == WF_TOK_LBRACE)
-                {
-                    top_bd = bdepths[p];
-                }
-                wf_declare_step(eng, step_s, step_e);
-                wf_ctrl_push_mark(&ctrl[ctrl_sp++], 4u, top_bd, lbl_head, lbl_end, step_s, step_e, for_undo, for_tag);
-                eng->ctrl_sp = ctrl_sp;
-                result = BUSTER_UNLIKELY(known == BUSTER_WF_COND_NEVER) ? wf_close_known_for_cold(eng, p, ctrl_sp)
-                                                                        : ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
-            }
-        }
-        else
-        {
-            const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
-            result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
-        }
+        result = wf_lower_for_header(eng, p, ctrl_sp, true);
+    }
+    else if (k == WF_TOK_KW_FOR)
+    {
+        const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
+        result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)(p + 1u);
     }
     else
     {
@@ -29426,8 +29415,6 @@ static uint64_t wf_stmt_case_default_cold(WfEngine* eng, uint32_t p, uint32_t ct
     return result;
 }
 
-BUSTER_WF_WARM_OZ
-static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for_init);
 
 // Compact warm statement handler (.text.wf_warm_be): catches break/continue/goto/for; case/default outlined (#5486).
 BUSTER_WF_WARM_OZ
@@ -29437,8 +29424,6 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
     bool done = false;
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
-    const uint8_t* const bdepths = tile->brace_depth;
-    const uint8_t* const pdepths = tile->paren_depth;
     const uint32_t* const datas = tile->data;
     WfCtrlFrame* const ctrl = eng->ctrl;
     const uint32_t body_end = eng->fn_body_end;
@@ -29504,90 +29489,8 @@ static uint64_t wf_stmt_ctrl_warm(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
     }
     else if (k == WF_TOK_KW_FOR && p + 1u < body_end && kinds[p + 1u] == WF_TOK_LPAREN && BUSTER_LIKELY(eng->tag_undo_count == 0u))
     {
-        // Where the function has tags, wf_lower_stmt_other_cold reads it, which ends them.
-        p += 1u;
-        const uint8_t pd = pdepths[p];
-        const uint8_t for_bd = bdepths[p];
-        const uint32_t for_undo = eng->undo_count;
-        p += 1u;
-        const uint32_t init_s = p;
-        p = wf_next_bit(tile->semi_mask, p, body_end);
-        while (p < body_end && bdepths[p] != for_bd)
-        {
-            p = wf_next_bit(tile->semi_mask, p + 1u, body_end);
-        }
-        const uint32_t init_e = p;
-        if (p < body_end && kinds[p] == WF_TOK_SEMI)
-        {
-            p += 1u;
-        }
-        if (init_s < init_e)
-        {
-            if (wf_can_start_type(eng, kinds[init_s], datas[init_s]))
-            {
-                (void)wf_stmt_local_decl_impl_warm(eng, init_s, true);
-            }
-            else if (BUSTER_UNLIKELY(kinds[init_s] == WF_TOK_KW_ATTRIBUTE))
-            {
-                (void)wf_lower_for_decl_cold(eng, init_s);
-            }
-            else
-            {
-                wf_lower_expr_unused(eng, init_s, init_e);
-            }
-        }
-        const uint32_t cond_s = p;
-        p = wf_next_bit(tile->semi_mask, p, body_end);
-        while (p < body_end && bdepths[p] != for_bd)
-        {
-            p = wf_next_bit(tile->semi_mask, p + 1u, body_end);
-        }
-        const uint32_t cond_e = p;
-        if (p < body_end && kinds[p] == WF_TOK_SEMI)
-        {
-            p += 1u;
-        }
-        const uint32_t step_s = p;
-        while (p < body_end && pdepths[p] >= pd)
-        {
-            p += 1u;
-        }
-        const uint32_t step_e = p;
-        // Both `;` are the header's own: a `for` with fewer would have found one of its body's.
-        wf_expect(eng, pdepths[init_e] == pd, init_e);
-        wf_expect(eng, pdepths[cond_e] == pd, cond_e);
-        if (p < body_end && kinds[p] == WF_TOK_RPAREN)
-        {
-            p += 1u;
-        }
-
-        const uint32_t lbl_head = eng->label_count++;
-        const uint32_t lbl_cont = eng->label_count++;
-        const uint32_t lbl_end = eng->label_count++;
-        wf_em_raw(eng, WF_MOP_LABEL | (BUSTER_WF_MOP_FLAG_LABEL << 20), lbl_head);
-        const uint32_t known = cond_s < cond_e ? wf_emit_branch_if_false(eng, cond_s, cond_e, lbl_end) : BUSTER_WF_COND_ALWAYS;
-        uint8_t top_bd = 255u;
-        if (BUSTER_UNLIKELY(ctrl_sp >= BUSTER_WF_MAX_CONTROL))
-        {
-            wf_fail_cold(eng, "control stack capacity exceeded");
-            result = ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
-            done = true;
-        }
-        else
-        {
-            eng->ctrl_cont_lbl[ctrl_sp] = lbl_cont;
-            eng->ctrl_leaves[ctrl_sp] = known == BUSTER_WF_COND_ALWAYS ? 0u : BUSTER_WF_LEAVES_END;
-            if (p < body_end && kinds[p] == WF_TOK_LBRACE)
-            {
-                top_bd = bdepths[p];
-            }
-            wf_declare_step(eng, step_s, step_e);
-            wf_ctrl_push_mark(&ctrl[ctrl_sp++], 4u, top_bd, lbl_head, lbl_end, step_s, step_e, for_undo, 0u);
-            eng->ctrl_sp = ctrl_sp;
-            result = BUSTER_UNLIKELY(known == BUSTER_WF_COND_NEVER) ? wf_close_known_for_cold(eng, p, ctrl_sp)
-                                                                    : ((uint64_t)((ctrl_sp << 8) | (uint32_t)top_bd) << 32) | (uint64_t)p;
-            done = true;
-        }
+        result = wf_lower_for_header(eng, p, ctrl_sp, false);
+        done = true;
     }
     else
     {
