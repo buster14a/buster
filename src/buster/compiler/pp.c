@@ -21936,6 +21936,7 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
     const uint32_t own = mac->ident_id; // the row can move when the argument's macros are read
     const uint32_t body = mac->tok_start;
     const uint32_t bn = mac->tok_count;
+    const bool uses = (mac->flags & BUSTER_WF_MAC_USES_PARAMS) != 0u;
     bool ret = false;
     uint32_t arg_s[16];
     uint32_t arg_e[16];
@@ -21953,9 +21954,13 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
     {
         uint8_t ak0 = 0u;
         uint32_t ad0 = 0u;
-        bool have_single = false;
+        bool have_single = !uses; // an argument that the text doesn't use isn't replaced, and takes no __COUNTER__
         const uint32_t saved_depth = ctx->scr_depth;
-        if ((arg_mac_mask & 1u) == 0u)
+        if (!uses)
+        {
+            // Nothing to look at.
+        }
+        else if ((arg_mac_mask & 1u) == 0u)
         {
             if (arg_e[0] - arg_s[0] == 1u)
             {

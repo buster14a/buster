@@ -4,16 +4,18 @@
 # clang are left out, and of the others PRINTER, a build with hook.py's patch, has to print clang's tokens (clang -E, read by the same build). With MAINS, a build of main's,
 # each program that differs is shown with main's answer. With WIDE
 # there are also variadic macros and texts of more than 128 tokens, with COMMA these have `, ## __VA_ARGS__` or a named `...`, and STD is the mode, as -std=c17. With MARKS some
-# macros stand for a `)`, a `,` or a `(`, which end or divide a call when they are replaced early. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
+# macros stand for a `)`, a `,` or a `(`, which end or divide a call when they are replaced early. With DYN
+# there are __LINE__ and __COUNTER__. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
 import collections, concurrent.futures as cf, os, random, re, resource, subprocess, sys
 resource.setrlimit(resource.RLIMIT_AS,(3<<30,3<<30)) # a random program can grow without end
 W=os.environ.get('WF0C','/root/wf0c')+'/bin/'; B=W+sys.argv[1]+'/buster-cc'; SEED=int(sys.argv[2]); COUNT=int(sys.argv[3]); M=W+sys.argv[4]+'/buster-cc' if len(sys.argv)>4 else None
-COMMA='COMMA' in os.environ; MARKS='MARKS' in os.environ; WIDE=COMMA or 'WIDE' in os.environ; STD=os.environ.get('STD','-std=gnu17'); OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
+COMMA='COMMA' in os.environ; MARKS='MARKS' in os.environ; DYN='DYN' in os.environ; WIDE=COMMA or 'WIDE' in os.environ; STD=os.environ.get('STD','-std=gnu17'); OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
 HEAD='#define CAT(a,b) a##b\n#define JOIN(a,b) CAT(a,b)\n#define ID(x) x\n#define NIL\n#define CALL(f,x) f(x)\n#define TWO(x) x x\n#define DROP(x)\n#define STR(x) #x\n#define XSTR(x) STR(x)\n'
 def program(R,i):
     p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g','v','v','w') if WIDE else ('o','o','f','f','g')) for n in names}; PS={'o':[],'f':['x'],'g':['x','y'],'v':['...'],'w':['x','...']}; name=lambda q: '__VA_ARGS__' if q=='...' else q.replace('...','')
     def item(ps,d):
         if COMMA and ps and ps[-1] in ('__VA_ARGS__','args') and R.random()<.25: return ', ## '+ps[-1]
+        if DYN and R.random()<.12: return R.choice(('__LINE__','__COUNTER__','__LINE__'))
         k=R.random()
         if ps and k<.26: return R.choice(ps)
         if k<.44: return R.choice(names)
