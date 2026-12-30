@@ -2672,7 +2672,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->fn_defined_again = false;
     eng->has_half_float_typedef = false;
     eng->vec_type_count = 0u;
-    eng->pragma_pack = 0u;
+    eng->pragma_pack = (uint8_t)(eng->allowed_conversions << BUSTER_WF_PRAGMA_ALLOW_SHIFT);
     eng->pragma_pack_sp = 0u;
     eng->pragma_visibility = STV_DEFAULT;
     eng->pragma_visibility_sp = 0u;
@@ -4186,6 +4186,8 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     eng->lex_pos = (uint64_t)eng->cur_src_start;
     eng->pp_has_unit_time = false;
     eng->pp_pragma_pending = false;
+    eng->pp_allowed = eng->allowed_conversions;
+    eng->pp_allowed_sp = 0u;
     eng->own_text.known = false;
     eng->saw_stray = false;
     eng->lex_hash_pos = 0u;

@@ -3498,6 +3498,33 @@ static uint32_t wf_ce_lone_string_cold(WfEngine* eng, uint32_t p, uint32_t limit
     return found && open == 0u && wf_init_value_ends(kinds, q, limit) ? p : 0u;
 }
 
+// The type that the string literal of BYTES bytes, without its terminator, at STRING has as the value of the initializer that begins at START:
+// a pointer to its elements of WIDTH bytes, or to all of them behind `&`. 0 if it stands behind a cast, which gives it any other.
+BUSTER_WF_COLD
+static uint32_t wf_ce_string_type_cold(WfEngine* eng, uint32_t start, uint32_t string, uint32_t limit, uint32_t width, uint32_t bytes)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const bool amp = string > start && kinds[string - 1u] == WF_TOK_AMP;
+    const uint32_t end = string - (amp ? 1u : 0u);
+    uint32_t p = start;
+    while (p < end && kinds[p] == WF_TOK_LPAREN)
+    {
+        p += 1u;
+    }
+    const uint32_t element = width == 1u   ? wf_ty_scalar(0u, false)
+                             : width == 2u ? wf_ty_scalar(1u, true)
+                                           : wf_ty_scalar(2u, wf_str_adj_is_char32(eng, string, wf_kind_run_end(kinds, string, limit, WF_TOK_STR)));
+    return p != end ? 0u : amp ? wf_ty_pointer_to(eng, wf_make_array_type_cold(eng, element, bytes / width + 1u, wf_walk_type())) : wf_ty_ptr(element, 0u);
+}
+
+// Refuses that string for an object of the type TARGET if its type doesn't convert to that.
+BUSTER_WF_COLD
+static void wf_ce_check_string_cold(WfEngine* eng, uint32_t target, uint32_t start, uint32_t string, uint32_t limit, uint32_t width, uint32_t bytes)
+{
+    const uint32_t from = wf_ce_string_type_cold(eng, start, string, limit, width, bytes);
+    (void)(from != 0u && wf_convert_may_fail(target, from) && wf_convert_invalid_cold(eng, target, from, false));
+}
+
 // What the evaluator of integers says of the constant at P. *TYPED: it met no name that isn't constant, whose type it takes for int, and no
 // floating constant and no cast to anything but an integer, which some operators don't take. Then the value has the right type, and nothing in it has to be refused. One
 // expression can be read inside another, whose own mark then stays.
@@ -3565,6 +3592,7 @@ static bool wf_eval_global_scalar_cold(
         .ptr_target = to_pointer,
     };
     uint32_t end = 0u;
+    bool asks = true; // whether the constant's type is still to be compared with the target's
     const bool may_be_string = to_pointer && (first == WF_TOK_STR || first == WF_TOK_LPAREN || first == WF_TOK_AMP || first == WF_TOK_KW_EXTENSION);
     const uint32_t string = may_be_string ? wf_ce_lone_string_cold(eng, start, limit, &end) : 0u;
     WfCeVal r = wf_ce_value(wf_const_truth_value(false));
@@ -3576,9 +3604,15 @@ static bool wf_eval_global_scalar_cold(
     if (string != 0u)
     {
         // Its address alone, without an array's type for it. A wide literal is an array of its code units, aligned to their width (#5345).
-        uint32_t bytes = 0u;
         c.p = string;
-        const uint32_t off = wf_ce_put_string_cold(eng, &c, &bytes, NULL);
+        uint32_t bytes = 0u;
+        uint32_t width = 0u;
+        const uint32_t off = wf_ce_put_string_cold(eng, &c, &bytes, &width);
+        // A plain string for a `char*`, as most are, needs no look at its type.
+        if (string != start || width != 1u || target_ty != BUSTER_WF_TY_CHAR_POINTER)
+        {
+            wf_ce_check_string_cold(eng, target_ty, start, string, limit, width, bytes);
+        }
         r.c = wf_const_object(BUSTER_WF_CE_SYM_RODATA, WF_BASE_STRING, (int64_t)off, wf_type_of_word(target_ty));
         c.p = end;
     }
@@ -3600,6 +3634,13 @@ static bool wf_eval_global_scalar_cold(
     if (BUSTER_UNLIKELY(wf_ce_is_ov(r)))
     {
         r = wf_ce_rvalue_cold(eng, wf_ce_resolve_ov_cold(eng, &c, r, wf_type_make(target_ty, 0u)));
+    }
+    if (r.is_fn && r.name != 0u && r.c.type.word == BUSTER_WF_TY_VOID_POINTER && wf_bind_sym_kind(eng->binds[r.name]) == WF_SYM_FUNC)
+    {
+        // The constant of a function has no type of its own until a cast gives it one: `f`, `&f`, `(f)` and `*f`.
+        const uint32_t from = wf_ty_fnptr_for_cold(eng, r.name, target_ty);
+        (void)(wf_convert_may_fail(target_ty, from) && wf_convert_invalid_cold(eng, target_ty, from, false));
+        asks = false;
     }
     if (!c.bad && c.want == 0u && !wf_const_known(&r.c))
     {
@@ -3639,6 +3680,10 @@ static bool wf_eval_global_scalar_cold(
                 wf_check_record_value_cold(eng, r.c.type.word, target_ty);
             }
             const uint32_t stored = eng->data_reloc_count;
+            if (asks && wf_convert_may_fail(target_ty, r.c.type.word))
+            {
+                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0);
+            }
             const uint32_t notes_stored = eng->init_note_count;
             wf_ce_store_cold(eng, data_off, target_ty, &r.c);
             wf_ce_drop_literals_cold(eng, lits, &r.c, stored, notes_stored);

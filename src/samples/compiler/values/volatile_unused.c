@@ -98,6 +98,7 @@
     X(comma_value, return (v, 1) + (l, 2) * (d, 3);)                                                                 \
     X(comma_deep, return i + (i * (i + (i * (i + (i * (i + (i * (i + ((v, in, ld, ps->bits, big, w128), 7)))))))));) \
     X(comma_member, (1, ps)->m; (v, ps)->m; *(l, p); (d, p)[1];)                                                     \
+    X(behind_pragma, _Pragma("pack()") v, 1; _Pragma("pack()") l, (d, 1); i = 1; _Pragma("pack()") c, h, 1;)         \
     /* A cast to void. */                                                                                            \
     X(cast, (void)v;)                                                                                                \
     X(cast_forms, (Nothing)v; (const void)l; (void)(d); ((void)c); (void)(void)h;)                                   \

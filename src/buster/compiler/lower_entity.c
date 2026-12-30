@@ -647,6 +647,33 @@ static void wf_bind_fn_params_cold(WfEngine* eng, uint32_t id, WfType result, co
     wf_set_ty_extra(eng, id, result.code);
 }
 
+// The list of the function ID, which declares a tag, was read again for its body, with TYPES for its COUNT parameters. The record is another one by its number, so
+// the parameters that have it get it: the body can call its own function, `int f(struct S { int n; } *p, char (*q)[g()]) { return f(p, q); }`.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_renew_fn_params_cold(WfEngine* eng, uint32_t id, const uint32_t* types, uint32_t count)
+{
+    const WfBind b = eng->binds[id];
+    if (wf_bind_sym_kind(b) == WF_SYM_FUNC && eng->fn_proto_idx[id] == 0u && !wf_bind_fn_is_open(eng, b))
+    {
+        WfFnParams p;
+        bool other = false;
+        wf_fn_params_of_bind_cold(eng, b, &p);
+        for (uint32_t i = 0u; i < count && i < p.count; i += 1u)
+        {
+            const WfType t = wf_param_word_full(eng, p.words[i]);
+            if ((types[i] & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && types[i] != t.word)
+            {
+                wf_param_words(eng, &p.words[i], &types[i], &(uint32_t){ wf_param_pack(0u, t.code) }, 1u);
+                other = true;
+            }
+        }
+        if (other)
+        {
+            wf_bind_fn_params_cold(eng, id, wf_type_make(wf_val_type(b), wf_ident_code(eng, id)), &p);
+        }
+    }
+}
+
 // Compares the types where the parameters' tokens don't show that they are the same.
 BUSTER_WF_PRESERVE_COLD
 static WfFnAgain wf_compare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d, WfType before, WfType now)
@@ -695,8 +722,12 @@ static WfFnAgain wf_compare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFn
         }
         else
         {
-            // The functions that are waiting call it as it was.
+            // The functions that are waiting call it as it was, those that are queued and those that are held back.
             wf_flush_queued_fns(eng);
+            if (a.open && !b.open)
+            {
+                wf_note_prototype_cold(eng, id);
+            }
             again = one_result && a.open ? WF_FN_OWN : WF_FN_KEPT;
             if (again == WF_FN_KEPT)
             {

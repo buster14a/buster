@@ -6,6 +6,7 @@
 // slice owns. A fix removes its lines: wf_sema fails on a listed cell that is right, or wrong in another way. A new wrong
 // cell needs a fix, or an issue and a line here. `wf_sema --list` prints the lines that are missing.
 //
+// T2
 //
 // T4
 #5564	T4	redecl	int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }
@@ -19,49 +20,31 @@
 #5564	-	vector	typedef int @ __attribute__((vector_size(16), may_alias))	assigned	accepted	*
 #5564	-	vector	typedef V @ __attribute__((aligned(1)))	assigned	accepted	*
 #5564	-	vector	typedef unsigned @ __attribute__((vector_size(16)))	assigned	accepted	*
-#5564	-	run	ip	accepted	call
-#5564	-	run	vp	accepted	index	increment	call
-#5564	-	run	fp	accepted	store	increment
-#5564	-	run	one ? ip : (void *)0	accepted	call
-#5564	-	run	zero ? (void *)0 : ip	accepted	call
-#5564	-	run	one ? ip : 0	accepted	call
-#5564	-	run	zero ? 0 : ip	accepted	call
-#5564	-	run	one ? ip : vp	accepted	index	increment	call
-#5564	-	run	zero ? ip : vp	accepted	index	increment	call
-#5564	-	run	one ? vp : ip	accepted	index	increment	call
-#5564	-	run	zero ? vp : ip	accepted	index	increment	call
-#5564	-	run	zero ? (void *)(2 - 2) : ip	accepted	call
-#5564	-	run	zero ? (one ? (void *)0 : ip) : ip	accepted	call
-#5564	-	run	one ? (zero ? (void *)0 : ip) : ip	accepted	call
-#5564	-	run	ip ?: (void *)0	accepted	call
-#5564	-	run	one ? iv : (void *)0	accepted	call
-#5564	-	run	zero ? (void *)0 : iv	accepted	call
-#5564	-	run	one ? cp : ip	accepted	store	increment	call
-#5564	-	run	one ? ip : cp	accepted	store	increment	call
-#5564	-	run	zero ? (void *)0 : lp	accepted	call
-#5564	-	run	zero ? (void *)0 : dp	accepted	call
+#5564	-	run	vp	accepted	index	increment
+#5564	-	run	fp	accepted	increment
+#5564	-	run	one ? ip : vp	accepted	index	increment
+#5564	-	run	zero ? ip : vp	accepted	index	increment
+#5564	-	run	one ? vp : ip	accepted	index	increment
+#5564	-	run	zero ? vp : ip	accepted	index	increment
+#5564	-	run	one ? cp : ip	accepted	store	increment
+#5564	-	run	one ? ip : cp	accepted	store	increment
 #5564	-	run	one ? sp : (void *)0	accepted	increment
 #5564	-	run	zero ? (void *)0 : sp	accepted	increment
-#5564	-	run	one ? row : (void *)0	accepted	store	increment	call
-#5564	-	run	zero ? (void *)0 : row	accepted	store	increment	call
-#5564	-	run	one ? nrow : (void *)0	accepted	store	increment	call
-#5564	-	run	one ? srow : (void *)0	accepted	store	increment	call
-#5564	-	run	one ? srow : vp	accepted	index	increment	call
-#5564	-	run	one ? fp : (void *)0	accepted	store	increment
-#5564	-	run	zero ? (void *)0 : fp	accepted	store	increment
-#5564	-	run	1 ? ip : (void *)0	accepted	call
-#5564	-	run	0 ? (void *)0 : ip	accepted	call
-#5564	-	run	1 ? ip : vp	accepted	index	increment	call
-#5564	-	run	0 ? vp : ip	accepted	index	increment	call
-#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	increment	call
-#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	increment	call
-#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	increment	call
-#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	increment	call
-#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	increment	call
-#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	increment	call
-#5564	-	run	one ? ip : (void *)(int)0.0	accepted	call
-#5564	-	run	zero ? (void *)(int)0.0 : ip	accepted	call
-#5564	-	const	"a"	accepted	long
+#5564	-	run	one ? row : (void *)0	accepted	increment
+#5564	-	run	zero ? (void *)0 : row	accepted	increment
+#5564	-	run	one ? nrow : (void *)0	accepted	increment
+#5564	-	run	one ? srow : (void *)0	accepted	increment
+#5564	-	run	one ? srow : vp	accepted	index	increment
+#5564	-	run	one ? fp : (void *)0	accepted	increment
+#5564	-	run	zero ? (void *)0 : fp	accepted	increment
+#5564	-	run	1 ? ip : vp	accepted	index	increment
+#5564	-	run	0 ? vp : ip	accepted	index	increment
+#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	increment
+#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	increment
+#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	increment
+#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	increment
+#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	increment
+#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	increment
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	accepted	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	accepted	file
 #6172	-	names	int g(void) { return f(); } int f(void);	accepted	file
@@ -73,7 +56,6 @@
 #6172	-	when	typedef int T, then aligned	64	after-a-held-back-one
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one	read-again
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one	read-again
-#5564	-	when	int h(), then h(int)	accepted	before
 //
 // What may be assigned to, and what `&` takes
 #6496	-	expr	__builtin_choose_expr(1, so.u, 0)	accepted	address

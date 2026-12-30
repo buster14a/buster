@@ -2,6 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // The walk over the tokens of an expression, one text for all emitters (#6089). It is included once for each:
 //   - for -O0's micro-ops, wf_eval_expr (compiler/lower.c)
+//   - with BUSTER_WF_WALK_REST 1 for -O0 again, an expression whose first operand has been read, wf_eval_rest_cold (compiler/lower.c)
 //   - with BUSTER_WF_WALK_IR 1 for the optimizing driver's IR, wf_sink_walk_expr (compiler/lower.c)
 //   - with BUSTER_WF_WALK_TYPES 1 for the types of what isn't evaluated, wf_type_walk_expr (compiler/lower_walk_types.c)
 //
@@ -67,9 +68,12 @@ static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #elif BUSTER_WF_WALK_TYPES
 BUSTER_WF_COLD
 static WfExprInfo wf_type_walk_expr(WfEngine* eng, WfTypeWalk* tw, uint32_t p, uint32_t d_osp)
+#elif BUSTER_WF_WALK_REST
+BUSTER_WF_COLD_OZ
+static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t from, uint32_t d_osp)
 #else
 BUSTER_WF_HOT_BE_PM
-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #endif
 {
 #if BUSTER_WF_WALK_TYPES
@@ -112,6 +116,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
     else
     {
 #else
+    // The walk's three indexes, p, vsp and mc, have 64 bits. With 32 the compiler keeps some twice, and extends them for most of their uses as an
+    // address: 1% of the instructions that compiling sqlite3.c takes.
+    uint64_t p = from;
     WfExprOut result;
 
     if (BUSTER_UNLIKELY(eng->expr_stk_top >= (BUSTER_WF_EXPR_STACK_CAP - 32u)))
@@ -122,12 +129,19 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
     else
     {
 #endif
-        uint32_t vsp = 0u;
         uint32_t otop = 0u;
-#if BUSTER_WF_WALK_MOPS
+#if !BUSTER_WF_WALK_MOPS
+        uint32_t vsp = 0u;
+#else
+        uint64_t vsp = 0u;
         const uint32_t sb = eng->expr_stk_top;
-        uint32_t mc = eng->mop_count;
+        uint64_t mc = eng->mop_count;
+#if BUSTER_WF_WALK_REST
+        WfVal vtop = first;
+        bool skip_atom = true;
+#else
         WfVal vtop = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+#endif
 #endif
         bool done = false;
 #if BUSTER_WF_WALK_IR
@@ -152,7 +166,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #endif
 
             // 1. Atom (sentinel-terminated: WF_TOK_RBRACE / WF_TOK_EOF exits cleanly!)
-#if BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_IR || BUSTER_WF_WALK_REST
             for (; !skip_atom;)
 #else
             for (;;)
@@ -390,8 +404,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #endif
                 break;
             }
-#if BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_IR || BUSTER_WF_WALK_REST
             skip_atom = false;
+#endif
+#if BUSTER_WF_WALK_IR
             if (BUSTER_UNLIKELY(done))
             {
                 break;
@@ -577,7 +593,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                                : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
                                                                     : wf_b1_emit_binop(fc, tok, lv, vtop);
 #elif BUSTER_WF_WALK_TYPES
-                        vtop = wf_type_binary_cold(eng, (uint8_t)((op_packed >> 9) & 0x3fu), tw->vals[sb + vsp], vtop);
+                        vtop = wf_type_binary_cold(eng, tw, (uint8_t)((op_packed >> 9) & 0x3fu), sb + vsp, vtop);
 #else
                         const WfVal lv = eng->expr_vstk[sb + vsp];
                         const WfVal rv = vtop;
@@ -598,7 +614,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                             // An assignment's value is the converted one (#5741). A statement's has no user and needs no conversion.
                             const uint32_t used = push_op | otop | ((d_osp ^ BUSTER_WF_EXPR_UNUSED) & BUSTER_WF_EXPR_USES);
                             const uint32_t checks = used == 0u ? 0x42u : 0xc2u;
-                            if (BUSTER_LIKELY((bad | atomic | (cross & checks)) == 0u))
+                            const uint32_t differ = wf_types_differ(lv_ty, rv_lo >> 8, rv);
+                            if (BUSTER_LIKELY((bad | atomic | (cross & checks) | differ) == 0u))
                             {
                                 const uint32_t slot = ((d_osp >> 16) & 7u) + vsp;
                                 uint8_t sreg_v;
@@ -665,6 +682,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         eng->expr_io[0] = lv;
                         eng->expr_io[1] = (uint64_t)tok | ((uint64_t)target_reg << 8);
                         eng->expr_io[2] = rv;
+                        eng->expr_io[4] = ((d_osp >> 16) & 7u) + vsp;
                         eng->mop_count = mc;
                         vtop = wf_expr_binop_io_cold(eng);
                         mc = eng->mop_count;
@@ -737,7 +755,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const bool test = (d_osp & 0x80000u) != 0u && (push_op | otop) == 0u;
                         vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, test);
 #elif BUSTER_WF_WALK_TYPES
-                        vtop = wf_type_sc_reduce_cold(eng, op_packed, tw->vals + sb, vtop, &vsp);
+                        vtop = wf_type_sc_reduce_cold(eng, tw, op_packed, sb, vtop, &vsp);
 #else
                         const uint32_t next_vsp = vsp > 0u ? (vsp - 1u) : 0u;
                         const uint32_t treg = ((push_op | otop) == 0u) ? ((d_osp >> 8) & 15u) : (uint32_t)wf_sreg[((d_osp >> 16) & 7u) + next_vsp];
@@ -852,6 +870,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                 eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
                 d_osp += (uint32_t)(otop != 0u);
 #elif BUSTER_WF_WALK_TYPES
+                tw->behind[sb + vsp] = p;
                 tw->vals[sb + vsp++] = vtop;
                 if (otop != 0u)
                 {

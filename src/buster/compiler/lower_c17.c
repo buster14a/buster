@@ -14,6 +14,10 @@
 BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, uint32_t ae, uint8_t reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
+static inline __attribute__((always_inline)) bool wf_convert_arg_invalid(WfEngine* eng, uint32_t dst, WfVal v);
+static inline void wf_convert_string_arg(WfEngine* eng, uint32_t dst, uint32_t p);
+static inline __attribute__((always_inline)) void wf_check_open_arg(WfEngine* eng, uint32_t src);
+BUSTER_WF_PRESERVE_COLD_OZ static void wf_call_through_check_cold(WfEngine* eng, uint32_t ty, uint32_t nargs);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
@@ -5501,6 +5505,44 @@ static bool wf_fn_has_prototype_cold(const WfEngine* eng, uint32_t id)
     return wf_bind_sym_kind(b) == WF_SYM_FUNC && (waits != 0u ? eng->lazy_protos[waits].tok_len != 0u : !wf_bind_fn_is_open(eng, b));
 }
 
+// The function ID has no prototype so far, and the declaration that is being read gives it one. The functions that call it and are queued
+// are lowered first. Those that are held back are read later, with the type that it had where they stand:
+// `int h(); static inline int f(void) { return h(1, 2); } int h(int);`.
+BUSTER_WF_PRESERVE_COLD_OZ
+static void wf_note_prototype_cold(WfEngine* eng, uint32_t id)
+{
+    if (!wf_fn_has_prototype_cold(eng, id))
+    {
+        if (eng->qfn_count != 0u)
+        {
+            wf_flush_queued_fns(eng);
+        }
+        if (eng->inl_def_count != 0u)
+        {
+            wf_materialize_fn_proto_cold(eng, id);
+            WfBind before = eng->binds[id];
+            const uint32_t sig = wf_bind_fn_sig(before);
+            if (eng->fn_sig_count + 1u >= eng->fn_sig_cap)
+            {
+                (void)wf_grow_fn_sigs_cold(eng);
+            }
+            if (sig != BUSTER_WF_FUNC_OPEN_SIG && eng->fn_sig_count + 1u < eng->fn_sig_cap)
+            {
+                // The prototype takes the function's own signature.
+                eng->fn_sig_count += 1u;
+                eng->fn_sigs[eng->fn_sig_count] = eng->fn_sigs[sig];
+                before = wf_bind_fn_with_sig(before, eng->fn_sig_count);
+            }
+            else if (sig != BUSTER_WF_FUNC_OPEN_SIG)
+            {
+                wf_fail_cold(eng, "function signature table capacity exceeded");
+            }
+            const WfType same = wf_type_make(wf_val_type(before), wf_ident_code(eng, id));
+            wf_log_redeclared_cold(eng, id, before, same, same, wf_object_align_code(eng, id));
+        }
+    }
+}
+
 // The type of a pointer to the function ID with binding BIND. A caller may have read the function's stored prototype since it read BIND, for a check of its
 // types, so the binding that the function has now is the one that counts. A builtin of the library has none.
 BUSTER_WF_PRESERVE_COLD
@@ -5529,6 +5571,22 @@ static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind
         result = wf_ty_fnptr_sig_cold(eng, ret_ty, wf_bind_fn_sig(b));
     }
     return result;
+}
+
+// The type of the function id as a value that goes to the type TO. That is TO itself, without another type being made, for the pointers in
+// most tables of functions.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_ty_fnptr_for_cold(WfEngine* eng, uint32_t id, uint32_t to)
+{
+    if (eng->fn_proto_idx[id] != 0u)
+    {
+        wf_materialize_fn_proto_cold(eng, id);
+    }
+    const WfBind b = eng->binds[id];
+    const bool plain = wf_ty_is_callable(to) && wf_bind_fn_has_plain_sig(b);
+    return plain && wf_fnptr_desc_match_params(eng, (to & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT, wf_val_type(b), eng->fn_sig_ext_words + wf_bind_fn_plain_off(b), wf_bind_fn_plain_nparams(b), false, false)
+               ? to
+               : wf_ty_fnptr_fn_bind_cold(eng, id, b);
 }
 
 // Whether [s, e) is an integer constant expression, and its value. Nothing in it fails the unit.
@@ -8890,6 +8948,10 @@ static WfVal wf_call_full_cast_arg_cold(
         av = wf_emit_cast_cold(eng, av, wf_ty_float(true), WF_REG_RAX);
         aty = wf_ty_float(true);
     }
+    else
+    {
+        wf_check_open_arg(eng, aty);
+    }
     *out_aty = aty;
     return av;
 }
@@ -9170,6 +9232,10 @@ static WfVal wf_emit_call_full_cold(
         {
             wf_call_count_check_cold(eng, fb, nargs);
         }
+        else if (is_indirect)
+        {
+            wf_call_through_check_cold(eng, wf_val_type(indirect_callee), nargs);
+        }
         const uint32_t cal_ty = is_indirect ? wf_val_type(indirect_callee) : 0u;
         if (BUSTER_UNLIKELY(is_indirect && (cal_ty & BUSTER_WF_TY_PTR_MASK) == 0u && !wf_ty_is_fn_type(cal_ty) && wf_checks_on(eng)))
         {
@@ -9316,6 +9382,7 @@ static WfVal wf_emit_call_full_cold(
                         const uint32_t rm = (raw_ty & BUSTER_WF_TY_PTR_MASK) != 0u ? BUSTER_WF_TY_ARRAY : ~7u;
                         if (n_gp < 6u && pty_plain_gp && (raw_ty & rm) == 0u)
                         {
+                            (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, lv));
                             const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u && wf_ty_size_log2(raw_ty) < 3u;
                             arg_leaf[a] = lv;
                             arg_cls[a] = w64 ? 5u : 4u;
@@ -9333,6 +9400,7 @@ static WfVal wf_emit_call_full_cold(
                     {
                         const bool w64 = has_param_ty && wf_ty_size_log2(pty) == 3u;
                         arg_leaf[a] = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)datas[as]);
+                        (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, arg_leaf[a]));
                         arg_cls[a] = w64 ? 5u : 4u;
                         arg_loc[a] = n_gp++;
                         continue;
@@ -9342,6 +9410,10 @@ static WfVal wf_emit_call_full_cold(
                 }
                 else if (k0 == WF_TOK_STR && n_gp < 6u && pty_plain_gp)
                 {
+                    if (has_param_ty)
+                    {
+                        wf_convert_string_arg(eng, pty, as);
+                    }
                     arg_cls[a] = 6u;
                     arg_loc[a] = n_gp++;
                     continue;
@@ -9351,6 +9423,7 @@ static WfVal wf_emit_call_full_cold(
             {
                 av = wf_lower_expr_slice(eng, as, ae, WF_REG_RAX);
             }
+            (void)(has_param_ty && wf_convert_arg_invalid(eng, pty, av));
             uint32_t aty = wf_ty_strip_bitfield(wf_val_type(av));
             // Convert to declared parameter type if known, or apply C17 default variadic promotion (float -> double)!
             // A computed value of the parameter's own narrow type is converted too: the caller owns the extension to

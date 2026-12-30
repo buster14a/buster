@@ -1208,13 +1208,13 @@ static void wf_encode_flush(WfEngine* eng)
     }
 }
 
-static inline __attribute__((always_inline)) void wf_mop_put(WfEngine* eng, uint32_t idx, uint64_t mop)
+static inline __attribute__((always_inline)) void wf_mop_put(WfEngine* eng, uint64_t idx, uint64_t mop)
 {
     eng->mops[idx] = mop;
 }
 
 // Single 8-byte AoS MicroOp store (replaces dual 4-byte disp32 stores -> 3x smaller emitter code, 2x fewer store uops!).
-static inline __attribute__((always_inline)) void wf_store_mop32(WfEngine* eng, uint32_t mc, uint32_t lo, uint32_t hi)
+static inline __attribute__((always_inline)) void wf_store_mop32(WfEngine* eng, uint64_t mc, uint32_t lo, uint32_t hi)
 {
     eng->mops[mc] = (uint64_t)lo | ((uint64_t)hi << 32);
 }
