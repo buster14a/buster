@@ -126,7 +126,7 @@ enum WfOptTypeKind
     WF_OPT_TY_VECTOR = 28,
 };
 
-// Canonical C17 §6.5p7 TBAA alias-class IDs (0 = universal alias: char/schar/uchar/void/may_alias).
+// Canonical C17 §6.5p7 TBAA alias-class IDs (0 = universal alias: char/schar/uchar/void/may_alias and vectors).
 #define BUSTER_WF_TBAA_UNIVERSAL 0u
 #define BUSTER_WF_TBAA_BOOL 1u
 #define BUSTER_WF_TBAA_SHORT 2u
@@ -141,7 +141,6 @@ enum WfOptTypeKind
 #define BUSTER_WF_TBAA_COMPLEX_DOUBLE 11u
 #define BUSTER_WF_TBAA_COMPLEX_LDOUBLE 12u
 #define BUSTER_WF_TBAA_POINTER 13u
-#define BUSTER_WF_TBAA_VECTOR 14u
 #define BUSTER_WF_TBAA_RECORD_BASE 16u
 
 typedef uint32_t WfOptTypeId;
