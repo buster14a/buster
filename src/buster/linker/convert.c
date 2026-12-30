@@ -5930,7 +5930,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         .defer_copies = defer_undefined && !options.relink && runtime_kind_is_dynamic_executable(kind),
         .options = options,
         .prune_orphans = *orphans,
-        .start = foreign_now(),
+        .start = os_now_ns(),
     };
     if (foreign->lanes > 1)
     {
@@ -5939,21 +5939,21 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
     else
     {
         foreign_link_build_begin(&build);
-        build.ends[FOREIGN_LINK_PHASE_SECTIONS] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_SECTIONS] = os_now_ns();
         const SymbolId global_sym_begin = output->link.symbols.count;
         ForeignUntypedUndefs untyped = { .min_sym = UINT32_MAX };
         if (build.result.error == FOREIGN_LINK_ERROR_NONE)
         {
             build.result = foreign_link_names(output, foreign, build.required, &build.bounds, kind, build.defer_undefined, &untyped);
         }
-        build.ends[FOREIGN_LINK_PHASE_NAMES] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_NAMES] = os_now_ns();
         for (uint32_t id = 1; build.result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
         {
             foreign_link_map_object(output, foreign, id, 0, &untyped);
         }
-        build.ends[FOREIGN_LINK_PHASE_MAPS] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_MAPS] = os_now_ns();
         foreign_link_build_middle(&build);
-        build.ends[FOREIGN_LINK_PHASE_UNWIND] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_UNWIND] = os_now_ns();
         uint32_t* special_bits = 0;
         uint32_t* shared_func_bits = 0;
         uint32_t* copied = 0;
@@ -6086,7 +6086,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
                 build.result.object = build.result.error != FOREIGN_LINK_ERROR_NONE ? id : 0;
             }
         }
-        build.ends[FOREIGN_LINK_PHASE_RELOCATIONS] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_RELOCATIONS] = os_now_ns();
         const FixupId pre_bounds_fixups = output->link.fixups.count;
         const SymbolId pre_copy_symbols = output->link.symbols.count;
         foreign_link_build_end_before_copies(&build);
@@ -6107,7 +6107,7 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
             }
         }
         foreign_link_build_end_after_copies(&build);
-        build.ends[FOREIGN_LINK_PHASE_COPIES] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_COPIES] = os_now_ns();
         if (all_checked)
         {
             const Link* link = &output->link;
@@ -6130,11 +6130,11 @@ static ForeignLinkResult foreign_link_build_once(ForeignLink* output, const Fore
         {
             build.result.error = FOREIGN_LINK_ERROR_LINK;
         }
-        build.ends[FOREIGN_LINK_PHASE_CHECK] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_CHECK] = os_now_ns();
         foreign_link_build_finish(&build);
-        build.ends[FOREIGN_LINK_PHASE_EXPORTS] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_EXPORTS] = os_now_ns();
         foreign_link_build_debug(&build);
-        build.ends[FOREIGN_LINK_PHASE_DEBUG] = foreign_now();
+        build.ends[FOREIGN_LINK_PHASE_DEBUG] = os_now_ns();
     }
     if (build.result.error == FOREIGN_LINK_ERROR_NONE && output->script != NULL)
     {

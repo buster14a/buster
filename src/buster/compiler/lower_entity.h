@@ -28,6 +28,8 @@ BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t m
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t type);
 BUSTER_WF_PRESERVE_COLD static WfType wf_declare_block_object_cold(WfEngine* eng, uint32_t id, WfType now, bool is_tls);
 BUSTER_WF_PRESERVE_COLD static void wf_declare_block_fn_cold(WfEngine* eng, uint32_t id, WfBind own, WfTypeCode code, uint32_t at);
 BUSTER_WF_PRESERVE_COLD static void wf_check_linked_cold(WfEngine* eng);
@@ -124,6 +126,9 @@ static inline bool wf_defines_first(WfEngine* eng, uint32_t p)
     return first;
 }
 
+BUSTER_WF_COLD static bool wf_tag_has_body_cold(const WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_COLD static bool wf_tag_body_is_read_again(WfEngine* eng, uint32_t id, uint32_t p);
+
 // Refuses the tag id, whose value is VAL, unless it is new or of KIND: 0, BUSTER_WF_TAG_UNION_BIT or BUSTER_WF_TAG_ENUM_BIT
 // (C17 6.7.2.3p3).
 static inline void wf_check_tag(WfEngine* eng, uint32_t id, uint32_t val, uint32_t kind)
@@ -211,6 +216,112 @@ static inline __attribute__((always_inline)) bool wf_proto_names_repeat(const ui
     return count > 32u || (BUSTER_UNLIKELY(many || _mm512_test_epi32_mask(before, before) != 0u) && wf_proto_names_repeat_warm(kinds, datas, count));
 }
 
+// Whether a deferred parameter list [0, count) has a forbidden parameter specifier (C17 6.7.6.3p2, 6.7.5p2),
+// a `restrict` that isn't a plain `* restrict` / `[restrict` on an object type (6.7.3p2), or a qualifier without a type (6.7.2p2).
+BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_proto_has_bad_spec_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count);
+
+static inline __attribute__((always_inline)) bool wf_proto_has_bad_spec(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    static const uint8_t wf_proto_spec_lut[64] __attribute__((aligned(64))) = {
+        [WF_TOK_KW_TYPEDEF - 64u] = 1u,
+        [WF_TOK_KW_STATIC - 64u] = 1u,
+        [WF_TOK_KW_EXTERN - 64u] = 1u,
+        [WF_TOK_KW_INLINE - 64u] = 1u,
+        [WF_TOK_KW_NORETURN - 64u] = 1u,
+        [WF_TOK_KW_THREAD_LOCAL - 64u] = 1u,
+        [WF_TOK_KW_ALIGNAS - 64u] = 1u,
+        [WF_TOK_KW_AUTO - 64u] = 2u,
+        [WF_TOK_KW_RESTRICT - 64u] = 4u,
+        [WF_TOK_KW_CONST - 64u] = 8u,
+        [WF_TOK_KW_VOLATILE - 64u] = 8u,
+        [WF_TOK_KW_REGISTER - 64u] = 8u,
+    };
+    bool bad = false;
+    if (count != 0u)
+    {
+        if (BUSTER_UNLIKELY(count > 32u))
+        {
+            bad = wf_proto_has_bad_spec_cold(eng, kinds, datas, count);
+        }
+        else
+        {
+            const uint32_t in = _bzhi_u32(~UINT32_C(0), count);
+            const __m256i k = _mm256_maskz_loadu_epi8(in, kinds);
+            const __mmask32 kw = _mm256_mask_cmpeq_epi8_mask(in, _mm256_and_si256(k, _mm256_set1_epi8((char)0xc0)), _mm256_set1_epi8(0x40));
+            const __m256i fl = _mm512_castsi512_si256(
+                _mm512_maskz_permutexvar_epi8((__mmask64)kw, _mm512_castsi256_si512(k), _mm512_load_si512(wf_proto_spec_lut)));
+            if (BUSTER_UNLIKELY(_mm256_cmpneq_epi8_mask(fl, _mm256_setzero_si256()) != 0u))
+            {
+                const uint32_t m_bad = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(1));
+                const uint32_t m_auto = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(2));
+                const uint32_t m_res = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(4));
+                const uint32_t m_cvr = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(8));
+                bad = m_bad != 0u;
+                if (BUSTER_LIKELY(!bad))
+                {
+                    uint32_t susp = m_auto;
+                    if (BUSTER_UNLIKELY((m_res | m_cvr) != 0u))
+                    {
+                        const uint32_t m_ident = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_IDENT));
+                        const uint32_t m_star = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_STAR));
+                        const uint32_t m_lparen = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_LPAREN));
+                        const uint32_t m_comma = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_COMMA));
+                        const uint32_t m_pstart = (((m_comma | m_lparen) << 1) | 1u) & in;
+                        if (m_res != 0u)
+                        {
+                            // `<keyword> * restrict` or `<type> ** restrict` with no parens and `*` not at parameter start
+                            // is always a valid object-pointer restrict.
+                            const uint32_t m_rparen = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_RPAREN));
+                            const uint32_t safe_res = (m_lparen | m_rparen) == 0u
+                                                          ? (m_res & ((m_star & ~m_pstart) << 1) & ~(m_ident << 2) & ~(m_cvr << 2))
+                                                          : 0u;
+                            susp |= m_res & ~safe_res;
+                        }
+                        if (m_cvr != 0u && susp == 0u)
+                        {
+                            // Carry-propagate across arbitrarily long leading const/volatile/register chains: bit j of m_after
+                            // is the token immediately behind each leading chain, so (m_after >> 1) is its last qualifier.
+                            const uint64_t m_after = ((uint64_t)m_cvr + (uint64_t)(m_cvr & m_pstart)) & ~(uint64_t)m_cvr;
+                            const uint32_t tail_lead = (uint32_t)(m_after >> 1) & ~((uint32_t)kw >> 1);
+                            if (BUSTER_UNLIKELY(tail_lead != 0u))
+                            {
+                                const uint32_t m_rparen = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_RPAREN));
+                                const uint32_t m_lbrack = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_LBRACKET));
+                                const uint32_t m_ends = ((m_comma | m_rparen) >> 1) | (UINT32_C(1) << (count - 1u));
+                                susp |= (tail_lead & m_ends) | (((tail_lead << 1) & (m_star | m_lparen | m_lbrack)) >> 1) |
+                                        (((tail_lead << 1) & m_ident & (m_ends | (m_lbrack >> 1))) >> 1);
+                            }
+                        }
+                    }
+                    if (BUSTER_UNLIKELY(susp != 0u))
+                    {
+                        bad = wf_proto_has_bad_spec_cold(eng, kinds, datas, count);
+                    }
+                }
+            }
+        }
+    }
+    return bad;
+}
+
+// The last entry of the undo log from the one at `from` on that the name id has, or UINT32_MAX.
+static inline uint32_t wf_undo_from(const WfEngine* eng, uint32_t id, uint32_t from)
+{
+    _Static_assert(sizeof(WfUndo) == 16u && offsetof(WfUndo, ident_id) == 0u, "four entries in a vector");
+    const __m512i want = _mm512_set1_epi32((int)id);
+    uint32_t found = UINT32_MAX;
+    uint32_t end = eng->undo_count;
+    while (found == UINT32_MAX && end > from)
+    {
+        const uint32_t start = end - from > 4u ? end - 4u : from;
+        const __mmask16 in = (__mmask16)_bzhi_u32(0x1111u, 4u * (end - start));
+        const uint32_t hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_maskz_loadu_epi32(in, eng->undo + start), want);
+        found = hit != 0u ? start + (31u - (uint32_t)_lzcnt_u32(hit)) / 4u : UINT32_MAX;
+        end = start;
+    }
+    return found;
+}
+
 // One explicit `aligned(...)` attribute recorded on a parameter of a function definition (#6624).
 typedef struct WfParamAlign WfParamAlign;
 struct WfParamAlign
@@ -296,6 +407,18 @@ BUSTER_WF_PRESERVE_COLD static void wf_declare_enumerator_again_cold(WfEngine* e
 static inline bool wf_may_be_kept_back(const WfEngine* eng, WfBind before)
 {
     return BUSTER_WF_OPT || eng->inl_has_nonstatic || wf_bind_fn_is_static_inline(before);
+}
+
+// Whether the bodies in the queue come first where the function id, which has a binding, is bound again: a prototype without parameters or
+// with another type was in force for them.
+static inline bool wf_queue_goes_first(const WfEngine* eng, uint32_t id, uint32_t result, bool is_variadic)
+{
+    const WfBind before = eng->binds[id];
+    const uint32_t waits = eng->fn_proto_idx[id];
+    const uint32_t sig = wf_bind_fn_sig(before);
+    const bool was_variadic = sig != 0u && sig <= eng->fn_sig_count && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]);
+    return eng->qfn_count != 0u && wf_bind_sym_kind(before) == WF_SYM_FUNC &&
+           (waits != 0u ? eng->lazy_protos[waits].tok_len == 0u : was_variadic != is_variadic || wf_val_type(before) != result);
 }
 
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d);

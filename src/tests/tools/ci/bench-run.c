@@ -766,6 +766,8 @@ static void test_worker(Test *test)
     check(test, copy_file("src/buster/tools/ci/bench-run-worker.c", path), "copy bench-run-worker.c");
     path_join(path, sizeof(path), repo, "src/buster/tools/ci/changes.c");
     check(test, copy_file("src/buster/tools/ci/changes.c", path), "copy changes.c");
+    path_join(path, sizeof(path), repo, "src/buster/tools/ci/moves.h");
+    check(test, copy_file("src/buster/tools/ci/moves.h", path), "copy moves.h");
     path_join(path, sizeof(path), repo, ".github/workflows/9700x.yml");
     check(test, copy_file(".github/workflows/9700x.yml", path), "copy workflow");
     path_join(path, sizeof(path), repo, "src/buster/tools/dev/profile.c");

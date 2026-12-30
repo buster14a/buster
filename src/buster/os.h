@@ -11,11 +11,15 @@
 // function that needs the start-up is called behind wf_libc_need(), which runs that start-up first, once, in place.
 // In every other program wf_libc_late stays false and the gate is one predicted branch.
 //
-// Clang's static analyzer, MemorySanitizer and ThreadSanitizer can't see through an inline `syscall`: the analyzer
-// reads a struct stat that fstat filled as garbage, and MSan reports a read() buffer as uninitialised, since neither
-// knows what the kernel wrote. Under those three, BUSTER_WF_LIBC_SYSCALLS is 1 and the two calls below take glibc's
-// wrappers, which the analyzer models and the sanitizers intercept, and return what the kernel does (#5465). Every
-// other build, buster-cc's among them, keeps the inline calls.
+// Clang's static analyzer and the sanitizers can't see through an inline `syscall`: the analyzer reads a struct stat
+// that fstat filled as garbage, MSan reports a read() buffer as uninitialised, since neither knows what the kernel
+// wrote, and ASan misses a read() past a buffer's end. Under those, BUSTER_WF_LIBC_SYSCALLS is 1 and the two calls below
+// take glibc's wrappers, which the analyzer models and the sanitizers intercept, and return what the kernel does
+// (#5465), with errno as it was. Every other build, buster-cc's among them, keeps the inline calls.
+//
+// The base and the linker call the os_* functions, which os_calls.c has. Each returns what the kernel does: a value, or an error
+// from -4,095 to -1, for which os_failed() is the test. None changes errno, in either form, so a caller that still
+// reads it goes wrong in every build.
 #pragma once
 
 #include "base.h"
@@ -26,17 +30,23 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <linux/futex.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
+#include <time.h>
 #include <unistd.h>
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(leak_sanitizer)
 #include <sanitizer/lsan_interface.h>
 #endif
-#if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
 #include <sanitizer/linux_syscall_hooks.h>
 #endif
 #elif defined(__SANITIZE_ADDRESS__)
@@ -46,7 +56,7 @@
 #if defined(__clang_analyzer__)
 #define BUSTER_WF_LIBC_SYSCALLS 1
 #elif defined(__has_feature)
-#if __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer) || __has_feature(thread_sanitizer)
 #define BUSTER_WF_LIBC_SYSCALLS 1
 #endif
 #endif
@@ -74,6 +84,31 @@
 extern bool wf_libc_late;
 extern void (*wf_libc_late_init)(void);
 
+extern char** wf_libc_late_environment; // the process's, while wf_libc_late
+
+// A time of the calendar, as `struct tm` has it but for the names' own ranges: the year is the one that is written, the month from 0 on.
+typedef struct WfLocalTime WfLocalTime;
+struct WfLocalTime
+{
+    int32_t year;
+    uint32_t month;
+    uint32_t day;
+    uint32_t hour;
+    uint32_t minute;
+    uint32_t second;
+};
+
+// The seconds since 1970, as time(NULL) has them, without glibc's start-up.
+int64_t wf_os_now(void);
+// The local time at NOW without glibc's start-up. False if only glibc can say it: it has started already, TZ is set, or /etc/localtime needs more than
+// its table (wf_os_zone_offset).
+bool wf_os_local_time(int64_t now, WfLocalTime* out);
+// What a zone file's SIZE bytes (RFC 9636) add to UTC at NOW. False for what isn't in its table: leap seconds, a time before the first change, and one
+// after the last if a rule goes on from there.
+bool wf_os_zone_offset(const uint8_t* zone, size_t size, int64_t now, int32_t* offset);
+// The day and time that are SECONDS after the start of 1970.
+WfLocalTime wf_os_calendar(int64_t seconds);
+
 static inline void wf_libc_need(void)
 {
     if (BUSTER_UNLIKELY(wf_libc_late))
@@ -89,6 +124,7 @@ static inline void wf_libc_need(void)
 // sanitizer's hook marks what the kernel wrote.
 static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3, long a4, long a5)
 {
+    const int before = errno;
     long result;
     switch (number)
     {
@@ -107,8 +143,14 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
         case SYS_write:
             result = write((int)a0, (const void*)a1, (size_t)a2);
             break;
+        case SYS_pwrite64:
+            result = pwrite((int)a0, (const void*)a1, (size_t)a2, (off_t)a3);
+            break;
         case SYS_writev:
             result = writev((int)a0, (const struct iovec*)a1, (int)a2);
+            break;
+        case SYS_pwritev:
+            result = pwritev((int)a0, (const struct iovec*)a1, (int)a2, (off_t)a3);
             break;
         case SYS_fstat:
             result = fstat((int)a0, (struct stat*)a1);
@@ -157,6 +199,15 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
         case SYS_getpid:
             result = getpid();
             break;
+        case SYS_getrandom:
+            result = getrandom((void*)a0, (size_t)a1, (unsigned)a2);
+            break;
+        case SYS_uname:
+            result = uname((struct utsname*)a0);
+            break;
+        case SYS_ioctl:
+            result = ioctl((int)a0, (unsigned long)a1, (void*)a2);
+            break;
         case SYS_getcwd:
             result = getcwd((char*)a0, (size_t)a1) != NULL ? (long)(strlen((const char*)a0) + 1u) : -1;
             break;
@@ -184,10 +235,16 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
             {
                 __sanitizer_syscall_post_prlimit64(result, a0, a1, a2, a3);
             }
+            else if (number == SYS_move_pages)
+            {
+                __sanitizer_syscall_post_move_pages(result, a0, a1, a2, a3, a4, a5);
+            }
 #endif
             break;
     }
-    return result == -1 ? -(long)errno : result;
+    const long returned = result == -1 ? -(long)errno : result;
+    errno = before;
+    return returned;
 }
 
 static inline long wf_sys_call3(long number, long a0, long a1, long a2)
@@ -213,10 +270,15 @@ static inline long wf_sys_call6(long number, long a0, long a1, long a2, long a3,
 }
 #endif
 
-// The kernel returns -errno in [-4095, -1].
+// Whether `result`, a call's, is an error: the kernel returns -errno in [-4095, -1].
+static inline bool os_failed(long result)
+{
+    return (unsigned long)result >= (unsigned long)-4095L;
+}
+
 static inline long wf_sys_result(long raw)
 {
-    return (unsigned long)raw >= (unsigned long)-4095L ? -1L : raw;
+    return os_failed(raw) ? -1L : raw;
 }
 
 __attribute__((noreturn)) static inline void wf_sys_exit(int code)
@@ -228,4 +290,62 @@ __attribute__((noreturn)) static inline void wf_sys_exit(int code)
     {
         (void)wf_sys_call3(SYS_exit_group, code, 0, 0);
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The calls by their names, for the base and the linker. The engine has names of its own (compiler/os_names.h).
+// They are in os_calls.c: next to the kernel's work a call costs nothing, and clang took longer for the linker's largest functions with these inlined.
+
+int os_open(const char* path, int flags, mode_t mode);
+int os_close(int file);
+int os_close_range(unsigned first, unsigned last);
+long os_read(int file, void* bytes, size_t count);
+long os_pread(int file, void* bytes, size_t count, off_t offset);
+long os_pwrite(int file, const void* bytes, size_t count, off_t offset);
+long os_writev(int file, const struct iovec* ranges, int count);
+long os_pwritev(int file, const struct iovec* ranges, int count, off_t offset);
+int os_fstat(int file, struct stat* status);
+int os_stat(const char* path, struct stat* status);
+int os_lstat(const char* path, struct stat* status);
+int os_fstatfs(int file, struct statfs* status);
+int os_ftruncate(int file, off_t size);
+int os_fallocate(int file, int mode, off_t offset, off_t size);
+int os_flock(int file, int operation);
+int os_fchmod(int file, mode_t mode);
+mode_t os_umask(mode_t mask);
+int os_unlink(const char* path);
+int os_rename(const char* from, const char* to);
+long os_getcwd(char* path, size_t size);
+long os_ioctl(int file, unsigned long request, void* argument);
+long os_mmap(void* address, size_t size, int protection, int flags, int file, off_t offset);
+int os_munmap(void* address, size_t size);
+int os_madvise(void* address, size_t size, int advice);
+int os_mprotect(void* address, size_t size, int protection);
+long os_process_madvise(int process_file, const struct iovec* ranges, size_t count, int advice);
+int os_pidfd_open(pid_t process);
+long os_page_nodes(const void* const* pages, size_t count, int* nodes);
+long os_getrandom(void* bytes, size_t count, unsigned flags);
+int os_getrlimit(int resource, struct rlimit* limit);
+int os_prctl(int operation, unsigned long argument);
+int os_uname(struct utsname* system);
+pid_t os_getpid(void);
+uid_t os_geteuid(void);
+int os_futex_wait(uint32_t* word, uint32_t value);
+int os_futex_wake(uint32_t* word, int count);
+long os_get_affinity(uint64_t* mask, size_t bytes);
+int os_set_affinity(const uint64_t* mask, size_t bytes);
+int os_sleep(const struct timespec* duration);
+
+// The time of `clock` in nanoseconds. By the C library's function, which reads it without the kernel (vDSO, about 20 ns).
+static inline uint64_t os_clock_ns(clockid_t clock)
+{
+    struct timespec now = { 0 };
+    wf_libc_need();
+    clock_gettime(clock, &now);
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+
+static inline uint64_t os_now_ns(void)
+{
+    return os_clock_ns(CLOCK_MONOTONIC);
 }

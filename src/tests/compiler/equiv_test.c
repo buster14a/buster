@@ -2835,7 +2835,7 @@ static bool eq_test_written_layer(const EqOptions* opt)
 // and 8 alone. The immediate of a ternary operation and of an affine one is cut to 8 bits in clang's header, so there 256 is 0 again.
 static bool eq_test_immediates(const EqOptions* opt)
 {
-    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "b, p", "c, c", "d, d" };
+    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "b, p", "c, c", "d, d" };
     const uint32_t count = sizeof(eq_immediates) / sizeof(eq_immediates[0]);
     char calls[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])][96];
     bool refused[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])];

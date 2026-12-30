@@ -10,8 +10,10 @@
 //   test_random, test_mix       random numbers that are the same everywhere
 //   test_main                    runs the tests that its arguments name, or all: what the program's `main` calls
 //
-// A test without a check fails, and so does a name that fits no test. The tests run in one process, in the order of their files, so a crash ends them all
-// until Mod 4 brings the runner.
+// A test without a check fails, and so does a name that fits no test.
+//
+// The tests run in the order of their files, one after the other in a process of their own. A test that ends this process has failed, by a crash or by exit(0)
+// alike, and those behind it run in a new one. With --here they run in the program itself, for a debugger: then one that ends it ends them all.
 #pragma once
 
 #include <buster/base.h>

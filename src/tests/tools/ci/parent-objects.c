@@ -417,7 +417,7 @@ int main(void)
     must_write(format_alloc("%s/repo/src/buster/tools/ci/parent-objects.c", work), modified);
     free(source_text);
     free(modified);
-    if (run_shell("cp '%s'/src/buster/string.[ch] '%s'/src/buster/sha256.[ch] '%s'/src/buster/file.[ch] '%s/repo/src/buster/'", root, root, root, work) != 0)
+    if (run_shell("cp '%s'/src/buster/string.[ch] '%s'/src/buster/sha256.[ch] '%s'/src/buster/file.[ch] '%s'/src/buster/base.h '%s'/src/buster/os*.[ch] '%s/repo/src/buster/'", root, root, root, root, root, work) != 0)
     {
         fail("cannot copy what the tool includes of the base");
     }

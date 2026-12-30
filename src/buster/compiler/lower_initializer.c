@@ -7,31 +7,10 @@
 // The walk
 // ---------------------------------------------------------------------------
 
-// Maps the stack of initializers in progress, at the first one. False if there is no memory for it.
-BUSTER_WF_COLD
-static bool wf_init_stack_cold(WfEngine* eng)
-{
-    if (BUSTER_UNLIKELY(eng->init_stack == NULL))
-    {
-        void* const m = mmap(NULL, sizeof(WfInitStack), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (m != MAP_FAILED)
-        {
-            (void)madvise(m, sizeof(WfInitStack), MADV_NOHUGEPAGE); // few of its pages are touched
-            eng->init_stack = (WfInitStack*)m;
-        }
-        else
-        {
-            wf_fail_cold(eng, "no memory for the aggregates of initializers");
-        }
-    }
-    return eng->init_stack != NULL;
-}
-
 // Starts a walk for the object of type TY at BASE. Its frames go on top of those of a walk that is in progress.
 BUSTER_WF_COLD
 static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base, uint32_t ty)
 {
-    (void)wf_init_stack_cold(eng);
     return (WfInitWalk){
         .first = eng->init_frame_top,
         .reps = eng->init_rep_count,
@@ -39,6 +18,7 @@ static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base,
         .base = base,
         .use = (uint8_t)use,
         .fresh = true,
+        .left_at = BUSTER_WF_INIT_NOTHING_LEFT,
     };
 }
 
@@ -105,7 +85,7 @@ static void wf_init_take_back_cold(WfEngine* eng, uint8_t use, int32_t off, uint
     else if (use == WF_INIT_AUTO)
     {
         wf_maybe_flush_mops(eng);
-        wf_emit_load_lval(eng, wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0), WF_REG_RAX);
+        wf_emit_load_warm(eng, wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0), WF_REG_RAX);
         wf_emit_bitfield_store_cold(eng, wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, ty, off), WF_REG_RAX);
     }
 }
@@ -208,7 +188,7 @@ static bool wf_init_open_member_cold(WfEngine* eng, const WfInitWalk* w, uint32_
 // range its last element, with the others in its rep. A union that changes its member is taken back. Brace elision opens each member that
 // a later designator selects inside, so that the values after this one go on there (C17 6.7.9p17).
 BUSTER_WF_COLD
-static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
+static void wf_init_designators_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -256,6 +236,10 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
         }
         else
         {
+            if (w->use == WF_INIT_COUNT)
+            {
+                wf_declare_ahead_cold(eng, &w->declared, p, wf_group_end(kinds, p, limit));
+            }
             const uint32_t index = p + 1u;
             named = named || p != start;
             const int64_t first = wf_const_count_cold(eng, index, limit, WF_CONTEXT_DESIGNATOR, &p);
@@ -466,7 +450,7 @@ static uint32_t wf_init_takes_whole(WfEngine* eng, uint32_t s, uint32_t limit, u
         const bool may = name || vector || k == WF_TOK_KW_GENERIC || k == WF_TOK_KW_EXTENSION || wf_has_kind(tile->kind, s, end, WF_TOK_QUESTION);
         if (may && end > s && (vector || wf_expr_names_record_cold(eng, s, end)))
         {
-            const WfExprInfo x = wf_infer_expr_type_cold(eng, s, end, NULL);
+            const WfExprInfo x = wf_peek_expr_type_cold(eng, s, end);
             word = x.category != WF_CAT_FUNCTION ? x.type.word : 0u; // a function's word has other bits there
         }
     }
@@ -534,13 +518,25 @@ static uint32_t wf_init_room_cold(WfEngine* eng, const WfInitWalk* w)
     return room;
 }
 
-// Opens the aggregate of ITEM, whose braces were left out: its own members take the next value and the ones after it.
+// Opens the aggregate of ITEM, whose braces were left out: its own members take the next value and the ones after it. AT tells values apart: the token
+// that this one begins at, or its place in a run of packed bytes.
 BUSTER_WF_COLD
-static void wf_init_elide_cold(WfEngine* eng, const WfInitWalk* w, const WfInitItem* item)
+static void wf_init_elide_cold(WfEngine* eng, WfInitWalk* w, const WfInitItem* item, uint32_t at)
 {
     if (BUSTER_UNLIKELY((item->ty & BUSTER_WF_TY_ARRAY) != 0u && eng->arr_info[wf_ty_arr_id(item->ty)].elem_count == 0u))
     {
         (void)wf_init_open_member_cold(eng, w, item->ty, eng->init_frame_top == w->first + 1u);
+    }
+    const WfInitFrame* const around = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    if (around->is_array && around->count == 0u)
+    {
+        // An array with a size drops what its elements don't take, as those with nothing but members `[0]` and unnamed bit-fields. One without a size would
+        // open one element after the other for the same value: if the one before has left it, all of them will.
+        if (w->left_at == at)
+        {
+            wf_fail_cold(eng, BUSTER_WF_NO_ELEMENTS);
+        }
+        w->left_at = at;
     }
     WfInitFrame* const fr = wf_init_open_cold(eng, item->off, item->ty, false);
     wf_init_frame_reopen(fr, wf_type_byte_size(eng, item->ty), item->stale);
@@ -587,7 +583,7 @@ static bool wf_init_take_bytes_cold(WfEngine* eng, WfInitWalk* w, WfInitItem* it
         }
         if (aggregate)
         {
-            wf_init_elide_cold(eng, w, item);
+            wf_init_elide_cold(eng, w, item, w->raw_at | 0x80000000u);
         }
     }
     return found;
@@ -854,7 +850,7 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
         const uint32_t end = array ? 0u : item->whole ? wf_list_value_end_cold(kinds, p, limit) : wf_init_takes_whole(eng, p, limit, item->ty);
         if (end == 0u)
         {
-            wf_init_elide_cold(eng, w, item);
+            wf_init_elide_cold(eng, w, item, p);
         }
         else if (counts)
         {
@@ -1044,10 +1040,12 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit)
 {
     uint32_t result = 0u;
+    const WfNames names = wf_names_now(eng);
     if (!wf_braced_str_elems_cold(eng, elem_ty, lbrace_pos, limit, &result))
     {
         WfInitWalk w = wf_init_begin_cold(eng, WF_INIT_COUNT, 0, elem_ty);
         uint32_t p = lbrace_pos + 1u;
+        w.declared = p;
         w.fresh = false;
         if (!eng->failed)
         {
@@ -1065,6 +1063,7 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
         wf_init_end(eng, &w);
         result = w.most;
     }
+    wf_names_take_back(eng, names);
     return result;
 }
 
@@ -1092,7 +1091,7 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
     }
     if (record)
     {
-        wf_check_record_value_cold(eng, wf_val_type(iv), ty);
+        wf_check_record_value(eng, wf_val_type(iv), ty);
         wf_maybe_flush_mops(eng);
         wf_emit_init_record_cold(eng, off, ty, iv);
     }
@@ -1124,7 +1123,7 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
         {
             iv = wf_emit_cast_cold(eng, iv, to, WF_REG_RAX);
         }
-        wf_emit_load_lval(eng, iv, WF_REG_RAX);
+        wf_emit_load_warm(eng, iv, WF_REG_RAX);
         whole = false;
         if (wf_ty_is_bitfield(ty))
         {
@@ -1163,7 +1162,7 @@ static inline bool wf_init_zero_converts(uint8_t kind, uint32_t ty)
 
 // The initializer of the automatic object TY at rbp + BASE_SLOT: a list in braces, or a string literal. Both callers
 // (wf_expr_compound_lit_cold and local decl lowering) pre-zero the entire stack slot via wf_emit_zero_slot_cold.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_init_local_mem_cold(WfEngine* eng, int32_t base_slot, uint32_t ty, uint32_t* pos_io, uint32_t limit)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -1383,11 +1382,11 @@ static uint32_t wf_init_level_cold(WfEngine* eng, WfGInitLevel* lv, uint32_t p, 
 }
 
 // A new level for the static object TY at OFF on top of eng->init_stack, or NULL (the compile failed) when the levels are full.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng, uint32_t off, uint32_t ty)
 {
     WfGInitLevel* result = NULL;
-    if (wf_init_stack_cold(eng) && eng->ginit_top < BUSTER_WF_GINIT_MAX_LEVELS)
+    if (eng->ginit_top < BUSTER_WF_GINIT_MAX_LEVELS)
     {
         result = &eng->init_stack->levels[eng->ginit_top];
         result->walk = wf_init_begin_cold(eng, WF_INIT_STATIC, (int32_t)off, ty); // the rest is set when it is needed
@@ -1458,7 +1457,7 @@ static bool wf_ginit_restart_cold(WfEngine* eng, WfGInitLevel* lv)
 // compound literal pushes the literal's level, and when that level ends it is popped and its value goes on. The level at `base` stops at
 // `stop_at` or at its end and stays on the stack, for its caller to read and pop; the literals' levels run to `limit`. Returns the
 // position after the last token read.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p, uint32_t stop_at, uint32_t limit)
 {
     const uint32_t relocs = eng->data_reloc_from;
@@ -1514,7 +1513,7 @@ static uint32_t wf_init_global_run_cold(WfEngine* eng, uint32_t base, uint32_t p
 }
 
 // The initializer at *POS_IO of the static object TY at DATA_OFF. Returns the bytes written, from there on.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_init_global_mem_cold(WfEngine* eng, uint32_t data_off, uint32_t ty, uint32_t* pos_io, uint32_t limit)
 {
     const uint32_t note_from = eng->init_note_from;
