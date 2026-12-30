@@ -1173,8 +1173,9 @@ on 2026-11-10). It works like this:
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   and the frozen SQLite object guard went with the C compile path (#5156).
-- **What was measured is what merges.** A pull request that changes the
-  restructuring's map, `restructure.map` in `src/buster/tools/ci/`, has its evidence for one
+- **What was measured is what merges.** A pull request that moves code, by the
+  restructuring's map or by one of its lists of names
+  ([which ones](commands/receipt.md#when-its-needed)), has its evidence for one
   commit of main and one tree
   ([the design](structure.md)). Its last commit names both, in the lines
   `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
@@ -1185,7 +1186,7 @@ on 2026-11-10). It works like this:
   line. That the reports are genuine is for the pull request's review.
 - **A job that succeeded can have skipped a step.** `Integration qualification`
   compares the steps of a candidate's run with the inventory (`receipt queue`). It
-  refuses a candidate that changes the restructuring's map and lacks one. Any other
+  refuses a candidate that moves code and lacks one. Any other
   candidate only gets the list.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.

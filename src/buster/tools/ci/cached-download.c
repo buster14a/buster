@@ -27,6 +27,7 @@
 #include "../../string.c"
 #include "../../sha256.c"
 #include "../../file.c"
+#include "../../os_calls.c"
 #pragma GCC diagnostic pop
 
 static char temporary_path[PATH_MAX];

@@ -28,7 +28,7 @@ int main(void)
     arena_test_resources.limit = arena_mapping_bytes(BUSTER_ARENA_PAGE_BYTES);
     Arena small = arena_reserve(BUSTER_ARENA_PAGE_BYTES);
     Arena large = arena_reserve(BUSTER_ARENA_PAGE_BYTES + 1);
-    result = small.base != 0 && large.base == 0 && errno == ENOMEM && result;
+    result = small.base != 0 && large.base == 0 && arena_failure.error == ENOMEM && arena_failure.bytes == BUSTER_ARENA_PAGE_BYTES + 1 && result;
     arena_release(&large);
     arena_release(&small);
     arena_test_resources.limited = false;

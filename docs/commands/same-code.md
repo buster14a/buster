@@ -24,7 +24,8 @@ build/same-code revisions build/same BASE HEAD buster-ld        # other revision
   builds ([below](#what-may-differ)).
 - **`--file`** asks for more: the linked programs have to be the same files, byte for byte.
 
-`text PROGRAM BASE.s HEAD.s` and `programs BASE HEAD [--hot NAME...]` compare what is built already.
+`text PROGRAM BASE.s HEAD.s` and `programs BASE HEAD [--hot NAME...]` compare what is built already. A text is made with
+`-S -fno-verbose-asm`, and with `-Wno-builtin-macro-redefined -D__LINE__=1 -D__FILE__='"file"'` if its program has asserts.
 
 ## Reading the report
 

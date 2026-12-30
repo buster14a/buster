@@ -2607,6 +2607,22 @@ static bool wf_sync_builtin_check_cold(WfEngine* eng, WfSyncBuiltinKind kind, ui
     return ok;
 }
 
+// Checks that the values which SB takes behind the pointer, [as[k], ae[k]), convert to BASE. They are read afterwards, so what one declares is in
+// scope in the next one, but not kept.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_sync_check_values_cold(WfEngine* eng, const WfSyncBuiltin* sb, const uint32_t* as, const uint32_t* ae, WfType base)
+{
+    const WfNames names = wf_names_now(eng);
+    bool ok = !eng->failed;
+    for (uint32_t k = 1u; k < (uint32_t)sb->least && ok; k += 1u)
+    {
+        ok = wf_atomic_expr_assign_compat_cold(eng, as[k], ae[k], base, "incompatible value type for atomic builtin");
+        wf_declare_operand(eng, as[k], ae[k]);
+    }
+    wf_names_take_back(eng, names);
+    return ok;
+}
+
 // Validates argument count, empty boundaries, const/_Atomic target rules, required assignment-compatible operands,
 // and EVERY optional trailing fence-list argument (with no 8-argument cap) of a __sync_* builtin in an unevaluated
 // context (sizeof/typeof/_Generic) (#5565).
@@ -2645,11 +2661,7 @@ static void wf_sync_check_uneval_cold(WfEngine* eng, const WfSyncBuiltin* sb, ui
             }
             else if (!wf_atomic_reject_const_cold(eng, is_const))
             {
-                for (uint32_t k = 1u; k < (uint32_t)sb->least && !eng->failed; k += 1u)
-                {
-                    (void)wf_atomic_expr_assign_compat_cold(eng, as[k], ae[k], base_plain,
-                                                            "incompatible value type for atomic builtin");
-                }
+                (void)wf_sync_check_values_cold(eng, sb, as, ae, base_plain);
                 if (!eng->failed && total > (uint32_t)sb->least)
                 {
                     uint32_t idx = 0u;
@@ -2930,11 +2942,7 @@ static WfVal wf_eval_sync_builtin_cold(WfEngine* eng, const WfSyncBuiltin* sb, u
                 wf_fail_cold(eng, "atomic builtin operand type is not supported");
                 ok_ty = false;
             }
-            for (uint32_t k = 1u; k < (uint32_t)sb->least && ok_ty; k += 1u)
-            {
-                ok_ty = wf_atomic_expr_assign_compat_cold(eng, args_s[k], args_e[k], base_plain,
-                                                          "incompatible value type for atomic builtin");
-            }
+            ok_ty = ok_ty && wf_sync_check_values_cold(eng, sb, args_s, args_e, base_plain);
         }
         if (ok_ty)
         {

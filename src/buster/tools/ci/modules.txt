@@ -17,7 +17,10 @@
 #   hooks AREA TO...              the only areas that hooks may lead to from AREA. From an area without this line none may lead
 #   circle USER OWNER KIND NAME PROGRAM...   a use against the order inside an area, in these programs
 #   hook USER OWNER KIND NAME PROGRAM...     the same between two areas
-#   because TEXT                  why the circles and hooks right behind it are there. Each has a reason
+#   way MODULE AREA...            in these areas only MODULE reaches the system by itself
+#   calls NAME...                 the C library's functions that reach it. An instruction `syscall` does too, and needs no line
+#   past FILE NAME...             functions in FILE that may do it all the same; a * stands for any characters
+#   because TEXT                  why the circles, the hooks and the lines `past` right behind it are there. Each has a reason
 #
 # Of the lines `moves` and `owner` the last one that fits a name counts. A module's own file needs no line for what it keeps.
 
@@ -62,7 +65,7 @@ module sha256      src/buster/sha256.h src/buster/sha256.c
 module json        src/buster/json.h src/buster/json.c
 module isa         src/buster/isa.h
 module cpu         src/buster/cpu.h src/buster/cpu.c
-module os          src/buster/os.h src/buster/os.c
+module os          src/buster/os.h src/buster/os.c src/buster/os_calls.c
 module file        src/buster/file.h src/buster/file.c
 module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/arena_state.c src/buster/arena.c
 module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane_state.c src/buster/lane.c
@@ -198,6 +201,23 @@ module cli         src/buster/compiler/cli.c src/buster/compiler/cli_diagnostic.
 module opt_cli     src/buster/compiler/opt/cli_objrecord.h src/buster/compiler/opt/cli.c src/buster/compiler/opt/cli_record.c
 module entry       src/buster/app/cc.c src/buster/app/opt.c src/buster/app/cxx.c src/buster/app/ld.c src/buster/app/ldc.c
 
+# Only os.h reaches the system, in the base and in the linker (docs/hosts.md, "Past os.h"). What the C library does with it by itself isn't here: threads,
+# streams such as fopen's, malloc, and glob.
+way os base linker
+calls syscall _exit access chdir chmod clock_gettime clock_nanosleep close close_range copy_file_range creat dup dup2 dup3 execv execve execvp faccessat \
+    fallocate fchmod fcntl fdatasync flock fork fstat fstatat fstatfs fstatvfs fsync ftruncate futimens getcwd getegid geteuid getgid getpid getppid \
+    getrandom getrlimit getrusage gettid gettimeofday getuid ioctl kill link linkat lockf lseek lstat madvise memfd_create mincore mkdir mkdirat mlock mmap \
+    mprotect mremap msync munmap nanosleep open openat pipe pipe2 poll posix_fallocate posix_madvise prctl pread pread64 preadv prlimit process_madvise \
+    process_vm_readv pwrite pwrite64 pwritev read readlink readlinkat readv rename renameat rmdir sched_getaffinity sched_setaffinity sched_yield select sendfile \
+    setrlimit sleep socket stat statfs statvfs statx symlink time truncate umask uname unlink unlinkat usleep utimensat vfork wait waitpid write writev
+because the start check writes its message and exits before the program knows that its CPU can run the rest
+past src/buster/cpu.c host_tier_write host_tier_exit
+because the helper shares its caller's thread-local data, so the C library could overwrite the caller's errno
+past src/buster/exit_helper.c lane_exit_syscall lane_exit_clone
+because the daemon stays on Linux
+past src/buster/linker/daemon.c *
+past src/buster/linker/daemon_merged.c *
+
 # No other area may have hooks, and the base never.
 hooks compiler     opt_state cxx_state optimizer cxx
 
@@ -205,7 +225,7 @@ hooks compiler     opt_state cxx_state optimizer cxx
 # The compiler's definitions that stand in another module's file today. A line goes when they have moved.
 # What stands in the shared header today and belongs to one module. What WfEngine holds by value has to stay in front of it, with
 # fields that belong to their owner.
-moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_* wf_tags_known wf_si_is_lazy WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
+moves type         src/buster/compiler/engine.h wf_field_* wf_ty_* BUSTER_WF_TY_* wf_type_* wf_tags_known wf_si_is_lazy WfRank BUSTER_WF_RANK_MARKED BUSTER_WF_LONG_IS_MARKED \
                    BUSTER_WF_LAST_PLAIN_KW wf_param_* BUSTER_WF_PARAM_* wf_count_* BUSTER_WF_COUNT_NONE BUSTER_WF_FN_TYPE_MARK BUSTER_WF_VLA_UNKNOWN \
                    BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
@@ -230,7 +250,7 @@ moves pp           src/buster/compiler/engine.h wf_hdr_* wf_ino_hash wf_vfs_* wf
                    BUSTER_WF_BATCH_LARGE
 moves lex          src/buster/compiler/engine.h WfRawBytes
 moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_struct_id wf_val_* BUSTER_WF_VAL_* wf_bind_local_* wf_bind_f* wf_bind_is_* wf_bind_sym_kind \
-                   wf_bind_enum_* wf_bind_retyped BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
+                   wf_bind_enum_* wf_bind_retyped wf_bind_linked_as wf_reset_dead_code wf_fn_vec_ret_mask WfInitStack BUSTER_WF_INIT_FRAMES BUSTER_WF_FUNC_* wf_ctrl_* BUSTER_WF_CTRL_* WfStmtExprScope WfOffsetofIndex \
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
                    BUSTER_WF_CONST_IMAGE_* BUSTER_WF_CONST_LANE_BYTES WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
@@ -261,7 +281,7 @@ moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident
                    wf_ascii_lut_* BUSTER_WF_ASCII_LOW BUSTER_WF_CLS_* wf_op_first wf_op_second wf_op_merge_* BUSTER_WF_M_LO BUSTER_WF_M_HI wf_shift1_64 WfLexOperators \
                    wf_lex_operators_cold cxx_lex_lt_colon_cold wf_splice_joins wf_if_skip_ws wf_if_skip_cmt_cold wf_if_splice_skip_cold \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
-                   wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* wf_ucn_error BUSTER_WF_NO_HEX_DIGITS WfSkipLine WfSplLiteral WfCharConst \
+                   wf_scan_string* wf_punct_tok_len wf_char_* wf_ucn_error BUSTER_WF_NO_HEX_DIGITS WfSkipLine WfSplLiteral WfCharConst \
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
 moves type         src/buster/compiler/constant.c wf_type_*
 moves number       src/buster/compiler/constant.c wf_real_*
@@ -272,6 +292,9 @@ moves type         src/buster/compiler/lower_c17.c wf_ty_deref_ext wf_ty_pointee
                    wf_fn_sig_same wf_ty_is_vla
 # An enum's body gives its names and prototypes their type and lets go of queued functions, which only lower has.
 moves lower        src/buster/compiler/type.c wf_enum_complete_cold wf_enum_refresh_names_cold
+# wf_scan_char* reads a character constant, and has pp look for lone carriage returns when it meets one (#6654).
+moves pp           src/buster/compiler/lex.c wf_scan_char*
+moves object       src/buster/compiler/encode.c wf_fn_section_kind_cold
 moves scan         src/buster/compiler/lower.c wf_utf8_put wf_unescape_str_cold wf_unescape_wide_cold BUSTER_WF_ESC_*
 moves intern       src/buster/compiler/lex.c wf_parse_int_slow_ext
 moves pp           src/buster/compiler/unit.c wf_materialize_baked_pp_cold
@@ -301,8 +324,9 @@ moves unit         src/buster/compiler/intern.c wf_seed_keywords
 moves encode       src/buster/compiler/engine.h wf_fn_fixup
 moves object       src/buster/compiler/encode.c wf_symbol_names_bytes WfElfScratch WfElfParts WfElfSection BUSTER_WF_ELF_*
 moves type         src/buster/compiler/lower_c17.c wf_array_has_room
+moves intern       src/buster/compiler/engine.h wf_fail_name_cold
 moves engine       src/buster/compiler/engine.h BUSTER_WF_VFS_BASE BUSTER_WF_VFS_POPULATE_STEP
-moves numeral      src/buster/compiler/unit.c wf_literal_* wf_grow_literals_cold
+moves numeral      src/buster/compiler/unit.c wf_literal_* wf_grow_literals_cold wf_grow_f64_pool_cold
 moves trace        src/buster/compiler/unit.c wf_census_* wf_rec_* wf_cfg_* WfCfg* wf_perf_switch_cold
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -371,7 +395,7 @@ owner lower        WfEngine.stream_init* WfEngine.ginit* WfEngine.init_rep* WfEn
 
 # The optimizer's state: the options belong to `opt_state` itself, which the command line sets and everybody reads.
 owner capture      WfOptCtx.* WfOptUnitStore.* WfOptFnDesc.*
-owner b1           WfOptCtx.b1_sink WfOptUnitStore.tok_tail_dirty
+owner b1           WfOptCtx.b1_sink
 owner codegen      WfOptCtx.checking
 owner opt_state    WfOptCtx.cfg
 
@@ -433,6 +457,8 @@ hook   engine     cxx_state  type       CxxUnit buster-cxx
 because the optimizer's options also decide what the preprocessor defines and how -O0's code uses the CPU
 hook   pp         opt_state  field      WfOptCfg.opt_active buster-opt wf_opt_b1_test
 hook   pp         opt_state  field      WfOptCtx.cfg buster-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_AVX buster-opt wf_opt_b1_test
+hook   lower      opt_isa    macro      BUSTER_WF_ISA_AVX512F buster-opt wf_opt_b1_test
 hook   lower      opt_isa    macro      BUSTER_WF_ISA_POPCNT buster-opt wf_opt_b1_test
 hook   lower      opt_isa    macro      BUSTER_WF_ISA_SSE4_1 buster-opt wf_opt_b1_test
 hook   lower      opt_state  field      WfOptCfg.isa_mask buster-opt wf_opt_b1_test
@@ -486,6 +512,8 @@ hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_rename_fn_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_store_names buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_stream_decls_record_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_stream_spec_begin_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_wide_class_cold buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_is_atomic_tok buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_should_capture buster-opt wf_opt_b1_test
@@ -508,6 +536,7 @@ hook   lower      capture    field      WfOptFnDesc.tok_count buster-opt wf_opt_
 hook   lower      capture    field      WfOptFnDesc.tok_off buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.wf_fn_flags buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.wf_ret_ty buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptUnitStore.always_inline buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.fn_count buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.fns buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_opt_b1_test
@@ -557,6 +586,7 @@ hook   lower      b1         field      WfB1SinkCtx.fc_ptr buster-opt wf_opt_b1_
 hook   lower      b1         field      WfB1SinkCtx.loc_fast buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.pre_vtop buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.refused_ptr buster-opt wf_opt_b1_test
+hook   lower      b1         field      WfB1SinkCtx.ctrl_sp buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.stmt_ctrl_base buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk_sb buster-opt wf_opt_b1_test

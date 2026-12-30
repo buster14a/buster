@@ -96,6 +96,8 @@ no_member|no member named 'b'||struct S { int a; }; int f(struct S* s) { return 
 no_member_store|no member named 'b'||struct S { int a; }; void f(struct S* s) { s->b = 1; }
 no_member_call|no member named 'b'||struct S { int (*a)(void); }; int f(struct S* s) { return s->b(); }
 no_member_offsetof|no member named 'b'||struct S { int a; }; int f(void) { return __builtin_offsetof(struct S, b); }
+no_member_offsetof_unread|no member named 'b'||struct S { int a; }; int f(void) { return sizeof(__builtin_offsetof(struct S, b)); }
+no_member_offsetof_typeof|no member named 'b'||struct S { int a; }; int f(void) { __typeof__(__builtin_offsetof(struct S, b)) x = 1; return x; }
 compound_no_member|no member named 'b'||struct S { int a; }; int f(void) { return ((struct S){ .b = 1 }).a; }
 init_no_member|no member named 'c'||struct S { int a; }; int f(void) { struct S s = { .c = 1 }; return s.a; }
 no_member_nested|no member named 'y'||struct S { struct { int x; } a; }; int f(struct S* s) { return s->a.y; }
@@ -2225,3 +2227,57 @@ va_comma_one_parameter_right|ok||#define A(x) x\n#define V(a, ...) A(a, ## __VA_
 # The arguments of an overloaded call are typed once, to pick its function, and those of an ordinary call at the same place of another body are typed, too.
 overloaded_then_ordinary_call|a structure, a union or a vector as the argument for a parameter that is none||#define OV __attribute__((overloadable))\nint OV f(int a);\ndouble OV f(double a);\nstruct R { int a; };\nint p(int a);\nint (*q)(int a);\nextern struct R s;\nstatic inline __attribute__((always_inline)) int h0(void) { return sizeof(f(1.0)); }\nstatic inline __attribute__((always_inline)) int h1(void) { return sizeof(p(s)); }\nstatic inline __attribute__((always_inline)) int h2(void) { return sizeof(f(1.0)); }\nint main(void) { return h0() + h1() + h2(); }
 overloaded_then_ordinary_call_right|ok||#define OV __attribute__((overloadable))\nint OV f(int a);\ndouble OV f(double a);\nstruct R { int a; };\nint p(int a);\nint (*q)(int a);\nextern struct R s;\nstatic inline __attribute__((always_inline)) int h0(void) { return sizeof(f(1.0)); }\nstatic inline __attribute__((always_inline)) int h1(void) { return sizeof(p(s.a)); }\nstatic inline __attribute__((always_inline)) int h2(void) { return sizeof(f(1.0)); }\nint main(void) { return h0() + h1() + h2(); }
+# Forbidden declaration specifiers, _Alignas, restrict, and valid neighbours (#6619).
+spec_proto_static|a storage class or function specifier where C allows none||int f(static int a);
+spec_proto_alignas|_Alignas cannot be applied to a function parameter||int f(_Alignas(16) int a);
+spec_proto_alignas0|_Alignas cannot be applied to a function parameter||int f(_Alignas(0) int a);
+spec_proto_restrict_fnptr|restrict on a type that isn't a pointer to an object||int f(void (*restrict p)(void));
+spec_proto_restrict_ftyp|restrict on a type that isn't a pointer to an object||typedef int F(void); int f(F *restrict p);
+spec_proto_restrict_typeof_fn|restrict on a type that isn't a pointer to an object||int f(__typeof__(int(void)) *restrict p);
+spec_proto_star_restrict|a function's parameter has no known type||int f(*restrict p);
+spec_proto_const_bare|type specifier missing (implicit int is not supported in C99 and later)||int f(const a);
+spec_proto_const_ptr|type specifier missing (implicit int is not supported in C99 and later)||int f(const *p);
+spec_proto_3cvr_bare|type specifier missing (implicit int is not supported in C99 and later)||int f(const volatile register x);
+spec_proto_3cvr_ptr|type specifier missing (implicit int is not supported in C99 and later)||int f(const volatile register *p);
+spec_proto_nested_cvr|type specifier missing (implicit int is not supported in C99 and later)||int f(int (*p)(const *x));
+spec_proto_nested_3cvr|type specifier missing (implicit int is not supported in C99 and later)||int f(int (*p)(const volatile register *x));
+spec_proto_31tok_bad|type specifier missing (implicit int is not supported in C99 and later)||int f(int a, int b, int c, int d, int e, int g, int h, int i, int j, const volatile register *x);
+spec_proto_32tok_bad|type specifier missing (implicit int is not supported in C99 and later)||int f(int a, int b, int c, int d, int e, int g, int h, int i, int j, const volatile const register *x);
+spec_proto_33tok_bad|type specifier missing (implicit int is not supported in C99 and later)||int f(int a, int b, int c, int d, int e, int g, int h, int i, int j, const volatile const volatile register *x);
+spec_inline_proto_static|a storage class or function specifier where C allows none||static inline int f(static int a) { return a; }
+spec_always_inline_alignas|_Alignas cannot be applied to a function parameter||static inline __attribute__((always_inline)) int f(_Alignas(16) int a) { return a; }
+spec_struct_unused_static|a storage class or function specifier where C allows none||struct S { static int a; };
+spec_struct_unused_alignas1|requested alignment is less than minimum alignment of the type||struct S { _Alignas(1) int a; };
+spec_struct_unused_bf_alignas|_Alignas cannot be applied to a bit-field||struct S { _Alignas(16) int a : 3; };
+spec_struct_unused_bf_alignas0|_Alignas cannot be applied to a bit-field||struct S { _Alignas(0) int a : 3; };
+spec_struct_unused_res_fnptr|restrict on a type that isn't a pointer to an object||struct S { void (*restrict p)(void); };
+spec_struct_unused_const|type specifier missing (implicit int is not supported in C99 and later)||struct S { const a; };
+spec_multi_inline_obj|inline or _Noreturn on something that isn't a function||inline int f(void), x;
+spec_multi_tls_fn|_Thread_local on a function||_Thread_local int x, f(void);
+spec_multi_alignas_fn|_Alignas cannot be applied to a function||_Alignas(16) int x, f(void);
+spec_multi_alignas_less|requested alignment is less than minimum alignment of the type||_Alignas(1) char a, *p;
+spec_block_alignas_less|requested alignment is less than minimum alignment of the type||int f(void) { _Alignas(1) int x = 0; return x; }
+spec_block_alignas_vla|requested alignment is less than minimum alignment of the type||int f(int n) { _Alignas(1) int a[n]; return (int)sizeof(a); }
+spec_block_for_alignas1|requested alignment is less than minimum alignment of the type||int f(void) { for (_Alignas(1) int i = 0; i < 1; i++) { } return 0; }
+spec_block_multi_auto_fn|a function that a block declares has a storage class other than extern||int f(void) { auto int x = 0, g(void); return x; }
+spec_alignas0_typedef|_Alignas cannot be applied to a typedef||_Alignas(0) typedef int T;
+spec_alignas0_fn|_Alignas cannot be applied to a function||_Alignas(0) int f(void);
+spec_alignas0_reg|_Alignas cannot be applied to a register variable||int f(void) { register _Alignas(0) int x = 0; return x; }
+spec_alignas0_and_1|requested alignment is less than minimum alignment of the type||_Alignas(0) _Alignas(1) int x;
+spec_alignas_aligned_td|requested alignment is less than minimum alignment of the type||typedef int __attribute__((aligned(16))) A16; _Alignas(8) A16 x;
+spec_alignas_nested_struct_bad|requested alignment is less than minimum alignment of the type||_Alignas(16) struct S { _Alignas(1) int a; } x;
+spec_alignas_outer_less_struct|requested alignment is less than minimum alignment of the type||_Alignas(8) struct S { _Alignas(16) int a; } x;
+spec_alignas_replay_bad|requested alignment is less than minimum alignment of the type||static inline int f(void) { _Alignas(0) _Alignas(1) int b = 1; return b; } int h(void) { return f(); }
+spec_ok_alignas0_file|ok||_Alignas(0) int x;
+spec_ok_alignas_comb|ok||_Alignas(1) _Alignas(8) int x; _Alignas(8) _Alignas(1) int y; _Alignas(16) _Alignas(0) int z;
+spec_ok_alignas_behind|ok|clang refuses _Alignas behind }|struct S { int a; } _Alignas(32) x; struct W { char c; struct { int a; } _Alignas(32) m; }; struct V { char c; const union { int a; } const _Alignas(8) _Alignas(16) m, *p; }; _Static_assert(sizeof(struct S) == 4 && sizeof(struct W) == 64 && sizeof(struct V) == 48 && __builtin_offsetof(struct V, m) == 16 && __builtin_offsetof(struct V, p) == 32, "");
+spec_alignas_behind_less|requested alignment is less than minimum alignment of the type||struct W { char c; struct { int a; } _Alignas(1) m; };
+spec_ok_alignas_vla|ok||int f(int n) { _Alignas(4) int a[n]; _Alignas(1) char b[n]; return (int)(sizeof(a) + sizeof(b)); }
+spec_ok_alignas_packed|ok||struct __attribute__((packed)) Pk { int a; }; _Alignas(1) struct Pk x;
+spec_ok_alignas_a1|ok||typedef int __attribute__((aligned(1))) A1; _Alignas(1) A1 x;
+spec_ok_attr_aligned_td|ok||__attribute__((aligned(16))) typedef int T; T x;
+spec_ok_attr_aligned1|ok||__attribute__((aligned(1))) int x;
+spec_ok_alignas_mixed_replay|ok||typedef int __attribute__((aligned(16))) A16; static inline int f(int __attribute__((aligned(16))) a) { _Alignas(0) _Alignas(16) struct S { _Alignas(8) int v; } s = { a }; _Alignas(16) A16 b = s.v; return b; } _Alignas(32) int g = 1; int h(void) { return f(g); }
+spec_ok_proto_neighbours|ok||typedef int T; typedef int *IP; int f(register int a, const T, int *const b, int *restrict c, void *restrict d, void (**restrict e)(void), restrict IP g, int h[static const restrict 2]);
+spec_ok_proto_3cvr_neighbours|ok||typedef int T; int f(const volatile register int a, const volatile register int *p, const volatile register T b, const volatile register T *q, const volatile register T, int (*fp)(const volatile register int *z));
+spec_ok_inline_macro|ok||#define DECL_OK(N) _Alignas(16) int N = 1\nstatic inline __attribute__((always_inline)) int h(int *restrict p) { DECL_OK(v); for (register int i = 0; i < 1; i++) v += *p; return v; }\nstatic int s(int *restrict p) { return h(p); }\nint entry(int *restrict p) { return s(p); }

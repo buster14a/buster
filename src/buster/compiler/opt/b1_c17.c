@@ -31,12 +31,12 @@ static uint32_t wf_b1d_skip_balanced(const uint8_t* kinds, uint32_t p, uint32_t 
     return p;
 }
 
-static uint32_t wf_b1d_skip_attrs(const uint8_t* kinds, uint32_t p, uint32_t limit)
+static uint32_t wf_b1d_skip_attrs_ex(const uint8_t* kinds, uint32_t p, uint32_t limit, bool allow_alignas)
 {
     while (p < limit)
     {
         const uint8_t k = kinds[p];
-        if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+        if (k == WF_TOK_KW_ATTRIBUTE || (allow_alignas && k == WF_TOK_KW_ALIGNAS))
         {
             p += 1u;
             if (p < limit && kinds[p] == WF_TOK_LPAREN)
@@ -56,6 +56,13 @@ static uint32_t wf_b1d_skip_attrs(const uint8_t* kinds, uint32_t p, uint32_t lim
     return p;
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_b1d_skip_attrs(const uint8_t* kinds, uint32_t p, uint32_t limit)
+{
+    return BUSTER_UNLIKELY(p < limit && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_EXTENSION))
+               ? wf_b1d_skip_attrs_ex(kinds, p, limit, false)
+               : p;
+}
+
 // The alignment that the aligned attribute whose name is at *POS, or the _Alignas there, asks for goes into fc->decl_align,
 // and *POS to the last token of it.
 BUSTER_WF_COLD
@@ -64,12 +71,17 @@ static void wf_b1d_requested_align(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t
     WfEngine* const eng = fc->eng;
     const uint32_t req = eng->decl_req_align;
     const uint32_t attr = eng->decl_attr_align;
+    const uint32_t al_as = eng->decl_alignas;
+    const bool has_al = eng->decl_has_alignas;
     uint32_t want = 0u;
-    if (kinds[*pos] == WF_TOK_KW_ALIGNAS)
+    const bool is_alignas = kinds[*pos] == WF_TOK_KW_ALIGNAS;
+    if (is_alignas)
     {
         uint32_t end = *pos;
-        wf_skip_attr_cold(eng, &end, wf_b1d_skip_balanced(kinds, *pos + 1u, limit, WF_TOK_LPAREN, WF_TOK_RPAREN), &want);
+        wf_skip_spec_attr_cold(eng, &end, wf_b1d_skip_balanced(kinds, *pos + 1u, limit, WF_TOK_LPAREN, WF_TOK_RPAREN), &want);
         *pos = end - 1u;
+        fc->decl_has_alignas = true;
+        fc->decl_alignas = want > fc->decl_alignas ? want : fc->decl_alignas;
     }
     else
     {
@@ -77,6 +89,8 @@ static void wf_b1d_requested_align(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t
     }
     eng->decl_req_align = req;
     eng->decl_attr_align = attr;
+    eng->decl_alignas = al_as;
+    eng->decl_has_alignas = has_al;
     fc->decl_align = want > fc->decl_align ? want : fc->decl_align;
 }
 
@@ -84,12 +98,12 @@ static void wf_b1d_requested_align(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t
 // function; -O0 reads them. What aligned and _Alignas ask for goes into fc->decl_align, and the bytes of a vector_size into
 // *VECTOR_IO, which wf_b1d_make_vector takes.
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit, uint32_t* vector_io)
+static uint32_t wf_b1d_decl_attrs_ex(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit, uint32_t* vector_io, bool allow_alignas)
 {
     static const char* const harmless[] = { "unused", "maybe_unused", "used",     "uninitialized", "nonstring", "noinline", "cold",
                                             "hot",    "nothrow",      "noreturn", "format",        "nonnull",   "deprecated",
                                             "fallthrough" };
-    const uint32_t end = wf_b1d_skip_attrs(kinds, p, limit);
+    const uint32_t end = wf_b1d_skip_attrs_ex(kinds, p, limit, allow_alignas);
     for (uint32_t q = p; q < end && wf_b1_ok(fc); q += 1u)
     {
         bool plain = true;
@@ -142,6 +156,13 @@ static uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uin
     return end;
 }
 
+static inline __attribute__((always_inline)) uint32_t wf_b1d_decl_attrs(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit, uint32_t* vector_io)
+{
+    return BUSTER_UNLIKELY(p < limit && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_EXTENSION))
+               ? wf_b1d_decl_attrs_ex(fc, kinds, datas, p, limit, vector_io, false)
+               : p;
+}
+
 // Makes the type *TYPE_IO, and the optimizer's *OPT_IO if it has one, the vector of BYTES bytes that a vector_size asks for.
 BUSTER_WF_COLD
 static void wf_b1d_make_vector(WfB1FnCtx* fc, uint32_t bytes, WfType* type_io, uint32_t* opt_io)
@@ -186,7 +207,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_is_type_start_tok(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit)
 {
     bool yes = false;
-    p = wf_b1d_skip_attrs(kinds, p, limit);
+    p = wf_b1d_skip_attrs_ex(kinds, p, limit, true);
     if (p < limit)
     {
         const uint8_t k = kinds[p];
@@ -264,6 +285,7 @@ struct WfB1dDeclSpec
     uint32_t opt_ty;
     WfTypeCode code; // the type's
     uint32_t words; // WfSpecWord's
+    uint32_t alignas_val;
     uint8_t quals;
     bool is_static;
     bool is_extern;
@@ -311,8 +333,15 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         }
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
         {
+            const bool prev_has_alignas = fc->decl_has_alignas;
+            fc->decl_has_alignas = false;
             attributes = true;
-            p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit, &vector);
+            p = wf_b1d_decl_attrs_ex(fc, kinds, datas, p, limit, &vector, true);
+            if (fc->decl_has_alignas)
+            {
+                wf_spec_add(&set, WF_SPEC_ALIGNAS);
+            }
+            fc->decl_has_alignas = fc->decl_has_alignas || prev_has_alignas;
         }
         else if (k == WF_TOK_KW_AUTO)
         {
@@ -455,6 +484,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
         type = wf_type_qualify(eng, type, wf_spec_quals(words));
         ds.wf_ty = type.word;
         ds.code = type.code;
+        ds.alignas_val = fc->decl_alignas;
     }
     if (ds.seen && opt != NULL && shares)
     {
@@ -512,8 +542,9 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
 {
     bool runtime = false;
-    const WfNames names = wf_names_now(fc->eng);
     // The declarator is read for its types elsewhere, so what the extent defines is in no scope here. A parameter's is its list's.
+    const WfHiddenRows hidden = wf_hide_names(fc->eng, s);
+    const WfNames names = wf_names_now(fc->eng);
     const uint16_t outer = wf_enter_list_scope(fc->eng, s);
     for (uint32_t t = s; t < e && !runtime; t += 1u)
     {
@@ -550,6 +581,7 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
     }
     fc->eng->list_scope = outer;
     wf_names_take_back(fc->eng, names);
+    wf_show_names(fc->eng, hidden);
     return runtime;
 }
 
@@ -643,13 +675,21 @@ static bool wf_b1d_parse_type_name(WfB1FnCtx* fc, const uint8_t* kinds, const ui
                 else if (kinds[p] == WF_TOK_KW_ATTRIBUTE)
                 {
                     const uint32_t align = fc->decl_align; // of a declaration around it
+                    const uint32_t alignas_val = fc->decl_alignas;
+                    const bool has_alignas = fc->decl_has_alignas;
                     p = wf_b1d_decl_attrs(fc, kinds, datas, p, limit, &vector);
                     fc->decl_align = align;
+                    fc->decl_alignas = alignas_val;
+                    fc->decl_has_alignas = has_alignas;
                 }
                 else
                 {
                     break;
                 }
+            }
+            if (BUSTER_UNLIKELY((pq & BUSTER_WF_OPT_Q_RESTRICT) != 0u && wf_ty_is_fn_type(type.word)) && wf_checks_on(fc->eng))
+            {
+                wf_fail_cold(fc->eng, "restrict on a type that isn't a pointer to an object");
             }
             type = wf_type_qualify(fc->eng, wf_type_pointer_to(fc->eng, type), wf_b1d_quals(pq));
             oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
@@ -901,6 +941,10 @@ static WfB1dDeclarator wf_b1d_parse_plain_declarator(WfB1FnCtx* fc, const uint8_
             {
                 break;
             }
+        }
+        if (BUSTER_UNLIKELY((pq & BUSTER_WF_OPT_Q_RESTRICT) != 0u && wf_ty_is_fn_type(type.word)) && wf_checks_on(fc->eng))
+        {
+            wf_fail_cold(fc->eng, "restrict on a type that isn't a pointer to an object");
         }
         type = wf_type_qualify(fc->eng, wf_type_pointer_to(fc->eng, type), wf_b1d_quals(pq));
         oty = wf_b1d_intern_opt_ptr(fc->opt, oty, pq);
@@ -1600,6 +1644,7 @@ static int64_t wf_b1d_eval_offsetof(WfB1FnCtx* fc, const uint8_t* kinds, const u
                 if (wf_b1d_extent_is_runtime(fc, kinds, datas, s, e) || !wf_try_const_expr_cold(fc->eng, s, e, &idx))
                 {
                     idx = 0;
+                    wf_declare_operand(fc->eng, s, e);
                     if (*count < BUSTER_WF_OFFSETOF_INDEXES)
                     {
                         indexes[*count] = (WfOffsetofIndex){
@@ -1652,6 +1697,7 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
             q += 1u;
         }
         (void)wf_generic_pick_cold(eng, q, glim, control, &sel_s, &sel_e);
+        wf_declare_operand(eng, q, sel_s);
     }
     *out_sel_s = sel_s;
     *out_sel_e = sel_e;
