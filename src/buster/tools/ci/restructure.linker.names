@@ -208,8 +208,9 @@ in src/buster/linker/resolve.h BUSTER_FOREIGN_GROUP_SALT foreign_group_round for
 in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_INPUT_WHOLE_ARCHIVE BUSTER_FOREIGN_INPUT_AS_NEEDED BUSTER_FOREIGN_INPUT_STATIC
 in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_SECTION_COMMON BUSTER_FOREIGN_NAME_REFERENCED foreign_run BUSTER_FOREIGN_NO_POSITION
 in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_PATH_BYTES foreign_join foreign_directory foreign_script_join foreign_beside foreign_map
-in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_UNIQUE BUSTER_FOREIGN_WEIGHT_SECTION_BYTES BUSTER_FOREIGN_INDEX_LEAST foreign_object_weight
-in src/buster/linker/resolve_internal.h foreign_archive_weight foreign_index_weight
+in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_UNIQUE foreign_headers_vector foreign_symbols_vector foreign_object_groups
+in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_WEIGHT_SECTION_BYTES BUSTER_FOREIGN_INDEX_LEAST foreign_object_weight foreign_archive_weight
+in src/buster/linker/resolve_internal.h foreign_index_weight
 
 file src/buster/linker/order.c
 to src/buster/linker/resolve.c foreign_name_order
@@ -1450,6 +1451,7 @@ new src/buster/linker/resolve_internal.h
 | #include <buster/base.h>
 | #include <buster/string.h>
 | #include <buster/arena.h>
+| #include <buster/linker/import.h>
 | #include <buster/linker/resolve.h>
 | #include <sys/stat.h>
 
