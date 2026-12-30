@@ -367,7 +367,7 @@ static void wf_place_mark_members_cold(WfEngine* eng)
         eng->place_fields += 1u;
         const WfStructField* const f = &eng->struct_fields[eng->place_fields];
         const WfTypeCode code = wf_field_code(f);
-        if (BUSTER_UNLIKELY((code & (BUSTER_WF_TYPE_CONST_ALL | BUSTER_WF_TYPE_ROW)) != 0u) && f->field_id != 0u)
+        if (BUSTER_UNLIKELY(wf_place_code_mentions(eng, code, BUSTER_WF_TYPE_CONST_ALL)) && f->field_id != 0u)
         {
             const WfType t = wf_type_make(wf_ty_strip_bitfield(f->field_type), code);
             if (wf_place_mentions_const_cold(eng, t))
@@ -492,8 +492,14 @@ static void wf_check_modifiable_cold(WfEngine* eng, WfExprInfo x, bool step)
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_check_whole_cold(WfEngine* eng, uint32_t ty, bool step)
 {
-    const WfExprInfo x = wf_expr_designated(wf_type_make(ty, 0u));
-    wf_check_modifiable_cold(eng, x, step);
+    const bool record = !step && (ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
+    const uint32_t sid = record ? (ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+    if (sid == 0u || eng->place_whole[sid % BUSTER_WF_PLACE_WHOLES] != sid)
+    {
+        const bool failed = eng->failed;
+        wf_check_modifiable_cold(eng, wf_expr_designated(wf_type_make(ty, 0u)), step);
+        eng->place_whole[sid % BUSTER_WF_PLACE_WHOLES] = eng->failed == failed && wf_checks_on(eng) ? sid : 0u;
+    }
 }
 
 // Whether an operand can begin behind a token of kind K.
@@ -508,10 +514,23 @@ static inline __attribute__((always_inline)) bool wf_place_begins_behind(uint8_t
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_is_arm_cold(const uint8_t* kinds, uint32_t colon)
 {
+    // Without a `?` in its statement it is none, as nearly all aren't.
+    uint32_t from = colon;
+    bool asks = false;
+    bool ends = false;
+    while (from != 0u && !ends && !asks)
+    {
+        const __mmask64 here = from >= 64u ? ~UINT64_C(0) : ~(~UINT64_C(0) >> from);
+        const __m512i k = _mm512_maskz_loadu_epi8(here, kinds + (int64_t)from - 64);
+        const uint64_t stops = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_SEMI)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACE));
+        ends = stops != 0u;
+        asks = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_QUESTION)) > stops;
+        from = from >= 64u ? from - 64u : 0u;
+    }
     uint32_t colons = 1u; // that wait for their `?`
     uint32_t groups = 0u;
     uint32_t q = colon;
-    bool more = true;
+    bool more = asks;
     while (more && q > 1u)
     {
         q -= 1u;

@@ -1195,6 +1195,7 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 #define BUSTER_WF_PLACE_REGISTERS 512u // places for the first `register` parameters of a unit that `&` is checked for, a page: a power of two
+#define BUSTER_WF_PLACE_WHOLES 64u // a power of two
 #define BUSTER_WF_PLACE_MEMBERS 32768u // names with a place of their own in WfEngine.place_member: two that share one cost time and change no answer
 
 // An object whose type a second declaration completed, or whose alignment it raised, while functions were held back: a body from before it
@@ -5097,6 +5098,7 @@ struct WfEngine
     // The members with a `const` in their types.
     bool place_own;        // whether one of them is `const` itself: nothing else of a member counts in `x->y = 1`, and most units have none
     bool place_marked;     // whether place_member has any
+    uint32_t place_whole[BUSTER_WF_PLACE_WHOLES]; // structs and unions that are known to have no `const` member, by the last bits of their numbers
     uint32_t place_fields; // so many of struct_fields have been looked at for it
     uint32_t place_member[BUSTER_WF_PLACE_MEMBERS / 16u] __attribute__((aligned(64))); // BUSTER_WF_PLACE_OWN and _BELOW, two bits for each name (wf_place_member_bits)
 #if BUSTER_WF_CXX
