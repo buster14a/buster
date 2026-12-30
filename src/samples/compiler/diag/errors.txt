@@ -2281,6 +2281,37 @@ place_step_cast|the operand of '++' or '--' is not an lvalue||void f(int a) { ++
 place_step_through|the left side of an assignment is not an lvalue||void f(int *a) { ++*++a = 1; }
 place_step_cast_store|the left side of an assignment is not an lvalue||void f(int a) { (int)++a *= 2; }
 place_sizeof|the left side of an assignment is not an lvalue||struct S { int a; }; void f(struct S *a) { sizeof a->a <<= 1; }
+step_in_group_1|the operand of '++' or '--' is not an lvalue||void f(int i) { ++*((long *)++5); }
+step_in_group_2|the operand of '++' or '--' is not an lvalue||void f(int i) { ++*(1 + (long *)++(i + 1)); }
+step_in_group_3|the operand of '++' or '--' is not an lvalue||void f(int i) { --*(__extension__ (long *)(((long)--(0)))); }
+step_in_group_right_1|ok||void f(int i) { ++*((long *)++i); }
+step_in_group_right_2|ok||int* g(int, int); void f(int i, int* p) { ++*g(i, ++*p); }
+step_in_group_right_3|ok||void f(int i, int* p) { ++*(p + (i ? 1 : ++i)); --*({ ++i; p; }); }
+prefix_chain_1|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { (**q + i) = 1; }
+prefix_chain_2|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { L: (**g() - 1) += 1; }
+prefix_chain_3|the operand of '++' or '--' is not an lvalue||int** g(void); void f(int** q, int* p, int i) { (**q + i)++; }
+prefix_chain_4|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { !*++p = 1; }
+prefix_chain_5|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { -*--*q += 1; }
+prefix_chain_6|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { i + *++p = 1; }
+prefix_chain_7|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { i ? 1 : *++p = 1; }
+prefix_chain_8|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { ++*&*++p = 1; }
+prefix_chain_9|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { (long)*++p = 1; }
+prefix_chain_10|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { &*++p = 1; }
+prefix_chain_11|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { sizeof *++p = 1; }
+prefix_chain_12|the left side of an assignment is not an lvalue||int** g(void); void f(int** q, int* p, int i) { -(long)++p = 1; }
+prefix_chain_right_1|ok||int** g(void); void f(int** q, int* p, int i) { *__extension__ (long*)++p = 1; }
+prefix_chain_right_2|ok||int** g(void); void f(int** q, int* p, int i) { *(long*)(void*)++p += 1; }
+prefix_chain_right_3|ok||int** g(void); void f(int** q, int* p, int i) { *(int*)-(long)++i = 1; }
+prefix_chain_right_4|ok||int** g(void); void f(int** q, int* p, int i) { *(int*)~(long)--i = 1; }
+prefix_chain_right_5|ok||int** g(void); void f(int** q, int* p, int i) { *&*++p = 1; }
+prefix_chain_right_6|ok||int** g(void); void f(int** q, int* p, int i) { *(char**)&*++p = 0; }
+prefix_chain_right_7|ok||int** g(void); void f(int** q, int* p, int i) { (*++*q)++; }
+prefix_chain_right_8|ok||int** g(void); void f(int** q, int* p, int i) { i ? 1 : (*++*q)++; }
+prefix_chain_right_9|ok||int** g(void); void f(int** q, int* p, int i) { (**q) = 1; }
+prefix_chain_right_10|ok||int** g(void); void f(int** q, int* p, int i) { (***&q)++; }
+prefix_chain_right_11|ok||int** g(void); void f(int** q, int* p, int i) { *(long*)__extension__ ++p = 1; }
+prefix_chain_right_12|ok||int** g(void); void f(int** q, int* p, int i) { (void)*++p, *++p = 1; }
+prefix_chain_right_13|ok||int** g(void); void f(int** q, int* p, int i) { if (i) *++p = 1; else *(long*)++p = 2; }
 place_member_array|an array cannot be assigned to||struct S { int arr[3]; }; int f(struct S *x) { x->arr = 0; return 0; }
 place_right_step|ok||void f(int *a, char **b) { *++a = 1; *(int*)++a = 2; *--a += 3; **++b = 1; ++*++a; ++*a; *(int*)++*b = 1; }
 place_stars|ok||void f(int *const *const *a, int i) { ***a = 1; **a[i] = 2; *a[i][i] = 3; }

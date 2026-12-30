@@ -649,21 +649,19 @@ static void wf_place_check_cold(WfEngine* eng, uint32_t end, uint32_t how)
     {
         bool binary = false;
         const uint32_t s = wf_place_start_cold(eng, end, how == BUSTER_WF_PLACE_POSTFIX, &binary);
-        // `x + y = 1`, `y + ++x = 1` and `if (y) ++x = 1`, but `*++x = 1` and `*(T*)++x = 1`
         const uint8_t* const kinds = eng->tok_kind;
-        const uint8_t outer = s > 1u ? kinds[s - 2u] : (uint8_t)WF_TOK_EOF;
-        const uint32_t open = outer == WF_TOK_RPAREN ? wf_place_open_cold(eng, s - 2u) : 0u;
-        const bool cast = open != 0u && !wf_place_is_control(kinds[open - 1u]);
-        const bool step = how == BUSTER_WF_PLACE_STORE && s < end && wf_place_is_step(kinds[s - 1u]);
-        const bool stepped = step && outer != WF_TOK_STAR && !cast;
-        // Of `*++x = 1` and `*(T*)++x = 1` the whole operand is typed, and not just `x`.
-        const uint32_t whole = step && outer == WF_TOK_STAR ? s - 2u : step && cast && kinds[open - 1u] == WF_TOK_STAR ? open - 1u : s;
+        // `++x = 1` has no object, `*++x = 1`, `*(T*)++x = 1` and `*(T*)-(long)++x = 1` have one: of those the whole operand is typed, not just `x`.
+        uint32_t whole = s;
+        bool stepped = false;
+        while (how == BUSTER_WF_PLACE_STORE && s < end && wf_place_is_step(kinds[whole - 1u]) && !stepped && !binary)
+        {
+            const uint32_t step = whole - 1u;
+            whole = wf_place_front_cold(eng, step, &binary);
+            stepped = whole == step;
+        }
         // `y ? z : x = 1` stores to the whole. Behind the `:` of a label or a `case` an operand begins.
-        const bool arm = s != 0u && kinds[s - 1u] == WF_TOK_COLON && !wf_place_begins_cold(eng, s, how);
-        // `sizeof x = 1`, `(T)++x = 1` and `++*++x = 1`
-        const uint8_t front = whole != 0u ? kinds[whole - 1u] : (uint8_t)WF_TOK_EOF;
-        const bool value = how == BUSTER_WF_PLACE_STORE && (front == WF_TOK_KW_SIZEOF || front == WF_TOK_KW_ALIGNOF || (step && cast && whole == s) || (whole != s && wf_place_is_step(front)));
-        if (binary || stepped || arm || value)
+        const bool arm = how == BUSTER_WF_PLACE_STORE && whole != 0u && kinds[whole - 1u] == WF_TOK_COLON && !wf_place_begins_cold(eng, whole, how);
+        if (binary || stepped || arm)
         {
             wf_place_fail_cold(eng, false);
         }
@@ -677,7 +675,10 @@ static void wf_place_check_cold(WfEngine* eng, uint32_t end, uint32_t how)
             while (more)
             {
                 const bool star = kinds[t] == WF_TOK_STAR && kinds[t + 1u] == WF_TOK_STAR;
-                const bool group = kinds[t] == WF_TOK_LPAREN && kinds[t + 1u] == WF_TOK_STAR && kinds[e - 1u] == WF_TOK_RPAREN && wf_place_open_cold(eng, e - 1u) == t;
+                // The stars are those of all that is in the group, but in `(**x + y) = 1`.
+                bool sum = false;
+                const bool group = kinds[t] == WF_TOK_LPAREN && kinds[t + 1u] == WF_TOK_STAR && kinds[e - 1u] == WF_TOK_RPAREN && wf_place_open_cold(eng, e - 1u) == t &&
+                                   wf_place_start_cold(eng, e - 1u, false, &sum) == t + 1u;
                 more = star || group;
                 stars += star ? 1u : 0u;
                 e -= group ? 1u : 0u;
@@ -855,6 +856,17 @@ static void wf_place_ask_prefix_cold(WfEngine* eng)
         wf_check_modifiable_cold(eng, wf_infer_expr_type_cold(eng, outer, end, NULL), true);
         inner = outer - 1u;
         outer = wf_place_front_cold(eng, inner, &binary);
+    }
+    // And `++*((T*)++x)`, whose inner one is applied behind the `)`.
+    uint32_t last = end;
+    while (eng->tok_kind[last - 1u] == WF_TOK_RPAREN && !eng->failed)
+    {
+        last -= 1u;
+        const uint32_t first = wf_place_start_cold(eng, last, false, &binary);
+        if (first < last && wf_place_is_step(eng->tok_kind[first - 1u]))
+        {
+            wf_place_check_cold(eng, last, BUSTER_WF_PLACE_PREFIX);
+        }
     }
 }
 
