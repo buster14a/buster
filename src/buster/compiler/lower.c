@@ -36708,11 +36708,14 @@ static void wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end)
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     __m512i last = _mm512_set1_epi32((int)eng->held_ident);
-    for (uint32_t t = from; t < end; t += 16u)
+    for (uint32_t t = from; t < end; t += 64u)
     {
-        const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, end - t < 16u ? end - t : 16u);
-        const __mmask16 names = _mm_mask_cmpeq_epi8_mask(in, _mm_loadu_si128((const __m128i*)(const void*)(kinds + t)), _mm_set1_epi8((char)WF_TOK_IDENT));
-        last = _mm512_mask_max_epu32(last, names, last, _mm512_loadu_si512(datas + t));
+        const uint64_t in = _bzhi_u64(~UINT64_C(0), end - t < 64u ? end - t : 64u);
+        const uint64_t names = _mm512_mask_cmpeq_epi8_mask(in, _mm512_loadu_si512((const void*)(kinds + t)), _mm512_set1_epi8((char)WF_TOK_IDENT));
+        last = _mm512_mask_max_epu32(last, (__mmask16)names, last, _mm512_loadu_si512((const void*)(datas + t)));
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 16), last, _mm512_loadu_si512((const void*)(datas + t + 16u)));
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 32), last, _mm512_loadu_si512((const void*)(datas + t + 32u)));
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 48), last, _mm512_loadu_si512((const void*)(datas + t + 48u)));
     }
     eng->held_ident = _mm512_reduce_max_epu32(last);
     eng->late_watch = eng->late_watch > eng->held_ident ? eng->late_watch : eng->held_ident;
@@ -36764,6 +36767,7 @@ static void wf_place_late_name_cold(WfEngine* eng, uint32_t proto)
             at -= 1u;
         }
         eng->late_names[at] = name;
+        eng->late_name_moves += 1u;
     }
 }
 
@@ -36892,6 +36896,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
             kept += eng->late_names[row].id <= eng->held_ident ? 1u : 0u;
         }
         eng->late_name_count = kept;
+        eng->late_name_moves += 1u;
         eng->late_watch = eng->held_ident;
         eng->tags_known = 0u;
         eng->protos_known = 0u;
