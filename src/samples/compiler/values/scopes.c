@@ -289,7 +289,7 @@ static long sc_completes(union sc_later *p, enum sc_later_too *q, int n)
         long a;
     } own = { n };
     enum sc_later_too { SC_LATER = 7 } other = SC_LATER;
-    int (*unused)(char (*rows)[n]) = 0;
+    int (*unused)[n] = 0;
     p = &own;
     q = &other;
     return p->a * 100 + (long)sizeof *p * 10 + *q + (unused != 0);

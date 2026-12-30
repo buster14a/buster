@@ -212,7 +212,7 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                                          (wf_role_lut[k1] & BUSTER_WF_ROLE_TYPE_START) != 0u ||
                                          k1 == WF_TOK_LPAREN) &&
                                         (local & BUSTER_WF_B1_LOC_BIND_MASK) == 0u &&
-                                        (wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF || id == eng->opt->id_atomic);
+                                        wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF;
                 p = BUSTER_UNLIKELY(maybe_decl && wf_sink_is_decl_ident(sink, id)) ? wf_sink_local_decl(sink, p, body_end, false)
                                                                                    : BUSTER_WF_WALK_STMT_EXPR();
             }

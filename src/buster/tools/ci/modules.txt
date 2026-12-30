@@ -418,8 +418,6 @@ hook   unit       opt_state  field      WfOptCfg.no_math_errno buster-opt wf_opt
 hook   unit       opt_state  field      WfOptCfg.opt_active buster-opt wf_opt_b1_test
 hook   unit       opt_state  field      WfOptCfg.opt_level buster-opt wf_opt_b1_test
 hook   unit       opt_state  field      WfOptCtx.cfg buster-opt wf_opt_b1_test
-because a unit that the optimizer reads has all of its headers' declarations
-hook   unit       capture    function   wf_opt_captures buster-opt wf_opt_b1_test
 because the optimizer begins and ends with the unit
 hook   unit       capture    function   wf_opt_begin_unit_cold buster-opt wf_opt_b1_test
 hook   unit       capture    function   wf_opt_reset_unit_cold buster-opt wf_opt_b1_test
@@ -456,19 +454,13 @@ hook   lower      capture    function   wf_opt_later_tag_cold buster-opt wf_opt_
 hook   lower      capture    function   wf_opt_names_for buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_names_in_body buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_test
-hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
-hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
-hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_rename_fn_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_store_names buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_wide_class_cold buster-opt wf_opt_b1_test
-hook   lower      capture    inline     wf_opt_is_atomic_tok buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_should_capture buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_struct_completes buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_struct_is_late buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.b1_lacks buster-opt wf_opt_b1_test
-hook   lower      capture    field      WfOptCtx.cur_decl_start buster-opt wf_opt_b1_test
-hook   lower      capture    field      WfOptCtx.id_atomic buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.store buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.data_off buster-opt wf_opt_b1_test
 because replaying an always_inline body needs the FENV_ACCESS setting saved with the callee
@@ -489,8 +481,12 @@ hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_o
 hook   lower      capture    field      WfOptUnitStore.param_wf_tys buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_data buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_kind buster-opt wf_opt_b1_test
+because lower knows what the attributes of a declaration say of its function's calls
+hook   lower      capture    function   wf_opt_note_attributes buster-opt wf_opt_b1_test
 because B1 must still perform required reads when the shared statement walk discards an expression value
 hook   lower      b1         inline     wf_sink_discard buster-opt wf_opt_b1_test
+because the walk keeps a cast's type, a word and a code, until its operand is read
+hook   lower      b1         field      WfB1SinkCtx.cast_code buster-opt wf_opt_b1_test
 because the walk over expressions and statements is one text, and in buster-opt it also makes B1's functions
 hook   lower      b1         function   wf_b1_emit_member buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_store_to_lval buster-opt wf_opt_b1_test
@@ -522,7 +518,6 @@ hook   lower      b1         field      WfB1LocFast.aux buster-opt wf_opt_b1_tes
 hook   lower      b1         field      WfB1LocFast.meta_fast buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1LocFast.var_id buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1LocFast.wf_ty buster-opt wf_opt_b1_test
-hook   lower      b1         field      WfB1SinkCtx.cast_oty buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.cast_top buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.cast_wty buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.cur_term_ptr buster-opt wf_opt_b1_test
