@@ -3115,29 +3115,53 @@ static size_t words_differ(const Pairs* old, const Pairs* new)
 #define BUSTER_RESTRUCTURE_NAMES "src/buster/tools/ci/restructure.names"
 static const char* const restructure_lists[BUSTER_RESTRUCTURE_LISTS] = { BUSTER_RESTRUCTURE_NAMES, "src/buster/tools/ci/restructure.linker.names" };
 
-// Moves the definitions of `root` by the list of names, which stands at LIST_PATH in the tree, or somewhere else if that is NULL. It writes only if nothing is
-// wrong. Returns the number of problems, which it names.
-static size_t apply_names(const char* root, const Names* names, const char* list_path, Learned* learned)
+// The files of `root`, sorted.
+static void tree_files(Tree* tree, const char* root)
 {
-    Tree tree = { 0 };
-    tree_list(&tree, root);
+    tree_list(tree, root);
     size_t at = 0u;
-    for (Slice path; tree_next(&tree, &at, &path);)
+    for (Slice path; tree_next(tree, &at, &path);)
     {
-        pairs_add(&tree.files, path, path);
+        pairs_add(&tree->files, path, path);
     }
-    pairs_sort(&tree.files);
-    // New files that no old one has are there once it is done.
+    pairs_sort(&tree->files);
+}
+
+// Whether a list's definitions have moved: the new files that no old one has are there once it is done.
+static bool names_moved(const Tree* tree, const Names* names)
+{
     size_t there = 0u;
     size_t made = 0u;
     for (size_t i = 0u; i < names->top_count; i += 1u)
     {
         const bool new = section_of(names, names->tops[i].file) == NULL;
         made += new ? 1u : 0u;
-        there += new && pairs_find(&tree.files, names->tops[i].file) != NULL ? 1u : 0u;
+        there += new && pairs_find(&tree->files, names->tops[i].file) != NULL ? 1u : 0u;
     }
+    return there != 0u && there == made;
+}
+
+// Whether a list behind the one at INDEX has moved. Then that one has too, even if some of the files that it made have gone since.
+static bool later_moved(const char* root, const Names* lists, size_t count, size_t index)
+{
+    Tree tree = { 0 };
+    tree_files(&tree, root);
+    bool moved = false;
+    for (size_t i = index + 1u; !moved && i < count; i += 1u)
+    {
+        moved = names_moved(&tree, &lists[i]);
+    }
+    return moved;
+}
+
+// Moves the definitions of `root` by the list of names, which stands at LIST_PATH in the tree, or somewhere else if that is NULL. It writes only if nothing is
+// wrong. Returns the number of problems, which it names.
+static size_t apply_names(const char* root, const Names* names, const char* list_path, Learned* learned)
+{
+    Tree tree = { 0 };
+    tree_files(&tree, root);
     size_t wrong = 0u;
-    if (there != 0u && there == made)
+    if (names_moved(&tree, names))
     {
         printf("restructure: the definitions have moved already\n");
     }
@@ -5335,6 +5359,16 @@ static bool self_test_lists(const char* root)
     test_commit(root, "the second move");
     git(root, "tag", "behind");
 
+    // Whoever has the second move has the first one too, also if a file that it made has gone since.
+    const Names both[] = { first, second };
+    git(root, "rm", "--quiet", "src/buster/one.h");
+    Tree fewer = { 0 };
+    tree_files(&fewer, root);
+    ok = test_expect(!names_moved(&fewer, &first) && later_moved(root, both, 2u, 0u) && !later_moved(root, both, 2u, 1u), "the second move doesn't say that the first one was made") && ok;
+    git(root, "checkout", "--quiet", "--force", "between");
+    ok = test_expect(!later_moved(root, both, 2u, 0u), "a list that hasn't moved says that the one in front of it has") && ok;
+    git(root, "checkout", "--quiet", "--force", "main");
+
     // Both are in force: nothing moves again, and check looks at both.
     const Names forced = names_read(slice_of(test_second_list + sizeof("staged\n") - 1u), "the test's second list");
     ok = test_expect(apply_names(root, &forced, BUSTER_TEST_SECOND, &(Learned){ 0 }) == 0u && git(root, "status", "--porcelain")[0] == 0, "the second move changes something the second time") && ok;
@@ -5817,7 +5851,7 @@ int main(int argc, char** argv)
             status = 0;
             for (size_t i = 0u; status == 0 && i < list_count; i += 1u)
             {
-                const bool moves = !lists[i].staged || staged;
+                const bool moves = (!lists[i].staged || staged) && !later_moved(root, lists, list_count, i);
                 status = moves && apply_names(root, &lists[i], paths[i], &(Learned){ 0 }) != 0u ? 2 : 0;
             }
         }

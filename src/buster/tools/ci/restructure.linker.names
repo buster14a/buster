@@ -210,6 +210,8 @@ in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_PATH_BYTES foreign_join f
 in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_UNIQUE foreign_headers_vector foreign_symbols_vector foreign_object_groups
 in src/buster/linker/resolve_internal.h BUSTER_FOREIGN_WEIGHT_SECTION_BYTES BUSTER_FOREIGN_INDEX_LEAST foreign_object_weight foreign_archive_weight
 in src/buster/linker/resolve_internal.h foreign_index_weight
+hand BUSTER_FOREIGN_ARENA_BYTES as much as buster-ld reserves is the default now, for every program but one benchmark
+hand foreign_open_input asks the daemon in every program
 
 file src/buster/linker/order.c
 to src/buster/linker/resolve.c foreign_name_order
@@ -354,6 +356,7 @@ to src/buster/tools/dev/call_graph.c *
 in src/buster/tools/dev/call_graph_internal.h CallGraphAllowed CallGraphInput CallGraphResult call_graph_check call_graph_equal
 in src/buster/tools/dev/call_graph_internal.h BUSTER_CALL_GRAPH_ARENA_CAPACITY
 in src/buster/tools/dev/call_graph.h run_check_call_graph
+hand call_graph_check reads what the build's first step has written
 
 file src/buster/tools/dev/profile.c
 to src/buster/tools/dev/profile.c *
@@ -364,6 +367,10 @@ in src/buster/tools/dev/profile_internal.h BUSTER_PROFILE_START_TRACE profile_st
 in src/buster/tools/dev/profile_internal.h profile_trace_find profile_start_trace ProfileAb profile_ab_run ProfileTimeRuns BUSTER_PROFILE_TIME_FIELDS
 in src/buster/tools/dev/profile_internal.h profile_time_compare profile_time_runs profile_read_file profile_write_file
 in src/buster/tools/dev/profile.h run_profile_command
+hand ProfileFunction no unit in a function's name
+hand profile_functions_read no unit in a function's name
+hand profile_start_order no unit in a function's name
+hand profile_start_unit gone: it read a function's unit
 
 file src/buster/tools/dev/parallel.c
 to src/buster/tools/dev/parallel.c *
@@ -389,6 +396,13 @@ file src/tests/linker/corpus.c
 to src/tests/linker/corpus.c *
 in src/tests/linker/corpus.h ForeignCorpusKind foreign_corpus_synthesized FOREIGN_CORPUS_NOTICED ForeignCorpusPart ForeignCorpus
 in src/tests/linker/corpus.h run_foreign_corpus_tests
+hand BUSTER_FOREIGN_CORPUS_MAX_ARGUMENTS room for a command with all of the programs' objects
+hand BUSTER_FOREIGN_CORPUS_MAX_SOURCES the same for its sources
+hand foreign_corpus_build the modules' sources in place of the units
+hand foreign_corpus_build_library the modules' flags
+hand foreign_corpus_file_name new: an object's name from its source's path
+hand foreign_corpus_self_sources new: reads which sources a program is made of
+hand run_foreign_corpus_tests its texts
 
 file src/tests/linker/corpus_compare.c
 size foreign_corpus_relocation_sections=3
@@ -609,6 +623,9 @@ in src/tests/tools/dev/parallel.h run_parallel_tests
 file src/tests/tools/dev/profile.c
 to src/tests/tools/dev/profile.c *
 in src/tests/tools/dev/profile.h run_profile_tests
+hand profile_test_start_order no unit in a function's name
+hand profile_test_start_symbols no unit in a function's name
+hand profile_test_text_tools no unit in a function's name
 
 new src/buster/linker/inflate_internal.h
 | // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

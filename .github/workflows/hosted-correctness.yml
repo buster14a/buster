@@ -405,7 +405,7 @@ jobs:
         # is gone with it (#2924).
         if: env.BUSTER_SANITIZER == 'none' && env.BUSTER_SHARD == '1'
         run: |
-          clang -std=c17 -march=native -O2 -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function src/tests/arena_resources.c -o "$RUNNER_TEMP/memory-resources" -pthread
+          clang -std=c17 -march=native -O2 -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Wextra -Werror -Wno-unused-function src/tests/arena_resources.c src/buster/arena.c src/buster/lane.c src/buster/exit_helper.c src/buster/os.c src/buster/os_calls.c -o "$RUNNER_TEMP/memory-resources" -pthread
           mkdir -p "$RUNNER_TEMP/memory-limited" "$RUNNER_TEMP/memory-strict"
           "$RUNNER_TEMP/memory-resources" "$BUSTER_COMPILER" "$RUNNER_TEMP/memory-limited"
           # Only this disposable hosted VM changes policy; restore all three knobs before the ordinary test suite.

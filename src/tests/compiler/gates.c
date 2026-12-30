@@ -2092,7 +2092,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     snprintf(opt_corpus_test_c, sizeof(opt_corpus_test_c), "%s/src/tests/compiler/opt/corpus.c", cfg->repo);
     snprintf(opt_enc_test_c, sizeof(opt_enc_test_c), "%s/src/tests/compiler/opt/x86_64/enc.c", cfg->repo);
     snprintf(objcheck_c, sizeof(objcheck_c), "%s/src/tests/compiler/objcheck.c", cfg->repo);
-    snprintf(ld_c, sizeof(ld_c), "%s/src/buster/app/ld.c", cfg->repo);
+    snprintf(ld_c, sizeof(ld_c), "%s/src/buster/unity/buster-ld.c", cfg->repo);
     snprintf(cc_obj, sizeof(cc_obj), "%s/wf_cc.o", cfg->tmp_dir);
     snprintf(opt_cc_obj, sizeof(opt_cc_obj), "%s/wf_opt_cc.o", cfg->tmp_dir);
 
