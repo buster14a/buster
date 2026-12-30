@@ -603,7 +603,7 @@ static inline __attribute__((always_inline)) WfAlike wf_params_read_alike(const 
     return result;
 }
 
-BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
+BUSTER_WF_COLD_OZ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
 BUSTER_WF_WARM_FE static uint32_t wf_parse_fn_params_cold(WfEngine* eng, uint32_t p, uint32_t count, uint32_t base_ty, WfFnParamRes* io);
 
 // Reads the parameter list from token p on, which was kept with the definition of fn.
