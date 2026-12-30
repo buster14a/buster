@@ -510,6 +510,8 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
   `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any other macro that isn't defined can't be
   called, as under clang and gcc.
 - A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
+- **A `defined` or a query that a macro gives** (#6197, #6418) is evaluated in the walk that expands the line (`eval_if` of `wf_pp_expand_stream_run`), where its operand isn't expanded. A macro's plan isn't taken there if one of these is in what it gives
+  (`wf_pp_if_any_live_cold`).
 - **Fixtures:** `values/condition_groups.c` and the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
   compare the group taken too.
 
