@@ -604,6 +604,7 @@ bracket_in_sizeof_operand|unexpected ']' after 'a'||int f(int *a) { return sizeo
 bracket_in_generic|unexpected ']' after 'a'||int f(int *a) { return _Generic(a], default: 1); }
 keyword_as_value|expected an expression after '='||int f(int b) { b = auto; return b; }
 type_as_argument|expected an expression after '('||int k(int, int); int f(int b) { return k(float, b); }
+huge_array_in_parameter|width of bit-field exceeds the width of its type||typedef struct { unsigned : 33; long double m[2147483647]; } T; int f(T x) { return 0; }
 keyword_as_left_operand|expected an expression after 'return'||int f(int b) { return register + b; }
 type_as_returned_value|expected an expression after 'return'||int f(int b) { return double; }
 typedef_as_value|expected an expression after '='||typedef int T; int f(int a) { a = T; return a; }
