@@ -366,7 +366,7 @@ enum WfTokKind
     WF_TOK_BINOP_FIRST = WF_TOK_ASSIGN,
     WF_TOK_BINOP_LAST = WF_TOK_PERCENT,
 
-    // Canonical keyword tokens (aliases like __restrict/__inline/__const map directly via wf_kw_tok_kind[]).
+    // Canonical keyword tokens (aliases like __restrict/__inline/__const map directly, wf_kw_kind_for_eng).
     // WF_TOK_KW_FLOAT128 names the unsupported IEEE binary128 spellings __float128 and _Float128 so every
     // declaration, cast and sizeof sees them as type syntax and diagnoses them instead of reading a 1-byte object.
     WF_TOK_KW_BASE = 64,
@@ -576,6 +576,11 @@ static inline const char* wf_stray_reason(uint8_t c)
 // the fast type parsers refuse, so they hand it to the cold ones.
 #define BUSTER_WF_AUTO_TYPE_KW_ID 368u
 #define BUSTER_WF_TY_AUTO_MARK ((UINT32_C(1) << 21) | (UINT32_C(1) << 22))
+// The other words that aren't macros and have a kind of their own (wf_ident_kinds) are the last of the predefined names, from this
+// identifier id on in the order of wf_pp_seed_words_cold. So a name that is in no table is an identifier like any other.
+#define BUSTER_WF_FIRST_WORD_ID 388u
+#define BUSTER_WF_WORD_COUNT 12u
+#define BUSTER_WF_TYPEOF_KW_ID (BUSTER_WF_FIRST_WORD_ID + 8u)
 
 // A type's code: what its type word leaves out (docs/c-types-and-constants.md, "A type in the engine"). A level is a
 // pointer's depth: level 0 is the type itself, level 1 what it points to and so on. An array is on its elements' level, as
@@ -2563,19 +2568,36 @@ struct WfMacroSaved
 #ifndef BUSTER_WF_INTERN_BLK
 #define BUSTER_WF_INTERN_BLK 2048u
 #endif
-#define BUSTER_WF_INTERN_ACC (BUSTER_WF_INTERN_BLK * 2u)
-// wf_intern_tile's queues: the places of a block's tokens by their kind and length, and what a batch of long names keeps. First those
-// that it writes to for every block.
+// wf_intern_tile's queues: the places of a block's tokens by their kind and length. A block has at most eng->intern_block tokens, fewer in a
+// unit whose pages are of 4 KiB, and each queue begins behind the room that such a block needs in the one before it (wf_queue). So what
+// a small unit writes is in three pages. The first queues are those that it writes to for every block.
+typedef enum WfQueue
+{
+    WF_QUEUE_SHORT,  // names of at most 8 bytes
+    WF_QUEUE_LENS,   // the lengths of those, a byte each, and in its second half those of the names in WF_QUEUE_MEDIUM
+    WF_QUEUE_MEDIUM, // names of 9 to 24 bytes
+    WF_QUEUE_DIGIT,  // numbers of one digit
+    WF_QUEUE_REST,   // the other names and numbers, before they are sorted
+    WF_QUEUE_CLASS,  // the classes of those, a byte each
+    WF_QUEUE_KEYS,   // no queue: 64 names of 9 to 24 bytes, and where their sets are (wf_intern_t1m_batch)
+    WF_QUEUE_KEYS_ROOM,
+    WF_QUEUE_INT2,
+    WF_QUEUE_INT3,
+    WF_QUEUE_INT4P,
+    WF_QUEUE_LONG, // names of more than 24 bytes, of two blocks
+    WF_QUEUE_LONG_ROOM,
+    WF_QUEUE_COUNT,
+} WfQueue;
+#define BUSTER_WF_INTERN_SMALL_BLK 512u
+#define BUSTER_WF_INTERN_SLACK 128u // what a vector writes behind the last entry
 typedef struct WfTileWork WfTileWork;
 struct WfTileWork
 {
-    uint16_t intern_id8_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int1_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_id24_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_xlong_idxs[BUSTER_WF_INTERN_ACC + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int2_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int3_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
-    uint16_t intern_int4p_idxs[BUSTER_WF_INTERN_BLK + 128u] __attribute__((aligned(64)));
+    // The names of a group, their hashes and what else is made for a group at once.
+    uint64_t group[64] __attribute__((aligned(64)));
+    uint64_t short_keys[128] __attribute__((aligned(64))); // 64 names of at most 8 bytes, and where their sets are (wf_intern_t1s_batch)
+    uint8_t queues[WF_QUEUE_COUNT * 2u * (BUSTER_WF_INTERN_BLK + BUSTER_WF_INTERN_SLACK)] __attribute__((aligned(64)));
+    // What a batch of long names keeps.
     __m256i intern_m_key[128] __attribute__((aligned(64)));
     uint32_t intern_batch_off[128] __attribute__((aligned(64)));
     uint32_t intern_l2_hash[128] __attribute__((aligned(64)));
@@ -3826,7 +3848,6 @@ struct WfEngine
     uint32_t fn_epilogue_label;
     uint32_t flush_gen;
     uint32_t text_used;
-    uint32_t main_ident_id;
 
     // Per-tile branch/label/function-symbol tables (allocated in demand-paged slab to shrink cold WfEngine footprint!)
     uint32_t* label_off;
@@ -3934,6 +3955,8 @@ struct WfEngine
     uint32_t macro_count;
     bool has_macros;
     bool has_defines;
+    bool names_in_src; // an identifier's name stays where src first has it: this process compiles one file
+    uint32_t intern_block; // how many tokens the interner takes at a time
     uint8_t pp_if_stack[64];
     uint32_t pp_if_depth;
 
@@ -4146,6 +4169,8 @@ struct WfEngine
     uint32_t tile_target;
     bool pipe_mode;
     bool pipe_active;
+    struct WfEngine* pipe_front; // in the pipe's lowering thread, the front end's engine, which alone has the tables of names (wf_lower_name_cold)
+    pthread_mutex_t* pipe_lock; // the front end holds it while it makes a tile
     uint32_t cur_fn_body_start;
     struct WfCensus* census;
     struct WfRecorder* rec;
@@ -4741,8 +4766,6 @@ struct WfEngine
         uint8_t is_temp_slot;
         _Alignas(16) uint8_t c_bytes[BUSTER_WF_CONST_BYTES];
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
-    uint64_t* pipe_ident_bounds; // atomic (synth_top<<32)|fe_lim shared in --wf-pipe (#6927)
-    uint32_t ov_synth_top;
     WfOwnText own_text;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
@@ -5845,7 +5868,6 @@ struct WfPredefSnap
     uint32_t i64_count;
     uint32_t f64_count;
     uint32_t pp_macro_gen;
-    uint32_t main_ident_id;
     uint32_t va_list_type;
     uint32_t va_args_ident_id;
     uint32_t defined_ident_id;
@@ -6616,6 +6638,11 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint32_t off = eng->ident_str_off[id];
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
+}
+
+static inline bool wf_ident_is_main(const WfEngine* eng, uint32_t id)
+{
+    return eng->ident_str_len[id] == 4u && memcmp(wf_ident_ptr(eng, id), "main", 4u) == 0;
 }
 
 // Fails for the name ID, which nothing declares. If it is one of the implementation's (C17 7.1.3), the engine lacks something: `_Float16 x;` isn't

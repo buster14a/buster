@@ -142,16 +142,12 @@ static void wf_materialize_baked_pp_cold(WfEngine* eng)
             eng->defined_bloom[wf_baked_bloom_idx[i]] = wf_baked_bloom_val[i];
         }
         memcpy(eng->macros, wf_baked_macros_raw, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(WfMacro));
-        for (uint32_t i = 1u; i <= BUSTER_WF_BAKED_MACRO_COUNT; i += 1u)
-        {
-            eng->macro_ident_id[i] = eng->macros[i].ident_id;
-            wf_pp_sync_mac_fast(eng, i, &eng->macros[i]);
-        }
+        // No snapshot is there yet that would have to know of them (wf_note_mac_mut).
+        memcpy(eng->macro_ident_id, wf_baked_macro_ident_id, sizeof(wf_baked_macro_ident_id));
+        memcpy(eng->mac_fast, wf_baked_mac_fast, sizeof(wf_baked_mac_fast));
+        memcpy(eng->mac_fast_id, wf_baked_mac_fast_id, sizeof(wf_baked_mac_fast_id));
         memcpy(eng->macro_def_hash, wf_baked_macro_def_hash, (size_t)(BUSTER_WF_BAKED_MACRO_COUNT + 1u) * sizeof(uint64_t));
-        for (uint32_t i = 0u; i <= BUSTER_WF_BAKED_IDENT_COUNT; i += 1u)
-        {
-            eng->macro_of_ident[i] = (uint16_t)wf_baked_macro_of_ident[i];
-        }
+        memcpy(eng->macro_of_ident, wf_baked_macro_of_ident, sizeof(wf_baked_macro_of_ident));
         memcpy(eng->is_defined_bits, wf_baked_is_defined_bits, sizeof(wf_baked_is_defined_bits));
         if (BUSTER_WF_BAKED_PP_TOK_USED > 0u)
         {
@@ -277,6 +273,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
     const bool is_batch = plan == WF_PLAN_BATCH || plan == WF_PLAN_BATCH_LARGE;
     const uint32_t* const caps = wf_plan_caps[plan];
     eng->memory_map = &wf_memory_map;
+    eng->intern_block = plan == WF_PLAN_SMALL ? BUSTER_WF_INTERN_SMALL_BLK : BUSTER_WF_INTERN_BLK;
     _Static_assert(sizeof(WfElfScratch) <= sizeof(eng->mops) && _Alignof(WfElfScratch) <= 64u, "it fits into their place");
     _Static_assert(sizeof(WfTileWork) <= sizeof(eng->mops), "and so do the queues");
     eng->elf_scratch = eng->mops;
@@ -820,7 +817,6 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->i64_count = eng->i64_count;
                 snap->f64_count = eng->f64_count;
                 snap->pp_macro_gen = eng->pp_macro_gen;
-                snap->main_ident_id = eng->main_ident_id;
                 snap->va_list_type = eng->va_list_type;
                 snap->va_args_ident_id = eng->va_args_ident_id;
                 snap->defined_ident_id = eng->defined_ident_id;
@@ -1080,7 +1076,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         {
             memset(eng->t1s_sets, 0, ((size_t)1u << eng->t1s_shift) * sizeof(WfT1Set8));
         }
-        eng->t1s_dirty_count = 0u;
+        eng->t1s_dirty_count = eng->t1s_shift <= 16u ? 0u : 2049u; // a table that has grown further has sets whose number the list can't hold
         eng->t1s_used = 0u;
 
 
@@ -1632,7 +1628,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->pp_macro_gen = snap->pp_macro_gen;
         if (!persist_idents)
         {
-            eng->main_ident_id = snap->main_ident_id;
         }
         eng->va_list_type = snap->va_list_type;
         eng->va_args_ident_id = snap->va_args_ident_id;
@@ -1676,7 +1671,6 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->has_defines = false;
         eng->str_pool[0] = 0;
         eng->str_pool_used = 1u;
-        eng->main_ident_id = 0u;
         eng->pp_tok_used = 0u;
         eng->pp_param_used = 0u;
         eng->pp_macro_gen = 1u;
@@ -2987,7 +2981,7 @@ struct WfPipeSlot
     uint32_t count;
     uint32_t i64_count;
     uint32_t f64_count;
-    uint32_t main_ident_id;
+    uint32_t f128_count;
     uint32_t ident_count;
     bool saw_float;
     bool failed;
@@ -3001,10 +2995,10 @@ struct WfPipe
     _Alignas(128) uint32_t published;
     _Alignas(128) uint32_t consumed;
     _Alignas(128) uint32_t be_abort;
+    pthread_mutex_t lock; // who holds it has the tables of names
     uint32_t chunk_target;
     uint32_t init_defer_n;
     bool timed;
-    uint64_t ident_bounds __attribute__((aligned(64)));
     WfPipeSlot slots[BUSTER_WF_PIPE_SLOTS];
     uint8_t* fe_alt_kind;
     uint32_t* fe_alt_data;
@@ -3119,6 +3113,7 @@ static void* wf_pipe_fe_thread(void* arg)
             break;
         }
 
+        (void)pthread_mutex_lock(&pipe->lock);
         WfPipeSlot* const s = &pipe->slots[seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
         tile->kind = s->kind;
         tile->data = s->data;
@@ -3352,11 +3347,12 @@ static void* wf_pipe_fe_thread(void* arg)
         s->saw_float = tile->saw_float;
         s->i64_count = fe->i64_count;
         s->f64_count = fe->f64_count;
-        s->main_ident_id = fe->main_ident_id;
+        s->f128_count = fe->f128_lit_count;
         s->ident_count = fe->ident_count;
         s->failed = fe->failed;
         s->fail_reason = fe->fail_reason;
         s->last = is_last;
+        (void)pthread_mutex_unlock(&pipe->lock);
 
         seq += 1u;
         wf_pipe_advance(&pipe->published, seq);
@@ -3366,6 +3362,16 @@ static void* wf_pipe_fe_thread(void* arg)
         }
     }
     return NULL;
+}
+
+// How much of the front end's tables the tokens of S may name.
+static inline void wf_pipe_take_counts(WfEngine* eng, const WfPipeSlot* s)
+{
+    eng->i64_count = s->i64_count;
+    eng->f64_count = s->f64_count;
+    eng->f128_lit_count = s->f128_count;
+    // There may be more names already, for this thread (wf_lower_name_cold).
+    eng->ident_count = s->ident_count > eng->ident_count ? s->ident_count : eng->ident_count;
 }
 
 BUSTER_WF_COLD
@@ -3393,12 +3399,12 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->l2_dirty_count = 4097u;
     eng->ident_count = fe->ident_count;
     eng->str_pool_used = fe->str_pool_used;
-    eng->main_ident_id = fe->main_ident_id;
     eng->macro_count = fe->macro_count;
     eng->has_macros = fe->has_macros;
     eng->has_defines = fe->has_defines;
     eng->i64_count = fe->i64_count;
     eng->f64_count = fe->f64_count;
+    eng->f128_lit_count = fe->f128_lit_count;
     eng->raw_bytes_count = fe->raw_bytes_count;
     eng->raw_byte_buf_used = fe->raw_byte_buf_used;
     eng->src_arena_used = fe->src_arena_used;
@@ -3499,14 +3505,8 @@ static bool wf_compile_memory_pipe_cold(
         fe_tile->semi_mask = fe_tile->backing->semis;
         fe_tile->top_end_mask = fe_tile->backing->ends;
 
-        const uint32_t syn0 = (eng->has_overloads && eng->ov_synth_top != 0u) ? eng->ov_synth_top : BUSTER_WF_MAX_IDENTS;
-        const uint32_t init_fe_lim = eng->ident_count + 1024u < syn0 ? eng->ident_count + 1024u : syn0;
-        pipe->ident_bounds = ((uint64_t)syn0 << 32) | (uint64_t)init_fe_lim;
-
         pipe->fe_eng = *eng;
         pipe->fe_eng.tile = fe_tile;
-        pipe->fe_eng.pipe_ident_bounds = &pipe->ident_bounds;
-        eng->pipe_ident_bounds = &pipe->ident_bounds;
         if (defer_n > 0u && eng->tile->dyn_line_count > 0u)
         {
             uint32_t dw = 0u;
@@ -3522,17 +3522,24 @@ static bool wf_compile_memory_pipe_cold(
             fe_tile->dyn_line_count = dw;
         }
         wf_pipe_pad_arenas(&pipe->fe_eng);
+        pipe->lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER; // no call: glibc may start only with the thread (cc_start.c)
 
         pthread_t fe_tid;
         if (pthread_create(&fe_tid, NULL, wf_pipe_fe_thread, pipe) != 0)
         {
-            eng->pipe_ident_bounds = NULL;
             (void)munmap(pipe, pipe_bytes);
             result = false;
         }
         else
         {
             eng->pipe_active = true;
+            eng->pipe_front = &pipe->fe_eng;
+            eng->pipe_lock = &pipe->lock;
+            // Until wf_pipe_sync_fe_back this thread has no tables of names: a look-up without wf_lower_name_cold ends the process, instead of writing over the
+            // front end's names.
+            eng->t1s_sets = NULL;
+            eng->t1_sets = NULL;
+            eng->l2_idents = NULL;
             // The front end's copy has the memory of the headers' text to itself, until the two are one again.
             const bool grow_in_front = eng->grow_in_front;
             eng->grow_in_front = false;
@@ -3554,14 +3561,7 @@ static bool wf_compile_memory_pipe_cold(
                 {
                     wf_pipe_wait_for(&pipe->published, be_seq + 1u);
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
-                    eng->i64_count = s->i64_count;
-                    eng->f64_count = s->f64_count;
-                    eng->main_ident_id = s->main_ident_id;
-                    eng->ident_count = s->ident_count;
-                    if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
-                    {
-                        wf_fail_cold(eng, "identifier table capacity exceeded");
-                    }
+                    wf_pipe_take_counts(eng, s);
                     if (s->failed)
                     {
                         eng->failed = true;
@@ -3648,14 +3648,7 @@ static bool wf_compile_memory_pipe_cold(
                 {
                     wf_pipe_wait_for(&pipe->published, be_seq + 1u);
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
-                    eng->i64_count = s->i64_count;
-                    eng->f64_count = s->f64_count;
-                    eng->main_ident_id = s->main_ident_id;
-                    eng->ident_count = s->ident_count;
-                    if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
-                    {
-                        wf_fail_cold(eng, "identifier table capacity exceeded");
-                    }
+                    wf_pipe_take_counts(eng, s);
                     if (s->failed)
                     {
                         eng->failed = true;
@@ -3757,7 +3750,6 @@ static bool wf_compile_memory_pipe_cold(
             (void)pthread_join(fe_tid, NULL);
             eng->pipe_active = false;
             eng->grow_in_front = grow_in_front;
-            eng->pipe_ident_bounds = NULL;
             wf_pipe_sync_fe_back(eng, &pipe->fe_eng);
             (void)munmap(pipe, pipe_bytes);
             result = true;
