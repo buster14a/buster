@@ -46,14 +46,20 @@
 //   state FILE PATTERN...  where objects go instead of `to`
 //   gone PATTERN...        what is made by hand in another place
 //   decide MACRO=NUMBER [NAME=NUMBER...]
-//                          an #if about MACRO goes, and the branch stays that these values choose
+//                          an #if about MACRO goes, and the branch stays that these values choose. A `-` instead of a number says that nobody defines it.
+//                          Each line is about one macro
+//   means MACRO static     MACRO stands for `static`, and goes: a definition or a declaration has `static` in its place, or nothing if a header declares it
+//   means MACRO inline     MACRO stands for `static inline`, with attributes, and stays
 //   declare WORD [WORD]    a word of a definition that its new declaration has otherwise, or not at all
+//   size NAME=NUMBER...    how many elements the declaration of a table says that its definition leaves to be counted. clang holds one against the other
 //   include FILE...        what an #include of the old file becomes
 //   new FILE               how a new file begins: the lines behind it that start with `| `
 //   hand PATTERN REASON    a definition that has changed by hand since, for `account`
 //   unseen PATTERN REASON  one that no build has
 //   outside PATTERN REASON one that something else than C defines
 //   without PROGRAM NAME... definitions of the old file that a program, by its name in clang's lists, no longer has. Each by its whole name
+//   units PROGRAM...       a program that has other units after the move, by what stands before the `/` in their names in clang's lists. What its units have
+//                          counts together, and once. This line stands in front of the first `file`
 //
 // A piece is a definition or a directive with what stands in front of it. A comment goes with what stands behind it, one in front of an #if with the
 // #if, and the conditions around a piece are repeated around it. What has no place, such as an old file's first lines, is dropped, and `apply` prints it.
@@ -1448,10 +1454,19 @@ struct Piece
     bool is_inline;
 };
 
+// What the macros of a file stand for that its definitions begin with.
+typedef struct Meanings Meanings;
+struct Meanings
+{
+    Pairs statics;
+    Pairs inlines;
+};
+
 typedef struct Code Code;
 struct Code
 {
     Slice path;
+    const Meanings* meanings; // or NULL
     CodeLine* lines;
     size_t line_count;
     size_t line_capacity;
@@ -1606,19 +1621,20 @@ static size_t directive_end(const Code* code, size_t line)
 // Conditions that the move decides
 // ---------------------------------------------------------------------------
 
-// A macro that a new file no longer asks for, and the constants that it is compared with.
+// A macro that a new file no longer asks for, or a constant that one is compared with.
 typedef struct Value Value;
 struct Value
 {
     Slice name;
     long number;
     bool is_defined;
+    bool is_asked; // an #if about it goes. The values behind it, up to the next one of these, are its constants
 };
 
 typedef struct Values Values;
 struct Values
 {
-    Value* items; // the first one is the macro itself
+    Value* items;
     size_t count;
     size_t capacity;
 };
@@ -1764,7 +1780,18 @@ static bool has_word(Slice text, Slice word)
     return has;
 }
 
-// Takes out the lines of each #if that asks for the macro and that the values decide, with what stands in its other branches.
+// Whether a condition asks for one of the macros that the values are about.
+static bool values_asked(const Values* values, Slice condition)
+{
+    bool asked = false;
+    for (size_t i = 0u; !asked && i < values->count; i += 1u)
+    {
+        asked = values->items[i].is_asked && has_word(condition, values->items[i].name);
+    }
+    return asked;
+}
+
+// Takes out the lines of each #if that asks for one of the macros and that the values decide, with what stands in its other branches.
 // `dropped` gets them, a line each.
 static void code_decide(Code* code, const Values* values, Pairs* dropped)
 {
@@ -1782,7 +1809,7 @@ static void code_decide(Code* code, const Values* values, Pairs* dropped)
         Slice condition;
         const size_t last = directive_end(code, i);
         const Directive directive = directive_of(code_of(code, i), &condition);
-        const bool asks = values->count != 0u && has_word(condition, values->items[0].name);
+        const bool asks = values_asked(values, condition);
         const Truth truth = truth_of(values, directive, condition);
         bool drop = dead != 0u;
         if (directive == DIRECTIVE_IF || directive == DIRECTIVE_IFDEF || directive == DIRECTIVE_IFNDEF)
@@ -2038,7 +2065,8 @@ static void piece_read(const Code* code, Piece* piece)
         more = token_in(&tokens, at, storage, sizeof(storage) / sizeof(storage[0]));
         is_typedef = is_typedef || token_is(&tokens, at, "typedef");
         is_extern = is_extern || token_is(&tokens, at, "extern");
-        piece->is_inline = piece->is_inline || token_is(&tokens, at, "inline") || token_is(&tokens, at, "__inline__");
+        const bool meant = code->meanings != NULL && at < tokens.count && pairs_find(&code->meanings->inlines, tokens.items[at].text) != NULL;
+        piece->is_inline = piece->is_inline || meant || token_is(&tokens, at, "inline") || token_is(&tokens, at, "__inline__");
         // An attribute's macro, alone or with arguments, stands in front of another word.
         const size_t behind = token_is(&tokens, at + 1u, "(") ? token_match(&tokens, at + 1u) + 1u : at + 1u;
         const bool macro = at < tokens.count && is_capitals(tokens.items[at].text) && behind < tokens.count && tokens.items[behind].word;
@@ -2248,9 +2276,9 @@ static void code_cut(Code* code)
 }
 
 // A file as its pieces, with the conditions that `values` decide taken out.
-static Code code_read(Slice path, Slice text, const Values* values, Pairs* dropped)
+static Code code_read(Slice path, Slice text, const Values* values, const Meanings* meanings, Pairs* dropped)
 {
-    Code code = { .path = path };
+    Code code = { .path = path, .meanings = meanings };
     code_lines(&code, text);
     code_decide(&code, values, dropped);
     code_cut(&code);
@@ -2293,6 +2321,8 @@ struct Section
     size_t rule_count;
     size_t rule_capacity;
     Values values;
+    Meanings meanings;
+    Pairs sizes;    // a table's name and how many elements its declaration says
     Pairs declares; // words that a declaration made from a definition has otherwise
     Pairs includes; // what stands for an #include of the file
 };
@@ -2315,7 +2345,8 @@ struct Names
     Top* tops;
     size_t top_count;
     size_t top_capacity;
-    Pairs places; // of the command line: a name and its file
+    Pairs programs; // whose units are others after the move
+    Pairs places;   // of the command line: a name and its file
 };
 
 // Whether a name fits a pattern, in which each * stands for any characters.
@@ -2358,7 +2389,7 @@ static const Section* section_of(const Names* names, Slice file)
 
 static Names names_read(Slice text, const char* path)
 {
-    static const char wrong[] = "a line is `staged`, `file FILE`, `decide MACRO=NUMBER [NAME=NUMBER...]`, `to FILE PATTERN...`, `in FILE PATTERN...`, `state FILE PATTERN...`, `gone PATTERN...`, `hand PATTERN REASON`, "
+    static const char wrong[] = "a line is `staged`, `units PROGRAM...`, `file FILE`, `decide MACRO=NUMBER [NAME=NUMBER...]`, `means MACRO static|inline`, `size NAME=NUMBER...`, `to FILE PATTERN...`, `in FILE PATTERN...`, `state FILE PATTERN...`, `gone PATTERN...`, `hand PATTERN REASON`, "
                                 "`unseen PATTERN REASON`, `outside PATTERN REASON`, `without PROGRAM NAME...`, `declare WORD [WORD]`, `include FILE...`, `new FILE` or `| TEXT` behind it";
     Names names = { 0 };
     size_t number = 0u;
@@ -2395,6 +2426,14 @@ static Names names_read(Slice text, const char* path)
             good = first.length == 0u && names.section_count == 0u;
             names.staged = true;
         }
+        else if (slice_compare(word, slice_of("units")) == 0)
+        {
+            good = first.length != 0u && names.section_count == 0u;
+            for (Slice program = first; good && program.length != 0u; program = next_word(&line))
+            {
+                pairs_add(&names.programs, program, program);
+            }
+        }
         else if (slice_compare(word, slice_of("file")) == 0)
         {
             good = first.length != 0u && next_word(&line).length == 0u && section_of(&names, first) == NULL;
@@ -2426,19 +2465,36 @@ static Names names_read(Slice text, const char* path)
                 section->rule_count += 1u;
             }
         }
-        else if (section != NULL && slice_compare(word, slice_of("decide")) == 0)
+        else if (section != NULL && (slice_compare(word, slice_of("decide")) == 0 || slice_compare(word, slice_of("size")) == 0))
         {
+            const bool decides = word.length == strlen("decide");
+            good = first.length != 0u;
             for (Slice value = first; good && value.length != 0u; value = next_word(&line))
             {
                 const char* const equal = memchr(value.bytes, '=', value.length);
                 good = equal != NULL && equal != value.bytes;
-                if (good)
+                const Slice name = slice_first(value, good ? (size_t)(equal - value.bytes) : 0u);
+                const Slice number = slice_from(value, good ? name.length + 1u : value.length);
+                const bool none = decides && slice_compare(number, slice_of("-")) == 0;
+                good = good && (none || (number.length != 0u && strspn(number.bytes, "0123456789") >= number.length));
+                if (good && decides)
                 {
                     section->values.items = grown(section->values.items, &section->values.capacity, section->values.count + 1u, sizeof(Value));
-                    section->values.items[section->values.count] = (Value){ .name = slice_first(value, (size_t)(equal - value.bytes)), .number = strtol(equal + 1, NULL, 0), .is_defined = true };
+                    section->values.items[section->values.count] = (Value){ .name = name, .number = none ? 0 : strtol(number.bytes, NULL, 10), .is_defined = !none, .is_asked = value.bytes == first.bytes };
                     section->values.count += 1u;
                 }
+                else if (good)
+                {
+                    pairs_add(&section->sizes, name, number);
+                }
             }
+        }
+        else if (section != NULL && slice_compare(word, slice_of("means")) == 0)
+        {
+            const Slice meaning = next_word(&line);
+            const bool is_static = slice_compare(meaning, slice_of("static")) == 0;
+            good = first.length != 0u && (is_static || slice_compare(meaning, slice_of("inline")) == 0) && next_word(&line).length == 0u;
+            pairs_add(is_static ? &section->meanings.statics : &section->meanings.inlines, first, meaning);
         }
         else if (section != NULL && slice_compare(word, slice_of("declare")) == 0)
         {
@@ -2461,6 +2517,13 @@ static Names names_read(Slice text, const char* path)
         {
             die("%s:%zu: %s", path, number, wrong);
         }
+    }
+    pairs_sort(&names.programs);
+    for (size_t i = 0u; i < names.section_count; i += 1u)
+    {
+        pairs_sort(&names.sections[i].meanings.statics);
+        pairs_sort(&names.sections[i].meanings.inlines);
+        pairs_sort(&names.sections[i].sizes);
     }
     return names;
 }
@@ -2721,8 +2784,9 @@ static void head_end(const Code* code, const Piece* piece, size_t* line, size_t*
     }
 }
 
-// A line of a definition's head up to `end`, without some words, and with others in place of some. What was taken off goes to `taken`.
-static Slice head_line(const CodeLine* line, size_t end, const char* const* words, size_t word_count, const Pairs* others, Text* taken)
+// A line of a definition's head up to `end`. If it is bare, it has no `static`, and what was taken off goes to `taken`. Otherwise it has `static` for each
+// macro that stands for that. `others` has words that stand in place of some.
+static Slice head_line(const Code* code, const CodeLine* line, size_t end, bool bare, const Pairs* others, Text* taken)
 {
     Text text = { 0 };
     text_add(&text, "", 0u);
@@ -2731,11 +2795,12 @@ static Slice head_line(const CodeLine* line, size_t end, const char* const* word
         const Slice rest = { line->code + at, end - at };
         const size_t length = at == 0u || !is_word_byte(line->code[at - 1u]) ? word_length(rest) : 0u;
         const Slice word = slice_first(rest, length);
-        bool drops = false;
-        const Pair* other = NULL;
-        for (size_t i = 0u; length != 0u && i < word_count; i += 1u)
+        const Pair* const meant = length != 0u && code->meanings != NULL ? pairs_find(&code->meanings->statics, word) : NULL;
+        bool drops = bare && meant != NULL;
+        const Pair* other = bare ? NULL : meant;
+        for (size_t i = 0u; length != 0u && bare && i < sizeof(restructure_static) / sizeof(restructure_static[0]); i += 1u)
         {
-            drops = drops || slice_compare(word, slice_of(words[i])) == 0;
+            drops = drops || slice_compare(word, slice_of(restructure_static[i])) == 0;
         }
         for (size_t i = 0u; length != 0u && others != NULL && i < others->count; i += 1u)
         {
@@ -2763,22 +2828,24 @@ static Slice head_line(const CodeLine* line, size_t end, const char* const* word
     return (Slice){ text.bytes, text.length };
 }
 
-// A piece's lines as they are, or without `static` in the head where a header declares its name.
+// A piece's lines as they are, but for `static` in the head: it isn't there where a header declares the name, and it stands for a macro that means it.
 static Text piece_text(const Code* code, const Piece* piece, bool bare, Text* taken)
 {
     Text text = { 0 };
     text_add(&text, "", 0u);
     size_t head = piece->first;
     size_t at = 0u;
-    if (bare)
+    const bool has_linkage = piece->gives == GIVES_BODY || piece->gives == GIVES_PROTOTYPE || piece->gives == GIVES_INITIALIZED || piece->gives == GIVES_TENTATIVE;
+    const bool reads = bare || (has_linkage && code->meanings != NULL && code->meanings->statics.count != 0u);
+    if (reads)
     {
         head_end(code, piece, &head, &at);
     }
     for (size_t i = piece->first; i <= piece->last; i += 1u)
     {
-        const bool in_head = bare && i <= head;
+        const bool in_head = reads && i <= head;
         const Slice whole = code->lines[i].text;
-        const Slice line = in_head ? head_line(&code->lines[i], i == head ? at : whole.length, restructure_static, sizeof(restructure_static) / sizeof(restructure_static[0]), NULL, taken) : whole;
+        const Slice line = in_head ? head_line(code, &code->lines[i], i == head ? at : whole.length, bare, NULL, taken) : whole;
         // A line that had nothing but these words goes.
         if (!in_head || i == head || trimmed(line).length != 0u || trimmed(whole).length == 0u)
         {
@@ -2797,8 +2864,9 @@ static void output_piece(Output* output, Code* code, const Piece* piece, bool ba
     text_add(&output->text, text.bytes, text.length);
 }
 
-// Writes the declaration of what a piece defines. `lead` is where its comments begin, or its first line if they stay with the definition.
-static void output_declaration(Output* output, Code* code, const Piece* piece, const Section* section, size_t lead)
+// Writes the declaration of what a piece defines. `lead` is where its comments begin, or its first line if they stay with the definition. Returns whether a
+// table has the brackets that its size goes into, if the list says one.
+static bool output_declaration(Output* output, Code* code, const Piece* piece, const Section* section, size_t lead)
 {
     size_t head = 0u;
     size_t at = 0u;
@@ -2808,7 +2876,7 @@ static void output_declaration(Output* output, Code* code, const Piece* piece, c
     text_add(&text, "", 0u);
     for (size_t i = piece->first; i <= head; i += 1u)
     {
-        const Slice line = head_line(&code->lines[i], i == head ? at : code->lines[i].text.length, restructure_static, sizeof(restructure_static) / sizeof(restructure_static[0]), &section->declares, NULL);
+        const Slice line = head_line(code, &code->lines[i], i == head ? at : code->lines[i].text.length, true, &section->declares, NULL);
         if (trimmed(line).length != 0u)
         {
             text_add(&text, "\n", text.length != 0u ? 1u : 0u);
@@ -2817,7 +2885,12 @@ static void output_declaration(Output* output, Code* code, const Piece* piece, c
     }
     const Slice all = trimmed((Slice){ text.bytes, text.length });
     const bool object = piece->gives != GIVES_BODY && !slice_starts(all, slice_of("extern "));
-    output_line(output, slice_of(formatted("%s%.*s;", object ? "extern " : "", (int)all.length, all.bytes)));
+    const Pair* const size = pairs_find(&section->sizes, piece->name);
+    const char* const open = size != NULL ? memmem(all.bytes, all.length, "[]", 2u) : NULL;
+    const size_t before = open != NULL ? (size_t)(open - all.bytes) + 1u : all.length;
+    const Slice number = open != NULL ? size->new : (Slice){ 0 };
+    output_line(output, slice_of(formatted("%s%.*s%.*s%.*s;", object ? "extern " : "", (int)before, all.bytes, (int)number.length, number.bytes, (int)(all.length - before), all.bytes + before)));
+    return size == NULL || open != NULL;
 }
 
 // The text of a new file, with no more than one empty line at a place and none at its end.
@@ -2857,6 +2930,7 @@ struct Learned
     Pairs names; // each name of an old file: FILE\nNAME
     Pairs words; // what a definition loses, by FILE\nNAME KIND
     Pairs lines; // text without a place, FILE\nLINE, with the line's number
+    Pairs later; // files of the list that came after the commit that the branch started from
 };
 
 // Whether a piece defines what a header can declare.
@@ -2987,9 +3061,10 @@ static size_t section_move(const Names* names, const Section* section, Code* cod
             const bool bare = piece_is_bare(&place, &piece);
             const bool object = piece.gives == GIVES_INITIALIZED || piece.gives == GIVES_TENTATIVE;
             const bool declares = bare && piece_defines(&piece) && pairs_find(&declared, piece.name) == NULL;
-            if (declares)
+            if (declares && !output_declaration(output_of(outputs, names, place.header), code, &piece, section, object ? piece.lead : piece.first))
             {
-                output_declaration(output_of(outputs, names, place.header), code, &piece, section, object ? piece.lead : piece.first);
+                fprintf(stderr, "restructure: %.*s:%zu: %.*s has no `[]` for the size that the list says\n", (int)code->path.length, code->path.bytes, number, (int)piece.name.length, piece.name.bytes);
+                wrong += 1u;
             }
             Text taken = { 0 };
             text_add(&taken, "", 0u);
@@ -3035,9 +3110,13 @@ static size_t words_differ(const Pairs* old, const Pairs* new)
     return count;
 }
 
+// The lists of names, in the order of their moves. A later one starts from the files that those before it have made.
+#define BUSTER_RESTRUCTURE_LISTS 2u
 #define BUSTER_RESTRUCTURE_NAMES "src/buster/tools/ci/restructure.names"
+static const char* const restructure_lists[BUSTER_RESTRUCTURE_LISTS] = { BUSTER_RESTRUCTURE_NAMES, "src/buster/tools/ci/restructure.linker.names" };
 
-// Moves the definitions of `root` by the list of names. It writes only if nothing is wrong. Returns the number of problems, which it names.
+// Moves the definitions of `root` by the list of names, which stands at LIST_PATH in the tree, or somewhere else if that is NULL. It writes only if nothing is
+// wrong. Returns the number of problems, which it names.
 static size_t apply_names(const char* root, const Names* names, const char* list_path, Learned* learned)
 {
     Tree tree = { 0 };
@@ -3078,12 +3157,22 @@ static size_t apply_names(const char* root, const Names* names, const char* list
         {
             const Section* const section = &names->sections[i];
             Text text = { 0 };
-            if (pairs_find(&tree.files, section->file) == NULL || !file_read(formatted("%s/%.*s", root, (int)section->file.length, section->file.bytes), &text))
+            const bool absent = pairs_find(&tree.files, section->file) == NULL;
+            if (absent && learned->learns)
+            {
+                pairs_add(&learned->later, section->file, section->file);
+            }
+            if (absent && (learned->learns || (learned->compares && pairs_find(&learned->later, section->file) != NULL)))
+            {
+                // The branch doesn't know this file, so all of it comes with the merge.
+                continue;
+            }
+            if (absent || !file_read(formatted("%s/%.*s", root, (int)section->file.length, section->file.bytes), &text))
             {
                 fprintf(stderr, "restructure: %.*s isn't there\n", (int)section->file.length, section->file.bytes);
                 wrong += 1u;
             }
-            codes[i] = code_read(section->file, (Slice){ text.bytes, text.length }, &section->values, &dropped);
+            codes[i] = code_read(section->file, (Slice){ text.bytes, text.length }, &section->values, &section->meanings, &dropped);
             wrong += section_move(names, section, &codes[i], &outputs, &seen, &words, &dropped, learned);
             pieces += codes[i].piece_count;
         }
@@ -3139,6 +3228,7 @@ static size_t apply_names(const char* root, const Names* names, const char* list
             learned->names = seen;
             learned->words = words;
             learned->lines = dropped;
+            pairs_sort(&learned->later);
         }
         else if (learned->compares && wrong == 0u)
         {
@@ -3176,8 +3266,8 @@ static size_t apply_names(const char* root, const Names* names, const char* list
             }
             // The list is in force from now on.
             Text list = { 0 };
-            const char* const place = formatted("%s/%s", root, list_path);
-            if (names->staged && file_read(place, &list))
+            const char* const place = list_path != NULL ? formatted("%s/%s", root, list_path) : NULL;
+            if (names->staged && place != NULL && file_read(place, &list))
             {
                 Text text = { 0 };
                 Slice rest = { list.bytes, list.length };
@@ -3214,12 +3304,14 @@ static Pairs tops_define(const Names* names)
     {
         const Values none = { 0 };
         Pairs dropped = { 0 };
-        const Code code = code_read(names->tops[i].file, (Slice){ names->tops[i].text.bytes, names->tops[i].text.length }, &none, &dropped);
+        const Code code = code_read(names->tops[i].file, (Slice){ names->tops[i].text.bytes, names->tops[i].text.length }, &none, NULL, &dropped);
         for (size_t p = 0u; p < code.piece_count; p += 1u)
         {
-            if (gives_definition(code.pieces[p].gives))
+            // `typedef struct X X;` for a structure of a later header is a definition too, though of nothing but a name.
+            const bool alias = code.pieces[p].gives == GIVES_NAME && code.pieces[p].alias.length != 0u;
+            if (gives_definition(code.pieces[p].gives) || alias)
             {
-                pairs_add(&defined, code.pieces[p].name, names->tops[i].file);
+                pairs_add(&defined, alias ? code.pieces[p].alias : code.pieces[p].name, names->tops[i].file);
             }
         }
     }
@@ -3252,7 +3344,7 @@ static size_t check_names(const char* root, const Names* names)
         const bool gone = top_of(names, section->file) == NULL;
         const Values none = { 0 };
         Pairs dropped = { 0 };
-        const Code code = code_read(section->file, (Slice){ text.bytes, there ? text.length : 0u }, &none, &dropped);
+        const Code code = code_read(section->file, (Slice){ text.bytes, there ? text.length : 0u }, &none, &section->meanings, &dropped);
         for (size_t p = 0u; p < code.piece_count; p += 1u)
         {
             const Piece* const piece = &code.pieces[p];
@@ -3275,8 +3367,8 @@ static size_t check_names(const char* root, const Names* names)
     return wrong;
 }
 
-// Prints the pieces of a file, for whoever writes a list. Returns whether each has a name.
-static bool print_cut(const char* path)
+// Prints the pieces of a file, for whoever writes a list. MEANINGS are those that a list has for the file already, or NULL. Returns whether each has a name.
+static bool print_cut(const char* path, const Meanings* meanings)
 {
     Text text;
     if (!file_read(path, &text))
@@ -3285,7 +3377,7 @@ static bool print_cut(const char* path)
     }
     const Values none = { 0 };
     Pairs dropped = { 0 };
-    const Code code = code_read(slice_of(path), (Slice){ text.bytes, text.length }, &none, &dropped);
+    const Code code = code_read(slice_of(path), (Slice){ text.bytes, text.length }, &none, meanings, &dropped);
     bool named = code.problems.length == 0u;
     for (size_t i = 0u; i < code.piece_count; i += 1u)
     {
@@ -3305,7 +3397,8 @@ static bool print_cut(const char* path)
 typedef struct Row Row;
 struct Row
 {
-    Slice build;
+    Slice build; // a program, or one unit of it
+    Slice unit;
     Slice file;
     size_t first;
     size_t last;
@@ -3336,7 +3429,36 @@ static size_t number_of(Slice* text)
 }
 
 // The rows of some files, and the names of all builds.
-static Rows rows_read(const char* path, const Pairs* files, Pairs* builds)
+static int pair_whole_order(const void* a, const void* b)
+{
+    const int order = pair_order(a, b);
+    return order != 0 ? order : slice_compare(((const Pair*)a)->new, ((const Pair*)b)->new);
+}
+
+// The part of a build's name that all units of its program have, or an empty slice for a program of one unit.
+static Slice units_of(Slice build)
+{
+    const char* const slash = memchr(build.bytes, '/', build.length);
+    return slice_first(build, slash != NULL ? (size_t)(slash - build.bytes) : 0u);
+}
+
+// Of several entries with the same text the first one stays, in a sorted list.
+static void pairs_unique(Pairs* pairs)
+{
+    size_t kept = 0u;
+    for (size_t i = 0u; i < pairs->count; i += 1u)
+    {
+        if (kept == 0u || pair_whole_order(&pairs->items[kept - 1u], &pairs->items[i]) != 0)
+        {
+            pairs->items[kept] = pairs->items[i];
+            kept += 1u;
+        }
+    }
+    pairs->count = kept;
+}
+
+// clang's rows about some files. `units` gets the names of what clang has parsed, and `builds` the same, but for the programs whose units count together.
+static Rows rows_read(const char* path, const Pairs* files, const Pairs* programs, Pairs* builds, Pairs* units)
 {
     static const char* const words[] = { "body", "prototype", "type", "name", "typedef", "initialized", "tentative", "extern", "text", "assertion" };
     Rows rows = { 0 };
@@ -3346,19 +3468,21 @@ static Rows rows_read(const char* path, const Pairs* files, Pairs* builds)
         die("can't read %s", path);
     }
     Slice rest = { text->bytes, text->length };
-    Slice last_build = { 0 };
+    Slice last_unit = { 0 };
     for (Slice line; slice_line(&rest, &line);)
     {
         Row row = { .gives = GIVES_KINDS };
-        row.build = next_word(&line);
+        row.unit = next_word(&line);
+        row.build = pairs_find(programs, units_of(row.unit)) != NULL ? units_of(row.unit) : row.unit;
         row.file = next_word(&line);
         Slice span = next_word(&line);
         row.first = number_of(&span);
         const bool item = span.length > 1u && span.bytes[0] == '-';
-        if (item && slice_compare(row.build, last_build) != 0)
+        if (item && slice_compare(row.unit, last_unit) != 0)
         {
-            last_build = row.build;
+            last_unit = row.unit;
             pairs_add(builds, row.build, row.build);
+            pairs_add(units, row.unit, row.unit);
         }
         if (item && pairs_find(files, row.file) != NULL)
         {
@@ -3377,7 +3501,8 @@ static Rows rows_read(const char* path, const Pairs* files, Pairs* builds)
             }
             // clang says `body` of a function and of a type.
             row.gives = row.gives == GIVES_BODY && slice_compare(kind, slice_of("type")) == 0 ? GIVES_TYPE : row.gives;
-            const bool inside = slice_compare(gives, slice_of("inside")) == 0;
+            // A structure without a name is a part of the object or the typedef that it stands in.
+            const bool inside = slice_compare(gives, slice_of("inside")) == 0 || (row.gives == GIVES_TYPE && slice_compare(row.name, slice_of("unnamed")) == 0);
             if (row.name.length == 0u || (row.gives == GIVES_KINDS && !inside))
             {
                 die("%s has a line that `modules raw` of this revision doesn't write", path);
@@ -3391,16 +3516,9 @@ static Rows rows_read(const char* path, const Pairs* files, Pairs* builds)
         }
     }
     pairs_sort(builds);
-    size_t kept = 0u;
-    for (size_t i = 0u; i < builds->count; i += 1u)
-    {
-        if (kept == 0u || slice_compare(builds->items[kept - 1u].old, builds->items[i].old) != 0)
-        {
-            builds->items[kept] = builds->items[i];
-            kept += 1u;
-        }
-    }
-    builds->count = kept;
+    pairs_unique(builds);
+    pairs_sort(units);
+    pairs_unique(units);
     return rows;
 }
 
@@ -3436,6 +3554,22 @@ static void cuts_add(Cuts* cuts, Code code)
         die("out of memory");
     }
     cuts->count += 1u;
+}
+
+// The piece that a row is about, as the first cut has it that agrees, or NULL.
+static const Piece* cuts_piece(const Cuts* cuts, const Row* row, const Code** code)
+{
+    const Piece* found = NULL;
+    for (size_t c = 0u; found == NULL && c < cuts->count; c += 1u)
+    {
+        const Code* const cut = &cuts->items[c];
+        for (size_t p = 0u; found == NULL && slice_compare(cut->path, row->file) == 0 && p < cut->piece_count; p += 1u)
+        {
+            found = piece_is(cut, &cut->pieces[p], row) ? &cut->pieces[p] : NULL;
+            *code = found != NULL ? cut : *code;
+        }
+    }
+    return found;
 }
 
 static Text tree_text(const char* root, Slice path)
@@ -3525,12 +3659,6 @@ static void piece_list(const Names* names, const Cuts* cuts, size_t first, size_
     pairs_sort(list);
 }
 
-static int pair_whole_order(const void* a, const void* b)
-{
-    const int order = pair_order(a, b);
-    return order != 0 ? order : slice_compare(((const Pair*)a)->new, ((const Pair*)b)->new);
-}
-
 static void pairs_sort_whole(Pairs* pairs)
 {
     if (pairs->count != 0u)
@@ -3564,22 +3692,15 @@ static size_t lists_differ(const Names* names, const Pairs* old, const Pairs* ne
     return wrong;
 }
 
-// The part of a build's name that all units of its program have, or an empty slice for a program of one unit.
-static Slice units_of(Slice build)
-{
-    const char* const slash = memchr(build.bytes, '/', build.length);
-    return slice_first(build, slash != NULL ? (size_t)(slash - build.bytes) : 0u);
-}
-
 // Whether each object that a unit only declares has one owner among the units of its program.
-static size_t owners_missing(const Names* names, const Rows* rows, const Pairs* builds, size_t* shared)
+static size_t owners_missing(const Names* names, const Rows* rows, const Pairs* all_units, size_t* shared)
 {
     size_t wrong = 0u;
     Pairs asked = { 0 };
     for (size_t r = 0u; r < rows->count; r += 1u)
     {
         const Row* const row = &rows->items[r];
-        const Slice units = units_of(row->build);
+        const Slice units = units_of(row->unit);
         if (units.length != 0u && row->external && row->gives == GIVES_EXTERN && !has_rule(names, NAME_OUTSIDE, row->name))
         {
             pairs_add(&asked, slice_of(formatted("%.*s %.*s", (int)units.length, units.bytes, (int)row->name.length, row->name.bytes)), row->name);
@@ -3592,13 +3713,13 @@ static size_t owners_missing(const Names* names, const Rows* rows, const Pairs* 
         {
             const Slice units = slice_first(asked.items[a].old, asked.items[a].old.length - asked.items[a].new.length - 1u);
             size_t owners = 0u;
-            for (size_t b = 0u; b < builds->count; b += 1u)
+            for (size_t b = 0u; b < all_units->count; b += 1u)
             {
                 bool owns = false;
-                for (size_t r = 0u; slice_compare(units_of(builds->items[b].old), units) == 0 && r < rows->count; r += 1u)
+                for (size_t r = 0u; slice_compare(units_of(all_units->items[b].old), units) == 0 && r < rows->count; r += 1u)
                 {
                     const Row* const row = &rows->items[r];
-                    owns = owns || ((row->gives == GIVES_INITIALIZED || row->gives == GIVES_TENTATIVE) && row->external && slice_compare(row->name, asked.items[a].new) == 0 && slice_compare(row->build, builds->items[b].old) == 0);
+                    owns = owns || ((row->gives == GIVES_INITIALIZED || row->gives == GIVES_TENTATIVE) && row->external && slice_compare(row->name, asked.items[a].new) == 0 && slice_compare(row->unit, all_units->items[b].old) == 0);
                 }
                 owners += owns ? 1u : 0u;
             }
@@ -3658,8 +3779,10 @@ static bool account(const Names* names, const char* old_root, const char* old_li
     pairs_sort(&new_files);
     Pairs builds = { 0 };
     Pairs new_builds = { 0 };
-    const Rows old_rows = rows_read(old_list, &old_files, &builds);
-    const Rows new_rows = rows_read(new_list, &new_files, &new_builds);
+    Pairs old_units = { 0 };
+    Pairs new_units = { 0 };
+    const Rows old_rows = rows_read(old_list, &old_files, &names->programs, &builds, &old_units);
+    const Rows new_rows = rows_read(new_list, &new_files, &names->programs, &new_builds, &new_units);
     size_t wrong = 0u;
     for (size_t i = 0u; i < builds.count || i < new_builds.count; i += 1u)
     {
@@ -3675,14 +3798,16 @@ static bool account(const Names* names, const char* old_root, const char* old_li
     for (size_t i = 0u; i < names->section_count; i += 1u)
     {
         const Text text = tree_text(old_root, names->sections[i].file);
-        cuts_add(&old_cuts, code_read(names->sections[i].file, (Slice){ text.bytes, text.length }, &names->sections[i].values, &dropped));
+        cuts_add(&old_cuts, code_read(names->sections[i].file, (Slice){ text.bytes, text.length }, &names->sections[i].values, &names->sections[i].meanings, &dropped));
     }
     const size_t decided = old_cuts.count;
     for (size_t i = 0u; i < names->section_count; i += 1u)
     {
         const Values* const values = &names->sections[i].values;
+        size_t asked = 0u;
         for (size_t v = 0u; v < values->count; v += 1u)
         {
+            asked = values->items[v].is_asked ? v : asked;
             const Text text = tree_text(old_root, names->sections[i].file);
             Value* const items = calloc(values->count, sizeof(Value));
             if (items == NULL)
@@ -3690,18 +3815,29 @@ static bool account(const Names* names, const char* old_root, const char* old_li
                 die("out of memory");
             }
             memcpy(items, values->items, values->count * sizeof(Value));
-            // The first turn is about the macro not being there at all.
-            items[0].is_defined = v != 0u;
-            items[0].number = values->items[v].number;
+            // The first turn of each macro is about its not being there at all.
+            items[asked].is_defined = v != asked;
+            items[asked].number = values->items[v].number;
             const Values other = { .items = items, .count = values->count };
-            cuts_add(&old_cuts, code_read(names->sections[i].file, (Slice){ text.bytes, text.length }, &other, &dropped));
+            cuts_add(&old_cuts, code_read(names->sections[i].file, (Slice){ text.bytes, text.length }, &other, &names->sections[i].meanings, &dropped));
         }
     }
+    // A macro that means `inline` can stand in any of the new files.
+    Meanings meanings = { 0 };
+    for (size_t i = 0u; i < names->section_count; i += 1u)
+    {
+        const Pairs* const inlines = &names->sections[i].meanings.inlines;
+        for (size_t k = 0u; k < inlines->count; k += 1u)
+        {
+            pairs_add(&meanings.inlines, inlines->items[k].old, inlines->items[k].new);
+        }
+    }
+    pairs_sort(&meanings.inlines);
     for (size_t i = 0u; i < names->top_count; i += 1u)
     {
         const Text text = tree_text(new_root, names->tops[i].file);
         const Values none = { 0 };
-        cuts_add(&new_cuts, code_read(names->tops[i].file, (Slice){ text.bytes, text.length }, &none, &dropped));
+        cuts_add(&new_cuts, code_read(names->tops[i].file, (Slice){ text.bytes, text.length }, &none, &meanings, &dropped));
     }
     for (size_t i = 0u; i < old_cuts.count + new_cuts.count; i += 1u)
     {
@@ -3755,28 +3891,43 @@ static bool account(const Names* names, const char* old_root, const char* old_li
             if (defines && slice_compare(row->build, build) == 0)
             {
                 Slice file = row->file;
+                Slice name = row->name;
                 const Section* const section = is_old ? section_of(names, row->file) : NULL;
                 const bool given_up = section != NULL && is_given_up(section, build, row->name);
+                const Code* code = NULL;
+                const Piece* const piece = is_old || row->gives == GIVES_ASSERTION ? cuts_piece(is_old ? &old_cuts : &new_cuts, row, &code) : NULL;
                 if (section != NULL)
                 {
+                    // The list says what a macro in front of a definition means. For clang that can be `inline` in one unit and something else in another.
                     const Place place = place_of(names, section, row->name);
-                    file = place_for(&place, row->gives, row->is_inline);
+                    file = place_for(&place, row->gives, piece != NULL ? piece->is_inline : row->is_inline);
+                }
+                if (row->gives == GIVES_ASSERTION)
+                {
+                    // It has no name. clang's list says which definition stands before it, and that can be another one after the move. It holds in any file.
+                    file = (Slice){ 0 };
+                    name = piece != NULL ? code_of(code, piece->first) : row->name;
                 }
                 if (!given_up)
                 {
-                    pairs_add(is_old ? &old_items : &new_items, slice_of(formatted("%.*s %s", (int)row->name.length, row->name.bytes, gives_names[row->gives])), file);
+                    pairs_add(is_old ? &old_items : &new_items, slice_of(formatted("%.*s %s", (int)name.length, name.bytes, gives_names[row->gives])), file);
                 }
                 given_count += given_up ? 1u : 0u;
             }
         }
         pairs_sort_whole(&old_items);
         pairs_sort_whole(&new_items);
+        if (pairs_find(&names->programs, build) != NULL)
+        {
+            pairs_unique(&old_items);
+            pairs_unique(&new_items);
+        }
         wrong += lists_differ(names, &old_items, &new_items, &tops, &shown, true, slice_text(build), "in its place,");
         count += old_items.count;
     }
     wrong += given_up_missing(names, &old_rows);
     size_t shared = 0u;
-    wrong += owners_missing(names, &new_rows, &builds, &shared);
+    wrong += owners_missing(names, &new_rows, &new_units, &shared);
     if (builds.count == 0u || count == 0u)
     {
         die("the lists have no definition of the files that move");
@@ -3795,12 +3946,12 @@ static bool account(const Names* names, const char* old_root, const char* old_li
 typedef struct Moves Moves;
 struct Moves
 {
-    const Map* map;     // or NULL
-    const Names* names; // or NULL
+    const Map* map;                                // or NULL
+    const Names* names[BUSTER_RESTRUCTURE_LISTS]; // or NULL each
 };
 
 // A commit with the files and definitions of `commit` where the moves put them.
-static char* moved_commit(const char* root, const Moves* moves, const char* commit, const char* parent, Left* left, Learned* learned)
+static char* moved_commit(const char* root, const Moves* moves, const char* commit, const char* parent, Left* left, Learned learned[static BUSTER_RESTRUCTURE_LISTS])
 {
     char* directory = formatted("%s/restructure-XXXXXX", getenv("TMPDIR") != NULL ? getenv("TMPDIR") : "/tmp");
     if (mkdtemp(directory) == NULL)
@@ -3812,7 +3963,11 @@ static char* moved_commit(const char* root, const Moves* moves, const char* comm
     {
         (void)apply(directory, moves->map, left);
     }
-    const size_t wrong = moves->names != NULL ? apply_names(directory, moves->names, BUSTER_RESTRUCTURE_NAMES, learned) : 0u;
+    size_t wrong = 0u;
+    for (size_t i = 0u; wrong == 0u && i < BUSTER_RESTRUCTURE_LISTS; i += 1u)
+    {
+        wrong = moves->names[i] != NULL ? apply_names(directory, moves->names[i], restructure_lists[i], &learned[i]) : 0u;
+    }
     char* tree = wrong == 0u ? git(directory, "write-tree") : NULL;
     git(root, "worktree", "remove", "--force", directory);
     if (wrong != 0u)
@@ -3874,12 +4029,12 @@ static void merge_place(const char* root, Slice result, const char* target)
     file_write(message, slice_of(formatted("Merge %s, with what this branch has at its new places\n", target)), 0644);
 }
 
-// The list of names of a commit, if it has one that is in force.
-static bool names_at(const char* root, const char* commit, const Pairs* places, Names* names)
+// A commit's list of names at PATH, if it has it and it is in force.
+static bool names_at(const char* root, const char* commit, const char* path, const Pairs* places, Names* names)
 {
     Text text = { 0 };
-    const bool there = git(root, "ls-tree", "--name-only", (char*)commit, BUSTER_RESTRUCTURE_NAMES)[0] != 0 && git_status(root, &text, "show", formatted("%s:%s", commit, BUSTER_RESTRUCTURE_NAMES)) == 0;
-    *names = there ? names_read((Slice){ text.bytes, text.length }, BUSTER_RESTRUCTURE_NAMES) : (Names){ 0 };
+    const bool there = git(root, "ls-tree", "--name-only", (char*)commit, (char*)path)[0] != 0 && git_status(root, &text, "show", formatted("%s:%s", commit, path)) == 0;
+    *names = there ? names_read((Slice){ text.bytes, text.length }, path) : (Names){ 0 };
     names->places = *places;
     return there && !names->staged;
 }
@@ -3941,24 +4096,36 @@ static bool merge(const char* root, const char* target, const Pairs* places, siz
     }
     const Map map = map_read((Slice){ map_text.bytes, map_text.length }, BUSTER_RESTRUCTURE_MAP);
     char* base = merge_start(root, target);
-    Names names;
-    Names old_names;
+    Names names[BUSTER_RESTRUCTURE_LISTS];
     Moves moves = { 0 };
     moves.map = git(root, "ls-tree", "--name-only", base, BUSTER_RESTRUCTURE_MAP)[0] == 0 ? &map : NULL;
-    moves.names = names_at(root, target, places, &names) && !names_at(root, base, places, &old_names) ? &names : NULL;
-    if (moves.map == NULL && moves.names == NULL)
+    bool any = moves.map != NULL;
+    for (size_t i = 0u; i < BUSTER_RESTRUCTURE_LISTS; i += 1u)
+    {
+        Names old_names;
+        moves.names[i] = names_at(root, target, restructure_lists[i], places, &names[i]) && !names_at(root, base, restructure_lists[i], places, &old_names) ? &names[i] : NULL;
+        any = any || moves.names[i] != NULL;
+    }
+    if (!any)
     {
         die("this branch has every move of %s already: use git merge", target);
     }
     printf("restructure: moving what is in the commit that the branch started from, %.12s\n", base);
     Left left = { .learns = true };
-    Learned learned = { .learns = true };
-    char* moved_base = moved_commit(root, &moves, base, base, &left, &learned);
+    Learned learned[BUSTER_RESTRUCTURE_LISTS] = { 0 };
+    for (size_t i = 0u; i < BUSTER_RESTRUCTURE_LISTS; i += 1u)
+    {
+        learned[i].learns = true;
+    }
+    char* moved_base = moved_commit(root, &moves, base, base, &left, learned);
     left.learns = false;
-    learned.learns = false;
-    learned.compares = true;
+    for (size_t i = 0u; i < BUSTER_RESTRUCTURE_LISTS; i += 1u)
+    {
+        learned[i].learns = false;
+        learned[i].compares = true;
+    }
     printf("restructure: moving what is in the branch\n");
-    char* moved_head = moved_commit(root, &moves, git(root, "rev-parse", "HEAD"), moved_base, &left, &learned);
+    char* moved_head = moved_commit(root, &moves, git(root, "rev-parse", "HEAD"), moved_base, &left, learned);
     *named = left.count;
     Text result;
     const int status = git_status(root, &result, "merge-tree", "--write-tree", "-z", "--messages", formatted("--merge-base=%s", moved_base), moved_head, (char*)target);
@@ -4272,7 +4439,7 @@ static const char test_names[] =
     "new src/buster/arena.c\n| #include \"arena.h\"\n"
     "new src/buster/arena_state.c\n| #include \"arena.h\"\n"
     "new src/buster/lane.h\n| #pragma once\n| #include \"arena.h\"\n"
-    "new src/buster/lane.c\n| #include \"lane.h\"\n| #define ARENA_TOP 1\n"
+    "new src/buster/lane.c\n| #include \"lane.h\"\n| #define ARENA_TOP 1\n| typedef struct Arena Arena;\n"
     "new src/buster/text.h\n| #pragma once\n"
     "new src/buster/text.c\n| #include \"text.h\"\n"
     "new src/tests/old_text.c\n| // Its tests.\n";
@@ -4486,6 +4653,7 @@ static const Sample names_after[] = {
     { BUSTER_TEST_LANE,
       "#include \"lane.h\"\n"
       "#define ARENA_TOP 1\n"
+      "typedef struct Arena Arena;\n"
       "\n"
       "#if FAST\n"
       "static int lane_fast = 1;\n"
@@ -4610,7 +4778,7 @@ static int test_merge(const char* root, const char* target, const Pairs* places,
 }
 
 // What `modules raw` would write of a tree, by the tool's own cut. `values` say what a unit's macro is, and FAST isn't there.
-static void test_rows(const char* root, const Pairs* files, const Values* values, const char* build, Text* rows)
+static void test_rows(const char* root, const Pairs* files, const Values* values, const Meanings* meanings, const char* build, Text* rows)
 {
     static const char* const kinds[GIVES_KINDS] = { "function body", "function prototype", "type body", "type name", "type typedef", "table initialized", "table tentative", "table extern", "macro text", "type assertion" };
     for (size_t i = 0u; i < files->count; i += 1u)
@@ -4618,21 +4786,31 @@ static void test_rows(const char* root, const Pairs* files, const Values* values
         const Slice path = files->items[i].old;
         const Text text = tree_text(root, path);
         Pairs dropped = { 0 };
-        const Code code = code_read(path, (Slice){ text.bytes, text.length }, values, &dropped);
+        const Code code = code_read(path, (Slice){ text.bytes, text.length }, values, meanings, &dropped);
         for (size_t p = 0u; p < code.piece_count; p += 1u)
         {
             const Piece* const piece = &code.pieces[p];
             const bool there = piece->gives < GIVES_OTHER && (piece->branch == BUSTER_RESTRUCTURE_NONE || code.branches[piece->branch].order != 0u);
             const bool assertion = piece->gives == GIVES_ASSERTION;
+            // For clang a macro can make a function inline in one unit alone.
+            const bool is_inline = piece->is_inline || (strcmp(build, "app/side") == 0 && slice_compare(piece->name, slice_of("arena_size")) == 0);
+            const char* const kind = piece->gives == GIVES_BODY && is_inline ? "inline body" : piece->gives < GIVES_OTHER ? kinds[piece->gives] : "";
             const bool object = piece->gives == GIVES_BODY || piece->gives == GIVES_PROTOTYPE || piece->gives == GIVES_INITIALIZED || piece->gives == GIVES_TENTATIVE || piece->gives == GIVES_EXTERN;
             // arena_limit is each unit's own, as a program that is one file makes it by a pragma.
             const bool external = object && !has_word(code_of(&code, piece->first), slice_of("static")) && slice_compare(piece->name, slice_of("arena_limit")) != 0;
             const size_t first = code.lines[piece->first].number;
             const char* const start = formatted("%s %.*s %zu-%zu %zu", build, (int)path.length, path.bytes, first, code.lines[piece->last].number, assertion ? 0u : first);
-            const Slice name = assertion ? slice_of("Arena") : piece->name;
+            // clang's list says what stands before an assertion, and after a move that is something else.
+            const Slice name = assertion ? slice_of(values->count != 0u ? "Arena" : "unnamed") : piece->name;
             if (there)
             {
-                const char* const row = formatted("%s %s %s %.*s\n", start, kinds[piece->gives], external ? "external" : "internal", (int)name.length, name.bytes);
+                const char* const row = formatted("%s %s %s %.*s\n", start, kind, external ? "external" : "internal", (int)name.length, name.bytes);
+                text_add(rows, row, strlen(row));
+            }
+            if (there && object && piece->last != piece->first && has_word(code_of(&code, piece->first), slice_of("struct")) && !slice_starts(code_of(&code, piece->first + 1u), slice_of("(")))
+            {
+                // clang has the structure of such an object as one of its own, without a name.
+                const char* const row = formatted("%s type body internal unnamed\n", start);
                 text_add(rows, row, strlen(row));
             }
             if (there && piece->alias.length != 0u)
@@ -4647,7 +4825,7 @@ static void test_rows(const char* root, const Pairs* files, const Values* values
 // clang's list of a tree, as three builds have it: two units of one program, and a program of one unit.
 static const char* test_list(const char* root, const Pairs* files, const char* path, bool moved)
 {
-    Value values[] = { { slice_of("UNIT"), 0, true }, { slice_of("UNIT_MAIN"), 0, true }, { slice_of("UNIT_SIDE"), 1, true } };
+    Value values[] = { { slice_of("UNIT"), 0, true, true }, { slice_of("UNIT_MAIN"), 0, true, false }, { slice_of("UNIT_SIDE"), 1, true, false } };
     const Values unit = { .items = values, .count = moved ? 0u : 3u };
     Pairs side_files = { 0 };
     for (size_t i = 0u; i < files->count; i += 1u)
@@ -4659,11 +4837,11 @@ static const char* test_list(const char* root, const Pairs* files, const char* p
         }
     }
     Text rows = { 0 };
-    test_rows(root, files, &unit, "app/main", &rows);
+    test_rows(root, files, &unit, NULL, "app/main", &rows);
     values[0].number = 1;
-    test_rows(root, &side_files, &unit, "app/side", &rows);
+    test_rows(root, &side_files, &unit, NULL, "app/side", &rows);
     values[0].is_defined = false;
-    test_rows(root, files, &unit, "tool", &rows);
+    test_rows(root, files, &unit, NULL, "tool", &rows);
     file_write(path, (Slice){ rows.bytes, rows.length }, 0644);
     return path;
 }
@@ -4683,6 +4861,7 @@ static const struct
       "tool: in its place, arena_size body: the old tree has it, and the new one doesn't" },
     { "an object that becomes a declaration", "src/buster/arena_state.c", "_Thread_local uint32_t arena_shared;", "extern _Thread_local uint32_t arena_shared;", "app: 0 of its units define arena_shared, and it has to be one" },
     { "what the top of one file defines, in another file", "src/buster/arena.h", "#define ARENA_BYTES 64u\n", "#define ARENA_BYTES 64u\n#define ARENA_TOP 1\n", "tool: in its place, ARENA_TOP text: the new tree has it, and the old one doesn't" },
+    { "a structure's name alone, in another file than the one whose top has it", "src/buster/text.c", "unsigned text_length(", "typedef struct Arena Arena;\n\nunsigned text_length(", "tool: in its place, Arena typedef: the new tree has it, and the old one doesn't" },
     { "a line that goes", "src/buster/arena.c", "    arena->used += arena_step(size);\n", "\n", "text: the text of arena_take body: the old tree has it, and the new one doesn't" },
     { "another blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an arena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
     { "a tab for a blank in a string", "src/buster/arena.c", "\"an  arena\"", "\"an \tarena\"", "text: the text of arena_name body: the old tree has it, and the new one doesn't" },
@@ -4723,6 +4902,40 @@ static bool test_says(int status, int wanted, const Text* said, const char* says
 {
     const bool good = status == wanted && (says == NULL || strstr(said->bytes, says) != NULL);
     return test_expect(good, formatted("%s: status %d for %d, and it says\n%s", what, status, wanted, said->bytes));
+}
+
+// Whether a list is out of force, which the rule for receipts reads by itself (moves.h), because this file has to stand alone on a branch. In the repository the two
+// are held against each other here. A list that is refused isn't out of force.
+#if defined(__has_include)
+#if __has_include("moves.h")
+#define BUSTER_RESTRUCTURE_MOVES 1
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "moves.h"
+#pragma GCC diagnostic pop
+#endif
+#endif
+
+static bool self_test_staged(void)
+{
+    bool ok = true;
+#if defined(BUSTER_RESTRUCTURE_MOVES)
+    for (uint32_t i = 0u; i < BUSTER_MOVES_STAGED_CASES; i += 1u)
+    {
+        fflush(stdout);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            const int nothing = open("/dev/null", O_WRONLY);
+            _exit(dup2(nothing, STDOUT_FILENO) >= 0 && dup2(nothing, STDERR_FILENO) >= 0 && names_read(slice_of(moves_staged_cases[i].list), "the test's list").staged ? 10 : 11);
+        }
+        int status = 0;
+        const bool ended = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+        ok = test_expect(ended && (WEXITSTATUS(status) == 10) == moves_staged_cases[i].staged, moves_staged_cases[i].list) && ok;
+    }
+    ok = test_expect(moves_test_staged(), "moves.h reads `staged` in another way") && ok;
+#endif
+    return ok;
 }
 
 // The definitions: a small file with one of each case is taken apart, and branches come over that.
@@ -4791,6 +5004,20 @@ static bool self_test_names(const char* root)
     file_write(new_list, (Slice){ rows.bytes, rows.length }, 0644);
     const char* const words[] = { old_tree, old_list, root, new_list };
     ok = test_says(test_account(&names, words, &said), 1, &said, "after: clang has the prototype ghost at src/buster/lane.c:3, and the cut doesn't", "a cut that differs from clang's list") && ok;
+    // An assertion that one program doesn't see any more.
+    (void)test_list(root, &new_files, new_list, true);
+    Text seen;
+    Text left = { 0 };
+    (void)file_read(new_list, &seen);
+    Slice lines = { seen.bytes, seen.length };
+    for (Slice line; slice_line(&lines, &line);)
+    {
+        const bool goes = slice_starts(line, slice_of("tool ")) && memmem(line.bytes, line.length, " assertion ", strlen(" assertion ")) != NULL;
+        text_add(&left, line.bytes, goes ? 0u : line.length);
+        text_add(&left, "\n", goes ? 0u : 1u);
+    }
+    file_write(new_list, (Slice){ left.bytes, left.length }, 0644);
+    ok = test_says(test_account(&names, words, &said), 1, &said, "tool: in its place, _Static_assert(sizeof(Arena) == 68", "an assertion that one program doesn't see any more") && ok;
     // A program that has given up an old file: the list has to name each definition, and the program has to have given it up.
     static const struct
     {
@@ -4906,6 +5133,323 @@ static bool self_test_names(const char* root)
     git(root, "checkout", "--quiet", "--detach", "HEAD^1^1");
     ok = test_says(test_merge(root, "stage-moved", &none, &said), 0, &said, "restructure: merged stage-moved", "a merge over both moves") && ok;
     ok = test_expect(strcmp(git(root, "rev-parse", "HEAD^{tree}"), twice) == 0 && file_read(formatted("%s/src/buster/arena.c", root), &text) && strstr(text.bytes, "arena_step(size + 1u)") != NULL, "a merge over both moves has other files than one after the other") && ok;
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// The self-test of the second list, and of what only it needs
+// ---------------------------------------------------------------------------
+
+// The first list of this test has moved the bases when the second one takes the files of the linker apart.
+static const char test_first_list[] =
+    "staged\n"
+    "file src/buster/base.c\n"
+    "to src/buster/one.c *\n"
+    "in src/buster/one.h base_*\n"
+    "include src/buster/one.c\n"
+    "new src/buster/one.h\n| #pragma once\n"
+    "new src/buster/one.c\n| #include \"one.h\"\n";
+
+static const char test_second_list[] =
+    "staged\n"
+    "units app\n"
+    "file src/buster/linker/link.c\n"
+    "decide UNIT=- UNIT_SIDE=3 UNIT_OTHER=1\n"
+    "decide STANDALONE=1\n"
+    "means ENTRY static\n"
+    "means ALWAYS inline\n"
+    "size link_table=3 link_names=2\n"
+    "gone ENTRY STANDALONE\n"
+    "to src/buster/linker/link.c *\n"
+    "in src/buster/linker/link.h ALWAYS LinkKind LINK_FIRST link_open link_fast link_table link_names link_main\n"
+    "include src/buster/linker/link.h\n"
+    "new src/buster/linker/link.h\n| #pragma once\n| #include <buster/one.h>\n"
+    "new src/buster/linker/link.c\n| #include \"link.h\"\n";
+
+#define BUSTER_TEST_SECOND restructure_lists[1]
+#define BUSTER_TEST_LINK "src/buster/linker/link.c"
+
+static const Sample lists_before[] = {
+    { "src/buster/base.c", "static int base_step = 1;\n\nstatic int base_next(int a)\n{\n    return a + base_step;\n}\n" },
+    { BUSTER_TEST_LINK,
+      "// The linkage of what other units call.\n"
+      "#ifndef ENTRY\n"
+      "#define ENTRY static\n"
+      "#endif\n"
+      "#define ALWAYS static inline __attribute__((always_inline))\n"
+      "\n"
+      "#if !defined(UNIT)\n"
+      "#define STANDALONE 1\n"
+      "#elif UNIT == UNIT_SIDE\n"
+      "#define STANDALONE 1\n"
+      "#else\n"
+      "#define STANDALONE 0\n"
+      "#endif\n"
+      "\n"
+      "// Without a name.\n"
+      "enum\n"
+      "{\n"
+      "    LINK_FIRST = 2,\n"
+      "    LINK_SECOND,\n"
+      "};\n"
+      "\n"
+      "// Opens it.\n"
+      "#if !defined(UNIT) || UNIT == UNIT_SIDE\n"
+      "ENTRY BUSTER_MAYBE_UNUSED int link_open(int a);\n"
+      "#else\n"
+      "BUSTER_MAYBE_UNUSED int link_open(int a);\n"
+      "#endif\n"
+      "\n"
+      "// Its own.\n"
+      "ENTRY int link_own(void)\n"
+      "{\n"
+      "    return LINK_SECOND;\n"
+      "}\n"
+      "\n"
+      "// How many there are is counted.\n"
+      "static const int link_table[] = { 1, 2, 3 };\n"
+      "static const char* const link_names[] =\n"
+      "{\n"
+      "    \"[]\",\n"
+      "    \"b\",\n"
+      "};\n"
+      "static const int link_lengths[] = { 1 };\n"
+      "static const struct\n"
+      "{\n"
+      "    int one;\n"
+      "} link_places[] = { { 1 } };\n"
+      "\n"
+      "ALWAYS int link_fast(int a)\n"
+      "{\n"
+      "    return base_next(a);\n"
+      "}\n"
+      "\n"
+      "ENTRY int link_open(int a)\n"
+      "{\n"
+      "    return link_fast(a) + link_table[0] + link_lengths[0] + link_own();\n"
+      "}\n"
+      "\n"
+      "#if STANDALONE\n"
+      "static int link_main(void)\n"
+      "{\n"
+      "    return link_open(1);\n"
+      "}\n"
+      "#endif\n" },
+    { "src/buster/ld.c", "#include <buster/base.c>\n#include <buster/linker/link.c>\n" },
+    { BUSTER_RESTRUCTURE_MAP, "file tools/* src/buster/tools/*\n" },
+    { BUSTER_RESTRUCTURE_NAMES, test_first_list },
+};
+
+static const Sample lists_after[] = {
+    { "src/buster/one.h", "#pragma once\n\nextern int base_step;\n\nint base_next(int a);\n" },
+    { "src/buster/one.c", "#include \"one.h\"\n\nint base_step = 1;\n\nint base_next(int a)\n{\n    return a + base_step;\n}\n" },
+    { "src/buster/linker/link.h",
+      "#pragma once\n"
+      "#include <buster/one.h>\n"
+      "\n"
+      "#define ALWAYS static inline __attribute__((always_inline))\n"
+      "\n"
+      "// Without a name.\n"
+      "enum\n"
+      "{\n"
+      "    LINK_FIRST = 2,\n"
+      "    LINK_SECOND,\n"
+      "};\n"
+      "\n"
+      "// Opens it.\n"
+      "int link_open(int a);\n"
+      "\n"
+      "// How many there are is counted.\n"
+      "extern const int link_table[3];\n"
+      "extern const char* const link_names[2];\n"
+      "\n"
+      "ALWAYS int link_fast(int a)\n"
+      "{\n"
+      "    return base_next(a);\n"
+      "}\n"
+      "\n"
+      "int link_main(void);\n" },
+    { BUSTER_TEST_LINK,
+      "#include \"link.h\"\n"
+      "\n"
+      "// Its own.\n"
+      "static int link_own(void)\n"
+      "{\n"
+      "    return LINK_SECOND;\n"
+      "}\n"
+      "\n"
+      "const int link_table[] = { 1, 2, 3 };\n"
+      "const char* const link_names[] =\n"
+      "{\n"
+      "    \"[]\",\n"
+      "    \"b\",\n"
+      "};\n"
+      "static const int link_lengths[] = { 1 };\n"
+      "static const struct\n"
+      "{\n"
+      "    int one;\n"
+      "} link_places[] = { { 1 } };\n"
+      "\n"
+      "int link_open(int a)\n"
+      "{\n"
+      "    return link_fast(a) + link_table[0] + link_lengths[0] + link_own();\n"
+      "}\n"
+      "\n"
+      "int link_main(void)\n"
+      "{\n"
+      "    return link_open(1);\n"
+      "}\n" },
+    { "src/buster/ld.c", "#include <buster/one.c>\n#include <buster/linker/link.h>\n" },
+    { BUSTER_RESTRUCTURE_NAMES, test_first_list + sizeof("staged\n") - 1u },
+};
+
+// Whether the tree of HEAD is the same as another one's.
+static bool test_tree(const char* root, const char* other)
+{
+    return strcmp(git(root, "rev-parse", "HEAD^{tree}"), git(root, "rev-parse", formatted("%s^{tree}", other))) == 0;
+}
+
+// Two lists, one after the other, and a branch from before both, from between them, and from behind.
+static bool self_test_lists(const char* root)
+{
+    const Pairs none = { 0 };
+    Text said = { 0 };
+    git(root, "init", "--quiet", "--initial-branch=main");
+    test_write(root, lists_before, sizeof(lists_before) / sizeof(lists_before[0]));
+    // One file of the second list comes after the first commit.
+    remove(formatted("%s/%s", root, BUSTER_TEST_LINK));
+    test_commit(root, "without a file that comes later");
+    git(root, "tag", "older");
+    test_write(root, lists_before, sizeof(lists_before) / sizeof(lists_before[0]));
+    test_commit(root, "before");
+    git(root, "tag", "before");
+    const Names first = names_read(slice_of(test_first_list), "the test's first list");
+    const Names second = names_read(slice_of(test_second_list), "the test's second list");
+    bool ok = test_expect(apply_names(root, &first, BUSTER_RESTRUCTURE_NAMES, &(Learned){ 0 }) == 0u, "the first move finds a problem");
+    file_write(formatted("%s/%s", root, BUSTER_TEST_SECOND), slice_of(test_second_list), 0644);
+    test_commit(root, "the first move, and the second one's list");
+    git(root, "tag", "between");
+    ok = test_expect(apply_names(root, &second, BUSTER_TEST_SECOND, &(Learned){ 0 }) == 0u, "the second move finds a problem") && ok;
+    ok = test_same(root, lists_after, sizeof(lists_after) / sizeof(lists_after[0])) && ok;
+    ok = test_same(root, &(Sample){ BUSTER_TEST_SECOND, test_second_list + sizeof("staged\n") - 1u }, 1u) && ok;
+    test_commit(root, "the second move");
+    git(root, "tag", "behind");
+
+    // Both are in force: nothing moves again, and check looks at both.
+    const Names forced = names_read(slice_of(test_second_list + sizeof("staged\n") - 1u), "the test's second list");
+    ok = test_expect(apply_names(root, &forced, BUSTER_TEST_SECOND, &(Learned){ 0 }) == 0u && git(root, "status", "--porcelain")[0] == 0, "the second move changes something the second time") && ok;
+    ok = test_expect(check_names(root, &forced) == 0u, "check fails on the second move's definitions") && ok;
+    test_edit(root, BUSTER_TEST_LINK, "// Its own.\n", "ALWAYS int link_fast(int a)\n{\n    return a;\n}\n\n// Its own.\n");
+    ok = test_expect(check_names(root, &forced) == 1u, "check passes over a function of the header that is back, and whose macro says that it is inline") && ok;
+    git(root, "reset", "--quiet", "--hard");
+
+    // The account of the second move, with clang's lists as the cut gives them: a program of one unit, where nobody defines UNIT.
+    Pairs old_files = { 0 };
+    Pairs new_files = { 0 };
+    pairs_add(&old_files, slice_of(BUSTER_TEST_LINK), (Slice){ 0 });
+    pairs_add(&new_files, slice_of("src/buster/linker/link.h"), (Slice){ 0 });
+    pairs_add(&new_files, slice_of(BUSTER_TEST_LINK), (Slice){ 0 });
+    const char* const old_tree = formatted("%s.old", root);
+    git(root, "worktree", "add", "--quiet", "--detach", (char*)old_tree, "between");
+    static const struct
+    {
+        const char* what;
+        const char* path;
+        const char* from;
+        const char* to;
+        const char* says; // NULL where the account has to pass
+    } faults[] = {
+        { "nothing", BUSTER_TEST_LINK, "// Its own.", "// Its own.", NULL },
+        { "a macro that means `static` and stays", BUSTER_TEST_LINK, "static int link_own", "ENTRY int link_own", "text: the text of link_own body: the old tree has it, and the new one doesn't" },
+        { "a function of its file without `static`", BUSTER_TEST_LINK, "static int link_own", "int link_own", "text: the text of link_own body: the old tree has it, and the new one doesn't" },
+        { "a function that a macro makes inline, in another way", "src/buster/linker/link.h", "ALWAYS int link_fast", "static inline int link_fast", "text: the text of link_fast body: the old tree has it, and the new one doesn't" },
+        { "a function that is there twice", "src/buster/linker/link.h", "int link_main(void);\n", "int link_main(void);\nstatic int link_own(void)\n{\n    return LINK_SECOND;\n}\n",
+          "app: in its place, link_own body: the new tree has it, and the old one doesn't" },
+        { "a table that no unit defines", BUSTER_TEST_LINK, "const int link_table[] = { 1, 2, 3 };\n", "", "app: 0 of its units define link_table, and it has to be one" },
+        { "an enumeration without a name that loses a constant", "src/buster/linker/link.h", "    LINK_SECOND,\n", "", "text: the text of LINK_FIRST type: the old tree has it, and the new one doesn't" },
+    };
+    for (size_t i = 0u; i < sizeof(faults) / sizeof(faults[0]); i += 1u)
+    {
+        // Before the move two units of a program each have some of the file, and one more program has all of it. After it one unit has the file, and the
+        // other one the header.
+        const Meanings* const meanings = &forced.sections[0].meanings;
+        const Values nothing = { 0 };
+        Text old_rows = { 0 };
+        Text new_rows = { 0 };
+        test_edit(root, faults[i].path, faults[i].from, faults[i].to);
+        for (size_t u = 0u; u < 3u; u += 1u)
+        {
+            static const char* const builds[] = { "ld", "app/side", "app/other" };
+            static const char* const new_builds[] = { "ld", "app/link", "app/ld" };
+            Value units[] = { { slice_of("UNIT"), u == 1u ? 3 : 1, u != 0u, true }, { slice_of("UNIT_SIDE"), 3, true, false }, { slice_of("STANDALONE"), u != 2u, true, true } };
+            const Pairs header = { .items = new_files.items, .count = u == 2u ? 1u : 2u };
+            test_rows(old_tree, &old_files, &(Values){ .items = units, .count = 3u }, meanings, builds[u], &old_rows);
+            test_rows(root, &header, &nothing, meanings, new_builds[u], &new_rows);
+        }
+        const char* const old_list = formatted("%s.old/list", root);
+        const char* const new_list = formatted("%s.old/new", root);
+        file_write(old_list, (Slice){ old_rows.bytes, old_rows.length }, 0644);
+        file_write(new_list, (Slice){ new_rows.bytes, new_rows.length }, 0644);
+        const char* const words[] = { old_tree, old_list, root, new_list };
+        const int status = test_account(&forced, words, &said);
+        ok = test_says(status, faults[i].says == NULL ? 0 : 1, &said, faults[i].says, faults[i].what) && ok;
+        git(root, "reset", "--quiet", "--hard");
+    }
+    git(root, "worktree", "remove", "--force", (char*)old_tree);
+
+    // A size for something that isn't a table.
+    git(root, "checkout", "--quiet", "--detach", "between");
+    Text wrong_list = { 0 };
+    text_add(&wrong_list, test_second_list, strlen(test_second_list));
+    char* const at = strstr(wrong_list.bytes, "size link_table=3");
+    memcpy(at, "size link_open=33", strlen("size link_open=33"));
+    const Names wrong = names_read((Slice){ wrong_list.bytes, wrong_list.length }, "the test's second list");
+    test_edit(root, BUSTER_TEST_LINK, "ENTRY BUSTER_MAYBE_UNUSED int link_open(int a);\n", "");
+    ok = test_expect(apply_names(root, &wrong, NULL, &(Learned){ 0 }) == 1u, "a size for a function is no problem") && ok;
+    git(root, "reset", "--quiet", "--hard");
+
+    // The same two changes on a branch from before both moves, from between them, and from behind.
+    git(root, "checkout", "--quiet", "--detach", "behind");
+    test_edit(root, "src/buster/one.c", "return a + base_step;", "return a - base_step;");
+    test_edit(root, BUSTER_TEST_LINK, "return LINK_SECOND;", "return LINK_FIRST;");
+    test_commit(root, "by hand");
+    git(root, "tag", "by-hand");
+    git(root, "checkout", "--quiet", "--detach", "before");
+    test_edit(root, "src/buster/base.c", "return a + base_step;", "return a - base_step;");
+    test_edit(root, BUSTER_TEST_LINK, "return LINK_SECOND;", "return LINK_FIRST;");
+    test_commit(root, "a change from before both");
+    git(root, "tag", "early");
+    ok = test_says(test_merge(root, "behind", &none, &said), 0, &said, "restructure: merged behind", "a merge over two lists") && ok;
+    ok = test_expect(test_tree(root, "by-hand"), "a merge over two lists has other files than the same change by hand") && ok;
+    git(root, "checkout", "--quiet", "--detach", "early");
+    ok = test_says(test_merge(root, "between", &none, &said), 0, &said, "restructure: merged between", "a merge over the first list") && ok;
+    ok = test_expect(access(formatted("%s/src/buster/linker/link.h", root), F_OK) != 0, "a merge over the first list makes the second move") && ok;
+    ok = test_says(test_merge(root, "behind", &none, &said), 0, &said, "restructure: merged behind", "a merge over the second list") && ok;
+    ok = test_expect(test_tree(root, "by-hand"), "a merge over one list after the other has other files than over both") && ok;
+    ok = test_says(test_merge(root, "behind", &none, &said), 2, &said, "this branch has every move of behind already: use git merge", "a third merge") && ok;
+    // A branch that is older than one of the files, which then comes as it is on the other side.
+    git(root, "checkout", "--quiet", "--detach", "behind");
+    test_edit(root, "src/buster/one.c", "return a + base_step;", "return a - base_step;");
+    test_commit(root, "one change by hand");
+    git(root, "tag", "one-by-hand");
+    git(root, "checkout", "--quiet", "--detach", "older");
+    test_edit(root, "src/buster/base.c", "return a + base_step;", "return a - base_step;");
+    test_commit(root, "a change from before a file");
+    git(root, "tag", "earliest");
+    ok = test_says(test_merge(root, "behind", &none, &said), 0, &said, "restructure: merged behind", "a merge into a branch that is older than a file") && ok;
+    ok = test_expect(test_tree(root, "one-by-hand"), "a merge into a branch that is older than a file has other files than the same change by hand") && ok;
+    // One that the branch has deleted is a problem as before.
+    git(root, "checkout", "--quiet", "--detach", "before");
+    git(root, "rm", "--quiet", BUSTER_TEST_LINK);
+    test_commit(root, "a file that moves is gone");
+    ok = test_says(test_merge(root, "behind", &none, &said), 2, &said, "restructure: " BUSTER_TEST_LINK " isn't there", "a merge into a branch that has deleted a file") && ok;
+    // What the second move can't carry over stops the whole of it.
+    git(root, "checkout", "--quiet", "--detach", "before");
+    test_edit(root, BUSTER_TEST_LINK, "#define STANDALONE 0\n", "#define STANDALONE 2\n");
+    test_commit(root, "a change to what the second move decides");
+    const char* const before = test_state(root);
+    ok = test_says(test_merge(root, "behind", &none, &said), 2, &said, "link.c:12: your branch has added `#define STANDALONE 2`, which has no place after the move", "a change to what the second move decides") && ok;
+    ok = test_expect(strcmp(before, test_state(root)) == 0, "a merge that the second list refuses changes something") && ok;
     return ok;
 }
 
@@ -5028,13 +5572,77 @@ static bool self_test(void)
     ok = test_same(root, crossed, sizeof(crossed) / sizeof(crossed[0])) && ok;
     ok = test_expect(check(root, &map), "the merge from two starts left something behind") && ok;
 
+    // The same from three starts: a third branch that both have, beside the two.
+    git(root, "checkout", "--quiet", "--detach", "topic~1");
+    file_write(formatted("%s/docs/third.md", root), slice_of("Third.\n"), 0644);
+    test_commit(root, "third");
+    git(root, "tag", "third");
+    git(root, "checkout", "--quiet", "--detach", "early");
+    git(root, "merge", "--quiet", "--no-edit", "shared");
+    git(root, "merge", "--quiet", "--no-edit", "third");
+    (void)apply(root, &map, &(Left){ 0 });
+    file_write(formatted("%s/%s", root, BUSTER_RESTRUCTURE_MAP), slice_of(test_map), 0644);
+    test_commit(root, "the move with two branches in it");
+    git(root, "tag", "three");
+    git(root, "checkout", "--quiet", "--detach", "third");
+    git(root, "merge", "--quiet", "--no-edit", "shared");
+    git(root, "merge", "--quiet", "--no-edit", "early");
+    file_write(formatted("%s/src/buster/compiler/lane.c", root), slice_of("int lane;\nint shared = 3;\n"), 0644);
+    file_write(formatted("%s/docs/early.md", root), slice_of("Early, and more.\n"), 0644);
+    file_write(formatted("%s/docs/third.md", root), slice_of("Third, and more.\n"), 0644);
+    test_commit(root, "the branch goes on from three");
+    const Sample three[] = {
+        { "src/buster/lane.c", "int lane;\nint shared = 3;\n" },
+        { "docs/early.md", "Early, and more.\n" },
+        { "docs/third.md", "Third, and more.\n" },
+    };
+    ok = test_expect(strchr(git(root, "merge-base", "--all", "HEAD", "three"), '\n') != NULL && strchr(strchr(git(root, "merge-base", "--all", "HEAD", "three"), '\n') + 1, '\n') != NULL, "the test has fewer than three starts") && ok;
+    ok = test_expect(merge(root, "three", &(Pairs){ 0 }, &named), "a merge from three starts has a conflict") && ok;
+    ok = test_same(root, three, sizeof(three) / sizeof(three[0])) && ok;
+
+    // Two starts that conflict with each other, which both sides have resolved in the same way. git's markers are in what the two have started from, and in
+    // nothing that comes out of it.
+    git(root, "checkout", "--quiet", "--detach", "topic~1");
+    file_write(formatted("%s/src/buster/compiler/lane.c", root), slice_of("int lane;\nint shared = 4;\n"), 0644);
+    test_commit(root, "another shared");
+    git(root, "tag", "other");
+    static const char* const sides[] = { "shared", "other" };
+    for (size_t i = 0u; i < 2u; i += 1u)
+    {
+        Text conflict;
+        git(root, "checkout", "--quiet", "--detach", (char*)sides[i]);
+        ok = test_expect(git_status(root, &conflict, "merge", "--quiet", "--no-edit", (char*)sides[1u - i]) == 1, "the two starts of the test don't conflict") && ok;
+        file_write(formatted("%s/src/buster/compiler/lane.c", root), slice_of("int lane;\nint shared = 5;\n"), 0644);
+        test_commit(root, "both resolved");
+        git(root, "tag", i == 0u ? "resolved-main" : "resolved-branch");
+    }
+    git(root, "checkout", "--quiet", "--detach", "resolved-main");
+    (void)apply(root, &map, &(Left){ 0 });
+    file_write(formatted("%s/%s", root, BUSTER_RESTRUCTURE_MAP), slice_of(test_map), 0644);
+    test_commit(root, "the move with the conflict's resolution in it");
+    git(root, "tag", "disputed");
+    git(root, "checkout", "--quiet", "--detach", "resolved-branch");
+    file_write(formatted("%s/tools/ci/b.h", root), slice_of("// tools/ci/a.c, and the branch's words\n"), 0644);
+    test_commit(root, "the branch goes on from a conflict");
+    const Sample disputed[] = {
+        { "src/buster/lane.c", "int lane;\nint shared = 5;\n" },
+        { "src/buster/tools/ci/b.h", "// src/buster/tools/ci/a.c, and the branch's words\n" },
+    };
+    ok = test_expect(merge(root, "disputed", &(Pairs){ 0 }, &named), "a merge from two starts that conflict with each other has a conflict") && ok;
+    ok = test_same(root, disputed, sizeof(disputed) / sizeof(disputed[0])) && ok;
+    ok = test_expect(git(root, "status", "--porcelain", "--untracked-files=all")[0] == 0, "the merge from two starts that conflict left something behind") && ok;
+
     // A file that the map has no place for.
     file_write(formatted("%s/tools/wavefront/wf_new.c", root), slice_of("int new;\n"), 0644);
     test_commit(root, "undecided");
     ok = test_expect(!check(root, &map), "check passes on a file without a place") && ok;
     char* const second = formatted("%s/names", root);
     make_directories(formatted("%s/", second));
+    ok = self_test_staged() && ok;
     ok = self_test_names(second) && ok;
+    char* const third = formatted("%s/lists", root);
+    make_directories(formatted("%s/", third));
+    ok = self_test_lists(third) && ok;
     git_checked(root, (Slice){ 0 }, (char*[]){ "worktree", "prune", NULL });
     if (strstr(root, "/restructure-test-") != NULL && fork() == 0)
     {
@@ -5044,7 +5652,7 @@ static bool self_test(void)
     int status = 0;
     ok = test_expect(wait(&status) > 0 && status == 0, "the test's directory stays") && ok;
     printf("restructure --self-test: %s (exact places, patterns, one without a place; paths, includes, names, words, a text that keeps them, links to commits and to other repositories, samples; wrapping; a second run; a merge without "
-           "a conflict, one with one, and one from two starts; definitions: the move, the account with planted faults, branches over it, refusals, stages)\n",
+           "a conflict, one with one, and some from two and three starts; definitions: the move, the account with planted faults, branches over it, refusals, stages; two lists, one after the other, and a branch that is older than a file of theirs)\n",
            ok ? "PASS" : "FAIL");
     return ok;
 }
@@ -5126,7 +5734,7 @@ int main(int argc, char** argv)
     {
         fprintf(stderr, "usage: restructure [--map FILE] [--names FILE] [--place NAME=FILE]... apply [--staged] [ROOT] | check [ROOT] | merge COMMIT\n"
                         "       restructure [--names FILE] account OLD-ROOT OLD-LIST NEW-ROOT NEW-LIST\n"
-                        "       restructure cut FILE | --self-test\n");
+                        "       restructure [--names FILE] cut FILE | --self-test\n");
     }
     else if (command == COMMAND_TEST)
     {
@@ -5137,47 +5745,81 @@ int main(int argc, char** argv)
         size_t named = 0u;
         status = merge(git(".", "rev-parse", "--show-toplevel"), words[1], &places, &named) ? 0 : 1;
     }
-    else if (command == COMMAND_CUT)
-    {
-        status = print_cut(words[1]) ? 0 : 1;
-    }
     else
     {
-        const char* const root = command == COMMAND_ACCOUNT ? words[3] : words[1] != NULL ? words[1] : ".";
+        const char* const root = command == COMMAND_ACCOUNT ? words[3] : command != COMMAND_CUT && words[1] != NULL ? words[1] : ".";
         // The map moves with the rest.
         const char* const map_places[] = { BUSTER_RESTRUCTURE_MAP, "tools/ci/restructure.map" };
-        const char* const names_places[] = { BUSTER_RESTRUCTURE_NAMES };
         Text map_text = { 0 };
-        Text names_text = { 0 };
-        if (!read_beside(root, map_name, map_places, 2u, &map_text) && command != COMMAND_ACCOUNT)
+        if (!read_beside(root, map_name, map_places, 2u, &map_text) && (command == COMMAND_APPLY || command == COMMAND_CHECK))
         {
             die("can't read the map");
         }
-        const bool named = read_beside(root, names_name, names_places, 1u, &names_text);
-        const char* const names_path = names_name != NULL ? names_name : BUSTER_RESTRUCTURE_NAMES;
-        if (!named && (names_name != NULL || staged || command == COMMAND_ACCOUNT))
+        // Those that the tree has, or the one that an option names.
+        Names lists[BUSTER_RESTRUCTURE_LISTS] = { 0 };
+        const char* paths[BUSTER_RESTRUCTURE_LISTS] = { 0 };
+        size_t list_count = 0u;
+        for (size_t i = 0u; i < (names_name != NULL ? 1u : BUSTER_RESTRUCTURE_LISTS); i += 1u)
         {
-            die("can't read %s", names_path);
+            Text text = { 0 };
+            const char* const path = names_name != NULL ? names_name : restructure_lists[i];
+            if (read_beside(root, names_name, &restructure_lists[i], 1u, &text))
+            {
+                lists[list_count] = names_read((Slice){ text.bytes, text.length }, path);
+                lists[list_count].places = places;
+                paths[list_count] = names_name != NULL ? NULL : path;
+                list_count += 1u;
+            }
+        }
+        if (list_count == 0u && (names_name != NULL || staged || command == COMMAND_ACCOUNT))
+        {
+            die("can't read %s", names_name != NULL ? names_name : BUSTER_RESTRUCTURE_NAMES);
         }
         const Map map = map_read((Slice){ map_text.bytes, map_text.length }, map_name != NULL ? map_name : "restructure.map");
-        Names names = names_read((Slice){ names_text.bytes, names_text.length }, names_path);
-        names.places = places;
         if (command == COMMAND_ACCOUNT)
         {
-            status = account(&names, words[1], words[2], words[3], words[4]) ? 0 : 1;
+            // Of the last move that the new tree has made.
+            size_t last = 0u;
+            for (size_t i = 0u; i < list_count; i += 1u)
+            {
+                last = lists[i].staged ? last : i;
+            }
+            status = account(&lists[last], words[1], words[2], words[3], words[4]) ? 0 : 1;
+        }
+        else if (command == COMMAND_CUT)
+        {
+            const Meanings* meanings = NULL;
+            for (size_t i = 0u; i < list_count; i += 1u)
+            {
+                for (size_t s = 0u; s < lists[i].section_count; s += 1u)
+                {
+                    meanings = slice_ends(slice_of(words[1]), lists[i].sections[s].file) ? &lists[i].sections[s].meanings : meanings;
+                }
+            }
+            status = print_cut(words[1], meanings) ? 0 : 1;
         }
         else if (command == COMMAND_CHECK)
         {
             const bool files = check(root, &map);
-            const size_t left = check_names(root, &names);
-            printf("restructure: %zu definitions in files that they have left%s\n", left, names.staged ? ". The list of names isn't in force yet" : "");
+            size_t left = 0u;
+            size_t waiting = 0u;
+            for (size_t i = 0u; i < list_count; i += 1u)
+            {
+                left += check_names(root, &lists[i]);
+                waiting += lists[i].staged ? 1u : 0u;
+            }
+            printf("restructure: %zu definitions in files that they have left%s\n", left, waiting != 0u ? formatted(". %zu of %zu lists of names not in force yet", waiting, list_count) : "");
             status = files && left == 0u ? 0 : 1;
         }
         else
         {
             (void)apply(root, &map, &(Left){ 0 });
-            const bool moves = named && (!names.staged || staged);
-            status = moves && apply_names(root, &names, BUSTER_RESTRUCTURE_NAMES, &(Learned){ 0 }) != 0u ? 2 : 0;
+            status = 0;
+            for (size_t i = 0u; status == 0 && i < list_count; i += 1u)
+            {
+                const bool moves = !lists[i].staged || staged;
+                status = moves && apply_names(root, &lists[i], paths[i], &(Learned){ 0 }) != 0u ? 2 : 0;
+            }
         }
     }
     return status;

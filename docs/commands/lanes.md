@@ -21,7 +21,8 @@ requirements. [Command index](README.md).
 `./build/compiler test-lanes` runs the tests of these three modules, and those of
 `build/compiler` itself (`tests/app/main.c`: the state that its units share, its
 start page, and unwinding). It takes the names of tests, `--list`, `--seed N` and
-`--rounds N`. `module-tests` builds each module's tests as a program of their own,
+`--rounds N`. A test that crashes costs that test alone, since they run in a
+process of their own; `--here` keeps them in this one, for a debugger. `module-tests` builds each module's tests as a program of their own,
 linked with nothing but what the module may use
 ([how](../modules.md#their-tests)):
 

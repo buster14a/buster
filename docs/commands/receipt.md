@@ -1,8 +1,7 @@
 # receipt
 
 Whether everything that a change which only moves code has to show was shown, for one base and one tree, and with a good
-result. [The design](../structure.md#the-move) says what that is. It holds for each change of `restructure.map`, so for Mod
-2, 4, 5 and 8.
+result. [The design](../structure.md#the-move) says what that is. Mod 2, 4, 5 and 8 need it.
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md). [Command index](README.md).
 
@@ -11,13 +10,15 @@ Run commands from the repository root. Follow the [shared agent rules](../../AGE
 ```sh
 clang -O2 -o build/receipt src/buster/tools/ci/receipt.c
 build/receipt make RECORD BASE RENAMED names.patch HEAD       # writes RECORD/receipt.txt for its *.report files
+build/receipt make RECORD BASE HEAD                           # the same for a change that renames no program
 build/receipt check RECORD --base-commit COMMIT --base-tree TREE --tree TREE
 ```
 
 - **A record** is a directory of `buster-performance/docs/measurements/`, with a report from each command
   [below](#the-reports). `make` hashes them and names the revisions.
 - **BASE** is the commit of `main` that the candidate starts from. **RENAMED** is the same commit with `names.patch`, the
-  few lines of shipped files that hold a program's name, and nothing else.
+  few lines of shipped files that hold a program's name, and nothing else. Mod 4 renames no program, so there is no such
+  commit: the receipt says `renamed nothing`, and the machine code is compared with BASE itself.
 - **HEAD** is the candidate. Its tree counts and not its commit, since the commit's message names the receipt.
 - **Then the candidate's last commit gets three lines,** and is pushed:
 
@@ -31,6 +32,23 @@ Measured-Receipt: COMMIT-OF-BUSTER-PERFORMANCE docs/measurements/RECORD
 `buster-performance` or that `check` refuses. The job that qualifies the candidate then holds its steps to the inventory
 ([below](#the-queues-part)). If `main` moves first, both parents are made anew and everything is shown again.
 
+## When it's needed
+
+`receipt need COMMIT` says whether the working tree needs one against the commit that it starts from, and why. Both jobs of
+the queue ask the same function (`src/buster/tools/ci/moves.h`), and so does [`queue-facts`](ci.md#collecting-the-facts).
+All of them ask about `main` as it is and what merging your branch into it gives, since `main` can have other names by now
+than the commit that your branch started from:
+
+| The change | A receipt |
+| --- | --- |
+| `restructure.map` | Needed |
+| A list of names, `restructure*.names`, comes into force: it is new without the line `staged`, or loses that line | Needed, even if nothing else changes |
+| A list in force changes, or goes, also out of force | Needed, but for the next two rows |
+| Only its comments and empty lines | Not needed |
+| It only says where more names go, and no source of the base has a word that fits one | Not needed. `restructure check` asks for such a line whenever a file that a move has divided gets a new kind of definition |
+| A list that isn't in force: new, changed or deleted | Not needed |
+| A list can't be read, in the base or in the candidate, or has other characters in its name than letters, digits, `.`, `_` and `-` | Needed |
+
 ## What has to be there
 
 The list is the tool's own, from its tables, the corpora's one definition, the hot functions of each program and the
@@ -40,12 +58,12 @@ inventory, no C++ fixture, no hot function and no corpus. So the list can't shri
 | Evidence | Each exactly once | Compared with |
 | --- | --- | --- |
 | `move` | Nothing is left to move, and a second run changes nothing | |
-| `code` | The machine code of five programs | the *renamed* parent |
+| `code` | The machine code of five programs | the *renamed* parent, or the unchanged one if there is none |
 | `hot` | Each hot function of each program, with its address in both | the *unchanged* parent |
 | `objects` | Eight corpora at `-O0` and at `-O2`, with as many units as they have | the unchanged parent |
 | `linked` | Ten inputs, linked by `buster-ld`, by `buster-ldc` that has only the daemon, and by its fallback | the unchanged parent |
 | `cxx` | Tokens and declarations of each C++ fixture, and what is said of those that are refused | the unchanged parent |
-| `times` | Two clean builds and four edits | the unchanged parent |
+| `times` | Two clean builds and five edits | the unchanged parent |
 | `speed` | The full comparison of a program, if one of its hot functions isn't shown to stay where it is | the unchanged parent |
 | `test` | Each check that is run by hand and that no timing shows | |
 
@@ -111,7 +129,7 @@ and compares it with [the inventory](ci.md#the-inventory). Each entry has one ca
 - **An entry without a category is refused.** A new way to run a check needs a line in the table `ways`, unless its workflow
   is one that the queue never starts.
 - **`ci/qualification`, `ci/coverage` and `ci/receipt`** are the job that asks. Its success can't be asked for while it runs.
-- **Every candidate gets the list.** Only one that changes `restructure.map` is refused by it.
+- **Every candidate gets the list.** Only one that [needs a receipt](#when-its-needed) is refused by it.
 
 ## Tests
 
