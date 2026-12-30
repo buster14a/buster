@@ -643,42 +643,59 @@ static void check_ownership(void)
     pass("each of %u files of code has one owner, and none of %u files includes another's code", code, files);
 }
 
-// The sources whose objects' depfiles name the file `file`, by Ninja's record of the Release build, sorted, each once and followed by a space. The record names an
-// output from the tree and by its whole path. Those that build/compiler and buster-ld need are all of them but for the forms that the build doesn't use, which
-// leave no record.
+// What each source of the build reads, as the compiler says it (-MM), which knows nothing of the build's own records.
+typedef struct SourceFiles SourceFiles;
+struct SourceFiles
+{
+    const char* source;
+    char* files; // " src/buster/app/main.c src/buster/base.h ... "
+};
+static SourceFiles source_files[512];
+static uint32_t source_file_count;
+
+static void read_source_files(void)
+{
+    char* print_sources[] = { "./build.sh", "print-sources", 0 };
+    char* print_flags[] = { "./build.sh", "print-compile-flags", "--config", "Release", 0 };
+    Text sources = capture(print_sources);
+    Text flags = capture(print_flags);
+    char* argv[128] = { "clang" };
+    uint32_t count = 1;
+    for (char* flag = flags.data; flag < flags.data + flags.length && count < 120; flag += strlen(flag) + 1)
+    {
+        argv[count] = flag;
+        count += 1;
+    }
+    argv[count] = "-MM";
+    source_file_count = 0;
+    for (char* source = sources.data; source < sources.data + sources.length && source_file_count < 512; source += strlen(source) + 1)
+    {
+        argv[count + 1] = source;
+        argv[count + 2] = 0;
+        Text text = capture(argv);
+        for (size_t i = 0; i < text.length; i += 1)
+        {
+            text.data[i] = text.data[i] == '\n' || text.data[i] == '\\' ? ' ' : text.data[i];
+        }
+        source_files[source_file_count] = (SourceFiles){ .source = source, .files = text.data };
+        source_file_count += 1;
+    }
+}
+
+// The sources that the Release build compiles and that read the file `file`, without `src/`, sorted and each followed by a space. buster-ld is one file there, so
+// its entry has no object of its own.
 static void dependents(const char* file, char* names, size_t size)
 {
-    char* argv[] = { "ninja", "-C", tree, "-f", "build-Release.ninja", "-t", "deps", 0 };
-    Text deps = capture(argv);
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/%s", root, file);
-    char* found[BUSTER_REGRESSION_ENTRIES];
+    char wanted[PATH_MAX];
+    snprintf(wanted, sizeof(wanted), " %s ", file);
+    const char* found[BUSTER_REGRESSION_ENTRIES];
     uint32_t count = 0;
-    char* object = 0;
-    static const char objects[] = "Release/objects/";
-    for (char* line = strtok(deps.data, "\n"); line != 0; line = strtok(0, "\n"))
+    for (uint32_t i = 0; i < source_file_count; i += 1)
     {
-        char* marker = strstr(line, ": #deps ");
-        while (*line == ' ')
+        if (strstr(source_files[i].files, wanted) != 0 && strcmp(source_files[i].source, "src/buster/app/ld.c") != 0)
         {
-            line += 1;
-        }
-        if (marker != 0)
-        {
-            *marker = 0;
-            const size_t length = strlen(line);
-            object = strncmp(line, objects, sizeof(objects) - 1) == 0 && length > 2 && strcmp(line + length - 2, ".o") == 0 ? line + sizeof(objects) - 1 : 0;
-            if (object != 0)
-            {
-                line[length - 2] = 0;
-            }
-        }
-        else if (object != 0 && strcmp(line, path) == 0 && count < BUSTER_REGRESSION_ENTRIES)
-        {
-            found[count] = object;
+            found[count] = source_files[i].source + strlen("src/");
             count += 1;
-            // Once for an object, however many ways it includes the file.
-            object = 0;
         }
     }
     qsort(found, count, sizeof(found[0]), compare_names);
@@ -688,7 +705,6 @@ static void dependents(const char* file, char* names, size_t size)
         strncat(names, found[i], size - strlen(names) - 2);
         strcat(names, " ");
     }
-    free(deps.data);
 }
 
 // The sources that Ninja's plan for the Release executables compiles, as dependents gives them, and whether it plans anything.
@@ -1122,6 +1138,7 @@ static void check_incremental(void)
         { "src/tests/linker/resolve.c", "tests/linker/resolve.c " },
         { "src/tests/linker/write_symbols.c", "tests/linker/write_symbols.c " },
     };
+    read_source_files();
     for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
     {
         const char* source = files[i].source;
@@ -1130,7 +1147,7 @@ static void check_incremental(void)
         dependents(source, expected, sizeof(expected));
         if (expected[0] == 0)
         {
-            fail("no object depends on %s", source);
+            fail("no source of the build reads %s", source);
         }
         if (files[i].owners != 0 && strcmp(expected, files[i].owners) != 0)
         {
