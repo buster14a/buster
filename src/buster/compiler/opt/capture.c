@@ -1237,7 +1237,7 @@ static void wf_opt_begin_unit_cold(WfEngine* eng)
                 s->tok_huge = true;
             }
             // Cache `_Atomic` identifier ID once per unit (zero change to -O0 wf_keywords[]).
-            opt->id_atomic = wf_intern_str_cold(eng, (const uint8_t*)"_Atomic", 7u);
+            opt->id_atomic = wf_intern_one(eng, (const uint8_t*)"_Atomic", 7u, NULL);
             // Pre-intern unqualified primitive types (1..21) once per unit for O(1) lookup without hashing.
             for (uint32_t k = WF_OPT_TY_VOID; k <= WF_OPT_TY_COMPLEX_LDOUBLE; k += 1u)
             {

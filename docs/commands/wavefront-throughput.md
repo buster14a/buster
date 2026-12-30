@@ -293,6 +293,61 @@ compiled them all.
   base's, and the same binary without the scan read the same.
 - **Fixture:** `src/samples/compiler/values/unity.c` ([the code fixtures](wavefront-fixtures-code.md)).
 
+## Names get their numbers 64 at a time
+
+Each name in the text becomes an identifier's number and a kind: a plain name, a keyword or a macro. That is `compiler/intern.c`, and it took 8 to 19%
+of the modelled cycles of a single file. Which name comes next can't be predicted, so no branch depends on it but on the rare ways, and since a
+table's line that no cache has costs more than everything else, many look-ups are under way at once.
+
+`wf_intern_tile` takes the tokens in blocks. `wf_intern_block_scan` queues them by the length of their names, and each length has a table:
+
+| length | table | looked up by | found or made by |
+| --- | --- | --- | --- |
+| 1 to 8 bytes | `t1s_sets`: four keys and four entries in a line | `wf_intern_t1s_batch` | `wf_intern_short_misses` |
+| 9 to 24 | `t1_sets`: two names with their entries in a line | `wf_intern_t1m_batch` | `wf_intern_medium_misses` |
+| 25 to 56 | `t1_long`: one name in a line, the last that went there; behind it `l2_idents` | `wf_intern_batch_t1l` | `wf_intern_l2` |
+| more | `l2_idents`: eight hashes and eight numbers with their lengths in a line | - | `wf_intern_l2` |
+
+- **The look-ups** hash 64 names, or as many long ones, before the first of them is looked up. A short or medium name that isn't in its home set
+  leaves its token with kind 0 and its place in the text. `wf_intern_missed` collects these tokens afterwards, so that kind 0 means nothing else in
+  between.
+- **A missed name** is found or made on one path. The next identifier is written in any case and counted only if the name is new. A full home set, a
+  macro with a `__LINE__`, a `#define` that waits and a table that has to grow each have a way of their own (`wf_intern_short_far`,
+  `wf_intern_miss_slow`).
+- **Single names** (`wf_intern_one`) take the same steps. The block functions and these have to agree on what stands in a set, so a change to one is a
+  change to both.
+- **Predefined names** have fixed numbers. A small process doesn't put them into its tables: `wf_baked_candidate` says by a perfect hash which one
+  alone a name can be, and two dense tables have their entries. All of that is in `predefs.h`, which `buster-wf --dump-baked-predefs` makes.
+
+What a change here has to keep:
+
+- **A new keyword, or a word with a kind of its own,** gets its kind in `wf_ident_kinds`, for GNU modes and for ISO C17. One that isn't a C keyword
+  gets a fixed number, too: it goes to the end of `wf_pp_seed_words_cold`, and `BUSTER_WF_WORD_COUNT` counts it. Then no look-up has to ask for it.
+  `BUSTER_WF_FIRST_WORD_ID` is the number behind the other predefined names, so it moves with each of those that is added. The build or the generator
+  stops if it is wrong, and `wf_test_baked_names` looks every one up.
+- **Whoever makes an identifier** notes its name in the filter of all names met (`wf_note_named`). Otherwise a later `#define` of the name could wait
+  for its first use, which was before.
+- **Whoever fills the first place of a set** notes the set (`wf_note_t1s_set`, `wf_note_l2_set`). A batch that gives up its identifiers clears only
+  the sets of that list, and a name that stays behind is another name in a later file. The list of short names' sets holds 2,047, that of long names
+  4,095. Behind that it counts as full, and the whole table is cleared. A process that compiles one file has a full list from the start, and must not
+  touch its page.
+- **A new table** needs a rule for the reset (a list like these, or a generation in the entry as `t1_sets` has it), its full size before `--wf-pipe`
+  starts its threads, and an owner there: the front end's thread has the tables of names, and the lowering asks for a name only through
+  `wf_lower_name_cold`.
+- **A small process pays for pages, not for instructions.** Each page that it touches for the first time costs some 2,400 cycles. The queues stand
+  close together for that (`WfQueue`), with blocks of 512 tokens instead of 2,048.
+- **Counts mislead here.** A version with fewer instructions and mispredictions was 1.5 to 7% slower in a container, since it touched one more line
+  for each new name and hashed and looked up in turn.
+
+**A macro whose name is odd.** While a word like `__float128` or `typeof` is a macro, its entry has the kind of a macro. `#undef` gives it its own
+kind back (`wf_kw_kind_for_eng`), and in a batch, whose identifiers outlive their macros, the look-up takes the kind of the moment
+(`wf_batch_tag_macro_kind`). A macro that needs the line of its use, as its text has a `__LINE__`, is marked in the key or the generation of its
+entry. So the look-ups of a block never find it, and it comes to `wf_tile_record_dyn_line_cold` through the misses each time.
+
+On the 9700X this was 1.4% faster than the look-ups one by one before it (geometric mean of eleven rows; lnk 2.2%, musl with one process a file 2.1%),
+and in the counts names cost 24 to 28% less on single files. `wf_test_noted_name_sets` and the batch group `words` have what went wrong on the way:
+sets that no list had, and words that a file before had as macros.
+
 ## Header declarations are read by the phrase in front of their name (#5928)
 
 Headers mix keyword and named types, pointers, attributes and parentheses in no order a branch predictor knows, and

@@ -1760,7 +1760,7 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_intern_cstr_undef_sym_cold(WfEngine* eng, const char* name)
 {
     const uint32_t len = (uint32_t)strlen(name);
-    const uint32_t id = wf_intern_one(eng, (const uint8_t*)name, len, NULL);
+    const uint32_t id = wf_lower_name_cold(eng, (const uint8_t*)name, len);
     uint32_t sym_idx = eng->ident_sym_idx[id];
     if (sym_idx == 0u)
     {
@@ -3665,7 +3665,7 @@ static uint32_t wf_attr_str_arg_cold(WfEngine* eng, uint32_t pos, uint32_t limit
         const uint32_t tlen = wf_unescape_adj_str_cold(eng, &sp, limit, tbuf, sizeof(tbuf) - 1u);
         if (tlen > 0u)
         {
-            result = wf_intern_str_cold(eng, tbuf, tlen);
+            result = wf_lower_name_cold(eng, tbuf, tlen);
         }
     }
     return result;
