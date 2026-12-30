@@ -5329,6 +5329,12 @@ static __attribute__((noinline)) void wf_intern_tile_batch_mac_cold(WfEngine* en
 BUSTER_WF_HOT_FE
 static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
 {
+#if BUSTER_WF_CHECK_TABLES
+    if (eng->tile->work == &eng->tile_queues && eng->mop_count != 0u)
+    {
+        abort(); // code still waits where the queues are
+    }
+#endif
     if (BUSTER_UNLIKELY(eng->batch_ident_persist && eng->has_macros))
     {
         wf_intern_tile_batch_mac_cold(eng, start_count);
@@ -5337,6 +5343,9 @@ static void wf_intern_tile(WfEngine* eng, uint32_t start_count)
     {
         wf_intern_blocks(eng, start_count, false);
     }
+#if BUSTER_WF_CHECK_TABLES
+    memset(eng->tile->work, 0xa5, sizeof(WfTileWork)); // the micro-ops or the masks of the structure have this memory next
+#endif
 }
 
 // The library's functions that have a builtin's name, too: __builtin_NAME (#6555). A use of one declares it.

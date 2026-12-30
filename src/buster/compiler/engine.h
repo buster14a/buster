@@ -4934,7 +4934,7 @@ struct WfEngine
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
-    // The data of raw tokens (tile->buf1_data) is dead before the lowering can come to a constant expression.
+    // The data of raw tokens (tile->buf1_data) is dead before the lowering can come to a constant expression. Nothing else may be kept there.
     union
     {
         _Alignas(16) uint8_t const_stack[BUSTER_WF_CONST_POOL * BUSTER_WF_CONST_BYTES];

@@ -933,6 +933,8 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     off = wf_opt_align_up(off + (size_t)opt->pending_decl_cap * sizeof(WfOptPendingDecl), 4096u);
     const size_t off_fkinds = off;
     off = wf_opt_align_up(off + (size_t)BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD, 4096u);
+    const size_t off_fdatas = off;
+    off = wf_opt_align_up(off + ((size_t)BUSTER_WF_TILE_MAX + BUSTER_WF_TILE_PAD) * sizeof(uint32_t), 4096u);
 
     const size_t huge = (size_t)(UINT64_C(2) << 20);
     const size_t raw_sz = off + huge;
@@ -974,6 +976,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
         opt->pending_decl_head = (uint32_t*)(base + off_phead);
         opt->pending_decls = (WfOptPendingDecl*)(base + off_pdecls);
         opt->fn_kinds = (uint8_t*)(base + off_fkinds);
+        opt->fn_datas = (uint32_t*)(base + off_fdatas);
         opt->pending_decl_count = 1u;
         opt->pending_decl_active = 0u;
         opt->struct_meta = (WfOptStructMeta*)(base + off_smeta);
@@ -1896,11 +1899,12 @@ static void wf_opt_materialize_ident_cold(WfEngine* eng, uint32_t id);
 static void wf_opt_materialize_deps_in_range(
     WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t lo, uint32_t hi, bool all_idents);
 
-// Whether a function's kept tokens are put together in opt->fn_kinds and the tile's second data buffer, not at KINDS: declarations that wait
-// have theirs there still. The tile's second buffer of kinds has the depths of parentheses by then.
+// Whether a function's kept tokens are put together in opt->fn_kinds and fn_datas, not at KINDS: declarations that wait have theirs there still.
+// The tile's second buffers are no place for them: that of kinds has the depths of parentheses by then, and that of data can be the memory where the
+// constants in these very tokens are evaluated (WfEngine.const_stack).
 static inline bool wf_opt_puts_apart(const WfEngine* eng, const uint8_t* kinds)
 {
-    return eng->opt != NULL && eng->opt->pending_decl_active != 0u && kinds == eng->main_tile->kind_buf0 && eng->tile->buf1_data != NULL;
+    return eng->opt != NULL && eng->opt->pending_decl_active != 0u && kinds == eng->main_tile->kind_buf0;
 }
 
 static inline void wf_opt_ensure_ident_meta(WfEngine* eng, uint32_t id)
@@ -5899,7 +5903,7 @@ static void wf_opt_finish_unit_cold(WfEngine* eng)
         // The tokens of declarations that wait stay as they are in the tile (#6546), so functions are put together elsewhere.
         const bool apart = wf_opt_puts_apart(eng, saved_kind);
         uint8_t* const own_kind = apart ? opt->fn_kinds : saved_kind;
-        uint32_t* const own_data = apart ? tile->buf1_data : saved_data;
+        uint32_t* const own_data = apart ? opt->fn_datas : saved_data;
 
         // Pass 1..3: Emit fallback functions unless capture_only is requested by an optimizing IR builder.
         if (!opt->cfg.capture_only)
