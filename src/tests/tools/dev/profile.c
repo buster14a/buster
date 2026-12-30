@@ -26,9 +26,10 @@
 //     file of three traces, its functions by how many of them ran each (one that a trace ran twice counted once), alone
 //     and after a file that ran one of them first;
 //   - start-trace: this executable's own test-zstd traced twice into one file, each trace the same addresses, every
-//     one once, main's among them, with the command's status; a path that isn't there; and symbols read from bytes that
-//     are no executable, one with a function outside its instructions, and one with an alias (a build without a
-//     sanitizer: LeakSanitizer stops its own process with ptrace, which a traced one refuses);
+//     one once, main's among them, with the command's status; a path that isn't there; symbols read from bytes that
+//     are no executable, one with a function outside its instructions, and one with an alias; and the mismatch report
+//     that names functions reached by only one trace and the first differing index (a build without a sanitizer:
+//     LeakSanitizer stops its own process with ptrace, which a traced one refuses);
 //   - branch-misses: records with M, P and neither, a field that isn't one and one of a branch at 0, with the load bias
 //     and the disassembly's instructions, and an address the disassembly doesn't have; then 10,000 branches, which grow
 //     the table, without a disassembly;
@@ -1386,10 +1387,16 @@ static void profile_test_trace_symbols(ProfileTest* test)
 
 // The most functions the traced test-zstd may run.
 #define BUSTER_PROFILE_TEST_TRACE_ADDRESSES 65536
+// The most traces profile_test_trace_read records start offsets for.
+#define BUSTER_PROFILE_TEST_TRACE_STARTS 8
+// The most exclusive functions printed per trace in a start-trace mismatch report.
+#define BUSTER_PROFILE_TEST_DIFF_LIMIT 32
 
-// The addresses of start-trace's `text`, its traces' lines but `trace`, into `addresses` (at most `capacity`), and how
-// many traces it has. False if a line is neither or an address is there twice in one trace.
-static bool profile_test_trace_read(String8 text, uint64_t* addresses, uint64_t capacity, uint64_t* count, uint64_t* traces)
+// The addresses of start-trace's `text`, its traces' lines but `trace`, into `addresses` (at most `capacity`), each
+// trace's first index into `starts` (at most `max_traces`), and how many addresses and traces it has. False if a line
+// is neither or an address is there twice in one trace.
+static bool profile_test_trace_read(
+    String8 text, uint64_t* addresses, uint64_t capacity, uint64_t* starts, uint64_t max_traces, uint64_t* count, uint64_t* traces)
 {
     bool result = true;
     uint64_t position = 0;
@@ -1403,6 +1410,10 @@ static bool profile_test_trace_read(String8 text, uint64_t* addresses, uint64_t 
         uint64_t address = 0;
         if (profile_equal(line, profile_string(BUSTER_PROFILE_START_TRACE)))
         {
+            if (*traces < max_traces)
+            {
+                starts[*traces] = *count;
+            }
             *traces += 1;
             first = *count;
         }
@@ -1461,12 +1472,254 @@ static uint64_t profile_test_function_address(String8 image, const char* name)
     return result;
 }
 
+// The name in `image`, an ELF64 file's bytes, of a defined function symbol at `address`, preferring a sized global
+// symbol over a weak one and a weak one over a local alias when more than one shares the address; `(unknown)` if none
+// does.
+static String8 profile_test_function_name(String8 image, uint64_t address)
+{
+    String8 result = profile_test_string("(unknown)");
+    uint32_t best_rank = 0;
+    Elf64_Ehdr header = { 0 };
+    bool valid = image.length >= sizeof(header);
+    if (valid)
+    {
+        memcpy(&header, image.pointer, sizeof(header));
+    }
+    valid = valid && memcmp(header.e_ident, ELFMAG, SELFMAG) == 0 && header.e_ident[EI_CLASS] == ELFCLASS64 && header.e_ident[EI_DATA] == ELFDATA2LSB &&
+            header.e_shentsize == sizeof(Elf64_Shdr) && header.e_shoff <= image.length && (uint64_t)header.e_shnum * sizeof(Elf64_Shdr) <= image.length - header.e_shoff;
+    for (uint32_t i = 0; valid && i < header.e_shnum; i += 1)
+    {
+        Elf64_Shdr table;
+        Elf64_Shdr strings = { 0 };
+        memcpy(&table, image.pointer + header.e_shoff + (uint64_t)i * sizeof(table), sizeof(table));
+        const bool symbols = table.sh_type == SHT_SYMTAB && table.sh_entsize == sizeof(Elf64_Sym) && table.sh_link < header.e_shnum && table.sh_offset <= image.length &&
+                             table.sh_size <= image.length - table.sh_offset;
+        if (symbols)
+        {
+            memcpy(&strings, image.pointer + header.e_shoff + (uint64_t)table.sh_link * sizeof(strings), sizeof(strings));
+        }
+        const bool named = symbols && strings.sh_offset <= image.length && strings.sh_size <= image.length - strings.sh_offset;
+        for (uint64_t s = 0; named && s < table.sh_size / sizeof(Elf64_Sym); s += 1)
+        {
+            Elf64_Sym symbol;
+            memcpy(&symbol, image.pointer + table.sh_offset + s * sizeof(symbol), sizeof(symbol));
+            const uint64_t room = symbol.st_name < strings.sh_size ? strings.sh_size - symbol.st_name : 0;
+            char* text = room != 0 ? image.pointer + strings.sh_offset + symbol.st_name : 0;
+            const char* end = text != 0 ? memchr(text, '\0', room) : 0;
+            const bool match = ELF64_ST_TYPE(symbol.st_info) == STT_FUNC && symbol.st_shndx != SHN_UNDEF && symbol.st_value == address && end != 0 && end > text;
+            const uint32_t bind = ELF64_ST_BIND(symbol.st_info);
+            const uint32_t rank = (symbol.st_size != 0 ? 4u : 0u) + (bind == STB_GLOBAL ? 3u : bind == STB_WEAK ? 2u : 1u);
+            if (match && rank > best_rank)
+            {
+                result = (String8){ .pointer = text, .length = (uint64_t)(end - text) };
+                best_rank = rank;
+            }
+        }
+    }
+    return result;
+}
+
+static bool profile_test_trace_contains(const uint64_t* addresses, uint64_t count, uint64_t address)
+{
+    bool found = false;
+    for (uint64_t i = 0; !found && i < count; i += 1)
+    {
+        found = addresses[i] == address;
+    }
+    return found;
+}
+
+// Writes where two start-traces differ into `report`, naming each function reached by only one trace (from `image`'s
+// symbol table) and the first index at which the two traces disagree.
+static void profile_test_trace_diff(
+    ProfileReport* report, String8 image, const uint64_t* first, uint64_t first_count, const uint64_t* second, uint64_t second_count)
+{
+    profile_print(report, "    trace 1 has %llu functions, trace 2 has %llu functions\n", (unsigned long long)first_count, (unsigned long long)second_count);
+    uint64_t extra_first = 0;
+    for (uint64_t i = 0; i < first_count; i += 1)
+    {
+        if (!profile_test_trace_contains(second, second_count, first[i]))
+        {
+            if (extra_first < BUSTER_PROFILE_TEST_DIFF_LIMIT)
+            {
+                const String8 name = profile_test_function_name(image, first[i]);
+                profile_print(report, "    only in trace 1 [%llu]: 0x%llx %.*s\n", (unsigned long long)i, (unsigned long long)first[i], (int)name.length, name.pointer);
+            }
+            extra_first += 1;
+        }
+    }
+    if (extra_first > BUSTER_PROFILE_TEST_DIFF_LIMIT)
+    {
+        profile_print(report, "    ... and %llu more only in trace 1\n", (unsigned long long)(extra_first - BUSTER_PROFILE_TEST_DIFF_LIMIT));
+    }
+    uint64_t extra_second = 0;
+    for (uint64_t i = 0; i < second_count; i += 1)
+    {
+        if (!profile_test_trace_contains(first, first_count, second[i]))
+        {
+            if (extra_second < BUSTER_PROFILE_TEST_DIFF_LIMIT)
+            {
+                const String8 name = profile_test_function_name(image, second[i]);
+                profile_print(report, "    only in trace 2 [%llu]: 0x%llx %.*s\n", (unsigned long long)i, (unsigned long long)second[i], (int)name.length, name.pointer);
+            }
+            extra_second += 1;
+        }
+    }
+    if (extra_second > BUSTER_PROFILE_TEST_DIFF_LIMIT)
+    {
+        profile_print(report, "    ... and %llu more only in trace 2\n", (unsigned long long)(extra_second - BUSTER_PROFILE_TEST_DIFF_LIMIT));
+    }
+    const uint64_t shared = first_count < second_count ? first_count : second_count;
+    uint64_t at = 0;
+    while (at < shared && first[at] == second[at])
+    {
+        at += 1;
+    }
+    if (at < shared)
+    {
+        const String8 a = profile_test_function_name(image, first[at]);
+        const String8 b = profile_test_function_name(image, second[at]);
+        profile_print(report, "    first difference at [%llu]: trace 1 has 0x%llx %.*s, trace 2 has 0x%llx %.*s\n",
+                      (unsigned long long)at, (unsigned long long)first[at], (int)a.length, a.pointer,
+                      (unsigned long long)second[at], (int)b.length, b.pointer);
+    }
+}
+
+// An in-memory ELF64 executable with a symbol table and string table, for testing start-trace mismatch reports (#6680).
+typedef struct ProfileTestNamedImage ProfileTestNamedImage;
+struct ProfileTestNamedImage
+{
+    Elf64_Ehdr header;
+    Elf64_Shdr sections[4];
+    Elf64_Sym symbols[5];
+    char strings[40];
+};
+
+static void profile_test_trace_diff_cases(ProfileTest* test)
+{
+    const ProfileTestNamedImage elf = {
+        .header = {
+            .e_ident = { ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3, ELFCLASS64, ELFDATA2LSB, EV_CURRENT },
+            .e_type = ET_EXEC,
+            .e_machine = EM_X86_64,
+            .e_entry = 0x1000,
+            .e_shoff = offsetof(ProfileTestNamedImage, sections),
+            .e_shentsize = sizeof(Elf64_Shdr),
+            .e_shnum = 4,
+        },
+        .sections = {
+            { 0 },
+            {
+                .sh_type = SHT_PROGBITS,
+                .sh_flags = SHF_ALLOC | SHF_EXECINSTR,
+            },
+            {
+                .sh_type = SHT_SYMTAB,
+                .sh_link = 3,
+                .sh_offset = offsetof(ProfileTestNamedImage, symbols),
+                .sh_size = sizeof(elf.symbols),
+                .sh_entsize = sizeof(Elf64_Sym),
+            },
+            {
+                .sh_type = SHT_STRTAB,
+                .sh_offset = offsetof(ProfileTestNamedImage, strings),
+                .sh_size = sizeof(elf.strings),
+            },
+        },
+        .symbols = {
+            {
+                .st_name = 1,
+                .st_info = ELF64_ST_INFO(STB_LOCAL, STT_FUNC),
+                .st_shndx = 1,
+                .st_value = 0x1000,
+                .st_size = 8,
+            },
+            {
+                .st_name = 13,
+                .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC),
+                .st_shndx = 1,
+                .st_value = 0x1000,
+                .st_size = 8,
+            },
+            {
+                .st_name = 19,
+                .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC),
+                .st_shndx = 1,
+                .st_value = 0x1010,
+                .st_size = 8,
+            },
+            {
+                .st_name = 24,
+                .st_info = ELF64_ST_INFO(STB_WEAK, STT_FUNC),
+                .st_shndx = 1,
+                .st_value = 0x1020,
+                .st_size = 8,
+            },
+            {
+                .st_name = 30,
+                .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC),
+                .st_shndx = 1,
+                .st_value = 0x1030,
+                .st_size = 8,
+            },
+        },
+        .strings = "\0alpha_local\0alpha\0beta\0gamma\0delta\0",
+    };
+    const String8 image = { .pointer = (char*)&elf, .length = sizeof(elf) };
+    uint64_t addresses[16];
+    uint64_t starts[BUSTER_PROFILE_TEST_TRACE_STARTS] = { 0 };
+    uint64_t count = 0;
+    uint64_t traces = 0;
+
+    // Unequal lengths with functions exclusive to each trace, global preferred over local alias, and an unknown address.
+    const String8 diff_text = profile_test_string("trace\n0x1000\n0x1020\n0x1030\ntrace\n0x1000\n0x1010\n0x1030\n0x1040\n");
+    const bool diff_ok = profile_test_trace_read(diff_text, addresses, 16, starts, BUSTER_PROFILE_TEST_TRACE_STARTS, &count, &traces) &&
+                         traces == 2 && starts[0] == 0 && starts[1] == 3 && count == 7;
+    if (diff_ok)
+    {
+        profile_test_trace_diff(&test->report, image, addresses + starts[0], starts[1] - starts[0], addresses + starts[1], count - starts[1]);
+    }
+    profile_test_check(test, "start-trace mismatch names exclusive functions", diff_ok, true, profile_report_text(&test->report),
+                       "    trace 1 has 3 functions, trace 2 has 4 functions\n"
+                       "    only in trace 1 [1]: 0x1020 gamma\n"
+                       "    only in trace 2 [1]: 0x1010 beta\n"
+                       "    only in trace 2 [3]: 0x1040 (unknown)\n"
+                       "    first difference at [1]: trace 1 has 0x1020 gamma, trace 2 has 0x1010 beta\n");
+
+    // Same set of functions in a different order.
+    const String8 order_text = profile_test_string("trace\n0x1000\n0x1010\n0x1020\ntrace\n0x1000\n0x1020\n0x1010\n");
+    const bool order_ok = profile_test_trace_read(order_text, addresses, 16, starts, BUSTER_PROFILE_TEST_TRACE_STARTS, &count, &traces) &&
+                          traces == 2 && starts[0] == 0 && starts[1] == 3 && count == 6;
+    if (order_ok)
+    {
+        profile_test_trace_diff(&test->report, image, addresses + starts[0], starts[1] - starts[0], addresses + starts[1], count - starts[1]);
+    }
+    profile_test_check(test, "start-trace mismatch names first order difference", order_ok, true, profile_report_text(&test->report),
+                       "    trace 1 has 3 functions, trace 2 has 3 functions\n"
+                       "    first difference at [1]: trace 1 has 0x1010 beta, trace 2 has 0x1020 gamma\n");
+
+    // Strict prefix with an extra function at the end, and a truncated ELF image falling back to (unknown).
+    const String8 tail_text = profile_test_string("trace\n0x1000\n0x1010\ntrace\n0x1000\n0x1010\n0x1020\n");
+    const bool tail_ok = profile_test_trace_read(tail_text, addresses, 16, starts, BUSTER_PROFILE_TEST_TRACE_STARTS, &count, &traces) &&
+                         traces == 2 && starts[0] == 0 && starts[1] == 2 && count == 5;
+    if (tail_ok)
+    {
+        const String8 truncated = { .pointer = image.pointer, .length = sizeof(Elf64_Ehdr) };
+        profile_test_trace_diff(&test->report, truncated, addresses + starts[0], starts[1] - starts[0], addresses + starts[1], count - starts[1]);
+    }
+    profile_test_check(test, "start-trace mismatch on prefix and truncated image", tail_ok, true, profile_report_text(&test->report),
+                       "    trace 1 has 2 functions, trace 2 has 3 functions\n"
+                       "    only in trace 2 [2]: 0x1020 (unknown)\n");
+}
+
 // start-trace of this executable's own test-zstd, a short command that succeeds, twice into one file: each trace must
 // hold the same addresses in the same order, each once, main's among them, and the command's status is the trace's. The
-// command is deterministic: it makes no file (mkdtemp's random name calls getrandom in some runs only), and it runs
-// without its exit helper, a second task whose first function would land anywhere among the first's last ones, or
-// nowhere. Then a path that isn't there. A sanitizer's build leaves the live trace out: LeakSanitizer stops its own
-// process with ptrace as it exits, which a process that is already traced refuses.
+// command is deterministic: it makes no file (mkdtemp's random name calls getrandom in some runs only), runs without
+// its exit helper (a second task whose first function would land anywhere among the first's last ones, or nowhere), and
+// fixes BUSTER_HUGE_PAGES=0 (on bare metal, arena_page_policy otherwise reads /proc/loadavg and conditionally calls
+// sysconf and arena_medium_offered as host load changes between runs, #6680). Then a path that isn't there. A
+// sanitizer's build leaves the live trace out: LeakSanitizer stops its own process with ptrace as it exits, which a
+// process that is already traced refuses.
 static void profile_test_start_trace(ProfileTest* test)
 {
     const char* temporary = oracle_temporary_directory();
@@ -1480,11 +1733,17 @@ static void profile_test_start_trace(ProfileTest* test)
     {
         char* trace[] = { "/proc/self/exe", "start-trace", path, "/proc/self/exe", "test-zstd", 0 };
         const char* helper = getenv("BUSTER_EXIT_HELPER");
+        const char* huge = getenv("BUSTER_HUGE_PAGES");
+        const bool had_helper = helper != 0;
+        const bool had_huge = huge != 0;
         char inherited[64];
-        snprintf(inherited, sizeof(inherited), "%s", helper != 0 ? helper : "");
+        char huge_inherited[64];
+        snprintf(inherited, sizeof(inherited), "%s", had_helper ? helper : "");
+        snprintf(huge_inherited, sizeof(huge_inherited), "%s", had_huge ? huge : "");
         setenv("BUSTER_EXIT_HELPER", "0", 1);
+        setenv("BUSTER_HUGE_PAGES", "0", 1);
         ok = ok && profile_test_command(trace, "/dev/null") && profile_test_command(trace, "/dev/null");
-        if (helper != 0)
+        if (had_helper)
         {
             setenv("BUSTER_EXIT_HELPER", inherited, 1);
         }
@@ -1492,13 +1751,26 @@ static void profile_test_start_trace(ProfileTest* test)
         {
             unsetenv("BUSTER_EXIT_HELPER");
         }
+        if (had_huge)
+        {
+            setenv("BUSTER_HUGE_PAGES", huge_inherited, 1);
+        }
+        else
+        {
+            unsetenv("BUSTER_HUGE_PAGES");
+        }
         const String8 text = ok ? profile_read_file(&test->arena, path) : (String8){ 0 };
         uint64_t* addresses = BUSTER_ARENA_PUSH_ARRAY(&test->arena, uint64_t, BUSTER_PROFILE_TEST_TRACE_ADDRESSES);
+        uint64_t starts[BUSTER_PROFILE_TEST_TRACE_STARTS] = { 0 };
         uint64_t count = 0;
         uint64_t traces = 0;
-        ok = ok && text.pointer != 0 && addresses != 0 && profile_test_trace_read(text, addresses, BUSTER_PROFILE_TEST_TRACE_ADDRESSES, &count, &traces);
-        ok = ok && traces == 2 && count >= 4 && count % 2 == 0 && memcmp(addresses, addresses + count / 2, count / 2 * sizeof(uint64_t)) == 0;
-        // main's address in the file, from its symbols.
+        const bool read_ok = ok && text.pointer != 0 && addresses != 0 &&
+                             profile_test_trace_read(text, addresses, BUSTER_PROFILE_TEST_TRACE_ADDRESSES, starts, BUSTER_PROFILE_TEST_TRACE_STARTS, &count, &traces);
+        const uint64_t first_count = read_ok && traces >= 2 ? starts[1] - starts[0] : 0;
+        const uint64_t second_count = read_ok && traces >= 2 ? (traces > 2 ? starts[2] : count) - starts[1] : 0;
+        const bool same_traces = read_ok && traces == 2 && first_count >= 2 && first_count == second_count &&
+                                 memcmp(addresses + starts[0], addresses + starts[1], first_count * sizeof(uint64_t)) == 0;
+        // main's address in the file, and symbol names if the two traces disagree.
         const int file = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
         struct stat stats;
         const bool sized = file != -1 && fstat(file, &stats) == 0 && stats.st_size > 0;
@@ -1507,22 +1779,44 @@ static void profile_test_start_trace(ProfileTest* test)
         {
             close(file);
         }
-        const uint64_t main_address = mapping != MAP_FAILED ? profile_test_function_address((String8){ .pointer = mapping, .length = (uint64_t)stats.st_size }, "main") : 0;
-        if (mapping != MAP_FAILED)
-        {
-            munmap(mapping, (size_t)stats.st_size);
-        }
+        const String8 image = mapping != MAP_FAILED ? (String8){ .pointer = mapping, .length = (uint64_t)stats.st_size } : (String8){ 0 };
+        const uint64_t main_address = image.pointer != 0 ? profile_test_function_address(image, "main") : 0;
+        const bool named_main = main_address != 0 && profile_equal(profile_test_function_name(image, main_address), profile_test_string("main"));
         bool ran_main = false;
-        for (uint64_t i = 0; ok && i < count / 2; i += 1)
+        for (uint64_t i = 0; same_traces && i < first_count; i += 1)
         {
-            ran_main = ran_main || addresses[i] == main_address;
+            ran_main = ran_main || addresses[starts[0] + i] == main_address;
         }
-        ok = ok && main_address != 0 && ran_main;
+        ok = same_traces && named_main && ran_main;
         test->cases += 1;
         if (!ok)
         {
             test->failures += 1;
             printf("  start-trace of this executable's test-zstd: FAILED (%llu addresses in %llu traces; %s)\n", (unsigned long long)count, (unsigned long long)traces, path);
+            if (read_ok && traces == 2 && !same_traces)
+            {
+                test->report.arena.length = 0;
+                profile_test_trace_diff(&test->report, image, addresses + starts[0], first_count, addresses + starts[1], second_count);
+                const String8 diff = profile_report_text(&test->report);
+                fwrite(diff.pointer, 1, diff.length, stdout);
+                test->report.arena.length = 0;
+            }
+            else if (!read_ok)
+            {
+                printf("    could not run or read traces\n");
+            }
+            else if (traces != 2)
+            {
+                printf("    expected 2 traces, read %llu\n", (unsigned long long)traces);
+            }
+            else if (!named_main || !ran_main)
+            {
+                printf("    main (0x%llx) missing or unnamed in trace\n", (unsigned long long)main_address);
+            }
+        }
+        if (mapping != MAP_FAILED)
+        {
+            munmap(mapping, (size_t)stats.st_size);
         }
         test->arena.length = 0;
     }
@@ -1556,6 +1850,7 @@ static int run_profile_tests(int argc, char** argv)
         profile_test_text_tools(&test);
         profile_test_loop_ranks(&test);
         profile_test_trace_symbols(&test);
+        profile_test_trace_diff_cases(&test);
         profile_test_start_trace(&test);
         profile_test_branch_growth(&test);
         profile_test_program(&test);
