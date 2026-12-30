@@ -284,10 +284,12 @@ __asm__(
 #define BUSTER_WF_BLOOM_WORDS 2048u
 #define BUSTER_WF_BLOOM_MASK ((BUSTER_WF_BLOOM_WORDS * 64u) - 1u)
 
-// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + 512 KB 4-way L2 backing store (32,768 slots).
+// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + a 4-way L2 backing store, 512 KB (32,768 slots) at most to start with. A
+// unit with more members than that lets it grow to 2 MB, twice what the largest number of fields needs, so that none is looked for in a list.
 #define BUSTER_WF_MEMB_L1_SHIFT 12u
 #define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
-#define BUSTER_WF_MEMB_SHIFT 13u
+#define BUSTER_WF_MEMB_START_SETS (1u << 13u)
+#define BUSTER_WF_MEMB_SHIFT 15u
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
@@ -1810,7 +1812,7 @@ struct WfMemberCache
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
 
-// 512 KB 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
+// 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
 struct WfMemberSet
 {
@@ -2306,6 +2308,8 @@ struct WfConstLocal
     uint32_t strings;      // the string literals of its initializer, in const_images too
     uint32_t strings_size;
     uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
+    uint32_t strings_base; // or where they are in this object of buster-opt's (BUSTER_WF_CE_SYM_IR), if it isn't 0
+    uint32_t base;         // that of its addresses if it is static, which only buster-opt notes here (BUSTER_WF_CE_SYM_IR), or 0
     uint16_t undo;         // its entry in the undo log
     uint16_t hidden;       // which const_local_level put that aside, or 0
     uint16_t tag_undo;     // the entries that the tags' log had
@@ -3566,6 +3570,7 @@ typedef enum WfInitUse
     WF_INIT_COUNT, // to know how many elements they give an array without a size
     WF_INIT_STATIC, // bytes and relocations in the image of .data or .tdata
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
+    WF_INIT_IR, // the same in buster-opt's IR (WfB1Init)
 } WfInitUse;
 
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
@@ -4724,9 +4729,6 @@ struct WfEngine
     WfInitNotes* init_notes;
     uint32_t init_note_count;
     uint32_t init_note_from; // the first note of the initializer being read
-    bool init_note_inner; // B1's: an anonymous member had braces of its own, whose notes are gone
-    uint32_t init_whole_lo; // B1's: the bytes, from the list's object on, of the aggregates that got their value whole
-    uint32_t init_whole_hi;
     uint32_t init_self_id;
     uint32_t init_self_ty;
     uint32_t init_self_off;
@@ -7385,6 +7387,7 @@ struct WfCensus
     uint64_t jump_lists;
     uint64_t jump_copies;
     uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
+    uint64_t member_steps; // the members that a list of them was read for: to find one, or to give all a place in eng->members (#6592)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;
