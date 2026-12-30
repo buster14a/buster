@@ -593,7 +593,8 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                             eb[0] = 6u;
                                         }
                                     }
-                                    else if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u)
+                                    // Of an array that is too large, an error, total_bytes is 0.
+                                    else if (item_off + (uint64_t)ai.elem_stride * ai.elem_count > 16u)
                                     {
                                         eb[0] = 6u;
                                     }
