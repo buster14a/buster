@@ -117,6 +117,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .tok_off = fn->tok_off,
         .data_off = fn->data_off,
         .tok_count = fn->tok_count,
+        .body_src_off = 0u,
         .inl_flags = inl,
         .fenv_access = fn->fenv_access,
         .vis = fn->pragma_visibility,
@@ -226,6 +227,10 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     {
         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
                                 lt->data + base, d->tok_count);
+        if (d->tok_count > 0u)
+        {
+            lt->data[base] = d->body_src_off;
+        }
     }
     else
     {
@@ -472,7 +477,9 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             lt->kind[rp] = WF_TOK_RPAREN;
             lt->paren_depth[rp] = 0u;
             lt->kind[rp + 1u] = WF_TOK_LBRACE;
+            const bool saved_tile_data_packed = eng->tile_data_packed;
             eng->tile = lt;
+            eng->tile_data_packed = false;
             WfFnParamRes pr = {
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
@@ -489,6 +496,7 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             eng->protos_known = saved_protos;
             eng->places_known = saved_places;
             eng->tile = saved_tile;
+            eng->tile_data_packed = saved_tile_data_packed;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
             flags |= pr.is_variadic || eng->failed || pr.computes ? WF_AI_REFUSE : 0u;
@@ -1159,7 +1167,13 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
     const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
+    const bool saved_tile_data_packed = eng->tile_data_packed;
+    bool ai_data_packed = (d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u && (d->inl_flags & BUSTER_WF_INL_IN_TILE) == 0u;
+#if BUSTER_WF_OPT
+    ai_data_packed = ai_data_packed && !wf_opt_should_capture(eng);
+#endif
     eng->tile = eng->lazy_tile;
+    eng->tile_data_packed = ai_data_packed;
     eng->tok_kind = eng->tile->kind;
     eng->tok_data = eng->tile->data;
     eng->expr_end = end;
@@ -1268,6 +1282,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->cur_fn_target_idx = saved_fn_target_idx;
     eng->cur_fn_target_name_id = saved_fn_target_name;
     eng->decl_is_packed = saved_packed;
+    eng->tile_data_packed = saved_tile_data_packed;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;
