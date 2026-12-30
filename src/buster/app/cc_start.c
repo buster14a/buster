@@ -255,15 +255,16 @@ BUSTER_HOST_BASELINE __attribute__((noinline)) static int wf_cc_main_checked(int
 __attribute__((weak)) extern char wf_cc_protected[];
 __attribute__((weak)) extern char wf_cc_protected_end[];
 
-// Makes them read-only, as glibc's start does in a program that is linked with `-z relro`. lld gives those pages a segment of their own then, for
-// which every process pays, also one that never starts glibc.
+// Makes them read-only, as glibc's start does in a program that is linked with `-z relro`, or ends the process, as that does. lld gives those pages a
+// segment of their own then, for which every process pays, also one that never starts glibc.
 BUSTER_HOST_BASELINE __attribute__((noinline)) static void wf_cc_protect(void)
 {
     const uintptr_t start = (uintptr_t)wf_cc_protected;
     const uintptr_t end = (uintptr_t)wf_cc_protected_end;
-    if (start != end)
+    if (start != end && wf_sys_call3(SYS_mprotect, (long)start, (long)(end - start), PROT_READ) != 0)
     {
-        (void)wf_sys_call3(SYS_mprotect, (long)start, (long)(end - start), PROT_READ);
+        host_tier_error(BUSTER_WF_CC_TOOL, "what glibc's start has written can't be made read-only");
+        host_tier_exit(1);
     }
 }
 
