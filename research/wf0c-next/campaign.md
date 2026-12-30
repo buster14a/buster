@@ -59,8 +59,8 @@ repaired error search. About 363,000 programs with the shipped build and 481,000
 and 6,700 and 14,300 other batches. Each fix was followed by new seeds, so not every program ran on the last commit: that had 35,000 of them, after
 169,000 on the commit before the last fault.
 
-Four generators are new: `macros/roomfuzz.py` (a header's waiting macros and many own ones that call each other, with `#`, `##` and `__VA_OPT__`),
-`tools/sigfuzz.py` (many signatures), `tools/elidefuzz.py` (lists without inner braces) and, for batches, `declfuzz.py` with `BATCH=8`.
+New are `roomfuzz.py` (a header's waiting macros and many own ones that call each other, with `#`, `##` and `__VA_OPT__`),
+`sigfuzz.py` (many signatures), `elidefuzz.py` (lists without inner braces) and, for batches, `declfuzz.py` with `BATCH=8`.
 `roomfuzz.py` finds the fault it was written for: on ccbe460a 72 of 1,500 batches differ, and 1,187 with the checks.
 
 ## Ours, all fixed
