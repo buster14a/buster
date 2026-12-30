@@ -787,6 +787,11 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
           "int g(struct S* p) { return f(p) + p->a; }\n", "incomplete struct or union type" },
         { "a member of a header's struct before its body", "struct S;\nint f(struct S* p) { return p->a; }\ntypedef struct S { int a; } S;\n",
           "int g(S* p) { return f(p) + p->a; }\n", "a member of an incomplete struct or union" },
+        // M is worked out when U asks for it. By then N has a value too, and the parameter N in M's initializer isn't that one. clang takes the 0 of
+        // __builtin_constant_p for a value, and this program with it.
+        { "a constant that depends on a parameter with the name of a later object", "",
+          "int f(void)\n{\n    const int m = _Generic((int (*)(const int n, int (*)[__builtin_constant_p(n) ? 1 : 2]))0, int (*)(int, int (*)[1]): 1, default: 2);\n"
+          "    const int n = 7;\n    static int s = n;\n    static int u = m;\n    return s + u;\n}\n", "it reads an object 'm'" },
     };
     char header[PATH_MAX], text[1024];
     snprintf(header, sizeof(header), "%s/opt_refusal.h", cfg->tmp_dir);
