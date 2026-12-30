@@ -27,6 +27,38 @@
 #include <time.h>
 #include <unistd.h>
 
+_Thread_local uint64_t arena_small_floor;
+
+_Thread_local ArenaPool* arena_pool;
+
+bool arena_pages_busy;
+
+bool arena_pages_medium;
+
+uint32_t arena_medium_splits;
+
+bool arena_executable_huge_pages;
+
+bool arena_stack_base_pages;
+
+bool arena_pages_unadvised;
+
+ArenaWarm arena_warm;
+
+_Thread_local bool arena_compact;
+_Thread_local bool arena_commit_refused;
+_Thread_local ArenaFailure arena_failure;
+
+ArenaLimits arena_limits;
+
+ArenaSlots arena_slots;
+
+ArenaRegions arena_regions;
+
+#if BUSTER_SANITIZER_RESOURCES
+ArenaTestResources arena_test_resources;
+#endif
+
 // The bytes arena_reserve maps for `capacity`: whole pages, and past BUSTER_ARENA_SMALL_BYTES room to align the huge
 // pages, or else an inaccessible page on each side of them.
 uint64_t arena_mapping_bytes(uint64_t capacity)

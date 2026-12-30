@@ -6,8 +6,7 @@
 //   build/compiler test-link [--seed N] [--functions N]
 //   build/compiler test-link --print-assembly DIRECTORY [--seed N] [--functions N]
 //
-// main.c includes this file after link.c and link_program.c and calls run_link_tests for the command. The checks, in
-// this order:
+// The checks, in this order:
 //   - Round trips: random records of every table (names of random bytes, atoms of every class, symbols, and fixups of
 //     every kind, a quarter of them with wide addends) read back from the columns, ids from 1 in order, and record 0
 //     zero in every column.

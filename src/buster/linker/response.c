@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Source-command @file arguments, before information probes and preprocessing/compilation selection (#1476).
-// Included only in main.c's driver unit. main_response_expand preserves argument order and the caller's cwd;
+// main_response_expand preserves argument order and the caller's cwd;
 // main_response_files walks nested files on an explicit bounded stack. The terminal source command runs once per
 // process: its successful argv storage stays rooted here until exit, like the original argv, for any late borrowers.
 // Failure releases private storage before dispatch. No shell, environment expansion or exit-handler registration.

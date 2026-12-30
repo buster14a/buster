@@ -18,7 +18,7 @@
 // So a pool's bytes don't depend on the lanes. Putting an entry in the table stays scalar: it is a compare and swap that
 // may find another lane's or this one's last.
 //
-// linker/literals.c includes this file.
+// A part of linker/literals.c's module.
 
 #include <buster/linker/literals.h>
 #include <buster/linker/literals_internal.h>

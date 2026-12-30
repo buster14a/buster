@@ -123,7 +123,7 @@ bool lane_session_alone(LaneSession* session, uint32_t count, void (*entry)(void
 // Sessions (#905)
 
 // The stack each of a session's lanes has, whatever RLIMIT_STACK says: 32 MB, of which a lane touches what its
-// deepest phase takes (a unity unit's checker phases under the sanitizers pass 8 MB).
+// deepest phase takes (the deleted C checker's phases under the sanitizers passed 8 MB).
 #define BUSTER_LANE_STACK_BYTES (32ull << 20)
 
 // lane_cores' number at text[*at], of the decimal digits there, which *at passes and *digits counts; past the most CPUs

@@ -15,6 +15,10 @@
 
 #define BUSTER_TEST_TEMPORARY_BYTES 4096
 
+// The compiler driver the tests run as their reference: clang, which also builds this compiler, rather than the system's
+// cc, which GNU/Linux usually makes GCC. A test that would spell "cc" names this instead.
+#define BUSTER_TEST_CC "clang"
+
 // Runtime test data is relative to the selected fixture root, never to the build's source directory. A failed join
 // leaves no usable partial path: callers must reject it rather than accidentally opening a different fixture.
 static inline BUSTER_MAYBE_UNUSED bool test_fixture_path(char* path, size_t capacity, const char* root, const char* relative)
@@ -33,17 +37,11 @@ static inline BUSTER_MAYBE_UNUSED bool test_fixture_path(char* path, size_t capa
     return valid;
 }
 
-// The buffer, one for the whole executable: main.c's unit defines it, and every other object, a unit of main.c or a
-// benchmark's object of its own, declares it. Every object that includes this file is linked with main.c's. A buffer of
+// The buffer, one for the whole executable, which tests/test.c defines. A buffer of
 // each object's own was 19 of the executable's 22 pages of zero thread-local data, which the C library clears at every
 // thread's start, the process's first among them: 18 of an empty file's faults on the 9700X (#1444).
-#if defined(BUSTER_UNIT) && BUSTER_UNIT == BUSTER_UNIT_DRIVER
-_Thread_local char oracle_temporary_buffer[BUSTER_TEST_TEMPORARY_BYTES];
-#else
 extern _Thread_local char oracle_temporary_buffer[BUSTER_TEST_TEMPORARY_BYTES];
-#endif
 
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_DYNAMIC || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Older capture configurations used the checker-specific name for the same directory.
 static inline BUSTER_MAYBE_UNUSED const char* test_profile_directory(const char** variable)
 {
@@ -56,7 +54,6 @@ static inline BUSTER_MAYBE_UNUSED const char* test_profile_directory(const char*
     }
     return path != 0 && *path != 0 ? path : 0;
 }
-#endif
 
 static inline BUSTER_MAYBE_UNUSED const char* oracle_temporary_directory(void)
 {

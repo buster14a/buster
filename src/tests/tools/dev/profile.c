@@ -232,10 +232,9 @@ static const char profile_test_branch_misses[] = "branch-misses: 5 records of 3 
                                                  "        100a             1         1  33.33%  f+0xa: jmp    1020 <g>\n"
                                                  "        1011             0         1   0.00%  (not an instruction of the disassembly)\n";
 
-// readelf -sW of an executable of main.c's unit, main_unit_checker.c in two parts (with a split's alias), a benchmark's
-// object and the C library after it, whose locals have no FILE symbol of their own: two copies of the static `helper`
-// in units and one in the benchmark, a global of the checker's unit, a large size in hexadecimal, and an undefined
-// function.
+// readelf -sW of an executable of main.c, check.c in two parts (with a split's alias), a benchmark's object and the C
+// library after it: three copies of the static `helper`, two of which run, a global, a large size in hexadecimal, and an
+// undefined function.
 static const char profile_test_start_symbols[] = "\n"
                                                  "Symbol table '.symtab' contains 17 entries:\n"
                                                  "   Num:    Value          Size Type    Bind   Vis      Ndx Name\n"
@@ -243,10 +242,10 @@ static const char profile_test_start_symbols[] = "\n"
                                                  "     1: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS main.c\n"
                                                  "     2: 0000000000401020    16 FUNC    LOCAL  DEFAULT   11 main_driver\n"
                                                  "     3: 0000000000401000    32 FUNC    LOCAL  DEFAULT   11 helper\n"
-                                                 "     4: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS main_unit_checker.c\n"
+                                                 "     4: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS check.c\n"
                                                  "     5: 0000000000402000    64 FUNC    LOCAL  DEFAULT   11 helper\n"
                                                  "     6: 0000000000402040    32 FUNC    LOCAL  DEFAULT   11 check_one\n"
-                                                 "     7: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS main_unit_checker.c\n"
+                                                 "     7: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS check.c\n"
                                                  "     8: 0000000000402060    16 FUNC    LOCAL  DEFAULT   11 check_two\n"
                                                  "     9: 0000000000402060    16 FUNC    LOCAL  DEFAULT   11 check_two.buster_split\n"
                                                  "    10: 0000000000000000     0 FILE    LOCAL  DEFAULT  ABS c_lexer_benchmark.c\n"
@@ -262,11 +261,10 @@ static const char profile_test_start_samples[] = "          401004 0x402044/0x40
                                                  "          405010\n"
                                                  "          402170 0x500000/0x402064/P/-/-/0//NON_SPEC_CORRECT_PATH\n";
 
-static const char profile_test_start_order[] = "# start-order: 9 addresses, 1 of them in no function; 3 local functions of main.c's units (0 KB) and 3 by name (0 KB), "
-                                               "1 left out that share a unit's function's name\n"
-                                               "main.c helper\n"
-                                               "main_unit_checker.c check_one\n"
-                                               "main_unit_checker.c check_two\n"
+static const char profile_test_start_order[] = "# start-order: 9 addresses, 1 of them in no function; 7 functions (0 KB)\n"
+                                               "- helper\n"
+                                               "- check_one\n"
+                                               "- check_two\n"
                                                "- check_entry\n"
                                                "- _int_malloc\n"
                                                "- memset\n";
@@ -577,11 +575,10 @@ static void profile_test_text_tools(ProfileTest* test)
     const String8 start_samples[] = { profile_test_string(profile_test_start_samples), profile_test_string("400104 0x405008/0x400100/P/-/-/0//\n") };
     ok = profile_start_order(&test->arena, &test->report, profile_test_string(profile_test_start_symbols), start_samples, 2);
     profile_test_check(test, "start-order", ok, true, profile_report_text(&test->report),
-                       "# start-order: 12 addresses, 1 of them in no function; 3 local functions of main.c's units (0 KB) and 4 by name (0 KB), "
-                       "1 left out that share a unit's function's name\n"
-                       "main.c helper\n"
-                       "main_unit_checker.c check_one\n"
-                       "main_unit_checker.c check_two\n"
+                       "# start-order: 12 addresses, 1 of them in no function; 8 functions (0 KB)\n"
+                       "- helper\n"
+                       "- check_one\n"
+                       "- check_two\n"
                        "- check_entry\n"
                        "- _int_malloc\n"
                        "- memset\n"
@@ -596,22 +593,22 @@ static void profile_test_text_tools(ProfileTest* test)
     const String8 start_traces = profile_test_string(profile_test_start_traces);
     ok = profile_start_order(&test->arena, &test->report, profile_test_string(profile_test_start_symbols), &start_traces, 1);
     profile_test_check(test, "start-order of a file of traces", ok, true, profile_report_text(&test->report),
-                       "# start-order: 9 addresses, 0 of them in no function; 3 local functions of main.c's units (0 KB) and 2 by name (0 KB)\n"
+                       "# start-order: 9 addresses, 0 of them in no function; 5 functions (0 KB)\n"
                        "- memset\n"
-                       "main_unit_checker.c check_one\n"
+                       "- check_one\n"
                        "- _start\n"
-                       "main.c main_driver\n"
-                       "main_unit_checker.c check_two\n");
+                       "- main_driver\n"
+                       "- check_two\n");
     // After a file that ran check_two first, the traces' file places the others, check_two's traces there uncounted.
     const String8 start_traces_after[] = { profile_test_string("402064\n"), start_traces };
     ok = profile_start_order(&test->arena, &test->report, profile_test_string(profile_test_start_symbols), start_traces_after, 2);
     profile_test_check(test, "start-order of a file of traces after another", ok, true, profile_report_text(&test->report),
-                       "# start-order: 10 addresses, 0 of them in no function; 3 local functions of main.c's units (0 KB) and 2 by name (0 KB)\n"
-                       "main_unit_checker.c check_two\n"
+                       "# start-order: 10 addresses, 0 of them in no function; 5 functions (0 KB)\n"
+                       "- check_two\n"
                        "- memset\n"
-                       "main_unit_checker.c check_one\n"
+                       "- check_one\n"
                        "- _start\n"
-                       "main.c main_driver\n");
+                       "- main_driver\n");
 }
 
 // 10,000 branches, branch b recorded b % 3 + 1 times and mispredicted b % 3 times: the table grows past its first

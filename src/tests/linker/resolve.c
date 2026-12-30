@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Private fixtures belong to the executable unit; the checker shares the file and runtime helpers in place.
-// Standalone source preprocessing, without a unity-unit selector, keeps the whole file.
+//
 // The foreign inputs' tests (linker/resolve.c), for the test-foreign command:
 //
 //   build/compiler test-foreign [--seed N] [--functions N] [--directory PATH] [--cross-check] [--keep]
 //
-// main.c includes this file after linker/resolve.c, and after tests/linker/link.c (link_test_program_options and its
-// sets' names), tests/process.c (test_run, test_read_file, test_write_file), link_program.c and runtime.c (the system's
-// C
-// runtime, runtime_linker_name). Every resolution runs by both paths and with groups of 1, 2, 3 and 8 lanes, which
+// It uses tests/linker/link.c (link_test_program_options and its sets' names), tests/process.c (test_run, test_read_file, test_write_file), link_program.c and
+// linker/runtime.c (the system's C runtime, runtime_linker_name). Every resolution runs by both paths and with groups of 1, 2, 3 and 8 lanes, which
 // must describe it alike, byte for byte (foreign_test_describe: the loaded objects, every name's resolution and
 // winner, every symbol's name id and every group's fate):
 //   - Programs: test-link's sets, each unit's object clang's (link_program.c), resolved four ways: every unit an

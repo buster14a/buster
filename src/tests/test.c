@@ -25,10 +25,8 @@ uint64_t test_rounds;
 static uint64_t test_count;
 static uint64_t test_failures;
 
-#if !defined(BUSTER_UNIT)
-// paths.h's, which main.c's unit defines in build/compiler.
+// paths.h's.
 _Thread_local char oracle_temporary_buffer[BUSTER_TEST_TEMPORARY_BYTES];
-#endif
 
 bool test_check(bool passed, const char* what, const char* file, uint32_t line)
 {
@@ -111,7 +109,7 @@ static uint32_t test_total(void)
 }
 
 // Runs the chosen tests that aren't done.
-static void test_run(int argc, char** argv, TestShared* shared)
+static void test_run_one(int argc, char** argv, TestShared* shared)
 {
     for (uint32_t i = shared->done; i < test_total(); i += 1)
     {
@@ -150,7 +148,7 @@ static void test_run_apart(int argc, char** argv, TestShared* shared)
             setvbuf(stdout, NULL, _IOLBF, 0);
             if (getppid() == parent)
             {
-                test_run(argc, argv, shared);
+                test_run_one(argc, argv, shared);
             }
             exit(0);
         }
@@ -219,7 +217,7 @@ int test_main(const char* program, int argc, char** argv)
     {
         if (here)
         {
-            test_run(argc, argv, shared);
+            test_run_one(argc, argv, shared);
         }
         else if (mapped != MAP_FAILED)
         {
