@@ -1307,6 +1307,14 @@ static inline __attribute__((always_inline)) void wf_store_mop32(WfEngine* eng, 
     eng->mops[mc] = (uint64_t)lo | ((uint64_t)hi << 32);
 }
 
+// The same for the displacement or constant that the value PLACE has in its high word: a store of the whole value and one of LO over its low word take
+// neither a shift nor a mask. Nothing reads the micro-op back in one piece before both have reached the cache.
+static inline __attribute__((always_inline)) void wf_store_mop_at(WfEngine* eng, uint32_t mc, uint32_t lo, WfVal place)
+{
+    eng->mops[mc] = place;
+    memcpy(&eng->mops[mc], &lo, sizeof(lo));
+}
+
 static inline __attribute__((always_inline)) void wf_emit_mop_fast(WfEngine* eng, uint64_t mop)
 {
     const uint32_t c = eng->mop_count;
