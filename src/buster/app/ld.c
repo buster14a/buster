@@ -249,12 +249,15 @@ BUSTER_HOST_BASELINE __attribute__((used, noinline)) static uintptr_t* buster_ld
 __attribute__((section(".text.buster_host_start"), naked, noreturn, used)) void buster_ld_entry(void);
 void buster_ld_entry(void)
 {
-    __asm__("movq %rsp, %rdi\n"
-            "call buster_ld_start_c\n"
-            "movq %rax, %rsp\n"
-            "xorl %ebp, %ebp\n"
-            "xorl %edx, %edx\n"
-            "jmp _start\n");
+    // The function is an operand and not a name in the text: a build that splits this file (cmake/BusterCodegen.cmake) renames it.
+    __asm__("movq %%rsp, %%rdi\n"
+            "call %P[start]\n"
+            "movq %%rax, %%rsp\n"
+            "xorl %%ebp, %%ebp\n"
+            "xorl %%edx, %%edx\n"
+            "jmp _start\n"
+            :
+            : [start] "i"(buster_ld_start_c));
 }
 
 // The fallback for a link without -Wl,-e,buster_ld_entry: baseline until the CPU is known to run this build's
