@@ -1838,7 +1838,10 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
                  bk == WF_SYM_GLOBAL_BSS || bk == WF_SYM_TLS)
         {
             const uint32_t g_wty = wf_val_type(bv);
-            wf_check_half_float(eng, g_wty);
+            if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+            {
+                wf_check_half_float_slow_cold(eng, g_wty); // not wf_check_half_float, whose first questions would stand in the hot section
+            }
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, false, WF_IR_TY_PTR);
             wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
