@@ -499,3 +499,30 @@ int vt_static_type(int n)
     p++;
     return p[0][1] + p[2][n - 1] + (int)sizeof *p * 100;
 }
+
+// Only the first extent isn't constant. It is evaluated once, where the array is declared: buster-opt makes the code for this, and
+// leaves the next two functions to -O0's.
+int vt_own_extent(int* counter, int n)
+{
+    int a[(*counter)++ + n][3], b = *counter;
+    int(c)[(*counter)++ * 2 + n], d = *counter;
+    int(*row)[3] = a + 1;
+    a[0][0] = 5;
+    a[1][2] = n * 7;
+    a[*counter][1] = b;
+    c[*counter + n] = d;
+    return (*row)[2] + a[0][0] * 100 + a[*counter][1] * 1000 + c[*counter + n] * 10000 + (int)sizeof a[0] * 100000 + (int)(&a[2][1] - a[0]) * 10000000;
+}
+
+int vt_own_size(int* counter, int n)
+{
+    int a[(*counter)++ + n][3];
+    a[1][2] = n * 7;
+    return a[1][2] + (int)sizeof a * 100 + *counter * 100000;
+}
+
+int vt_own_pointer(int* counter, int n, void* cells)
+{
+    int(*p)[(*counter)++ + n] = cells;
+    return p[1][0] + (int)sizeof *p * 100 + *counter * 100000;
+}
