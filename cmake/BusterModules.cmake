@@ -42,21 +42,33 @@ function(buster_configuration_flags output test)
         "$<$<CONFIG:Develop>:${BUSTER_DEVELOP_CONFIGURATION_DEBUG};${BUSTER_LINE_TABLES_CODEGEN};-gno-call-site-info;${develop}>" PARENT_SCOPE)
 endfunction()
 
+# The name of a configuration's own precompiled header, up to its kind.
+set(buster_pch_prefix "system-$<$<CONFIG:Develop>:one-step->")
+
 # The precompiled system headers: CONFIG/system-code.pch for the code and system-test.pch for the tests, since clang takes one only with the optimization that it
-# was made with. Nothing makes them if no file is compiled with them.
+# was made with. Nothing makes them if no file is compiled with them. Develop's have a rule in each configuration, as the texts of its first step do, which
+# check-call-graph reads whatever it checks. So Develop's own CONFIG/ has another name for the ones that its files would have in one step, and nothing makes those.
 function(buster_precompile)
     foreach(kind IN ITEMS code test)
         string(COMPARE EQUAL ${kind} test test)
         buster_configuration_flags(options ${test})
-        set(pch "${CMAKE_BINARY_DIR}/$<CONFIG>/system-${kind}.pch")
-        add_custom_command(OUTPUT "${pch}"
-            COMMAND "${CMAKE_C_COMPILER}" "${options}" ${flags} ${BUSTER_FILE_FLAGS} ${buster_defines} -x c-header "${CMAKE_SOURCE_DIR}/src/buster/system.h" -o "${pch}" -MD -MF "${pch}.d" -MT "${pch}"
-            DEPENDS "${CMAKE_SOURCE_DIR}/src/buster/system.h"
-            DEPFILE "${pch}.d"
-            COMMENT "Precompiling the system's headers for the ${kind}"
-            COMMAND_EXPAND_LISTS
-            VERBATIM)
+        set(level ${BUSTER_DEVELOP_CONFIGURATION_OPTIMIZATION})
+        if(test)
+            set(level -O0)
+        endif()
+        buster_precompile_rule("${CMAKE_BINARY_DIR}/$<CONFIG>/${buster_pch_prefix}${kind}.pch" ${kind} "${options}")
+        buster_precompile_rule("${CMAKE_BINARY_DIR}/Develop/system-${kind}.pch" ${kind} "${BUSTER_DEVELOP_CONFIGURATION_DEBUG};${BUSTER_LINE_TABLES_CODEGEN};-gno-call-site-info;${level}")
     endforeach()
+endfunction()
+
+function(buster_precompile_rule pch kind options)
+    add_custom_command(OUTPUT "${pch}"
+        COMMAND "${CMAKE_C_COMPILER}" "${options}" ${flags} ${BUSTER_FILE_FLAGS} ${buster_defines} -x c-header "${CMAKE_SOURCE_DIR}/src/buster/system.h" -o "${pch}" -MD -MF "${pch}.d" -MT "${pch}"
+        DEPENDS "${CMAKE_SOURCE_DIR}/src/buster/system.h"
+        DEPFILE "${pch}.d"
+        COMMENT "Precompiling the system's headers for the ${kind}"
+        COMMAND_EXPAND_LISTS
+        VERBATIM)
 endfunction()
 
 # The object of `source`, a path from the repository's root, into `output`. TEST: a test. WHOLE: a program's own file, which is compiled in one step in every
@@ -86,7 +98,7 @@ function(buster_object output source)
     set(headers "")
     set(pch "")
     if(steps)
-        set(pch "${CMAKE_BINARY_DIR}/$<CONFIG>/system-${kind}.pch")
+        set(pch "${CMAKE_BINARY_DIR}/$<CONFIG>/${buster_pch_prefix}${kind}.pch")
         set(headers -include-pch "${pch}")
     endif()
     add_custom_command(OUTPUT "${object}"

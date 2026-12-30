@@ -3541,10 +3541,45 @@ static void capture_outputs(void)
     snprintf(ninja_log, sizeof(ninja_log), "%s/.ninja_log", tree);
 }
 
+// Every configuration has a rule for all that its programs and check-call-graph need, before anything is built. The check reads Develop's texts whatever it checks, so a
+// file that only Develop's build can make is missing where nobody has built it, as in CI's row, which builds Release alone.
+static void check_rules(void)
+{
+    static const char* const configurations[] = { "Debug", "Develop", "Release" };
+    for (uint32_t i = 0; i < sizeof(configurations) / sizeof(configurations[0]); i += 1)
+    {
+        static const char* const kinds[] = { "code", "test" };
+        for (uint32_t k = 0; k < 2; k += 1)
+        {
+            char header[PATH_MAX];
+            snprintf(header, sizeof(header), "%s/%s/system-%s.pch", tree, configurations[i], kinds[k]);
+            if (unlink(header) != 0 && errno != ENOENT)
+            {
+                fail("can't remove %s: %s", header, strerror(errno));
+            }
+        }
+    }
+    BUSTER_BUILD("configure");
+    for (uint32_t i = 0; i < sizeof(configurations) / sizeof(configurations[0]); i += 1)
+    {
+        char rules[64];
+        char log[PATH_MAX];
+        snprintf(rules, sizeof(rules), "build-%s.ninja", configurations[i]);
+        snprintf(log, sizeof(log), "%s/rules.log", work);
+        char* plan[] = { "ninja", "-C", tree, "-f", rules, "-n", "compiler", "buster-ld", "call-graph-ir", 0 };
+        if (run(log, 0, plan) != 0)
+        {
+            fail("%s can't make all that its programs and check-call-graph need: %s", configurations[i], read_file(log).data);
+        }
+    }
+    pass("each configuration has a rule for all that its programs and check-call-graph need");
+}
+
 // A fresh tree, whose probes ignore hostile flags.
 static void check_fresh_tree(void)
 {
     BUSTER_BUILD("clean");
+    check_rules();
     check_ignored_flags();
 }
 

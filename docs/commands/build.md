@@ -823,8 +823,9 @@ first.
 The workflow runs it as three drawn items (#4618), each `build-regression
 --shard K/3`: the full run is a table of steps, each owned by one item, and an
 item runs its own in the full run's order, so every check runs once over the
-three. Item 1 has the fresh tree, `clean --all`, the incremental,
-configuration, failure, preset and experiment checks; item 2 builds Release
+three. Item 1 has the fresh tree, where each configuration must have a rule for
+all that its programs and `check-call-graph` need, `clean --all`, the
+incremental, configuration, failure, preset and experiment checks; item 2 builds Release
 and runs the Develop checks; item 3 the checks that build no
 compiler and `buster-ld` in parts, in its own tree. `--shard` refuses an
 N other than 3, which `drawn.yml` passes from the take's count, so a table
