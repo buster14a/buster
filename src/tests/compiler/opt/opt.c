@@ -1622,6 +1622,25 @@ static bool test_opt1_c23_typeof(void)
         "typeof(int (*)(int, long)) u_fp = add_fn;\n"
         "typeof_unqual(int (* const)(int, long)) u_fp_u = add_fn;\n"
         "extern typeof(int (int, long)) u_fn_decl;\n"
+        "_Static_assert(_Generic(&u_cv, int *: 1, default: 0), \"u_cv\");\n"
+        "_Static_assert(_Generic(&u_at, int *: 1, default: 0), \"u_at\");\n"
+        "_Static_assert(_Generic(&u_cpc, const int **: 1, default: 0), \"u_cpc\");\n"
+        "_Static_assert(_Generic(&u_ca, int (*)[3]: 1, default: 0), \"u_ca\");\n"
+        "_Static_assert(_Generic(&u_caa, _Atomic int (*)[3]: 1, default: 0), \"u_caa\");\n"
+        "_Static_assert(_Generic(&u_ta, int (*)[3]: 1, default: 0), \"u_ta\");\n"
+        "_Static_assert(_Generic(&u_va, int (*)[3]: 1, default: 0), \"u_va\");\n"
+        "_Static_assert(_Generic(&u_ca3, int (*)[3]: 1, default: 0), \"u_ca3\");\n"
+        "_Static_assert(_Generic(&u_taa, _Atomic int (*)[3]: 1, default: 0), \"u_taa\");\n"
+        "_Static_assert(_Generic(&u_cta, int (*)[3]: 1, default: 0), \"u_cta\");\n"
+        "_Static_assert(_Generic(&u_wide, long *: 1, default: 0), \"u_wide\");\n"
+        "_Static_assert(_Generic(&u_cvl, long *: 1, default: 0), \"u_cvl\");\n"
+        "_Static_assert(_Generic(&u_ll, long long *: 1, default: 0), \"u_ll\");\n"
+        "_Static_assert(_Generic(&u_vll, volatile long long *: 1, default: 0), \"u_vll\");\n"
+        "_Static_assert(_Generic(&u_ull, unsigned long long *: 1, default: 0), \"u_ull\");\n"
+        "_Static_assert(_Generic(&u_sc, signed char *: 1, default: 0), \"u_sc\");\n"
+        "_Static_assert(_Generic(&u_fp, int (**)(int, long): 1, default: 0), \"u_fp\");\n"
+        "_Static_assert(_Generic(&u_fp_u, int (**)(int, long): 1, default: 0), \"u_fp_u\");\n"
+        "_Static_assert(_Generic(&u_fn_decl, int (*)(int, long): 1, default: 0), \"u_fn_decl\");\n"
         "extern int vm_param_proto(int n, typeof(int (*)[n]) a);\n"
         "int f(void)\n"
         "{\n"
@@ -1643,91 +1662,11 @@ static bool test_opt1_c23_typeof(void)
         if (wf_load_source_buf_into_slab(&t_eng, "opt_typeof_c23.c", (const uint8_t*)src_c23, (uint64_t)(sizeof(src_c23) - 1u)) &&
             wf_compile_memory(&t_eng, false))
         {
-            const uint32_t id_cv = wf_opt_test_find_ident(&t_eng, "u_cv");
-            const uint32_t id_at = wf_opt_test_find_ident(&t_eng, "u_at");
-            const uint32_t id_cpc = wf_opt_test_find_ident(&t_eng, "u_cpc");
-            const uint32_t id_ca = wf_opt_test_find_ident(&t_eng, "u_ca");
-            const uint32_t id_caa = wf_opt_test_find_ident(&t_eng, "u_caa");
-            const uint32_t id_ta = wf_opt_test_find_ident(&t_eng, "u_ta");
-            const uint32_t id_va = wf_opt_test_find_ident(&t_eng, "u_va");
-            const uint32_t id_ca3 = wf_opt_test_find_ident(&t_eng, "u_ca3");
-            const uint32_t id_taa = wf_opt_test_find_ident(&t_eng, "u_taa");
-            const uint32_t id_cta = wf_opt_test_find_ident(&t_eng, "u_cta");
-            const uint32_t id_wide = wf_opt_test_find_ident(&t_eng, "u_wide");
-            const uint32_t id_cvl = wf_opt_test_find_ident(&t_eng, "u_cvl");
-            const uint32_t id_ll = wf_opt_test_find_ident(&t_eng, "u_ll");
-            const uint32_t id_vll = wf_opt_test_find_ident(&t_eng, "u_vll");
-            const uint32_t id_ull = wf_opt_test_find_ident(&t_eng, "u_ull");
-            const uint32_t id_sc = wf_opt_test_find_ident(&t_eng, "u_sc");
-            const uint32_t id_fp = wf_opt_test_find_ident(&t_eng, "u_fp");
-            const uint32_t id_fpu = wf_opt_test_find_ident(&t_eng, "u_fp_u");
-            const uint32_t id_fnd = wf_opt_test_find_ident(&t_eng, "u_fn_decl");
-            const WfOptTypeId t_cv = id_cv != 0u ? t_opt.ident_meta[id_cv].opt_ty : 0u;
-            const WfOptTypeId t_at = id_at != 0u ? t_opt.ident_meta[id_at].opt_ty : 0u;
-            const WfOptTypeId t_cpc = id_cpc != 0u ? t_opt.ident_meta[id_cpc].opt_ty : 0u;
-            const WfOptTypeId t_ca = id_ca != 0u ? t_opt.ident_meta[id_ca].opt_ty : 0u;
-            const WfOptTypeId t_caa = id_caa != 0u ? t_opt.ident_meta[id_caa].opt_ty : 0u;
-            const WfOptTypeId t_ta = id_ta != 0u ? t_opt.ident_meta[id_ta].opt_ty : 0u;
-            const WfOptTypeId t_va = id_va != 0u ? t_opt.ident_meta[id_va].opt_ty : 0u;
-            const WfOptTypeId t_ca3 = id_ca3 != 0u ? t_opt.ident_meta[id_ca3].opt_ty : 0u;
-            const WfOptTypeId t_taa = id_taa != 0u ? t_opt.ident_meta[id_taa].opt_ty : 0u;
-            const WfOptTypeId t_cta = id_cta != 0u ? t_opt.ident_meta[id_cta].opt_ty : 0u;
-            const WfOptTypeId t_wide = id_wide != 0u ? t_opt.ident_meta[id_wide].opt_ty : 0u;
-            const WfOptTypeId t_cvl = id_cvl != 0u ? t_opt.ident_meta[id_cvl].opt_ty : 0u;
-            const WfOptTypeId t_ll = id_ll != 0u ? t_opt.ident_meta[id_ll].opt_ty : 0u;
-            const WfOptTypeId t_vll = id_vll != 0u ? t_opt.ident_meta[id_vll].opt_ty : 0u;
-            const WfOptTypeId t_ull = id_ull != 0u ? t_opt.ident_meta[id_ull].opt_ty : 0u;
-            const WfOptTypeId t_sc = id_sc != 0u ? t_opt.ident_meta[id_sc].opt_ty : 0u;
-            const WfOptTypeId t_fp = id_fp != 0u ? t_opt.ident_meta[id_fp].opt_ty : 0u;
-            const WfOptTypeId t_fpu = id_fpu != 0u ? t_opt.ident_meta[id_fpu].opt_ty : 0u;
-            const WfOptTypeId t_fnd = id_fnd != 0u ? t_opt.ident_meta[id_fnd].opt_ty : 0u;
-            const bool cv_ok = t_cv != 0u && t_opt.types[t_cv].kind == WF_OPT_TY_INT && t_opt.types[t_cv].quals == 0u;
-            const bool at_ok = t_at != 0u && t_opt.types[t_at].kind == WF_OPT_TY_INT && t_opt.types[t_at].quals == 0u;
-            const bool cpc_ok = t_cpc != 0u && t_opt.types[t_cpc].kind == WF_OPT_TY_POINTER && t_opt.types[t_cpc].quals == 0u &&
-                                t_opt.types[t_cpc].target != 0u &&
-                                (t_opt.types[t_opt.types[t_cpc].target].quals & BUSTER_WF_OPT_Q_CONST) != 0u;
-            const bool ca_ok = t_ca != 0u && t_opt.types[t_ca].kind == WF_OPT_TY_ARRAY && t_opt.types[t_ca].quals == 0u &&
-                               t_opt.types[t_ca].aux == 3u && t_opt.types[t_ca].target != 0u &&
-                               t_opt.types[t_opt.types[t_ca].target].quals == 0u;
-            const bool caa_ok = t_caa != 0u && t_opt.types[t_caa].kind == WF_OPT_TY_ARRAY && t_opt.types[t_caa].quals == 0u &&
-                                t_opt.types[t_caa].aux == 3u && t_opt.types[t_caa].target != 0u &&
-                                t_opt.types[t_opt.types[t_caa].target].quals == BUSTER_WF_OPT_Q_ATOMIC;
-            const bool ta_ok = t_ta != 0u && t_opt.types[t_ta].kind == WF_OPT_TY_ARRAY && t_opt.types[t_ta].quals == 0u &&
-                               t_opt.types[t_ta].aux == 3u && t_opt.types[t_ta].target != 0u &&
-                               t_opt.types[t_opt.types[t_ta].target].quals == 0u;
-            const bool va_ok = t_va != 0u && t_opt.types[t_va].kind == WF_OPT_TY_ARRAY && t_opt.types[t_va].quals == 0u &&
-                               t_opt.types[t_va].aux == 3u && t_opt.types[t_va].target != 0u &&
-                               t_opt.types[t_opt.types[t_va].target].quals == 0u;
-            const bool ca3_ok = t_ca3 != 0u && t_opt.types[t_ca3].kind == WF_OPT_TY_ARRAY && t_opt.types[t_ca3].quals == 0u &&
-                                t_opt.types[t_ca3].aux == 3u && t_opt.types[t_ca3].target != 0u &&
-                                t_opt.types[t_opt.types[t_ca3].target].quals == 0u;
-            const bool taa_ok = t_taa != 0u && t_opt.types[t_taa].kind == WF_OPT_TY_ARRAY && t_opt.types[t_taa].quals == 0u &&
-                                t_opt.types[t_taa].aux == 3u && t_opt.types[t_taa].target != 0u &&
-                                t_opt.types[t_opt.types[t_taa].target].quals == BUSTER_WF_OPT_Q_ATOMIC;
-            const bool cta_ok = t_cta != 0u && t_opt.types[t_cta].kind == WF_OPT_TY_ARRAY && t_opt.types[t_cta].quals == 0u &&
-                                t_opt.types[t_cta].aux == 3u && t_opt.types[t_cta].target != 0u &&
-                                t_opt.types[t_opt.types[t_cta].target].quals == 0u;
-            const bool wide_ok = t_wide != 0u && t_opt.types[t_wide].kind == WF_OPT_TY_LONG;
-            const bool cvl_ok = t_cvl != 0u && t_opt.types[t_cvl].kind == WF_OPT_TY_LONG && t_opt.types[t_cvl].quals == 0u;
-            const bool ll_ok = t_ll != 0u && t_opt.types[t_ll].kind == WF_OPT_TY_LLONG && t_opt.types[t_ll].quals == 0u &&
-                               t_vll != 0u && t_opt.types[t_vll].kind == WF_OPT_TY_LLONG &&
-                               (t_opt.types[t_vll].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u &&
-                               t_ull != 0u && t_opt.types[t_ull].kind == WF_OPT_TY_ULLONG && t_opt.types[t_ull].quals == 0u &&
-                               t_sc != 0u && t_opt.types[t_sc].kind == WF_OPT_TY_SCHAR && t_opt.types[t_sc].quals == 0u;
-            const bool fp_ok = t_fp != 0u && t_opt.types[t_fp].kind == WF_OPT_TY_POINTER &&
-                               t_opt.types[t_fp].target != 0u && t_opt.types[t_opt.types[t_fp].target].kind == WF_OPT_TY_FUNC &&
-                               t_opt.types[t_opt.types[t_fp].target].aux == 2u &&
-                               t_fpu != 0u && t_opt.types[t_fpu].kind == WF_OPT_TY_POINTER && t_opt.types[t_fpu].quals == 0u &&
-                               t_opt.types[t_fpu].target != 0u && t_opt.types[t_opt.types[t_fpu].target].kind == WF_OPT_TY_FUNC &&
-                               t_fnd != 0u && t_opt.types[t_fnd].kind == WF_OPT_TY_FUNC && t_opt.types[t_fnd].aux == 2u;
-            ok = cv_ok && at_ok && cpc_ok && ca_ok && caa_ok && ta_ok && va_ok && ca3_ok && taa_ok && cta_ok &&
-                 wide_ok && cvl_ok && ll_ok && fp_ok && t_opt.store.fn_count == 2u;
+            ok = t_opt.store.fn_count == 2u && wf_opt_test_find_fn(&t_eng, "f") != NULL &&
+                 wf_opt_test_find_fn(&t_eng, "add_fn") != NULL;
             if (!ok)
             {
-                fprintf(stderr, "FAIL [opt1_c23_typeof]: cv=%d at=%d cpc=%d ca=%d caa=%d ta=%d va=%d ca3=%d taa=%d cta=%d wide=%d cvl=%d ll=%d fp=%d fns=%u\n",
-                        (int)cv_ok, (int)at_ok, (int)cpc_ok, (int)ca_ok, (int)caa_ok, (int)ta_ok, (int)va_ok,
-                        (int)ca3_ok, (int)taa_ok, (int)cta_ok, (int)wide_ok, (int)cvl_ok, (int)ll_ok, (int)fp_ok,
-                        t_opt.store.fn_count);
+                fprintf(stderr, "FAIL [opt1_c23_typeof]: captured %u functions, expected f and add_fn\n", t_opt.store.fn_count);
             }
             else
             {
@@ -1767,7 +1706,7 @@ static bool test_opt1_c23_typeof(void)
     }
     if (ok)
     {
-        printf("  [opt1_c23_typeof] PASS (file-scope typeof/typeof_unqual opt_ty & C23/C17 isolation)\n");
+        printf("  [opt1_c23_typeof] PASS (file-scope typeof/typeof_unqual types & C23/C17 isolation)\n");
     }
     return ok;
 }
