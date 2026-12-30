@@ -31,3 +31,6 @@ __divti3
 __modti3
 __udivti3
 __umodti3
+# No functions: where the pages begin and end that app/cc.ld has for what glibc's start writes (cc_start.c, wf_cc_protect).
+wf_cc_protected
+wf_cc_protected_end
