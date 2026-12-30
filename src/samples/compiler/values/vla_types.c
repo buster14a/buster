@@ -139,6 +139,12 @@ int vt_cast(void* v, int n)
     return r + sizeof *(char(*)[n])v;
 }
 
+// The type's size has operators of its own, while one before the cast waits for the cast's value.
+int vt_cast_sizes(int a, int b, char* p)
+{
+    return 5 - (*(char(*)[a && b ? 3 : 4])p)[1] + 100 * -(*(char(*)[(a || b) + 2])p)[2];
+}
+
 int vt_pairs(int n)
 {
     VtPair s[n];
@@ -511,7 +517,7 @@ int vt_own_extent(int* counter, int n)
     a[1][2] = n * 7;
     a[*counter][1] = b;
     c[*counter + n] = d;
-    return (*row)[2] + a[0][0] * 100 + a[*counter][1] * 1000 + c[*counter + n] * 10000 + (int)sizeof a[0] * 100000 + (int)(&a[2][1] - a[0]) * 10000000;
+    return (*row)[2] + a[0][0] * 100 + a[*counter][1] * 1000 + c[*counter + n] * 10000 + (int)sizeof a[0] * 100000 + (int)((&a[2] - a) * 3 + (&a[2][1] - a[2])) * 10000000;
 }
 
 int vt_own_size(int* counter, int n)

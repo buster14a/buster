@@ -319,6 +319,8 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "list_commas", 1u, "", 0u }, // __auto_type
     { "list_names", 15u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
+    { "many_waiting", 80u, "", 0u }, // sizes of variable length
+    { "kept_sizes", 8u, "", 0u }, // sizes of variable length
     { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 15u, "", 0u },
     { "overloadable", 9u, "", 0u },
@@ -330,7 +332,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
     { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
+    { "scopes", 12u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_jump", 8u, "", 0u },
@@ -353,7 +355,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
-    { "vla_types", 41u, "", 0u },
+    { "vla_types", 42u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
@@ -1832,6 +1834,58 @@ static bool wf_opt_promote_gate(const WfGateCfg* cfg)
     {
         fprintf(stderr, "[self] FAIL: opt/exec/promote.c with buster-opt --opt-strict --opt-verify:\n");
         wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
+// Two stages may share memory once the first is done with it (WfEngine.const_stack). values/many_waiting.c needs an index of the functions that wait
+// from 64 on, and values/kept_sizes.c reads lists of parameters again whose sizes are computed meanwhile. CC and OPT, which may be NULL, compile both;
+// the programs must print what clang's do. The sanitizers' drivers fill the memory with garbage where the first stage's time ends.
+static bool wf_opt_shared_memory(const WfGateCfg* cfg, const char* tag, const char* cc, const char* opt, const char* const* env, uint32_t env_count)
+{
+    static const char* const units[][2] = {
+        { "many_waiting", "-DWAITING=63" }, { "many_waiting", "-DWAITING=64" }, { "many_waiting", "-DWAITING=65" }, { "many_waiting", "-DWAITING=81" }, { "kept_sizes", "-w" },
+    };
+    static const char* const levels[] = { "-w", "-O0", "-O1", "-O2" }; // the first is buster-cc's, which has no levels
+    bool ok = true;
+    for (uint32_t u = 0u; u < sizeof(units) / sizeof(units[0]) && ok; u += 1u)
+    {
+        char src[PATH_MAX], main_c[PATH_MAX], main_o[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+        snprintf(src, sizeof(src), "%.3000s/src/samples/compiler/values/%s.c", cfg->repo, units[u][0]);
+        snprintf(main_c, sizeof(main_c), "%.3000s/src/samples/compiler/values/%s_main.c", cfg->repo, units[u][0]);
+        snprintf(main_o, sizeof(main_o), "%.3000s/%s_shared_main.o", cfg->tmp_dir, tag);
+        snprintf(obj, sizeof(obj), "%.3000s/%s_shared.o", cfg->tmp_dir, tag);
+        snprintf(exe, sizeof(exe), "%.3000s/%s_shared", cfg->tmp_dir, tag);
+        snprintf(want, sizeof(want), "%.3000s/%s_shared.want", cfg->tmp_dir, tag);
+        snprintf(out, sizeof(out), "%.3000s/%s_shared.out", cfg->tmp_dir, tag);
+        snprintf(log, sizeof(log), "%.3000s/%s_shared.log", cfg->tmp_dir, tag);
+        char* harness[] = { (char*)cfg->clang_bin, "-w", "-c", main_c, "-o", main_o, NULL };
+        char* reference[] = { (char*)cfg->clang_bin, "-w", (char*)units[u][1], "-c", src, "-o", obj, NULL };
+        char* ld[] = { obj, main_o, "-o", exe, NULL };
+        ok = wf_run_proc(harness, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_run_proc(reference, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+             wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[%s] FAIL: values/%s.c %s: clang doesn't make the program to compare with:\n", tag, units[u][0], units[u][1]);
+            wf_print_file_tail(log, 2048u);
+        }
+        for (uint32_t l = 0u; l < sizeof(levels) / sizeof(levels[0]) && ok; l += 1u)
+        {
+            const char* const driver = l == 0u ? cc : opt;
+            char* compile[] = { (char*)driver, "-w", (char*)levels[l], (char*)units[u][1], "-c", src, "-o", obj, NULL };
+            (void)unlink(obj);
+            ok = driver == NULL || (wf_run_proc(compile, cfg->tmp_dir, NULL, log, log, env, env_count, 60u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) &&
+                                    wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out));
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: values/%s.c %s, %s %s: it doesn't compile, link or print what clang's code does:\n", tag, units[u][0], units[u][1], driver, levels[l]);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [%s] memory that two stages share: 63, 64, 65 and 81 functions that wait and lists of parameters with sizes%s PASS\n", tag, opt != NULL ? ", from buster-opt -O0 to -O2, too" : "");
     }
     return ok;
 }
@@ -5784,7 +5838,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
-    const bool sema = wf_opt_sema(cfg);
+    const bool sema = wf_opt_shared_memory(cfg, "self", cfg->wf_cc_bin, cfg->wf_opt_cc_bin, NULL, 0u) && wf_opt_sema(cfg);
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-opt -O2 against clang's");
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;

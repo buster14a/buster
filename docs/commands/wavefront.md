@@ -98,6 +98,7 @@ move what a fixture or a function does into its own comment.
 | `wf_tokfuzz` | `src/tests/compiler/tokfuzz.c` | Token-mutation differential fuzzer comparing `buster-cc` and `buster-opt -O2` verdicts, diagnostics and crashes (#6325, [the checks guide](wavefront-checks.md#token-mutation-fuzzer-wf_tokfuzz-6325)); run by `wf_gates`' `tokfuzz` gate |
 | `wf_bench` | `src/buster/tools/dev/bench.c` | Measurement-hygiene and paired (`--pair`) fresh-process benchmark harness (CPU pinning, SMT-sibling busy check, `perf stat -j` validation); `--sweep` is the whole 1% gate on the 9700X ([timing](wavefront-timing.md#timing-and-code-placement-wf_bench-wf_padc)) |
 | `wf_opt_bench` | `src/buster/tools/dev/opt_bench.c` | Optimizing-path M0 harness (#5521, #5520): builds & checksum-verifies `array_loops`, Track-2 (`T1`–`T5` plain + legality + guard-page probes + AVX-512 ceilings), Lua 5.4.8 (33u x 3 link orders x 5 scripts), and `speedtest1`; runs CPU-pinned paired benchmarks with Wilcoxon signed-rank & bootstrap 95% CI stats and parses `wf_bench --pair --raw` A/A noise controls |
+| `wf_layout` | `src/buster/tools/dev/layout.c` | Makes `src/buster/app/cc.layout` and `cc.order`, which order `buster-cc`'s blocks, functions and constants ([code layout](wavefront-timing.md#code-layout-wf_layout)) |
 | `wf_memtrace` | `src/buster/tools/dev/memtrace.c` | Data-movement tracer (#5687): builds the stage-marked driver (`src/buster/tools/dev/memtrace_cc.c`) and the Intel Pin tool (`src/buster/tools/dev/memtrace_pin.cpp`), traces one compile and reports bytes loaded and stored per source byte by stage and by named buffer ([the timing guide](wavefront-timing.md#data-movement-by-stage-and-buffer-wf_memtrace-5687)) |
 
 ## Command-line options and depfiles (#5301, #5324)
@@ -137,7 +138,9 @@ can also be a symbolic link to the output of a unit before it (#6541). To ask al
 9700X, 2.4% of c-testsuite's 220 files and nothing measurable on Lua's 33
 ([measured](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/jolt-comparison-2026-12-26/outputs-6532)).
 So such a run asks them once, when a file is there that isn't as long as what will be written over it and is no ELF file, which no
-source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. A depfile of
+source is. It looks into at most 32 files before it asks all the same. A rebuild of the same sources does neither. Once two objects
+in a row were there, a run opens those that follow in that directory without `O_CREAT`, which is cheaper, and makes one that is
+missing. In a sticky directory it doesn't: there Linux may refuse another user's file to `O_CREAT` alone. A depfile of
 another length always asks.
 **One case is left,** and #6541 open for it: a source that is exactly as long as the output that replaces it
 is lost. The `options` suite runs it as a known failure.
@@ -145,8 +148,8 @@ None is opened before its turn to find out, since it may be a pipe whose writer 
 hide a source that is bind-mounted, as a single file, over a name of its own.
 
 **An input or header may be a pipe,** whose text ends when its writers close it, not at the first short read (#6517). An input is
-read with `pread`, which a pipe refuses, until a call gives nothing: a short one doesn't end a file either, in a file system that
-answers in pieces. That is one call more for a small file, about 0.7% of the time of musl's 1,336 files on the 9700X. A batch that reads its inputs ahead leaves a pipe open for its
+read with `pread`, which a pipe refuses, until the file's size (`lseek`) or a call that gives nothing says that it ends: a short one
+doesn't, in a file system that answers in pieces. A batch that reads its inputs ahead leaves a pipe open for its
 turn, since its writer may wait for an earlier object.
 
 **Trigraphs** (#6535) are replaced under `-std=c99`, `c11` and `c17`, and not in the GNU modes, as in clang and gcc.
@@ -287,7 +290,7 @@ builds the driver and runner incrementally at `-O0`. Use the optimized commands 
 ```sh
 mapfile -d '' -t zen5 < <(BUSTER_HOST_ARCH=znver5 ./build.sh print-host-flags)
 clang -g "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc src/tests/compiler/driver.c -o build/buster-wf -no-pie -lm
-clang "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -Isrc src/buster/app/cc.c -o build/buster-cc -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
+clang "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie -gline-tables-only -fdebug-info-for-profiling -mllvm -enable-npm-pgo-inline-deferral=false -mllvm -enable-fs-discriminator -mllvm -profile-isfs -mllvm -disable-ra-fsprofile-loader -mllvm -fs-profile-file=src/buster/app/cc.layout -DBUSTER_WF_ORDERED=1 -ffunction-sections -fdata-sections -Isrc src/buster/app/cc.c -o build/buster-cc -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start -Wl,--strip-debug -fuse-ld=lld -Wl,--symbol-ordering-file=src/buster/app/cc.order -Wl,--no-warn-symbol-ordering -Wl,-T,src/buster/app/cc.ld -Wl,-z,norelro -Wl,-z,separate-loadable-segments -Wl,-z,max-page-size=65536 -Wl,--image-base=0x400000
 clang "${zen5[@]}" -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -fno-pie -Isrc src/buster/app/opt.c -o build/buster-opt -static -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info -Wl,-e,wf_cc_start
 clang -O2 -Wall -Wextra -Werror src/tests/compiler/gates.c -o build/wf_gates
 clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/bench.c -o build/wf_bench -lm
@@ -518,3 +521,8 @@ the linker and the order apart.
   units with `>= 2` CPUs run a dedicated frontend thread (`LEX + INTERN + PP`) ahead of the main backend
   thread (`STRUCT + LOWER + ENCODE`) through a 4-slot zero-copy ring (`128`-spin + futex wait), emitting
   bit-identical `.o` objects.
+  The front end's engine alone has the tables of names from then on. The lowering needs names of its own, those of
+  library functions (`__divti3`) and those in attributes' strings, and gets each through `wf_lower_name_cold`, which
+  uses that engine under a lock that the front end holds while it makes a tile. Any other look-up from the lowering
+  ends the process, as its own engine has no such table then. What tokens refer to by a number (literals, names) is
+  handed over with its count in each slot (`wf_pipe_take_counts`), and none of these tables may move.
