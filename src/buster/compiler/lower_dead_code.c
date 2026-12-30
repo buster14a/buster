@@ -312,6 +312,10 @@ static void wf_dead_statements_cold(WfEngine* eng, uint32_t s, uint32_t e, uint3
         wf_lower_function_body_fast(eng, eng->tile, s, e);
         eng->fn_body_end = body_end;
         eng->walk_base = base;
+        if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+        {
+            wf_end_statements_cold(eng, e);
+        }
         eng->ctrl_sp = saved_sp;
         wf_dead_end_cold(eng, outermost, declares);
     }
@@ -486,6 +490,10 @@ static uint64_t wf_stmt_done_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_sp)
 {
     uint64_t result;
     const uint32_t top_bd = eng->ctrl[ctrl_sp - 1u].target_bdepth;
+    if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
+    {
+        wf_end_statements_cold(eng, p);
+    }
     if (top_bd == 255u)
     {
         result = wf_close_single_stmt_ctrl_cold(eng, p, eng->fn_body_end, ctrl_sp);
@@ -552,10 +560,9 @@ static uint64_t wf_known_if_cold(WfEngine* eng, uint32_t p, uint32_t ctrl_st, ui
             {
                 wf_dead_statements_cold(eng, p, e, ctrl_sp, false);
             }
-            // What an `else` controls is the next statement, wherever this one stands.
-            result = !is_while && e < end && kinds[e] == WF_TOK_KW_ELSE
-                         ? ((uint64_t)((ctrl_sp << 8) | (uint32_t)eng->ctrl[ctrl_sp - 1u].target_bdepth) << 32) | (uint64_t)(e + 1u)
-                         : wf_stmt_done_cold(eng, e, ctrl_sp);
+            // What an `else` controls runs like the next statement, and its frame is for the names that end with it.
+            result = !is_while && e < end && kinds[e] == WF_TOK_KW_ELSE ? wf_ctrl_open_cold(eng, e + 1u, ctrl_sp, WF_CTRL_LAST_ELSE, 0u, 0u)
+                                                                       : wf_stmt_done_cold(eng, e, ctrl_sp);
         }
     }
     return result;

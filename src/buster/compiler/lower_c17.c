@@ -1739,6 +1739,7 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
 
 BUSTER_WF_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_PRESERVE_END_COLD_OZ static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty);
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
 BUSTER_WF_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
@@ -3291,6 +3292,19 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
     return result;
 }
 
+// The conversion of SRC without a cast, where SRC or DST_TY is a vector: only one vector becomes another, of its size.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfVal wf_emit_vec_convert_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+{
+    const uint32_t src_ty = wf_ty_strip_bitfield(wf_val_type(src));
+    const uint32_t other = wf_ty_is_vector(eng, src_ty) ? dst_ty : src_ty;
+    if (wf_ty_is_vec_cast_int(other) && wf_type_byte_size(eng, src_ty) == wf_type_byte_size(eng, dst_ty) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_VEC_IMPLICIT_ERROR);
+    }
+    return wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+}
+
 // General C17 value conversion (loads value into dst_reg if needed and applies exact cast semantics).
 BUSTER_WF_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
@@ -3316,7 +3330,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         {
             if (wf_ty_is_vector(eng, dst_ty))
             {
-                result = wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+                result = wf_emit_vec_convert_cold(eng, src, dst_ty, dst_reg);
             }
             else if (wf_ty_is_complex(eng, dst_ty))
             {
@@ -3333,7 +3347,7 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         }
         else if (wf_ty_is_vector(eng, src_ty))
         {
-            result = wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg);
+            result = wf_emit_vec_convert_cold(eng, src, dst_ty, dst_reg);
         }
         else if (BUSTER_UNLIKELY((((src_ty & BUSTER_WF_TY_PTR_MASK) == 0u && (src_ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) ||
                                   (((src_ty | dst_ty) & BUSTER_WF_TY_FLOAT) != 0u && ((src_ty | dst_ty) & BUSTER_WF_TY_PTR_MASK) != 0u)) &&
@@ -3366,6 +3380,15 @@ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_
         wf_const_val_record_cast_cold(eng, result, dst_ty, src_c);
     }
     return result;
+}
+
+// `(DST_TY)SRC` as it is written: a vector may become an integer of its size, and the other way round.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfVal wf_emit_explicit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
+{
+    const bool to_void = (dst_ty & BUSTER_WF_TY_VOID) != 0u && (dst_ty & BUSTER_WF_TY_PTR_MASK) == 0u;
+    const bool vector = !to_void && (wf_ty_is_vector(eng, dst_ty) || wf_ty_is_vector(eng, wf_ty_strip_bitfield(wf_val_type(src))));
+    return vector ? wf_emit_vec_cast_cold(eng, src, dst_ty, dst_reg) : wf_emit_cast_cold(eng, src, dst_ty, dst_reg);
 }
 
 // Ordinary __builtin_signbit/__builtin_signbitf/__builtin_signbitl (#5565): convert the argument to the builtin's
@@ -4029,18 +4052,6 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         // Inside `__attribute__((`, which stands by itself in a declaration and not in a parameter's or a member's.
         wf_note_noreturn(eng, args - 1u, 2u);
     }
-    else if (kind == WF_ATTR_VECTOR_SIZE)
-    {
-        if (has_args)
-        {
-            uint32_t vp = args;
-            const int64_t vs = wf_const_count_cold(eng, args, args_end, WF_CONTEXT_VECTOR_SIZE, &vp);
-            if (vs > 0 && vs <= 64)
-            {
-                eng->decl_vec_size = (uint32_t)vs;
-            }
-        }
-    }
     else if (kind == WF_ATTR_CONSTRUCTOR || kind == WF_ATTR_DESTRUCTOR)
     {
         const bool is_ctor = kind == WF_ATTR_CONSTRUCTOR;
@@ -4207,9 +4218,95 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
     }
 }
 
-BUSTER_WF_COLD_OZ
-static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
+// The one of the sizes a and b that isn't 0, which two vector_size attributes of one type asked for: a vector's lanes are never vectors.
+BUSTER_WF_COLD_END
+static uint32_t wf_vector_size_join_cold(WfEngine* eng, uint32_t a, uint32_t b)
 {
+    if (a != 0u && b != 0u)
+    {
+        wf_fail_cold(eng, "the vector_size attribute applied to a vector");
+    }
+    return a != 0u ? a : b;
+}
+
+// The bytes that a vector_size attribute with the arguments [args, args_end) asks for, or 0 with the unit failed. BEFORE is what an
+// earlier one in the same list asked for.
+BUSTER_WF_COLD_END
+static uint32_t wf_attr_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint32_t before)
+{
+    uint32_t next = args;
+    const WfConst asked = args < args_end ? wf_const_int_cold(eng, args, args_end, WF_CONTEXT_VECTOR_SIZE, &next) : wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
+    const bool constant = wf_const_is_integer(&asked) && next == args_end;
+    const char* const wrong = args == args_end     ? "the vector_size attribute takes one argument, the vector's size in bytes"
+                              : !constant          ? "the vector_size attribute's argument is not an integer constant"
+                              : asked.integer <= 0 ? "the size of a vector is not positive"
+                                                   : NULL;
+    const bool large = wrong == NULL && asked.integer > (__int128)BUSTER_WF_MAX_VECTOR;
+    if (wrong != NULL)
+    {
+        wf_fail_cold(eng, wrong);
+    }
+    else if (large)
+    {
+        wf_fail_limit_cold(eng, "a vector of more than 4096 bytes is not supported");
+    }
+    return wf_vector_size_join_cold(eng, before, wrong == NULL && !large ? (uint32_t)asked.integer : 0u);
+}
+
+// The same for wf_read_attr_cold: OUT gets the size, unless its caller takes none.
+BUSTER_WF_COLD_END
+static void wf_take_vector_size_cold(WfEngine* eng, uint32_t args, uint32_t args_end, WfAttrOut* out)
+{
+    if (out == NULL || out->vector == BUSTER_WF_NO_VECTOR)
+    {
+        wf_fail_limit_cold(eng, "the vector_size attribute is not supported here");
+    }
+    else
+    {
+        out->vector = wf_attr_vector_size_cold(eng, args, args_end, out->vector);
+    }
+}
+
+// The vector of BYTES bytes whose lanes are T, or T with the unit failed (#5573). A lane is an integer other than _Bool or a real floating
+// value; an enumerated type is its integer type, as gcc has it. The number of lanes is a power of two, which gcc asks for too. clang
+// takes any number of them and rounds the size up.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
+{
+    const bool lane = (wf_type_is_int(t) || wf_type_is_real(t)) && !wf_ty_is_bool(t.word) && !wf_ty_is_atomic(t.word);
+    const uint32_t size = lane ? wf_type_byte_size(eng, t.word) : bytes;
+    WfType result = t;
+    const char* const no_lane = "the vector_size attribute applies only to an integer type other than _Bool and to a real floating type";
+    if (!lane && wf_ty_is_atomic(t.word))
+    {
+        wf_fail_limit_cold(eng, no_lane); // clang has vectors of _Atomic lanes
+    }
+    else if (!lane)
+    {
+        wf_fail_cold(eng, no_lane);
+    }
+    else if (bytes % size != 0u)
+    {
+        wf_fail_cold(eng, "the size of a vector is not a multiple of its elements' size");
+    }
+    else if (((bytes / size) & (bytes / size - 1u)) != 0u)
+    {
+        wf_fail_limit_cold(eng, "a vector whose number of elements is not a power of 2 is not supported");
+    }
+    else
+    {
+        result = wf_type_make(wf_make_vector_type_cold(eng, t.word, bytes, 0u), wf_type_lane_code(eng, t));
+    }
+    return result;
+}
+
+// Reads the attributes and `_Alignas` specifiers at *pos_io. OUT, which may be NULL, gets the largest alignment that they ask for and the bytes
+// of a vector_size. That one makes another type of what is declared, so only who reads a type takes it: without OUT, or with
+// BUSTER_WF_NO_VECTOR in it, it is refused. The headers' attributes come here, so all that is rare stays behind that one pointer.
+BUSTER_WF_COLD_OZ
+static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+{
+    uint32_t* const out_align = out != NULL ? &out->align : NULL;
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint8_t* const pdepths = tile->paren_depth;
@@ -4262,7 +4359,14 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
                                     args = q + 2u;
                                     args_end = wf_find_rparen_depth(tile->kind, pdepths, args, p, pdepths[q + 1u]);
                                 }
-                                wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
+                                if (kind == WF_ATTR_VECTOR_SIZE)
+                                {
+                                    wf_take_vector_size_cold(eng, args, args_end, out);
+                                }
+                                else
+                                {
+                                    wf_apply_attr_item_cold(eng, kind, name, len, args, args_end, out_align);
+                                }
                             }
                         }
                     }
@@ -4305,6 +4409,15 @@ static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, u
     wf_census_skip(eng, WF_CSKIP_ATTR_TOK, p - skip_s);
 #endif
     *pos_io = p;
+}
+
+// Reads the attributes at *pos_io, which stand behind the type T or the declarator that made it, and returns what they make of T.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static WfType wf_read_type_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfType t)
+{
+    WfAttrOut out = { 0 };
+    wf_read_attr_cold(eng, pos_io, limit, &out);
+    return BUSTER_UNLIKELY(out.vector != 0u) ? wf_type_vector_cold(eng, t, out.vector) : t;
 }
 
 // Where the pool has the LEN bytes at NAME from here on, as the name of a symbol, or 0 with the unit failed.
@@ -8367,7 +8480,18 @@ static bool wf_eval_named_builtin_cold(
         {
             uint32_t s = 0u;
             uint32_t e = 0u;
-            *out_val = wf_choose_pick_cold(eng, lparen, rparen, &s, &e) ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+            uint32_t other_s = 0u;
+            uint32_t other_e = 0u;
+            const bool picked = wf_choose_split_cold(eng, lparen, rparen, &s, &e, &other_s, &other_e);
+            if (picked && other_s < s)
+            {
+                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+            }
+            *out_val = picked ? wf_lower_expr_complex(eng, s, e, dst_reg, outer_live) : wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+            if (picked && other_s > s)
+            {
+                wf_declare_unread_cold(eng, other_s, other_e, wf_walk_type());
+            }
         }
         break;
         case WF_BUILTIN_ALLOCA: known = false; break;
@@ -8623,11 +8747,12 @@ static uint32_t wf_transparent_member_cold(WfEngine* eng, uint32_t pty, uint32_t
 }
 
 // Whether an argument of the type ATY for a parameter of the structure or vector type PTY has to be a member of a transparent union
-// (#6261). Another structure isn't refused for a parameter that is no such union (#6148).
+// (#6261). Another structure isn't refused for a parameter that is no such union (#5564), but a vector of another size is.
 static inline bool wf_arg_is_member(const WfEngine* eng, uint32_t pty, uint32_t aty)
 {
     const bool record = (aty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT;
-    return aty != pty && (!record || (eng->structs[(pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_TRANSPARENT) != 0u);
+    return aty != pty && (!record || (eng->structs[(pty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT].overlap_flags & BUSTER_WF_STRUCT_TRANSPARENT) != 0u ||
+                          wf_record_value_invalid_cold(eng, aty, pty));
 }
 
 // AV, whose type isn't PTY, as the argument for a parameter of the structure or vector type PTY, which must be a transparent union with
@@ -8711,6 +8836,10 @@ static WfVal wf_call_full_cast_arg_cold(
             {
                 aty = pty;
             }
+        }
+        else if (BUSTER_UNLIKELY(a_st) && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, BUSTER_WF_ARG_ERROR);
         }
         else if (!p_st && !a_st)
         {

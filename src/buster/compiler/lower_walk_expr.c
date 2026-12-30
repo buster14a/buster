@@ -110,7 +110,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         for (;;)
         {
 #if !BUSTER_WF_WALK_IR
-            if (BUSTER_UNLIKELY(eng->mop_count >= (BUSTER_WF_MOP_RING_CAP - 128u)))
+            if (BUSTER_UNLIKELY(eng->mop_count >= BUSTER_WF_MOP_MID_FLUSH_AT))
             {
                 wf_flush_mops_cold(eng);
             }
@@ -504,8 +504,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
             for (;;)
             {
                 uint32_t next_op = wf_op_lut32[ik];
+                bool more = (int32_t)next_op < 0;
 #pragma clang loop vectorize(disable) unroll(disable)
-                while ((int32_t)next_op < 0)
+                while (more)
                 {
                     const uint32_t is_arrow = ik & 1u;
                     _Static_assert((WF_TOK_DOT & 1u) == 0u && WF_TOK_ARROW == WF_TOK_DOT + 1u, "the low bit tells `->` from `.`");
@@ -538,6 +539,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                     }
                     ik = kinds[p];
                     next_op = wf_op_lut32[ik];
+                    more = (int32_t)next_op < 0;
+                    if (more && BUSTER_UNLIKELY(eng->mop_count >= BUSTER_WF_MOP_MID_FLUSH_AT))
+                    {
+                        // An operand has room for one, and a chain of `->` puts one micro-op in for each (#6968).
+                        wf_flush_mops_cold(eng);
+                    }
                 }
 
                 // 3. The operator behind the operand, or where the expression stops
@@ -681,6 +688,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
     return vtop;
 }
 #else
+        if (BUSTER_UNLIKELY(eng->lane_checks != 0u))
+        {
+            wf_check_lanes_cold(eng, p);
+        }
         result = (WfExprOut){ .v = vtop, .next_p = p, .cc = cc };
     }
     return result;

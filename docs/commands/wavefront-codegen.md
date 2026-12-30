@@ -292,6 +292,7 @@ element or a member without braces, and arithmetic on vectors (`-(V)5LL`) is com
 `long double`, `__float128`) have no SSE2 instruction: `+`, `-` and unary `-` run the scalar operation lane by lane
 (`wf_emit_vec_wide_cold`), and their other operators but `&`, `|`, `^` and `~` are refused.
 `src/samples/compiler/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
+What may be a vector, and what may stand beside one, is in [the language guide](wavefront-language.md#gnu-c-vectors-vector_size-and-what-a-vector-can-be-an-operand-of-5573).
 
 A list whose first value is a vector gives a vector object all of it, as in clang: `(v4){ x }` is `x`, and more values are
 dropped (`wf_init_is_vector_expr_cold`, `values/vector_init.c`). gcc refuses such a list. A vector or a struct for a scalar in any list is

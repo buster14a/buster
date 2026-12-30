@@ -1487,12 +1487,10 @@ static bool wf_type_conditional(WfEngine* eng, const WfExprInfo* a, const WfExpr
     }
     else if (record_a || record_b)
     {
-        // Vectors that differ in their alignment alone are one type. What else goes with a vector is #5573's: here a number does, as in
-        // clang, and another vector.
-        const bool lanes_a = record_a && wf_ty_is_vector(eng, ta.word);
-        const bool lanes_b = record_b && wf_ty_is_vector(eng, tb.word);
-        const bool lanes = (lanes_a || lanes_b) && lanes_a == record_a && lanes_b == record_b && !pa && !pb;
-        ok = lanes || (record_a && record_b && wf_type_same(eng, ta, tb));
+        // Vectors that differ in their alignment alone are one type, and any other of its size goes with a vector, as without a cast
+        // elsewhere (#5573). clang takes a number, too, for every lane; gcc refuses it, and so do we.
+        const bool lanes = record_a && record_b && wf_ty_is_vector(eng, ta.word) && wf_ty_is_vector(eng, tb.word);
+        ok = lanes ? wf_type_byte_size(eng, ta.word) == wf_type_byte_size(eng, tb.word) : record_a && record_b && wf_type_same(eng, ta, tb);
         *out = record_a ? ta : tb;
     }
     else if (!pa && !pb)

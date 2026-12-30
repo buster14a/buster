@@ -2523,12 +2523,14 @@ static void wf_dr_error_places(WfFx* fx)
         { "pl/stray.c", "int f(int a)\n{\n#if defined SOME\n    if (a > 2) {\n#else\n    if (a > 1) {\n#endif\n        a += 1;\n    }\n    return a;\n}\n"
                         "int h(int a)\n{\n    a = 1;\n    return a;\n}\n}\nint k(int a)\n{\n    return a;\n}\n" },
         { "pl/list.c", "int f(void) { return missing; }\nvoid g(\n    int a,\n    int b,\n    int c,\n    int d);\nint k;\n" },
+        { "pl/type.c", "typedef int T;\nstruct s\n{\n    const int m __attribute__((aligned(T)));\n};\nint f(int a)\n{\n    int r = T;\n    return r + a;\n}\n" },
     };
     // All that the compiler may say of each.
     static const char* const wants[] = {
         "pl/arms.c:14: error: use of undeclared identifier 'missing'\npl/arms.c:23: error: use of undeclared identifier 'other'\n",
         "pl/stray.c:17: error: unmatched closing '}'\n",
         "pl/list.c:1: error: use of undeclared identifier 'missing'\n",
+        "pl/type.c:4: error: not a constant in an integer constant expression: 'T'\npl/type.c:8: error: expected an expression after '='\n",
     };
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
     for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(wants); u += 1u)

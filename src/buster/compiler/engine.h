@@ -194,6 +194,8 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most BUSTER_WF_PLACED(".text.wf_cold")))
+// What hardly any unit runs. Among the cold functions that every unit runs a few times, it would only move those.
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, preserve_most, minsize BUSTER_WF_PLACED(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most BUSTER_WF_PLACED(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most BUSTER_WF_PLACED(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize BUSTER_WF_PLACED(".text.wf_cold_end")))
@@ -214,6 +216,7 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold")))
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold BUSTER_WF_PLACED(".text.wf_cold_end")))
@@ -300,13 +303,13 @@ __asm__(
 #define BUSTER_WF_MAX_ARRAYS 2048u
 #define BUSTER_WF_MAX_SYMS 65536u
 #define BUSTER_WF_MAX_RELOCS 524288u
-#define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_DATA_CAP (UINT32_C(16) << 20)
+#define BUSTER_WF_DATA_RELOC_MAX (BUSTER_WF_DATA_CAP / 4u)
 #define BUSTER_WF_DATA_RELOC_WORDS (BUSTER_WF_DATA_CAP / 8u)
 #define BUSTER_WF_DATA_RELOC_LOOKS 65536u // that a unit makes before it pays for data_reloc_index: sqlite3.c makes 270,000
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
-#define BUSTER_WF_MAX_F64_POOL 32768u
+#define BUSTER_WF_F64_POOL_MAX (UINT32_C(1) << 24)
 #define BUSTER_WF_MAX_LABELS 32768u
 // Free labels a function of up to 4,096 tokens starts with. The always_inline bodies in it have labels too (#5830).
 #define BUSTER_WF_FN_LABEL_ROOM 16384u
@@ -631,6 +634,7 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_NUMBER_MASK 0x3fffu
 #define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
 #define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
+#define BUSTER_WF_MAX_VECTOR 4096u     // bytes of a vector_size, which is also its alignment: as many as `aligned` takes
 // ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility,
 // `weak` or an object's alignment that a declaration gave it (#5303, #5572, #6063).
 #define BUSTER_WF_IDENT_LINK_BIT 0x8000u
@@ -774,9 +778,10 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
 // A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
 // depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
 // pointers all have a marker bit, and void** another depth. Its encoding is therefore exactly this constant.
+#define BUSTER_WF_TY_VOID_POINTER (3u | (1u << BUSTER_WF_TY_PTR_SHIFT))
 static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t t)
 {
-    return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
+    return t == BUSTER_WF_TY_VOID_POINTER;
 }
 
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
@@ -1612,6 +1617,16 @@ struct WfSlab
     uint64_t persistent_end;
 };
 
+// The start of a mapping for one large table. That follows on the next cache line.
+#define BUSTER_WF_OWN_MEMORY_BYTES (UINT64_C(16) << 20)
+typedef struct WfOwnMemory WfOwnMemory;
+struct WfOwnMemory
+{
+    WfOwnMemory* before; // the piece made before this one
+    uint64_t bytes;
+    uint64_t unused[6];
+};
+
 static inline bool wf_slab_init_ex(WfSlab* slab, uint64_t bytes, bool use_hugepages)
 {
     const uint64_t align_unit = use_hugepages ? BUSTER_WF_HUGE_PAGE : UINT64_C(4096);
@@ -2066,6 +2081,18 @@ struct WfTagUndo
     uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
 
+// A statement that is a scope and declares tags or enumerators without a block's braces (C17 6.8.4p3, 6.8.5p5): in its header, or in what it
+// controls. They end behind it, at token end, and are the undo logs' entries from the two marks on.
+typedef struct WfStatementNames WfStatementNames;
+struct WfStatementNames
+{
+    uint32_t statement; // wf_scope_of_token_cold's low half
+    uint32_t end;
+    uint32_t undo_mark;
+    uint32_t tag_mark;
+};
+#define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
+
 // The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
 // scopes are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenScopes WfHiddenScopes;
@@ -2073,7 +2100,8 @@ struct WfHiddenScopes
 {
     uint32_t names;
     uint32_t tags;
-    uint32_t base; // undo_base
+    uint32_t base;       // undo_base
+    uint32_t statements; // statement_base
     bool no_room;
 };
 
@@ -3466,7 +3494,6 @@ struct WfStreamInit
     uint32_t spec_req_align;
     uint32_t spec_attr_align;
     uint32_t spec_alias;
-    uint32_t spec_vec_size;
     uint32_t spec_section_id;
     uint32_t spec_ctor_prio;
     uint32_t spec_dtor_prio;
@@ -3873,6 +3900,7 @@ struct WfEngine
     uint32_t expr_os; // the next free entry of expr_ostk, for the helpers of the walk that expr_io speaks to
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
+    uint64_t lane_checks; // tokens of operators with a scalar beside a vector that may be no constant which its lanes hold (wf_check_lanes_cold)
     const uint8_t* tok_kind;
     const uint32_t* tok_data;
     // The bits of a pointer's word with which the walks leave an assignment to it to wf_expr_binop_io_cold: BUSTER_WF_TY_ARRAY, and
@@ -3902,7 +3930,6 @@ struct WfEngine
     uint32_t label_data_end; // past every element in label_data_fixups, while there are any
     uint32_t sym_alias_count;
     uint32_t decl_alias_target_id;
-    uint32_t decl_vec_size;
     uint32_t decl_attr_align;
     bool decl_is_weak;
     bool decl_is_inline;
@@ -4391,6 +4418,7 @@ struct WfEngine
     uint8_t snap_dirty_mid_cnt;
     uint32_t macro_waits; // at most so many macros of headers wait for their first use (demand.c), and the tables of macros keep room for them
     WfSlab grow_slab;
+    WfOwnMemory* own_memory; // the last piece of it (wf_grow_alloc_cold)
     uint32_t ident_cap;
     uint32_t macro_cap;
     uint32_t reloc_cap;
@@ -4586,6 +4614,10 @@ struct WfEngine
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
     uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
+    // The statements around the current token that declare names, the innermost last. Those before statement_base are of the function that
+    // this one is expanded in. While there is one, a tag is bound too, so tag_undo_count asks for both.
+    uint32_t statement_base;
+    uint32_t statement_count;
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     // Per unit (#5861): one entry for each declaration that gave a function `aligned` or raised its value, so that the
@@ -4804,6 +4836,7 @@ struct WfEngine
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
+    WfStatementNames statements[BUSTER_WF_MAX_STATEMENT_NAMES];
     uint16_t cleanup_ctrl_sp[BUSTER_WF_MAX_CLEANUPS]; // by cleanup: ctrl_sp and the bytes pushed where it was declared (#6253)
     uint32_t cleanup_push_bytes[BUSTER_WF_MAX_CLEANUPS];
     // The object whose static initializer is being evaluated in data_sec, which its own initializer may name before
