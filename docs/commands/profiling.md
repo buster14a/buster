@@ -175,10 +175,9 @@ must be exactly the expected one:
 - `branch-misses`: records mispredicted, predicted and neither, fields that
   aren't records, the load bias and the disassembly's instructions, and
   10,000 branches, which grow its table;
-- `start-order`: functions of main.c's units by their `FILE` symbols (one
-  unit in two parts), a global past its unit's locals, a parallel split's
-  alias, a benchmark's and the C library's functions, a name a unit's static
-  shares (left out), two sample files that repeat functions, the second's
+- `start-order`: static and global functions of three objects and the C
+  library's, a parallel split's alias, a name that three functions have
+  (listed once), two sample files that repeat functions, the second's
   new one listed after the first's, and symbols without functions (an
   error); a file of three traces, its functions by how many of them ran
   each (one that a trace ran twice counted once), alone and after a file
@@ -231,7 +230,7 @@ SAMPLES...` (the functions that `start-trace`'s traces or `perf script -F
 ip,brstack` samples ran, by their copies in `readelf -sW` of the executable,
 grouped by the first sample file that ran each, smallest command first,
 each group in address order, or for a file of several traces by how many of
-them ran each, for `cmake/BusterStartOrder.txt`: the build guide's "The
+them ran each, for `cmake/BusterLdStartOrder.txt`: the build guide's "The
 start's code order");
 `docs/profiling.md` has the
 perf and objdump commands that make their inputs. Run `ab` itself outside the
