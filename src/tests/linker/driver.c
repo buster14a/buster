@@ -14520,6 +14520,10 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
     ForeignTestPath init_obj;
     ForeignTestPath tls_src;
     ForeignTestPath tls_obj;
+    ForeignTestPath tls32_src;
+    ForeignTestPath tls32_obj;
+    ForeignTestPath conv_src;
+    ForeignTestPath conv_obj;
     ForeignTestPath exe_src;
     ForeignTestPath exe_obj;
     ForeignTestPath got_src;
@@ -14539,6 +14543,10 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
     snprintf(init_obj, sizeof(init_obj), "%s/f6974_init.o", directory);
     snprintf(tls_src, sizeof(tls_src), "%s/f6974_tls.S", directory);
     snprintf(tls_obj, sizeof(tls_obj), "%s/f6974_tls.o", directory);
+    snprintf(tls32_src, sizeof(tls32_src), "%s/f6974_tls32.S", directory);
+    snprintf(tls32_obj, sizeof(tls32_obj), "%s/f6974_tls32.o", directory);
+    snprintf(conv_src, sizeof(conv_src), "%s/f6974_conv.S", directory);
+    snprintf(conv_obj, sizeof(conv_obj), "%s/f6974_conv.o", directory);
     snprintf(exe_src, sizeof(exe_src), "%s/f6974_exe.S", directory);
     snprintf(exe_obj, sizeof(exe_obj), "%s/f6974_exe.o", directory);
     snprintf(got_src, sizeof(got_src), "%s/f6974_got.S", directory);
@@ -14555,6 +14563,7 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
 
     static const char* const pic_flags[3] = { "-O2", "-fPIC", "-fvisibility=protected" };
     static const char* const pic_plain[2] = { "-O2", "-fPIC" };
+    static const char* const m32_flag[1] = { "-m32" };
     static const char sh_text[] = "int f6974_fn(void) { return 42; }\n";
     static const char init_text[] =
         "static volatile int f6974_g = 1;\n"
@@ -14571,6 +14580,24 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
         ".section .tbss,\"awT\",@nobits\n.p2align 5\n.zero 64\n"
         ".data\n.p2align 3\n.globl f6974_data\nf6974_data: .quad 99\n"
         ".section .interp,\"a\",@progbits\n.asciz \"/lib64/ld-linux-x86-64.so.2\"\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char tls32_text[] =
+        ".text\n"
+        ".globl f6974_fn\n.type f6974_fn,@function\n"
+        "f6974_fn: movl $42, %eax; ret\n"
+        ".section .interp,\"a\",@progbits\n.asciz \"/lib/ld-linux.so.2\"\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char conv_text[] =
+        ".text\n"
+        ".globl f6974_fn\n.type f6974_fn,@function\n"
+        "f6974_fn: movl f6974_cflag(%rip), %eax; ret\n"
+        ".type f6974_cctor,@function\n"
+        "f6974_cctor: movl $42, f6974_cflag(%rip); ret\n"
+        ".section .init_array,\"aw\",@init_array\n.p2align 3\n.quad f6974_cctor\n"
+        ".data\n.p2align 3\n"
+        "f6974_cflag: .long 1\n.p2align 3\n"
+        ".hidden f6974_dep_sym\n"
+        ".globl f6974_dep_ptr\nf6974_dep_ptr: .quad f6974_dep_sym\n"
         ".section .note.GNU-stack,\"\",@progbits\n";
     static const char exe_text[] =
         ".text\n"
@@ -14609,6 +14636,8 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
     bool ready = foreign_driver_test_compile_c(tally, "compile #6974 shared fixture", sh_src, sh_obj, sh_text, pic_plain, 2) &&
                  foreign_driver_test_compile_c(tally, "compile #6974 init_array fixture", init_src, init_obj, init_text, pic_flags, 3) &&
                  foreign_driver_test_compile_c(tally, "compile #6974 tls/interp fixture", tls_src, tls_obj, tls_text, 0, 0) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 32-bit interp fixture", tls32_src, tls32_obj, tls32_text, m32_flag, 1) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 dyn-plan convergence fixture", conv_src, conv_obj, conv_text, 0, 0) &&
                  foreign_driver_test_compile_c(tally, "compile #6974 exe fixture", exe_src, exe_obj, exe_text, 0, 0) &&
                  foreign_driver_test_compile_c(tally, "compile #6974 got refusal fixture", got_src, got_obj, got_text, 0, 0) &&
                  foreign_driver_test_compile_c(tally, "compile #6974 ifunc refusal fixture", ifunc_src, ifunc_obj, ifunc_text, 0, 0) &&
@@ -14638,6 +14667,10 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
         ForeignTestPath lds_bid_orphan;
         ForeignTestPath lds_bid_discard;
         ForeignTestPath lds_tls;
+        ForeignTestPath lds_phdr_interp;
+        ForeignTestPath lds_conv_stable;
+        ForeignTestPath lds_conv_flip;
+        ForeignTestPath lds_conv_osc;
         ForeignTestPath lds_assert;
         ForeignTestPath lds_bad_phdr;
         ForeignTestPath lds_mix_ver;
@@ -14654,6 +14687,10 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
         snprintf(lds_bid_orphan, sizeof(lds_bid_orphan), "%s/f6974_bid_orphan.lds", directory);
         snprintf(lds_bid_discard, sizeof(lds_bid_discard), "%s/f6974_bid_discard.lds", directory);
         snprintf(lds_tls, sizeof(lds_tls), "%s/f6974_tls.lds", directory);
+        snprintf(lds_phdr_interp, sizeof(lds_phdr_interp), "%s/f6974_phdr_interp.lds", directory);
+        snprintf(lds_conv_stable, sizeof(lds_conv_stable), "%s/f6974_conv_stable.lds", directory);
+        snprintf(lds_conv_flip, sizeof(lds_conv_flip), "%s/f6974_conv_flip.lds", directory);
+        snprintf(lds_conv_osc, sizeof(lds_conv_osc), "%s/f6974_conv_osc.lds", directory);
         snprintf(lds_assert, sizeof(lds_assert), "%s/f6974_assert.lds", directory);
         snprintf(lds_bad_phdr, sizeof(lds_bad_phdr), "%s/f6974_bad_phdr.lds", directory);
         snprintf(lds_mix_ver, sizeof(lds_mix_ver), "%s/f6974_mix_ver.lds", directory);
@@ -14816,6 +14853,66 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
             "  .data : { *(.data*) }\n"
             "  .dynamic : { *(.dynamic) }\n"
             "}\n";
+        static const char phdr_interp_text[] =
+            "PHDRS {\n"
+            "  text PT_LOAD FILEHDR PHDRS;\n"
+            "  interp PT_INTERP;\n"
+            "  data PT_LOAD;\n"
+            "  dynamic PT_DYNAMIC;\n"
+            "  stack PT_GNU_STACK FLAGS(6);\n"
+            "}\n"
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .interp : { *(.interp) } :text :interp\n"
+            "  .dynsym : { *(.dynsym) } :text\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .data : { *(.data*) } :data\n"
+            "  .dynamic : { *(.dynamic) } :data :dynamic\n"
+            "}\n";
+        static const char conv_stable_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  f6974_dep_sym = (SIZEOF(.dynamic) >= 192) ? 0x5678 : 0x1234;\n"
+            "}\n";
+        static const char conv_flip_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  f6974_dep_sym = (SIZEOF(.dynamic) == 160) ? 0x1234 : ADDR(.text);\n"
+            "}\n";
+        static const char conv_osc_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  f6974_dep_sym = (SIZEOF(.rela.dyn) <= 24) ? ADDR(.text) : 0x1234;\n"
+            "}\n";
         static const char assert_text[] = "SECTIONS { . = 0x400000; .text : { *(.text*) } ASSERT(0, \"boom\"); }\n";
         static const char bad_phdr_text[] = "PHDRS { text PT_LOAD; }\nSECTIONS { . = 0x400000; .text : { *(.text*) } :bogus }\n";
         static const char mix_ver_text[] =
@@ -14835,6 +14932,10 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
                            foreign_test_write(lds_bid_orphan, bid_orphan_text, sizeof(bid_orphan_text) - 1) &&
                            foreign_test_write(lds_bid_discard, bid_discard_text, sizeof(bid_discard_text) - 1) &&
                            foreign_test_write(lds_tls, tls_lds_text, sizeof(tls_lds_text) - 1) &&
+                           foreign_test_write(lds_phdr_interp, phdr_interp_text, sizeof(phdr_interp_text) - 1) &&
+                           foreign_test_write(lds_conv_stable, conv_stable_text, sizeof(conv_stable_text) - 1) &&
+                           foreign_test_write(lds_conv_flip, conv_flip_text, sizeof(conv_flip_text) - 1) &&
+                           foreign_test_write(lds_conv_osc, conv_osc_text, sizeof(conv_osc_text) - 1) &&
                            foreign_test_write(lds_assert, assert_text, sizeof(assert_text) - 1) &&
                            foreign_test_write(lds_bad_phdr, bad_phdr_text, sizeof(bad_phdr_text) - 1) &&
                            foreign_test_write(lds_mix_ver, mix_ver_text, sizeof(mix_ver_text) - 1);
@@ -14858,6 +14959,10 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
             ForeignTestPath out_bid_orphan;
             ForeignTestPath out_bid_disc;
             ForeignTestPath out_tls;
+            ForeignTestPath out_tls32;
+            ForeignTestPath out_phdr_interp;
+            ForeignTestPath out_conv_stable;
+            ForeignTestPath out_conv_flip;
             ForeignTestPath out_ref;
             snprintf(out_anon_l1, sizeof(out_anon_l1), "%s/f6974_anon_l1.so", directory);
             snprintf(out_anon_l3, sizeof(out_anon_l3), "%s/f6974_anon_l3.so", directory);
@@ -14876,6 +14981,10 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
             snprintf(out_bid_orphan, sizeof(out_bid_orphan), "%s/f6974_bid_orphan.so", directory);
             snprintf(out_bid_disc, sizeof(out_bid_disc), "%s/f6974_bid_disc.so", directory);
             snprintf(out_tls, sizeof(out_tls), "%s/f6974_tls.so", directory);
+            snprintf(out_tls32, sizeof(out_tls32), "%s/f6974_tls32.so", directory);
+            snprintf(out_phdr_interp, sizeof(out_phdr_interp), "%s/f6974_phdr_interp.so", directory);
+            snprintf(out_conv_stable, sizeof(out_conv_stable), "%s/f6974_conv_stable.so", directory);
+            snprintf(out_conv_flip, sizeof(out_conv_flip), "%s/f6974_conv_flip.so", directory);
             snprintf(out_ref, sizeof(out_ref), "%s/f6974_ref.out", directory);
 
             // 1. Direct #6974 cases: empty .gnu.version / .gnu.version_d / .gnu.version_r and absent synthetic sections.
@@ -15023,6 +15132,30 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
             const Elf64_Shdr* s_tdata = i_tls.valid ? dynamic_test_section(&i_tls, ".tdata") : 0;
             const Elf64_Shdr* s_tbss = i_tls.valid ? dynamic_test_section(&i_tls, ".tbss") : 0;
             const Elf64_Shdr* s_data = i_tls.valid ? dynamic_test_section(&i_tls, ".data") : 0;
+            const Elf64_Shdr* s_interp = i_tls.valid ? dynamic_test_section(&i_tls, ".interp") : 0;
+            uint32_t auto_interp_idx = UINT32_MAX;
+            uint32_t auto_first_load = UINT32_MAX;
+            bool auto_interp_match = false;
+            if (i_tls.valid && s_interp != 0)
+            {
+                for (uint32_t p = 0; p < i_tls.header->e_phnum; p += 1)
+                {
+                    const Elf64_Phdr* ph = &i_tls.program_headers[p];
+                    if (ph->p_type == PT_INTERP && auto_interp_idx == UINT32_MAX)
+                    {
+                        auto_interp_idx = p;
+                        static const char want_interp[] = "/lib64/ld-linux-x86-64.so.2";
+                        auto_interp_match = ph->p_vaddr == s_interp->sh_addr && ph->p_offset == s_interp->sh_offset &&
+                                            ph->p_filesz == s_interp->sh_size && ph->p_memsz == s_interp->sh_size && ph->p_flags == PF_R &&
+                                            ph->p_filesz == sizeof(want_interp) && ph->p_offset + ph->p_filesz <= b_tls.length &&
+                                            memcmp(b_tls.pointer + ph->p_offset, want_interp, sizeof(want_interp)) == 0;
+                    }
+                    if (ph->p_type == PT_LOAD && auto_first_load == UINT32_MAX)
+                    {
+                        auto_first_load = p;
+                    }
+                }
+            }
             const bool active_ok =
                 ok_active && i_init.valid && dynamic_test_tag(&i_init, DT_INIT_ARRAY, &tv) && dynamic_test_tag(&i_init, DT_INIT_ARRAYSZ, &tv) &&
                 dynamic_test_tag(&i_init, DT_FINI_ARRAY, &tv) && dynamic_test_tag(&i_init, DT_FINI_ARRAYSZ, &tv) &&
@@ -15033,10 +15166,117 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
                 foreign_driver_test_segments(b_bo, PT_NOTE) == 1 && i_bd.valid && dynamic_test_section(&i_bd, ".note.gnu.build-id") == 0 &&
                 foreign_driver_test_segments(b_bd, PT_NOTE) == 0 && s_tdata != 0 && s_tbss != 0 && s_data != 0 && s_data->sh_addr == s_tbss->sh_addr &&
                 foreign_driver_test_segments(b_tls, PT_TLS) == 1 && foreign_driver_test_segments(b_tls, PT_INTERP) == 1 &&
-                test_run(run_tls, "/dev/null", err_path) == 42;
+                auto_interp_idx < auto_first_load && auto_interp_match && test_run(run_tls, "/dev/null", err_path) == 42;
             foreign_test_expect(tally, active_ok,
-                                "-shared -T runs init/fini arrays, omits .eh_frame_hdr without .eh_frame, honors --build-id, and emits PT_TLS/PT_INTERP (#6974)",
+                                "-shared -T runs init/fini arrays, omits .eh_frame_hdr without .eh_frame, honors --build-id, and emits PT_INTERP<PT_LOAD & PT_TLS (#6974)",
                                 err_path);
+
+            // 4b. Verify ELF32 automatic PT_INTERP precedes every PT_LOAD, while explicit PHDRS keeps authored order.
+            char* cmd_tls32[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-shared", (char*)"-T", lds_tls,
+                                  tls32_obj, (char*)"-o", out_tls32, 0 };
+            char* cmd_phdr_interp[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_phdr_interp, tls_obj, (char*)"-o",
+                                        out_phdr_interp, 0 };
+            const bool ok_order_links = test_run(cmd_tls32, "/dev/null", err_path) == 0 && test_run(cmd_phdr_interp, "/dev/null", err_path) == 0;
+            const String8 b_tls32 = ok_order_links ? foreign_test_read(arena, out_tls32) : (String8){ 0 };
+            const String8 b_phdr_i = ok_order_links ? foreign_test_read(arena, out_phdr_interp) : (String8){ 0 };
+            bool elf32_interp_first = false;
+            if (b_tls32.length >= sizeof(Elf32_Ehdr))
+            {
+                Elf32_Ehdr eh32;
+                memcpy(&eh32, b_tls32.pointer, sizeof(eh32));
+                uint32_t i32 = UINT32_MAX;
+                uint32_t l32 = UINT32_MAX;
+                for (uint32_t p = 0; p < eh32.e_phnum && eh32.e_phoff + (uint64_t)(p + 1) * sizeof(Elf32_Phdr) <= b_tls32.length; p += 1)
+                {
+                    Elf32_Phdr ph32;
+                    memcpy(&ph32, b_tls32.pointer + eh32.e_phoff + (uint64_t)p * sizeof(Elf32_Phdr), sizeof(ph32));
+                    if (ph32.p_type == PT_INTERP && i32 == UINT32_MAX)
+                    {
+                        i32 = p;
+                    }
+                    if (ph32.p_type == PT_LOAD && l32 == UINT32_MAX)
+                    {
+                        l32 = p;
+                    }
+                }
+                elf32_interp_first = i32 != UINT32_MAX && l32 != UINT32_MAX && i32 < l32;
+            }
+            const DynamicTestImage i_phdr_i = dynamic_test_image(b_phdr_i);
+            uint32_t exp_interp_idx = UINT32_MAX;
+            uint32_t exp_load_idx = UINT32_MAX;
+            if (i_phdr_i.valid)
+            {
+                for (uint32_t p = 0; p < i_phdr_i.header->e_phnum; p += 1)
+                {
+                    const uint32_t pt = i_phdr_i.program_headers[p].p_type;
+                    if (pt == PT_INTERP && exp_interp_idx == UINT32_MAX)
+                    {
+                        exp_interp_idx = p;
+                    }
+                    if (pt == PT_LOAD && exp_load_idx == UINT32_MAX)
+                    {
+                        exp_load_idx = p;
+                    }
+                }
+            }
+            foreign_test_expect(tally, ok_order_links && elf32_interp_first && exp_load_idx != UINT32_MAX && exp_interp_idx != UINT32_MAX &&
+                                           exp_load_idx < exp_interp_idx,
+                                "automatic PT_INTERP precedes PT_LOAD in ELF32 too, while explicit PHDRS keeps authored order (#6974)", err_path);
+
+            // 4c. Dynamic-plan fixed-point convergence: stable SHN_ABS case, 3-walk SHN_ABS->section-relative flip
+            // depending on SIZEOF(.dynamic), and explicit refusal when an oscillating expression cannot converge.
+            char* cmd_c_stable[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_stable, conv_obj, (char*)"-o",
+                                     out_conv_stable, 0 };
+            char* cmd_c_flip[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_flip, conv_obj, (char*)"-o",
+                                   out_conv_flip, 0 };
+            char* cmd_c_osc[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_osc, conv_obj, (char*)"-o",
+                                  out_ref, 0 };
+            const bool ok_conv = test_run(cmd_c_stable, "/dev/null", err_path) == 0 && test_run(cmd_c_flip, "/dev/null", err_path) == 0;
+            const String8 b_cs = ok_conv ? foreign_test_read(arena, out_conv_stable) : (String8){ 0 };
+            const String8 b_cf = ok_conv ? foreign_test_read(arena, out_conv_flip) : (String8){ 0 };
+            const DynamicTestImage i_cs = dynamic_test_image(b_cs);
+            const DynamicTestImage i_cf = dynamic_test_image(b_cf);
+            const Elf64_Shdr* s_cs_rela = i_cs.valid ? dynamic_test_section(&i_cs, ".rela.dyn") : 0;
+            const Elf64_Shdr* s_cs_data = i_cs.valid ? dynamic_test_section(&i_cs, ".data") : 0;
+            const Elf64_Shdr* s_cf_rela = i_cf.valid ? dynamic_test_section(&i_cf, ".rela.dyn") : 0;
+            const Elf64_Shdr* s_cf_text = i_cf.valid ? dynamic_test_section(&i_cf, ".text") : 0;
+            uint64_t cs_ptr_val = 0;
+            if (s_cs_data != 0 && s_cs_data->sh_size >= 16 && s_cs_data->sh_offset + 16 <= b_cs.length)
+            {
+                memcpy(&cs_ptr_val, b_cs.pointer + s_cs_data->sh_offset + 8, sizeof(cs_ptr_val));
+            }
+            bool cf_has_text_reloc = false;
+            if (s_cf_rela != 0 && s_cf_text != 0 && s_cf_rela->sh_size == 2 * sizeof(Elf64_Rela) &&
+                s_cf_rela->sh_offset + s_cf_rela->sh_size <= b_cf.length)
+            {
+                for (uint32_t r = 0; r < 2; r += 1)
+                {
+                    Elf64_Rela rel;
+                    memcpy(&rel, b_cf.pointer + s_cf_rela->sh_offset + (uint64_t)r * sizeof(Elf64_Rela), sizeof(rel));
+                    cf_has_text_reloc = cf_has_text_reloc ||
+                                        (ELF64_R_TYPE(rel.r_info) == R_X86_64_RELATIVE && (uint64_t)rel.r_addend == s_cf_text->sh_addr);
+                }
+            }
+            uint64_t cs_relasz = 0;
+            uint64_t cs_relacount = 0;
+            uint64_t cf_relasz = 0;
+            uint64_t cf_relacount = 0;
+            char* run_cs[] = { runner_bin, out_conv_stable, 0 };
+            char* run_cf[] = { runner_bin, out_conv_flip, 0 };
+            const int osc_rc = test_run(cmd_c_osc, "/dev/null", err_path);
+            const String8 osc_err = foreign_test_read(arena, err_path);
+            const bool conv_ok =
+                ok_conv && s_cs_rela != 0 && s_cs_rela->sh_size == sizeof(Elf64_Rela) && cs_ptr_val == 0x5678 &&
+                dynamic_test_tag(&i_cs, DT_RELASZ, &cs_relasz) && cs_relasz == sizeof(Elf64_Rela) &&
+                dynamic_test_tag(&i_cs, DT_RELACOUNT, &cs_relacount) && cs_relacount == 1 && dynamic_test_tag(&i_cs, DT_INIT_ARRAY, &tv) &&
+                test_run(run_cs, "/dev/null", err_path) == 42 && s_cf_rela != 0 && s_cf_rela->sh_size == 2 * sizeof(Elf64_Rela) && cf_has_text_reloc &&
+                dynamic_test_tag(&i_cf, DT_RELASZ, &cf_relasz) && cf_relasz == 2 * sizeof(Elf64_Rela) &&
+                dynamic_test_tag(&i_cf, DT_RELACOUNT, &cf_relacount) && cf_relacount == 2 && dynamic_test_tag(&i_cf, DT_INIT_ARRAY, &tv) &&
+                test_run(run_cf, "/dev/null", err_path) == 42 && osc_rc != 0 && foreign_driver_test_contains(osc_err, "dynamic section layout") &&
+                !foreign_driver_test_contains(osc_err, "failed: none");
+            foreign_test_expect(tally, conv_ok,
+                                "scripted dynamic plan converges multi-pass SIZEOF(.dynamic) flips and explicitly refuses non-convergent oscillation (#6974)",
+                                osc_err.pointer);
 
             // 5. Explicit refusal diagnostics (never "failed: none").
             char* ref_needed[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, usedep_obj, dep_so, (char*)"-o",

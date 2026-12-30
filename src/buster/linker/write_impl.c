@@ -19712,6 +19712,33 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
             }
         }
     }
+    // ELF gABI requires PT_INTERP to precede every PT_LOAD segment; reorder only automatic headers
+    // (script->phdr_count == 0) so explicitly authored PHDRS keep their script order.
+    if (result && script->phdr_count == 0)
+    {
+        uint32_t interp_seg = UINT32_MAX;
+        uint32_t first_load = UINT32_MAX;
+        for (uint32_t s = 0; s < layout->segment_count; s += 1)
+        {
+            if (layout->segments[s].type == PT_INTERP && interp_seg == UINT32_MAX)
+            {
+                interp_seg = s;
+            }
+            if (layout->segments[s].type == PT_LOAD && first_load == UINT32_MAX)
+            {
+                first_load = s;
+            }
+        }
+        if (interp_seg != UINT32_MAX && first_load != UINT32_MAX && interp_seg > first_load)
+        {
+            const ExecutableScriptSegment saved = layout->segments[interp_seg];
+            for (uint32_t s = interp_seg; s > first_load; s -= 1)
+            {
+                layout->segments[s] = layout->segments[s - 1];
+            }
+            layout->segments[first_load] = saved;
+        }
+    }
     if (result && !executable_script_align_up(cursor, 8, &layout->section_headers_offset))
     {
         executable_script_fail(layout, EXECUTABLE_ERROR_LAYOUT, 0, 0, 0);
@@ -20264,9 +20291,12 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
         }
         ok = ok && executable_script_dedup_strings(&layout) && executable_script_count_dyn_relas(&layout) && executable_script_walk(&layout) &&
              executable_script_orphans(&layout) && executable_script_flush_late(&layout);
+        // Converge exact dynamic relocation counts, DT_TEXTREL, and DT_INIT_ARRAY/DT_FINI_ARRAY under a
+        // bounded fixed-point iteration (at most 4 re-walks); an oscillating script whose symbols keep
+        // flipping section-relative vs SHN_ABS across passes is refused explicitly before table emission.
         bool dyn_changed = false;
         ok = ok && executable_script_check_dyn_plan(&layout, &dyn_changed);
-        if (ok && dyn_changed)
+        for (uint32_t pass = 0; ok && dyn_changed && pass < 4; pass += 1)
         {
             layout.sections = NULL;
             layout.section_count = 0;
@@ -20285,7 +20315,13 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
             layout.last_delta = 0;
             layout.headers_end = 0;
             layout.build_id_noted = false;
-            ok = executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout);
+            ok = executable_script_walk(&layout) && executable_script_orphans(&layout) && executable_script_flush_late(&layout) &&
+                 executable_script_check_dyn_plan(&layout, &dyn_changed);
+        }
+        if (ok && dyn_changed)
+        {
+            executable_script_fail_cause(&layout, EXECUTABLE_ERROR_LAYOUT, EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_DYNAMIC, 0, 0, 0);
+            ok = false;
         }
         ok = ok && executable_script_rela_sections(&layout) && executable_script_define(&layout, link) && executable_script_tables(&layout) &&
              executable_script_rela_fill(&layout) && executable_script_segments(&layout);
