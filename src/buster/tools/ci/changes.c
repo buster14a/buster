@@ -1352,7 +1352,7 @@ static bool changes_trigger_paths(Text workflow, TextList* patterns)
 
 // --- Comment-only CMake changes ---
 
-// A file in CMake's language: CMakeLists.txt or *.cmake, in any directory. Others under cmake/ (BusterStartOrder.txt)
+// A file in CMake's language: CMakeLists.txt or *.cmake, in any directory. Others under cmake/ (BusterLdStartOrder.txt)
 // are data that build steps read whole, comments included.
 static bool changes_cmake_file(Text path)
 {
@@ -2162,7 +2162,6 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         { "src/buster/linker/convert*.c", "src/buster/linker/convert_lanes.c", true },
         { "src/buster/linker/convert*.c", "src/buster/linker/convert/x.c", false },
         { "src/buster/linker/convert*.c", "src/buster/linker/convert.h", false },
-        { "src/buster/tools/ci/build_ownership*.h", "src/buster/tools/ci/build_ownership_units.h", true },
         { "a?c", "abc", true },
         { "a?c", "a/c", false },
         { "**", "any/path/at/all", true },
@@ -2286,7 +2285,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
         { "CMakeLists.txt", true },
         { "src/samples/tools/codegen/CMakeLists.txt", true },
         { "cmake/BusterSettings.cmake", true },
-        { "cmake/BusterStartOrder.txt", false },
+        { "cmake/BusterLdStartOrder.txt", false },
         { "CMakePresets.json", false },
         { "build.sh", false },
         { "cmake/notes.cmake.in", false },
@@ -2389,7 +2388,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
         { "CMakeLists.txt src/samples/tools/codegen/CMakeLists.txt", ".", "," },
         { "cmake/BusterSettings.cmake docs/ci.md", ".", "," },
         { "cmake/BusterSettings.cmake build.sh", ".", ",build," },
-        { "cmake/BusterStartOrder.txt", ".", ",build," },
+        { "cmake/BusterLdStartOrder.txt", ".", ",build," },
         { "cmake/BusterSettings.cmake", "/nonexistent", ",build," },
     };
     for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)

@@ -580,7 +580,7 @@ jobs:
           ./build.sh print-sources > "$report/sources.nul"
           test -s "$report/flags.nul"
           test -s "$report/sources.nul"
-          printf '%s\0' src/buster/app/ld.c src/buster/app/cc.c src/tests/compiler/driver.c >> "$report/sources.nul"
+          printf '%s\0' src/buster/app/cc.c src/tests/compiler/driver.c >> "$report/sources.nul"
           mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
           test "${#host_flags[@]}" -gt 0
           for driver in buster-wf buster-cc; do
@@ -600,7 +600,7 @@ jobs:
               mapfile -d '' -t flags < "$list"
               clang "${flags[@]}" --analyze -Xanalyzer -analyzer-output=text \
                   -Xclang -analyzer-werror -ferror-limit=0 -fno-color-diagnostics \
-                  "$source" > "$report/${source##*/}.log" 2>&1
+                  "$source" > "$report/${source//\//-}.log" 2>&1
           }
           export -f analyze_unit
           status=0

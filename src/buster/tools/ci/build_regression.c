@@ -6,18 +6,14 @@
 //
 //   cc -std=c17 -O2 -Wall -Wextra -Werror -o build-regression src/buster/tools/ci/build_regression.c && ./build-regression
 //   ./build-regression --flags-only  # Just the fresh-tree ignored-flag regressions; cleans the selected build tree.
-//   ./build-regression --compile-commands-only  # Small database dependency fixture; does not build the compiler.
 //   ./build-regression --driver-only  # Small build.sh helper fixtures; does not configure or build the compiler.
 //   ./build-regression --parallel-codegen-only  # Small optimized-IR partition and dependency fixture.
 //   ./build-regression --develop-only  # The Develop configuration's checks alone, on the selected tree.
-//   ./build-regression --ownership-only [COMPILER]  # Check an existing build's fixture ownership; builds nothing.
+//   ./build-regression --ownership-only [COMPILER]  # Whose each file is; reads the sources alone. COMPILER, which the check had until #6269, isn't used.
 //
 // It removes every tree under build/cmake (clean --all) and checks that
-//   - guarded test roots retain their private entry points when preprocessed without main.c's unity-unit selector;
-//   - the target policy data owner rejects either shared row-count bound when it drifts from the canonical rows;
-//   - active fixtures, headers and arbitrary include descendants have one unity owner, except justified exact sharing;
-//   - shared fixture declaration/include boundaries cannot grow silently inside existing shared roots;
-//   - filtered compile commands are configuration-specific, reused until an input changes and rebuilt if missing;
+//   - each .c file of the base, the linker, their tests and build/compiler's tools is compiled once or belongs to another program that the check names, and
+//     no file includes another's code but the programs' own files in src/buster/unity/;
 //   - driver helpers preserve version thresholds, description failures and publication without redundant copies;
 //   - BUSTER_TOOLCHAIN refuses unknown values, takes PATH's release clang as it is and otherwise a staged toolchain only
 //     once its marker is written, and never downloads in the check;
@@ -28,16 +24,17 @@
 //   - fresh build.sh, direct CMake and preset trees ignore hostile CFLAGS/LDFLAGS before probing C, including cached
 //     global/configuration flags, in generated compile/link commands and real compiles;
 //   - a clean --all during a build waits for it, and then removes every tree and the published files;
-//   - a fresh ./build.sh --config Release builds and publishes the Release executable and its configuration's compile
-//     commands, splits the executable unit alone after the optimizer, and leaves no temporary file behind;
+//   - a fresh ./build.sh --config Release builds and publishes the Release executable, buster-ld and the editor's compile
+//     commands, and leaves no temporary file behind;
+//   - buster-ld is one file in Release and an object for each file in Develop, Debug and a sanitizer's tree, unless --unity says otherwise;
 //   - an unchanged build configures, compiles, links and publishes nothing;
-//   - an edited unit, an included .c and a header rebuild their dependents alone (Ninja's plan against its depfiles),
-//     and an edited unit is compiled, linked and published alone;
+//   - an edited .c file and a header rebuild their dependents alone (Ninja's plan against what the compiler says each source reads),
+//     and an edited file is compiled, linked and published alone;
 //   - Debug and Release share the tree, and switching back builds nothing and publishes that configuration's file;
-//   - the Develop configuration builds its units in parts beside them without changing Release's executable, leaves the
-//     benchmark units out with stand-ins that name Release, rebuilds an appended function's one part, links the
-//     shared libraries Release's executable links, is what ./build.sh builds without --config, and after a series of edits
-//     is the same file a clean build makes;
+//   - the Develop configuration builds beside them without changing Release's executable, doesn't optimize the tests, leaves the
+//     benchmarks out with stand-ins that name Release, links the shared libraries that Release's executable links, is what ./build.sh builds without
+//     --config, optimizes only the files whose code an edit changes, and after a series of edits, and after they are undone,
+//     its programs are the same files a clean build makes;
 //   - BUSTER_LINKER reruns the link, as does a BUSTER_LINKER
 //     symlink that names another linker afterwards (#4212);
 //   - buster-ld links the executable and itself by the build's own lines, and both run (#5848);
@@ -47,8 +44,8 @@
 //   - clean --config removes that configuration's outputs alone, and check-call-graph fails at once without them;
 //   - the presets configure, build and test the same tree, and the print commands print NUL-delimited arguments;
 //   - shifts link the padded executables, each shift once;
-//   - Release with BUSTER_RELEASE_PARTS=1 builds every main.c unit in parts, in a tree of its own, puts the start's
-//     functions first and reuses its unchanged executable.
+//   - with BUSTER_PARALLEL_CODEGEN=1, which no ordinary build sets, buster-ld's one file split after or before the optimizer, in a tree of its own, links, has the
+//     start's functions in their order, links a program that runs, and is reused unchanged.
 // It leaves the tree built. Each check prints what it checked; the first that fails stops it, after it restores the
 // source it edits.
 #define _GNU_SOURCE
@@ -3597,7 +3594,7 @@ int main(int argc, char** argv)
     const bool flags_only = argc == 2 && strcmp(argv[1], "--flags-only") == 0;
     const bool driver_only = argc == 2 && strcmp(argv[1], "--driver-only") == 0;
     const bool codegen_only = argc == 2 && strcmp(argv[1], "--parallel-codegen-only") == 0;
-    const bool ownership_only = argc == 2 && strcmp(argv[1], "--ownership-only") == 0;
+    const bool ownership_only = (argc == 2 || argc == 3) && strcmp(argv[1], "--ownership-only") == 0;
     const bool develop_only = argc == 2 && strcmp(argv[1], "--develop-only") == 0;
     const bool sharded = argc == 3 && strcmp(argv[1], "--shard") == 0;
     const uint32_t shard = sharded ? parse_shard(argv[2]) : 0;
@@ -3607,7 +3604,7 @@ int main(int argc, char** argv)
     }
     if (argc != 1 && !flags_only && !driver_only && !ownership_only && !codegen_only && !develop_only && !sharded)
     {
-        fail("usage: build-regression [--shard K/%u | --flags-only | --driver-only | --parallel-codegen-only | --develop-only | --ownership-only]",
+        fail("usage: build-regression [--shard K/%u | --flags-only | --driver-only | --parallel-codegen-only | --develop-only | --ownership-only [COMPILER]]",
              BUSTER_REGRESSION_SHARDS);
     }
     // Every item owns a step, and no step names an item the row lacks.

@@ -15,9 +15,6 @@ program buster-cc.memory            src/buster/app/cc.c @zen5 -fsanitize=memory
 program buster-cc.analyzer          src/buster/app/cc.c @zen5 -D__clang_analyzer__=1
 
 program compiler/driver             src/buster/app/main.c @zen5 -fwrapv -funsigned-char -DBUSTER_HOST_STATIC=1
-program compiler/link               src/buster/app/main_unit_link.c @zen5 -fwrapv -funsigned-char -DBUSTER_HOST_STATIC=1
-program compiler/executable         src/buster/app/main_unit_executable.c @zen5 -fwrapv -funsigned-char -DBUSTER_HOST_STATIC=1
-program compiler/dynamic            src/buster/app/main_unit_dynamic.c @zen5 -fwrapv -funsigned-char -DBUSTER_HOST_STATIC=1
 
 program compiler.address/driver     src/buster/app/main.c @zen5 -fwrapv -funsigned-char -fsanitize=address
 program compiler.address/link       src/buster/app/main_unit_link.c @zen5 -fwrapv -funsigned-char -fsanitize=address

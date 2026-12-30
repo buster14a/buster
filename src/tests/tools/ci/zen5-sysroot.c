@@ -403,10 +403,10 @@ int main(int argc, char** argv)
     must_bash("\"$cmake\" -S \"$root\" -B \"$work/cmake\" -G 'Ninja Multi-Config' \"-DCMAKE_C_COMPILER=$clang\" "
         "\"-DCMAKE_MAKE_PROGRAM=$ninja\" -DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
         "\"-DBUSTER_SYSROOT=$sysroot\" \"-DBUSTER_GCC_TOOLCHAIN=$sysroot/usr\" -DBUSTER_PARALLEL_CODEGEN=1 "
-        "-DBUSTER_SHIFT_SOURCE=main_unit_link.c '-DBUSTER_SHIFTS=0;16;32;48' > \"$work/configure.log\" 2>&1 || "
+        "-DBUSTER_SHIFT_SOURCE=src/tests/linker/link.c '-DBUSTER_SHIFTS=0;16;32;48' > \"$work/configure.log\" 2>&1 || "
         "{ cat \"$work/configure.log\"; exit 1; }", "configure cmake");
     must_bash(": > \"$work/commands\" && for configuration in Release Develop; do "
-        "\"$ninja\" -C \"$work/cmake\" -f \"build-$configuration.ninja\" -t commands compiler shifts call-graph-ir >> \"$work/commands\"; done", "ninja commands");
+        "\"$ninja\" -C \"$work/cmake\" -f \"build-$configuration.ninja\" -t commands compiler buster-ld shifts call-graph-ir >> \"$work/commands\"; done", "ninja commands");
     {
         FILE* file = fopen("/dev/null", "r");
         if (file != NULL)
@@ -541,7 +541,7 @@ int main(int argc, char** argv)
         must_bash("\"$cmake\" -S \"$root\" -B \"$work/package-cmake\" -G 'Ninja Multi-Config' \"-DCMAKE_C_COMPILER=$clang\" "
             "\"-DCMAKE_MAKE_PROGRAM=$ninja\" -DBUSTER_HOST_ARCH=znver5 -DBUSTER_DEBUG_INFO=0 -DBUSTER_LINKER=lld "
             "\"-DBUSTER_SYSROOT=$package_root\" \"-DBUSTER_GCC_TOOLCHAIN=$package_root/usr\" -DBUSTER_PARALLEL_CODEGEN=1 "
-            "-DBUSTER_SHIFT_SOURCE=main_unit_link.c '-DBUSTER_SHIFTS=0;16;32;48' > \"$work/package-configure.log\" 2>&1 || "
+            "-DBUSTER_SHIFT_SOURCE=src/tests/linker/link.c '-DBUSTER_SHIFTS=0;16;32;48' > \"$work/package-configure.log\" 2>&1 || "
             "{ cat \"$work/package-configure.log\"; exit 1; }", "package configure");
         puts("Zen 5 package sysroot: passed (real headers, static libc/libm/libgcc link, repository CMake configuration)");
     }
