@@ -2157,6 +2157,32 @@ struct WfStatementNames
 };
 #define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
 
+// A string literal in the initializer of a `const` object of a function, which is read twice: for the object, and for its value when a constant
+// expression asks. It is one array with one address in both (C17 6.4.5p6).
+typedef struct WfConstString WfConstString;
+struct WfConstString
+{
+    uint32_t token; // its first one: adjacent ones behind it have an entry that nothing asks for
+    uint32_t image; // where its bytes are in const_images
+    uint32_t size;  // how many, with the terminator, or 0 while nothing has read its value
+    uint32_t width; // of an element
+    uint32_t base;  // that of its address, .rodata's or an object's of buster-opt, or 0 while it has none
+    uint32_t at;    // its offset from there
+};
+#define BUSTER_WF_MAX_CONST_STRINGS 16384u
+
+// Those of one declaration, from its first `const` object with an initializer on. The others behind it share them.
+typedef struct WfConstStrings WfConstStrings;
+struct WfConstStrings
+{
+    const struct WfTile* tile;
+    uint32_t from;  // that initializer's first token
+    uint32_t size;  // and how many there are up to the declaration's end
+    uint32_t first; // its literals in const_strings
+    uint32_t end;
+    uint32_t used;  // how many const_strings has, with those of other initializers
+};
+
 // The rows of the two undo logs that wf_hide_rows_cold has put aside: how many, and where they began. With no_room there are none, the unit has
 // failed, and the names are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenRows WfHiddenRows;
@@ -2167,6 +2193,7 @@ struct WfHiddenRows
     uint32_t name_mark;
     uint32_t tag_mark;
     uint32_t consts;  // const_local_first
+    WfConstStrings strings; // const_strings
     bool consts_wait; // const_locals_wait
     bool no_room;
 };
@@ -2305,10 +2332,8 @@ struct WfConstLocal
     uint32_t relocs_end;   // up to here
     uint32_t notes;        // what its initializer noted about unions, in const_image_notes: from this one
     uint32_t notes_end;
-    uint32_t strings;      // the string literals of its initializer, in const_images too
-    uint32_t strings_size;
-    uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
-    uint32_t strings_base; // or where they are in this object of buster-opt's (BUSTER_WF_CE_SYM_IR), if it isn't 0
+    WfConstStrings strings; // the string literals of its declaration
+    WfConstStrings around;  // and what the engine's const_strings was before
     uint32_t base;         // that of its addresses if it is static, which only buster-opt notes here (BUSTER_WF_CE_SYM_IR), or 0
     uint16_t undo;         // its entry in the undo log
     uint16_t hidden;       // which const_local_level put that aside, or 0
@@ -2404,6 +2429,7 @@ struct WfConstTables
     _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
     _Alignas(4096) WfConstLeaf const_leaves[BUSTER_WF_MAX_CONST_LEAVES];
     _Alignas(4096) WfConstLocal const_locals[BUSTER_WF_MAX_CONST_LOCALS]; // of the function that is being lowered
+    _Alignas(4096) WfConstString const_strings[BUSTER_WF_MAX_CONST_STRINGS];
     _Alignas(4096) uint8_t const_images[BUSTER_WF_CONST_IMAGE_BYTES];
     _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
     WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
@@ -4837,6 +4863,8 @@ struct WfEngine
     uint32_t const_local_count; // each goes with its scope
     uint32_t const_local_first; // those before were there when rows went aside, and stay until these are back (wf_hide_rows_cold)
     uint32_t const_local_level; // how many times rows are aside now
+    WfConstStrings const_strings;  // of the `const` object of a function that was noted last, or that is being evaluated
+    uint32_t const_strings_placed; // none of the tables' const_strings has a place in .rodata from here on
     uint32_t const_image_used;
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;
@@ -7387,6 +7415,8 @@ struct WfCensus
     uint64_t jump_lists;
     uint64_t jump_copies;
     uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
+    uint64_t const_strings; // the string literals that the declarations of functions' `const` objects were searched for (#7010),
+    uint64_t const_string_windows; // and the vectors of 64 tokens that this took
     uint64_t member_steps; // the members that a list of them was read for: to find one, or to give all a place in eng->members (#6592)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
