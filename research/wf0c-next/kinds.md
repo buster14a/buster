@@ -15,8 +15,16 @@ Head of the list: ed805d24. Base: main 3204fc70.
 | `sizeof(a const)`, `_Generic(T x, …)` | takes it | takes it | as in the second line | df8ae5e1 |
 | `x = auto;`, `h(float, 1)`, `return double;`, `register + b` | takes it | takes it | the range of the kinds that start no operand in `wf_expr_rare_atom_io_cold` ended at `sizeof` (93), and 94 to 111 went on as a value | 6a9de90e |
 
-All of it stands in cold code. a4d0b2a5 takes back a refusal that went too far: `_Generic(T *(T), …)` has a function's type in it, which the typer can't read, and is
-right. The lines in `src/samples/compiler/diag/errors.txt` are `keyword_as_value` to `qualifier_behind_operand_of_sizeof`.
+All of it stands in cold code. The lines in `src/samples/compiler/diag/errors.txt` are `keyword_as_value` to `qualifier_behind_operand_of_sizeof`.
+
+The new refusals went too far twice, both in the typer, which gets to see types only where it can't read them as such:
+
+| valid program | refused since | fix |
+| --- | --- | --- |
+| `_Generic(T *(T), int: 1, default: 2)`, a function's type | a1ba911f | a4d0b2a5 |
+| `sizeof(a + _Generic(T *, int: 1, default: 2))`, a type that a `_Generic` inside of an operand selects by | a1ba911f | d3a95a3b |
+
+Seven lines with `ok` behind those of the refusals keep the valid neighbours. The refusals are the ones of the table above; there are no others.
 
 ## What stands behind every reader
 
@@ -50,6 +58,25 @@ right. The lines in `src/samples/compiler/diag/errors.txt` are `keyword_as_value
 Where the two builds differ otherwise, it is one of these: main prints `fatal error: wavefront compile failed (t.c): …` for the same message; a stray `]` in an operand
 that is only typed has the message of 5941733a; `restrict` on what is no pointer to an object is refused, and comes behind the other faults of the same specifiers; and
 macros that main expands wrongly. Of the programs that only the branch refuses (some 6,500) clang refuses each one.
+
+## What is valid still compiles
+
+`research/wf0c-next/tools/typeplaces.py` puts 142 types into 281 places: `sizeof` and `_Alignof`, `__typeof__`, `_Generic` as what it selects by and in the associations,
+casts, compound literals, `__builtin_va_arg`, `__builtin_offsetof`, `__builtin_types_compatible_p`, `__builtin_choose_expr`, the atomic, overflow and object builtins,
+statement expressions with declarations, attributes, `_Static_assert`, bounds, bit widths, enumerators, `case` labels and `asm` operands. The types are plain ones,
+typedefs, pointers, arrays, functions and pointers to them, records, unions and enumerations with and without a body, qualified, atomic, aligned, vectors, variable
+length arrays and `__typeof__` of each other. Each pair stands in several of 21 contexts, evaluated and only typed, and in constants at file scope. A list of its own
+hides the typedef's name behind a variable, a parameter, a member, a label, a tag, a constant or another typedef. The rest nests places at random.
+
+| build | programs | clang -std=gnu17 and main 7bb71993 compile | of those refused, -O0 and -O2 |
+| --- | --- | --- | --- |
+| a53b0eeb | 97,604 | 53,126 | 215, all `_Generic(TYPE, …)` inside an operand that is only typed |
+| d3a95a3b | 179,562 | 94,162 | none |
+
+The objects at -O0 are main's in all of them. Some 6,100 more clang compiles and both builds refuse, with the same message: builtins that main doesn't have
+(`__builtin_classify_type`, `__builtin_alloca` and others), `_Generic(TYPE, …)` with an array's or an atomic type, which is clang's extension and which the typer doesn't
+read, a statement expression or a changed object in a constant, and forms of `asm`. One program that isn't C, `&((int (*)[n])"s")`, ended both builds by a division by
+zero; the branch compiles it now like the same without a literal.
 
 ## The places that the branch added or changed
 

@@ -10996,7 +10996,9 @@ static uint32_t wf_str_operand_type_cold(WfEngine* eng, uint32_t ty, uint8_t reg
     {
         const uint32_t element = wf_ty_deref_ext(eng, ty);
         const uint32_t bytes = eng->rodata_used - (uint32_t)(last >> 32);
-        result = wf_make_array_type_cold(eng, element, bytes / wf_type_byte_size(eng, element), wf_walk_type());
+        const uint32_t size = wf_type_byte_size(eng, element);
+        // A cast can have made it a pointer to what has no size here, a variable length array.
+        result = size != 0u ? wf_make_array_type_cold(eng, element, bytes / size, wf_walk_type()) : ty;
     }
     return result;
 }
@@ -33155,6 +33157,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             {
                 wf_declare_typedef_again_cold(eng, tid, t);
             }
+            wf_check_waiting_protos(eng);
             t = wf_type_of_typedef(eng, t, asked);
             wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
@@ -37100,6 +37103,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             wf_flush_queued_fns(eng);
                         }
                     }
+                    wf_check_waiting_protos(eng);
                     wf_set_bind_inline(eng, nid, wf_bind_sym(WF_SYM_TYPEDEF, sty));
                     if (BUSTER_UNLIKELY(wf_ident_code(eng, nid) != 0u))
                     {
