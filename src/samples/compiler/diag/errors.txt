@@ -1504,3 +1504,5 @@ designator_right_7|ok||void f(void) { struct S { int n; int a[2]; } s[] = { [2].
 designator_right_8|ok||char a[4] = { [1] = 1, [3] = 2 };
 designator_right_9|ok||char* a[] = { [2] = "ab", [0] = "c" };
 designator_right_10|ok||enum { N = 3 }; int a[N] = { [N - 1] = 1 };
+va_comma_one_parameter|too many arguments provided to function-like macro invocation||#define A(x) x\n#define V(a, ...) A(a, ## __VA_ARGS__)\nint a = V(1);\nint b = V(1, 2);
+va_comma_one_parameter_right|ok||#define A(x) x\n#define V(a, ...) A(a, ## __VA_ARGS__)\nint a = V(1);\nint b = V((1 + 2));

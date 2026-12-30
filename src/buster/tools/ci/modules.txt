@@ -255,7 +255,10 @@ moves scan         src/buster/compiler/lex.c wf_char3_mid_lut wf_iota64 wf_ident
                    wf_escaped_mask_fast wf_pp_skip_ws wf_skip_events wf_pp_tail_is_ws_or_comment wf_if_ws_run_end wf_name_end_padded \
                    wf_pp_line_ends wf_pp_name_starts_cold wf_skip_hash_gap_cold \
                    wf_line_has_unclosed_bc* wf_tile_word_end wf_is_word_byte wf_tail_mask_* wf_skip_htab_simd16 \
-                   wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash \
+                   wf_name_bound wf_name_mask wf_name_start_mask wf_newline_before_backslash wf_lone_returns \
+                   wf_lone_returns_256 wf_cr_* wf_bytes_here BUSTER_WF_CR_AHEAD \
+                   wf_ascii_lut_* BUSTER_WF_ASCII_LOW BUSTER_WF_CLS_* wf_op_first wf_op_second wf_op_merge_* BUSTER_WF_M_LO BUSTER_WF_M_HI wf_shift1_64 WfLexOperators \
+                   wf_lex_operators_cold cxx_lex_lt_colon_cold wf_splice_joins wf_if_skip_ws wf_if_skip_cmt_cold wf_if_splice_skip_cold \
                    wf_num_is_lazy_non_int_slow wf_num_end wf_num_covers_cold wf_num_head_cold wf_classify_define_le64 \
                    wf_scan_string* wf_punct_tok_len wf_char_* wf_scan_char* wf_ucn_error BUSTER_WF_NO_HEX_DIGITS WfSkipLine WfSplLiteral WfCharConst \
                    BUSTER_WF_SKIP_LINE_AT BUSTER_WF_DEF_* BUSTER_WF_SPL_* BUSTER_WF_CHAR_*
@@ -275,8 +278,8 @@ moves pp           src/buster/compiler/intern.c wf_id_needs_dyn_line wf_lookup_i
                    wf_define_* wf_def_* wf_register_define* wf_unregister_define
 moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params_check_cold \
                    wf_pp_redef_raw_same_cold wf_pp_va_args_check_cold wf_pp_redef_tok_over_cold wf_pp_hashes_check_cold wf_pp_name_over_cold wf_pp_name_same_cold \
-                   wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query_* BUSTER_WF_IF_QUER*
-moves object       src/buster/compiler/unit.c wf_grow_relocs_cold wf_grow_data_relocs_cold wf_grow_syms_cold
+                   wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query* wf_if_dead_query_cold wf_if_dead_call_end wf_if_plain_operand BUSTER_WF_IF_QUER* \
+                   wf_pp_binop_prec wf_pp_prec BUSTER_WF_PP_PREC_PREFIX
 moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
                    WfSameFile wf_is_file_* wf_file_id wf_is_input_cold \
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
@@ -321,7 +324,7 @@ owner pp           WfEngine.line_ident_id WfEngine.file_ident_id WfEngine.counte
                    WfEngine.base_file_ident_id WfEngine.va_args_ident_id WfEngine.defined_ident_id WfEngine.has_*_id
 owner pp           WfEngine.pp_if_* WfEngine.pp_elif_resume WfEngine.pp_deferred_* WfEngine.pp_stream_* WfEngine.pp_counter WfEngine.pp_macro_* \
                    WfEngine.pp_sys_dirs_inited WfEngine.pp_base_seeded WfEngine.pp_predefs_seeded WfEngine.pp_tok_* WfEngine.pp_param_* \
-                   WfEngine.pp_hs_* WfEngine.pp_flat_* WfEngine.pp_dep_* WfEngine.pp_work_* WfEngine.pp_spill* WfEngine.pp_plan_* WfEngine.pp_tmpl* \
+                   WfEngine.pp_hs_* WfEngine.pp_dep_* WfEngine.pp_work_* WfEngine.pp_spill* WfEngine.pp_plan_* WfEngine.pp_tmpl* \
                    WfEngine.pp_bc* WfEngine.pp_p2_state WfEngine.pp_has_line_macros WfEngine.pp_has_split_parens WfEngine.pp_pragma_pending \
                    WfEngine.pp_exp_frames
 owner pp           WfEngine.inc_depth WfEngine.inc_stack WfEngine.inc_cont WfEngine.inc_dir_fds WfEngine.inc_dir_misses WfEngine.inc_dir_has_bloom \
@@ -571,7 +574,7 @@ hook   scan       cxx_text   function   cxx_literal_suffix buster-cxx
 hook   scan       cxx_text   field      CxxUnit.dialect buster-cxx
 hook   pp         cxx_text   function   cxx_literal_suffix buster-cxx
 hook   pp         cxx_text   inline     cxx_lt_stands_alone buster-cxx
-hook   lex        cxx_text   inline     cxx_lt_stands_alone buster-cxx
+hook   scan       cxx_text   inline     cxx_lt_stands_alone buster-cxx
 because C++'s keywords have the first numbers of all names
 hook   intern     cxx_words  macro      BUSTER_CXX_WORD_COUNT buster-cxx
 hook   intern     cxx_text   field      CxxUnit.kind_of_word buster-cxx

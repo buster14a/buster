@@ -969,6 +969,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
     {
         eng->attr_memo_gen[0] += 1u;
     }
+    // The texts and the plans of a batch's macros stay for its next units (wf_pp_keep_macro), while there is room.
+    const bool keep_plans = persist_idents && eng->hdr_pool != NULL && eng->snap_arenas_ptr == snap && eng->pp_tok_used >= snap->pp_tok_used &&
+                            eng->pp_tok_used <= 262144u && eng->pp_plan_dep_used <= 262144u && eng->pp_bc_used <= 262144u && eng->pp_tmpl_used <= 32768u;
+    if (!keep_plans && eng->hdr_pool != NULL)
+    {
+        eng->hdr_pool->kept_count = 0u;
+        eng->hdr_pool->kept_defs_used = 0u;
+    }
     const bool snap_mac_clean = persist_idents && use_snap && eng->snap_arenas_ptr == snap &&
                                 !eng->failed && !eng->snap_mac_dirty;
 
@@ -1003,7 +1011,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             }
             const uint32_t snap_mc = use_snap ? snap->macro_count : 0u;
             const uint32_t m_start = snap_mc + 1u;
-            const bool need_imv = (eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL);
+            const bool need_imv = (eng->pp_plans_noted || eng->hdr_pool == NULL);
             if (use_snap && need_imv)
             {
                 memset(eng->ident_mac_ver, 0, (size_t)(snap->ident_count + 1u) * sizeof(uint32_t));
@@ -1051,7 +1059,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
             {
                 memset(eng->mac_fast, 0, (size_t)(old_mac_cnt + 1u) * sizeof(WfMacFast));
             }
-            if (eng->pp_plan_dep_used != 0u)
+            if (eng->pp_plans_noted)
             {
                 memset(eng->macro_pdep, 0, (size_t)(old_mac_cnt + 1u) * sizeof(uint32_t));
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
@@ -1120,7 +1128,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         {
             memset(eng->is_macro_bits, 0, bit_words);
             memset(eng->macro_of_ident, 0, (size_t)nclear * sizeof(uint16_t));
-            if (eng->pp_plan_dep_used != 0u || eng->hdr_pool == NULL)
+            if (eng->pp_plans_noted || eng->hdr_pool == NULL)
             {
                 memset(eng->ident_mac_ver, 0, (size_t)nclear * sizeof(uint32_t));
             }
@@ -1133,7 +1141,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
                 memset(eng->macro_raw_span, 0, (size_t)(rclear + 1u) * sizeof(uint64_t));
                 eng->macro_raw_span_max = 0u;
             }
-            if (eng->pp_plan_dep_used != 0u)
+            if (eng->pp_plans_noted)
             {
                 memset(eng->pp_plan_dep_bits, 0, bit_words);
             }
@@ -1637,7 +1645,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->snap_dirty_id_cnt = 0u;
         eng->snap_dirty_mid_cnt = 0u;
         eng->macro_count = snap->macro_count;
-        eng->pp_tok_used = snap->pp_tok_used;
+        eng->pp_tok_used = keep_plans ? eng->pp_tok_used : snap->pp_tok_used;
         eng->pp_param_used = snap->pp_param_used;
         eng->i64_count = snap->i64_count;
         eng->f64_count = snap->f64_count;
@@ -1704,10 +1712,13 @@ static void wf_engine_reset_warm(WfEngine* eng)
         wf_seed_keywords(eng);
 #endif
     }
-    eng->pp_flat_dep_used = 0u;
-    eng->pp_plan_dep_used = 0u;
-    eng->pp_tmpl_used = 1u;
-    eng->pp_bc_used = 0u;
+    eng->pp_plans_noted = false;
+    if (!keep_plans)
+    {
+        eng->pp_plan_dep_used = 0u;
+        eng->pp_tmpl_used = 1u;
+        eng->pp_bc_used = 0u;
+    }
     eng->pp_dep_capture_cnt = 0u;
     eng->pp_dep_capture_on = 0u;
     eng->tile->kind = eng->tile->kind_buf0;
@@ -3465,8 +3476,8 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_tok_used = fe->pp_tok_used;
     eng->pp_param_used = fe->pp_param_used;
     eng->pp_hs_used = fe->pp_hs_used;
-    eng->pp_flat_dep_used = fe->pp_flat_dep_used;
     eng->pp_plan_dep_used = fe->pp_plan_dep_used;
+    eng->pp_plans_noted = fe->pp_plans_noted;
     eng->pp_tmpl_used = fe->pp_tmpl_used;
     eng->pp_bc_used = fe->pp_bc_used;
     eng->pp_macro_gen = fe->pp_macro_gen;
