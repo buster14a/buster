@@ -343,7 +343,7 @@ Part of [the wavefront guide](wavefront.md).
   - `redeclare.c`: 43 values of names that are declared more than once at file scope. `redeclare_main.c`, which clang builds, reads the
     arrays that a declaration with a size completes to their end.
   - `list_names.c`: 39 of tags and enumerators that a parameter list declares, in functions that are read at once, held back or expanded.
-  - `scopes.c`: 27 of blocks, statements, lists, statement expressions, expanded functions and parameters.
+  - `scopes.c`: 33 of blocks, statements, lists, statement expressions, expanded functions and parameters.
   - `block_linkage.c`: 14 of objects and functions that a block declares, and of their types inside the block and behind it.
   - `hidden_scopes.c`: 13 of a function's own names behind the first use of a declaration that is only read then.
   - `later_tags.c`: 14 of functions that name or complete a tag which the file declares behind them, and of tags that only a struct's unread
