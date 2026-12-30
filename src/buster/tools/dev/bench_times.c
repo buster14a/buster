@@ -540,15 +540,23 @@ static TimesCell times_next(const char* directory, const TimesSettings* settings
     return next;
 }
 
-// Whether a build after an edit of the precompiled headers has made them anew. A tree without them has nothing to make.
+// The system's precompiled headers, which Mod 4b's build makes in a configuration's directory: one for the code and one for the tests (docs/structure.md, "Build").
+static const char* const times_headers[] = { "system-code.pch", "system-test.pch" };
+
+// Whether a build after an edit of the system's headers has made both of their precompiled forms anew. Another precompiled header says nothing of them. A tree without
+// the file has nothing to make.
 static bool times_headers_made(const char* tree, const TimesScenario* scenario)
 {
     const char* const header = wfb_text("%s/" BUSTER_TIMES_SYSTEM, tree);
     const bool asked = strcmp(scenario->files[0] != NULL ? scenario->files[0] : "", BUSTER_TIMES_SYSTEM) == 0 && access(header, F_OK) == 0;
-    const bool made = !asked || wfs_shell("[ -n \"$(find '%s/build' -name '*.pch' -newer '%s' -print -quit)\" ]", tree, header) == 0;
-    if (!made)
+    bool made = true;
+    for (uint32_t i = 0u; asked && i < sizeof(times_headers) / sizeof(times_headers[0]); i += 1u)
     {
-        fprintf(stderr, "build times: %s has changed, and the build has made no precompiled header since\n", header);
+        if (wfs_shell("[ -n \"$(find '%s/build/cmake' -path '*/%s/%s' -newer '%s' -print -quit)\" ]", tree, scenario->config, times_headers[i], header) != 0)
+        {
+            fprintf(stderr, "build times: %s has changed, and the build has not made %s/%s since\n", header, scenario->config, times_headers[i]);
+            made = false;
+        }
     }
     return made;
 }
@@ -1100,10 +1108,16 @@ static int wfb_self_test_times(void)
         ok = path == NULL || (wfs_shell("cat '%s.old' '%s.old' > '%s'", path, path, path) == 0 && !times_edits(work) && wfs_shell("echo else > '%s'", path) == 0 && !times_edits(work) &&
                               wfs_shell("cp '%s.old' '%s'", path, path) == 0 && times_edits(work));
     }
-    // The precompiled headers: none yet, some from before the edit, some from after it, and a tree or an edit that has none.
+    // The precompiled headers: none yet, both from before the edit, and then newer ones that say nothing of the two: another header's, one with the right name in another
+    // configuration and in no tree of the build, and one of the two alone. Then both, then the edit undone behind them, and a tree or an edit that has none.
     const TimesScenario* const system_headers = &times_scenarios[3];
-    ok = ok && strcmp(system_headers->name, "system") == 0 && !times_headers_made(work, system_headers) && wfs_shell("mkdir -p '%s/build/a' && touch -d '1 hour ago' '%s/build/a/system.pch'", work, work) == 0 &&
-         !times_headers_made(work, system_headers) && wfs_shell("touch -d '1 hour' '%s/build/a/system.pch'", work) == 0 && times_headers_made(work, system_headers);
+    ok = ok && strcmp(system_headers->name, "system") == 0 && strcmp(system_headers->config, "Develop") == 0 && !times_headers_made(work, system_headers) &&
+         wfs_shell("cd '%s' && mkdir -p build/cmake/a/Develop build/cmake/a/Release build/other/Develop && touch -d '1 hour ago' build/cmake/a/Develop/system-code.pch build/cmake/a/Develop/system-test.pch", work) == 0 &&
+         !times_headers_made(work, system_headers) &&
+         wfs_shell("cd '%s' && touch -d '1 hour' build/cmake/a/Develop/other.pch build/cmake/a/Develop/system.pch build/cmake/a/Release/system-code.pch build/cmake/a/Release/system-test.pch build/other/Develop/system-test.pch", work) == 0 &&
+         !times_headers_made(work, system_headers) && wfs_shell("touch -d '1 hour' '%s/build/cmake/a/Develop/system-code.pch'", work) == 0 && !times_headers_made(work, system_headers) &&
+         wfs_shell("touch -d '1 hour' '%s/build/cmake/a/Develop/system-test.pch'", work) == 0 && times_headers_made(work, system_headers) &&
+         wfs_shell("touch -d '2 hours' '%s/" BUSTER_TIMES_SYSTEM "'", work) == 0 && !times_headers_made(work, system_headers);
     ok = ok && wfs_shell("rm -r '%s/build'", work) == 0 && times_headers_made(work, &times_scenarios[2]) && times_headers_made(work, &times_scenarios[0]) && wfs_shell("rm '%s/" BUSTER_TIMES_SYSTEM "'", work) == 0 &&
          times_headers_made(work, system_headers);
     wfb_restore_stderr(hidden);

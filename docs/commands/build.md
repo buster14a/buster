@@ -1611,8 +1611,9 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
   policy job runs it.
 - **The system's headers** will be precompiled from Mod 4b of
   [the restructuring](../structure.md) on, by `system.h` in `src/buster/`. A tree without
-  that file gets this edit in `base.h`. In one that has it, a build that makes no
-  precompiled header after the edit has no time.
+  that file gets this edit in `base.h`. In one that has it, a build has no time
+  unless it makes both of the system's precompiled headers after the edit,
+  `Develop/system-code.pch` and `Develop/system-test.pch`. Others don't count.
 - **A round is base, head, head, base,** and every other one head, base, base,
   head, so that neither has the better places. Its ratio is the head's two times
   over the base's two.
