@@ -814,10 +814,16 @@ static void wf_mark_null_tests(WfEngine* eng)
     uint64_t* const mops = eng->mops;
     const uint32_t total = eng->mop_count;
     eng->outside_fns_seen = eng->outside_fns;
-    for (uint32_t i = 0u; i < total; i += 8u)
+    for (uint32_t i = 0u; i < total; i += 32u)
     {
-        const __mmask8 lanes = (__mmask8)(total - i < 8u ? (1u << (total - i)) - 1u : 0xffu);
-        uint32_t left = _mm512_mask_cmpeq_epi64_mask(lanes, _mm512_and_si512(_mm512_maskz_loadu_epi64(lanes, mops + i), v_what), v_load);
+        const uint32_t some = total - i < 32u ? (1u << (total - i)) - 1u : UINT32_MAX;
+        const __m512i a = _mm512_maskz_loadu_epi64((__mmask8)some, mops + i);
+        const __m512i b = _mm512_maskz_loadu_epi64((__mmask8)(some >> 8), mops + i + 8u);
+        const __m512i c = _mm512_maskz_loadu_epi64((__mmask8)(some >> 16), mops + i + 16u);
+        const __m512i d = _mm512_maskz_loadu_epi64((__mmask8)(some >> 24), mops + i + 24u);
+        const __mmask16 low = _mm512_kunpackb(_mm512_cmpeq_epi64_mask(_mm512_and_si512(b, v_what), v_load), _mm512_cmpeq_epi64_mask(_mm512_and_si512(a, v_what), v_load));
+        const __mmask16 high = _mm512_kunpackb(_mm512_cmpeq_epi64_mask(_mm512_and_si512(d, v_what), v_load), _mm512_cmpeq_epi64_mask(_mm512_and_si512(c, v_what), v_load));
+        uint32_t left = _mm512_kunpackw(high, low);
         while (left != 0u)
         {
             const uint32_t at = i + (uint32_t)__builtin_ctz(left);
@@ -2290,14 +2296,15 @@ static void wf_fold_local_text_relocs(WfEngine* eng)
                     }
                     if (m_fold != 0u)
                     {
-                        const uint32_t n_fold = (uint32_t)__builtin_popcount(m_fold);
-                        _mm512_store_si512((void*)f_off, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_off));
-                        _mm512_store_si512((void*)f_disp, _mm512_maskz_compress_epi32((__mmask16)m_fold, v_disp));
-                        // Keep a single scalar loop: vectorization emits 88-uop vpscatterqd and 8x unroll adds a coin-flip n_fold >= 8 branch.
+                        // Nearly all are folded. In place of the others, the first one's are written again: how many there are takes no branch then.
+                        const __m512i v_first = _mm512_set1_epi32(__builtin_ctz(m_fold));
+                        const __m512i v_folds = _mm512_mask_compress_epi32(v_first, (__mmask16)m_fold, _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+                        _mm512_store_si512((void*)f_off, _mm512_permutexvar_epi32(v_folds, v_off));
+                        _mm512_store_si512((void*)f_disp, _mm512_permutexvar_epi32(v_folds, v_disp));
 #if defined(__clang__)
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
+#pragma clang loop vectorize(disable) interleave(disable) unroll(full)
 #endif
-                        for (uint32_t k = 0u; k < n_fold; k += 1u)
+                        for (uint32_t k = 0u; k < 16u; k += 1u)
                         {
                             memcpy(text + f_off[k], &f_disp[k], 4u);
                         }
