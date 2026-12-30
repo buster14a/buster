@@ -4,9 +4,15 @@
 #include "os.h"
 #include <time.h>
 
-// With their values here and in one section, so that buster-cc has both in front of its large arrays, on a page that it writes in any case.
-bool wf_libc_late __attribute__((used, section(".bss.wf_libc_late"))) = false;
-char** wf_libc_late_environment __attribute__((section(".bss.wf_libc_late"))) = NULL;
+// With their values here. The engine names a section for both (compiler/unit.c), so that buster-cc has them in front of its large arrays, on a page that
+// it writes in any case. In other programs clang sees that nobody writes them, and drops what asks for them.
+#if defined(BUSTER_WF_LATE_SECTION)
+bool wf_libc_late __attribute__((used, section(BUSTER_WF_LATE_SECTION))) = false;
+char** wf_libc_late_environment __attribute__((section(BUSTER_WF_LATE_SECTION))) = NULL;
+#else
+bool wf_libc_late = false;
+char** wf_libc_late_environment = NULL;
+#endif
 void (*wf_libc_late_init)(void);
 
 // A program's build date needs little of glibc, whose start-up costs as much as 5,000 lines of C: the clock, and the zone's file.
