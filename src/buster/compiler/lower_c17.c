@@ -5110,18 +5110,40 @@ BUSTER_WF_PRESERVE_TAIL_COLD
 static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, WfWalk walk, WfType* out)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    uint32_t p = *pos_io;
+    const uint32_t at = *pos_io;
+    uint32_t p = at;
+    // Read only for the type, it is a question that can be asked again (wf_type_asked). In a parameter list a size means something else.
+    const bool asks = walk.mode == WF_WALK_TYPE && !walk.in_list && !walk.fixed;
+    const WfTypeAnswer* const known = asks ? wf_type_asked(eng, at, BUSTER_WF_ASKS_NAME, end) : NULL;
     WfType type;
-    const bool result = wf_read_specs(eng, &p, end, WF_SPEC_IN_TYPE_NAME, walk, &type) != 0u;
-    if (result)
+    bool result = true;
+    if (BUSTER_UNLIKELY(known != NULL))
     {
-        if (p < end && kinds[p] != WF_TOK_RPAREN)
+        memcpy(&type, known->record, sizeof(type));
+        p = known->next;
+    }
+    else
+    {
+        WfTypeQuestion question = { 0 };
+        if (asks)
+        {
+            question = wf_type_question_begin(eng, at, BUSTER_WF_ASKS_NAME, end);
+        }
+        result = wf_read_specs(eng, &p, end, WF_SPEC_IN_TYPE_NAME, walk, &type) != 0u;
+        if (result && p < end && kinds[p] != WF_TOK_RPAREN)
         {
             WfDeclItem item;
             p = wf_parse_decl_item_cold(eng, p, end, type, WF_DECL_MODE_TYPE_NAME, walk, &item);
             wf_expect(eng, item.ok, p);
             type = item.ok ? wf_decl_item_type(eng, &item, end) : type;
         }
+        if (asks)
+        {
+            wf_type_question_end(eng, &question, result, p, &type, sizeof(type));
+        }
+    }
+    if (result)
+    {
         *out = type;
         *pos_io = p;
     }

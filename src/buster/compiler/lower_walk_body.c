@@ -157,6 +157,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         BUSTER_UNUSED(trace_on);
 #endif
 #endif
+#if BUSTER_WF_WALK_IR
+        sink->no_constant = false;
+#endif
         const uint8_t k = kinds[p];
 
         // #1 hottest: IDENT (label, local declaration through a typedef's name, or an expression statement)
