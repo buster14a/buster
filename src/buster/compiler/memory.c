@@ -257,6 +257,11 @@ static uint32_t wf_vfs_arena_alloc_cold(WfEngine* eng, uint32_t bytes, uint32_t 
     }
     else
     {
+        // A string at the start of a text has the byte in front of it for its prefix: what an older text left in the gap doesn't count.
+        if (rel - eng->vfs_used - 1u < mask)
+        {
+            eng->src_arena[abs_off - 1u] = 0u;
+        }
         eng->vfs_used = rel + bytes;
         result = (uint32_t)abs_off;
         if (eng->vfs_populate && rel + bytes > eng->vfs_populated && rel < eng->front_huge)
@@ -327,7 +332,9 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
     void* result = NULL;
     if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
     {
-        const uint32_t at = wf_vfs_arena_alloc_cold(eng, (uint32_t)bytes, 64u);
+        // One byte more, which stays 0: a text that comes behind it may start with a string, whose prefix is read from there.
+        const uint32_t room = (uint32_t)bytes + 1u;
+        const uint32_t at = wf_vfs_arena_alloc_cold(eng, room, 64u);
         result = at != 0u ? eng->src_arena + at : NULL;
         if (at != 0u)
         {
@@ -337,7 +344,7 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
             if (BUSTER_UNLIKELY(rel < eng->vfs_dirty))
             {
                 const uint32_t left = eng->vfs_dirty - rel;
-                memset(result, 0, left < bytes ? left : (size_t)bytes);
+                memset(result, 0, left < room ? left : room);
             }
         }
     }
