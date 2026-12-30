@@ -1080,14 +1080,15 @@ struct QfProgram
 {
     const char* name;
     const char* root;
+    const char* before; // the one of a tree that hasn't `root`, or NULL
 };
 
 static const QfProgram qf_programs[] = {
-    { "buster-cc", "src/buster/app/cc.c" },
-    { "buster-opt", "src/buster/app/opt.c" },
-    { "buster-cxx", "src/buster/app/cxx.c" },
-    { "buster-ld", "src/buster/app/ld.c" },
-    { "buster-ld", "src/buster/app/ldc.c" },
+    { "buster-cc", "src/buster/app/cc.c", NULL },
+    { "buster-opt", "src/buster/app/opt.c", NULL },
+    { "buster-cxx", "src/buster/app/cxx.c", NULL },
+    { "buster-ld", "src/buster/unity/buster-ld.c", "src/buster/app/ld.c" },
+    { "buster-ld", "src/buster/app/ldc.c", NULL },
 };
 
 // The sources of the lexer and the preprocessor: a change of theirs is timed with five corpora.
@@ -1235,6 +1236,12 @@ static const char* qf_shared_header(const QfTree* base, const QfTree* head, cons
     return found;
 }
 
+// The file that the program's unit begins with in `tree`.
+static const char* qf_root(const QfTree* tree, const QfProgram* program)
+{
+    return program->before != NULL && !qf_has(tree->files, program->root) ? program->before : program->root;
+}
+
 // What has to be timed for a change, by the files that differ and what each program's unit includes in both trees.
 typedef struct QfChange QfChange;
 struct QfChange
@@ -1290,7 +1297,7 @@ static QfChange qf_change(const QfCommand* asks)
     for (uint32_t p = 0; p < BUSTER_QP_COUNT(qf_programs); p += 1)
     {
         bool known[2] = { false };
-        char* const sources = qp_text("%s%s", qf_sources(&base, qf_programs[p].root, &known[0]), qf_sources(&head, qf_programs[p].root, &known[1]));
+        char* const sources = qp_text("%s%s", qf_sources(&base, qf_root(&base, &qf_programs[p]), &known[0]), qf_sources(&head, qf_root(&head, &qf_programs[p]), &known[1]));
         if (!known[0] || !known[1])
         {
             change.unclear = qp_text("%s has no %s, or an include that can't be followed", known[0] ? "its head" : "its base", qf_programs[p].root);
