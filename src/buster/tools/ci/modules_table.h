@@ -186,6 +186,16 @@ struct ModulesPast
     bool used;
 };
 
+// A program's one file, which includes the program's modules and last its entry.
+typedef struct ModulesWhole ModulesWhole;
+struct ModulesWhole
+{
+    const char* path;
+    const char* entry;
+    char** front; // headers that stand in front of the attribute, up to a null
+    uint32_t line;
+};
+
 typedef struct ModulesTable ModulesTable;
 struct ModulesTable
 {
@@ -230,6 +240,9 @@ struct ModulesTable
     ModulesPast* pasts;
     uint32_t past_count;
     uint32_t past_capacity;
+    ModulesWhole* wholes;
+    uint32_t whole_count;
+    uint32_t whole_capacity;
 };
 
 static uint32_t modules_find(const ModulesTable* table, const char* name)
@@ -396,6 +409,26 @@ static void modules_table_line(ModulesTable* table, char** words, uint32_t count
             table->files[table->file_count] = (ModulesFile){ .path = words[w], .module = outside ? BUSTER_MODULES_NONE : table->module_count - 1u };
             table->file_count += 1u;
         }
+    }
+    else if (strcmp(what, "whole") == 0 && count >= 3u)
+    {
+        for (uint32_t w = 1u; w < count; w += 1u)
+        {
+            if ((w == 1u) == (modules_find_file(table, words[w]) != BUSTER_MODULES_NONE))
+            {
+                modules_die("%s:%u: %s %s", table->path, line, words[w], w == 1u ? "is there already" : "is no file of this table yet");
+            }
+        }
+        table->files = modules_grow(table->files, &table->file_capacity, table->file_count + 1u, sizeof(ModulesFile));
+        // The rules for such files look at both, whether a program that is read has them or not.
+        table->files[table->file_count] = (ModulesFile){ .path = words[1], .module = BUSTER_MODULES_NONE, .included = true };
+        table->file_count += 1u;
+        table->files[modules_find_file(table, words[2])].included = true;
+        char** const front = calloc(count, sizeof(char*));
+        memcpy(front, words + 3, (count - 3u) * sizeof(char*));
+        table->wholes = modules_grow(table->wholes, &table->whole_capacity, table->whole_count + 1u, sizeof(ModulesWhole));
+        table->wholes[table->whole_count] = (ModulesWhole){ .path = words[1], .entry = words[2], .front = front, .line = line };
+        table->whole_count += 1u;
     }
     else if (strcmp(what, "switch") == 0 && count >= 2u)
     {
