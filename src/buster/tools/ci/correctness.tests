@@ -55,7 +55,7 @@ fi
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
 mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
 test "${#host_flags[@]}" -gt 0
-clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi "${sanitizer_flags[@]}" src/tests/lane_resources.c -o build/test-sanitizer-resources
+clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi "${sanitizer_flags[@]}" src/tests/lane_resources.c src/buster/arena.c src/buster/lane.c src/buster/exit_helper.c src/buster/os.c src/buster/os_calls.c -o build/test-sanitizer-resources
 ./build/test-sanitizer-resources
 == Check the base's modules, each alone [3 CPUs]
 # Each module of the base compiles by itself, with the linker's flags and with the compiler's, for this row's target and

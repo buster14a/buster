@@ -22,7 +22,7 @@
 #include <time.h>
 
 _Alignas(64) uint8_t lane_exit_stack[4096];
-BUSTER_START_DATA pid_t lane_exit_caller;
+pid_t lane_exit_caller;
 
 // A raw system call of up to four arguments, the helper's only way into the kernel.
 long lane_exit_syscall(long number, long first, long second, long third, long fourth)
@@ -38,7 +38,7 @@ long lane_exit_syscall(long number, long first, long second, long third, long fo
 extern const char buster_start_probe[] __attribute__((weak));
 extern const char buster_start_end[] __attribute__((weak));
 
-BUSTER_START_DATA LaneExitExecutable lane_exit_executable;
+LaneExitExecutable lane_exit_executable;
 
 // The segments of the program headers `headers`, loaded `bias` bytes from their addresses, that the kernel can map by
 // huge pages: each that is loaded read-only (code, read-only data) as far from its place in the file as a multiple of

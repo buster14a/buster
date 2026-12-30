@@ -4,67 +4,18 @@
 // Standalone thin linker executable hosting the foreign linker directly.
 // Avoids mapping and advising the full compiler executable for link-foreign invocations.
 
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-
-#include <stdint.h>
-#include <inttypes.h>
-#include <stdbool.h>
-#include <string.h>
+#include <buster/base.h>
+#include <buster/cpu.h>
+#include <buster/arena.h>
+#include <buster/exit_helper.h>
+#include <buster/linker/daemon.h>
+#include <buster/linker/driver.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/response.h>
+#include <buster/linker/wire.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <limits.h>
-#include <errno.h>
-#include <time.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-
-#include <buster/base.h>
-#include <buster/isa.h>
-#include <cpuid.h>
-// cpu's functions stay inside the program, as `static` ones do (docs/modules.md, "Programs that are still one file").
-#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
-#include <buster/cpu.c>
-#pragma clang attribute pop
-#include <buster/string.h>
-
-#define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)
-#define BUSTER_S8_INIT(literal) { literal, BUSTER_COMPILE_TIME_STRING_LENGTH(literal) }
-#define BUSTER_S8(literal) ((String8)BUSTER_S8_INIT(literal))
-#define BUSTER_LINKER_ENTRY static
-
-// buster-ld links standalone rather than with main.c's units; do not emit extern ASan references to main.c's tables.
-#ifdef BUSTER_EXECUTABLE_UNIT
-#undef BUSTER_EXECUTABLE_UNIT
-#endif
-
-
-#include <buster/base_unity.c>
-#include <buster/linker/link.c>
-#include <buster/linker/import.c>
-#include <buster/linker/runtime.c>
-#include <buster/linker/write.c>
-#include <buster/linker/inflate.c>
-#include <buster/linker/zstd.c>
-#define BUSTER_LD_DAEMON 1
-// The resolution's shared arena, 64 GiB as the link's own (linker/driver.c) rather than link-foreign's 1 TiB: the
-// daemon keeps each cached link's arenas, and their reservations, not their pages, bound how many it keeps (#5397: on
-// the 9700X 1 TiB a link left room for about 85 entries in the address space the daemon allows itself).
-#define BUSTER_FOREIGN_ARENA_BYTES (1ull << 36)
-#include <buster/linker/resolve.c>
-#include <buster/linker/unwind.c>
-#include <buster/linker/gc.c>
-#include <buster/linker/convert.c>
-#include <buster/linker/gc_link.c>
-#include <buster/linker/literals.c>
-#include <buster/linker/relink.c>
-#include <buster/linker/driver.c>
-#include <buster/linker/response.c>
-#include <buster/linker/daemon_merged.c>
-#include <buster/linker/daemon.c>
+#include <string.h>
 
 #if defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
 void __wrap___register_frame_info(const void* begin, void* object);

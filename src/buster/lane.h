@@ -19,10 +19,8 @@
 // asynchronous lanes are one group for the process's life too, which lane_session_run is, without its unconditional
 // helper threads: a session of one lane creates none.
 //
-// Each translation unit that includes the base (base_unity.c) owns its thread context and any command-long team, but for main.c's
-// units, which share one (thread_context): a command runs in its own unit's code and in the homes of the modules it
-// calls (main.c). A team or a session must therefore be started in the command's code, not in main.c's dispatcher,
-// which also runs the benchmarks' units, whose contexts are their own.
+// A program has one thread context and one command-long team, but for the benchmarks of build/compiler: each is one file with a base of its own
+// (src/buster/unity/). A team or a session must therefore be started in the command's code, not in main.c's dispatcher.
 //
 // The compiler's commands (the C driver's and link-foreign's) run on a session (#905): the process's lanes, created once,
 // right after the command's options and before any of its inputs is read, the calling thread lane 0, with as many lanes

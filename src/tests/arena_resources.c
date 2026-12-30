@@ -5,13 +5,25 @@
 // baseline, unsanitized host; resource limits belong to isolated children, never to a sanitizer runtime or to the
 // calling CI shell.
 #define _GNU_SOURCE
-#include <stdlib.h>
-#include <stddef.h>
-#include <sys/wait.h>
-#include <sys/prctl.h>
+#include <buster/base.h>
+#include <buster/arena_internal.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
-#include <buster/base_unity.c>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static bool memory_writable(const void* address)
 {

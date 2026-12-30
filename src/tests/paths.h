@@ -15,6 +15,10 @@
 
 #define BUSTER_TEST_TEMPORARY_BYTES 4096
 
+// The compiler driver the tests run as their reference: clang, which also builds this compiler, rather than the system's
+// cc, which GNU/Linux usually makes GCC. A test that would spell "cc" names this instead.
+#define BUSTER_TEST_CC "clang"
+
 // Runtime test data is relative to the selected fixture root, never to the build's source directory. A failed join
 // leaves no usable partial path: callers must reject it rather than accidentally opening a different fixture.
 static inline BUSTER_MAYBE_UNUSED bool test_fixture_path(char* path, size_t capacity, const char* root, const char* relative)

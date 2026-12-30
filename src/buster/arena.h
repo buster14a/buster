@@ -19,11 +19,6 @@
 #include <stdio.h>
 #include <sys/uio.h>
 
-// Where the driver's unit of build/compiler puts its small zero-initialized state: it defines this in front of the modules (app/main.c).
-#ifndef BUSTER_START_DATA
-#define BUSTER_START_DATA
-#endif
-
 // Resource-exhaustion fixtures must leave sanitizer runtimes free to allocate
 // memory for diagnostics, map shadow/fake-stack memory and start their threads.
 // Even standalone UBSan can need allocations to report a forced stack overflow.

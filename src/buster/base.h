@@ -5,7 +5,7 @@
 #pragma once
 
 // Here for all of the base's modules, and in none of their files: it has no include guard, and where glibc has none around its declarations either (2.44 on
-// Arch Linux, as the 9700X has it), a second #include inside base_unity.c's pragma would declare them again, which clang refuses.
+// Arch Linux, as the 9700X has it), a second #include inside the pragma of a program's file (src/buster/unity/) would declare them again, which clang refuses.
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
