@@ -579,15 +579,15 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         const uint8_t uop = (uint8_t)(op_packed & 0xffu);
 #if BUSTER_WF_WALK_IR
                         uint32_t cty = 0u;
-                        uint32_t coty = 0u;
+                        uint32_t ccode = 0u;
                         if (uop == 0xfeu)
                         {
                             d_osp -= 0x100000u;
                             const uint32_t cidx = cast_base + ((d_osp >> 20) & 15u);
                             cty = sink->cast_wty[cidx];
-                            coty = sink->cast_oty[cidx];
+                            ccode = sink->cast_code[cidx];
                         }
-                        vtop = wf_sink_eval_unary_or_cast(sink, uop, vtop, cty, coty);
+                        vtop = wf_sink_eval_unary_or_cast(sink, uop, vtop, cty, ccode);
 #else
                         BUSTER_WF_WALK_LEAVE();
                         d_osp -= uop == 0xfeu ? 0x100000u : 0u;

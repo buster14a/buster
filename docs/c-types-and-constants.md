@@ -4,7 +4,7 @@ Two contracts for the wavefront engine ([#4961](https://github.com/buster14a/bus
 what a constant expression is. Each rule gets one implementation, which every reader, the typer, the evaluators and the
 lowering use. [The slices](#the-slices) at the end split the work.
 
-Status, on December 28, 2026:
+Status, on December 30, 2026: every slice is built.
 
 - **Built:** the test matrix, [`wf_sema`](https://github.com/buster14a/buster/pull/6200) (slice S0), and T1:
   `compiler/type.c` has contract 1's rules, and this document says what T1 found that the plan didn't have.
@@ -21,6 +21,9 @@ Status, on December 28, 2026:
 - **Built:** **C3**, the contexts, which `wf_const_int_cold` has as a table, with the same reader.
 - **Built:** **C5**, one walk through an initializer at `-O0`, in `compiler/lower_initializer.c`.
 - **Built:** **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
+- **Built:** **C4**, one typer for what isn't evaluated, and **T5**, C17's limits on parameters, dimensions and nested definitions.
+- **Built:** **O1**, [buster-opt's types](#buster-opts-types), and **O2**, [its constants and
+  initializers](#buster-opts-constants-and-initializers): it has no reader of its own any more.
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -39,13 +42,13 @@ One rule has several copies today:
 
 | Rule | Copies |
 | --- | --- |
-| What a declarator declares | one at `-O0` since T2, `wf_parse_decl_item_cold`; the dimension loops of buster-opt |
+| What a declarator declares | one, `wf_parse_decl_item_cold`: at `-O0` since T2, in buster-opt since O1 |
 | What the specifiers mean | the phrase reader's table (`wf_fs_read_phrase`) and a second loop |
 | Whether two types match | `==` on type words, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold` |
 | The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, the typer elsewhere until C4, and buster-opt's |
-| An integer constant's value | `wf_eval_const_expr_named_cold`, the reader of `lower_constant.c`, `wf_opt_eval_const_leaf` |
+| An integer constant's value | `wf_eval_const_expr_named_cold` and the reader of `lower_constant.c`. `wf_opt_eval_const_leaf`, until O1 |
 | A static initializer's value | until C2: `wf_ac_*` for addresses, `wf_float_init_*` for floating values, the integer evaluator for the rest |
-| Where an initializer's values go | until C5 four walks: static objects, automatic objects, element counts, buster-opt; since then `wf_init_next` and buster-opt's |
+| Where an initializer's values go | until C5 four walks: static objects, automatic objects, element counts, buster-opt; since then `wf_init_next`, and buster-opt's until O2 |
 
 A fix goes into one copy. #6008, #6041, #6042, #5960, #5983, #6011 and #6052 each fixed one, and #6064 had to add
 `_Generic` to every evaluator and again to buster-opt. `wf_sema` puts each form in each place. Of its 22,548 cells,
@@ -250,8 +253,8 @@ has plain `char`'s. Which types share one is the target's choice. On Windows x64
 
 **Rows are for**
 
-- enums, `aligned` variants, and atomic structs and pointers. `may_alias` variants get theirs with O1, since nothing at
-  `-O0` reads one;
+- enums, `aligned` variants, and atomic structs and pointers. `may_alias` has none, since
+  [nothing asks for it](#alias-classes);
 - more pointers, or qualifiers on a deeper level, than fit. The word of a pointer with too many levels points to a struct
   number that stands for the pointer behind it;
 - qualifiers behind a pointer to an array or a function;
@@ -268,7 +271,7 @@ struct WfTypeRow
     uint32_t word;      // the type's own
     uint32_t of_word;   // what it is made of: a pointer's target, an array's element, a function's return type, a
     uint16_t of_code;   // variant's or a qualified type's plain one
-    uint8_t kind;       // WF_ROW_ENUM, _POINTER, _ARRAY, _FUNCTION, _ATOMIC, _ALIGNED, _MAY_ALIAS or _QUALIFIED
+    uint8_t kind;       // WF_ROW_ENUM, _POINTER, _ARRAY, _FUNCTION, _ATOMIC, _ALIGNED or _QUALIFIED
     uint8_t quals;      // its own qualifiers
     uint32_t number;    // an enum's, an array's or function's in arr_info, an alignment
 };
@@ -292,7 +295,7 @@ _Static_assert(sizeof(WfTypeRow) == 16u, "four rows in a cache line");
 | Names (`ident_ty_extra`), members (`bf_meta`), undo entries, phrases | word and 13-bit code | word and 15-bit code: in place, or a tag and a 14-bit row number |
 | A parameter list being read (`wf_param_pack`) | 19 bits of identifier, 13 of code | 17 and 15. The tag is then the word's sign bit, so `_mm512_movepi32_mask` finds the rows of 16 parameters |
 | A signature's parameters (`param_words`) | the word with eight bits of code, or a number in `tyex_far` | the same, or a row: a `void` that isn't a pointer (bit 21 set, bits 4 to 6 clear), which no parameter is, with the row's number in the other bits |
-| A row, buster-opt's tables | | word and code |
+| A row, B1's values | | word and code |
 
 - **No container grows.** `WfFnSig` stays at 64 bytes, `WfStructField` at 20, `WfUndo` at 16, `WfPhraseMemo` at 64 and
   `ident_ty_extra` at 256 KiB.
@@ -388,7 +391,7 @@ The typer, the evaluator, the lowering and buster-opt call these. For a type in 
 | Step | 6.5.6 | GNU C: 1 for `void` and functions, 0 for an empty struct ([#6177](https://github.com/buster14a/buster/issues/6177)); none for an incomplete type |
 
 **One reader per grammar.** `wf_parse_decl_item_cold` is the only declarator reader, and `wf_read_specs`
-(`compiler/lower_specifiers.c`) the only reader of specifiers at `-O0`. The phrase reader and buster-opt's two readers share its table.
+(`compiler/lower_specifiers.c`) the only reader of specifiers, for [B1](#b1s-declarations) too. The phrase reader shares its table.
 A reader returns its result, a whole type, and leaves nothing in engine fields.
 
 **The fast paths** are the list in the comment of `wf_check_declarator`: a name behind stars, a parameter that has no more,
@@ -538,7 +541,7 @@ inside one another.
 
 T5 found that no row or wider word is needed for any of these. A mask with a bit for each parameter is a `WfParamMask`, and a
 function with more than `BUSTER_WF_PLAIN_SIG_MAX_PARAMS` parameters has a signature, because the short form in its binding has six
-bits for their count. buster-opt's capture of signatures still drops a 17th dimension (#6078), until O1.
+bits for their count.
 
 ## Contract 2: constant expressions
 
@@ -840,8 +843,9 @@ give 0.
 
 - **Its declaration notes** the initializer's first token and the marks of both undo logs just after its own name, in
   `const_locals`, a stack beside the undo log. Only `const` objects have an entry there, so a name's binding stores nothing
-  more. An entry whose place in the undo log is reached again has left its scope, and goes.
-- **On demand** the walk sets aside what was bound later, evaluates into a scratch image, and puts it back. It has its
+  more. An entry goes with its scope: a parameter, which is never noted, can have the same name and the same place in the undo log
+  afterwards. The entries of a function whose scopes are hidden are hidden, too (`const_local_first`).
+- **On demand** the walk sets aside what was bound later, entries included, evaluates into a scratch image, and puts it back. It has its
   own save buffer and leaves the logs' counts alone. So what an initializer declares, as in
   `sizeof(struct Q { int x; })`, is pushed above and popped again, and overwrites nothing.
 - **A search of the log skips what was set aside.** In
@@ -880,7 +884,7 @@ own list comes first, and a long one needs it at the end of a tile. `init_places
 | Static object, `wf_init_global_run_cold` | becomes bytes and relocations | clears the bytes, relocations and waiting labels |
 | Automatic object and literal, `wf_init_local_mem_cold` | is computed and stored | stores zeros |
 | Count of elements, `wf_count_unsized_elems_cold` | is passed over, whole when it has braces | |
-| buster-opt's automatic objects, from O2 on | becomes stores in its IR | |
+| buster-opt's automatic object, from O2 on, `wf_sink_init_object_from` | becomes stores in its IR, or [a variable's value](#one-walk-four-places) | stores zeros |
 
 - **The vector lanes for tables stay,** and the walk asks them at each step of a static object. They take what they can from its
   innermost frame, and it goes on behind that. In the RAD Debugger 9,000 values of static objects are left for the walk.
@@ -1072,6 +1076,245 @@ queue, because that could cost more than the 1% gate allows. That part, held-bac
 [#6172](https://github.com/buster14a/buster/issues/6172)'s, by the rules for [late
 readings](#what-a-late-reading-sees).
 
+## buster-opt's types
+
+Slice O1, built. The numbers compare it with `main` at `ef7f31cd4`, on 2026-12-30.
+
+Before O1, `opt/capture.c` read every declaration at file scope, every structure's body and every function's header a
+second time, with readers of its own, into a second table of types (`WfOptType`). B1 carried a type of both tables with
+each value. The second table was made when a type word had no qualifiers. Since T1 the word and its code say all that it did:
+
+| What the capture's tables had | Who asked | Since O1 |
+| --- | --- | --- |
+| `volatile`, `_Atomic` and the other qualifiers of each level | B1, at each access | the type's code, which the value has |
+| signatures | B1, at a call through a pointer | `fn_sigs`, as at `-O0` |
+| 22 attributes | five have a reader: `noinline` (with `noipa` and `optnone`), `cold`, `returns_twice`, `target`, `used` | bits for each name, from the engine's reader of attributes |
+| `[static N]`, "was an array", `packed`, sections, strings | nobody | gone |
+| alias classes | nobody | gone: [see below](#alias-classes) |
+
+### A value has its type
+
+`WfB1Val.wf_ty` is the type's word, as before. Its code has bits 8 to 22 of `meta`, beside the kind and the memory flags.
+
+- Each step of an expression asks the rules of `type.c`: `*` asks `wf_type_target`, `&` `wf_type_pointer_to`, a decaying array
+  `wf_type_value`, a call `wf_type_result`, and `?:` `wf_type_conditional`.
+- An access is `volatile` if its type's own level is. C adds one thing: so is a member of a volatile structure (6.5.2.3p3).
+- So no expression lacks a type, at any level. The second table had gaps, from which
+  [#6229](https://github.com/buster14a/buster/issues/6229) came. One was still open: at `-O1` a
+  declaration got a type in that table only if its specifiers had a qualifier. So `int *volatile p` in a function wasn't
+  volatile there, and a change to it between `setjmp` and `longjmp` was lost. At every level that went for a pointer to a function
+  that returns `void`.
+
+### B1's declarations
+
+B1 had its own readers of specifiers, attributes, type names and declarators, with two of the five dimension loops. They
+are calls of `wf_read_specs`, `wf_read_type_name_cold`, `wf_parse_decl_item_cold` and `wf_read_type_attr_cold`, with the
+walk that only types. B1 binds its locals in the engine, so a name means the same to both.
+
+- **An extent that isn't constant.** `WfDeclItem.extent_at` says where the first extent of the declared array stands. B1
+  makes the code for an array of which only that one varies: it evaluates the extent once and keeps a pointer to
+  the first element. Any other type of variable size stays with `-O0`.
+- **What B1 has no code for** it finds in what these readers return and leave: `_Complex`, `__auto_type`, and an attribute that
+  gives the object another type (`mode`), a name or section of its own, or a function to run at its end (`cleanup`). An
+  attribute that asks for nothing no longer sends a function to `-O0`: that kept musl's `strlen`, `memchr` and `memset` there, for
+  their `may_alias`.
+- The quick reader in `wf_sink_local_decl`, for `T a, *b = 0;`, stays, as the engine's fast paths do.
+
+### Attributes of functions
+
+In buster-opt, `wf_attr_kind` also knows `cold`, `noinline`, `noipa`, `optnone` and `returns_twice`. They are bits of
+`decl_link_attrs`. `wf_note_decl_link` hands them over with the name, and `ident_meta` adds them up over the file. The phrase memo refuses
+a list with one, so that the general reader takes such a declaration.
+
+### What the capture had kept away
+
+The capture needed the tokens of every declaration, so buster-opt went without three shortcuts:
+
+| Shortcut | Since O1 |
+| --- | --- |
+| A header's declarations by their phrase (`by_phrase`) | on. `wf_fs_bind_new` keeps the old meaning of a name that a stored function has |
+| In a batch, a header's declarations on demand (`dm_items`, `demand.c`) | on |
+| Plain local declarations by the quick reader: off with `-fstrict-aliasing`, and so from `-O2` on | on at every level, which changes code |
+
+Two others stay off. Inline functions go through the general reader, which stores them. And no function's tokens stay in the tile
+(`in_tile_lazy`), because the stored functions outlive it.
+
+### Alias classes
+
+No pass reads the class of a load or store. The optimizer's plan ([#5520](https://github.com/buster14a/buster/issues/5520))
+holds that optimization back until a program needs it. Working the classes out took 0.25 to 0.35% of a compile at `-O2`.
+They were also wrong for unions: a member had the class of its own type, but C allows reading a member other than the one
+that was written last (the note to 6.5.2.3p3). So O1 takes them out. `-fstrict-aliasing` is accepted and has nothing to do.
+
+Whoever builds that pass works the class out where B1 makes an access, from the value's type. The rules below are clang's,
+which also tells pointers to different types apart and describes a structure's copy by its members. With them, two accesses
+don't overlap if their classes differ and neither is "any":
+
+| Access | Class |
+| --- | --- |
+| to a character type, a vector, a whole structure or union, or a bit-field's unit | any |
+| to a member of a union, at any depth below it | any |
+| through a type or structure with `may_alias` | any. What a pointer read there points to has its own class again |
+| to an integer type | its rank's, for both signs. `long` and `long long` are two |
+| to an enum | its integer type's. A packed enum can have a character type's, which is any |
+| to a pointer | one for all pointers |
+| to `float`, `double`, `long double` and their complex types | one each |
+
+### What changes in the objects
+
+Of 43,302 functions in 2,532 units (the corpora and `src/samples`), 54 have other code at `-O2`, for four reasons:
+
+- 22 functions no longer set `al`, the number of vector registers in a variadic call, for a callee that isn't variadic: one
+  with a prototype, or a pointer to `T (void)`.
+- 8 functions read a pointer member that is `_Atomic` atomically. It was a plain load before.
+- 1 function is no longer inlined, since its `noinline` stands inside the declarator.
+- 14 functions fell back to `-O0` before and are optimized now. The rest are inlined into these or call them.
+
+At `-O1` 70 functions change. Those that don't at `-O2` have a pointer variable that is itself `volatile`, or one that is `_Atomic`,
+which a call's argument read with a plain load. Two more things are put right:
+
+- The qualifiers in a parameter's own brackets, `int a[volatile 3]`, are the pointer's (6.7.6.3p7), in both drivers.
+- `buster-opt -O1` refuses a `_Float16` variable, as every other level does.
+
+The quick reader of declarations changes 518 functions from `-O2` on. A null pointer in a declaration is then a constant of pointer type, not an
+integer that is converted, and most of the functions get an instruction or two shorter.
+
+### What it costs and brings
+
+callgrind's instruction counts, as a part of `main`'s, with x86-64-v3 builds:
+
+| `buster-opt -O2` | The types | And the quick reader |
+| --- | ---: | ---: |
+| `sqlite3.c` | 0.966 | 0.954 |
+| `shell.c` | 0.961 | 0.950 |
+| `lnk.c` | 0.966 | 0.958 |
+| 13 headers of the C library | 0.882 | 0.882 |
+| `<immintrin.h>` | 0.887 | 0.887 |
+| musl, 1,336 units in one process | 0.407 | 0.405 |
+| c-testsuite, 220 units | 0.692 | 0.690 |
+| Lua, 32 units | 0.779 | 0.772 |
+
+`buster-cc` takes at most 1.0004 of `main`'s.
+
+`wf_opt_test --opt1` checks the attributes in every place that a declaration can have them, and that none is left for the next unit.
+`wf_opt_b1_test`'s `[qualifiers]` rows run at `-O1` and `-O2`, and the `self` gate compares batches with a header against each unit
+compiled alone.
+
+## buster-opt's constants and initializers
+
+Slice O2, built. The numbers compare it with O1, on 2026-12-30.
+
+B1 makes the IR for what a function evaluates. Before O2 it also answered questions that C's rules alone decide:
+
+| Question | B1's own answer | Since O2 the engine's |
+| --- | --- | --- |
+| `sizeof`, `_Alignof` | `wf_b1d_expr_type_sizeof`, with paths for type names, strings, names and `*name` | `wf_eval_sizeof_size_cold` |
+| `offsetof` | `wf_b1d_eval_offsetof`, a copy from before C2 | `wf_offsetof_walk_cold`, which also returns the subscripts that aren't constant |
+| `_Generic` | `wf_b1d_select_generic_branch_cold`, and then `-O0`'s copy read the whole function again | `wf_generic_const_pick_cold` |
+| `__builtin_choose_expr`, `__builtin_types_compatible_p` | none: the function took `-O0`'s code ([#6871](https://github.com/buster14a/buster/issues/6871)) | `wf_choose_split_cold`, `wf_builtin_answer_cold` |
+| the value of a function's `const` object | none: `__builtin_constant_p(n)` was 0 for `const int n = 7;`, and a function with `static int s = n;` took `-O0`'s code | [its note](#which-objects-have-a-value) |
+| where an initializer's values go | a brace walk with levels, designators and unions; one for vectors; two for structures that are split into variables | [`wf_init_next`](#where-an-initializers-values-go) |
+
+So the engine divides the text, and B1 makes the code of the expressions in it. `wf_sink_eval_part` reads one, the arm that a
+selection chooses or a subscript of an `offsetof`, up to the end that the engine gives.
+
+### Constant objects in B1
+
+- **B1 notes a `const` object where it binds it,** by `wf_note_const_local`, as `-O0` does. When something asks, the evaluator reads the
+  initializer again. `sqlite3.c` has 164 such objects, and one of them is asked for.
+- **A static one is noted in the same way.** At `-O0` its bytes are in `.data`. buster-opt has them in the IR's module, in the module's
+  terms, so its value comes from its tokens as well.
+- **A static object's binding has its symbol,** as at `-O0`, with the tag `BUSTER_WF_CE_SYM_IR`: `&s` is an address constant
+  wherever a constant is read. Before, every name in a static initializer was bound a second time for that initializer.
+- **A variable that isn't `const`** can be known to B1 all the same: `int k = 4;` makes `__builtin_constant_p(k)` 1, as in clang and
+  gcc ([#6123](https://github.com/buster14a/buster/issues/6123)), if `k` has a constant's value there and nothing takes its address. No
+  constant expression may use that.
+
+### One walk, four places
+
+`wf_init_next` has a fourth use, `WF_INIT_IR`. `WfB1Init` says where the values go:
+
+| The object | A value |
+| --- | --- |
+| in memory | is stored at the object's address plus the offset |
+| a scalar in a variable | is the variable's |
+| a structure that is split into variables | goes to the member at the offset, and a structure to the members that it covers |
+| a vector that is only a value | is a lane |
+
+- **What the walk does by itself** each emitter has to do: take back a union's bytes or a subobject that had a value, and copy an
+  element to the rest of its range. B1's are `wf_b1_init_zero_cold`, `wf_b1_init_take_back_cold` and `wf_b1_init_copy_cold`.
+- **The walk knows types by their words.** B1 needs `volatile` as well, and the aggregates that are open say it: each one knows which
+  member or element came last (`wf_sink_init_type`). So the frames stay as they are, and static tables pay nothing.
+- **Lanes wait for each other,** also in an aggregate and without braces of their own. They become one vector, which is stored
+  whole. A load over several stores isn't forwarded their bytes ([the coding style](coding-style.md) has the measurements).
+- **Constants are gathered** and copied from `.rodata` as before ([#6600](https://github.com/buster14a/buster/issues/6600)), now also in
+  braces behind a designator.
+- **A packed run of integers** is constants or lanes, and in an object that is too large to gather a copy of its own. B1 couldn't read one,
+  so a space in the text decided whether a function was optimized ([#6593](https://github.com/buster14a/buster/issues/6593)).
+- **A structure can be split whatever its list looks like.** B1 used to scan the list first, with rules of its own, to see whether
+  it could read it.
+- **The zeros at the start** go when the values cover the object, as before.
+
+### What O2 changes in the objects
+
+`buster-cc`'s are identical. Of buster-opt's 43,000 functions, 305 differ at `-O2` and 276 at `-O1`, nearly all in `src/samples`. In the corpora
+there are 26, of which 25 are shorter, and one has taken in a function that became short enough. SQLite, Lua and `radbin` have none:
+
+- **Fewer zeros.** B1 cleared each braced member behind a designator, in case it had a value. The walk knows. Most of the 26 are in the RAD
+  Debugger's linker, with `(HashMapKeyValue){ .key = { … }, .value = { … } }`.
+- **Fewer functions with `-O0`'s code:** 1,876 instead of 2,014. No automatic object's initializer is a reason any more, and a static one's only
+  with a difference or an offset of labels. What is left are types that the IR doesn't have, inline assembly and variable sizes.
+- **Fewer functions read twice:** 155 of the samples instead of 582, with 0.8% of their tokens instead of 16.2%. `_Generic` was the
+  reason for 414 of them.
+
+### What O2 costs and brings
+
+callgrind's instruction counts for a compile at `-O2`, as a part of O1's, with x86-64-v3 builds:
+
+| Unit | | Unit | |
+| --- | ---: | --- | ---: |
+| `sqlite3.c` | 0.9997 | 13 headers of the C library | 1.0000 |
+| `shell.c` | 0.9994 | `<immintrin.h>` | 1.0000 |
+| `lnk.c` | 0.9930 | musl, 1,336 units in one process | 1.0006 |
+| `raddbg_main.c` | 0.9888 | c-testsuite, 220 units | 0.9921 |
+| `radbin_main.c` | 0.9945 | Lua, 32 units | 0.9981 |
+
+`buster-cc` takes 1.0000 of what it took. The source loses about 720 lines. A structure of 16,384 fields with a designator for each
+compiles in 0.018 s instead of 0.40 s, because the walk finds a member by the table of members, and B1 looked through the fields
+([#6592](https://github.com/buster14a/buster/issues/6592)).
+
+That table was full at 32,768 members, and from there on both compilers read the whole list of members for each designator again: 1.7 billion steps for
+40,960 members, 4 to 7 seconds. It grows to 131,072 places now, twice the number of fields that a unit can have, so the list is read once, 40,964
+steps, in any order (`wf_test_member_work`). Units start with the places that they had. The largest of the corpora, `raddbg_main.c`, uses fewer than 4,096.
+
+**Checked** at `-O1` and `-O2`, with clang and gcc as references:
+
+- 62,184 random initializers of `wf_gen`, half of them at each level: every byte is clang's, but for one literal's address, which nothing fixes.
+- 24,373 random functions whose objects stay in variables: split structures, bit-fields, `volatile` members, vectors and packed runs, with
+  calls, `?:`, `&&`, statement expressions, loops and `goto` in their initializers. Each has the value that clang or gcc gives.
+- 55,495 random functions that ask for constants as a result, an extent, a `case`, an enumerator, a width, a designator or a static object's
+  value. Each has clang's value.
+- `src/samples/compiler/values/init_variables.c` has 28 of these forms for good, and `wf_opt_b1_test` the lists that the lexer packs. 19 faults planted in
+  O2's code, a lane that isn't written or zeros that go too early for example, are found by these two and the older fixtures.
+- **`wf_equiv`** named two mistakes that none of these shows. Two `static` pointers that get one string literal's address through `const` objects had a
+  copy of the text each: `WfConstLocal.strings_base` says now where the first one put it. And `(T){ v }` of a large vector was `v` itself, so `*to = (T){ *from }`
+  went wrong where a `T` of small alignment lets the two overlap: the literal has its own copy now.
+- A build with sanitizers finds nothing in 4,866, 3,746 and 8,136 more of these, and in 332 of the samples.
+- `volatile`: 24 forms have the stores that they had, but one: a vector without braces of its own lost its `volatile`, and has clang's now.
+
+The two compilers differ where a later designator names a part of what an expression gave: gcc drops the rest, and clang keeps it, which the engine
+follows. clang has two faults there. After `.m = (S){ a }, .m.x = 0` `x` stays `a`, and after `.m = f(), .m.x = 5` a bit-field beside `x` is 0.
+
+### What O2 leaves out
+
+- **`__builtin_constant_p` of an inlined function's parameter** stays 0, which GCC's manual allows. The question would have to stay in the
+  IR until the body has been copied, and the function's own copy would need a second lowering, or it would keep both arms. No program
+  of the corpora asks it.
+- **`T x = (T){ … };`** makes the literal beside `x` and copies it. The walk could make it in place, as it does for arrays. Ten functions
+  would change, one of them in the corpora.
+- **Errors in an association that `_Generic` doesn't choose** belong to
+  [#6489](https://github.com/buster14a/buster/issues/6489). Since O2 its fix reaches both drivers, since the engine picks for both.
+
 ## Cost
 
 - **The rules run on cold paths.** Compiling `sqlite3.c`, 269,376 lines, makes 246 calls of the typer, 277 of the
@@ -1107,18 +1350,13 @@ column adds holds.
 | **C3** | The context table, and the proofs that typing asks for | the callers' own rules; `wf_eval_const_expr_named_cold` stays as the fast path | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | **built.** `(void *)(2 - 2)` is right through the old typer |
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold`'s own reader of operators, with its frames | #6159, #6967 | **built.** 100,000 random operands have clang's types, and what isn't evaluated has the messages of evaluated code |
 | **C5** | One initializer walk at `-O0`, as deep as braces and types go | the static, automatic and counting walks | #5607's braces at `-O0`; #6890; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | **built.** Their tests and `wf_gen`'s initializers are right |
-| **O1** | buster-opt's types on the shared table | `WfOptType`'s table, the capture's and B1's five dimension loops | #6078 at `-O2` | the IR is unchanged or explained |
-| **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
+| **O1** | [buster-opt's types](#buster-opts-types) on the shared table | `WfOptType`'s table, the capture's readers, B1's, and their five dimension loops, `wf_opt_eval_const_leaf`; the alias classes | #6078; what is left of #6229 | **built.** The IR is unchanged or [explained](#what-changes-in-the-objects) |
+| **O2** | [buster-opt's constants and initializers](#buster-opts-constants-and-initializers) | B1's `sizeof`, `_Alignof`, `offsetof`, selection and brace walks | #6592, #6593, #6871 and what B1 can know of #6123. (#5958, #6168, #6196, #5948 and #6115 were fixed in B1's copies.) | B1's fixtures are right. No function takes `-O0`'s code for an initializer |
 
-**Order.** T1 to T5 and C1 to C5 are built. O1 and O2 are last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
-slice keeps, not into a new copy.
+**Order.** T1 to T5, C1 to C5, O1 and O2: all are built. A fix goes into the one reader or evaluator that each rule has now, never into a new copy.
 
 **Late readings** are the second slice of [the other design](wavefront-one-front-end.md#slices). It brings the
 positions and the four steps. T1 brings `wf_type_complete` and leaves `now` at "everything".
-
-**What buster-opt keeps for itself.** `tbaa_class` moves to a table of its own, keyed by a type's word and code.
-`[static N]` and "was an array" stay with each parameter in `WfOptUnitStore`, and `packed` with the struct or member,
-because no type has them: a parameter `a[static 256]`, `a[256]` and `*a` have one type.
 
 **No slice:** run-time arithmetic conversions in the lowering, which are [#6427](https://github.com/buster14a/buster/issues/6427) and wait for T1; what #5560 refuses on purpose, such as an
 array of variable length with `cleanup`; record layout (#6117, #6118, #6119); the order in which bodies are read
@@ -1166,5 +1404,6 @@ and 113 of those are "the type of the first name", so at most 353 would miss the
 | C5 | 32 | 0 | 10 | 3 |
 | none (#5564's other groups, #6172) | 4 | 168 | 0 | 0 |
 
-buster-opt at `-O2` differs from this in 21 lines of `known-opt.tsv`: 12 hold cells that it gets right, and 9 its
-own failures, for O1, O2, T1 (#6169) and #6172.
+buster-opt at `-O2` differed from this in 21 lines of `known-opt.tsv`: 12 hold cells that it gets right, and 9 its
+own failures, for O1, O2, T1 (#6169) and #6172. Since O2 it has 14 lines, all [#6172](https://github.com/buster14a/buster/issues/6172)'s
+and all cells that buster-opt gets right, since it reads a function when the file has ended.

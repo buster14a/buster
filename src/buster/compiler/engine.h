@@ -284,10 +284,12 @@ __asm__(
 #define BUSTER_WF_BLOOM_WORDS 2048u
 #define BUSTER_WF_BLOOM_MASK ((BUSTER_WF_BLOOM_WORDS * 64u) - 1u)
 
-// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + 512 KB 4-way L2 backing store (32,768 slots).
+// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + a 4-way L2 backing store, 512 KB (32,768 slots) at most to start with. A
+// unit with more members than that lets it grow to 2 MB, twice what the largest number of fields needs, so that none is looked for in a list.
 #define BUSTER_WF_MEMB_L1_SHIFT 12u
 #define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
-#define BUSTER_WF_MEMB_SHIFT 13u
+#define BUSTER_WF_MEMB_START_SETS (1u << 13u)
+#define BUSTER_WF_MEMB_SHIFT 15u
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
@@ -1810,7 +1812,7 @@ struct WfMemberCache
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
 
-// 512 KB 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
+// 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
 struct WfMemberSet
 {
@@ -2164,6 +2166,8 @@ struct WfHiddenRows
     uint32_t tags;
     uint32_t name_mark;
     uint32_t tag_mark;
+    uint32_t consts;  // const_local_first
+    bool consts_wait; // const_locals_wait
     bool no_room;
 };
 
@@ -2304,7 +2308,10 @@ struct WfConstLocal
     uint32_t strings;      // the string literals of its initializer, in const_images too
     uint32_t strings_size;
     uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
+    uint32_t strings_base; // or where they are in this object of buster-opt's (BUSTER_WF_CE_SYM_IR), if it isn't 0
+    uint32_t base;         // that of its addresses if it is static, which only buster-opt notes here (BUSTER_WF_CE_SYM_IR), or 0
     uint16_t undo;         // its entry in the undo log
+    uint16_t hidden;       // which const_local_level put that aside, or 0
     uint16_t tag_undo;     // the entries that the tags' log had
     uint8_t state;
 };
@@ -3141,6 +3148,12 @@ struct WfSymAlias
 // `overloadable` and `unavailable` (#6927): Clang C function overloading and availability diagnostics.
 #define BUSTER_WF_LINK_OVERLOADABLE 0x200u
 #define BUSTER_WF_LINK_UNAVAILABLE 0x400u
+#if BUSTER_WF_OPT
+// What only the optimizer asks for: a function whose calls stay calls, a cold one, and one whose calls may return twice.
+#define BUSTER_WF_LINK_NOINLINE 0x800u
+#define BUSTER_WF_LINK_COLD 0x1000u
+#define BUSTER_WF_LINK_RETURNS_TWICE 0x2000u
+#endif
 // Per-function target(...) AVX / AVX-512F state bits (#6793).
 #define BUSTER_WF_TGT_AVX_ON 0x01u
 #define BUSTER_WF_TGT_AVX512F_ON 0x02u
@@ -3557,6 +3570,7 @@ typedef enum WfInitUse
     WF_INIT_COUNT, // to know how many elements they give an array without a size
     WF_INIT_STATIC, // bytes and relocations in the image of .data or .tdata
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
+    WF_INIT_IR, // the same in buster-opt's IR (WfB1Init)
     WF_INIT_TYPES, // to check them, for an object that nobody makes
 } WfInitUse;
 
@@ -4716,9 +4730,6 @@ struct WfEngine
     WfInitNotes* init_notes;
     uint32_t init_note_count;
     uint32_t init_note_from; // the first note of the initializer being read
-    bool init_note_inner; // B1's: an anonymous member had braces of its own, whose notes are gone
-    uint32_t init_whole_lo; // B1's: the bytes, from the list's object on, of the aggregates that got their value whole
-    uint32_t init_whole_hi;
     uint32_t init_self_id;
     uint32_t init_self_ty;
     uint32_t init_self_off;
@@ -4824,7 +4835,9 @@ struct WfEngine
     uint32_t* const_syms;
     WfConstObject* const_objects;
     uint32_t const_leaf_count;
-    uint32_t const_local_count;
+    uint32_t const_local_count; // each goes with its scope
+    uint32_t const_local_first; // those before were there when rows went aside, and stay until these are back (wf_hide_rows_cold)
+    uint32_t const_local_level; // how many times rows are aside now
     uint32_t const_image_used;
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;
@@ -5163,24 +5176,17 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi);
 static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t n);
 static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid);
 static void wf_opt_store_names(WfEngine* eng);
+static void wf_opt_note_attributes(WfEngine* eng, uint32_t id, uint32_t link);
 static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
 static inline uint32_t wf_opt_stored_functions(const WfEngine* eng);
 static inline uint32_t wf_opt_reading_function(const WfEngine* eng);
-static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
 BUSTER_WF_COLD static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
-static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, uint32_t typedef_id, uint32_t sid, bool is_union);
-static void wf_opt_record_struct_fields_cold(
-    WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
-    uint32_t body_start, uint32_t body_end);
-static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
 BUSTER_WF_COLD static bool wf_opt_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id);
-static void wf_opt_stream_spec_begin_cold(WfEngine* eng, uint32_t decl_start, uint32_t spec_end);
-static void wf_opt_stream_decls_record_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
 static bool wf_opt_capture_fn_cold(
-    WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
+    WfEngine* eng, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
@@ -7382,6 +7388,7 @@ struct WfCensus
     uint64_t jump_lists;
     uint64_t jump_copies;
     uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
+    uint64_t member_steps; // the members that a list of them was read for: to find one, or to give all a place in eng->members (#6592)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;

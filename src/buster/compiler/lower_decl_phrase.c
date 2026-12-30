@@ -445,6 +445,9 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
     }
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);
+#if BUSTER_WF_OPT
+    wf_opt_bind_changes(eng, id, bind);
+#endif
     eng->binds[id] = bind;
     eng->ident_ty_extra[id] = (uint16_t)extra;
 }
@@ -501,6 +504,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_bind_params(WfEngine
         eng->lazy_tok_used = off + (np & mask);
     }
     eng->lazy_proto_count = eng->lazy_proto_count + keep;
+#if BUSTER_WF_OPT
+    wf_opt_proto_changes(eng, id, (uint16_t)(pidx & mask));
+#endif
     eng->fn_proto_idx[id] = (uint16_t)(pidx & mask);
     WfBind bind = f->bind[none] | link;
     if (BUSTER_UNLIKELY(eng->has_half_float_typedef && wf_ty_hf_kind(eng, f->ty) != 0u))
@@ -577,6 +583,17 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
         next = end + 1u;
     }
     return next;
+}
+
+// Whether a function's body is queued or kept back here. The optimizer stores all of them, which the general reading does.
+static inline bool wf_fs_takes_bodies(const WfEngine* eng)
+{
+#if BUSTER_WF_OPT
+    return !wf_opt_should_capture(eng);
+#else
+    BUSTER_UNUSED(eng);
+    return true;
+#endif
 }
 
 // Stores a deferred `static inline` function body and binds its name. `(void)` inlines consume no lazy_protos slot;
@@ -793,11 +810,15 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                         {
                             wf_note_fn_target_cold(eng, id, target_bits, target_idx);
                         }
+#if BUSTER_WF_OPT
+                        wf_opt_note_attributes(eng, id, has_target ? BUSTER_WF_LINK_TARGET : 0u);
+#endif
                         next = end + 1u;
                     }
                 }
                 else if (end < count && kinds[end] == WF_TOK_RBRACE && kinds[tail] == WF_TOK_LBRACE && (f->bind[0] & local) == local &&
                          vis == STV_DEFAULT && np != 0u && (!(np == 1u && kinds[ps] == WF_TOK_KW_VOID) || f->kept[1] == 0u || f->code == 0u) &&
+                         wf_fs_takes_bodies(eng) &&
                          end + 1u - tail < 4096u && !eng->emitting_deferred && !(eng->lazy_static_fns && eng->qfn_count != 0u) &&
                          eng->inl_defs != NULL && eng->inl_def_count < eng->inl_def_cap &&
                          (eng->in_tile_lazy || wf_inl_store_fits(eng, end + 1u - tail)))
@@ -853,7 +874,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
     const bool in_tile = eng->in_tile_lazy;
     uint32_t p = *io_p;
     bool keep_going = true;
-    if (BUSTER_UNLIKELY(eng->lazy_static_fns && eng->qfn_count != 0u))
+    if (BUSTER_UNLIKELY((eng->lazy_static_fns && eng->qfn_count != 0u) || !wf_fs_takes_bodies(eng)))
     {
         keep_going = false;
     }
@@ -1145,6 +1166,9 @@ static uint32_t wf_fs_record(WfEngine* eng, uint32_t p, uint32_t count)
                     .is_union = is_union,
                 };
                 eng->structs[sid].lazy_flags |= BUSTER_WF_STRUCT_LAZY;
+#if BUSTER_WF_OPT
+                wf_opt_struct_completes(eng, sid, tag);
+#endif
             }
             if (is_typedef)
             {
@@ -1245,7 +1269,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
             memcpy(&around, kinds + p + open, sizeof(around));
             // What `inline` makes of a definition depends on the declarations before it: it may have no external definition, or wait for a use.
             const uint32_t inlines = _bzhi_u32((uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_INLINE)), open);
-            if (((around ^ f->around) & f->around_mask) == 0u && f->use == WF_PHRASE_FUNCTION && inlines == 0u &&
+            if (((around ^ f->around) & f->around_mask) == 0u && f->use == WF_PHRASE_FUNCTION && inlines == 0u && wf_fs_takes_bodies(eng) &&
                 (f->bind[0] & BUSTER_WF_FUNC_NORETURN_BIT) == 0u)
             {
                 next = wf_fs_define(eng, f, datas[p + open + f->name_at], p + open + f->params_at, count);

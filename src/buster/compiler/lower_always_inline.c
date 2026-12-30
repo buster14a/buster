@@ -1215,6 +1215,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
+    wf_const_locals_end(eng, saved_undo);
     eng->undo_base = saved_undo_base;
     eng->statement_count = eng->statement_base;
     eng->statement_base = saved_statements;

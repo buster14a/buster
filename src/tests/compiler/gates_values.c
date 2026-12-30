@@ -245,8 +245,8 @@ struct WfVlUnit
 // tile target too. The forms outside it are refused, below.
 // syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
 // asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
-// memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
-// offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
+// memb_sat.c has 42,000 struct fields (600 x 70), more than the 32,768 places that eng->members starts with at most, and verifies exact
+// offsets after member_l1 eviction across structs in front of, at and behind the growth (#5487, #6592).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 // deferred_asm_asc.c and deferred_asm_desc.c check deferred-inline emission across the 64-entry worklist threshold
 // with default- and hidden-visibility __asm__ labels in ascending (single-tile/tiled) and descending far_store unity order (#6506).
@@ -265,6 +265,7 @@ struct WfVlUnit
 // init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
 // complex numbers (#6913), and values that replace others; at every tile target too.
+// init_variables.c has initializers of the scalars and structures that buster-opt keeps in variables, and constants in ordinary code (#6202).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -666,6 +667,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_range_struct", true },
     { "init_string", true },
     { "init_str_reuse", true },
+    { "init_variables", true },
     { "init_walk", true },
     { "kr_call", true },
     { "label_table", true },

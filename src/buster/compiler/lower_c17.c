@@ -3719,11 +3719,17 @@ enum WfAttrKind
     WF_ATTR_VISIBILITY,
     WF_ATTR_WEAK,
     WF_ATTR_WEAKREF,
+#if BUSTER_WF_OPT
+    WF_ATTR_COLD,
+    WF_ATTR_NOINLINE,
+    WF_ATTR_RETURNS_TWICE,
+#endif
 };
 
 // The attribute an identifier names, spelled `name` or `__name__`, or WF_ATTR_NONE for one that only advises: a switch
 // on the length and one byte before any compare, as cheap a test as the parser had before #5572, since glibc's headers
-// put several advisory attributes on every declaration.
+// put several advisory attributes on every declaration. The ones that only the optimizer asks for are `cold`, `returns_twice`, and those that
+// keep the calls of a function: `noinline`, `noipa` and `optnone`.
 static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
 {
     uint32_t kind = WF_ATTR_NONE;
@@ -3733,11 +3739,17 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[0] == 'm' && memcmp(name, "mode", 4u) == 0) ? (uint32_t)WF_ATTR_MODE : kind;
             kind = (name[0] == 'u' && memcmp(name, "used", 4u) == 0) ? (uint32_t)WF_ATTR_USED : kind;
             kind = (name[0] == 'w' && memcmp(name, "weak", 4u) == 0) ? (uint32_t)WF_ATTR_WEAK : kind;
+#if BUSTER_WF_OPT
+            kind = (name[0] == 'c' && memcmp(name, "cold", 4u) == 0) ? (uint32_t)WF_ATTR_COLD : kind;
+#endif
             break;
         case 5u:
             kind = (name[0] == 'a' && memcmp(name, "alias", 5u) == 0) ? (uint32_t)WF_ATTR_ALIAS : kind;
             kind = (name[0] == 'i' && memcmp(name, "ifunc", 5u) == 0) ? (uint32_t)WF_ATTR_IFUNC : kind;
             kind = (name[0] == 'n' && memcmp(name, "naked", 5u) == 0) ? (uint32_t)WF_ATTR_NAKED : kind;
+#if BUSTER_WF_OPT
+            kind = (name[0] == 'n' && memcmp(name, "noipa", 5u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
+#endif
             break;
         case 6u:
             kind = (name[0] == 'm' && memcmp(name, "ms_abi", 6u) == 0) ? (uint32_t)WF_ATTR_MS_ABI : kind;
@@ -3749,12 +3761,19 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[0] == 'c' && memcmp(name, "cleanup", 7u) == 0) ? (uint32_t)WF_ATTR_CLEANUP : kind;
             kind = (name[0] == 's' && memcmp(name, "section", 7u) == 0) ? (uint32_t)WF_ATTR_SECTION : kind;
             kind = (name[0] == 'w' && memcmp(name, "weakref", 7u) == 0) ? (uint32_t)WF_ATTR_WEAKREF : kind;
+#if BUSTER_WF_OPT
+            kind = (name[0] == 'o' && memcmp(name, "optnone", 7u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
+#endif
             break;
         case 8u:
             kind = (name[2] == 'm' && memcmp(name, "__mode__", 8u) == 0) ? (uint32_t)WF_ATTR_MODE : kind;
             kind = (name[2] == 'u' && memcmp(name, "__used__", 8u) == 0) ? (uint32_t)WF_ATTR_USED : kind;
             kind = (name[2] == 'w' && memcmp(name, "__weak__", 8u) == 0) ? (uint32_t)WF_ATTR_WEAK : kind;
             kind = (name[0] == 'n' && memcmp(name, "noreturn", 8u) == 0) ? (uint32_t)WF_ATTR_NORETURN : kind;
+#if BUSTER_WF_OPT
+            kind = (name[0] == 'n' && memcmp(name, "noinline", 8u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
+            kind = (name[2] == 'c' && memcmp(name, "__cold__", 8u) == 0) ? (uint32_t)WF_ATTR_COLD : kind;
+#endif
             break;
         case 9u:
             kind = (name[2] == 'a' && memcmp(name, "__alias__", 9u) == 0) ? (uint32_t)WF_ATTR_ALIAS : kind;
@@ -3762,6 +3781,9 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[2] == 'n' && memcmp(name, "__naked__", 9u) == 0) ? (uint32_t)WF_ATTR_NAKED : kind;
             kind = (name[0] == 'i' && memcmp(name, "interrupt", 9u) == 0) ? (uint32_t)WF_ATTR_INTERRUPT : kind;
             kind = (name[0] == 'm' && memcmp(name, "ms_struct", 9u) == 0) ? (uint32_t)WF_ATTR_MS_STRUCT : kind;
+#if BUSTER_WF_OPT
+            kind = (name[2] == 'n' && memcmp(name, "__noipa__", 9u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
+#endif
             break;
         case 10u:
             kind = (name[2] == 'm' && memcmp(name, "__ms_abi__", 10u) == 0) ? (uint32_t)WF_ATTR_MS_ABI : kind;
@@ -3780,11 +3802,17 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[0] == 'c' && memcmp(name, "constructor", 11u) == 0) ? (uint32_t)WF_ATTR_CONSTRUCTOR : kind;
             kind = (name[0] == 'u' && memcmp(name, "unavailable", 11u) == 0) ? (uint32_t)WF_ATTR_UNAVAILABLE : kind;
             kind = (name[0] == 'v' && memcmp(name, "vector_size", 11u) == 0) ? (uint32_t)WF_ATTR_VECTOR_SIZE : kind;
+#if BUSTER_WF_OPT
+            kind = (name[2] == 'o' && memcmp(name, "__optnone__", 11u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
+#endif
             break;
         case 12u:
             kind = (name[2] == 'n' && memcmp(name, "__noreturn__", 12u) == 0) ? (uint32_t)WF_ATTR_NORETURN : kind;
             kind = (name[0] == 'o' && memcmp(name, "overloadable", 12u) == 0) ? (uint32_t)WF_ATTR_OVERLOADABLE : kind;
             kind = (name[0] == 'p' && memcmp(name, "preserve_all", 12u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_ALL : kind;
+#if BUSTER_WF_OPT
+            kind = (name[2] == 'n' && memcmp(name, "__noinline__", 12u) == 0) ? (uint32_t)WF_ATTR_NOINLINE : kind;
+#endif
             break;
         case 13u:
             kind = (name[2] == 'i' && memcmp(name, "__interrupt__", 13u) == 0) ? (uint32_t)WF_ATTR_INTERRUPT : kind;
@@ -3794,6 +3822,9 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[0] == 'p' && memcmp(name, "preserve_most", 13u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_MOST : kind;
             kind = (name[0] == 'p' && memcmp(name, "preserve_none", 13u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_NONE : kind;
             kind = (name[0] == 't' && memcmp(name, "target_clones", 13u) == 0) ? (uint32_t)WF_ATTR_TARGET_CLONES : kind;
+#if BUSTER_WF_OPT
+            kind = (name[0] == 'r' && memcmp(name, "returns_twice", 13u) == 0) ? (uint32_t)WF_ATTR_RETURNS_TWICE : kind;
+#endif
             break;
         case 14u:
             kind = (name[2] == 'd' && memcmp(name, "__destructor__", 14u) == 0) ? (uint32_t)WF_ATTR_DESTRUCTOR : kind;
@@ -3818,6 +3849,9 @@ static inline uint32_t wf_attr_kind(const uint8_t* name, uint32_t len)
             kind = (name[2] == 'p' && memcmp(name, "__preserve_none__", 17u) == 0) ? (uint32_t)WF_ATTR_PRESERVE_NONE : kind;
             kind = (name[2] == 't' && memcmp(name, "__target_clones__", 17u) == 0) ? (uint32_t)WF_ATTR_TARGET_CLONES : kind;
             kind = (name[0] == 't' && memcmp(name, "transparent_union", 17u) == 0) ? (uint32_t)WF_ATTR_TRANSPARENT_UNION : kind;
+#if BUSTER_WF_OPT
+            kind = (name[2] == 'r' && memcmp(name, "__returns_twice__", 17u) == 0) ? (uint32_t)WF_ATTR_RETURNS_TWICE : kind;
+#endif
             break;
         case 19u:
             kind = (name[2] == 'e' && memcmp(name, "__ext_vector_type__", 19u) == 0) ? (uint32_t)WF_ATTR_EXT_VECTOR_TYPE : kind;
@@ -4801,6 +4835,20 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
             eng->decl_link_attrs |= BUSTER_WF_LINK_UNAVAILABLE;
         }
     }
+#if BUSTER_WF_OPT
+    else if (kind == WF_ATTR_COLD)
+    {
+        eng->decl_link_attrs |= BUSTER_WF_LINK_COLD;
+    }
+    else if (kind == WF_ATTR_NOINLINE)
+    {
+        eng->decl_link_attrs |= BUSTER_WF_LINK_NOINLINE;
+    }
+    else if (kind == WF_ATTR_RETURNS_TWICE)
+    {
+        eng->decl_link_attrs |= BUSTER_WF_LINK_RETURNS_TWICE;
+    }
+#endif
     // regparm, stdcall, fastcall and thiscall do nothing on x86-64, as clang has them.
     else if (kind == WF_ATTR_MS_ABI || kind == WF_ATTR_VECTORCALL || kind == WF_ATTR_NAKED ||
              kind == WF_ATTR_WEAKREF ||
@@ -5315,7 +5363,9 @@ static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
     bool more = true;
     while (more && !result)
     {
-        t = wf_ty_is_atomic_pointer(t) ? wf_ty_unatomic(eng, t) : t;
+        // What a pointer to an atomic pointer points to counts, too.
+        const uint32_t last = (t & ~BUSTER_WF_TY_PTR_MASK) | (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
+        t = (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_is_atomic_pointer(last) ? wf_ty_unatomic(eng, last) : t;
         const bool is_array = (t & BUSTER_WF_TY_STRUCT) == 0u && (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_COMPLEX_ARR)) != 0u;
         const uint32_t id = is_array || wf_ty_is_fnptr(t) || wf_ty_is_fn_type(t) ? (t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
         more = id != 0u && id <= eng->arr_count;
@@ -9045,6 +9095,26 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     }
 }
 
+// What the call of WHICH, __builtin_constant_p or __builtin_types_compatible_p, between LPAREN and RPAREN answers.
+BUSTER_WF_PRESERVE_COLD_OZ
+static int32_t wf_builtin_answer_cold(WfEngine* eng, WfNamedBuiltin which, uint32_t lparen, uint32_t rparen)
+{
+    const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
+    if (which == WF_BUILTIN_CONSTANT_P)
+    {
+        wf_type_operand(eng, lparen + 1u, rparen);
+    }
+    else
+    {
+        wf_declare_operand(eng, lparen + 1u, rparen);
+    }
+    if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
+    }
+    return wf_const_is_integer(&c) ? (int32_t)c.integer : 0;
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_COLD_OZ
@@ -9219,23 +9289,8 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_ASSUME: wf_type_operand(eng, lparen + 1u, rparen); break; // its argument isn't evaluated
         case WF_BUILTIN_CONSTANT_P:
         case WF_BUILTIN_TYPES_COMPATIBLE_P:
-        {
-            const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
-            if (which == WF_BUILTIN_CONSTANT_P)
-            {
-                wf_type_operand(eng, lparen + 1u, rparen);
-            }
-            else
-            {
-                wf_declare_operand(eng, lparen + 1u, rparen);
-            }
-            if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
-            {
-                wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
-            }
-            *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_const_is_integer(&c) ? (int32_t)c.integer : 0);
-        }
-        break;
+            *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_builtin_answer_cold(eng, which, lparen, rparen));
+            break;
         case WF_BUILTIN_CHOOSE_EXPR:
         {
             uint32_t s = 0u;
