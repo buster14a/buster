@@ -37,11 +37,11 @@ without buster-wf host_tier_length host_tier_error host_tier_prefix host_tier_st
 include src/buster/cpu.c
 
 file src/buster/os.h
+# Mod 3c gives the functions names of their own there, which no file had before.
+to src/buster/os.h os_*
 to src/buster/os.c wf_libc_late wf_libc_late_init
 in src/buster/os.h wf_libc_late wf_libc_late_init
 to src/buster/os.h BUSTER_WF_LIBC_SYSCALLS BUSTER_WF_LEAK_CHECK wf_libc_need wf_sys_call3 wf_sys_call6 wf_sys_result wf_sys_exit
-# Mod 3c gives the functions names of their own there, which no file had before.
-to src/buster/os.h os_*
 to src/buster/compiler/os_names.h *
 include src/buster/os.h src/buster/compiler/os_names.h
 unseen BUSTER_WF_LEAK_CHECK GCC says __SANITIZE_ADDRESS__ where clang has a feature
