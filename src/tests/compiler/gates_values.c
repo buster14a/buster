@@ -245,8 +245,8 @@ struct WfVlUnit
 // tile target too. The forms outside it are refused, below.
 // syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
 // asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
-// memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
-// offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
+// memb_sat.c has 42,000 struct fields (600 x 70), more than the 32,768 places that eng->members starts with at most, and verifies exact
+// offsets after member_l1 eviction across structs in front of, at and behind the growth (#5487, #6592).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 // deferred_asm_asc.c and deferred_asm_desc.c check deferred-inline emission across the 64-entry worklist threshold
 // with default- and hidden-visibility __asm__ labels in ascending (single-tile/tiled) and descending far_store unity order (#6506).

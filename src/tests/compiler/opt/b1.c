@@ -886,24 +886,31 @@ static bool b1_chained_addr_and_rot2(const WfOptModule* mod)
     return ok;
 }
 
-// A structure of 4,096 members with a designator for each, the first half in order and the rest backwards (#6592).
+// A structure with more members than eng->members has places to start with. 4,096 of them have a designator, the first half in order and the rest
+// backwards (#6592). The others are 0.
+#define BUSTER_B1_RECORD_FIELDS 40000u
+#define BUSTER_B1_RECORD_NAMED 4096u
+#define BUSTER_B1_RECORD_STEP 9u
 static const char* b1_record_source(void)
 {
-    static char text[1u << 18];
+    static char text[1u << 20];
     const size_t cap = sizeof(text);
     size_t n = (size_t)snprintf(text, cap, "struct R {\n");
-    for (uint32_t i = 0u; i < 4096u && n < cap; i += 1u)
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_FIELDS && n < cap; i += 1u)
     {
         n += (size_t)snprintf(text + n, cap - n, "int f%u;\n", i);
     }
     n += n < cap ? (size_t)snprintf(text + n, cap - n, "};\nint main(void)\n{\n    struct R r = {\n") : 0u;
-    for (uint32_t i = 0u; i < 4096u && n < cap; i += 1u)
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_NAMED && n < cap; i += 1u)
     {
-        const uint32_t field = i < 2048u ? i : 6143u - i;
-        n += (size_t)snprintf(text + n, cap - n, ".f%u = %u,\n", field, field * 3u + 1u);
+        const uint32_t half = BUSTER_B1_RECORD_NAMED / 2u;
+        const uint32_t named = i < half ? i : BUSTER_B1_RECORD_NAMED + half - 1u - i;
+        n += (size_t)snprintf(text + n, cap - n, ".f%u = %u,\n", named * BUSTER_B1_RECORD_STEP, named * 3u + 1u);
     }
-    n += n < cap ? (size_t)snprintf(text + n, cap - n, "    };\n    int a[4096];\n    __builtin_memcpy(a, &r, sizeof a);\n"
-                                                      "    for (int i = 0; i < 4096; ++i)\n        if (a[i] != i * 3 + 1) return 1;\n    return sizeof r != sizeof a;\n}\n")
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "    };\n    for (int i = 0; i < %u; ++i)\n    {\n        int a;\n"
+                                                      "        __builtin_memcpy(&a, (char*)&r + i * 4, sizeof a);\n"
+                                                      "        if (a != (i %% %u == 0 && i < %u ? i / %u * 3 + 1 : 0)) return 1;\n    }\n    return sizeof r != %u;\n}\n",
+                                BUSTER_B1_RECORD_FIELDS, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_NAMED * BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_FIELDS * 4u)
                  : 0u;
     return n < cap ? text : "";
 }
@@ -2187,9 +2194,10 @@ static bool b1_run_op_families(bool dump_ir)
                 }
             }
             // Nothing here asked for members before the list did, so the table is what found them, not a walk over all for each.
-            if (strcmp(tc->name, "record_fields") == 0 && (b1_eng.structs[b1_eng.struct_count].overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) == 0u)
+            if (strcmp(tc->name, "record_fields") == 0 && ((b1_eng.structs[b1_eng.struct_count].overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) == 0u ||
+                                                           b1_eng.memb_used < BUSTER_B1_RECORD_FIELDS || BUSTER_B1_RECORD_FIELDS <= BUSTER_WF_MEMB_START_SETS * 4u))
             {
-                fprintf(stderr, "FAIL [op_families/record_fields]: the members have no table\n");
+                fprintf(stderr, "FAIL [op_families/record_fields]: %u of the members are in the table\n", b1_eng.memb_used);
                 ok = false;
                 continue;
             }

@@ -2157,6 +2157,78 @@ static uint32_t wf_test_find_ident_by_name(const WfEngine* e, const char* name)
     return found;
 }
 
+// #6592: a struct with more members than eng->members has places to start with, each named by a designator, in order and backwards. The members'
+// list is read once, to give them places, and not for each name. Some members are in anonymous structs, and some are volatile.
+static bool wf_test_member_work(void)
+{
+    enum
+    {
+        MEMBERS = 40000,
+    };
+    const uint32_t start = BUSTER_WF_MEMB_START_SETS * 4u;
+    bool ok = MEMBERS > start && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < 4u && ok; u += 1u)
+    {
+        const bool backwards = (u & 1u) != 0u;
+        const bool automatic = u >= 2u;
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(dst, cap, &pos, "struct R {\n");
+        for (uint32_t i = 0u; i < MEMBERS && ok; i += 1u)
+        {
+            const uint32_t place = i % 16u;
+            ok = wf_test_medium_emit(dst, cap, &pos, "%sint f%u;%s\n", place == 3u ? "struct { volatile " : "", i, place == 5u ? " };" : "");
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\n%sstruct R r = {\n", automatic ? "void take(struct R*);\nvoid give(void) { " : "");
+        for (uint32_t i = 0u; i < MEMBERS && ok; i += 1u)
+        {
+            const uint32_t member = backwards ? MEMBERS - 1u - i : i;
+            ok = wf_test_medium_emit(dst, cap, &pos, ".f%u = %u,\n", member, member * 3u + 1u);
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, &pos, "};%s\n", automatic ? " take(&r); }" : "");
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<member_work>", pos);
+        ok = ok && wf_compile_memory(&eng, false);
+        // Once for all of them, and four times at most before that for the first few.
+        ok = ok && census.member_steps >= MEMBERS && census.member_steps <= MEMBERS + 16u && eng.memb_used > start;
+        for (uint32_t i = 0u; i < MEMBERS && ok && !automatic; i += 1u)
+        {
+            uint32_t value = 0u;
+            memcpy(&value, eng.data_sec + i * 4u, sizeof(value));
+            ok = value == i * 3u + 1u;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: member work unit %u (%s), %llu members of lists read, %u in the table\n", u, eng.fail_reason != NULL ? eng.fail_reason : "compiled",
+                    (unsigned long long)census.member_steps, eng.memb_used);
+        }
+        eng.census = NULL;
+        wf_census_release_cold(&census);
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_member_work: PASS (a list of members is read once, however many designators name them)\n");
+    }
+    return ok;
+}
+
 // #6584: incremental redeclaration cursor across deferred inlines — linear work, C17 6.2.7p4 visibility (#6154),
 // nested always_inline, nonmonotone emission, and final binding restoration on both success and failure exits.
 static bool wf_test_redeclared_work(void)
@@ -4024,7 +4096,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() ||
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() ||
                                                 !wf_test_type_work_run())
                                             {
                                                 result = 1;

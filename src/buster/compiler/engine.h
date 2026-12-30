@@ -284,10 +284,12 @@ __asm__(
 #define BUSTER_WF_BLOOM_WORDS 2048u
 #define BUSTER_WF_BLOOM_MASK ((BUSTER_WF_BLOOM_WORDS * 64u) - 1u)
 
-// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + 512 KB 4-way L2 backing store (32,768 slots).
+// 64 KB L2-resident direct-mapped struct-member cache (4096 * 16 B) + a 4-way L2 backing store, 512 KB (32,768 slots) at most to start with. A
+// unit with more members than that lets it grow to 2 MB, twice what the largest number of fields needs, so that none is looked for in a list.
 #define BUSTER_WF_MEMB_L1_SHIFT 12u
 #define BUSTER_WF_MEMB_L1_SIZE (1u << BUSTER_WF_MEMB_L1_SHIFT)
-#define BUSTER_WF_MEMB_SHIFT 13u
+#define BUSTER_WF_MEMB_START_SETS (1u << 13u)
+#define BUSTER_WF_MEMB_SHIFT 15u
 #define BUSTER_WF_MEMB_SETS (1u << BUSTER_WF_MEMB_SHIFT)
 #define BUSTER_WF_MEMB_MASK (BUSTER_WF_MEMB_SETS - 1u)
 
@@ -1810,7 +1812,7 @@ struct WfMemberCache
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
 
-// 512 KB 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
+// 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
 struct WfMemberSet
 {
@@ -7385,6 +7387,7 @@ struct WfCensus
     uint64_t jump_lists;
     uint64_t jump_copies;
     uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
+    uint64_t member_steps; // the members that a list of them was read for: to find one, or to give all a place in eng->members (#6592)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;
     uint64_t fs_fn_used;

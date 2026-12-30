@@ -1283,6 +1283,10 @@ callgrind's instruction counts for a compile at `-O2`, as a part of O1's, with x
 compiles in 0.018 s instead of 0.40 s, because the walk finds a member by the table of members, and B1 looked through the fields
 ([#6592](https://github.com/buster14a/buster/issues/6592)).
 
+That table was full at 32,768 members, and from there on both compilers read the whole list of members for each designator again: 1.7 billion steps for
+40,960 members, 4 to 7 seconds. It grows to 131,072 places now, twice the number of fields that a unit can have, so the list is read once, 40,964
+steps, in any order (`wf_test_member_work`). Units start with the places that they had. The largest of the corpora, `raddbg_main.c`, uses fewer than 4,096.
+
 **Checked** at `-O1` and `-O2`, with clang and gcc as references:
 
 - 62,184 random initializers of `wf_gen`, half of them at each level: every byte is clang's, but for one literal's address, which nothing fixes.
