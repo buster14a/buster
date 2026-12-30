@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #endif
 #include "arena_internal.h"
+#include "os.h"
 #include <cpuid.h>
 #include <elf.h>
 #include <errno.h>
@@ -17,15 +18,12 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/file.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/utsname.h>
-#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -42,7 +40,7 @@ uint64_t arena_address_share(void)
 {
     struct rlimit limit;
     uint64_t result = BUSTER_ARENA_MAX_CAPACITY;
-    if (getrlimit(RLIMIT_AS, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
+    if (os_getrlimit(RLIMIT_AS, &limit) == 0 && limit.rlim_cur != RLIM_INFINITY)
     {
         const uint64_t share = (uint64_t)limit.rlim_cur / BUSTER_ARENA_LIMIT_SHARE;
         result = share < result ? share : result;
@@ -57,12 +55,12 @@ bool arena_commit_unbounded(void)
 {
     struct rlimit data;
     char mode = 0;
-    bool result = getrlimit(RLIMIT_DATA, &data) == 0 && data.rlim_cur == RLIM_INFINITY;
-    const int file = result ? open("/proc/sys/vm/overcommit_memory", O_RDONLY | O_CLOEXEC) : -1;
-    result = file >= 0 && read(file, &mode, 1) == 1 && mode != '2';
+    bool result = os_getrlimit(RLIMIT_DATA, &data) == 0 && data.rlim_cur == RLIM_INFINITY;
+    const int file = result ? os_open("/proc/sys/vm/overcommit_memory", O_RDONLY | O_CLOEXEC, 0) : -1;
+    result = file >= 0 && os_read(file, &mode, 1) == 1 && mode != '2';
     if (file >= 0)
     {
-        close(file);
+        os_close(file);
     }
     return result;
 }
@@ -112,7 +110,7 @@ void arena_limit_text(char* text, uint64_t size)
 {
     struct rlimit space;
     text[0] = 0;
-    if (getrlimit(RLIMIT_AS, &space) == 0 && space.rlim_cur != RLIM_INFINITY)
+    if (os_getrlimit(RLIMIT_AS, &space) == 0 && space.rlim_cur != RLIM_INFINITY)
     {
         snprintf(text, size, " under an address-space limit (RLIMIT_AS, ulimit -v) of %llu MiB", (unsigned long long)((uint64_t)space.rlim_cur >> 20));
     }
@@ -142,7 +140,7 @@ void arena_pool_finish_discards(ArenaPool* pool, uint64_t advised)
         const bool done = advised >= range.iov_len;
         advised = done ? advised - range.iov_len : 0;
         const Arena* arena = &pool->arenas[first + i];
-        if (done || madvise(range.iov_base, range.iov_len, MADV_DONTNEED) == 0)
+        if (done || os_madvise(range.iov_base, range.iov_len, MADV_DONTNEED) == 0)
         {
             if (pool->count != first + i)
             {
@@ -154,7 +152,7 @@ void arena_pool_finish_discards(ArenaPool* pool, uint64_t advised)
         }
         else
         {
-            munmap(arena->base - arena->mapping_offset, arena->mapping_bytes);
+            os_munmap(arena->base - arena->mapping_offset, arena->mapping_bytes);
         }
     }
     pool->pending = 0;
@@ -165,15 +163,15 @@ void arena_pool_finish_discards(ArenaPool* pool, uint64_t advised)
 // mode before trying them. If procfs cannot confirm that it is unfiltered, use ordinary madvise.
 int arena_pool_open_pidfd(void)
 {
-    const int file = open("/proc/thread-self/status", O_RDONLY | O_CLOEXEC);
+    const int file = os_open("/proc/thread-self/status", O_RDONLY | O_CLOEXEC, 0);
     char status[4096];
-    const ssize_t size = file >= 0 ? read(file, status, sizeof(status) - 1) : -1;
+    const long size = file >= 0 ? os_read(file, status, sizeof(status) - 1) : -1;
     if (file >= 0)
     {
-        close(file);
+        os_close(file);
     }
     status[size > 0 ? size : 0] = 0;
-    return strstr(status, "\nSeccomp:\t0\n") != 0 ? (int)syscall(SYS_pidfd_open, getpid(), 0) : -1;
+    return strstr(status, "\nSeccomp:\t0\n") != 0 ? os_pidfd_open(os_getpid()) : -1;
 }
 
 void arena_pool_flush(ArenaPool* pool)
@@ -190,11 +188,11 @@ void arena_pool_flush(ArenaPool* pool)
             }
             if (pool->pidfd >= 0)
             {
-                advised = syscall(SYS_process_madvise, pool->pidfd, pool->ranges, pool->pending, MADV_DONTNEED, 0);
+                advised = os_process_madvise(pool->pidfd, pool->ranges, pool->pending, MADV_DONTNEED);
                 // Linux before 6.13 does not accept this advice for self. A sandbox can deny the call too.
-                if (advised < 0 && (errno == EINVAL || errno == ENOSYS || errno == EPERM || errno == EACCES || errno == EOPNOTSUPP))
+                if (advised == -EINVAL || advised == -ENOSYS || advised == -EPERM || advised == -EACCES || advised == -EOPNOTSUPP)
                 {
-                    close(pool->pidfd);
+                    os_close(pool->pidfd);
                     pool->pidfd = -1;
                 }
             }
@@ -237,7 +235,7 @@ uint64_t arena_pool_writable(ArenaPool* pool, uint8_t* mapping, uint64_t bytes, 
 {
     if (!pool->opened)
     {
-        pool->maps = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        pool->maps = os_open("/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
         pool->opened = true;
     }
     const uint64_t start = (uint64_t)(uintptr_t)mapping;
@@ -252,17 +250,17 @@ uint64_t arena_pool_writable(ArenaPool* pool, uint8_t* mapping, uint64_t bytes, 
             .query_flags = BUSTER_PROCMAP_QUERY_WRITABLE | BUSTER_PROCMAP_QUERY_COVERING_OR_NEXT,
             .query_address = at,
         };
-        const bool answered = ioctl(pool->maps, BUSTER_PROCMAP_QUERY, &query) == 0;
-        const int error = answered ? 0 : errno;
+        const long error = os_ioctl(pool->maps, BUSTER_PROCMAP_QUERY, &query);
+        const bool answered = error == 0;
         // No writable mapping at or past `at` (ENOENT) ends the walk, as one past the arena's mapping does.
-        valid = (answered && query.end > at && query.end > query.start) || error == ENOENT;
+        valid = (answered && query.end > at && query.end > query.start) || error == -ENOENT;
         const bool inside = answered && valid && query.start < end;
         result = inside ? (query.end < end ? query.end : end) - start : result;
         at = inside ? query.end : end;
         // A kernel without the query refuses it as an ioctl it doesn't know: no later release of the pool's asks again.
-        if (error == ENOTTY || error == EINVAL)
+        if (error == -ENOTTY || error == -EINVAL)
         {
-            close(pool->maps);
+            os_close(pool->maps);
             pool->maps = -1;
         }
     }
@@ -301,13 +299,13 @@ int arena_reservation_flags(uint64_t capacity, uint64_t small, uint64_t mapping_
 // `bytes` of inaccessible address space for a reservation that would map them with `flags`: from the stretch above,
 // mapped at its first reservation (its lower half for MAP_STACK's and, where huge pages are advised, MAP_NORESERVE's
 // mappings, its upper half for the
-// others), or else by an mmap of the reservation's own, whose failure is the result (MAP_FAILED, with errno). `pool`
+// others), or else by an mmap of the reservation's own, whose address or error is the result (os_failed). `pool`
 // is the reserving thread's, or null: its limits are read here if they haven't been, as its releases read them. *huge
 // is whether the bytes are advised huge pages already, as the upper half's are: an arena's base pages stay base pages
 // there as anywhere, by where they are (the 2 MB that hold them start in bytes that are never writable).
-uint8_t* arena_reservation_map(uint64_t bytes, int flags, ArenaPool* pool, bool* huge)
+long arena_reservation_map(uint64_t bytes, int flags, ArenaPool* pool, bool* huge)
 {
-    uint8_t* result = MAP_FAILED;
+    long result = -ENOMEM;
     *huge = false;
     if (pool != 0)
     {
@@ -328,20 +326,21 @@ uint8_t* arena_reservation_map(uint64_t bytes, int flags, ArenaPool* pool, bool*
             // The first reservation maps the stretch and its lower half over it; of two threads' at once, one keeps
             // its own.
             const int plain = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
-            uint8_t* mapped = mmap(0, 2 * BUSTER_ARENA_REGION_BYTES, PROT_NONE, plain, -1, 0);
-            const bool halved = mapped != MAP_FAILED && mmap(mapped, BUSTER_ARENA_REGION_BYTES, PROT_NONE, plain | MAP_STACK | MAP_FIXED, -1, 0) == mapped;
+            const long stretch = os_mmap(0, 2 * BUSTER_ARENA_REGION_BYTES, PROT_NONE, plain, -1, 0);
+            uint8_t* mapped = os_failed(stretch) ? 0 : (uint8_t*)stretch;
+            const bool halved = mapped != 0 && os_mmap(mapped, BUSTER_ARENA_REGION_BYTES, PROT_NONE, plain | MAP_STACK | MAP_FIXED, -1, 0) == stretch;
             if (halved && !arena_pages_unadvised)
             {
-                madvise(mapped + BUSTER_ARENA_REGION_BYTES, BUSTER_ARENA_REGION_BYTES, MADV_HUGEPAGE);
+                os_madvise(mapped + BUSTER_ARENA_REGION_BYTES, BUSTER_ARENA_REGION_BYTES, MADV_HUGEPAGE);
             }
             const uintptr_t made = halved ? (uintptr_t)mapped + BUSTER_ARENA_REGION_BYTES : BUSTER_ARENA_REGION_REFUSED;
             if (__atomic_compare_exchange_n(&arena_regions.middle, &middle, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             {
                 middle = made;
             }
-            if (mapped != MAP_FAILED && middle != (uintptr_t)mapped + BUSTER_ARENA_REGION_BYTES)
+            if (mapped != 0 && middle != (uintptr_t)mapped + BUSTER_ARENA_REGION_BYTES)
             {
-                munmap(mapped, 2 * BUSTER_ARENA_REGION_BYTES);
+                os_munmap(mapped, 2 * BUSTER_ARENA_REGION_BYTES);
             }
         }
         uint64_t carved = __atomic_load_n(&arena_regions.carved[down], __ATOMIC_RELAXED);
@@ -352,14 +351,13 @@ uint8_t* arena_reservation_map(uint64_t bytes, int flags, ArenaPool* pool, bool*
         }
         if (taken)
         {
-            result = down != 0 ? (uint8_t*)middle - carved - bytes : (uint8_t*)middle + carved;
+            result = (long)(down != 0 ? middle - carved - bytes : middle + carved);
             *huge = down == 0;
         }
     }
-    if (result == MAP_FAILED)
+    if (os_failed(result))
     {
-        errno = ENOMEM;
-        result = mmap(0, bytes, PROT_NONE, flags, -1, 0);
+        result = os_mmap(0, bytes, PROT_NONE, flags, -1, 0);
     }
     return result;
 }
@@ -399,14 +397,13 @@ Arena arena_reserve_growing(uint64_t capacity, uint64_t requested, uint64_t smal
     {
         const uint32_t slot = arena_slot_claim();
         uint8_t* wanted = slot < BUSTER_ARENA_SLOT_COUNT ? (uint8_t*)(uintptr_t)(BUSTER_ARENA_SLOT_REGION + slot * BUSTER_ARENA_SLOT_BYTES + offset - BUSTER_ARENA_PAGE_BYTES) : 0;
-        errno = ENOMEM;
-        uint8_t* mapping = wanted != 0 ? mmap(wanted, BUSTER_ARENA_PAGE_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) : MAP_FAILED;
-        const int error = errno;
-        if (mapping == wanted)
+        const long mapped = wanted != 0 ? os_mmap(wanted, BUSTER_ARENA_PAGE_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) : -ENOMEM;
+        const bool refused = os_failed(mapped);
+        if (!refused && (uint8_t*)mapped == wanted)
         {
             __atomic_store_n(&arena_slots.bytes[slot], BUSTER_ARENA_PAGE_BYTES, __ATOMIC_RELEASE);
             result = (Arena){
-                .base = mapping + BUSTER_ARENA_PAGE_BYTES,
+                .base = wanted + BUSTER_ARENA_PAGE_BYTES,
                 .capacity = capacity,
                 .mapping_offset = BUSTER_ARENA_PAGE_BYTES,
                 .small = small,
@@ -421,19 +418,19 @@ Arena arena_reserve_growing(uint64_t capacity, uint64_t requested, uint64_t smal
         else if (wanted != 0)
         {
             // A kernel that took the address as a hint (MAP_FIXED_NOREPLACE is Linux 4.17's) placed it elsewhere.
-            if (mapping != MAP_FAILED)
+            if (!refused)
             {
-                munmap(mapping, BUSTER_ARENA_PAGE_BYTES);
+                os_munmap((uint8_t*)mapped, BUSTER_ARENA_PAGE_BYTES);
             }
             // A slot something else holds stays claimed, and the next is tried; the address space refused for its size
             // ends the reservation, which then takes its share; anything else ends every later one's growth too.
-            const bool held = mapping == MAP_FAILED && error == EEXIST;
+            const bool held = mapped == -EEXIST;
             if (!held)
             {
                 __atomic_store_n(&arena_slots.bytes[slot], 0, __ATOMIC_RELEASE);
                 done = true;
             }
-            if (!held && !(mapping == MAP_FAILED && error == ENOMEM))
+            if (!held && mapped != -ENOMEM)
             {
                 __atomic_store_n(&arena_slots.refused, true, __ATOMIC_RELAXED);
             }
@@ -458,36 +455,36 @@ void arena_medium_split(uint8_t* mapping, uint64_t from, uint64_t to)
     while (at < end && __atomic_load_n(&arena_medium_splits, __ATOMIC_RELAXED) < BUSTER_ARENA_MEDIUM_SPLITS)
     {
         __atomic_fetch_add(&arena_medium_splits, 1, __ATOMIC_RELAXED);
-        madvise((void*)at, BUSTER_ARENA_PAGE_BYTES, MADV_NOHUGEPAGE);
+        os_madvise((void*)at, BUSTER_ARENA_PAGE_BYTES, MADV_NOHUGEPAGE);
         at += BUSTER_ARENA_HUGE_PAGE_BYTES;
     }
 }
 
 // Maps [from, to) of a growing arena's mapping, writable, in place, with the page advice its reservation would give
 // those bytes (arena_reserve_policy, arena_commit): huge past its base pages, unless the host is busy, and base pages
-// below them where those are 2 MB or more.
-bool arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t to)
+// below them where those are 2 MB or more. Returns 0, or the kernel's error.
+long arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t to)
 {
     uint8_t* at = mapping + from;
     const uint64_t small_end = arena->mapping_offset + arena->small;
     const bool base_pages = arena_pages_busy || to <= small_end;
     const bool advised = arena_pages_busy || arena->small >= BUSTER_ARENA_HUGE_PAGE_BYTES;
     const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | (base_pages && advised && arena_stack_base_pages ? MAP_STACK : 0);
-    uint8_t* mapped = mmap(at, to - from, PROT_READ | PROT_WRITE, flags, -1, 0);
-    const int error = errno;
-    const bool result = mapped == at;
-    if (mapped != MAP_FAILED && !result)
+    const long mapped = os_mmap(at, to - from, PROT_READ | PROT_WRITE, flags, -1, 0);
+    const bool refused = os_failed(mapped);
+    const bool placed = !refused && (uint8_t*)mapped == at;
+    if (!refused && !placed)
     {
-        munmap(mapped, to - from);
+        os_munmap((uint8_t*)mapped, to - from);
     }
-    if (result)
+    if (placed)
     {
         if (advised && !(base_pages && arena_stack_base_pages))
         {
             const uint64_t end = arena_pages_busy || to < small_end ? to : small_end;
             if (end > from)
             {
-                madvise(at, end - from, MADV_NOHUGEPAGE);
+                os_madvise(at, end - from, MADV_NOHUGEPAGE);
             }
         }
         if (!arena_pages_busy && to > small_end)
@@ -495,7 +492,7 @@ bool arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t to)
             const uint64_t begin = from > small_end ? from : small_end;
             if (!arena_pages_unadvised)
             {
-                madvise(mapping + begin, to - begin, MADV_HUGEPAGE);
+                os_madvise(mapping + begin, to - begin, MADV_HUGEPAGE);
             }
             arena->huge = true;
             if (arena_pages_medium)
@@ -505,11 +502,7 @@ bool arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t to)
         }
         __atomic_store_n(&arena_slots.bytes[arena_slot_of(mapping)], to, __ATOMIC_RELEASE);
     }
-    else
-    {
-        errno = mapped == MAP_FAILED ? error : ENOMEM;
-    }
-    return result;
+    return placed ? 0 : refused ? mapped : -ENOMEM;
 }
 
 // arena_commit for a growing arena: its mapping reaches past `end` bytes from its base, extended by a quarter of what it
@@ -540,23 +533,24 @@ bool arena_grow(Arena* arena, uint64_t end)
             target = huge < limit ? huge : limit;
         }
         target = target > needed ? target : needed;
-        result = arena_extend(arena, mapping, mapped, target);
-        reached = result ? target : reached;
-        if (!result && target > needed)
+        long error = arena_extend(arena, mapping, mapped, target);
+        reached = error == 0 ? target : reached;
+        if (error != 0 && target > needed)
         {
-            result = arena_extend(arena, mapping, mapped, needed);
-            reached = result ? needed : reached;
+            error = arena_extend(arena, mapping, mapped, needed);
+            reached = error == 0 ? needed : reached;
         }
         ArenaPool* pool = arena_pool;
-        if (!result && errno == ENOMEM && pool != 0 && pool->count != 0)
+        if (error == -ENOMEM && pool != 0 && pool->count != 0)
         {
             arena_pool_release(pool);
-            result = arena_extend(arena, mapping, mapped, needed);
-            reached = result ? needed : reached;
+            error = arena_extend(arena, mapping, mapped, needed);
+            reached = error == 0 ? needed : reached;
         }
+        result = error == 0;
         if (!result)
         {
-            arena_failure = (ArenaFailure){ .bytes = needed - mapped, .error = errno };
+            arena_failure = (ArenaFailure){ .bytes = needed - mapped, .error = (int)-error };
         }
     }
     arena->mapping_bytes = reached;
@@ -607,20 +601,20 @@ Arena arena_reserve_policy(uint64_t capacity, uint64_t small, bool bounded)
 #if BUSTER_SANITIZER_RESOURCES
         allowed = allowed && arena_test_reservation_allowed(arena_mapping_bytes(requested));
 #endif
-        errno = ENOMEM;
         bool advised_huge = false;
-        uint8_t* mapping = allowed ? arena_reservation_map(mapping_bytes, arena_reservation_flags(capacity, small, mapping_bytes), pool, &advised_huge) : MAP_FAILED;
+        long reserved = allowed ? arena_reservation_map(mapping_bytes, arena_reservation_flags(capacity, small, mapping_bytes), pool, &advised_huge) : -ENOMEM;
         // Do not evade an injected failure. Valgrind may reject a valid oversized mapping with EINVAL rather than
         // ENOMEM. Both layout refusals get a bounded retry, never a greedy half-limit map.
-        if (bounded && allowed && mapping == MAP_FAILED && (errno == ENOMEM || errno == EINVAL) && capacity > BUSTER_ARENA_COMPACT_BYTES)
+        if (bounded && allowed && (reserved == -ENOMEM || reserved == -EINVAL) && capacity > BUSTER_ARENA_COMPACT_BYTES)
         {
             arena_compact = true;
             capacity = BUSTER_ARENA_COMPACT_BYTES;
             mapping_bytes = arena_mapping_bytes(capacity);
-            mapping = arena_reservation_map(mapping_bytes, arena_reservation_flags(capacity, small, mapping_bytes), pool, &advised_huge);
+            reserved = arena_reservation_map(mapping_bytes, arena_reservation_flags(capacity, small, mapping_bytes), pool, &advised_huge);
         }
-        if (mapping != MAP_FAILED)
+        if (!os_failed(reserved))
         {
+            uint8_t* mapping = (uint8_t*)reserved;
             // An arena of base pages alone starts at its mapping's start (a lane's slices of it may rely on that), or
             // within BUSTER_ARENA_SMALL_BYTES a page past it, with a page past its end too.
             uint64_t offset = capacity <= BUSTER_ARENA_SMALL_BYTES ? BUSTER_ARENA_PAGE_BYTES : 0;
@@ -635,11 +629,11 @@ Arena arena_reserve_policy(uint64_t capacity, uint64_t small, bool bounded)
             if (!mapped && arena_pages_busy && mapping_bytes >= BUSTER_ARENA_HUGE_PAGE_BYTES)
             {
                 // A busy host's arenas are base pages throughout: arena_commit advises none of them huge.
-                madvise(mapping, mapping_bytes, MADV_NOHUGEPAGE);
+                os_madvise(mapping, mapping_bytes, MADV_NOHUGEPAGE);
             }
             else if (!mapped && base_pages >= BUSTER_ARENA_HUGE_PAGE_BYTES)
             {
-                madvise(mapping, offset + base_pages, MADV_NOHUGEPAGE);
+                os_madvise(mapping, offset + base_pages, MADV_NOHUGEPAGE);
             }
             result.base = mapping + offset;
             result.capacity = capacity;
@@ -654,7 +648,7 @@ Arena arena_reserve_policy(uint64_t capacity, uint64_t small, bool bounded)
         }
         else
         {
-            arena_failure = (ArenaFailure){ .bytes = requested, .error = errno };
+            arena_failure = (ArenaFailure){ .bytes = requested, .error = (int)-reserved };
         }
     }
     return result;
@@ -754,7 +748,6 @@ Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
 #if BUSTER_SANITIZER_RESOURCES
         allowed = arena_test_reservation_allowed(mapping_bytes);
 #endif
-        errno = ENOMEM;
         // Base pages but where a table's huge pages are advised below: from 2 MB, by the mapping itself
         // (arena_stack_base_pages: MAP_STACK) or else by advice. Where huge pages are taken unadvised
         // (arena_pages_unadvised), a thread without a pool's tables with huge pages have their base pages advised around
@@ -766,16 +759,17 @@ Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
         const bool unadvised = huge && arena_pages_unadvised && !lane;
         const int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | (advised && arena_stack_base_pages && !unadvised ? MAP_STACK : 0);
         bool advised_huge = false;
-        uint8_t* mapping = allowed ? arena_reservation_map(mapping_bytes, flags, pool, &advised_huge) : MAP_FAILED;
-        if (mapping != MAP_FAILED)
+        const long reserved = allowed ? arena_reservation_map(mapping_bytes, flags, pool, &advised_huge) : -ENOMEM;
+        if (!os_failed(reserved))
         {
+            uint8_t* mapping = (uint8_t*)reserved;
             // The base, `phase` past a huge-page boundary, a page or more past the mapping's start (and so at most a huge
             // page past it).
             const uintptr_t after_guard = (uintptr_t)mapping + BUSTER_ARENA_PAGE_BYTES;
             const uint64_t offset = BUSTER_ARENA_PAGE_BYTES + (huge ? (phase - after_guard) & (BUSTER_ARENA_HUGE_PAGE_BYTES - 1) : 0);
             if (advised && !arena_stack_base_pages && !unadvised)
             {
-                madvise(mapping + offset, bytes, MADV_NOHUGEPAGE);
+                os_madvise(mapping + offset, bytes, MADV_NOHUGEPAGE);
             }
             // Unadvised, the base pages from the tables' start to each table's huge pages and past the last, each a
             // call; advised, each table's huge pages.
@@ -786,18 +780,18 @@ Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
                 {
                     if (smalls[i] > cursor)
                     {
-                        madvise(mapping + offset + cursor, smalls[i] - cursor, MADV_NOHUGEPAGE);
+                        os_madvise(mapping + offset + cursor, smalls[i] - cursor, MADV_NOHUGEPAGE);
                     }
                     cursor = ends[i];
                 }
                 else if (ends[i] > smalls[i])
                 {
-                    madvise(mapping + offset + smalls[i], ends[i] - smalls[i], MADV_HUGEPAGE);
+                    os_madvise(mapping + offset + smalls[i], ends[i] - smalls[i], MADV_HUGEPAGE);
                 }
             }
             if (unadvised && bytes > cursor)
             {
-                madvise(mapping + offset + cursor, bytes - cursor, MADV_NOHUGEPAGE);
+                os_madvise(mapping + offset + cursor, bytes - cursor, MADV_NOHUGEPAGE);
             }
             result = (Arena){
                 .base = mapping + offset,
@@ -813,8 +807,8 @@ Arena arena_reserve_tables(ArenaTable* tables, uint32_t count)
         }
         else
         {
-            arena_failure = (ArenaFailure){ .bytes = bytes, .error = errno };
-            arena_compact = arena_compact || (allowed && (errno == ENOMEM || errno == EINVAL) && bytes > BUSTER_ARENA_COMPACT_BYTES);
+            arena_failure = (ArenaFailure){ .bytes = bytes, .error = (int)-reserved };
+            arena_compact = arena_compact || (allowed && (reserved == -ENOMEM || reserved == -EINVAL) && bytes > BUSTER_ARENA_COMPACT_BYTES);
         }
     }
     uint8_t* base = result.base != 0 ? arena_push(&result, bytes, BUSTER_ARENA_PAGE_BYTES) : 0;
@@ -881,11 +875,11 @@ bool arena_host_busy(void)
     const char* forced = getenv("BUSTER_TEST_HOST_BUSY");
     bool result = forced != 0 && strcmp(forced, "1") == 0;
     char text[128];
-    const int file = forced == 0 ? open("/proc/loadavg", O_RDONLY | O_CLOEXEC) : -1;
-    const ssize_t length = file >= 0 ? read(file, text, sizeof(text)) : -1;
+    const int file = forced == 0 ? os_open("/proc/loadavg", O_RDONLY | O_CLOEXEC, 0) : -1;
+    const long length = file >= 0 ? os_read(file, text, sizeof(text)) : -1;
     if (file >= 0)
     {
-        close(file);
+        os_close(file);
     }
     const uint64_t runnable = length > 0 ? arena_loadavg_runnable(text, (uint64_t)length) : 0;
     if (forced == 0 && runnable >= 2)
@@ -922,21 +916,21 @@ bool arena_medium_offered(void)
         char text[64];
         char path[96];
         snprintf(path, sizeof(path), "/sys/kernel/mm/transparent_hugepage/hugepages-%ukB/enabled", (unsigned)BUSTER_ARENA_MEDIUM_PAGE_KB);
-        int file = open(path, O_RDONLY | O_CLOEXEC);
-        ssize_t length = file >= 0 ? read(file, text, sizeof(text)) : -1;
+        int file = os_open(path, O_RDONLY | O_CLOEXEC, 0);
+        long length = file >= 0 ? os_read(file, text, sizeof(text)) : -1;
         if (file >= 0)
         {
-            close(file);
+            os_close(file);
         }
         const uint64_t size = length > 0 ? (uint64_t)length : 0;
         result = arena_knob_selects(text, size, "always") || arena_knob_selects(text, size, "madvise");
         if (arena_knob_selects(text, size, "inherit"))
         {
-            file = open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC);
-            length = file >= 0 ? read(file, text, sizeof(text)) : -1;
+            file = os_open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC, 0);
+            length = file >= 0 ? os_read(file, text, sizeof(text)) : -1;
             if (file >= 0)
             {
-                close(file);
+                os_close(file);
             }
             const uint64_t every = length > 0 ? (uint64_t)length : 0;
             result = arena_knob_selects(text, every, "always") || arena_knob_selects(text, every, "madvise");
@@ -955,11 +949,11 @@ bool arena_unadvised_offered(void)
     if (forced == 0)
     {
         char text[64];
-        const int file = open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC);
-        const ssize_t length = file >= 0 ? read(file, text, sizeof(text)) : -1;
+        const int file = os_open("/sys/kernel/mm/transparent_hugepage/enabled", O_RDONLY | O_CLOEXEC, 0);
+        const long length = file >= 0 ? os_read(file, text, sizeof(text)) : -1;
         if (file >= 0)
         {
-            close(file);
+            os_close(file);
         }
         result = arena_knob_selects(text, length > 0 ? (uint64_t)length : 0, "always");
     }
@@ -1005,7 +999,7 @@ void arena_page_policy(const char* setting, bool compiles)
 {
     struct utsname kernel;
     // Linux 6.7 or later: MAP_STACK's base pages, and PAGEMAP_SCAN, which the exit helper's look at the executable needs.
-    const bool recent = uname(&kernel) == 0 && arena_kernel_maps_stack_base_pages(kernel.release);
+    const bool recent = os_uname(&kernel) == 0 && arena_kernel_maps_stack_base_pages(kernel.release);
     arena_stack_base_pages = recent;
     uint32_t eax = 0;
     uint32_t ebx = 0;
@@ -1015,7 +1009,7 @@ void arena_page_policy(const char* setting, bool compiles)
     const bool off = setting != 0 && strcmp(setting, "0") == 0;
     const bool on = setting != 0 && strcmp(setting, "1") == 0;
     // Asked only where neither the setting nor the machine decides: off as the process was started.
-    const bool inherited = !off && !on && !virtual_machine && prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) != 0;
+    const bool inherited = !off && !on && !virtual_machine && os_prctl(PR_GET_THP_DISABLE, 0) != 0;
     const bool busy = !off && !on && !virtual_machine && !inherited && arena_host_busy();
     arena_pages_choose(busy, busy && arena_medium_offered());
     arena_executable_huge_pages = recent && !off && !(virtual_machine && !on) && !inherited;
@@ -1024,11 +1018,11 @@ void arena_page_policy(const char* setting, bool compiles)
     arena_pages_unadvised = compiles && huge && arena_unadvised_offered();
     if (off || (virtual_machine && !on))
     {
-        prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
+        os_prctl(PR_SET_THP_DISABLE, 1);
     }
     else if (on)
     {
-        prctl(PR_SET_THP_DISABLE, 0, 0, 0, 0);
+        os_prctl(PR_SET_THP_DISABLE, 0);
     }
 }
 
@@ -1060,14 +1054,14 @@ void arena_release(Arena* arena)
         uint8_t* mapping = arena->base - arena->mapping_offset;
         const uint32_t slot = arena_slot_of(mapping);
         const uint64_t slot_bytes = __atomic_load_n(&arena_slots.bytes[slot], __ATOMIC_ACQUIRE);
-        munmap(mapping, slot_bytes > arena->mapping_bytes ? slot_bytes : arena->mapping_bytes);
+        os_munmap(mapping, slot_bytes > arena->mapping_bytes ? slot_bytes : arena->mapping_bytes);
         __atomic_store_n(&arena_slots.bytes[slot], 0, __ATOMIC_RELEASE);
     }
     else if (arena->base != 0 && arena->warm != 0)
     {
         // Unmapped, its pages left in the file, and its slot freed for the process's next reservation of it.
         ArenaWarmSlot* slot = arena_warm.slots + (arena->warm - 1);
-        munmap(arena->base - arena->mapping_offset, arena->mapping_bytes);
+        os_munmap(arena->base - arena->mapping_offset, arena->mapping_bytes);
         __atomic_store_n(&slot->mapping, 0, __ATOMIC_RELEASE);
         __atomic_fetch_and(&arena_warm.taken, ~(1u << (arena->warm - 1)), __ATOMIC_RELEASE);
     }
@@ -1085,7 +1079,7 @@ void arena_release(Arena* arena)
             committed = pool->keeps_commits ? arena->committed : begin;
         }
         const bool protected = pool != 0 && !arena->unaccounted &&
-                               (arena->committed == committed || mprotect(mapping + begin, arena->committed - begin, PROT_NONE) == 0);
+                               (arena->committed == committed || os_mprotect(mapping + begin, arena->committed - begin, PROT_NONE) == 0);
         // Where the prefix stays writable, its pages alone (#3070), and elsewhere the whole mapping's.
         uint64_t extent = bytes;
         if (protected && pool->keeps_commits)
@@ -1113,7 +1107,7 @@ void arena_release(Arena* arena)
             memset(mapping + begin, 0, length);
         }
         const bool queued = batchable && pool->count < BUSTER_ARENA_POOL_SLOTS && (!pool->tried_pidfd || pool->pidfd >= 0);
-        const bool pooled = protected && (zero_in_place || queued || length == 0 || madvise(mapping + begin, length, MADV_DONTNEED) == 0);
+        const bool pooled = protected && (zero_in_place || queued || length == 0 || os_madvise(mapping + begin, length, MADV_DONTNEED) == 0);
         if (pooled)
         {
             // A free slot, or else the one whose arena was released longest ago, which is unmapped.
@@ -1135,7 +1129,7 @@ void arena_release(Arena* arena)
                 }
                 const Arena* old = pool->arenas + slot;
                 pool->resident_bytes -= pool->resident[slot];
-                munmap(old->base - old->mapping_offset, old->mapping_bytes);
+                os_munmap(old->base - old->mapping_offset, old->mapping_bytes);
             }
             else
             {
@@ -1160,7 +1154,7 @@ void arena_release(Arena* arena)
         }
         else if (pool != 0 || !arena_release_keeps(arena, mapping))
         {
-            munmap(mapping, bytes);
+            os_munmap(mapping, bytes);
         }
     }
     *arena = (Arena){ 0 };
@@ -1170,15 +1164,15 @@ void arena_pool_release(ArenaPool* pool)
 {
     for (uint32_t i = 0; i < pool->count + pool->pending; i += 1)
     {
-        munmap(pool->arenas[i].base - pool->arenas[i].mapping_offset, pool->arenas[i].mapping_bytes);
+        os_munmap(pool->arenas[i].base - pool->arenas[i].mapping_offset, pool->arenas[i].mapping_bytes);
     }
     if (pool->opened && pool->maps >= 0)
     {
-        close(pool->maps);
+        os_close(pool->maps);
     }
     if (pool->tried_pidfd && pool->pidfd >= 0)
     {
-        close(pool->pidfd);
+        os_close(pool->pidfd);
     }
     pool->tried_pidfd = false;
     pool->batching = false;
@@ -1201,11 +1195,11 @@ uint64_t arena_reprotect(uint8_t* mapping, uint64_t committed, uint64_t target)
     while (at < target)
     {
         uint64_t span = target - at;
-        bool applied = mprotect(mapping + at, span, PROT_NONE) == 0;
+        bool applied = os_mprotect(mapping + at, span, PROT_NONE) == 0;
         while (!applied && span > BUSTER_ARENA_PAGE_BYTES)
         {
             span = (span >> 1) & ~(uint64_t)(BUSTER_ARENA_PAGE_BYTES - 1);
-            applied = mprotect(mapping + at, span, PROT_NONE) == 0;
+            applied = os_mprotect(mapping + at, span, PROT_NONE) == 0;
         }
         if (!applied)
         {
@@ -1256,26 +1250,27 @@ bool arena_warm_begin(const char* directory, uint32_t flags)
         {
             char path[PATH_MAX];
             const int length = snprintf(path, sizeof(path), "%s/buster-arena-%u", directory, i);
-            const int opened = length > 0 && (size_t)length < sizeof(path) ? open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600) : -1;
-            const bool locked = opened >= 0 && flock(opened, LOCK_EX | LOCK_NB) == 0;
-            held = opened >= 0 && !locked && errno == EWOULDBLOCK;
+            const int opened = length > 0 && (size_t)length < sizeof(path) ? os_open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600) : -1;
+            const int lock = opened >= 0 ? os_flock(opened, LOCK_EX | LOCK_NB) : opened;
+            const bool locked = lock == 0;
+            held = lock == -EWOULDBLOCK;
             struct stat status;
             struct statfs system;
-            const bool own = locked && fstat(opened, &status) == 0 && S_ISREG(status.st_mode) && status.st_uid == geteuid() && (status.st_mode & 077) == 0 &&
-                             (uint64_t)status.st_blksize >= block && fstatfs(opened, &system) == 0 && (uint64_t)system.f_type == BUSTER_ARENA_WARM_TMPFS;
+            const bool own = locked && os_fstat(opened, &status) == 0 && S_ISREG(status.st_mode) && status.st_uid == os_geteuid() && (status.st_mode & 077) == 0 &&
+                             (uint64_t)status.st_blksize >= block && os_fstatfs(opened, &system) == 0 && (uint64_t)system.f_type == BUSTER_ARENA_WARM_TMPFS;
             // Every slot's offsets are in the file, which holds only the pages that are written.
-            const bool sized = own && (status.st_size == size || ftruncate(opened, size) == 0);
+            const bool sized = own && (status.st_size == size || os_ftruncate(opened, size) == 0);
             if (sized)
             {
                 file = opened;
             }
             else if (opened >= 0)
             {
-                close(opened);
+                os_close(opened);
             }
         }
         arena_warm.file = file;
-        arena_warm.pid = getpid();
+        arena_warm.pid = os_getpid();
         arena_warm.fill = fill;
         __atomic_store_n(&arena_warm.state, file >= 0 || fill ? 2 : 3, __ATOMIC_RELEASE);
         result = true;
@@ -1291,7 +1286,7 @@ void arena_warm_end(void)
     {
         if (arena_warm.file >= 0)
         {
-            close(arena_warm.file);
+            os_close(arena_warm.file);
         }
         arena_warm.file = -1;
         __atomic_store_n(&arena_warm.state, 0, __ATOMIC_RELEASE);
@@ -1302,7 +1297,7 @@ void arena_warm_unlock(void)
 {
     if (__atomic_load_n(&arena_warm.state, __ATOMIC_ACQUIRE) == 2 && arena_warm.file >= 0)
     {
-        flock(arena_warm.file, LOCK_UN);
+        os_flock(arena_warm.file, LOCK_UN);
     }
 }
 
@@ -1311,7 +1306,7 @@ Arena arena_reserve_warm(uint64_t capacity, uint32_t slot)
     Arena result = { 0 };
     ArenaWarm* warm = &arena_warm;
     // Not the file of a process that forked this one: its pages are that process's arenas' too.
-    const bool served = __atomic_load_n(&warm->state, __ATOMIC_ACQUIRE) == 2 && (warm->file < 0 || warm->pid == getpid()) && slot < BUSTER_ARENA_WARM_SLOTS &&
+    const bool served = __atomic_load_n(&warm->state, __ATOMIC_ACQUIRE) == 2 && (warm->file < 0 || warm->pid == os_getpid()) && slot < BUSTER_ARENA_WARM_SLOTS &&
                         capacity > BUSTER_ARENA_SMALL_BYTES && capacity <= arena_reservation_limit() &&
                         capacity <= BUSTER_ARENA_WARM_SLOT_BYTES - BUSTER_ARENA_HUGE_PAGE_BYTES;
     const uint32_t bit = served ? 1u << slot : 0;
@@ -1323,31 +1318,32 @@ Arena arena_reserve_warm(uint64_t capacity, uint32_t slot)
         const uint64_t bytes = (capacity + BUSTER_ARENA_HUGE_PAGE_BYTES - 1) & ~(BUSTER_ARENA_HUGE_PAGE_BYTES - 1);
         const uint64_t place = (uint64_t)slot * BUSTER_ARENA_WARM_SLOT_BYTES;
         const bool own = warm->file < 0;
-        uint8_t* region = mmap(0, bytes + BUSTER_ARENA_HUGE_PAGE_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        uint8_t* mapping = MAP_FAILED;
-        if (region != MAP_FAILED)
+        const long reserved = os_mmap(0, bytes + BUSTER_ARENA_HUGE_PAGE_BYTES, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        uint8_t* mapping = 0;
+        if (!os_failed(reserved))
         {
+            uint8_t* region = (uint8_t*)reserved;
             mapping = (uint8_t*)(((uintptr_t)region + BUSTER_ARENA_HUGE_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_HUGE_PAGE_BYTES - 1));
             const uint64_t before = (uint64_t)(mapping - region);
             if (before != 0)
             {
-                munmap(region, before);
+                os_munmap(region, before);
             }
-            munmap(mapping + bytes, BUSTER_ARENA_HUGE_PAGE_BYTES - before);
-            if (!own && mmap(mapping, bytes, PROT_NONE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, warm->file, (off_t)place) != mapping)
+            os_munmap(mapping + bytes, BUSTER_ARENA_HUGE_PAGE_BYTES - before);
+            if (!own && os_mmap(mapping, bytes, PROT_NONE, MAP_SHARED | MAP_NORESERVE | MAP_FIXED, warm->file, (off_t)place) != (long)mapping)
             {
-                munmap(mapping, bytes);
-                mapping = MAP_FAILED;
+                os_munmap(mapping, bytes);
+                mapping = 0;
             }
         }
-        if (mapping != MAP_FAILED)
+        if (mapping != 0)
         {
             // The file's pages are huge where its mount gives them, or gives them to a mapping that asks; the process's
             // own follow its arenas' (arena_pages_busy, and arena_pages_medium's splits as they are committed). A compile
             // that takes huge pages unadvised asks for neither: a file is taken only where its mount gives them.
             if ((!own || !arena_pages_busy) && !arena_pages_unadvised)
             {
-                madvise(mapping, bytes, MADV_HUGEPAGE);
+                os_madvise(mapping, bytes, MADV_HUGEPAGE);
             }
             warm->slots[slot] = (ArenaWarmSlot){
                 .bytes = bytes,
@@ -1392,15 +1388,14 @@ bool arena_warm_commit(Arena* arena, uint64_t end)
     grown = grown > end ? grown : end;
     uint64_t target = (offset + grown + BUSTER_ARENA_HUGE_PAGE_BYTES - 1) & ~(BUSTER_ARENA_HUGE_PAGE_BYTES - 1);
     target = target < arena->mapping_bytes ? target : arena->mapping_bytes;
-    bool result = true;
+    long error = 0;
     if (!slot->own && target > slot->allocated)
     {
-        // (The system call itself: its wrapper is declared only with _GNU_SOURCE.)
-        long refused = 0;
+        int refused = 0;
         do
         {
-            refused = syscall(SYS_fallocate, warm->file, 0, (off_t)(slot->place + slot->allocated), (off_t)(target - slot->allocated));
-        } while (refused != 0 && errno == EINTR);
+            refused = os_fallocate(warm->file, 0, (off_t)(slot->place + slot->allocated), (off_t)(target - slot->allocated));
+        } while (refused == -EINTR);
         if (refused == 0)
         {
             slot->allocated = target;
@@ -1412,14 +1407,16 @@ bool arena_warm_commit(Arena* arena, uint64_t end)
             uint8_t* own = mapping + slot->allocated;
             const uint64_t own_bytes = slot->bytes - slot->allocated;
             slot->own = true;
-            result = mmap(own, own_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) == own;
-            if (result && !arena_pages_busy && !arena_pages_unadvised)
+            const long mapped = os_mmap(own, own_bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+            error = os_failed(mapped) ? mapped : 0;
+            if (error == 0 && !arena_pages_busy && !arena_pages_unadvised)
             {
-                madvise(own, own_bytes, MADV_HUGEPAGE);
+                os_madvise(own, own_bytes, MADV_HUGEPAGE);
             }
         }
     }
-    result = result && mprotect(mapping + committed, target - committed, PROT_READ | PROT_WRITE) == 0;
+    error = error == 0 ? os_mprotect(mapping + committed, target - committed, PROT_READ | PROT_WRITE) : error;
+    const bool result = error == 0;
     if (result)
     {
         arena->committed = target;
@@ -1437,7 +1434,7 @@ bool arena_warm_commit(Arena* arena, uint64_t end)
     }
     else
     {
-        arena_failure = (ArenaFailure){ .bytes = target - committed, .error = errno, .commit = true };
+        arena_failure = (ArenaFailure){ .bytes = target - committed, .error = (int)-error, .commit = true };
         arena_commit_refused = true;
     }
     return result;
@@ -1493,13 +1490,13 @@ bool arena_commit(Arena* arena, uint64_t end)
         // applied to the leading VMAs, leaving [committed, x) writable and charged for some x at most `applied`. Any
         // such residue is undone before the result is decided (arena_reprotect); what cannot be is accounted for.
         const uint64_t applied = target;
-        result = mprotect(mapping + committed, target - committed, PROT_READ | PROT_WRITE) == 0;
-        if (!result && target > needed)
+        int error = os_mprotect(mapping + committed, target - committed, PROT_READ | PROT_WRITE);
+        if (error != 0 && target > needed)
         {
             target = needed;
-            result = mprotect(mapping + committed, target - committed, PROT_READ | PROT_WRITE) == 0;
+            error = os_mprotect(mapping + committed, target - committed, PROT_READ | PROT_WRITE);
         }
-        const int error = errno;
+        result = error == 0;
         if (result)
         {
             // A successful retry commits only to `needed`; an earlier attempt's residue may run past it, so the undo
@@ -1520,7 +1517,7 @@ bool arena_commit(Arena* arena, uint64_t end)
             {
                 if (!arena_pages_unadvised)
                 {
-                    madvise(mapping + small_end, arena->mapping_bytes - small_end, MADV_HUGEPAGE);
+                    os_madvise(mapping + small_end, arena->mapping_bytes - small_end, MADV_HUGEPAGE);
                 }
                 arena->huge = true;
             }
@@ -1538,7 +1535,7 @@ bool arena_commit(Arena* arena, uint64_t end)
             }
             // A refused commit charges nothing less in a smaller reservation, so it leaves the thread's reservations as
             // they were (#1521) and only its tables that are committed whole shrink (arena_commit_refused).
-            arena_failure = (ArenaFailure){ .bytes = target - committed, .error = error, .commit = true };
+            arena_failure = (ArenaFailure){ .bytes = target - committed, .error = -error, .commit = true };
             arena_commit_refused = true;
         }
     }
@@ -1594,7 +1591,7 @@ void arena_clear(uint8_t* bytes, uint64_t size)
     const uintptr_t begin = ((uintptr_t)bytes + kept + BUSTER_ARENA_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
     const uintptr_t end = ((uintptr_t)bytes + size) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
     // A warm arena's pages are its file's, which the advice would leave as they are.
-    const bool discarded = size > kept && end > begin && !arena_warm_holds(bytes) && madvise((void*)begin, end - begin, MADV_DONTNEED) == 0;
+    const bool discarded = size > kept && end > begin && !arena_warm_holds(bytes) && os_madvise((void*)begin, end - begin, MADV_DONTNEED) == 0;
     if (discarded)
     {
         memset(bytes, 0, begin - (uintptr_t)bytes);
@@ -1637,7 +1634,7 @@ void arena_discard_to(Arena* arena, uint64_t from, bool whole)
                                       (last + BUSTER_ARENA_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
         if (end > begin)
         {
-            madvise((void*)begin, end - begin, MADV_DONTNEED);
+            os_madvise((void*)begin, end - begin, MADV_DONTNEED);
         }
     }
 }
@@ -1661,7 +1658,7 @@ void arena_static_base_pages(void)
     const uintptr_t end = ((uintptr_t)_end + BUSTER_ARENA_PAGE_BYTES - 1) & ~(uintptr_t)(BUSTER_ARENA_PAGE_BYTES - 1);
     if (end > begin)
     {
-        madvise((void*)begin, end - begin, MADV_NOHUGEPAGE);
+        os_madvise((void*)begin, end - begin, MADV_NOHUGEPAGE);
     }
 }
 

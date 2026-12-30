@@ -289,7 +289,7 @@ static long sc_completes(union sc_later *p, enum sc_later_too *q, int n)
         long a;
     } own = { n };
     enum sc_later_too { SC_LATER = 7 } other = SC_LATER;
-    int (*unused)(char (*rows)[n]) = 0;
+    int (*unused)[n] = 0;
     p = &own;
     q = &other;
     return p->a * 100 + (long)sizeof *p * 10 + *q + (unused != 0);
@@ -457,6 +457,14 @@ static long sc_computed_tag(int n, struct sc_row { char c[3]; } (*a)[n], __typeo
     return (long)sizeof *b * 100 + (long)sizeof row + (n > 2 ? sc_computed_tag(n - 1, a, 0) * 10000 : 0);
 }
 
+// Every parameter with the list's tag has the entry's record, those that need no reader of sizes too: one is assigned to another.
+static long sc_computed_tag_again(int n, struct sc_row { char c[3]; } (*a)[n], unsigned u, struct sc_row *q, const struct sc_row *r)
+{
+    q = *a;
+    r = q;
+    return ((long)sizeof *q * 10 + (r == *a)) * 10 + (long)u;
+}
+
 static inline __attribute__((always_inline)) long sc_computed_tag_expanded(int n, struct sc_row { char c[7]; } (*a)[n], __typeof__(*a) *b)
 {
     struct sc_row row[2];
@@ -532,6 +540,7 @@ int scopes_values(long *out)
     PUT(sc_computed_old_style(3, 0, 0));
     PUT(sc_computed_nested(5, 0, 0, 0));
     PUT(sc_computed_tag(3, 0, 0));
+    PUT(sc_computed_tag_again(2, 0, 7, 0, 0));
     PUT(sc_computed_tag_expanded(3, 0, 0));
     return n;
 }

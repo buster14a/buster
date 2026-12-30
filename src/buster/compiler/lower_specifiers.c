@@ -47,6 +47,7 @@ enum WfSpecWord : uint32_t
     WF_SPEC_INLINE = 1u << 26,
     WF_SPEC_NORETURN = 1u << 27,
     WF_SPEC_EXTENSION = 1u << 28,
+    WF_SPEC_ALIGNAS = 1u << 29,
 
     // The words that a type is made of; `_Complex` changes the type of the others.
     WF_SPEC_MIX = WF_SPEC_COMPLEX - WF_SPEC_VOID,
@@ -54,8 +55,8 @@ enum WfSpecWord : uint32_t
     // A declaration has one of these at most (C17 6.7.1p2). `_Thread_local` may stand beside `static` and `extern`.
     WF_SPEC_STORAGE = WF_SPEC_TYPEDEF | WF_SPEC_EXTERN | WF_SPEC_STATIC | WF_SPEC_AUTO | WF_SPEC_REGISTER,
     WF_SPEC_FUNCTION = WF_SPEC_INLINE | WF_SPEC_NORETURN,
-    // What may stand twice (C17 6.7.3p5, 6.7.4p5).
-    WF_SPEC_REPEATED = WF_SPEC_QUALIFIERS | WF_SPEC_FUNCTION | WF_SPEC_EXTENSION,
+    // What may stand twice (C17 6.7.3p5, 6.7.4p5, 6.7.5p6).
+    WF_SPEC_REPEATED = WF_SPEC_QUALIFIERS | WF_SPEC_FUNCTION | WF_SPEC_EXTENSION | WF_SPEC_ALIGNAS,
 };
 
 // The number of each keyword's bit, by its kind from 64 on, and 0 for a token that ends a run of them. `auto` is one,
@@ -317,7 +318,8 @@ static inline __attribute__((always_inline)) void wf_spec_set_end(WfSpecSet* set
 // Where a list of specifiers stands.
 typedef enum WfSpecPlace : uint8_t
 {
-    WF_SPEC_IN_TYPE_NAME, // in a cast, `sizeof`, `_Generic`, a compound literal, or in front of a member
+    WF_SPEC_IN_TYPE_NAME, // in a cast, `sizeof`, `_Generic`, a compound literal
+    WF_SPEC_IN_MEMBER,    // in front of a struct or union member
     WF_SPEC_IN_PARAMETER,
     WF_SPEC_IN_FILE,
     WF_SPEC_IN_BLOCK,
@@ -326,8 +328,9 @@ typedef enum WfSpecPlace : uint8_t
 
 // The words that no list in a place may have.
 static const uint32_t wf_spec_refused[WF_SPEC_PLACES] = {
-    [WF_SPEC_IN_TYPE_NAME] = WF_SPEC_STORAGE | WF_SPEC_THREAD_LOCAL | WF_SPEC_FUNCTION,                          // 6.7.7, 6.7.2.1
-    [WF_SPEC_IN_PARAMETER] = (WF_SPEC_STORAGE & ~WF_SPEC_REGISTER) | WF_SPEC_THREAD_LOCAL | WF_SPEC_FUNCTION, // 6.7.6.3p2
+    [WF_SPEC_IN_TYPE_NAME] = WF_SPEC_STORAGE | WF_SPEC_THREAD_LOCAL | WF_SPEC_FUNCTION | WF_SPEC_ALIGNAS,                          // 6.7.7, 6.7.5p2
+    [WF_SPEC_IN_MEMBER] = WF_SPEC_STORAGE | WF_SPEC_THREAD_LOCAL | WF_SPEC_FUNCTION,                                               // 6.7.2.1
+    [WF_SPEC_IN_PARAMETER] = (WF_SPEC_STORAGE & ~WF_SPEC_REGISTER) | WF_SPEC_THREAD_LOCAL | WF_SPEC_FUNCTION | WF_SPEC_ALIGNAS,   // 6.7.6.3p2, 6.7.5p2
     [WF_SPEC_IN_FILE] = WF_SPEC_AUTO, // 6.9p2, and wf_spec_check_declarator_cold has `register`
     [WF_SPEC_IN_BLOCK] = 0u,
 };
@@ -340,7 +343,8 @@ static inline __attribute__((always_inline)) bool wf_spec_storage_ok(uint32_t wo
     const bool linked = (words & (WF_SPEC_STATIC | WF_SPEC_EXTERN)) != 0u;
     return (words & wf_spec_refused[place]) == 0u && (storage & (storage - 1u)) == 0u &&
            (!tls || linked || (storage == 0u && place == WF_SPEC_IN_FILE)) && // 6.7.1p3
-           ((words & WF_SPEC_TYPEDEF) == 0u || (words & WF_SPEC_FUNCTION) == 0u);
+           ((words & WF_SPEC_TYPEDEF) == 0u || (words & WF_SPEC_FUNCTION) == 0u) &&
+           ((words & WF_SPEC_ALIGNAS) == 0u || (words & (WF_SPEC_TYPEDEF | WF_SPEC_REGISTER)) == 0u); // 6.7.5p2
 }
 
 // Whether a set's type words name the type of entry, no word stands twice that may not, and nothing else needs a look.
@@ -374,7 +378,17 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     else if ((twice & ~WF_SPEC_REPEATED) != 0u || !wf_spec_storage_ok(words, place))
     {
         fail = "storage classes or function specifiers that don't go together";
-        if ((words & wf_spec_refused[place]) != 0u)
+        if ((words & WF_SPEC_ALIGNAS) != 0u && (words & wf_spec_refused[place]) == WF_SPEC_ALIGNAS)
+        {
+            fail = place == WF_SPEC_IN_PARAMETER ? "_Alignas cannot be applied to a function parameter"
+                                                 : "_Alignas cannot be used in a type name";
+        }
+        else if ((words & WF_SPEC_ALIGNAS) != 0u && (words & (WF_SPEC_TYPEDEF | WF_SPEC_REGISTER)) != 0u)
+        {
+            fail = (words & WF_SPEC_TYPEDEF) != 0u ? "_Alignas cannot be applied to a typedef"
+                                                   : "_Alignas cannot be applied to a register variable";
+        }
+        else if ((words & wf_spec_refused[place]) != 0u)
         {
             fail = "a storage class or function specifier where C allows none";
         }
@@ -395,6 +409,10 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     else if ((words & WF_SPEC_ATOMIC) != 0u && type.word == BUSTER_WF_TY_VOID)
     {
         fail = "_Atomic on an incomplete type";
+    }
+    else if ((words & WF_SPEC_ATOMIC) != 0u && (wf_type_is_array(type) || wf_ty_is_fn_type(type.word)))
+    {
+        fail = "_Atomic cannot be applied to an array or function type";
     }
     if (fail != NULL && wf_checks_on(eng))
     {
@@ -499,12 +517,15 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         }
         else if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
         {
-            if (BUSTER_UNLIKELY(k == WF_TOK_KW_ALIGNAS && place == WF_SPEC_IN_PARAMETER) && wf_checks_on(eng))
-            {
-                wf_fail_cold(eng, "_Alignas cannot be applied to a function parameter");
-            }
+            const bool prev_has_alignas = eng->decl_has_alignas;
+            eng->decl_has_alignas = false;
             attributes = true;
-            wf_read_attr_cold(eng, &p, limit, &asked);
+            wf_read_spec_attr_cold(eng, &p, limit, &asked);
+            if (eng->decl_has_alignas)
+            {
+                word = WF_SPEC_ALIGNAS;
+            }
+            eng->decl_has_alignas = eng->decl_has_alignas || prev_has_alignas;
         }
         else if (k == WF_TOK_KW_AUTO)
         {
@@ -650,6 +671,7 @@ static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_
     const bool object = named && !called && (group ? pointer : !of_function);
     const char* fail = object && (words & WF_SPEC_FUNCTION) != 0u ? "inline or _Noreturn on something that isn't a function" : NULL;
     fail = function && (words & WF_SPEC_THREAD_LOCAL) != 0u ? "_Thread_local on a function" : fail;
+    fail = function && (words & WF_SPEC_ALIGNAS) != 0u ? "_Alignas cannot be applied to a function" : fail;
     const uint32_t behind = called ? wf_group_end(kinds, p + 1u, limit) : p + 1u;
     const uint8_t next = behind < limit ? kinds[behind] : WF_TOK_EOF;
     if (place == WF_SPEC_IN_FILE)

@@ -504,6 +504,7 @@ Part of [the wavefront guide](wavefront.md).
   `objdump -d` on `fold64-wf.o` (no `div`/`idiv` in `f_sizeof_div`/`f_long_mod`, no `imul` in
   `f_idx_enum`/`f_idx_neg`, no `push` in `f_bf_const`) and tile invariance from 16 to 80; `san` compiles `fold64.c`
   under ASan+UBSan.
+- `pointer_params.c`: an `int` without a cast for a pointer to a pointer to a function or array keeps its sign.
 - `pointee_addr.c` ([#5278](https://github.com/buster14a/buster/issues/5278)): direct-pointee address-taken
   precision in `wf_scan_addr_taken` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
   pointer params/locals register-eligible) alongside mandatory soundness cases (`&p` later in same scope,

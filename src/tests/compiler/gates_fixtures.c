@@ -706,12 +706,12 @@ static const char* const wf_fx_pragma_refused[] = {
 // twice where names that they made weak are declared later (#6139).
 static void wf_fx_pragma_batch(WfFx* fx, const char* level)
 {
-    static const char* const units[3] = { "body", "weak", "body" };
+    static const char* const units[4] = { "body", "weak", "visibility_block", "body" };
     static const char* const targets[5] = { NULL, "16", "33", "64", "1024" };
-    char src[3][64], path[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
+    char src[4][64], path[BUSTER_WF_FX_PATH], batch[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, batch, "batch");
     bool ok = wf_mkdir_p(batch);
-    for (uint32_t u = 0u; u < 3u && ok; u += 1u)
+    for (uint32_t u = 0u; u < 4u && ok; u += 1u)
     {
         char name[128], from[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
         snprintf(name, sizeof(name), "pragma/%s.c", units[u]);
@@ -726,16 +726,16 @@ static void wf_fx_pragma_batch(WfFx* fx, const char* level)
     {
         char what[64];
         snprintf(what, sizeof(what), "pragma batch at tile target %s", targets[t] != NULL ? targets[t] : "default");
-        for (uint32_t u = 0u; u < 3u; u += 1u)
+        for (uint32_t u = 0u; u < 4u; u += 1u)
         {
             wf_fx_out(fx, path, "batch/pb_%u.o", u);
             (void)unlink(path);
         }
         // The level is NULL for buster-cc and ends the list, so the target stands before it.
-        const int rc = targets[t] == NULL ? BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", src[0], src[1], src[2], level)
-                                          : BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", "--tile-target", targets[t], src[0], src[1], src[2], level);
+        const int rc = targets[t] == NULL ? BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", src[0], src[1], src[2], src[3], level)
+                                          : BUSTER_WF_FX_RUN(batch, fx->log, fx->cc, "-c", "--tile-target", targets[t], src[0], src[1], src[2], src[3], level);
         wf_fx_need(fx, rc, what);
-        for (uint32_t u = 0u; u < 3u; u += 1u)
+        for (uint32_t u = 0u; u < 4u; u += 1u)
         {
             char alone[BUSTER_WF_FX_PATH];
             wf_fx_out(fx, path, "batch/pb_%u.o", u);
@@ -748,17 +748,18 @@ static void wf_fx_pragma_batch(WfFx* fx, const char* level)
     }
 }
 
-// weak.c and visibility.c: #pragma weak, _Pragma("weak ..."), #pragma GCC visibility push/pop (hidden, protected, internal,
-// default; nested) before declarations and definitions give clang's symbols (binding, visibility, defined or not), and
-// the program linked with each wavefront object prints clang's value. visibility_negative.c checks that malformed or
-// unknown visibility pragmas are ignored as clang ignores them, leaving the stack and symbols unchanged, in #pragma and
-// _Pragma forms. body.c has its pragmas in function bodies (#6124, #6139). With a LEVEL for the optimizer visibility.c is left
-// out: the optimizer gives an undefined function that is redeclared hidden after its use gcc's visibility, not clang's.
+// weak.c, visibility.c and visibility_block.c: #pragma weak, _Pragma("weak ..."), #pragma GCC visibility push/pop
+// (hidden, protected, internal, default; nested) before declarations, definitions and block-scope externs (#6378) give
+// clang's symbols (binding, visibility, defined or not), and the program linked with each wavefront object prints
+// clang's value. visibility_negative.c checks that malformed or unknown visibility pragmas are ignored as clang ignores
+// them, leaving the stack and symbols unchanged, in #pragma and _Pragma forms. body.c has its pragmas in function
+// bodies (#6124, #6139). With a LEVEL for the optimizer visibility.c is left out: the optimizer gives an undefined
+// function that is redeclared hidden after its use gcc's visibility, not clang's.
 static void wf_fx_pragma(WfFx* fx, const char* level)
 {
     const bool optimized = level[0] != '\0';
-    const char* const units[4] = { "weak", "body", "visibility_negative", "visibility" };
-    const uint32_t unit_count = optimized ? 3u : 4u;
+    const char* const units[5] = { "weak", "body", "visibility_negative", "visibility_block", "visibility" };
+    const uint32_t unit_count = optimized ? 4u : 5u;
     wf_fx_program_control(fx);
     char clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, clang_o, "clang.o");
@@ -785,7 +786,7 @@ static void wf_fx_pragma(WfFx* fx, const char* level)
     static const char* const words[2] = { "pragma", "_Pragma" };
     const uint32_t refused = BUSTER_WF_FX_COUNT(wf_fx_pragma_refused);
     wf_fx_refused(fx, level, wf_fx_pragma_refused, refused, words, 2u);
-    printf("pragma fixtures: %u failures (weak.c, body.c%s and visibility_negative.c against clang, a batch at 5 tile targets, %u refused units)\n", fx->bad, optimized ? "" : ", visibility.c", refused);
+    printf("pragma fixtures: %u failures (weak.c, body.c, visibility_block.c%s and visibility_negative.c against clang, a batch at 5 tile targets, %u refused units)\n", fx->bad, optimized ? "" : ", visibility.c", refused);
 }
 
 // ---------------------------------------------------------------------------
@@ -2783,11 +2784,24 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 4u,
         .units = { "m1.c", "m2.c", "m3.c", "m4.c" },
     },
+    // A word that isn't a macro and has a kind of its own keeps it for the next unit where one before defined it as a macro.
+    {
+        .name = "words",
+        .unit_count = 4u,
+        .units = { "w1.c", "w2.c", "w3.c", "w4.c" },
+    },
     // A header macro's long-double literal keeps its source spelling in a batch (#5448, #5611): stringizing an ordinary header
     // macro written as 1.2500L must keep 1.2500L, not reformat the value.
     {
         .name = "ldstr",
         .object_text = "1.2500L",
+        .unit_count = 4u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
+    // Strings to which a header's macro gives a prefix: the recording's copy of their text has it too.
+    {
+        .name = "wide",
+        .object_text = "L\"abc\"",
         .unit_count = 4u,
         .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
     },

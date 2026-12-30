@@ -268,6 +268,85 @@ static bool wf_test_name_masks(void)
     return ok;
 }
 
+// The baked tables find every predefined name by its hash, and those of the words give each the entry that the tables of names would: a stale
+// predefs.h fails here. A name that differs from a predefined one in its last byte is none.
+static bool wf_test_baked_names(void)
+{
+    bool ok = true;
+#ifndef BUSTER_WF_NO_BAKED_PREDEFS
+    for (uint32_t id = 1u; id <= BUSTER_WF_BAKED_IDENT_COUNT && ok; id += 1u)
+    {
+        uint8_t name[96] __attribute__((aligned(64))) = { 0 };
+        const uint32_t len = wf_baked_ident_str_len[id];
+        ok = len != 0u && len <= 56u;
+        for (uint32_t other = 0u; other < 2u && ok; other += 1u)
+        {
+            memcpy(name, wf_baked_str_pool + wf_baked_ident_str_off[id], len);
+            name[len - 1u] = (uint8_t)(name[len - 1u] + (other != 0u ? 128u : 0u));
+            const uint32_t hash = len <= 24u ? wf_hash_24_u32(name, len) : wf_hash_long(name, len);
+            const bool macro = ((wf_baked_is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+            const bool slow = macro || id == BUSTER_WF_ASM_KW_ID || id == BUSTER_WF_TYPEOF_KW_ID;
+            const uint64_t entry = (uint64_t)id | (uint64_t)(wf_ident_kinds[0][id] + WF_TOK_IDENT) << 32;
+            uint64_t found = other != 0u || (len > 8u && macro) ? 0u : entry | (len <= 8u && slow ? UINT64_C(1) << 63 : 0u);
+            const uint64_t want = found;
+            if (len <= 8u)
+            {
+                const uint64_t key = wf_load_key8_src(name, len);
+                found = wf_baked_short((key * BUSTER_WF_BAKED_SHORT_FACTOR) >> 56, key);
+            }
+            else if (len <= 24u)
+            {
+                found = wf_baked_medium((hash * (uint32_t)BUSTER_WF_BAKED_MEDIUM_FACTOR) >> 24, wf_load_key24_src(name, len));
+            }
+            ok = (len > 24u || found == want) && (other != 0u || wf_baked_candidate(hash) == id);
+        }
+        if (!ok)
+        {
+            printf("wf_test_baked_names: predefined identifier %u, '%.*s', is not found as it should be\n", id, (int)len, wf_baked_str_pool + wf_baked_ident_str_off[id]);
+        }
+    }
+#endif
+    return ok;
+}
+
+// The list of the short names' sets in use has them all, or says that it is full (2049), whichever way the names come: the reset of a batch
+// clears no other sets, and a name that stays in one would come back in a later file as another. SLOW is how many of eight names go the slow way.
+static bool wf_test_noted_name_sets(void)
+{
+    bool ok = true;
+    for (uint32_t slow = 0u; slow <= 8u && ok; slow += 1u)
+    {
+        ok = wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH);
+        if (ok)
+        {
+            for (uint32_t i = 0u; i < 9000u && ok; i += 1u)
+            {
+                char name[16];
+                const uint32_t len = (uint32_t)snprintf(name, sizeof(name), "s%u", i);
+                const uint64_t key = wf_load_key8_src((const uint8_t*)name, len);
+                const uint32_t hash = wf_t1s_hash8(key);
+                (void)((i & 7u) < slow ? wf_t1s_intern_8_slow_cold(&eng, len, key, hash) : wf_t1s_intern_8_cold(&eng, len, key, hash));
+                if (eng.t1s_dirty_count <= 2048u)
+                {
+                    const uint32_t set = (hash >> (32u - eng.t1s_shift)) & eng.t1s_mask;
+                    bool noted = false;
+                    for (uint32_t at = 0u; at < eng.t1s_dirty_count && !noted; at += 1u)
+                    {
+                        noted = eng.t1s_dirty_sets[at] == set;
+                    }
+                    ok = noted;
+                }
+            }
+            if (!ok)
+            {
+                printf("wf_test_noted_name_sets: a set in use isn't among the %u in the list, with %u of 8 names the slow way\n", eng.t1s_dirty_count, slow);
+            }
+            wf_engine_destroy(&eng);
+        }
+    }
+    return ok;
+}
+
 // Verify that the #line cache keeps its logical line wide and unclamped, so forward saturation followed by a
 // backward lookup gives the same answer as a fresh lookup, and that saved include-point state restores the wide
 // anchor (#5527).
@@ -424,37 +503,38 @@ static bool wf_test_medium_emit(char* dst, uint64_t cap, uint64_t* pos, const ch
     return ok;
 }
 
-// MEDIUM_UNIT compact tables start in the shared vfs_slab THP; this forces every compact table past its initial cap
-// so each wf_grow_*_cold path runs (under wf_gates' ASan+UBSan sweep too) and still compiles to an object (#5349).
+// The tables of a unit compiled alone start with little room (tables.c). This source needs more of each table in `grows`, whatever
+// they start with, so that all of them move while the unit is compiled (under wf_gates' ASan+UBSan sweep too), and it still compiles to
+// an object (#5349).
 static bool wf_test_medium_compact_growth(void)
 {
     bool ok = false;
     if (wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        const bool init_ok = eng.ident_cap == 4096u && eng.macro_cap == 2048u && eng.reloc_cap == 1024u &&
-                             eng.patch_cap == 1024u && eng.sym_cap == 512u && eng.fn_sig_cap == 256u &&
-                             eng.lazy_proto_cap == 512u && eng.struct_cap == 256u && eng.struct_field_cap == 512u &&
-                             eng.pp_tok_cap == 4096u && eng.lazy_tok_cap == 4096u && eng.str_pool_cap == 32768u &&
-                             eng.l2_mask == 511u && eng.memb_mask == 1023u && eng.label_off_cap == 4096u &&
-                             eng.t1l_mask == 511u && eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
+        uint32_t first[WF_TABLE_KEPT];
+        for (uint32_t i = 0u; i < WF_TABLE_KEPT; i += 1u)
+        {
+            first[i] = *wf_table_field(&eng, wf_tables[i].cap);
+        }
+        const bool init_ok = eng.vfs_floor > 0u && eng.vfs_floor <= BUSTER_WF_HUGE_PAGE;
         char* const dst = (char*)eng.src_arena;
         const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
         uint64_t pos = 0u;
         bool gen_ok = init_ok;
-        // 300 structs with 3 fields each: struct_cap 256 and struct_field_cap 512.
+        // 300 structs with 3 fields each.
         for (uint32_t i = 0u; gen_ok && i < 300u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos,
                                          "struct S%u { int a%u; int b%u; int c%u; }; struct S%u sv%u;\n",
                                          i, i, i, i, i, i);
         }
-        // 2200 function-like macros, expanded later: macro_cap 2048 and pp_tok_cap 4096 (plus >4096 identifiers).
-        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
+        // Function-like macros, expanded later, each with a name for its parameter.
+        for (uint32_t i = 0u; gen_ok && i < 4000u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "#define FM%u(P%u) (P%u + %u + 1 + 2 + 3)\n",
                                          i, i, i, i);
         }
-        // 36 long asm labels append >32 KiB to str_pool: str_pool_cap 32768.
+        // 36 long asm labels, more than 32 KiB of str_pool.
         char label[1024];
         for (uint32_t i = 0u; gen_ok && i < 36u; i += 1u)
         {
@@ -468,20 +548,25 @@ static bool wf_test_medium_compact_growth(void)
             label[n + 900] = '\0';
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "int ar%u(int) __asm__(\"%s\");\n", i, label);
         }
-        // 600 ten-parameter prototypes: lazy_proto_cap 512 and lazy_tok_cap 4096.
+        // Prototypes with ten parameters.
         const char* const params = "int p0, int p1, int p2, int p3, int p4, int p5, int p6, int p7, int p8, int p9";
-        for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
+        for (uint32_t i = 0u; gen_ok && i < 1000u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "int proto%u(%s);\n", i, params);
         }
-        // 600 double functions with 2 branches each: fn_sig_cap 256 and >1024 branch patches in one tile.
+        // 600 double functions with 2 branches each.
         for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos,
                                          "double pf%u(double x) { if (x > %u.0) { x += 1.0; } if (x < 0.0) { x -= 1.0; } return x; }\n",
                                          i, i);
         }
-        // 1300 globals and uses: sym_cap 512 and reloc_cap 1024.
+        // Types of arrays, of functions without prototype and with one, each of which goes into the one table by another way.
+        for (uint32_t i = 0u; gen_ok && i < 600u; i += 1u)
+        {
+            gen_ok = wf_test_medium_emit(dst, cap, &pos, "extern int ty%u[%u]; extern struct S%u (*fy%u)(), *(*fz%u)(int(*)[%u]);\n", i, i + 1u, i % 300u, i, i, i + 1u);
+        }
+        // 1300 globals and uses.
         for (uint32_t i = 0u; gen_ok && i < 1300u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "int gv%u = %u;\n", i, i);
@@ -506,7 +591,7 @@ static bool wf_test_medium_compact_growth(void)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "; }\nint use_macros(void) { return ");
         }
-        for (uint32_t i = 0u; gen_ok && i < 2200u; i += 1u)
+        for (uint32_t i = 0u; gen_ok && i < 4000u; i += 1u)
         {
             gen_ok = wf_test_medium_emit(dst, cap, &pos, "%sFM%u(1)", i == 0u ? "" : "+", i);
         }
@@ -531,27 +616,38 @@ static bool wf_test_medium_compact_growth(void)
             eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
             wf_init_src_frame_0(&eng, "<medium_grow>", pos);
             const bool compiled = wf_compile_memory(&eng, false);
-            const bool grew = eng.ident_cap > 4096u && eng.macro_cap > 2048u && eng.reloc_cap > 1024u &&
-                              eng.patch_cap > 1024u && eng.sym_cap > 512u && eng.fn_sig_cap > 256u &&
-                              eng.lazy_proto_cap > 512u && eng.struct_cap > 256u && eng.struct_field_cap > 512u &&
-                              eng.pp_tok_cap > 4096u && eng.lazy_tok_cap > 4096u && eng.str_pool_cap > 32768u;
-            if (compiled && grew && eng.elf_out_size > 0u)
+            static const struct
             {
-                printf("wf_test_medium_compact_growth: ident=%u macro=%u reloc=%u patch=%u sym=%u fn_sig=%u lazy_proto=%u struct=%u field=%u pp_tok=%u lazy_tok=%u str_pool=%u\n",
-                       eng.ident_cap, eng.macro_cap, eng.reloc_cap, eng.patch_cap, eng.sym_cap, eng.fn_sig_cap,
-                       eng.lazy_proto_cap, eng.struct_cap, eng.struct_field_cap, eng.pp_tok_cap, eng.lazy_tok_cap,
-                       eng.str_pool_cap);
-                ok = true;
+                WfTableId table;
+                const char* name;
+            } grows[] = {
+                { WF_TABLE_IDENT, "ident" },
+                { WF_TABLE_MACRO, "macro" },
+                { WF_TABLE_RELOC, "reloc" },
+                { WF_TABLE_PATCH, "patch" },
+                { WF_TABLE_SYM, "sym" },
+                { WF_TABLE_FN_SIG, "fn_sig" },
+                { WF_TABLE_LAZY_PROTO, "lazy_proto" },
+                { WF_TABLE_STRUCT, "struct" },
+                { WF_TABLE_STRUCT_FIELD, "field" },
+                { WF_TABLE_ARRAY, "array" },
+                { WF_TABLE_PP_TOK, "pp_tok" },
+                { WF_TABLE_LAZY_TOK, "lazy_tok" },
+                { WF_TABLE_STR_POOL, "str_pool" },
+            };
+            ok = compiled && eng.elf_out_size > 0u;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: medium compact growth compile=%d elf=%u reason=%s\n", (int)compiled, eng.elf_out_size,
+                        eng.fail_reason != NULL ? eng.fail_reason : "none");
             }
-            else
+            for (uint32_t i = 0u; i < sizeof(grows) / sizeof(grows[0]); i += 1u)
             {
-                fprintf(stderr,
-                        "FAIL: medium compact growth compile=%d grew=%d elf=%u reason=%s caps ident=%u macro=%u reloc=%u patch=%u sym=%u fn_sig=%u lazy_proto=%u struct=%u field=%u pp_tok=%u lazy_tok=%u str_pool=%u\n",
-                        (int)compiled, (int)grew, eng.elf_out_size,
-                        eng.fail_reason != NULL ? eng.fail_reason : "none",
-                        eng.ident_cap, eng.macro_cap, eng.reloc_cap, eng.patch_cap, eng.sym_cap, eng.fn_sig_cap,
-                        eng.lazy_proto_cap, eng.struct_cap, eng.struct_field_cap, eng.pp_tok_cap, eng.lazy_tok_cap,
-                        eng.str_pool_cap);
+                const uint32_t now = *wf_table_field(&eng, wf_tables[grows[i].table].cap);
+                const bool grew = now > first[grows[i].table];
+                fprintf(grew ? stdout : stderr, "%s: %s from %u to %u\n", grew ? "wf_test_medium_compact_growth" : "FAIL: medium compact growth",
+                        grows[i].name, first[grows[i].table], now);
+                ok = ok && grew;
             }
         }
         else
@@ -562,6 +658,14 @@ static bool wf_test_medium_compact_growth(void)
         wf_engine_destroy(&eng);
     }
     return ok;
+}
+
+// No table of the engine can grow from here on.
+static void wf_test_no_more_memory(void)
+{
+    eng.grow_in_front = false;
+    eng.use_dense_huge = false;
+    eng.slab.used = eng.slab.size;
 }
 
 static bool wf_test_dense_front_alloc_failures(void)
@@ -575,18 +679,18 @@ static bool wf_test_dense_front_alloc_failures(void)
     //    eh_pending, and wf_write_elf_file must refuse to create an object file.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
         const uint32_t hi_lbl = eng.label_off_cap;
         wf_eh_note_pending_cold(&eng, hi_lbl, 0u, 0u, 0u);
         step_ok = step_ok && !eng.failed && eng.eh_pending_count == 1u;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        wf_test_no_more_memory();
         eng.label_count = hi_lbl + 1u;
         wf_mop_put(&eng, 0u, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)hi_lbl));
         eng.mop_count = 1u;
         eng.patches[0] = (WfBranchPatch){ .text_off = 0u, .label_id = hi_lbl };
         eng.patch_count = 1u;
-        eng.fn_fixups[0] = (WfFnSymFixup){ .sym_idx = 0u, .start_lbl = 0u, .end_lbl = hi_lbl };
+        *wf_fn_fixup(&eng, 0u) = (WfFnSymFixup){ .sym_idx = 0u, .start_lbl = 0u, .end_lbl = hi_lbl };
         eng.fn_fixup_count = 1u;
         eng.label_data_fixups[0] = (WfLabelDataFixup){
             .add = 0,
@@ -606,7 +710,7 @@ static bool wf_test_dense_front_alloc_failures(void)
         struct stat st;
         const bool obj_exists = stat(obj_path, &st) == 0;
         (void)unlink(obj_path);
-        step_ok = step_ok && eng.failed && eng.label_off_cap == 4096u && eng.patch_count == 0u &&
+        step_ok = step_ok && eng.failed && eng.label_off_cap == labels && eng.patch_count == 0u &&
                   eng.fn_fixup_count == 0u && eng.label_data_fixup_count == 0u && eng.eh_pending_count == 0u &&
                   eng.label_count == 0u && eng.raw_reloc_count == 0u && !wrote_obj && !obj_exists;
         if (!step_ok)
@@ -626,9 +730,9 @@ static bool wf_test_dense_front_alloc_failures(void)
     // 2. Direct wf_encode_flush_sib_cold label_off growth failure must set eng.failed without OOB indexing.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
+        wf_test_no_more_memory();
         const uint32_t hi_lbl = eng.label_off_cap;
         memset(eng.mops, 0, 16u * sizeof(uint64_t));
         wf_mop_put(&eng, 0u, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)hi_lbl));
@@ -636,7 +740,7 @@ static bool wf_test_dense_front_alloc_failures(void)
         uint32_t rc = 0u;
         const uint32_t end_pos = wf_encode_flush_sib_cold(
             &eng, 0u, 0u, 0u, 0u, _mm512_setzero_si512(), _mm512_setzero_si512(), _mm_setzero_si128(), &pc, &rc);
-        step_ok = step_ok && eng.failed && eng.label_off_cap == 4096u && end_pos == 0u && pc == 0u && rc == 0u;
+        step_ok = step_ok && eng.failed && eng.label_off_cap == labels && end_pos == 0u && pc == 0u && rc == 0u;
         if (!step_ok)
         {
             fprintf(stderr, "FAIL: dense front sib label_off growth failure path (failed=%d cap=%u pos=%u pc=%u rc=%u)\n",
@@ -653,19 +757,19 @@ static bool wf_test_dense_front_alloc_failures(void)
     // 3. Exhaust slab before wf_emit_raw_reloc_cold AND direct wf_drain_raw_relocs_cold with compact label_off.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
+        wf_test_no_more_memory();
         static const uint8_t raw4[4] = { 0x90u, 0x90u, 0x90u, 0x90u };
         wf_emit_raw_reloc_cold(&eng, raw4, 4u, 0u, 1u, 0, R_X86_64_PC32);
-        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.label_off_cap == 4096u;
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.label_off_cap == labels;
         wf_flush_and_patch_tile(&eng);
         step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u;
         eng.failed = false;
         eng.fail_reason = NULL;
         eng.raw_reloc_count = 1u;
         wf_drain_raw_relocs_cold(&eng);
-        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.tls_reloc_count == 0u && eng.label_off_cap == 4096u;
+        step_ok = step_ok && eng.failed && eng.raw_reloc_count == 0u && eng.tls_reloc_count == 0u && eng.label_off_cap == labels;
         if (!step_ok)
         {
             fprintf(stderr, "FAIL: dense front raw_reloc label_off growth failure path (failed=%d rc=%u trc=%u cap=%u)\n",
@@ -682,7 +786,8 @@ static bool wf_test_dense_front_alloc_failures(void)
     // 4. Direct wf_label_data_resolve_cold and wf_encode_resolve_eh_pending_cold must reject out-of-range label IDs.
     if (ok && wf_engine_init_ex(&eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_MEDIUM_UNIT))
     {
-        bool step_ok = eng.label_off_cap == 4096u;
+        const uint32_t labels = eng.label_off_cap;
+        bool step_ok = labels != 0u && labels < BUSTER_WF_LABEL_OFF_CAP;
         eng.label_data_fixups[0] = (WfLabelDataFixup){
             .add = 0,
             .data_off = 0u,
@@ -719,8 +824,7 @@ static bool wf_test_dense_front_alloc_failures(void)
     {
         bool step_ok = eng.dep == NULL;
         eng.dep_track = true;
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        wf_test_no_more_memory();
         static const char tiny_src[] = "int dep_fail_fn(void) { return 7; }\n";
         const uint64_t slen = sizeof(tiny_src) - 1u;
         memcpy(eng.src_arena, tiny_src, slen);
@@ -787,8 +891,7 @@ static bool wf_test_dense_front_alloc_failures(void)
                     .parent = -1,
                 };
                 eng.dep_track = true;
-                eng.use_dense_huge = false;
-                eng.slab.used = eng.slab.size;
+                wf_test_no_more_memory();
 
                 wf_dep_note_cold(&eng, "missing_dep.h", 13u, false, -1);
                 const bool note_failed = eng.failed && eng.dep == NULL && eng.dep_extra_count == 0u;
@@ -842,21 +945,25 @@ static bool wf_test_dense_front_alloc_failures(void)
                        pool->var_dep_file_count == NULL && pool->dep_files == NULL;
         if (step_ok)
         {
+            // The place in front of the rows of identifiers is full, so that each array goes behind them.
             const uint64_t orig_used = pool->arena_used;
+            const uint64_t orig_behind = pool->behind_used;
             const uint64_t one_arr = ((uint64_t)BUSTER_WF_HR_MAX_VARS * sizeof(uint32_t) + 63u) & ~UINT64_C(63);
             const uint64_t tight_0 = (pool->arena_cap - 64u) & ~UINT64_C(63);
             const uint64_t tight_1 = (pool->arena_cap - one_arr - 128u) & ~UINT64_C(63);
-            const uint64_t tight_2 = (pool->arena_cap - one_arr * 2u - 128u) & ~UINT64_C(63);
+            const uint64_t tight_2 = (pool->arena_cap - one_arr * 2u) & ~UINT64_C(63); // the files start with room for one
             const uint64_t cut_pts[3] = { tight_0, tight_1, tight_2 };
             for (uint32_t ci = 0u; ci < 3u && step_ok; ci += 1u)
             {
-                pool->arena_used = cut_pts[ci];
+                pool->arena_used = pool->rows_at;
+                pool->behind_used = cut_pts[ci];
                 const bool partial = wf_hr_ensure_dep_files_cold(pool, 1u);
                 step_ok = !partial && pool->var_dep_file_start == NULL && pool->var_dep_file_count == NULL &&
-                          pool->dep_files == NULL && pool->dep_file_cap == 0u && pool->arena_used == cut_pts[ci];
+                          pool->dep_files == NULL && pool->dep_file_cap == 0u && pool->arena_used == pool->rows_at && pool->behind_used == cut_pts[ci];
             }
 
             pool->arena_used = orig_used;
+            pool->behind_used = orig_behind;
             const bool full = wf_hr_ensure_dep_files_cold(pool, 1u);
             step_ok = step_ok && full && pool->var_dep_file_start != NULL && pool->var_dep_file_count != NULL &&
                       pool->dep_files != NULL && pool->dep_file_cap >= 1u;
@@ -867,12 +974,15 @@ static bool wf_test_dense_front_alloc_failures(void)
                 pool->dep_files[0] = (WfDepExtra){ .path_off = 0x1234u, .path_len = 7u, .sys = 1u, .local = 0u, .parent = -1 };
                 pool->dep_file_used = 1u;
                 const uint64_t after_init = pool->arena_used;
-                const uint64_t tight_grow = (pool->arena_cap - 64u) & ~UINT64_C(63);
-                pool->arena_used = tight_grow;
+                const uint64_t after_init_behind = pool->behind_used;
+                const uint64_t tight_grow = pool->arena_cap;
+                pool->arena_used = pool->rows_at;
+                pool->behind_used = tight_grow;
                 const bool p3 = wf_hr_ensure_dep_files_cold(pool, old_cap + 1u);
                 step_ok = !p3 && pool->dep_files == old_df && pool->dep_file_cap == old_cap &&
-                          pool->arena_used == tight_grow && pool->dep_files[0].path_off == 0x1234u;
+                          pool->arena_used == pool->rows_at && pool->behind_used == tight_grow && pool->dep_files[0].path_off == 0x1234u;
                 pool->arena_used = after_init;
+                pool->behind_used = after_init_behind;
                 const bool grown = wf_hr_ensure_dep_files_cold(pool, old_cap + 1u);
                 step_ok = step_ok && grown && pool->dep_file_cap > old_cap && pool->dep_files[0].path_off == 0x1234u;
             }
@@ -900,24 +1010,27 @@ static bool wf_test_dense_front_alloc_failures(void)
             uint32_t* const old_d = pool->tok_data;
             const uint32_t old_cap = pool->tok_cap;
             const uint64_t orig_used = pool->arena_used;
+            const uint64_t orig_behind = pool->behind_used;
             pool->tok_kind[0] = 0x5au;
             pool->tok_data[0] = 0x11223344u;
             pool->used.tok = 1u;
             const uint64_t ncap = (uint64_t)old_cap * 2u;
             const uint64_t nk_sz = (ncap * sizeof(uint8_t) + 63u) & ~UINT64_C(63);
             const uint64_t cut_pts[2] = {
-                (pool->arena_cap - 64u) & ~UINT64_C(63),
-                (pool->arena_cap - nk_sz - 128u) & ~UINT64_C(63),
+                pool->arena_cap,
+                (pool->arena_cap - nk_sz) & ~UINT64_C(63),
             };
             for (uint32_t ci = 0u; ci < 2u && step_ok; ci += 1u)
             {
-                pool->arena_used = cut_pts[ci];
+                pool->arena_used = pool->rows_at;
+                pool->behind_used = cut_pts[ci];
                 const bool partial = wf_hr_grow_toks_cold(pool, old_cap + 1u);
                 step_ok = !partial && pool->tok_kind == old_k && pool->tok_data == old_d &&
-                          pool->tok_cap == old_cap && pool->arena_used == cut_pts[ci] &&
+                          pool->tok_cap == old_cap && pool->arena_used == pool->rows_at && pool->behind_used == cut_pts[ci] &&
                           pool->tok_kind[0] == 0x5au && pool->tok_data[0] == 0x11223344u;
             }
             pool->arena_used = orig_used;
+            pool->behind_used = orig_behind;
             const bool full = wf_hr_grow_toks_cold(pool, old_cap + 1u);
             step_ok = step_ok && full && pool->tok_cap == (uint32_t)ncap && pool->tok_kind[0] == 0x5au &&
                       pool->tok_data[0] == 0x11223344u;
@@ -944,15 +1057,17 @@ static bool wf_test_dense_front_alloc_failures(void)
             WfBatchDep* const old_exact = pool->exact;
             const uint32_t old_cap = pool->exact_cap;
             const uint64_t orig_used = pool->arena_used;
+            const uint64_t orig_behind = pool->behind_used;
             pool->exact[0] = (WfBatchDep){ .dh = UINT64_C(0x13579bdf2468ace0), .id = 77u };
             pool->used.exact = 1u;
-            const uint64_t tight = (pool->arena_cap - 64u) & ~UINT64_C(63);
-            pool->arena_used = tight;
+            pool->arena_used = pool->rows_at;
+            pool->behind_used = pool->arena_cap;
             const bool fail_grow = wf_hr_grow_arr_cold(
                 pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
             step_ok = !fail_grow && pool->exact == old_exact && pool->exact_cap == old_cap &&
-                      pool->arena_used == tight && pool->exact[0].id == 77u;
+                      pool->arena_used == pool->rows_at && pool->behind_used == pool->arena_cap && pool->exact[0].id == 77u;
             pool->arena_used = orig_used;
+            pool->behind_used = orig_behind;
             const bool ok_grow = wf_hr_grow_arr_cold(
                 pool, (void**)&pool->exact, &pool->exact_cap, pool->used.exact, old_cap + 1u, BUSTER_WF_HR_MAX_NEEDS, sizeof(WfBatchDep));
             step_ok = step_ok && ok_grow && pool->exact_cap == old_cap * 2u &&
@@ -1403,8 +1518,7 @@ static bool wf_test_atomic_members(void)
     if (again)
     {
         // No room for a larger table: the last numbers are taken, and then the compile fails and 0 stands for nothing.
-        eng.use_dense_huge = false;
-        eng.slab.used = eng.slab.size;
+        wf_test_no_more_memory();
         const uint32_t room = eng.struct_cap - 1u - eng.struct_count;
         uint32_t made = 0u;
         uint32_t word = 0u;
@@ -2043,6 +2157,78 @@ static uint32_t wf_test_find_ident_by_name(const WfEngine* e, const char* name)
     return found;
 }
 
+// #6592: a struct with more members than eng->members has places to start with, each named by a designator, in order and backwards. The members'
+// list is read once, to give them places, and not for each name. Some members are in anonymous structs, and some are volatile.
+static bool wf_test_member_work(void)
+{
+    enum
+    {
+        MEMBERS = 40000,
+    };
+    const uint32_t start = BUSTER_WF_MEMB_START_SETS * 4u;
+    bool ok = MEMBERS > start && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < 4u && ok; u += 1u)
+    {
+        const bool backwards = (u & 1u) != 0u;
+        const bool automatic = u >= 2u;
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(dst, cap, &pos, "struct R {\n");
+        for (uint32_t i = 0u; i < MEMBERS && ok; i += 1u)
+        {
+            const uint32_t place = i % 16u;
+            ok = wf_test_medium_emit(dst, cap, &pos, "%sint f%u;%s\n", place == 3u ? "struct { volatile " : "", i, place == 5u ? " };" : "");
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, &pos, "};\n%sstruct R r = {\n", automatic ? "void take(struct R*);\nvoid give(void) { " : "");
+        for (uint32_t i = 0u; i < MEMBERS && ok; i += 1u)
+        {
+            const uint32_t member = backwards ? MEMBERS - 1u - i : i;
+            ok = wf_test_medium_emit(dst, cap, &pos, ".f%u = %u,\n", member, member * 3u + 1u);
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, &pos, "};%s\n", automatic ? " take(&r); }" : "");
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<member_work>", pos);
+        ok = ok && wf_compile_memory(&eng, false);
+        // Once for all of them, and four times at most before that for the first few.
+        ok = ok && census.member_steps >= MEMBERS && census.member_steps <= MEMBERS + 16u && eng.memb_used > start;
+        for (uint32_t i = 0u; i < MEMBERS && ok && !automatic; i += 1u)
+        {
+            uint32_t value = 0u;
+            memcpy(&value, eng.data_sec + i * 4u, sizeof(value));
+            ok = value == i * 3u + 1u;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: member work unit %u (%s), %llu members of lists read, %u in the table\n", u, eng.fail_reason != NULL ? eng.fail_reason : "compiled",
+                    (unsigned long long)census.member_steps, eng.memb_used);
+        }
+        eng.census = NULL;
+        wf_census_release_cold(&census);
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_member_work: PASS (a list of members is read once, however many designators name them)\n");
+    }
+    return ok;
+}
+
 // #6584: incremental redeclaration cursor across deferred inlines — linear work, C17 6.2.7p4 visibility (#6154),
 // nested always_inline, nonmonotone emission, and final binding restoration on both success and failure exits.
 static bool wf_test_redeclared_work(void)
@@ -2447,7 +2633,18 @@ static bool wf_test_decl_phrase_parity(void)
         "static inline struct s* g6(struct s* a) { return a; } static inline struct s* g6b(struct s* a) { return a; }\n"
         "static inline int g7(int); static inline int g8(int a) { return a; }\n"
         "int f12(int a, int b, int c, int d, int e, int f, int g); typedef d6 d11; typedef d4 d12;\n"
-        "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n";
+        "int f1_again(int); int f1_again(int a) { return a; } int f1_again(int);\n"
+        // Definitions, those with `inline` behind other declarations too, and records with and without a tag.
+        "int h1(void) { return 1; } ta* h2(ta* a) { return a; } static int h3(const char* a, unsigned long b) { return (int)b + *a; }\n"
+        "int h4(int a, ...); int h4(int a, ...) { return a; } static int h5(int); static int h5(int a) { return a; } int h5b(int a) { return h5(a); }\n"
+        "inline int h6(int a) { return a; } extern inline int h7(int a) { return a; } static int h8(int); extern inline int h8(int a) { return a; }\n"
+        "inline int h9(int); int h9(int a) { return a + h3(\"a\", 1); } int h10(int); inline int h10(int a) { return a; } static void h11(void) {}\n"
+        "double h12(double a, float b) { return a + b; } int h13(char a, short b, int c, long d, int e, int f, int g, int h) { return a + h; }\n"
+        "const tb* h14(const tb* a, ta** b) { return a; } int h15(int a[3], int b(int)) { return b(a[0]); } int h16() { return 0; }\n"
+        "struct rec1 { int a; char* b; }; struct rec2; struct rec2 { struct rec1 a; ta* b; struct rec2* c; }; union rec3 { int a; float b; };\n"
+        "typedef struct rec4 rec4; struct rec4 { rec4* a; int b[3]; }; typedef struct { int a; } rec5; typedef struct rec6 { rec5 a; const tb* b; } rec6;\n"
+        "typedef union rec7 { long a; double b; } rec7; struct rec8 { unsigned a : 3; int : 0; int b; }; struct rec9 { struct { int a; }; int b, *c; } o10;\n"
+        "struct rec1 h17(struct rec1 a, rec7 b) { a.a += (int)b.a; return a; } rec5 h18(rec5* a) { return *a; } int h19(rec6* a) { return a->a.a + o10.a; }\n";
     static const uint32_t targets[] = { 0u, 16u, 37u, 80u };
     static WfTestNames ordinary;
     static WfTestNames by_phrase;
@@ -2691,7 +2888,7 @@ static bool wf_test_record_format(void)
 }
 #endif
 
-// A medium unit's compact 32 KiB str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
+// A medium unit's small str_pool must not enter pipe mode if promotion to the 8 MiB pipe pool fails; the
 // pipe path must refuse and leave the compact pool valid for the serial fallback (#5349 review).
 static bool wf_test_medium_pipe_promotion_guard(void)
 {
@@ -2708,7 +2905,7 @@ static bool wf_test_medium_pipe_promotion_guard(void)
         eng.pipe_active = false;
         const bool kept = eng.str_pool_cap == cap_before && (uintptr_t)eng.str_pool == pool_ptr &&
                           pool_ptr >= vbase && pool_ptr < vbase + BUSTER_WF_HUGE_PAGE;
-        if (!pipe_taken && !promoted && kept && cap_before == 32768u)
+        if (!pipe_taken && !promoted && kept)
         {
             printf("wf_test_medium_pipe_promotion_guard: refused, compact str_pool (%u B) kept, serial fallback\n",
                    eng.str_pool_cap);
@@ -3848,7 +4045,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -3899,7 +4096,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() ||
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() ||
                                                 !wf_test_type_work_run())
                                             {
                                                 result = 1;
@@ -4459,6 +4656,120 @@ static int wf_generate_sqlite_1x_corpus(const char* out_path, uint64_t target_by
     return result;
 }
 
+// The table by which wf_baked_candidate finds a predefined name without a collision. The low seven bits of a name's hash choose a factor,
+// and the top nine bits of the hash times that are its place, which has the identifier and seven more bits of the hash. The factors are
+// even, as only some callers set the hash's highest bit. The bucket with the most names chooses first. Returns whether all found a place.
+static bool wf_hash_baked_names_cold(const WfEngine* e, uint32_t factor[128], uint16_t row[512])
+{
+    static uint32_t hash[512];
+    uint8_t size[128] = { 0 };
+    bool ok = e->ident_count < 512u;
+    memset(factor, 0, 128u * sizeof(*factor));
+    memset(row, 0, 512u * sizeof(*row));
+    for (uint32_t id = 1u; ok && id <= e->ident_count; id += 1u)
+    {
+        const uint8_t* const p = e->str_pool + e->ident_str_off[id];
+        const uint32_t len = (uint32_t)e->ident_str_len[id];
+        hash[id] = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
+        size[hash[id] & 127u] += 1u;
+    }
+    for (uint32_t most = 255u; ok && most != 0u; most -= 1u)
+    {
+        for (uint32_t b = 0u; ok && b < 128u; b += 1u)
+        {
+            bool placed = size[b] != most;
+            for (uint32_t t = 1u; !placed && t < 100000u; t += 1u)
+            {
+                const uint32_t f = (t * 0x9e3779b1u) | 1u;
+                uint16_t trial[512];
+                memcpy(trial, row, sizeof(trial));
+                bool fits = true;
+                for (uint32_t id = 1u; fits && id <= e->ident_count; id += 1u)
+                {
+                    if ((hash[id] & 127u) == b)
+                    {
+                        const uint32_t place = (hash[id] * (f * 2u)) >> 23;
+                        fits = trial[place] == 0u;
+                        trial[place] = (uint16_t)(id | (((hash[id] >> 8) & 127u) << 9));
+                    }
+                }
+                if (fits)
+                {
+                    memcpy(row, trial, sizeof(trial));
+                    factor[b] = f * 2u;
+                    placed = true;
+                }
+            }
+            ok = placed;
+        }
+    }
+    return ok;
+}
+
+// Writes the tables by which a small process finds the predefined names that it meets for the first time (wf_baked_short_entry): those of at
+// most 8 bytes, or those of 9 to 24 that are no macros. A factor sends each to a byte of its own in the map, which has the number of its row,
+// and any other name to row 0 or to a row with another name. A row is the name and what its place in the table of names gets, with the
+// highest bit set for a macro and for the words that ISO C17 doesn't have. Returns whether a factor was found.
+static bool wf_dump_baked_words_cold(FILE* fp, const WfEngine* e, bool medium)
+{
+    static uint64_t row[513][4];
+    static uint64_t hash[513];
+    uint8_t map[256];
+    uint32_t rows = 1u;
+    memset(row, 0, sizeof(row));
+    for (uint32_t id = 1u; id <= e->ident_count; id += 1u)
+    {
+        const uint8_t* const p = e->str_pool + e->ident_str_off[id];
+        const uint32_t len = (uint32_t)e->ident_str_len[id];
+        const bool macro = ((e->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u;
+        if (medium ? len > 8u && len <= 24u && !macro : len <= 8u)
+        {
+            const uint64_t slow = !medium && (macro || id == BUSTER_WF_ASM_KW_ID || id == BUSTER_WF_TYPEOF_KW_ID) ? UINT64_C(1) << 63 : 0u;
+            memcpy(row[rows], p, len);
+            row[rows][3] = slow | (uint64_t)id | ((uint64_t)wf_kw_kind_for_eng(e, id) << 32);
+            hash[rows] = medium ? wf_hash_24_u32(p, len) : row[rows][0];
+            rows += 1u;
+        }
+    }
+    bool found = false;
+    uint64_t factor = 0u;
+    for (uint64_t t = 1u; !found && t < 40000000u; t += 1u)
+    {
+        factor = medium ? (uint32_t)((uint32_t)t * 0x9e3779b1u | 1u) * 2u : (t * UINT64_C(0xbf58476d1ce4e5b9)) | 1u;
+        memset(map, 0, sizeof(map));
+        found = rows <= 256u;
+        for (uint32_t i = 1u; found && i < rows; i += 1u)
+        {
+            const uint32_t place = medium ? ((uint32_t)hash[i] * (uint32_t)factor) >> 24 : (uint32_t)((hash[i] * factor) >> 56);
+            found = map[place] == 0u;
+            map[place] = (uint8_t)i;
+        }
+    }
+    const char* const name = medium ? "medium" : "short";
+    fprintf(fp, "#define BUSTER_WF_BAKED_%s_FACTOR UINT64_C(0x%016llx)\n", medium ? "MEDIUM" : "SHORT", (unsigned long long)factor);
+    fprintf(fp, "static const uint8_t wf_baked_%s_map[256] = {", name);
+    for (uint32_t i = 0u; i < 256u; i += 1u)
+    {
+        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", map[i]);
+    }
+    fprintf(fp, "\n};\n");
+    fprintf(fp, "static const uint64_t wf_baked_%s_entry[%u][%u] __attribute__((aligned(32))) = {\n", name, rows, medium ? 4u : 2u);
+    for (uint32_t i = 0u; i < rows; i += 1u)
+    {
+        fprintf(fp, "    {");
+        for (uint32_t w = 0u; w < 4u; w += 1u)
+        {
+            if (medium || w == 0u || w == 3u)
+            {
+                fprintf(fp, " UINT64_C(0x%016llx),", (unsigned long long)row[i][w]);
+            }
+        }
+        fprintf(fp, " },\n");
+    }
+    fprintf(fp, "};\n");
+    return found;
+}
+
 static int wf_dump_baked_predefs_cold(const char* out_path)
 {
     int result;
@@ -4557,27 +4868,23 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     fprintf(fp, "#define BUSTER_WF_BAKED_TIME_ID %uu\n", eng.time_ident_id);
                     fprintf(fp, "#define BUSTER_WF_BAKED_BASE_FILE_ID %uu\n\n", eng.base_file_ident_id);
 
-                    uint16_t id_ht[1024];
-                    memset(id_ht, 0, sizeof(id_ht));
-                    for (uint32_t id = 1u; id <= eng.ident_count; id += 1u)
+                    uint32_t id_factor[128];
+                    uint16_t id_ht[512];
+                    bool hashed = wf_hash_baked_names_cold(&eng, id_factor, id_ht);
+                    hashed = wf_dump_baked_words_cold(fp, &eng, false) && hashed;
+                    hashed = wf_dump_baked_words_cold(fp, &eng, true) && hashed;
+                    if (!hashed)
                     {
-                        const uint8_t* const p = eng.str_pool + eng.ident_str_off[id];
-                        const uint32_t len = (uint32_t)eng.ident_str_len[id];
-                        const uint32_t hlo = len <= 24u ? wf_hash_24_u32(p, len) : wf_hash_long(p, len);
-                        const uint32_t home = hlo & 1023u;
-                        uint32_t slot = home;
-                        while (id_ht[slot] != 0u)
-                        {
-                            slot = (slot + 1u) & 1023u;
-                        }
-                        id_ht[slot] = (uint16_t)id;
-                        // Each home carries the fingerprint of its first occupant.
-                        // A collision sets all tag bits so the full probe stays live.
-                        const uint32_t tag = slot == home ? ((hlo >> 10) & 127u) : 127u;
-                        id_ht[home] |= (uint16_t)(tag << 9);
+                        fprintf(stderr, "error: no perfect hash was found for the predefined names\n");
                     }
-                    fprintf(fp, "static const uint16_t wf_baked_id_ht[1024] = {");
-                    for (uint32_t i = 0u; i < 1024u; i += 1u)
+                    fprintf(fp, "static const uint32_t wf_baked_id_factor[128] = {");
+                    for (uint32_t i = 0u; i < 128u; i += 1u)
+                    {
+                        fprintf(fp, "%s0x%08xu,", (i & 7u) == 0u ? "\n    " : " ", id_factor[i]);
+                    }
+                    fprintf(fp, "\n};\n");
+                    fprintf(fp, "static const uint16_t wf_baked_id_ht[512] = {");
+                    for (uint32_t i = 0u; i < 512u; i += 1u)
                     {
                         fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", id_ht[i]);
                     }
@@ -4640,7 +4947,34 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                         fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)eng.macro_def_hash[i]);
                     }
                     fprintf(fp, "\n};\n");
-                    fprintf(fp, "static const uint32_t wf_baked_macro_of_ident[%u] = {", nid);
+                    // What wf_pp_sync_mac_fast_raw makes of each macro, by the macro's number and by its identifier's.
+                    memset(eng.mac_fast, 0, (size_t)nmac * sizeof(WfMacFast));
+                    memset(eng.mac_fast_id, 0, (size_t)nid * sizeof(WfMacFast));
+                    for (uint32_t m = 1u; m < nmac; m += 1u)
+                    {
+                        wf_pp_sync_mac_fast_raw(&eng, m, &eng.macros[m]);
+                    }
+                    const WfMacFast* const fast[2] = { eng.mac_fast, eng.mac_fast_id };
+                    static const char* const fast_names[2] = { "wf_baked_mac_fast", "wf_baked_mac_fast_id" };
+                    for (uint32_t t = 0u; t < 2u; t += 1u)
+                    {
+                        const uint32_t n = t == 0u ? nmac : nid;
+                        fprintf(fp, "static const uint64_t %s[%u] = {", fast_names[t], n);
+                        for (uint32_t i = 0u; i < n; i += 1u)
+                        {
+                            uint64_t word;
+                            memcpy(&word, fast[t] + i, sizeof(word));
+                            fprintf(fp, "%sUINT64_C(0x%016llx),", (i & 3u) == 0u ? "\n    " : " ", (unsigned long long)word);
+                        }
+                        fprintf(fp, "\n};\n");
+                    }
+                    fprintf(fp, "static const uint32_t wf_baked_macro_ident_id[%u] = {", nmac);
+                    for (uint32_t i = 0u; i < nmac; i += 1u)
+                    {
+                        fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", i == 0u ? 0u : eng.macros[i].ident_id);
+                    }
+                    fprintf(fp, "\n};\n");
+                    fprintf(fp, "static const uint16_t wf_baked_macro_of_ident[%u] = {", nid);
                     for (uint32_t i = 0u; i < nid; i += 1u)
                     {
                         fprintf(fp, "%s%uu,", (i & 15u) == 0u ? "\n    " : " ", eng.macro_of_ident[i]);
@@ -4751,7 +5085,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
                     printf("dumped baked predefs: idents=%u macros=%u t1=%u l2=%u bloom=%u str=%uB pp_tok=%u i64=%u f64=%u\n",
                            eng.ident_count, eng.macro_count, eng.t1_used, eng.l2_dirty_count, bl_cnt,
                            eng.str_pool_used, eng.pp_tok_used, eng.i64_count, eng.f64_count);
-                    result = 0;
+                    result = hashed ? 0 : 1;
                 }
             }
         }
@@ -6517,10 +6851,10 @@ int main(int argc, char** argv)
                                                             {
                                                                 no_write = true;
                                                             }
-                                                            else if (strcmp(a, "--no-trigraph-memory") == 0)
+                                                            else if (strcmp(a, "--no-text-memory") == 0)
                                                             {
 #if BUSTER_WF_ENABLE_TRACE
-                                                                wf_test_no_trigraph_memory = true;
+                                                                wf_test_no_text_memory = true;
 #endif
                                                             }
                                                             else if (strcmp(a, "--short-read") == 0 && i + 1 < argc)

@@ -304,10 +304,10 @@ static void cxx_push_command_text(WfEngine* eng)
         frame->virt_file_len = (uint32_t)sizeof(name) - 1u;
         frame->if_depth_base = eng->pp_if_depth;
         frame->hdr_idx = -1;
-        frame->cr_done = 1u;
+        frame->cr_end = BUSTER_WF_CR_DONE;
         eng->cur_src_start = start;
         eng->cur_src_end = start + length;
-        eng->cur_cr_done = true;
+        eng->cur_cr_end = BUSTER_WF_CR_DONE;
         eng->lex_pos = start;
     }
 }
@@ -490,7 +490,6 @@ static bool cxx_if_line_value(WfEngine* eng, const WfPpTok* toks, uint32_t n, in
 {
     WfIfx x;
     x.eng = eng;
-    x.line = eng->src;
     x.nhide = 0u;
     x.pbuf_used = 0u;
     x.pool_used = 0u;

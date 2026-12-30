@@ -1,2 +1,5 @@
 # A sample is data whose bytes count, its line ends too, so Git converts none of them on any system (docs/structure.md).
 /src/samples/** -text
+# Counts that a tool writes (docs/commands/wavefront-timing.md, "Code layout"): a review reads the tool.
+/src/buster/app/cc.layout -diff linguist-generated
+/src/buster/app/cc.order linguist-generated

@@ -235,7 +235,7 @@ Part of [the wavefront guide](wavefront.md).
   leaves such a function to `-O0`'s code.
 - `array_literal.c` ([#6192](https://github.com/buster14a/buster/issues/6192)): an array in a function takes a compound literal of its type, in
   GNU C. The literal's list makes the array itself (`wf_array_literal_init_cold`). Any other expression is an error. clang also refuses
-  a literal with side effects, which the engine evaluates once. `buster-opt` leaves these functions to `-O0`'s code.
+  a literal with side effects, which the engine evaluates once.
 - `array_static.c` ([#6388](https://github.com/buster14a/buster/issues/6388)): the same for static arrays, whose type gets the literal's
   size. An array with an earlier declaration keeps that one's size (`extern int s[4]; int s[] = { 1, 2 };`), and a `_Complex` element without
   braces is one value when the elements are counted.
@@ -286,7 +286,8 @@ Part of [the wavefront guide](wavefront.md).
     last member it is, and a value for it anywhere else is refused (`wf_init_open_member_cold`, `init_none.c`).
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
-  - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
+  - **`buster-opt`** reads automatic objects' lists with the same walk, which hands their values to its IR
+    ([how](../c-types-and-constants.md#one-walk-four-places)).
 - `init_places.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice C5): where values go, by one walk
   (`wf_init_next` in `compiler/lower_initializer.c`), for static and automatic objects, literals and arrays without a size.
   Forty structures inside one another, with all their braces or none ([#5607](https://github.com/buster14a/buster/issues/5607);
@@ -296,6 +297,11 @@ Part of [the wavefront guide](wavefront.md).
   ([#6913](https://github.com/buster14a/buster/issues/6913)); a structure without members, whose value `buster-opt` stored over the next member; rows behind
   a range of them ([#6918](https://github.com/buster14a/buster/issues/6918)); a vector's first value that is a whole one; `{ { 5 } }` for a bit-field; an array literal inside an
   object, whose address its first element may hold; and structures by names, members, elements, `*` and `&`.
+- `init_variables.c` ([#6202](https://github.com/buster14a/buster/issues/6202), slice O2): what the fixtures before it can't show, since they compare
+  bytes and `buster-opt` keeps an object in memory when something takes its address. Here nothing does, so scalars and small structures are
+  variables and vectors values. Members are given in and out of order, twice, by calls, and in a loop made by `goto`; lanes stand inside a structure
+  with and without braces. The last functions use `const` objects in static initializers and in `__builtin_constant_p`, and
+  `__builtin_types_compatible_p`, `__builtin_choose_expr`, `_Generic`, `offsetof` and `sizeof` in ordinary code.
 - `limits.c` ([#5607](https://github.com/buster14a/buster/issues/5607)): C17 5.2.4.1's limits. 127 parameters of ten types, among them
   structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a
   pointer, an old-style definition and `...`. The last digit of a parameter's number says its type, so a wrong value names its place. A
@@ -340,12 +346,14 @@ Part of [the wavefront guide](wavefront.md).
   - `redeclare.c`: 47 values of names that are declared more than once at file scope. `redeclare_main.c`, which clang builds, reads the
     arrays that a declaration with a size completes to their end.
   - `list_names.c`: 39 of tags and enumerators that a parameter list declares, in functions that are read at once, held back or expanded.
-  - `scopes.c`: 33 of blocks, statements, lists, statement expressions, expanded functions and parameters.
+  - `scopes.c`: 34 of blocks, statements, lists, statement expressions, expanded functions and parameters.
   - `block_linkage.c`: 14 of objects and functions that a block declares, and of their types inside the block and behind it.
   - `hidden_scopes.c`: 13 of a function's own names behind the first use of a declaration that is only read then.
   - `later_tags.c`: 14 of functions that name or complete a tag which the file declares behind them, and of tags that only a struct's unread
     body had named in front of them.
   - `read_again.c`: 27 of text that is read more than once and declares something: constants, operands, and the statements around them.
+  - `unread_operands.c`: 67 of operands that declare something in a part which nobody evaluates or needs for their type, or that are read more
+    than once.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
   `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
@@ -361,6 +369,9 @@ Part of [the wavefront guide](wavefront.md).
   `return v;` gave the address of a `long v`.
 - `function_step.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): steps over functions, which are of 1 byte, from a name, a pointer,
   a member, a `?:`, `+=`, `++` and a difference, and of 8 over a pointer to a function. It is linked with `-pie`, too.
+- `many_waiting.c`, `kept_sizes.c`: 63, 64, 65 and 81 functions that wait for a use, and lists of parameters that are read again. The
+  list of these functions, from 64 on, and the parameters' tokens may not lie where the evaluator of constants computes
+  (`wf_opt_shared_memory`: `buster-cc`, `buster-opt` at `-O0` to `-O2`, and the sanitizers' drivers, which fill that memory with garbage).
 - `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 133 values about members of structs and unions, one after the other
   with a `char` between them, plain ones and those with qualifiers, several stars, attributes or a tag's first mention: where
   each lies, its size, its alignment and its type.
@@ -469,12 +480,12 @@ Part of [the wavefront guide](wavefront.md).
   `ev_designators` prints the size and bytes of globals and sized locals with designators after elided values: a
   designator ends the frames brace elision opened inside the innermost brace (C17 6.7.9p17), and the values after a
   chained designator (`[2].width = 1, 2`) go on inside the member it chose.
-  `elide_refuse.c` holds nine forms that give a struct with no named member values without its braces (global, local,
-  static local, nested, an unnamed bit-field, a designator, an undeclared member type as in compiling the unity
-  fragment `assembler.c` alone, and packed runs, global and local); each must be refused within 10 s with clang's
-  `initializer for aggregate with no elements requires explicit braces`. Such a struct's frame took no token, and
-  the enclosing array opened it again without end; `wf_elided_frame_ok_cold` now refuses it where brace elision opens
-  a frame (`wf_init_elide_cold`). The `san` gate compiles `elide.c` under ASan+UBSan.
+  `elide_refuse.c` holds 13 forms that give values without braces to a struct with no named member, or to elements of
+  an array without a size that have only an array `[0]` (global, local, nested, an unnamed bit-field, a designator, a
+  literal, an undeclared member type as in the unity fragment `assembler.c` alone, packed runs). Each must be refused
+  within 10 s with clang's `initializer for aggregate with no elements requires explicit braces`. Such a frame took no
+  token, and the array around it opened it again without end; `wf_init_elide_cold` refuses it where brace elision
+  opens a frame. The `san` gate compiles `elide.c` under ASan+UBSan.
 - `cl_elide.c` ([#5421](https://github.com/buster14a/buster/issues/5421)): unsized array compound literals of
   aggregates under brace elision, in functions and at file scope: `sizeof` of the literal and the bytes of the
   literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared

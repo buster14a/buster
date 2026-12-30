@@ -233,6 +233,7 @@ struct WfVlUnit
 // exit status and global symbols with clang's and gcc's, LF and CRLF.
 // lazy_member.c exercises lazy per-struct eng->members population, <=4-field small-struct bypass, forced 4,096-slot
 // member_l1 evictions, designated initializers, anonymous flattening, and __attribute__((packed)) updates (#5487).
+// nested_room.c has a record inside another whose members fill their table up to four entries, before the outer one's others are added.
 // gnu_asm.c checks the GNU `asm` keyword and empty inline-asm barriers keep operand values and renames (#5588);
 // asm_ident.c is compiled as strict C17 to check that `asm` stays an ordinary identifier while __asm__ works (#5588).
 // Unsupported ordinary inline-asm templates and file-scope asm are refused with a diagnostic naming the template
@@ -244,8 +245,8 @@ struct WfVlUnit
 // tile target too. The forms outside it are refused, below.
 // syscalls.c makes system calls as musl's headers write them, with zero to six arguments, and reads the thread pointer (#6094).
 // asm_atomics.c has musl's other templates (#6094): the atomics, in four threads too, bit scans, and the mathematics' SSE instructions.
-// memb_sat.c saturates the 32,768-slot eng->members table with 42,000 struct fields (600 x 70) and verifies exact
-// offsets after member_l1 eviction across pre-, boundary-, and post-saturation structs (#5487).
+// memb_sat.c has 42,000 struct fields (600 x 70), more than the 32,768 places that eng->members starts with at most, and verifies exact
+// offsets after member_l1 eviction across structs in front of, at and behind the growth (#5487, #6592).
 // unity_grow.c grows the packed deferred inline store past its batch initial 4,096-dword / 256-def caps (#5487).
 // deferred_asm_asc.c and deferred_asm_desc.c check deferred-inline emission across the 64-entry worklist threshold
 // with default- and hidden-visibility __asm__ labels in ascending (single-tile/tiled) and descending far_store unity order (#6506).
@@ -264,6 +265,7 @@ struct WfVlUnit
 // init_places.c has what one walk decides for static and automatic objects and for counts (#6202): 40 structures inside one another,
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
 // complex numbers (#6913), and values that replace others; at every tile target too.
+// init_variables.c has initializers of the scalars and structures that buster-opt keeps in variables, and constants in ordinary code (#6202).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -447,6 +449,8 @@ struct WfVlUnit
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
+// local_vector_size.c has typedefs in functions beside others that are vectors.
+// stack_args_dense.c fills the encoder's tables by calls that all have an argument on the stack.
 // vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
 // union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
 // covers arrays in functions that a compound literal of their type initializes (#6192), which is GNU C too, and literal_init.c
@@ -665,6 +669,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "init_range_struct", true },
     { "init_string", true },
     { "init_str_reuse", true },
+    { "init_variables", true },
     { "init_walk", true },
     { "kr_call", true },
     { "label_table", true },
@@ -681,12 +686,15 @@ static const WfVlUnit wf_vl_units[] = {
     { "literals", false },
     { "local_init", true },
     { "local_sizeof", true },
+    { "local_vector_size", true },
     { "loop_return", true },
     { "long_double", true },
     { "long_double_conv", true },
     { "long_string", false },
     { "long_tokens", true },
     { "macro_nest", true },
+    { "many_waiting", true },
+    { "kept_sizes", true },
     { "memb_sat", false },
     { "nan_fold", true },
     { "narrow_cast", true },
@@ -699,9 +707,25 @@ static const WfVlUnit wf_vl_units[] = {
     { "paren_depth", true },
     { "paren_str", true },
     { "pointee_addr", true },
+    { "pointer_params", false },
+    { "pp_called_results", true },
+    { "pp_empty_operand", true },
+    { "pp_grow", true },
+    { "pp_hidden_time", true },
+    { "pp_late", true },
+    { "pp_made_names", true },
+    { "pp_cut_call", true },
+    { "pp_moved_ends", true },
+    { "pp_nested_change", true },
+    { "pp_open_call", true },
+    { "pp_order", true },
+    { "pp_read_again", true },
+    { "pp_replaced", true },
     { "pp_runs", true },
     { "pp_spill", false },
     { "pp_tmpl", true },
+    { "pp_unused_counter", true },
+    { "pp_waiting_operand", true },
     { "pragma_in_body", true },
     { "pragma_op", true },
     { "pragma_pack_body", false },
@@ -715,6 +739,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "redeclare", true },
     { "list_names", true },
     { "read_again", true },
+    { "unread_operands", true },
     { "hidden_scopes", true },
     { "later_tags", true },
     { "request_align", false },
@@ -755,10 +780,12 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_blank", true },
     { "members", true },
     { "modifiable", true },
+    { "nested_room", true },
     { "specifiers", true },
     { "splice_token", true },
     { "splice_token_crlf", true },
     { "splice_token_blank", true },
+    { "stack_args_dense", true },
     { "static_int128", false },
     { "static_linkage", true },
     { "static_lit", true },
@@ -5107,9 +5134,9 @@ static void wf_vl_depths(WfFx* fx)
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
     wf_vl_refuse(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, NULL, "not followed by a macro parameter", NULL, 0u);
-    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The last names a type that no header
+    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The ninth names a type that no header
     // declares.
-    for (uint32_t i = 1u; i <= 9u; i += 1u)
+    for (uint32_t i = 1u; i <= 13u; i += 1u)
     {
         char option[32];
         snprintf(option, sizeof(option), "-DCASE=%u", i);

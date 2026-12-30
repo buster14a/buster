@@ -525,8 +525,7 @@ and cause, and a test fails when any of it changes.
   prototype in a body, and the chain through a `static` local, with one expected result for each driver.
 - **Qualifiers,** in B1's IR (`wf_opt_b1_test`): the width, `volatile` and memory order of loads, stores, compound
   assignments and `++`, on objects, members, members of qualified structs, elements, and through one and two pointers.
-  Machine code isn't enough: `return *p;` gives the same bytes for `int *`, `volatile int *` and `_Atomic int *`. B1
-  loses `volatile` in some places today ([#6229](https://github.com/buster14a/buster/issues/6229)).
+  Machine code isn't enough: `return *p;` gives the same bytes for `int *`, `volatile int *` and `_Atomic int *`.
 - **Values, in place of a typed trace.** The design first had a log of each operation and its kinds from both copies. A log
   shows that both think the same. Values against clang and gcc show that they are right, and need no code in the compiler.
   `wf_sema`'s matrices `convert` and `into` have every conversion and all 16 binary operators, for every pair of 15

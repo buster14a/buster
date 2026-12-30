@@ -118,7 +118,7 @@ static WfCallee wf_type_callee_cold(WfEngine* eng, uint32_t name, WfExprInfo x, 
 {
     WfCallee callee = {
         .sig = NULL,
-        .words = NULL,
+        .words = 0u,
         .count = 0u,
     };
     uint32_t sig = 0u;
@@ -134,7 +134,8 @@ static WfCallee wf_type_callee_cold(WfEngine* eng, uint32_t name, WfExprInfo x, 
         wf_call_count_check_cold(eng, b, args);
         if (wf_bind_fn_has_plain_sig(b))
         {
-            callee.words = wf_bind_fn_param_words(eng, b, &callee.count);
+            callee.words = wf_bind_fn_plain_off(b);
+            callee.count = wf_bind_fn_plain_nparams(b);
         }
         sig = wf_bind_fn_call_sig(b);
     }
@@ -171,7 +172,7 @@ static WfExprInfo wf_type_arguments_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
         const WfExprInfo arg = wf_type_walk_expr(eng, tw, p, 0u);
         if (i < callee.count)
         {
-            const uint32_t word = callee.words != NULL ? callee.words[i] : wf_fn_sig_param_word(eng, callee.sig, i);
+            const uint32_t word = callee.sig != NULL ? wf_fn_sig_param_word(eng, callee.sig, i) : eng->fn_sig_ext_words[callee.words + i];
             const uint32_t to = wf_param_word_type(eng, word);
             if (BUSTER_UNLIKELY(arg.type.word == BUSTER_WF_TY_OV_SENTINEL))
             {
@@ -234,16 +235,22 @@ static WfExprInfo wf_type_builtin_cold(WfEngine* eng, WfTypeWalk* tw, const WfBu
     return result;
 }
 
-// The value of an atomic builtin's call at P: void, a truth value, or an object like the one that its first argument points to.
+// The value of an atomic builtin's call at P: void, a truth value, or an object like the one that its first argument points to. The arguments have been
+// checked, some more than once, and declare their names now.
 BUSTER_WF_COLD
 static WfExprInfo wf_type_atomic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t p, uint32_t ret)
 {
     WfExprInfo result = wf_expr_value(ret == WF_AB_RET_BOOL ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
+    const uint32_t end = wf_group_end(eng->tile->kind, p + 1u, tw->limit) - 1u;
+    uint32_t behind = p + 2u;
+    wf_forget_text_cold(eng, behind, end);
     if (ret == WF_AB_RET_OBJECT && !eng->failed)
     {
         const WfExprInfo pointer = wf_expr_convert(eng, wf_type_walk_value(eng, tw, p + 2u, 0u));
         result = wf_expr_convert(eng, wf_expr_prefix_cold(eng, BUSTER_WF_TYPE_DEREF, pointer, pointer.type));
+        behind = tw->next;
     }
+    wf_declare_operand(eng, behind, end);
     return result;
 }
 
@@ -274,10 +281,14 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         // It is the operand that it takes, an lvalue too, and the other one has no part in it.
         uint32_t from = 0u;
         uint32_t to = 0u;
-        if (wf_choose_pick_cold(eng, p + 1u, close - 1u, &from, &to))
+        uint32_t other = 0u;
+        uint32_t other_end = 0u;
+        if (wf_choose_split_cold(eng, p + 1u, close - 1u, &from, &to, &other, &other_end))
         {
+            wf_declare_operand(eng, other, other < from ? other_end : other);
             x = wf_type_walk_expr(eng, tw, from, 0u);
             wf_expect(eng, tw->next == to, tw->next);
+            wf_declare_operand(eng, other, other > from ? other_end : other);
         }
         *p_io = close;
     }
@@ -286,6 +297,10 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         if (wf_is_named_builtin(eng, p, WF_BUILTIN_TYPES_COMPATIBLE_P))
         {
             (void)wf_ce_types_cold(eng, p + 2u, close - 1u); // for its errors
+        }
+        else
+        {
+            wf_declare_operand(eng, p + 2u, close - 1u);
         }
         x = wf_expr_value(folded);
         *p_io = close;
@@ -334,6 +349,7 @@ static WfExprInfo wf_type_call_of_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t i
         const uint32_t lparen = *p_io;
         *p_io = wf_group_end(eng->tile->kind, lparen, tw->limit);
         const uint32_t found = wf_ov_resolve_direct_call_cold(eng, id, lparen, *p_io);
+        wf_declare_operand(eng, lparen + 1u, *p_io - 1u);
         id = found != 0u ? found : id;
         wf_check_half_float_fn(eng, id);
         x = wf_expr_value(wf_type_plain(eng, wf_type_make(wf_val_type(eng->binds[id]), wf_ident_code(eng, id))));
@@ -426,8 +442,10 @@ static WfExprInfo wf_type_generic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* 
     wf_expect(eng, listed || end == close - 1u, end);
     if (listed && wf_generic_pick_cold(eng, end + 1u, close - 1u, control, &from, &to))
     {
+        wf_declare_operand(eng, end + 1u, from);
         x = wf_type_walk_expr(eng, tw, from, 0u);
         wf_expect(eng, tw->next == to, tw->next);
+        wf_declare_operand(eng, to, close - 1u);
     }
     else
     {
@@ -562,6 +580,7 @@ static WfExprInfo wf_type_literal_cold(WfEngine* eng, const WfTypeWalk* tw, WfTy
         const WfType element = wf_type_element(eng, named);
         named = wf_type_array_of(eng, element, wf_count_of_dim(wf_count_unsized_elems_cold(eng, element.word, lbrace, close)));
     }
+    wf_declare_operand(eng, lbrace + 1u, close - 1u);
     *p_io = close;
     return wf_expr_designated(named);
 }
@@ -833,6 +852,7 @@ static WfExprInfo wf_type_ask_cold(WfEngine* eng, uint32_t p, uint32_t limit, ui
     }
     else
     {
+        const WfHiddenRows hidden = wf_hide_names(eng, p);
         const WfTypeQuestion question = wf_type_question_begin(eng, p, how, limit);
         WfTypeWalk own;
         WfTypeWalk* const outer = eng->type_walk;
@@ -855,6 +875,7 @@ static WfExprInfo wf_type_ask_cold(WfEngine* eng, uint32_t p, uint32_t limit, ui
         tw->aligned = was_aligned;
         eng->type_walk = outer;
         wf_type_question_end(eng, &question, true, *next, &x, sizeof(x));
+        wf_show_names(eng, hidden);
     }
     return x;
 }

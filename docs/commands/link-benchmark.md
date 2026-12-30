@@ -8,7 +8,7 @@ requirements. [Command index](README.md).
 
 - `src/buster/tools/dev/link_benchmark.c` provides `benchmark-link`, the whole
   link (step 5's last part): generated programs that call libc linked, from
-  the objects clang assembles of them (`link_program.c`), by link-foreign and by GNU ld, lld, mold and
+  the objects clang assembles of them (`link_program.c`), by `buster-ld` and by GNU ld, lld, mold and
   wild as the design's appendix links them, with the work each does. Its
   direct path's side (`--only direct`, `--cache`) went with the direct path
   (#5001).
@@ -51,8 +51,8 @@ by each linker, and reports medians:
   benchmark would have the benchmark's peak resident set as its own when that
   was higher, which Linux carries over at `exec`. The helper's own floor, a
   program that does nothing, is printed first;
-- `link-foreign` (#86, #394), this executable's linker of other compilers'
-  objects, given the same command line as a process of its own, for every
+- `link-foreign` (#86, #394), which is the `buster-ld` beside `build/compiler`,
+  given the same command line, for every
   kind: by default for its threads (the lanes its objects pay for, #594),
   with `--lanes=8`, the most its default takes, and with `--lanes=1` for one,
   on every CPU as its threads run and pinned as one thread runs: a default
@@ -82,6 +82,16 @@ linker on the daily and dispatched runs and on pull requests that change
 requests whose changes reach the benchmark. `link-foreign-plain` is
 link-foreign with `--no-merge-strings` and `--no-dedup-unwind`: by default it
 merges, as the other linkers do.
+
+**The rows `link-foreign` are `buster-ld`'s** since Mod 4a of
+[#6269](https://github.com/buster14a/buster/issues/6269). Until then they were the command
+`build/compiler link-foreign`, the same linker in another executable, and they keep
+their names so that a history of them goes on. `buster-ld` is the program that
+ships: static, and with its functions in the order that a link first calls them.
+A link of hello world takes 0.508 instead of 0.515 ms on one of the 9700X's cores,
+and that step in a history is no gain of the linker. The benchmark ignores
+`BUSTER_LD_SOCKET`: a daemon there would do its links. It needs a Release build,
+which makes `buster-ld`.
 
 **`link-foreign` changed its meaning in
 [#6108](https://github.com/buster14a/buster/pull/6108)**, which made merging the
