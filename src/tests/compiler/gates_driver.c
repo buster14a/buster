@@ -1991,14 +1991,14 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "static int vm_nested_clit(int n)\n"
           "{\n"
           "    int i = 0;\n"
-          "    typeof(int[n]) *arr[2][1] = { (typeof(int[n + i++]) *[1]){ 0 }, { 0 } };\n"
+          "    typeof(int[n]) *arr[2][1] = { { (typeof(int[n + i++]) *){ 0 } }, { 0 } };\n"
           "    return i == 1 && arr[0][0] == 0;\n"
           "}\n"
           "static int vm_expr_agg_init(int n)\n"
           "{\n"
           "    int i = 0;\n"
           "    int a[2][n];\n"
-          "    typeof(a[0]) *arr[2][1] = { (typeof(a[i++]) *[1]){ 0 }, { 0 } };\n"
+          "    typeof(a[0]) *arr[2][1] = { { (typeof(a[i++]) *){ 0 } }, { 0 } };\n"
           "    return i == 1 && arr[0][0] == 0;\n"
           "}\n"
           "static int vm_expr_top_arr_clit(int n)\n"
@@ -2114,6 +2114,8 @@ static void wf_dr_c23_typeof(WfFx* fx)
         { "c23_typeof/bad_storage.c", "int f(void) { typeof(static int) x = 1; return x; }\n" },
         { "c23_typeof/bad_const_storage.c", "int f(void) { typeof(const static int) x = 1; return x; }\n" },
         { "c23_typeof/bad_const_only.c", "int f(void) { typeof(const) x = 1; return x; }\n" },
+        { "c23_typeof/bad_nested_array.c",
+          "void f(int n) { typeof(int[n]) *arr[2][1] = { (typeof(int[n]) *[1]){ 0 }, { 0 } }; }\n" },
         { "c23_typeof/bad_comma_type.c", "int f(void) { typeof(int, int) x = 1; return x; }\n" },
         { "c23_typeof/bad_named_type.c", "int f(void) { typeof(int a) x = 1; return x; }\n" },
         { "c23_typeof/bad_combine_long.c", "int f(void) { typeof(int) long x = 1; return x; }\n" },
@@ -2215,7 +2217,8 @@ static void wf_dr_c23_typeof(WfFx* fx)
         { "-std=c23", "c23_typeof/bad_no_rparen.c", "a '(' is never closed" },
         { "-std=c23", "c23_typeof/bad_storage.c", "invalid storage class or function specifier in typeof" },
         { "-std=c23", "c23_typeof/bad_const_storage.c", "invalid storage class or function specifier in typeof" },
-        { "-std=c23", "c23_typeof/bad_const_only.c", "missing type specifier in typeof" },
+        { "-std=c23", "c23_typeof/bad_const_only.c", "type specifier missing" },
+        { "-std=c23", "c23_typeof/bad_nested_array.c", "incompatible type" },
         { "-std=c23", "c23_typeof/bad_comma_type.c", "invalid type name in typeof" },
         { "-std=c23", "c23_typeof/bad_named_type.c", "unexpected 'a' after 'int'" },
         { "-std=c23", "c23_typeof/bad_combine_long.c", "error" },

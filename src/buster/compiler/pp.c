@@ -8557,7 +8557,8 @@ static __attribute__((noinline)) void wf_pp_read_body(WfEngine* eng, WfPpBody* r
                 const bool macro = (uint8_t)(made >> 32) == WF_TOK_MACRO_IDENT;
                 datas[t + i] = (uint32_t)made;
                 kinds[t + i] = macro ? (uint8_t)WF_TOK_IDENT : (uint8_t)(made >> 32);
-                reserved |= (uint64_t)(macro & (special_names | ((uint32_t)made <= BUSTER_WF_PP_LAST_WORD_ID) | (name[0] == '_'))) << i;
+                const bool unqual = len == 13u && wf_c23_typeof_enabled(eng) && memcmp(name, "typeof_unqual", 13u) == 0;
+                reserved |= (uint64_t)(macro & (special_names | ((uint32_t)made <= BUSTER_WF_PP_LAST_WORD_ID) | (name[0] == '_') | unqual)) << i;
             }
         }
         for (; reserved != 0u; reserved = _blsr_u64(reserved))
@@ -24911,9 +24912,9 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
         const uint32_t id = wf_pp_intern_raw(eng, name, (uint32_t)strlen(spellings[i]));
         wf_pp_update_ident_caches(eng, id, WF_TOK_KW_TYPEOF);
     }
-    if (c23)
+    if (c23 || eng->pp_strict_ansi)
     {
-        wf_pp_update_ident_caches(eng, BUSTER_WF_TYPEOF_KW_ID, WF_TOK_KW_TYPEOF);
+        wf_pp_update_ident_caches(eng, BUSTER_WF_TYPEOF_KW_ID, c23 ? WF_TOK_KW_TYPEOF : WF_TOK_IDENT);
     }
 #endif
     if (!(c_std == WF_C_STD_17 && !eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
