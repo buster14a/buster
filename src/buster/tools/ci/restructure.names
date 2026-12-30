@@ -83,7 +83,6 @@ in src/buster/arena_internal.h arena_tables_mapping_bytes arena_capacity_shift B
 in src/buster/arena_internal.h arena_knob_selects arena_medium_offered arena_unadvised_offered arena_pages_choose arena_kernel_maps_stack_base_pages
 in src/buster/arena_internal.h arena_release_keeps arena_reprotect arena_unaccounted arena_warm_holds arena_warm_commit BUSTER_ARENA_COMMIT_BYTES
 in src/buster/arena_internal.h BUSTER_ARENA_COMMIT_GROWTH arena_commit arena_discard_to
-state src/buster/arena_state.c arena_*
 
 to src/buster/lane.c *
 in src/buster/lane.h BUSTER_SCRATCH_ARENA_COUNT BUSTER_SCRATCH_ARENA_CAPACITY LaneGroup LaneTeam LaneSession BUSTER_LANE_NARROW_DEPTH Lane LaneNarrowing
@@ -104,7 +103,6 @@ in src/buster/lane_internal.h BUSTER_LANE_SESSION_REQUIRE_START BUSTER_LANE_SESS
 in src/buster/lane_internal.h lane_team_join lane_team_run lane_thread_main lane_run_cold lane_session_alone BUSTER_LANE_STACK_BYTES
 in src/buster/lane_internal.h BUSTER_LANE_CORES_SATURATED lane_cores_number lane_session_thread_main lane_session_create lane_session_spawn
 in src/buster/lane_internal.h lane_session_forgo lane_flow_group
-state src/buster/lane_state.c thread_context lane_test_resources lane_process
 
 # The tests of these three modules, and of the program that they are in today.
 file src/tests/lane.c
