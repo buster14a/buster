@@ -78,17 +78,20 @@ B1 leaves a function with either to `-O0`. More values than there are elements g
 What `=`, `++` and `--` change is an object that is neither `const` nor an array nor a record with a `const` member, and `&` takes an object or
 a function, but no `register` variable. The typer knows all of it (`wf_check_modifiable_cold`) and is too slow for each store.
 
-- In `-O0` what the walk reads leaves marks: each name's type code goes into `WfEngine.place_mark`, a member whose type mentions a `const` into
-  `place_mark_member` (`wf_member_lookup_marked`), and what may look like an object and be none sets all of them (`wf_place_mark_value`): the result of a
-  call, a cast, a `,`, a `?:` or an assignment, and a value that lies in a slot, as those of `long double` do. An expression statement, a condition and
-  the parts of a `for` begin without marks (`wf_place_begin`).
-- An assignment tests the marks and the value's flags when its operator is read, before the right side, `++` and `--` when they are applied. In `sqlite3.c` 1,000 of 18,000 have
-  a mark. `wf_place_check_store_warm` settles most by the last four tokens in front of the operator, a longer operand by the last 64: whether names, members and elements
-  make it up. If one of their types mentions a `const`, `wf_place_follow_cold` follows them. That one can be another struct's member of the same name:
-  `WfEngine.place_member` goes by names.
+- In `-O0` what the walk reads leaves marks in `WfEngine.place_mark`: each name's type code, a bit for a member whose type mentions a `const`
+  (`wf_member_lookup_marked`), and all of them for what may look like an object and be none (`wf_place_mark_value`): the result of a call, a cast, a `,`, a
+  `?:` or an assignment, and a value that lies in a slot, as those of `long double` do. Each operator and each statement (`wf_place_begin`) begins
+  without marks, and an index leaves none, so they are of one operand.
+- An assignment tests the marks and the value's flags when its operator is read, before the right side, `++` and `--` when they are applied. The test is the
+  same for every binary operator and nearly never holds: one that asked for an assignment first was mispredicted 5,000 times in `sqlite3.c`. Of its
+  18,000 stores 530 have a mark. `wf_place_check_store_warm` settles most by the last four tokens in front of the operator, a longer operand by the
+  last 64: whether names, members and elements make it up. If one of their types mentions a `const`, `wf_place_follow_cold` follows them. That one
+  can be another struct's member of the same name: `WfEngine.place_member` goes by names.
 - What is left, `(a, b)->c = 1`, `*(T*)x = 1`, `f(x)->y = 1` or `y ? z : x = 1`, goes to `wf_place_check_cold`, which reads the tokens, and from there to
   the typer. B1 asks about every store that way.
-- A `&` asks if the walk has a value (`place_value`), or if it has applied a cast or a sign right there (`place_value_end`).
+- A `&` asks if the walk has a value (`place_value`), or if it has applied a cast or a sign right there (`place_value_end`). In a function with a
+  `register` it also asks whether its operand is such a variable: the undo log's entry of the name says which token declared it
+  (`wf_place_is_register_cold`).
 - A new kind of value that can lie in a slot, or a new way to a `const`, needs its mark. The record's `slots.py` has 98 kinds of values, 21 kinds of stores and ten types.
 - Slower were a call for each store (+2.1% of `sqlite3.c`'s time), a log that was read once per scope (+2.9%) and a scan of each body.
 - `values/modifiable.c` has what is stored to, stepped and addressed where

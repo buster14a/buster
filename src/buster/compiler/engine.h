@@ -590,7 +590,7 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_MARK 0x0100u
 #define BUSTER_WF_TYPE_RESTRICT 0x0200u // to 0x0800
 #define BUSTER_WF_TYPE_ATOMIC 0x2000u   // among the qualifiers that wf_type_qualify adds, and in no code
-#define BUSTER_WF_PLACE_MARK_MEMBER UINT32_C(0x80000000) // in WfMemberCache.field_idx, and so in WfEngine.place_mark_member
+#define BUSTER_WF_PLACE_MARK_MEMBER UINT32_C(0x80000000) // in WfMemberCache.field_idx, and so in WfEngine.place_mark
 #define BUSTER_WF_PLACE_MARK_CAST UINT32_C(0x40000000)   // in WfEngine.place_mark, whose lower bits are these codes': there was a cast
 #define BUSTER_WF_TYPE_ROW 0x4000u
 #define BUSTER_WF_TYPE_OWN (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)
@@ -4750,10 +4750,10 @@ struct WfEngine
     uint64_t data_reloc_heap_bytes;
     struct WfPipeF64Retire* pipe_f64_retire;
     // Which operand a store changes (compiler/lower_place.c). At the tail so no hot field moves.
-    // What the walk has read since the expression statement's beginning (wf_place_begin) says of a store: a name or a value (BUSTER_WF_PLACE_MARKS), and, by its highest bit, a
-    // member. And with BUSTER_WF_VAL_LVAL that there was a struct that lies somewhere and is no object, a call's or a `?:`'s, whose address `&` can't take.
+    // What the walk has read since the last binary operator, `(` of a call or beginning of a statement says of a store: a name or a member whose type mentions a `const`, or a value
+    // (BUSTER_WF_PLACE_MARKS). And with BUSTER_WF_VAL_LVAL that there was a struct in the statement that lies somewhere and is no object, a call's or a `?:`'s, whose address
+    // `&` can't take.
     uint32_t place_mark __attribute__((aligned(8)));
-    uint32_t place_mark_member;
     uint32_t place_value;
     uint32_t place_value_end; // how far the walk had read when it applied the last cast or sign: a `&` that it applies there takes that value's address
     uint32_t place_registers; // the flags of all locals by their names, taken together, that something was assigned to: one with BUSTER_WF_VAL_IMM is an enumeration constant

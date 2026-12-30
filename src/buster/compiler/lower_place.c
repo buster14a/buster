@@ -31,7 +31,7 @@ static inline bool wf_place_ends_operand(uint8_t k)
 
 // The opening bracket of the closing one at P where another pair lies between them, or 0 if there is none. Every token has its depth of parentheses, and a `(` that of what
 // follows it.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_open_far_cold(const WfEngine* eng, uint32_t p)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -104,7 +104,7 @@ static bool wf_place_is_cast(WfEngine* eng, uint32_t open, uint32_t close)
 
 // The first of the prefix operators and casts in front of token S, but for `++` and `--`, or S if there is none. *BINARY becomes true if a binary operator stands in
 // front of them.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_front_cold(WfEngine* eng, uint32_t s, bool* binary)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -143,7 +143,7 @@ static uint32_t wf_place_front_cold(WfEngine* eng, uint32_t s, bool* binary)
 // The first token of the operand that ends in front of token A, with its prefix operators and casts, or A if there is none. A postfix operator at A
 // (STEP) binds closer than those. *BINARY says that
 // another operator stands in front of it, which belongs to the left side of an assignment too: `a + b = 1`.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_start_cold(WfEngine* eng, uint32_t a, bool step, bool* binary)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -193,7 +193,7 @@ static uint32_t wf_place_start_cold(WfEngine* eng, uint32_t a, bool step, bool* 
 }
 
 // Whether the type T, or what it points to or is made of, is `const`.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_mentions_const_cold(WfEngine* eng, WfType t)
 {
     bool result = (wf_type_own_quals(eng, t.code) & BUSTER_WF_TYPE_CONST) != 0u;
@@ -206,7 +206,7 @@ static bool wf_place_mentions_const_cold(WfEngine* eng, WfType t)
 }
 
 // What wf_place_is asks about the type of the name ID, which has a row.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_row_cold(WfEngine* eng, uint32_t id)
 {
     const WfType t = wf_type_make(wf_val_type(eng->binds[id]), wf_ident_code(eng, id));
@@ -238,7 +238,7 @@ static inline __attribute__((always_inline)) bool wf_place_is_no_object(const Wf
 
 // The specifiers at token P have a `register`: no `&` may take the address of what they declare, or of a member of it (C17 6.7.1p6). A local's binding knows its
 // declaration (WfEngine.undo_at). That of a parameter is noted here, with its function's name, if a body follows: the optimizer's copy of a body has no list.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_register_cold(WfEngine* eng, uint32_t p)
 {
     const WfTile* const tile = eng->tile;
@@ -288,7 +288,7 @@ static void wf_place_register_cold(WfEngine* eng, uint32_t p)
 }
 
 // Whether a `&` in the body of the function FN has to ask whether its operand is a parameter with `register`: BUSTER_WF_VAL_LVAL or 0.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn)
 {
     bool result = false;
@@ -300,7 +300,7 @@ static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn)
 }
 
 // Whether the visible object ID was declared with `register`.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_is_register_cold(WfEngine* eng, uint32_t id)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -331,7 +331,7 @@ static bool wf_place_is_register_cold(WfEngine* eng, uint32_t id)
 }
 
 // Where the operand of the `&` in front of token P ends if it is a name, a member of one, or either in parentheses. Otherwise a token that ends none.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_address_end_cold(const uint8_t* kinds, uint32_t p)
 {
     uint32_t groups = 0u;
@@ -352,7 +352,7 @@ static uint32_t wf_place_address_end_cold(const uint8_t* kinds, uint32_t p)
 }
 
 // The operand of a `&` ends in front of token END. If that is a name or a member of it, `&x`, `&(x)` or `&(x.y).z`, it is no `register` variable.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -373,7 +373,7 @@ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end)
 }
 
 // Marks those members that have been declared since the last time and have a `const` in their types. Nearly none has a type whose code says that it may.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_mark_members_cold(WfEngine* eng)
 {
     while (eng->place_fields < eng->struct_field_count)
@@ -409,7 +409,7 @@ static uint32_t wf_place_record(WfEngine* eng, WfType t)
 
 // Whether the struct or union T, or one that lies in it at any depth, has a `const` member (C17 6.3.2.1p1). Each record is looked at once, those with
 // the highest numbers first: one whose tag was declared before the outer one's has a lower number.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_has_const_cold(WfEngine* eng, WfType t)
 {
     const uint32_t root = wf_place_record(eng, t);
@@ -458,7 +458,7 @@ static bool wf_place_has_const_cold(WfEngine* eng, WfType t)
 }
 
 // Refuses an assignment, or a `++` or `--` (STEP), whose operand is no lvalue.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_fail_cold(WfEngine* eng, bool step)
 {
     if (wf_checks_on(eng))
@@ -468,7 +468,7 @@ static void wf_place_fail_cold(WfEngine* eng, bool step)
 }
 
 // Refuses X, which an assignment (STEP is false), or `++` or `--` changes, if it isn't a modifiable lvalue.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_check_modifiable_cold(WfEngine* eng, WfExprInfo x, bool step)
 {
     const char* wrong = NULL;
@@ -503,7 +503,7 @@ static void wf_check_modifiable_cold(WfEngine* eng, WfExprInfo x, bool step)
 }
 
 // Refuses an assignment to an object of type TY, which is an array, a struct or a union, if it isn't modifiable, and its `++` or `--` (STEP).
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_check_whole_cold(WfEngine* eng, uint32_t ty, bool step)
 {
     const WfExprInfo x = wf_expr_designated(wf_type_make(ty, 0u));
@@ -519,7 +519,7 @@ static inline __attribute__((always_inline)) bool wf_place_begins_behind(uint8_t
 }
 
 // Whether the `:` at token COLON is that of a `?`, and not of a label, a `case` or a `_Generic`: `case y ? 1 : 2: x = 3` has one of each.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_is_arm_cold(const uint8_t* kinds, uint32_t colon)
 {
     uint32_t colons = 1u; // that wait for their `?`
@@ -542,7 +542,7 @@ static bool wf_place_is_arm_cold(const uint8_t* kinds, uint32_t colon)
 
 // The same for the few others: `else` and its like, the parentheses of an `if` or a loop, which aren't a cast, the `:` of a label, which isn't that of
 // a `?`, and, for the operand of a prefix operator (HOW), that one.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_begins_cold(WfEngine* eng, uint32_t s, uint32_t how)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -560,7 +560,7 @@ static bool wf_place_begins_cold(WfEngine* eng, uint32_t s, uint32_t how)
 }
 
 // Whether one of the names from token T to END has a `const` in its type.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_any_cold(WfEngine* eng, uint32_t t, uint32_t end)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -578,7 +578,7 @@ static bool wf_place_any_cold(WfEngine* eng, uint32_t t, uint32_t end)
 // Whether the tokens leave open that the operand that ends in front of token END is a modifiable lvalue: the last name's type is `const`, or the one
 // that is indexed or pointed with to get there points to `const`, or something else than names, members and elements makes it up. An array or a
 // struct passes on what it lies in. In parentheses all names count.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_is_open_cold(WfEngine* eng, uint32_t end, uint32_t how)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -662,7 +662,7 @@ static bool wf_place_is_open_cold(WfEngine* eng, uint32_t end, uint32_t how)
 }
 
 // Asks the typer about the operand that ends in front of token END.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_check_cold(WfEngine* eng, uint32_t end, uint32_t how)
 {
     wf_place_mark_members(eng);
@@ -716,7 +716,7 @@ static void wf_place_check_cold(WfEngine* eng, uint32_t end, uint32_t how)
 
 // The type of an operand of names (WfPlaceNames), the tokens [FIRST, END), by following it from the one at token BASE on, which stands first in it but for parentheses and the `*` and `&` in
 // front of those. In `i[p]` that isn't what the element is of, and *KNOWN is false.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfExprInfo wf_place_type_cold(WfEngine* eng, uint32_t first, uint32_t base, uint32_t end, bool* known)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -767,7 +767,7 @@ static WfExprInfo wf_place_type_cold(WfEngine* eng, uint32_t first, uint32_t bas
 }
 
 // Checks the store to an operand of names. Somewhere on the way a name stands that has, or whose namesake in another struct has, a `const` in its type.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_follow_cold(WfEngine* eng, uint32_t first, uint32_t base, uint32_t end)
 {
     bool known = false;
@@ -788,7 +788,7 @@ static void wf_place_follow_cold(WfEngine* eng, uint32_t first, uint32_t base, u
 }
 
 // The element whose `]` is at token T has its pointer between the brackets, `i[p]`: what its first name says of a store to it, or through it, isn't what counts.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_ask_swapped_cold(WfEngine* eng, uint32_t t)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -811,7 +811,7 @@ static void wf_place_ask_swapped_cold(WfEngine* eng, uint32_t t)
 // The end of the operand of the prefix operator that the walk applies, `++` and `--` if STEP or else `&`. It has read up to WfEngine.place_end, a token
 // behind the operand's end or behind the parentheses around the operator. *FROM_IO is where the operand begins with its prefix operators, and *TO_IO
 // where it does without them.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_prefix_end_cold(WfEngine* eng, bool step, uint32_t* from_io, uint32_t* to_io)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -846,7 +846,7 @@ static uint32_t wf_place_prefix_end_cold(WfEngine* eng, bool step, uint32_t* fro
 
 // Whether the `++` or `--` of V may be the first of `++*++x` or `++*(T*)++x->y`, where tokens [FIRST, LAST] are the operand of the second, with a `*` or a `)` in front
 // of that. V has another type than x then. For a member that is so of the second, too, so what is in front has to be a cast.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_is_through_cold(const WfEngine* eng, WfVal v, uint32_t first, uint32_t last)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -856,7 +856,7 @@ static bool wf_place_is_through_cold(const WfEngine* eng, WfVal v, uint32_t firs
     return kinds[first] == WF_TOK_IDENT && (first == last || kinds[first - 2u] == WF_TOK_STAR || cast) && wf_val_type(v) != wf_val_type(eng->binds[datas[first]]);
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_ask_prefix_cold(WfEngine* eng)
 {
     uint32_t from = 0u;
@@ -879,10 +879,10 @@ static void wf_place_ask_prefix_cold(WfEngine* eng)
     }
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_odd_address_cold(WfEngine* eng, bool value);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_odd_address_cold(WfEngine* eng, bool value);
 
 // Whether the operand of a `&` that ends in front of token END is a member behind a `->`, or an element: `&(x + 1)->y`, `&((x)->y[1]).z`. That is an object, whatever stands in front.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static bool wf_place_is_pointed_to_cold(const WfEngine* eng, uint32_t end)
 {
     const uint8_t* const kinds = eng->tok_kind;
@@ -921,7 +921,7 @@ static bool wf_place_is_pointed_to_cold(const WfEngine* eng, uint32_t end)
 
 // Asks about the operand of the `&` that the walk applies (C17 6.5.3.2p1): an object or a function, or a string literal. VALUE says that what the walk has
 // is no object.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_ask_address_cold(WfEngine* eng, bool value)
 {
     // `&x`, `&(x)->y`, `&((x)->y[1])`: the operand ends where the walk has read to, but for a token. Of `(&x->y)` it has read the `)`, too, and the `&` is among
@@ -935,7 +935,7 @@ static void wf_place_ask_address_cold(WfEngine* eng, bool value)
 }
 
 // The rest of wf_place_ask_address_cold.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_ask_odd_address_cold(WfEngine* eng, bool value)
 {
     const uint8_t* const kinds = eng->tok_kind;

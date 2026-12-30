@@ -541,6 +541,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
                                     sreg_v = target_reg;
                                 }
                                 vtop = wf_val_pack(sreg_v, 0u, lv_ty, 0);
+                                eng->place_mark = BUSTER_WF_PLACE_MARKS; // `(x = y)->z = 1`
                                 d_osp &= ~UINT32_C(0xf000);
                                 continue;
                             }
@@ -724,14 +725,19 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
                     continue;
                 }
 #if !BUSTER_WF_WALK_IR
-                // An assignment, whose right side hasn't been read: all marks are of its left side, or of what stands in front of that.
-                if ((push_op & 0x40u) != 0u && (wf_place_is_marked(eng) || BUSTER_UNLIKELY(((uint32_t)vtop & (uint32_t)(BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_FAST_LOCAL)) == 0u)))
+                // An assignment, whose right side hasn't been read: the marks are of its left side. Both tests nearly never hold, whatever the operator is. One that asked
+                // first whether it assigns was mispredicted for every eighth operator.
+                uint32_t assigns = 0u - (push_op >> 6 & 1u);
+                __asm__("" : "+r"(assigns));
+                if (BUSTER_UNLIKELY((eng->place_mark & BUSTER_WF_PLACE_MARKS & assigns) != 0u) ||
+                    BUSTER_UNLIKELY((((uint32_t)vtop & (uint32_t)(BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_FAST_LOCAL)) | ~assigns) == 0u))
                 {
                     // By way of expr_io: two arguments cost the walk a register in its inner loop, 0.2% of all instructions.
                     eng->expr_io[0] = vtop;
                     eng->expr_io[1] = p - 1u;
                     wf_place_check_store_warm(eng);
                 }
+                eng->place_mark = 0u; // The next operand has marks of its own.
                 const uint32_t rslot = ((d_osp >> 16) & 7u) + vsp;
                 // A left operand waits in its slot's register: not in rax, rcx or rdx, and not in r11, which is the scratch
                 // register of the right operand's code (#5751).

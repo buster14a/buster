@@ -1434,22 +1434,22 @@ static inline __attribute__((always_inline)) void wf_member_index(
 #define BUSTER_WF_PLACE_PREFIX 2u  // `++x`
 // WfEngine.place_mark: a name in the operand has a type that mentions a `const` or is described by a row, or a member's does, or the operand's value may look like an object's
 // and be none, as that of a call, a cast, an assignment and a `?:`.
-#define BUSTER_WF_PLACE_MARKS (BUSTER_WF_TYPE_CONST_ALL | BUSTER_WF_TYPE_ROW | BUSTER_WF_PLACE_MARK_CAST)
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_check_cold(WfEngine* eng, uint32_t end, uint32_t how);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_fail_cold(WfEngine* eng, bool step);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_follow_cold(WfEngine* eng, uint32_t first, uint32_t base, uint32_t end);
-BUSTER_WF_PRESERVE_COLD_OZ static bool wf_place_begins_cold(WfEngine* eng, uint32_t s, uint32_t how);
-BUSTER_WF_PRESERVE_COLD_OZ static bool wf_place_is_through_cold(const WfEngine* eng, WfVal v, uint32_t first, uint32_t last);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_prefix_cold(WfEngine* eng);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_swapped_cold(WfEngine* eng, uint32_t t);
+#define BUSTER_WF_PLACE_MARKS (BUSTER_WF_TYPE_CONST_ALL | BUSTER_WF_TYPE_ROW | BUSTER_WF_PLACE_MARK_CAST | BUSTER_WF_PLACE_MARK_MEMBER)
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_check_cold(WfEngine* eng, uint32_t end, uint32_t how);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_fail_cold(WfEngine* eng, bool step);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_follow_cold(WfEngine* eng, uint32_t first, uint32_t base, uint32_t end);
+BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_place_begins_cold(WfEngine* eng, uint32_t s, uint32_t how);
+BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_place_is_through_cold(const WfEngine* eng, WfVal v, uint32_t first, uint32_t last);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_prefix_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_swapped_cold(WfEngine* eng, uint32_t t);
 static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_register_cold(WfEngine* eng, uint32_t p);
-BUSTER_WF_PRESERVE_COLD_OZ static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end);
-BUSTER_WF_PRESERVE_COLD_OZ static uint32_t wf_place_address_end_cold(const uint8_t* kinds, uint32_t p);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_ask_address_cold(WfEngine* eng, bool value);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_check_whole_cold(WfEngine* eng, uint32_t ty, bool step);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_place_mark_members_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_register_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_END_COLD_OZ static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end);
+BUSTER_WF_PRESERVE_END_COLD_OZ static uint32_t wf_place_address_end_cold(const uint8_t* kinds, uint32_t p);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_address_cold(WfEngine* eng, bool value);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_check_whole_cold(WfEngine* eng, uint32_t ty, bool step);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_mark_members_cold(WfEngine* eng);
 
 // Whether a token of kind K changes the operand in front of it: an assignment, `++` or `--`.
 static inline __attribute__((always_inline)) bool wf_place_changes(uint8_t k)
@@ -1500,7 +1500,7 @@ static inline __attribute__((always_inline)) bool wf_place_starts_behind(uint8_t
 // Whether a mark says that a store or a step is to be looked at. In most operands none stands.
 static inline __attribute__((always_inline)) bool wf_place_is_marked(const WfEngine* eng)
 {
-    return BUSTER_UNLIKELY((eng->place_mark & BUSTER_WF_PLACE_MARKS) != 0u) || BUSTER_UNLIKELY((int32_t)eng->place_mark_member < 0);
+    return BUSTER_UNLIKELY((eng->place_mark & BUSTER_WF_PLACE_MARKS) != 0u);
 }
 
 // An operand that names, members and elements make up, `x`, `x[i]`, `*x->y`, `x->y[i].z`, or with parentheses `((x)->y).z` and `(&x)->y`.
@@ -1570,7 +1570,7 @@ static inline __attribute__((always_inline)) WfPlaceNames wf_place_names(WfEngin
 }
 
 // The same with parentheses around parts of the operand, and `*` and `&` in them. Each token has its depth.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_PRESERVE_END_COLD_OZ
 static WfPlaceNames wf_place_groups_cold(WfEngine* eng, uint32_t end)
 {
     const __mmask64 there = end >= 64u ? ~UINT64_C(0) : ~(~UINT64_C(0) >> end);
@@ -1781,6 +1781,8 @@ static void wf_member_insert(WfEngine* eng, uint32_t struct_id, uint32_t field_i
     if (BUSTER_LIKELY(struct_id < eng->struct_cap && eng->struct_field_count + 1u < eng->struct_field_cap))
     {
         fi = ++eng->struct_field_count;
+        // Most have no `const` in their types, and wf_place_mark_members nothing to do.
+        eng->place_fields += (uint32_t)(eng->place_fields + 1u == fi) & (uint32_t)((field_code & (BUSTER_WF_TYPE_CONST_ALL | BUSTER_WF_TYPE_ROW)) == 0u);
         eng->struct_fields[fi] = (WfStructField){
             .field_id = field_id,
             .byte_off = byte_off,
@@ -2377,17 +2379,14 @@ static inline void wf_place_mark_prefixed(WfEngine* eng, WfVal v)
     const uint8_t* const next = eng->tok_kind + eng->place_end;
     eng->place_mark = BUSTER_WF_PLACE_MARKS;
     eng->place_value_end = eng->place_end;
-    if (next[-1] == WF_TOK_RPAREN && (wf_role_lut[next[0]] & BUSTER_WF_ROLE_POSTFIX) == 0u)
-    {
-        eng->place_value |= (uint32_t)v;
-    }
+    const uint32_t closes = (uint32_t)(next[-1] == WF_TOK_RPAREN) & (uint32_t)((wf_role_lut[next[0]] & BUSTER_WF_ROLE_POSTFIX) == 0u);
+    eng->place_value |= (uint32_t)v & (0u - closes);
 }
 
 // An expression statement begins, and with it the marks of its names.
 static inline __attribute__((always_inline)) void wf_place_begin(WfEngine* eng)
 {
     eng->place_mark = 0u;
-    eng->place_mark_member = 0u;
     eng->place_value = 0u;
 }
 
@@ -2397,7 +2396,7 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup_marked(WfEng
     const uint32_t fkey = ((struct_id & 0x1fffu) << 19) | (field_id & 0x7ffffu);
     const WfMemberCache* const c = eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
     const WfVal result = wf_member_lookup(eng, struct_id, field_id); // It is in the cache then, if it can be.
-    eng->place_mark_member |= BUSTER_LIKELY(c->full_key == fkey) ? c->field_idx : BUSTER_WF_PLACE_MARK_MEMBER;
+    eng->place_mark |= BUSTER_LIKELY(c->full_key == fkey) ? c->field_idx & BUSTER_WF_PLACE_MARK_MEMBER : BUSTER_WF_PLACE_MARK_MEMBER;
     return result;
 }
 
@@ -10766,7 +10765,7 @@ static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, 
 #include <buster/compiler/lower_atomic.c>
 
 // `s++` of a struct or union, or of what a `void*` points to (IS_VOID).
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_END_COLD
 static void wf_fail_no_step_cold(WfEngine* eng, bool is_void)
 {
     if (wf_checks_on(eng))
@@ -16568,7 +16567,9 @@ static WfExprRes wf_expr_index_cold(WfEngine* eng, WfVal vtop, uint32_t p, uint3
         }
         q += 1u;
     }
+    const uint32_t mark = eng->place_mark;
     vtop = wf_emit_index_complex(eng, vtop, p + 1u, q - 1u, breg, wf_sreg[(slot + 1u) & (BUSTER_WF_SREG_COUNT - 1u)], outer_live);
+    eng->place_mark = mark;
     return (WfExprRes){ .v = vtop, .next_p = q };
 }
 
@@ -17657,7 +17658,9 @@ static uint32_t wf_postfix_eval_idx_expr_cold(
     eng->expr_outer_live = live;
     const uint32_t m = ((live >> 8) & 7u) | (((live >> 6) & 3u) << 3) | (((live >> 2) & 1u) << 5) | (((live >> 1) & 1u) << 6);
     const uint32_t id_osp = 0xc0u | ((m != 0u ? (32u - (uint32_t)__builtin_clz(m)) : 0u) << 16);
+    const uint32_t mark = eng->place_mark;
     const WfExprOut ie = wf_eval_value(eng, p + 1u, id_osp);
+    eng->place_mark = mark; // An index says nothing of the element.
     eng->expr_outer_live = saved_ol;
     eng->expr_stk_top = (uint16_t)sb;
     eng->expr_cast_top = (uint16_t)cb;
@@ -18937,6 +18940,9 @@ static bool wf_expr_sc_push_io_cold(WfEngine* eng)
     bool pushed = true;
     const uint32_t push_op = (uint32_t)eng->expr_io[5];
     const uint32_t sc_kind = push_op & 7u;
+    // The next operand has marks of its own, but in `(x, y) = 1` the `,` leaves its mark on all of the group.
+    const bool grouped = sc_kind == 5u && ((uint32_t)eng->expr_io[2] & 0xff000000u) != 0u;
+    eng->place_mark = grouped ? BUSTER_WF_PLACE_MARKS : 0u;
     if (BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) && sc_kind != 5u)
     {
         // The left operand of `,` has no user: wf_discard_rare reads it.
@@ -18944,10 +18950,7 @@ static bool wf_expr_sc_push_io_cold(WfEngine* eng)
     }
     if (BUSTER_UNLIKELY(sc_kind > 2u))
     {
-        if (sc_kind == 5u)
-        {
-            wf_place_mark_value(eng, BUSTER_WF_VAL_LVAL); // `(x, y) = 1`: no object
-        }
+        eng->place_value |= sc_kind == 5u ? BUSTER_WF_VAL_LVAL : 0u; // `(x, y) = 1`: no object
         pushed = wf_expr_tern_push_cold(eng);
     }
     else
@@ -22201,7 +22204,7 @@ static void wf_fail_void_operand_cold(WfEngine* eng)
     }
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_check_modifiable_cold(WfEngine* eng, WfExprInfo x, bool step);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_check_modifiable_cold(WfEngine* eng, WfExprInfo x, bool step);
 
 // `a op b` of two converted operands: the arithmetic operators, the comparisons and `?:`, whose operands these are the last two of.
 BUSTER_WF_PRESERVE_TAIL_COLD
