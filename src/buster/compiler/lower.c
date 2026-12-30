@@ -21908,6 +21908,20 @@ static void wf_check_inner_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
 }
 
+// Whether the operand that starts at token S can be a variable length array's type (#5560), which wf_infer_expr_type_cold does not infer, and token
+// Q is one that such a type has behind the one before it: a word or name of a type, a `*`, or what a tag's keyword needs.
+BUSTER_WF_PRESERVE_COLD_OZ
+static bool wf_untyped_type_goes_on_cold(const WfEngine* eng, uint32_t s, uint32_t q)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    const uint8_t before = kinds[q - 1u];
+    const bool is_tag = before == WF_TOK_KW_STRUCT || before == WF_TOK_KW_UNION || before == WF_TOK_KW_ENUM;
+    return wf_can_start_type(eng, kinds[s], datas[s]) &&
+           (wf_can_start_type(eng, kinds[q], datas[q]) || (is_tag && (kinds[q] == WF_TOK_IDENT || kinds[q] == WF_TOK_LBRACE)) ||
+            (kinds[q] == WF_TOK_STAR && wf_can_start_type(eng, before, datas[q - 1u])));
+}
+
 BUSTER_WF_COLD_OZ
 static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes)
 {
@@ -22489,9 +22503,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 else
                 {
                     uint32_t cid = id;
-                    if (BUSTER_UNLIKELY(cur_s != s && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF))
+                    if (BUSTER_UNLIKELY(wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF && !wf_can_start_type(eng, kinds[s], datas[s])))
                     {
-                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value, but see below for the first token
+                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value, but see below
                     }
                     if (BUSTER_UNLIKELY(eng->has_overloads && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
                                         (wf_bind_fn_is_overload(eng->binds[id]) || wf_ov_is_unavailable_cold(eng, id))))
@@ -22565,12 +22579,13 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             }
             else
             {
-                // A type name comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560), and then it is the first token.
+                // A type comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560) and `_Generic(T *(T), …)`, and then the whole operand
+                // begins with it.
                 if (BUSTER_UNLIKELY(!wf_can_start_type(eng, kinds[cur_s], datas[cur_s])))
                 {
                     wf_fail_untyped_cold(eng, "the type of an expression that is not evaluated is not known");
                 }
-                else if (cur_s != s)
+                else if (!wf_can_start_type(eng, kinds[s], datas[s]))
                 {
                     wf_fail_no_operand_cold(eng, cur_s);
                 }
@@ -22759,9 +22774,8 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                     break;
                 }
             }
-            // The operand is read to its end, but for a variable length array's type (#5560), which this does not infer. A
-            // subscript goes on from its `]`.
-            wf_expect(eng, in_brackets || q >= pe || wf_can_start_type(eng, kinds[q - 1u], datas[q - 1u]) || wf_can_start_type(eng, kinds[q], datas[q]), q);
+            // The operand is read to its end. A subscript goes on from its `]`.
+            wf_expect(eng, in_brackets || q >= pe || wf_untyped_type_goes_on_cold(eng, s, q), q);
 
             if (in_brackets)
             {
@@ -36961,7 +36975,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         }
         if (!done)
         {
-            const WfBind* const binds = eng->binds;
             eng->defs_end = 0u;
             const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
             eng->tile->body_pragmas = body_pragmas;
@@ -37149,7 +37162,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 else if (bk == WF_TOK_IDENT)
                 {
                     const uint32_t tdid = datas[q];
-                    const WfBind tb = binds[tdid];
+                    const WfBind tb = eng->binds[tdid];
                     // `__auto_type` takes the general declaration path, which deduces its type (#5576), and so does an
                     // aligned typedef, whose alignment that path reads (#5571), and `F f` through a function typedef,
                     // which declares a function there (#5740).

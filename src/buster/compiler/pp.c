@@ -21201,7 +21201,8 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 cl = rl;
                 cd = rd;
                 have_cur = true;
-                replaced = false;
+                // A name that the plan has from its own macro's text, `#define X X(1)`: beside an empty operand it stays as it is.
+                replaced = pkind != BUSTER_WF_BC_DYN && (eng->pp_tok_flags[(size_t)(bks - eng->pp_tok_kind) + (ppay & 0x3fffu)] & BUSTER_WF_PP_NO_EXPAND) != 0u;
             }
             else
             {
