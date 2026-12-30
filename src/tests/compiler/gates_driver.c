@@ -4332,6 +4332,47 @@ static void wf_dr_many_inlines(WfFx* fx)
     }
 }
 
+// What says that two headers are one file: not their names, and not that they have the same text. A header of `#pragma once` comes under a
+// symbolic and a hard link, and as three copies, each of which is entered once; __COUNTER__ says how often. The others have lengths around
+// the sizes at which a header is read in another way, and one name is a directory in the first place that is searched.
+static void wf_dr_same_headers(WfFx* fx)
+{
+    static const char once[] = "#pragma once\n_Static_assert(__COUNTER__ >= 0, \"\");\n";
+    static const uint32_t lengths[] = { 0u, 63u, 16383u, 16384u, 16385u, 65535u, 65536u, 65537u, 300000u };
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "sh/first/dir.h")) && wf_mkdir_p(wf_dr_at(fx, "sh/second"));
+    ok = ok && wf_write_text(wf_dr_at(fx, "sh/once.h"), once) && wf_write_text(wf_dr_at(fx, "sh/copy.h"), once) && wf_write_text(wf_dr_at(fx, "sh/third.h"), once);
+    ok = ok && symlink("once.h", wf_dr_at(fx, "sh/symbolic.h")) == 0 && link(wf_dr_at(fx, "sh/once.h"), wf_dr_at(fx, "sh/hard.h")) == 0;
+    ok = ok && symlink("third.h", wf_dr_at(fx, "sh/third_symbolic.h")) == 0;
+    ok = ok && wf_write_text(wf_dr_at(fx, "sh/second/dir.h"), "extern int behind_directory;\n");
+    FILE* const unit = fopen(wf_dr_at(fx, "sh/unit.c"), "wb");
+    ok = ok && unit != NULL &&
+         fputs("#include \"once.h\"\n#include \"symbolic.h\"\n#include \"hard.h\"\n_Static_assert(__COUNTER__ == 1, \"one file\");\n"
+               "#include \"copy.h\"\n#include \"copy.h\"\n_Static_assert(__COUNTER__ == 3, \"another file\");\n"
+               "#include \"third.h\"\n#include \"third_symbolic.h\"\n#include \"copy.h\"\n_Static_assert(__COUNTER__ == 5, \"a third file\");\n"
+               "#include <dir.h>\nint* directory(void) { return &behind_directory; }\n", unit) >= 0;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(lengths); i += 1u)
+    {
+        char text[64];
+        const uint32_t end = (uint32_t)snprintf(text, sizeof(text), "\nextern int length%u;\n", lengths[i]);
+        FILE* const fp = fopen(wf_dr_at(fx, "sh/l%u.h", i), "wb");
+        ok = ok && fp != NULL;
+        for (uint32_t at = 0u; ok && at + end < lengths[i]; at += 1u)
+        {
+            ok = fputc(at < 2u || at + end + 1u == lengths[i] ? '/' : 'x', fp) != EOF;
+        }
+        ok = ok && (lengths[i] == 0u || fputs(text, fp) >= 0) && fprintf(unit, "#include \"l%u.h\"\n", i) > 0;
+        ok = ok && (lengths[i] == 0u || fprintf(unit, "int* at%u(void) { return &length%u; }\n", i, lengths[i]) > 0);
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    ok = (unit == NULL || fclose(unit) == 0) && ok;
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing sh/") &&
+        wf_dr_need(fx, "headers that are one file, or have one text", fx->cc, "sh", "-Ifirst -Isecond -c unit.c -o alone.o") &&
+        wf_dr_need(fx, "headers that are one file, in a batch", fx->cc, "sh", "-Ifirst -Isecond -c unit.c ../nest/0_0.c"))
+    {
+        (void)wf_dr_same(fx, fx->cc, "headers that are one file, alone and in a batch", "sh/alone.o", "sh/unit.o");
+    }
+}
+
 // A unity unit of 60 files with nearly as many names as there can be, the last of them macros, and long double constants. Such a unit's
 // tables of names and macros start again larger in their place before it is read, and what lies behind them must not be of another table.
 static void wf_dr_unity_names(WfFx* fx)
@@ -4398,6 +4439,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_large_headers(fx);
         wf_dr_unity_names(fx);
         wf_dr_many_inlines(fx);
+        wf_dr_same_headers(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

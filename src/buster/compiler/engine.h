@@ -2362,6 +2362,9 @@ _Static_assert(BUSTER_WF_HDR_HT_SIZE == 2u * BUSTER_WF_MAX_HDR_CACHE, "the heade
 #define BUSTER_WF_CUR_DIR_PATH_MAX 256u
 #define BUSTER_WF_MAX_PUSH_MACROS 128u
 #define BUSTER_WF_MAX_INC_DIRS 64u
+#ifndef BUSTER_WF_DIR_BYTES_A_MISS
+#define BUSTER_WF_DIR_BYTES_A_MISS 256u
+#endif
 #define BUSTER_WF_MAX_CLI_DEFS 256u
 #define BUSTER_WF_VFS_ARENA_BASE (UINT32_C(96) << 20)
 #define BUSTER_WF_SRC_ARENA_BYTES (UINT64_C(192) << 20)
@@ -4091,6 +4094,7 @@ struct WfEngine
     uint32_t hdr_cache_count;
     uint32_t pp_macro_sp;
     uint16_t inc_dir_misses[BUSTER_WF_MAX_INC_DIRS];
+    uint16_t inc_dir_list_at[BUSTER_WF_MAX_INC_DIRS]; // after how many misses the directory is listed, 0 before its size is known
     bool inc_dir_has_bloom[BUSTER_WF_MAX_INC_DIRS];
     bool inc_dir_empty[BUSTER_WF_MAX_INC_DIRS];
     uint32_t inc_dir_count;
@@ -4718,6 +4722,8 @@ struct WfEngine
     uint8_t ctrl_leaves[BUSTER_WF_MAX_CONTROL]; // by control frame: BUSTER_WF_LEAVES_* of the jumps in its statement
     WfHdrCont inc_cont[BUSTER_WF_MAX_INC_DEPTH];
     uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
+    uint64_t inc_dir_absent[BUSTER_WF_MAX_INC_DIRS]; // a first part of headers' paths that isn't there (wf_pp_path_part)
+    uint64_t inc_dir_missed[BUSTER_WF_MAX_INC_DIRS]; // the first part of the last header missed there, UINT64_MAX when one was found to exist
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
