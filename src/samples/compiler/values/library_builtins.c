@@ -9,6 +9,9 @@ typedef __builtin_va_list List;
 GIVES(int, __builtin_printf("x"));
 GIVES(int, __builtin_vsnprintf(0, 0, "x", 0));
 GIVES(int, __builtin_sscanf("x", "y"));
+GIVES(double, __builtin_exp10(1));
+GIVES(float, __builtin_exp10f(1));
+GIVES(long double, __builtin_exp10l(1));
 GIVES(void*, __builtin_malloc(1));
 GIVES(void*, __builtin_memcpy(0, 0, 0));
 GIVES(void*, __builtin_memchr(0, 0, 0));
@@ -107,6 +110,15 @@ unsigned long lb_memory(unsigned char n)
     __builtin_free(p);
     __builtin_free(q);
     return sum;
+}
+
+// Pass an integer to exercise all three argument conversions and libm entries.
+int lb_exp10(int n)
+{
+    float f = __builtin_exp10f(n);
+    double d = __builtin_exp10(n);
+    long double l = __builtin_exp10l(n);
+    return (f > 9.999f && f < 10.001f) + 2 * (d > 9.99999 && d < 10.00001) + 4 * (l > 9.99999L && l < 10.00001L);
 }
 
 long lb_magnitudes(int i, long l, signed char c)
