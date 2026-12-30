@@ -3084,6 +3084,7 @@ static inline void wf_type_operand(WfEngine* eng, uint32_t p, uint32_t end)
 BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static void wf_type_label_name_cold(WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_COLD static void wf_fail_return_cold(WfEngine* eng, bool has_value);
 BUSTER_WF_COLD static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 BUSTER_WF_COLD static WfExprInfo wf_unary_expr_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, bool aligned, uint32_t* next);

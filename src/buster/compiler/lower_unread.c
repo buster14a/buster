@@ -134,6 +134,33 @@ static void wf_type_condition_cold(WfEngine* eng, uint8_t kind, uint32_t p, uint
     }
 }
 
+// The value [p, end) of a `return`, if it has one (C17 6.8.6.4).
+BUSTER_WF_COLD
+static void wf_type_return_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint32_t to = eng->fn_ret_type;
+    const bool nothing = (to & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_VOID;
+    if (p == end)
+    {
+        if (!nothing)
+        {
+            wf_fail_return_cold(eng, false);
+        }
+    }
+    else if (nothing)
+    {
+        const uint32_t type = wf_infer_expr_type_cold(eng, p, end, NULL).type.word;
+        if (!eng->failed && (type & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_PTR_MASK)) != BUSTER_WF_TY_VOID)
+        {
+            wf_fail_return_cold(eng, true);
+        }
+    }
+    else
+    {
+        wf_type_value_for_cold(eng, to, p, end);
+    }
+}
+
 // The operands of the `asm` [p, end): each is in parentheses behind its constraint.
 BUSTER_WF_COLD
 static void wf_type_asm_operands_cold(WfEngine* eng, uint32_t p, uint32_t end)
@@ -256,7 +283,7 @@ static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end)
             }
             else if (k == WF_TOK_KW_RETURN)
             {
-                wf_type_clause_cold(eng, p + 1u, next - 1u);
+                wf_type_return_cold(eng, p + 1u, next - 1u);
             }
             else if (k == WF_TOK_KW_GOTO && kinds[p + 1u] == WF_TOK_IDENT)
             {
