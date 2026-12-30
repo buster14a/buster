@@ -303,6 +303,9 @@
 6.7.2.3p3|struct_of_a_list_then_union|'S' is the tag of another kind of type|int f(struct S { int a; } *p) { union S *q = 0; return q == 0; }|void f(struct S { int a; } *p); union S { int b; }; int g(void) { union S *q = 0; return q == 0; }
 6.7.2.3p3|local_struct_then_union|'S' is the tag of another kind of type|int f(void) { struct S { int a; }; union S { int a; }; return 0; }|int f(void) { struct S { int a; }; { union S { int a; }; } return 0; }
 6.7.2.3p3|union_used_as_struct|'U' is the tag of another kind of type|union U { int a; }; int f(void) { struct U *p = 0; return p == 0; }|union U { int a; }; int f(void) { struct U; struct U *p = 0; return p == 0; }
+6.7.3p2|restrict_function_param|restrict on a type that isn't a pointer to an object|typedef int F(int);\nvoid g(int a, F *restrict p) { }|typedef int F(int);\nvoid g(int a, F *const p, void *restrict q) { }
+6.7.3p2|restrict_function_pointer|restrict on a type that isn't a pointer to an object|int h(int a, int (*restrict p)(int)) { return a; }|int h(int a, int (*restrict p)[3], int (**restrict q)(int)) { return a; }
+6.7.3p2|restrict_function_member|restrict on a type that isn't a pointer to an object|struct s { int a; int (*restrict p)(int); } x;|struct s { int a; int *restrict (*p)(int); } x;
 6.7.6p1|declarator_number|unexpected '3' after 'int'|int 3;|int a;
 6.7.6p1|pointer_no_name|unexpected ';' after '*'|int *;|int *a;
 6.7.6p1|parameter_comma|unexpected ')' after ','|int f(int a, );|int f(int a, int b);
@@ -471,6 +474,10 @@
 6.10.3p2|macro_redefined_kind|macro redefined|#define A(x) x\n#define A x\nint a;|#define A(x) x\n#undef A\n#define A x\nint a;
 6.10.3p4|macro_too_few|too few arguments provided to function-like macro invocation|#define A(x, y) x + y\nint a = A(1);|#define A(x, y) x + y\nint a = A(1, 2);
 6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));
+6.10.3p4|macro_too_many_dropped|too many arguments provided to function-like macro invocation|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1, 2));|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G((1, 2)));
+6.10.3p4|macro_too_few_dropped|too few arguments provided to function-like macro invocation|#define G(x, y) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1));|#define G(x, y) x\n#define D(x) 7\nint a = D(G(1));
+6.4p2|macro_text_read_ahead|missing terminating ' character|#define Q '\n#define A Q\n#define C A(\n#define B )C\nint a = (1 B 2);|#define Q +\n#define A Q\n#define C A(\n#define B )C\nint a = (1 B 2);
+6.10.1p1|macro_query_dropped|a query in a preprocessor expression needs its operand in parentheses|#define H(x, y) x\n#define F(x) H(1, x)\n#if F(2) && F(__has_builtin())\nint a;\n#endif|#define H(x, y) x\n#define F(x) H(1, x)\n#if F(2) && F(__has_builtin(__builtin_memcpy))\nint a;\n#endif
 6.10.3p4|macro_open|a '(' is never closed (expected ')')|#define A(x) x\nint a = A(1;|#define A(x) x\nint a = A(1);
 6.10.3p5|va_args_non_variadic|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(x) __VA_ARGS__\nint a;|#define A(...) __VA_ARGS__\nint a;
 6.10.3p5|va_args_object|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A __VA_ARGS__\nint a;|#define A(x) "__VA_ARGS__"\nint a;

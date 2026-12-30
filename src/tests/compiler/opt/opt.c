@@ -864,12 +864,12 @@ static bool test_opt1_addr_taken_5278(void)
             const uint32_t id_sl = wf_opt_test_find_ident(&t_eng, "s_loc");
             const uint32_t id_po = wf_opt_test_find_ident(&t_eng, "p_outer");
 
-            const bool at_pptee = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_pptee);
-            const bool at_aptee = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_aptee);
-            const bool at_xp = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_xp);
-            const bool at_yd = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_yd);
-            const bool at_sl = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_sl);
-            const bool at_po = wf_is_addr_taken(t_eng.addr_taken_ids, t_eng.fn_nat, id_po);
+            const bool at_pptee = wf_is_addr_taken_fast(&t_eng, id_pptee);
+            const bool at_aptee = wf_is_addr_taken_fast(&t_eng, id_aptee);
+            const bool at_xp = wf_is_addr_taken_fast(&t_eng, id_xp);
+            const bool at_yd = wf_is_addr_taken_fast(&t_eng, id_yd);
+            const bool at_sl = wf_is_addr_taken_fast(&t_eng, id_sl);
+            const bool at_po = wf_is_addr_taken_fast(&t_eng, id_po);
             if (at_pptee || at_aptee || !at_xp || !at_yd || !at_sl || !at_po)
             {
                 fprintf(stderr, "FAIL [addr_taken_5278]: p_ptee=%d a_ptee=%d x_paren=%d y_direct=%d s_loc=%d p_outer=%d\n",
@@ -1624,12 +1624,13 @@ static bool test_opt1_decl_item_end(void)
         SIZE = 2 * BUSTER_WF_TILE_PAD + MOST + 64,
     };
     static WfTile tile;
+    static WfTileBacking masks;
     static uint8_t kinds[SIZE];
     bool ok = true;
     uint32_t runs = 0u;
     tile.kind = kinds;
-    tile.semi_mask = tile.backing.semis;
-    tile.top_end_mask = tile.backing.ends;
+    tile.semi_mask = masks.semis;
+    tile.top_end_mask = masks.ends;
     for (uint32_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {
         const uint32_t n = (uint32_t)strlen(cases[c].tokens);

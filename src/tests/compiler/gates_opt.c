@@ -330,7 +330,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
     { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
+    { "scopes", 12u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_jump", 8u, "", 0u },
@@ -353,7 +353,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
-    { "vla_types", 39u, "", 0u },
+    { "vla_types", 40u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
