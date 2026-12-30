@@ -398,6 +398,8 @@ build/wf_layout                                       # writes both files, in ha
   make each side's own files, or build both with `-g0 -Wno-backend-plugin` behind the flags, which leaves the counts out.
 - Without `-disable-ra-fsprofile-loader`, register allocation reads the counts too. A new file is then worth a little more,
   and one of three days adds 1% to the instructions.
+- The shipped file has the names of its functions, for `perf` and `gdb`, but no line numbers. Leave `-Wl,--strip-debug` out of the
+  link for those: the code and its places are the same.
 - `tools/dev/pad.c`'s padding is the first name of the order, so it moves all of the code, and `BUSTER_WF_HOT_PAD_BYTES` adds
   only its part of a cache line.
 

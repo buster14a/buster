@@ -95,6 +95,9 @@ move code too.
 - Debug information. Both are built without it.
 - The order of `buster-cc`'s blocks ([code layout](wavefront-timing.md#code-layout-wf_layout)), which goes by the lines of the
   source. Both are built without it, so the hot functions' places are also those of a build without it.
+  So *the same code* doesn't say that the shipped `buster-cc` is the same file: a line more in a hot function leaves its counts
+  behind, which costs up to 0.4% until `wf_layout` makes them again. Whether a timing counts for another head is asked of the
+  shipped files' SHA-256 (`same` in [the queue's facts](ci.md#facts)).
 - Programs of several translation units. No shipped program is one, and [the structure](../structure.md#build) keeps
   that.
 
