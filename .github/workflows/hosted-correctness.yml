@@ -36,6 +36,9 @@ permissions:
 # identity (src/buster/tools/ci/hosted-product.c) includes build.sh's record of them, which each shard compares with its
 # own.
 env:
+  # A fetch of git's that stalls ends after 10 s, and actions/checkout fetches again (docs/ci.md, "Stalled checkouts").
+  GIT_HTTP_LOW_SPEED_LIMIT: '200000'
+  GIT_HTTP_LOW_SPEED_TIME: '10'
   BUSTER_HOST_ARCH: ${{ inputs.host_arch }}
   BUSTER_SANITIZER: ${{ inputs.sanitizer }}
   BUSTER_SANITIZER_OPTIMIZATION: ${{ inputs.optimization }}
@@ -121,7 +124,7 @@ jobs:
       - name: Probe this runner's CPU for the explicit vector target
         id: probe
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
           "$RUNNER_TEMP/vector-draw-bin" probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
 
       # The verdict's artifact, which the draw's collector counts: an artifact's name is no claim (when several jobs
@@ -274,7 +277,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
             "$RUNNER_TEMP/vector-draw-bin" product "$BUSTER_SANITIZER"
 
       # The wait returns once download-artifact's own lookup (ListArtifacts by name) serves the product, not when the
@@ -582,7 +585,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
             "$RUNNER_TEMP/vector-draw-bin" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
             cat "$RUNNER_TEMP/vector-assignment"
 
@@ -771,7 +774,7 @@ jobs:
         uses: ./.vector-draw-script/.github/actions/vector-runtime
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
             "$RUNNER_TEMP/vector-draw-bin" settle
 
       # Every attempt's: a rerun of the failed jobs keeps its earlier attempt's assignments. Not the products
@@ -786,6 +789,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
           rm -rf -- "$GITHUB_WORKSPACE/.vector-draw-script"
           "$RUNNER_TEMP/vector-draw-bin" verdict "$RUNNER_TEMP/vector-records"

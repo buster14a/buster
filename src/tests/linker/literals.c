@@ -552,10 +552,12 @@ static void foreign_literals_test_rules(ForeignTestTally* tally, const char* dir
                 first_map = listed;
                 const ExecutableTestImage image = executable_test_image_of(merged, type);
                 const Elf64_Shdr* strings = executable_test_section(&image, ".rodata");
+                const Elf64_Shdr* group = executable_test_section(&image, "group");
                 for (uint32_t t = 0; t < BUSTER_ARRAY_LENGTH(fixture->texts) && fixture->texts[t].text != 0; t += 1)
                 {
-                    foreign_test_expect(tally, foreign_literals_test_count(merged, strings, fixture->texts[t].text) == fixture->texts[t].count,
-                                        "a literal is kept as often as it must be", fixture->texts[t].text);
+                    const uint32_t seen = foreign_literals_test_count(merged, strings, fixture->texts[t].text) +
+                                          foreign_literals_test_count(merged, group, fixture->texts[t].text);
+                    foreign_test_expect(tally, seen == fixture->texts[t].count, "a literal is kept as often as it must be", fixture->texts[t].text);
                 }
                 foreign_test_expect(tally, !fixture->debug || foreign_literals_test_addresses(merged, &image, fixture->texts), "debug information has its merged literals' addresses", name);
                 foreign_test_expect(tally, fixture->script || (listed.pointer != 0 && strstr(listed.pointer, "\n <internal>(.rodata.str1.") != 0), "the map lists the merged strings", name);
@@ -773,11 +775,16 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
                 const ExecutableTestImage image = executable_test_image_of(merged, ET_DYN);
                 const Elf64_Shdr* all = executable_test_section(&before, ".rodata");
                 const Elf64_Shdr* data = executable_test_section(&image, ".rodata");
+                const Elf64_Shdr* group = executable_test_section(&image, "grouped");
+                const Elf64_Shdr* still_named = executable_test_section(&image, "tagged");
                 for (uint32_t number = 1; number <= 4; number += 1)
                 {
                     // One is in the pool, and one in a kept section's copy; the group and the named section have entry 1 twice.
                     const uint32_t wanted = !kept ? 1 : number == 1 && !collected ? 6 : number == 1 ? 4 : 2;
-                    foreign_test_expect(tally, foreign_literals_test_entries_count(merged, data, row, number) == wanted, "an entry is kept as often as it must be", name);
+                    const uint32_t seen = foreign_literals_test_entries_count(merged, data, row, number) +
+                                          foreign_literals_test_entries_count(merged, group, row, number) +
+                                          foreign_literals_test_entries_count(merged, still_named, row, number);
+                    foreign_test_expect(tally, seen == wanted, "an entry is kept as often as it must be", name);
                 }
                 // 4,504 of the entries are distinct, and one more where zeros fill up to the next. The pool's last has none after it,
                 // but the output's section ends at a multiple of its alignment.
@@ -788,7 +795,6 @@ static void foreign_literals_test_entries_rules(ForeignTestTally* tally, const c
                 const String8 listed = foreign_test_read(arena, map);
                 foreign_test_expect(tally, listed.pointer != 0 && strstr(listed.pointer, pool) != 0, "the map lists the merged entries", name);
                 const Elf64_Shdr* named = executable_test_section(&before, "tagged");
-                const Elf64_Shdr* still_named = executable_test_section(&image, "tagged");
                 foreign_test_expect(tally, !kept || collected || (named != 0 && still_named != 0 && named->sh_size == still_named->sh_size), "a section with a name of its own is whole", name);
                 foreign_test_expect(tally, kept || foreign_literals_test_entries_debug(merged, &image, row), "debug information has its merged entries' addresses", name);
             }

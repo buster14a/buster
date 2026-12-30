@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Layouts of structs and unions whose members are nested, anonymous or bit-fields, with packed, `aligned` and
-// `#pragma pack` (#6117, #6118, #6119). record_layout_main.c, which clang builds, prints the sizes, alignments and
-// offsets this unit has beside the bytes of its initialized objects, and passes and returns the types by value.
+// `#pragma pack` (#6117, #6118, #6119), or have attributes inside a list of declarators (#5573). record_layout_main.c,
+// which clang builds, prints the sizes, alignments and offsets this unit has beside the bytes of its initialized
+// objects, and passes and returns the types by value.
 
 #include "record_layout.h"
 
@@ -17,6 +18,7 @@ struct RlQualified rl_qualified = { 'k', { 11 }, 12 };
 struct RlPack2 rl_pack2 = { 5, 0x12345678, 0x0fedcba987654321L, 'e' };
 struct RlMember rl_member = { 1, { 2 }, 3, 2, 51, 0x1abcdef1 };
 struct RlTagged rl_tagged = { 'a', { 6 }, 'b' };
+struct RlDeclarator rl_declarator = { 1, 0, 2, 3, 4, 0, 5, 6, 7, 8, 0, { 9, 10 }, { 11, 12, 13, 14 }, { 15 }, { 16 }, { 0 }, 17 };
 
 #define RL_TYPE(T) sizeof(T), _Alignof(T)
 #define RL_AT(T, m) __builtin_offsetof(T, m)
@@ -33,6 +35,9 @@ const unsigned long rl_layout[] = {
     RL_TYPE(struct RlMember), RL_AT(struct RlMember, m), RL_AT(struct RlMember, b),
     RL_TYPE(struct RlTagged), RL_AT(struct RlTagged, m), RL_AT(struct RlTagged, d),
     RL_TYPE(struct RlTypedef), RL_AT(struct RlTypedef, i),
+    RL_TYPE(struct RlDeclarator), RL_AT(struct RlDeclarator, b), RL_AT(struct RlDeclarator, c), RL_AT(struct RlDeclarator, d), RL_AT(struct RlDeclarator, e), RL_AT(struct RlDeclarator, f), RL_AT(struct RlDeclarator, g), RL_AT(struct RlDeclarator, h),
+    RL_AT(struct RlDeclarator, i), RL_AT(struct RlDeclarator, j), RL_AT(struct RlDeclarator, k), RL_AT(struct RlDeclarator, l), RL_AT(struct RlDeclarator, m), RL_AT(struct RlDeclarator, o), RL_AT(struct RlDeclarator, p), RL_AT(struct RlDeclarator, q), RL_AT(struct RlDeclarator, r),
+    RL_TYPE(struct RlDeclaratorPacked), RL_AT(struct RlDeclaratorPacked, b), RL_AT(struct RlDeclaratorPacked, c), RL_AT(struct RlDeclaratorPacked, d), RL_AT(struct RlDeclaratorPacked, e),
     0u,
 };
 

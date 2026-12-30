@@ -29,8 +29,10 @@ rbp there and jumps back, using only r10 and r11. The epilogue starts with `mov 
 into the text after a flush at the function's end, so a long function whose prologue was already flushed gets the
 same bytes and objects stay the same at every tile target. Its FDE adds `DW_CFA_advance_loc 7` and
 `DW_CFA_def_cfa_expression` `[rbp] + 16` (`wf_eh_mark_realigned`, a pass of its own run only when the unit has such
-a function). A request that is not a power of two or is above 4096 fails, and so does an over-aligned local in a
-variadic function or with over 96 bytes of stack arguments, unless a stack parameter is aligned to as much.
+a function). A request that is not a power of two or is above 4096 fails. In a variadic function or a function with over
+96 bytes of stack arguments (where the frame cannot be realigned, unless a stack parameter is aligned to as much), an
+over-aligned local reserves `align - 16` bytes of slack in the 16-aligned frame (`WF_SYM_LOCAL_ALIGNED`) and computes
+`(rbp + top) & -align` at each use (#6098).
 A local smaller than 16 bytes that asks for 16 has its 8-byte slot moved to a multiple of 16.
 
 `_Alignof` of an object or a member is its own alignment ([#6063](https://github.com/buster14a/buster/issues/6063)), as clang has it:
@@ -38,12 +40,20 @@ the largest that its declarations ask for, larger or smaller than its type's, an
 gives it. The typer's record of an expression has it (`WfExprInfo.alignment`). A local's is in its undo entry, in the upper half of
 `prev_next_callee`; a member's request in the first byte of `bf_meta`; and that of a name at file scope in `link_log`. A body that
 is read late sees what was declared before it: `WfRedeclared` and buster-opt's name log have the earlier alignment. An `aligned` on a
-parameter has no effect, so `_Alignof` of the parameter is its type's; clang aligns the parameter, and gcc refuses it.
+parameter (or an aligned typedef on a parameter) aligns its local home and sets `_Alignof(p)` as clang does ([#6624](https://github.com/buster14a/buster/issues/6624)):
+definitions record explicit parameter `aligned` codes in `eng->param_aligns`, `-O0` and `always_inline` relocate parameters aligned
+above 16 into a runtime-aligned slack slot bound through `WF_SYM_LOCAL_ALIGNED` (without realigning `rbp`, so variadic and >96B stack-arg
+functions work too; vectors still pass on the stack at their natural byte size in `wf_sysv_stack_align`), and `buster-opt` aligns parameter allocas through `wf_opt_ssa_decl_local` (including when inlined). `_Alignas` on a
+parameter is refused (C17 6.7.5p2). The value fixture `param_align.c` has 16 such values, for alignments of 1 to 64 bytes, old-style
+and variadic definitions, more than 12 stack arguments, `always_inline`, and calls between clang's and buster's code.
 
 An attribute behind a declarator's `*`, in its parentheses or in front of a later declarator belongs to that declarator
 ([#6176](https://github.com/buster14a/buster/issues/6176)); one among the specifiers belongs to each.
 `src/samples/compiler/values/request_align.c` compares layouts and placements with clang, and `unwind.c`'s
-`uw_aligned` throws and walks through a realigned frame.
+`uw_aligned` throws and walks through a realigned frame. `sysv_packed_abi.c` checks SysV ABI classification of
+packed structs with unaligned complex, vector, bit-field, zero-length array, nested struct/union and scalar members
+across bidirectional calls with clang (#6955), and `sysv_deep_abi.c` checks deeply nested structs, unions and arrays
+past 32 levels across bidirectional calls, constant designation and deep zero initializers (#6956).
 
 **Arguments aligned above 16** (#6029): a memory argument goes at a multiple of its type's alignment, in the argument
 area and in memory. A call that has one saves `rsp` in a frame slot, takes the area and rounds `rsp` down
@@ -57,6 +67,15 @@ multiple too, so that the copied arguments keep their alignment.
 a type that asks for more it has room to spare, and `wf_call_align_ret_cold` rounds the address in `rdi` up at the call. The
 frame isn't realigned for it, which a variadic function and one with over 96 bytes of stack arguments refuse. The value of
 such a call is an lvalue through the address that the callee returns in `rax`, as `*p` is, not a frame slot.
+
+**Compound literals aligned above 16** (#6056): an automatic compound literal whose type asks for more than 16 bytes
+(structs, unions, arrays, vectors and over-aligned typedefs) reserves `align - 16` bytes of slack in its frame slot
+(`wf_expr_compound_lit_cold`), builds its initializer in a 16-aligned scratch slot, copies into the rounded-up runtime
+address, and returns an lvalue (or array address) through `sreg_v` without realigning the frame, so variadic functions
+and functions with over 96 bytes of stack arguments keep compiling. File-scope compound literals of over-aligned typedefs
+honour `wf_type_alignment` in `.data` (`wf_begin_global_lit_cold`), and `buster-opt` preserves typedef alignment across
+`wf_b1d_parse_type_name` and aligns wider vector compound literals in `wf_b1_vec_from_lanes`. `aligned_compound.c` covers
+these forms and contexts across eight stack depths.
 
 ## Packed expression operands
 
@@ -87,8 +106,8 @@ takes its qualifiers from the typer ([type extras](wavefront-language.md#type-ex
 - **Read:** scalars, bit-fields, structs, vectors and complex values, behind parentheses, casts, `__extension__`, `_Generic`,
   `__builtin_expect` and the last operand of a comma, from the arms of `?:`, and as a statement expression's last statement.
 - **Not read:** any other object, as with clang `-O0`; the object that an assignment wrote; what a call returned.
-- **Read whatever its type is:** an object for which the typer has none, though the emitters took the expression. That is so
-  behind more than eight unary operators. `wf_fail_untyped_cold` marks these failures. Any other error that the typer finds
+- **Read whatever its type is:** an object for which the typer has none, though the emitters took the expression. That is so where
+  more operators wait than fit its stack. `wf_fail_untyped_cold` marks these failures. Any other error that the typer finds
   stands: `diag/errors.txt` has the `discard_*` units for it.
 - **Cost:** the hot expression loop has no code for it. A statement tests one bit of its value: two instructions, 0.1% of a
   compile. A comma goes through the cold `wf_expr_tern_push_cold` anyway. A cast to `void` has its operand's first token in its
@@ -140,8 +159,10 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
 
 - **The mark:** the attribute sets a bit of the function's binding (`BUSTER_WF_FUNC_ALWAYS_INLINE_BIT`) and of its
   kept-back definition. `wf_eval_direct_call_hot` tests the bit in a comparison it made before, so other calls pay
-  nothing. The attribute alone keeps back a `static` function as `inline` does; an external function that has only the
-  attribute keeps its external definition.
+  nothing; parenthesised, dereferenced and address-of forms `(f)(x)`, `(*f)(x)` and `(&f)(x)` are deferred in
+  `wf_leaf_warm` and routed to `wf_eval_always_inline_call_cold` in `wf_expr_postfix_rare_cold` (#6151). The attribute
+  alone keeps back a `static` function as `inline` does; an external function that has only the attribute keeps its
+  external definition.
 - **The expansion** (`wf_ai_expand`) is a statement expression whose block is the kept-back body, lowered from a slice
   of the lazy tile. Each argument is converted into a slot of the caller's frame. Then the names that the body uses and
   the caller hides get their file-scope meaning back, and the parameters are bound. The value of the last statement's
@@ -173,8 +194,8 @@ without the expansion. `compiler/lower_always_inline.c` has all of it.
   lowered, so one behind its caller is expanded too, as clang does. The optimized functions have
   [an inliner of their own](wavefront-inlining.md). The pass that checks each function first
   expands nothing: each called body is checked once, on its own.
-- **Fixtures:** `always_inline.c`, `always_inline_needed.c` and `always_inline_c99.c` in `src/samples/compiler/values` ([the code
-  fixtures](wavefront-fixtures-code.md)).
+- **Fixtures:** `always_inline.c`, `always_inline_needed.c`, `always_inline_c99.c` and `always_inline_paren.c` in
+  `src/samples/compiler/values` ([the code fixtures](wavefront-fixtures-code.md)).
 
 ## Code that can't run leaves nothing in the object (#6319)
 
@@ -198,7 +219,9 @@ offset.
 - **Static objects in a declaration behind a jump stay,** as in gcc: code behind a label in the block may name them.
 - **A held-back function that only such code names** isn't emitted, but its errors are still reported: at the unit's end
   `wf_emit_referenced_inlines_cold` reads it like the others and takes it back (`dead_names`).
-- **Not known at `-O0`:** constants that don't fit in 32 bits (`ULONG_MAX == 0xffffffff`), floating-point ones, and `x * 0`.
+- **Not known at `-O0`:** plain 64-bit integer arithmetic that runs on the register hot path (`0x100000000ULL - 0x100000000ULL`)
+  and algebraic identities with runtime values (`x * 0`). Constant pointers, floating-point, complex and 128-bit integer constants
+  are tracked for constant conditions (#6454).
 - **What it costs other code:** 0.3% to 0.9% of the compile time, by corpus
   ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-dead-code-6319-2026-12-25)). No one
   test stands out: with all of them switched off the time is `main`'s to within 0.3%, and with one group switched off at a time no
@@ -269,6 +292,7 @@ element or a member without braces, and arithmetic on vectors (`-(V)5LL`) is com
 `long double`, `__float128`) have no SSE2 instruction: `+`, `-` and unary `-` run the scalar operation lane by lane
 (`wf_emit_vec_wide_cold`), and their other operators but `&`, `|`, `^` and `~` are refused.
 `src/samples/compiler/values/vector_cast.c` is compared with clang and `extra/vector_incdec.c` with gcc.
+What may be a vector, and what may stand beside one, is in [the language guide](wavefront-language.md#gnu-c-vectors-vector_size-and-what-a-vector-can-be-an-operand-of-5573).
 
 A list whose first value is a vector gives a vector object all of it, as in clang: `(v4){ x }` is `x`, and more values are
 dropped (`wf_init_is_vector_expr_cold`, `values/vector_init.c`). gcc refuses such a list. A vector or a struct for a scalar in any list is

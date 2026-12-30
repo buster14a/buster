@@ -910,8 +910,9 @@ static void setup_api(void)
     must(sh("cp \"$R/src/buster/tools/ci/bench_test.c\" \"$CTRL/src/buster/tools/ci/bench_test.c\""), "copy bench_test.c");
     must(sh("cp \"$R\"/.github/workflows/bench-*.yml \"$CTRL/.github/workflows/\""), "copy bench workflows");
     must(sh("cp \"$R/src/buster/tools/ci/changes.c\" \"$CTRL/src/buster/tools/ci/changes.c\""), "copy changes.c");
+    must(sh("cp \"$R/src/buster/tools/ci/moves.h\" \"$CTRL/src/buster/tools/ci/moves.h\""), "copy moves.h");
     must(sh("cp \"$R/.github/workflows/9700x.yml\" \"$CTRL/.github/workflows/9700x.yml\""), "copy 9700x workflow");
-    must(sh("git -C \"$CTRL\" add src/buster/tools/ci/bench.c src/buster/tools/ci/bench_test.c src/buster/tools/ci/bench-request-worker.c src/buster/tools/ci/bench-run.c src/buster/tools/ci/bench-run-worker.c src/buster/tools/ci/changes.c .github/workflows/bench-*.yml .github/workflows/9700x.yml"), "add controller files");
+    must(sh("git -C \"$CTRL\" add src/buster/tools/ci/bench.c src/buster/tools/ci/bench_test.c src/buster/tools/ci/bench-request-worker.c src/buster/tools/ci/bench-run.c src/buster/tools/ci/bench-run-worker.c src/buster/tools/ci/changes.c src/buster/tools/ci/moves.h .github/workflows/bench-*.yml .github/workflows/9700x.yml"), "add controller files");
     char* controller_tree = cap("git -C \"$CTRL\" write-tree");
     char* committed = cap("GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_AUTHOR_DATE=\"@%ld +0000\" GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid GIT_COMMITTER_DATE=\"@%ld +0000\" git -C \"$CTRL\" commit-tree %s -p %s -m 'Offline pinned controller fixture'", policy_reviewed, policy_reviewed, controller_tree, controller);
     free(controller_tree);

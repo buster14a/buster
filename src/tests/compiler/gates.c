@@ -2134,6 +2134,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
     av[2][k++] = "-fsanitize=address,undefined";
     av[2][k++] = "-fno-omit-frame-pointer";
     av[2][k++] = "-DBUSTER_WF_CHECK_LABELS=1";
+    av[2][k++] = "-DBUSTER_WF_CHECK_TABLES=1";
     av[2][k++] = "-Wall";
     av[2][k++] = "-Wextra";
     av[2][k++] = "-Werror";
@@ -2179,6 +2180,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
         av[i][k++] = i == 4u ? "-fsanitize=memory" : "-fsanitize=thread";
         if (i == 4u)
         {
+            av[i][k++] = "-DBUSTER_WF_CHECK_TABLES=1";
             av[i][k++] = "-fsanitize-memory-track-origins=2";
         }
         av[i][k++] = "-fno-omit-frame-pointer";
@@ -2570,7 +2572,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 }
 
 // ---------------------------------------------------------------------------
-// Gate 2: Self-tests (--test: oracle + >32,768 FP cap + __LINE__ tile straddle)
+// Gate 2: Self-tests (--test: oracle + >65,536 FP / >131,072 data relocs + __LINE__ tile straddle)
 // ---------------------------------------------------------------------------
 // Whether the file holds `text` with its terminating NUL right after a NUL: a symbol name in an object's string table.
 static bool wf_file_has_symbol_name(const char* path, const char* text)
@@ -3687,24 +3689,28 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         uint32_t timeout;
         const char* pass;
     } steps[] = {
-        { NULL, "self.log", 120u, NULL },
+        { NULL, "self.log", 300u, NULL },
         { "batch", "self-batch.log", 120u, "--test, and batches (each unit as alone, with headers on demand and in full, in every order)" },
         { "values", "self-values.log", 300u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
         { "pragma", "self-pragma.log", 120u, "pragma fixtures (#pragma weak and GCC visibility against clang's symbols; redefine_extname and others refused)" },
         { "driver", "self-driver.log", 300u, "driver files (depfiles including in-place/link/interrupted across buster-cc, buster-wf and buster-opt -O2, manifest batches, ninja, GNU Make, byte order marks, line markers, #include_next, directories with a header's name, inputs from pipes in pieces, trigraphs) PASS against clang" },
-        { "diag", "self-diag.log", 120u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang and buster-cc 6/6 pairs at the manifest's lines), the pairs by clause of diag/clauses.txt (#5636) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
+        { "diag", "self-diag.log", 300u, "C17 diagnostic pairs c17-diag-01 (#5636: digests, checker self-test, clang and buster-cc 6/6 pairs at the manifest's lines), the pairs by clause of diag/clauses.txt (#5636) and required diagnostics (#5564: failed static assertions, undeclared names and members, misplaced break/continue/labels, duplicate cases, invalid directives, unclosed brackets, return values, refused with their message; valid controls compiled) and tokens no reader may step over (#5836) PASS" },
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "outside", "self-outside.log", 120u, "addresses of functions and weak symbols from outside (#6106: from the global offset table as clang's, linked by GNU ld as a PIE, at a fixed address and statically)" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 223 spellings in 45 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
         { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, long definitions, outputs that are inputs, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
         { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
-        { "errors", "self-errors.log", 120u, "errors from buster-opt -O2 as from buster-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
+        { "errors", "self-errors.log", 300u, "errors from buster-opt -O2 as from buster-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
         { "references", "self-references.log", 120u, "what makes each driver read a function that it holds back (#6089: 26 uses, known failures by issue) PASS" },
         { "target", "self-target.log", 180u, "the rules about types with Windows x64's constants (#6202) PASS against clang for that target" },
         { "tables", "self-tables.log", 120u, "units that fill the optimizer's tables (#6396: names, symbols, data and addresses, 65,535 functions, a preprocessed unit, no memory at all), all of it optimized or refused by both drivers, and lists of both (#6105, #6580, #6587)" },
+        { NULL, "self-specs.log", 120u, "specifiers (#6202: every set of up to five keywords in 13 places against clang's frozen answers, in every order where it is valid) PASS at -O0" },
+        { NULL, "self-specs-opt.log", 120u, "specifiers in the function bodies that buster-opt -O2 reads (#6202: every set of up to three keywords in 4 places) PASS" },
     };
+    char specs[PATH_MAX];
+    snprintf(specs, sizeof(specs), "%s/src/samples/compiler/specs/expected.tsv", cfg->repo);
     char log[BUSTER_WF_FX_COUNT(steps)][PATH_MAX];
     pid_t pid[BUSTER_WF_FX_COUNT(steps)];
     // The diagnostic pairs' report, a TSV of every run (#5636).
@@ -3715,7 +3721,8 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         snprintf(log[i], sizeof(log[i]), "%s/%s", cfg->tmp_dir, steps[i].log);
         if (steps[i].suite == NULL)
         {
-            char* const av[] = { (char*)cfg->wf_bin, "--test", NULL };
+            const bool driver = strcmp(steps[i].log, "self-specs-opt.log") == 0;
+            char* const av[] = { (char*)cfg->wf_bin, i == 0u ? "--test" : driver ? "--specs-driver" : "--specs", i == 0u ? NULL : driver ? (char*)cfg->wf_opt_cc_bin : specs, driver ? specs : NULL, NULL };
             pid[i] = wf_spawn_proc(av, cfg->tmp_dir, NULL, log[i], log[i], NULL, 0u, steps[i].timeout);
         }
         else
@@ -3757,7 +3764,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         {
             if (steps[i].suite == NULL)
             {
-                fprintf(stderr, "[self] FAIL: --test exited %d:\n", rc);
+                fprintf(stderr, "[self] FAIL: %s exited %d:\n", i == 0u ? "--test" : "--specs", rc);
             }
             else
             {
@@ -3769,7 +3776,11 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         else if (steps[i].pass != NULL)
         {
             printf("  [self] %s%s\n", steps[i].pass, strstr(steps[i].pass, "PASS") != NULL ? "" : " PASS");
-            if (strcmp(steps[i].suite, "diag") == 0)
+            if (steps[i].suite == NULL)
+            {
+                wf_print_file_lines(log[i], "self", "[specs]");
+            }
+            else if (strcmp(steps[i].suite, "diag") == 0)
             {
                 wf_print_file_lines(log[i], "self", "c17-diag-01 buster-cc");
                 wf_print_file_lines(log[i], "self", "diagnostics: ");
@@ -5983,6 +5994,8 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "directive_text",
                                 "double_vector_callee",
                                 "double_vector_caller",
+                                "target_vec_abi_callee",
+                                "target_vec_abi_caller",
                                 "elide",
                                 "float_once",
                                 "fn_declarators",
@@ -5993,12 +6006,18 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "holes",
                                 "i128_array",
                                 "empty_init",
+                                "open_array_len",
                                 "init_again",
+                                "init_none",
                                 "init_outer",
+                                "init_places",
                                 "init_range_gnu",
+                                "init_range_struct",
+                                "init_variables",
                                 "init_walk",
                                 "kr_declarator_callee",
                                 "kr_declarator_caller",
+                                "later_types",
                                 "lazy_member",
                                 "limits",
                                 "limits_held",
@@ -6045,6 +6064,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "union_cast",
                                 "unity",
                                 "va_opt",
+                                "va_comma_raw",
                                 "value_type",
                                 "unity_grow",
                                 "unwind",
@@ -6505,10 +6525,11 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
         const char* log;
         const char* what;
         const char* pass;
-    } suites[7] = {
+    } suites[8] = {
         { 7u, "self-opt-test.log", "wf_opt_test --opt1", "Opt-1 (#5522) unit & negative tests (capture, qualifiers, TBAA, fn-sigs, CLI/predefs, fallback contract)" },
         { 7u, "self-opt-ir-test.log", "wf_opt_test --ir", "M1a Opt-2.1/Opt-3 (#5523/#5524) IR, 2-tier SSA, verifier, complexity & interpreter tests" },
         { 7u, "self-opt-const.log", "wf_opt_test --const", "constant values (#6202): operator x type x type and the table of forms against clang, addresses and their subobjects" },
+        { 7u, "self-opt-specs.log", "wf_opt_test --specs", "specifiers (#6202) at -O2: every set of up to five keywords in 13 places against clang's frozen answers" },
         { 7u, "self-opt-const-random.log", "wf_opt_test --const-random", "random constant expressions (#6202): value, type and the three facts against clang" },
         { 11u, "self-opt-b1-test.log", "wf_opt_b1_test --op-families --run-b2 --t1-self-test", "M1b Opt-2.2 (#5523) B1 C17->SSA IR op-families (atomics, switch, by-val agg/bitfields, volatile, computed goto) + T1.1 (#4967) recognizer shapes" },
         { 15u, "self-opt-corpus.log", "wf_opt_corpus_test --self-test", "encoder corpus checker (#5525 Opt-10.1): bodies that differ in encoding alone compare equal, and ones that differ in effect do not" },
@@ -6519,10 +6540,13 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
     snprintf(exec_log, sizeof(exec_log), "%s/self-opt-b2-exec.log", cfg->tmp_dir);
     char* const clang = (char*)cfg->clang_bin;
     snprintf(constants, sizeof(constants), "%s/src/samples/compiler/constants", cfg->repo);
-    char* const args[7][8] = {
+    char specs[PATH_MAX];
+    snprintf(specs, sizeof(specs), "%s/src/samples/compiler/specs/expected.tsv", cfg->repo);
+    char* const args[8][8] = {
         { "--opt1", NULL },
         { "--ir", NULL },
         { "--const", constants, NULL },
+        { "--specs", specs, NULL },
         { "--const-random", clang, "10000", "1", NULL },
         { "--op-families", "--run-b2", "--t1-self-test", NULL },
         { "--self-test", "--clang", clang, NULL },
@@ -6530,9 +6554,9 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
     };
     // Every suite starts as soon as its own build ends, in the order the builds are waited for.
     bool built = true;
-    char log[7][PATH_MAX];
-    pid_t pid[7];
-    for (uint32_t i = 0u; i < 7u; i += 1u)
+    char log[8][PATH_MAX];
+    pid_t pid[8];
+    for (uint32_t i = 0u; i < 8u; i += 1u)
     {
         char* av[10] = { (char*)wf_build_output(cfg, suites[i].build) };
         for (uint32_t k = 0u; args[i][k] != NULL; k += 1u)
@@ -6551,7 +6575,7 @@ static bool wf_gate_opt(const WfGateCfg* cfg)
     pid_t exec = -1;
     const bool corpora_ok = built && wf_gate_opt_corpora(cfg, &exec, exec_log);
     bool ok = built;
-    for (uint32_t i = 0u; i < 7u; i += 1u)
+    for (uint32_t i = 0u; i < 8u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
         if (rc != 0)
@@ -6703,7 +6727,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     bool result = built && wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u) &&
                   wf_gate_batch_sanitized(cfg, "san", "ASan+UBSan+LSan", cfg->wf_san_bin, san_env, 2u) &&
                   wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
-                  wf_opt_growth_refusals(cfg, san_env, 2u) && wf_san_b2(cfg, san_env, 2u);
+                  wf_opt_growth_refusals(cfg, san_env, 2u) && wf_opt_shared_memory(cfg, "san", cfg->wf_san_bin, cfg->wf_opt_san_bin, san_env, 2u) && wf_san_b2(cfg, san_env, 2u);
     for (uint32_t i = 0u; i < 8u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
@@ -6747,7 +6771,7 @@ static bool wf_gate_msan(const WfGateCfg* cfg)
     const char* env[1];
     const uint32_t env_cnt = wf_sanitizer_env("MSAN_OPTIONS", "MSAN_OPTIONS=halt_on_error=1", env);
     const bool result = wf_build_wait(cfg, 4u) && wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) &&
-                        wf_gate_batch_sanitized(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt);
+                        wf_gate_batch_sanitized(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) && wf_opt_shared_memory(cfg, "msan", cfg->wf_msan_bin, NULL, env, env_cnt);
     if (result)
     {
         printf("  [msan] MSan (origins) clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, batch fixtures\n");

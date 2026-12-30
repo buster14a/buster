@@ -305,7 +305,8 @@ static AtomId foreign_icf_target(const ForeignIcf* icf, SymbolId symbol)
     const AtomId atom = link->symbols.atom[symbol];
     const uint8_t type = link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE;
     const bool local = icf->group[atom] != 0 && type != BUSTER_LINK_SYMBOL_IFUNC && type != BUSTER_LINK_SYMBOL_TLS &&
-                       (!input->dynamic.shared || executable_relocation_class(link, symbol, BUSTER_EXECUTABLE_SCOPE_SHARED, input->symbolic) == BUSTER_EXECUTABLE_RELOCATION_RELATIVE);
+                       (!input->dynamic.shared || executable_relocation_class(link, symbol, BUSTER_EXECUTABLE_SCOPE_SHARED, input->dynamic.symbolic,
+                                                                              input->dynamic.dynamic_list_bits, input->dynamic.dynamic_list_words) == BUSTER_EXECUTABLE_RELOCATION_RELATIVE);
     return local ? atom : 0;
 }
 

@@ -21,10 +21,10 @@ static const char* const wf_opt_baseline[] = {
     "cmpeqpd",   "cmpeqps",   "cmpeqsd",   "cmpeqss",   "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",   "cmpltsd",
     "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "comisd",    "comiss",    "cpuid",     "cqto",      "cvtsd2si",  "cvtsd2ss",
     "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvtss2si",  "cvttsd2si", "cvttss2si",
-    "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
+    "dec",       "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
     "fcmovbe",   "fcomip",    "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",
     "fldz",      "fmulp",     "fnstcw",    "fnstsw",    "fprem",     "fprem1",    "frndint",   "fsqrt",     "fstp",
-    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "incl",
+    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "inc",       "incl",
     "incq",      "int3",      "ja",        "jae",       "jb",        "jbe",       "je",        "jg",        "jge",
     "jl",        "jle",       "jmp",       "jne",       "jnp",       "jns",       "jp",        "js",        "lea",
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
@@ -37,7 +37,7 @@ static const char* const wf_opt_baseline[] = {
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
-    "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
+    "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setno",     "setnp",     "setns",     "seto",      "setp",
     "sets",      "shl",       "shld",      "shr",       "shrd",      "shufps",    "sqrtsd",    "sqrtss",    "stos",      "sub",
     "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "syscall",   "test",
     "testb",     "testl",     "testq",     "testw",     "tzcnt",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
@@ -263,8 +263,8 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "always_inline", 1u, "", 0u },
     { "always_inline_c99", 1u, "", 0u },
     { "always_inline_needed", 1u, "", 0u },
+    { "always_inline_paren", 2u, "", 0u },
     { "always_inline_scope", 3u, "", 0u },
-    { "array_literal", 2u, "", 0u },
     { "array_static", 1u, "", 0u },
     { "asm_atomics", 1u, "", 0u },
     { "atomic_128", 0u, "cmpxchg16b 1", 1u },
@@ -272,12 +272,14 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
-    { "attr_cleanup", 40u, "", 0u },
+    { "stdatomic_c11", 1u, "", 0u },
+    { "attr_cleanup", 47u, "", 0u },
     { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "attr_place", 1u, "", 0u },
     { "auto_type", 3u, "", 0u },
     { "bitfield_promote", 1u, "", 0u },
+    { "block_linkage", 3u, "", 0u },
     { "builtin_args", 1u, "", 0u },
     { "builtin_convert", 93u, "bzhi 131", 113u },
     { "builtin_types", 2u, "", 0u },
@@ -287,45 +289,51 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
-    { "const_contexts", 3u, "", 0u },
-    { "const_values", 7u, "", 0u },
+    { "complex_to_scalar", 16u, "", 0u },
+    { "const_contexts", 1u, "", 0u },
+    { "const_values", 3u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
-    { "dense", 1u, "", 0u },
-    { "elide", 1u, "", 0u },
     { "elvis_wide", 180u, "", 0u },
     { "empty_asm", 3u, "", 0u },
-    { "empty_init", 1u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
     { "fn_declarators", 1u, "", 0u },
     { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 9u, "", 0u },
     { "half_float_fn_type", 1u, "", 0u },
+    { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
-    { "init_outer", 2u, "", 0u },
-    { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
-    { "init_walk", 61u, "", 0u },
+    { "init_places", 2u, "", 0u }, // complex numbers
+    { "init_walk", 1u, "", 0u },
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "list_commas", 1u, "", 0u }, // __auto_type
     { "list_names", 15u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
-    { "loop_return", 1u, "", 0u }, // a `const` object's value
+    { "many_waiting", 80u, "", 0u }, // sizes of variable length
+    { "kept_sizes", 8u, "", 0u }, // sizes of variable length
     { "one_reader", 15u, "", 0u },
+    { "overloadable", 9u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "read_again", 1u, "", 0u },
+    { "read_again", 3u, "", 0u }, // variable sizes
+    { "unread_operands", 3u, "", 0u }, // __auto_type, and a size that varies
     { "return_bounds", 58u, "", 0u },
+    { "scopes", 12u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
+    { "stmt_expr_jump", 8u, "", 0u },
     { "stmt_expr_return", 1u, "", 0u },
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type
     { "str_subscript", 1u, "", 0u },
+    { "sysv_deep_abi", 3u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "sysv_packed_abi", 20u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "tgmath_ctrl", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
@@ -333,10 +341,11 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "union_cast", 8u, "", 0u },
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
-    { "vector_init", 20u, "", 0u },
+    { "vector_large", 5u, "", 0u }, // four that pass such a vector, and one that is too long
+    { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
-    { "vla_types", 39u, "", 0u },
+    { "vla_types", 42u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
@@ -754,9 +763,48 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
             wf_print_file_tail(log, 2048u);
         }
     }
+    // Errors at each level. A header's structures are read in another way than the unit's own,
+    // and a function that comes before the body still doesn't know the members, though it is read after it.
+    static const struct
+    {
+        const char* what;
+        const char* header;
+        const char* text;
+        const char* message;
+    } errors[] = {
+        { "a _Float16 variable", "", "#include <emmintrin.h>\nint f(double d) { _Float16 x = 1.5f, *p = &x; return (int)(d + (p != 0)); }\n", "'_Float16' is not supported" },
+        { "the size of a header's struct before its body", "struct S;\nstatic inline int f(struct S* p) { return (int)sizeof(*p); }\nstruct S { int a; };\n",
+          "int g(struct S* p) { return f(p) + p->a; }\n", "incomplete struct or union type" },
+        { "a member of a header's struct before its body", "struct S;\nint f(struct S* p) { return p->a; }\ntypedef struct S { int a; } S;\n",
+          "int g(S* p) { return f(p) + p->a; }\n", "a member of an incomplete struct or union" },
+        // M is worked out when U asks for it. By then N has a value too, and the parameter N in M's initializer isn't that one. clang takes the 0 of
+        // __builtin_constant_p for a value, and this program with it.
+        { "a constant that depends on a parameter with the name of a later object", "",
+          "int f(void)\n{\n    const int m = _Generic((int (*)(const int n, int (*)[__builtin_constant_p(n) ? 1 : 2]))0, int (*)(int, int (*)[1]): 1, default: 2);\n"
+          "    const int n = 7;\n    static int s = n;\n    static int u = m;\n    return s + u;\n}\n", "it reads an object 'm'" },
+    };
+    char header[PATH_MAX], text[1024];
+    snprintf(header, sizeof(header), "%s/opt_refusal.h", cfg->tmp_dir);
+    const uint32_t error_count = sizeof(errors) / sizeof(errors[0]);
+    for (uint32_t i = 0u; i < 2u * error_count && ok; i += 1u)
+    {
+        char* const level = i % 2u == 0u ? "-O1" : "-O2";
+        (void)unlink(obj);
+        snprintf(text, sizeof(text), "#include \"opt_refusal.h\"\n%s", errors[i / 2u].text);
+        ok = wf_write_text(header, errors[i / 2u].header) && wf_write_text(src, text);
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, level, "-c", src, "-o", obj, NULL };
+        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+        ok = ok && rc == 1 && !wf_path_exists(obj) && wf_file_has(log, errors[i / 2u].message);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: buster-opt %s must refuse %s (rc=%d):\n", level, errors[i / 2u].what, rc);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
     if (ok)
     {
-        printf("  [self] buster-opt --opt-strict and --opt-report (#5829): %u functions it can't compile refused by name and reason PASS\n", count);
+        printf("  [self] buster-opt --opt-strict and --opt-report (#5829): %u functions it can't compile refused by name and reason, and %u errors at -O1 and -O2 PASS\n", count,
+               error_count);
     }
     return ok;
 }
@@ -880,15 +928,15 @@ static uint32_t wf_opt_listed(const WfGateCfg* cfg, const char* src, const char*
 
 static bool wf_opt_inline_only(const WfGateCfg* cfg)
 {
-    static const char* const fixtures[10] = { "always_inline_c99", "always_inline_needed", "always_inline_scope", "syscalls", "inline_late", "inline", "inline_blocks", "inline_small", "inline_objects",
-                                              "inline_unity" };
+    static const char* const fixtures[11] = { "always_inline_c99", "always_inline_needed", "always_inline_paren", "always_inline_scope", "syscalls", "inline_late", "inline", "inline_blocks", "inline_small",
+                                              "inline_objects", "inline_unity" };
     static char found[BUSTER_WF_OPT_ITEMS][64];
     WfOptPool pool;
     bool ok = wf_opt_pool_open(&pool, cfg, "opt_inline");
-    for (uint32_t f = 0u; f < 10u && ok; f += 1u)
+    for (uint32_t f = 0u; f < 11u && ok; f += 1u)
     {
         char src[PATH_MAX], harness[PATH_MAX], main_o[PATH_MAX + 64], unit_o[PATH_MAX + 64], exe[PATH_MAX + 64], want[PATH_MAX + 64], log[PATH_MAX + 64];
-        const bool late = f >= 4u;
+        const bool late = f >= 5u;
         snprintf(src, sizeof(src), "%s/src/samples/compiler/%s/%s.c", cfg->repo, late ? "opt/exec" : "values", fixtures[f]);
         snprintf(harness, sizeof(harness), "%s/src/samples/compiler/values/%s_main.c", cfg->repo, fixtures[f]);
         snprintf(main_o, sizeof(main_o), "%s/%s.main.o", pool.dir, fixtures[f]);
@@ -901,8 +949,8 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
         char* ld[] = { unit_o, late ? "-lm" : main_o, "-lm", "-o", exe, NULL };
         ok = wf_run_proc(cc, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0 && (late || wf_run_proc(cc_main, pool.dir, NULL, log, log, NULL, 0u, 30u) == 0) &&
              wf_link(cfg, ld, true, pool.dir, log, 60u) && wf_opt_run_to(exe, pool.dir, want) == 0;
-        const uint32_t functions = ok && f < 5u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
-        ok = ok && (functions != 0u || f >= 5u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
+        const uint32_t functions = ok && f < 6u ? wf_opt_listed(cfg, src, unit_o, log) : 0u;
+        ok = ok && (functions != 0u || f >= 6u) && pool.count + BUSTER_WF_OPT_INLINE_LEVELS + functions <= BUSTER_WF_OPT_ITEMS;
         for (uint32_t n = 0u; n < BUSTER_WF_OPT_INLINE_LEVELS + functions && ok; n += 1u)
         {
             snprintf(found[pool.count], sizeof(found[0]), "%s %u", fixtures[f], n);
@@ -918,7 +966,7 @@ static bool wf_opt_inline_only(const WfGateCfg* cfg)
     ok = ok && wf_opt_pool_run(&pool, wf_opt_inline_item);
     if (ok)
     {
-        printf("  [self] functions that nothing defines but inline (#6080: 4 programs, one with its definitions behind the calls) and system calls (#6094), at -O1 to -O3, with -fno-inline "
+        printf("  [self] functions that nothing defines but inline (#6080, #6151: 5 programs, one with its definitions behind the calls) and system calls (#6094), at -O1 to -O3, with -fno-inline "
                "and with --bisect-fn after each function, and the inliner's five (#6090) at each level: %u builds link and print what clang's code does PASS\n", pool.count);
     }
     wf_opt_pool_close(&pool);
@@ -1785,6 +1833,58 @@ static bool wf_opt_promote_gate(const WfGateCfg* cfg)
     return ok;
 }
 
+// Two stages may share memory once the first is done with it (WfEngine.const_stack). values/many_waiting.c needs an index of the functions that wait
+// from 64 on, and values/kept_sizes.c reads lists of parameters again whose sizes are computed meanwhile. CC and OPT, which may be NULL, compile both;
+// the programs must print what clang's do. The sanitizers' drivers fill the memory with garbage where the first stage's time ends.
+static bool wf_opt_shared_memory(const WfGateCfg* cfg, const char* tag, const char* cc, const char* opt, const char* const* env, uint32_t env_count)
+{
+    static const char* const units[][2] = {
+        { "many_waiting", "-DWAITING=63" }, { "many_waiting", "-DWAITING=64" }, { "many_waiting", "-DWAITING=65" }, { "many_waiting", "-DWAITING=81" }, { "kept_sizes", "-w" },
+    };
+    static const char* const levels[] = { "-w", "-O0", "-O1", "-O2" }; // the first is buster-cc's, which has no levels
+    bool ok = true;
+    for (uint32_t u = 0u; u < sizeof(units) / sizeof(units[0]) && ok; u += 1u)
+    {
+        char src[PATH_MAX], main_c[PATH_MAX], main_o[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+        snprintf(src, sizeof(src), "%.3000s/src/samples/compiler/values/%s.c", cfg->repo, units[u][0]);
+        snprintf(main_c, sizeof(main_c), "%.3000s/src/samples/compiler/values/%s_main.c", cfg->repo, units[u][0]);
+        snprintf(main_o, sizeof(main_o), "%.3000s/%s_shared_main.o", cfg->tmp_dir, tag);
+        snprintf(obj, sizeof(obj), "%.3000s/%s_shared.o", cfg->tmp_dir, tag);
+        snprintf(exe, sizeof(exe), "%.3000s/%s_shared", cfg->tmp_dir, tag);
+        snprintf(want, sizeof(want), "%.3000s/%s_shared.want", cfg->tmp_dir, tag);
+        snprintf(out, sizeof(out), "%.3000s/%s_shared.out", cfg->tmp_dir, tag);
+        snprintf(log, sizeof(log), "%.3000s/%s_shared.log", cfg->tmp_dir, tag);
+        char* harness[] = { (char*)cfg->clang_bin, "-w", "-c", main_c, "-o", main_o, NULL };
+        char* reference[] = { (char*)cfg->clang_bin, "-w", (char*)units[u][1], "-c", src, "-o", obj, NULL };
+        char* ld[] = { obj, main_o, "-o", exe, NULL };
+        ok = wf_run_proc(harness, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_run_proc(reference, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+             wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[%s] FAIL: values/%s.c %s: clang doesn't make the program to compare with:\n", tag, units[u][0], units[u][1]);
+            wf_print_file_tail(log, 2048u);
+        }
+        for (uint32_t l = 0u; l < sizeof(levels) / sizeof(levels[0]) && ok; l += 1u)
+        {
+            const char* const driver = l == 0u ? cc : opt;
+            char* compile[] = { (char*)driver, "-w", (char*)levels[l], (char*)units[u][1], "-c", src, "-o", obj, NULL };
+            (void)unlink(obj);
+            ok = driver == NULL || (wf_run_proc(compile, cfg->tmp_dir, NULL, log, log, env, env_count, 60u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) &&
+                                    wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out));
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: values/%s.c %s, %s %s: it doesn't compile, link or print what clang's code does:\n", tag, units[u][0], units[u][1], driver, levels[l]);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [%s] memory that two stages share: 63, 64, 65 and 81 functions that wait and lists of parameters with sizes%s PASS\n", tag, opt != NULL ? ", from buster-opt -O0 to -O2, too" : "");
+    }
+    return ok;
+}
+
 // Types and constant expressions (#4961) from the optimizing driver, whose known failures are buster-cc's but for a few.
 static bool wf_opt_sema(const WfGateCfg* cfg)
 {
@@ -1942,6 +2042,454 @@ static bool wf_opt_atomic_vol_args(const WfGateCfg* cfg)
             fprintf(stderr, "[self] FAIL: %s dropped volatile memory-order/weak loads (vmo=%u/10, vwk=%u/2):\n",
                     is_opt ? "buster-opt -O2" : "buster-cc", mo_hits, wk_hits);
             wf_print_file_tail(log, 2048u);
+        }
+    }
+    return ok;
+}
+
+// Under-aligned atomic objects (align < size) must call libatomic on both drivers, aligned ones stay inline,
+// and volatile trailing arguments on all 15 named __atomic_* builtins must not be dropped (#5565, #6675).
+static bool wf_opt_atomic_align_and_vol(const WfGateCfg* cfg)
+{
+    static const char* const align_src =
+        "struct C8 { char c[8]; };\n"
+        "struct __attribute__((aligned(8))) C8A { char c[8]; };\n"
+        "typedef int u32_1 __attribute__((aligned(1)));\n"
+        "typedef __int128 i128_8 __attribute__((aligned(8)));\n"
+        "void f_c8_l(struct C8* p, struct C8* r) { __atomic_load(p, r, 5); }\n"
+        "void f_c8_s(struct C8* p, struct C8* v) { __atomic_store(p, v, 5); }\n"
+        "void f_c8_x(struct C8* p, struct C8* v, struct C8* r) { __atomic_exchange(p, v, r, 5); }\n"
+        "_Bool f_c8_cx(struct C8* p, struct C8* e, struct C8* d) { return __atomic_compare_exchange(p, e, d, 0, 5, 5); }\n"
+        "int f_u32_l(u32_1* p) { return __atomic_load_n(p, 5); }\n"
+        "void f_u32_s(u32_1* p, int v) { __atomic_store_n(p, v, 5); }\n"
+        "int f_u32_x(u32_1* p, int v) { return __atomic_exchange_n(p, v, 5); }\n"
+        "_Bool f_u32_cx(u32_1* p, int* e, int d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }\n"
+        "int f_u32_fa(u32_1* p, int v) { return __atomic_fetch_add(p, v, 5); }\n"
+        "int f_u32_af(u32_1* p, int v) { return __atomic_and_fetch(p, v, 5); }\n"
+        "__int128 f_i128_l(i128_8* p) { return __atomic_load_n(p, 5); }\n"
+        "_Bool f_i128_cx(i128_8* p, __int128* e, __int128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }\n";
+    static const char* const aligned_src =
+        "struct __attribute__((aligned(8))) C8A { char c[8]; };\n"
+        "void g_l(struct C8A* p, struct C8A* r) { __atomic_load(p, r, 5); }\n"
+        "void g_s(struct C8A* p, struct C8A* v) { __atomic_store(p, v, 5); }\n"
+        "void g_x(struct C8A* p, struct C8A* v, struct C8A* r) { __atomic_exchange(p, v, r, 5); }\n"
+        "_Bool g_cx(struct C8A* p, struct C8A* e, struct C8A* d) { return __atomic_compare_exchange(p, e, d, 0, 5, 5); }\n";
+    static const char* const vol_src =
+        "struct C8 { char c[8]; };\n"
+        "struct S12 { int a, b, c; };\n"
+        "volatile int vmo = 5;\n"
+        "volatile unsigned char vwk = 0;\n"
+        "void n_tf(void) { __atomic_thread_fence(vmo); }\n"
+        "void n_sf(void) { __atomic_signal_fence(vmo); }\n"
+        "_Bool n_tas(unsigned char* p) { return __atomic_test_and_set(p, vmo); }\n"
+        "void n_clr(unsigned char* p) { __atomic_clear(p, vmo); }\n"
+        "int n_af(int* p) { return __atomic_and_fetch(p, 1, vmo); }\n"
+        "int n_fn(int* p) { return __atomic_fetch_nand(p, 1, vmo); }\n"
+        "void n_gl(int* p, int* r) { __atomic_load(p, r, vmo); }\n"
+        "void n_gs(int* p, int* v) { __atomic_store(p, v, vmo); }\n"
+        "void n_gx(int* p, int* v, int* r) { __atomic_exchange(p, v, r, vmo); }\n"
+        "_Bool n_gcx(int* p, int* e, int* d) { return __atomic_compare_exchange(p, e, d, vwk, vmo, vmo); }\n"
+        "_Bool n_c8cx(struct C8* p, struct C8* e, struct C8* d) { return __atomic_compare_exchange(p, e, d, vwk, vmo, vmo); }\n"
+        "_Bool n_s12cx(struct S12* p, struct S12* e, struct S12* d) { return __atomic_compare_exchange(p, e, d, vwk, vmo, vmo); }\n";
+    static const char* const need_syms[14] = {
+        "__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange",
+        "__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange",
+        "__atomic_load", "__atomic_compare_exchange", "__atomic_load", "__atomic_compare_exchange",
+        "__atomic_load", "__atomic_compare_exchange",
+    };
+    char src1[PATH_MAX], src2[PATH_MAX], src3[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src1, sizeof(src1), "%s/opt_atomic_ua.c", cfg->tmp_dir);
+    snprintf(src2, sizeof(src2), "%s/opt_atomic_al.c", cfg->tmp_dir);
+    snprintf(src3, sizeof(src3), "%s/opt_atomic_nvol.c", cfg->tmp_dir);
+    bool ok = wf_write_text(src1, align_src) && wf_write_text(src2, aligned_src) && wf_write_text(src3, vol_src);
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        const bool is_opt = d != 0u;
+        const char* const drv = is_opt ? "buster-opt -O2 --opt-strict" : "buster-cc";
+        snprintf(obj, sizeof(obj), "%s/opt_atomic_ua_%u.o", cfg->tmp_dir, d);
+        snprintf(log, sizeof(log), "%s/opt_atomic_ua_%u.log", cfg->tmp_dir, d);
+        char* av1_cc[] = { (char*)cfg->wf_cc_bin, "-c", src1, "-o", obj, NULL };
+        char* av1_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src1, "-o", obj, NULL };
+        uint32_t seen = 0u;
+        bool bad_16 = false;
+        if (wf_run_proc(is_opt ? av1_opt : av1_cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+        {
+            snprintf(cmd, sizeof(cmd), "objdump -dr '%s'", obj);
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                if (strstr(line, "cmpxchg16b") != NULL || strstr(line, "__atomic_load_16") != NULL)
+                {
+                    bad_16 = true;
+                }
+                seen += seen < 14u && strstr(line, "R_X86_64_") != NULL && strstr(line, need_syms[seen]) != NULL ? 1u : 0u;
+            }
+            ok = fp != NULL && pclose(fp) == 0 && seen == 14u && !bad_16;
+        }
+        else
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s under-aligned atomics must call libatomic (seen=%u/14, bad_16=%d):\n", drv, seen, (int)bad_16);
+            wf_print_file_tail(log, 2048u);
+        }
+        if (ok)
+        {
+            snprintf(obj, sizeof(obj), "%s/opt_atomic_al_%u.o", cfg->tmp_dir, d);
+            snprintf(log, sizeof(log), "%s/opt_atomic_al_%u.log", cfg->tmp_dir, d);
+            char* av2_cc[] = { (char*)cfg->wf_cc_bin, "-c", src2, "-o", obj, NULL };
+            char* av2_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src2, "-o", obj, NULL };
+            uint32_t lib_hits = 0u;
+            if (wf_run_proc(is_opt ? av2_opt : av2_cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+            {
+                snprintf(cmd, sizeof(cmd), "objdump -dr '%s'", obj);
+                FILE* const fp = popen(cmd, "r");
+                while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+                {
+                    lib_hits += strstr(line, "__atomic_") != NULL ? 1u : 0u;
+                }
+                ok = fp != NULL && pclose(fp) == 0 && lib_hits == 0u;
+            }
+            else
+            {
+                ok = false;
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s aligned C8A should stay inline (lib_hits=%u):\n", drv, lib_hits);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+        if (ok)
+        {
+            snprintf(obj, sizeof(obj), "%s/opt_atomic_nvol_%u.o", cfg->tmp_dir, d);
+            snprintf(log, sizeof(log), "%s/opt_atomic_nvol_%u.log", cfg->tmp_dir, d);
+            char* av3_cc[] = { (char*)cfg->wf_cc_bin, "-c", src3, "-o", obj, NULL };
+            char* av3_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src3, "-o", obj, NULL };
+            uint32_t mo_hits = 0u;
+            uint32_t wk_hits = 0u;
+            if (wf_run_proc(is_opt ? av3_opt : av3_cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+            {
+                snprintf(cmd, sizeof(cmd), "objdump -dr '%s'", obj);
+                FILE* const fp = popen(cmd, "r");
+                while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+                {
+                    mo_hits += strstr(line, "R_X86_64_") != NULL && strstr(line, "vmo") != NULL ? 1u : 0u;
+                    wk_hits += strstr(line, "R_X86_64_") != NULL && strstr(line, "vwk") != NULL ? 1u : 0u;
+                }
+                ok = fp != NULL && pclose(fp) == 0 && mo_hits == 15u && wk_hits == 3u;
+            }
+            else
+            {
+                ok = false;
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "[self] FAIL: %s dropped volatile args in named __atomic_* (vmo=%u/15, vwk=%u/3):\n", drv, mo_hits, wk_hits);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    return ok;
+}
+
+// 16-byte __sync_* builtins under -mcx16 emit lock cmpxchg16b without libatomic calls on both -O0 and -O2,
+// match clang -O2 -mcx16 on every operation, and are refused without cx16 (#5565).
+static bool wf_opt_sync16(const WfGateCfg* cfg)
+{
+    static const char* const src_text =
+        "#include <inttypes.h>\n"
+        "#include <stdint.h>\n"
+        "#include <stdio.h>\n"
+        "typedef unsigned __int128 U;\n"
+        "typedef __int128 S;\n"
+        "#define MK(h, l) (((U)(uint64_t)(h) << 64) | (U)(uint64_t)(l))\n"
+        "static void pr(const char* tag, U v) { printf(\"%s %016\" PRIx64 \" %016\" PRIx64 \"\\n\", tag, (uint64_t)(v >> 64), (uint64_t)v); }\n"
+        "__attribute__((noinline)) U f_fadd(U* p, U v) { return __sync_fetch_and_add(p, v); }\n"
+        "__attribute__((noinline)) U f_addf(U* p, U v) { return __sync_add_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fsub(U* p, U v) { return __sync_fetch_and_sub(p, v); }\n"
+        "__attribute__((noinline)) U f_subf(U* p, U v) { return __sync_sub_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_for(U* p, U v) { return __sync_fetch_and_or(p, v); }\n"
+        "__attribute__((noinline)) U f_orf(U* p, U v) { return __sync_or_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fand(U* p, U v) { return __sync_fetch_and_and(p, v); }\n"
+        "__attribute__((noinline)) U f_andf(U* p, U v) { return __sync_and_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fxor(U* p, U v) { return __sync_fetch_and_xor(p, v); }\n"
+        "__attribute__((noinline)) U f_xorf(U* p, U v) { return __sync_xor_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) U f_fnand(U* p, U v) { return __sync_fetch_and_nand(p, v); }\n"
+        "__attribute__((noinline)) U f_nandf(U* p, U v) { return __sync_nand_and_fetch(p, v); }\n"
+        "__attribute__((noinline)) _Bool f_bcas(U* p, U o, U n) { return __sync_bool_compare_and_swap(p, o, n); }\n"
+        "__attribute__((noinline)) U f_vcas(U* p, U o, U n) { return __sync_val_compare_and_swap(p, o, n); }\n"
+        "__attribute__((noinline)) U f_tas(U* p, U v) { return __sync_lock_test_and_set(p, v); }\n"
+        "__attribute__((noinline)) void f_rel(U* p) { __sync_lock_release(p); }\n"
+        "static volatile int live_sink;\n"
+        "__attribute__((noinline)) static int live_g(int v) { live_sink += v; return v; }\n"
+        "int main(void)\n"
+        "{\n"
+        "    U x = MK(0x1122334455667788ULL, 0xfffffffffffffff0ULL);\n"
+        "    pr(\"fadd\", f_fadd(&x, MK(0x0000000100000002ULL, 0x20ULL)));\n"
+        "    pr(\"addf\", f_addf(&x, MK(0x0000000000000005ULL, 0xffffffffffffffffULL)));\n"
+        "    pr(\"fsub\", f_fsub(&x, MK(0x0000000000000003ULL, 0x30ULL)));\n"
+        "    pr(\"subf\", f_subf(&x, MK(0x0000000000000001ULL, 0xfffffffffffffff5ULL)));\n"
+        "    pr(\"for\", f_for(&x, MK(0xa50000000000005aULL, 0x0f0f0f0f0f0f0f0fULL)));\n"
+        "    pr(\"orf\", f_orf(&x, MK(0x00ff00000000ff00ULL, 0x00000000000000f0ULL)));\n"
+        "    pr(\"fand\", f_fand(&x, MK(0xff0fffff0fffffffULL, 0xf0f0f0f0f0f0f0ffULL)));\n"
+        "    pr(\"andf\", f_andf(&x, MK(0x0f0f0f0f0f0f0f0fULL, 0x0f0f0f0f0f0f0f0fULL)));\n"
+        "    pr(\"fxor\", f_fxor(&x, MK(0x123456789abcdef0ULL, 0xfedcba9876543210ULL)));\n"
+        "    pr(\"xorf\", f_xorf(&x, MK(0x0102030405060708ULL, 0x0807060504030201ULL)));\n"
+        "    pr(\"fnand\", f_fnand(&x, MK(0xaaaaaaaaaaaaaaaaULL, 0x5555555555555555ULL)));\n"
+        "    pr(\"nandf\", f_nandf(&x, MK(0x0f0f0f0f0f0f0f0fULL, 0xf0f0f0f0f0f0f0f0ULL)));\n"
+        "    U cur = x;\n"
+        "    _Bool ok0 = f_bcas(&x, cur ^ 1u, MK(1ULL, 2ULL));\n"
+        "    _Bool ok1 = f_bcas(&x, cur, MK(0xdeadbeefcafebabeULL, 0x0123456789abcdefULL));\n"
+        "    U v0 = f_vcas(&x, cur, MK(3ULL, 4ULL));\n"
+        "    U v1 = f_vcas(&x, MK(0xdeadbeefcafebabeULL, 0x0123456789abcdefULL), MK(0xfeedface11112222ULL, 0x3333444455556666ULL));\n"
+        "    U t0 = f_tas(&x, MK(0x8888777766665555ULL, 0x4444333322221111ULL));\n"
+        "    U t1 = x;\n"
+        "    f_rel(&x);\n"
+        "    printf(\"bc %d %d\\n\", (int)ok0, (int)ok1);\n"
+        "    pr(\"v0\", v0);\n"
+        "    pr(\"v1\", v1);\n"
+        "    pr(\"t0\", t0);\n"
+        "    pr(\"t1\", t1);\n"
+        "    pr(\"rel\", x);\n"
+        "    S sx = -(S)1;\n"
+        "    S sr = __sync_add_and_fetch(&sx, (S)5, 99);\n"
+        "    pr(\"signed\", (U)sr);\n"
+        "    // Enclosing live values across calls inside operand 1 and operand 2 of 16-byte __sync_* (#6815).\n"
+        "    S lx = 10;\n"
+        "    int la = live_g(1), lb = live_g(2);\n"
+        "    int lr1 = la + lb + (int)__sync_fetch_and_add(&lx, (S)live_g(3));\n"
+        "    int lr2 = la + lb + (int)__sync_bool_compare_and_swap(&lx, (S)13, (S)live_g(20));\n"
+        "    int lr3 = la + lb + (int)__sync_val_compare_and_swap(&lx, (S)live_g(20), (S)live_g(30));\n"
+        "    printf(\"live %d %d %d %d %d\\n\", lr1, lr2, lr3, (int)lx, (int)live_sink);\n"
+        "    return 0;\n"
+        "}\n";
+    char src[PATH_MAX], obj[PATH_MAX], exe_want[PATH_MAX], exe_got[PATH_MAX], out_want[PATH_MAX], out_got[PATH_MAX], log[PATH_MAX];
+    char cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_sync16.c", cfg->tmp_dir);
+    snprintf(obj, sizeof(obj), "%s/opt_sync16.o", cfg->tmp_dir);
+    snprintf(exe_want, sizeof(exe_want), "%s/opt_sync16_want", cfg->tmp_dir);
+    snprintf(exe_got, sizeof(exe_got), "%s/opt_sync16_got", cfg->tmp_dir);
+    snprintf(out_want, sizeof(out_want), "%s/opt_sync16_want.out", cfg->tmp_dir);
+    snprintf(out_got, sizeof(out_got), "%s/opt_sync16_got.out", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/opt_sync16.log", cfg->tmp_dir);
+    snprintf(cmd, sizeof(cmd), "objdump -dr --no-show-raw-insn '%s'", obj);
+    bool ok = wf_write_text(src, src_text);
+    char* av_ref[] = { (char*)cfg->clang_bin, "-O2", "-mcx16", "-w", src, "-o", exe_want, NULL };
+    char* av_run_want[] = { exe_want, NULL };
+    ok = ok && wf_run_proc(av_ref, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+         wf_run_proc(av_run_want, cfg->tmp_dir, NULL, out_want, log, NULL, 0u, 30u) == 0;
+    for (uint32_t m = 0u; m < 4u && ok; m += 1u)
+    {
+        char* av_cc_cx16[] = { (char*)cfg->wf_cc_bin, "-mcx16", "-c", src, "-o", obj, NULL };
+        char* av_cc_v2[] = { (char*)cfg->wf_cc_bin, "-march=x86-64-v2", "-c", src, "-o", obj, NULL };
+        char* av_o0[] = { (char*)cfg->wf_opt_cc_bin, "-O0", "-mcx16", "-c", src, "-o", obj, NULL };
+        char* av_o2[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "-mcx16", "--opt-strict", "--opt-verify", "-c", src, "-o", obj, NULL };
+        char** const av = m == 0u ? av_cc_cx16 : (m == 1u ? av_cc_v2 : (m == 2u ? av_o0 : av_o2));
+        const char* const label = m == 0u ? "buster-cc -mcx16" : (m == 1u ? "buster-cc -march=x86-64-v2" : (m == 2u ? "buster-opt -O0 -mcx16" : "buster-opt -O2 -mcx16"));
+        char* av_link[] = { (char*)cfg->clang_bin, obj, "-o", exe_got, NULL };
+        char* av_run_got[] = { exe_got, NULL };
+        if (wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: %s failed on 16-byte __sync_*:\n", label);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+        }
+        else
+        {
+            uint32_t cx16_count = 0u;
+            bool has_libatomic = false;
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                if (strstr(line, "cmpxchg16b") != NULL)
+                {
+                    cx16_count += 1u;
+                }
+                if (strstr(line, "__atomic_") != NULL || strstr(line, "__sync_") != NULL)
+                {
+                    has_libatomic = true;
+                }
+            }
+            const bool dis_ok = fp != NULL && pclose(fp) == 0;
+            if (!dis_ok || cx16_count < 16u || has_libatomic)
+            {
+                fprintf(stderr, "[self] FAIL: %s expected >=16 cmpxchg16b and no libatomic calls (got %u, libatomic=%d)\n",
+                        label, cx16_count, has_libatomic ? 1 : 0);
+                ok = false;
+            }
+            else if (wf_run_proc(av_link, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 ||
+                     wf_run_proc(av_run_got, cfg->tmp_dir, NULL, out_got, log, NULL, 0u, 30u) != 0 ||
+                     !wf_files_equal(out_want, out_got))
+            {
+                fprintf(stderr, "[self] FAIL: %s 16-byte __sync_* output differs from clang\n", label);
+                wf_print_file_tail(log, 2048u);
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
+// Volatile memory-order arguments in __c11_atomic_* builtins must emit their loads on both drivers, and under-aligned
+// packed _Atomic objects must call libatomic rather than emitting inline lock instructions (#5565).
+static bool wf_opt_c11_atomic_vol_and_align(const WfGateCfg* cfg)
+{
+    static const char* const src_text =
+        "#include <stdatomic.h>\n"
+        "volatile int vmo = memory_order_seq_cst;\n"
+        "struct __attribute__((packed)) Pk { char c; _Atomic(int) a; };\n"
+        "int f_load(_Atomic(int)* p) { return __c11_atomic_load(p, vmo); }\n"
+        "void f_store(_Atomic(int)* p, int v) { __c11_atomic_store(p, v, vmo); }\n"
+        "int f_xchg(_Atomic(int)* p, int v) { return __c11_atomic_exchange(p, v, vmo); }\n"
+        "int f_fadd(_Atomic(int)* p, int v) { return __c11_atomic_fetch_add(p, v, vmo); }\n"
+        "_Bool f_cas(_Atomic(int)* p, int* e, int d) { return __c11_atomic_compare_exchange_strong(p, e, d, vmo, vmo); }\n"
+        "void f_fence(void) { __c11_atomic_thread_fence(vmo); __c11_atomic_signal_fence(vmo); }\n"
+        "int f_pk_load(struct Pk* p) { return __c11_atomic_load(&p->a, memory_order_seq_cst); }\n"
+        "void f_pk_store(struct Pk* p, int v) { __c11_atomic_store(&p->a, v, memory_order_seq_cst); }\n"
+        "int f_pk_fadd(struct Pk* p, int v) { return __c11_atomic_fetch_add(&p->a, v, memory_order_seq_cst); }\n";
+    char src[PATH_MAX], obj[PATH_MAX], log[PATH_MAX], cmd[PATH_MAX + 64], line[256];
+    snprintf(src, sizeof(src), "%s/opt_c11_vol_align.c", cfg->tmp_dir);
+    bool ok = wf_write_text(src, src_text);
+    for (uint32_t d = 0u; d < 2u && ok; d += 1u)
+    {
+        const bool is_opt = d != 0u;
+        snprintf(obj, sizeof(obj), "%s/opt_c11_vol_align_%s.o", cfg->tmp_dir, is_opt ? "opt" : "cc");
+        snprintf(log, sizeof(log), "%s/opt_c11_vol_align_%s.log", cfg->tmp_dir, is_opt ? "opt" : "cc");
+        char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", src, "-o", obj, NULL };
+        char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "-c", src, "-o", obj, NULL };
+        uint32_t mo_hits = 0u;
+        bool has_load = false;
+        bool has_store = false;
+        bool has_cx = false;
+        if (wf_run_proc(is_opt ? av_opt : av_cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0)
+        {
+            snprintf(cmd, sizeof(cmd), "objdump -dr '%s'", obj);
+            FILE* const fp = popen(cmd, "r");
+            while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+            {
+                if (strstr(line, "R_X86_64_") != NULL)
+                {
+                    mo_hits += strstr(line, "vmo") != NULL ? 1u : 0u;
+                    has_load = has_load || strstr(line, "__atomic_load-") != NULL || strstr(line, "__atomic_load\n") != NULL;
+                    has_store = has_store || strstr(line, "__atomic_store-") != NULL || strstr(line, "__atomic_store\n") != NULL;
+                    has_cx = has_cx || strstr(line, "__atomic_compare_exchange-") != NULL || strstr(line, "__atomic_compare_exchange\n") != NULL;
+                }
+            }
+            ok = fp != NULL && pclose(fp) == 0 && mo_hits == 8u && has_load && has_store && has_cx;
+        }
+        else
+        {
+            ok = false;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: %s c11 vol/align check failed (vmo=%u/8, load=%u, store=%u, cx=%u):\n",
+                    is_opt ? "buster-opt -O2" : "buster-cc", mo_hits, (unsigned)has_load, (unsigned)has_store, (unsigned)has_cx);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
+    // Canonical _Bool RMW normalization across __atomic_*, __sync_*, and __c11_atomic_* (both return value and raw memory byte == 0/1).
+    if (ok)
+    {
+        static const char* const bool_src =
+            "#include <string.h>\n"
+            "static int chk(unsigned char got, unsigned char exp) { return got == exp ? 0 : 1; }\n"
+            "int main(void)\n"
+            "{\n"
+            "    int err = 0;\n"
+            "    for (int init = 0; init <= 1; init += 1)\n"
+            "    {\n"
+            "        for (int v = 0; v <= 1; v += 1)\n"
+            "        {\n"
+            "            unsigned char raw = 99u;\n"
+            "            _Bool b = init != 0;\n"
+            "            _Bool r = __atomic_fetch_add(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_add_fetch(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init | v)) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_fetch_sub(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_sub_fetch(&b, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init ^ v)) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_fetch_nand(&b, v, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, 1u);\n"
+            "            b = init != 0;\n"
+            "            r = __atomic_nand_fetch(&b, v, 5);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, 1u) + chk(raw, 1u);\n"
+            "            b = init != 0;\n"
+            "            r = __sync_fetch_and_add(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_add_and_fetch(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init | v)) + chk(raw, (unsigned char)(init | v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_fetch_and_sub(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_sub_and_fetch(&b, v ? 2 : 0);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)(init ^ v)) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            b = init != 0;\n"
+            "            r = __sync_fetch_and_nand(&b, v);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, 1u);\n"
+            "            b = init != 0;\n"
+            "            r = __sync_nand_and_fetch(&b, v);\n"
+            "            memcpy(&raw, &b, 1u);\n"
+            "            err += chk((unsigned char)r, 1u) + chk(raw, 1u);\n"
+            "            _Atomic _Bool ab = init != 0;\n"
+            "            r = __c11_atomic_fetch_add(&ab, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &ab, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init | v));\n"
+            "            __c11_atomic_init(&ab, init != 0);\n"
+            "            r = __c11_atomic_fetch_sub(&ab, v ? 2 : 0, 5);\n"
+            "            memcpy(&raw, &ab, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, (unsigned char)(init ^ v));\n"
+            "            __c11_atomic_init(&ab, init != 0);\n"
+            "            r = __c11_atomic_fetch_nand(&ab, v, 5);\n"
+            "            memcpy(&raw, &ab, 1u);\n"
+            "            err += chk((unsigned char)r, (unsigned char)init) + chk(raw, 1u);\n"
+            "        }\n"
+            "    }\n"
+            "    return err;\n"
+            "}\n";
+        char bsrc[PATH_MAX], bobj[PATH_MAX], bexe[PATH_MAX], blog[PATH_MAX];
+        snprintf(bsrc, sizeof(bsrc), "%s/opt_atomic_bool_norm.c", cfg->tmp_dir);
+        snprintf(bobj, sizeof(bobj), "%s/opt_atomic_bool_norm.o", cfg->tmp_dir);
+        snprintf(bexe, sizeof(bexe), "%s/opt_atomic_bool_norm", cfg->tmp_dir);
+        snprintf(blog, sizeof(blog), "%s/opt_atomic_bool_norm.log", cfg->tmp_dir);
+        ok = wf_write_text(bsrc, bool_src);
+        for (uint32_t m = 0u; m < 2u && ok; m += 1u)
+        {
+            char* av_cc[] = { (char*)cfg->wf_cc_bin, "-c", bsrc, "-o", bobj, NULL };
+            char* av_opt[] = { (char*)cfg->wf_opt_cc_bin, "-O2", "--opt-strict", "--opt-verify", "-c", bsrc, "-o", bobj, NULL };
+            char* av_lk[] = { (char*)cfg->clang_bin, bobj, "-o", bexe, NULL };
+            char* av_run[] = { bexe, NULL };
+            if (wf_run_proc(m == 0u ? av_cc : av_opt, cfg->tmp_dir, NULL, blog, blog, NULL, 0u, 30u) != 0 ||
+                wf_run_proc(av_lk, cfg->tmp_dir, NULL, blog, blog, NULL, 0u, 30u) != 0 ||
+                wf_run_proc(av_run, cfg->tmp_dir, NULL, blog, blog, NULL, 0u, 30u) != 0)
+            {
+                fprintf(stderr, "[self] FAIL: %s canonical _Bool atomic RMW check failed:\n",
+                        m == 0u ? "buster-cc" : "buster-opt -O2");
+                wf_print_file_tail(blog, 2048u);
+                ok = false;
+            }
         }
     }
     return ok;
@@ -3750,7 +4298,7 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
     return ok;
 }
 
-static uint32_t wf_opt_lazy_rng(uint32_t* state)
+static uint32_t wf_opt_demand_rng(uint32_t* state)
 {
     uint32_t x = *state;
     x ^= x << 13;
@@ -3760,51 +4308,67 @@ static uint32_t wf_opt_lazy_rng(uint32_t* state)
     return x;
 }
 
-static bool wf_opt_lazy_compare_one(const WfGateCfg* cfg, const char* tag, const char* src, const char* src_path,
-                                    const char* obj_lazy, const char* obj_eager, const char* log)
+// The unit SRC, whose text up to `//uses` stands in a header, by itself and in a batch behind one that only includes the header and one that
+// is the same: there the header's declarations come on demand.
+static bool wf_opt_demand_compare_one(const WfGateCfg* cfg, const char* tag, const char* src, const char* dir)
 {
-    bool ok = wf_opt_write_text(src_path, src);
+    static const char mark[] = "//uses\n";
+    static const char* const names[3] = { "first", "second", "third" };
+    static char text[262144 + 64];
+    char header[PATH_MAX], log[PATH_MAX], paths[3][PATH_MAX], alone[PATH_MAX], object[PATH_MAX];
+    const char* const uses = strstr(src, mark);
+    snprintf(header, sizeof(header), "%s/demand.h", dir);
+    snprintf(log, sizeof(log), "%s/demand.log", dir);
+    snprintf(alone, sizeof(alone), "%s/alone.o", dir);
+    bool ok = uses != NULL && snprintf(text, sizeof(text), "%.*s", (int)(uses - src), src) < (int)sizeof(text) && wf_opt_write_text(header, text);
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        snprintf(paths[i], sizeof(paths[i]), "%s/%s.c", dir, names[i]);
+        ok = snprintf(text, sizeof(text), "#include \"demand.h\"\n%s", i != 0u ? uses + strlen(mark) : "") < (int)sizeof(text) && wf_opt_write_text(paths[i], text);
+    }
     if (ok)
     {
-        char* av_lazy[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "-c", (char*)src_path, "-o", (char*)obj_lazy, NULL };
-        char* av_eager[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-eager-decls", "-c", (char*)src_path, "-o", (char*)obj_eager, NULL };
-        const int rc0 = wf_run_proc(av_lazy, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
-        const int rc1 = wf_run_proc(av_eager, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
-        ok = rc0 == 0 && rc1 == 0 && wf_files_equal(obj_lazy, obj_eager);
-        if (!ok)
-        {
-            fprintf(stderr, "[self] FAIL: lazy vs eager file-scope decls differ on %s (rc=%d/%d)\n", tag, rc0, rc1);
-            wf_print_file_tail(log, 2048u);
-        }
+        char* batch[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "-c", paths[0], paths[1], paths[2], NULL };
+        ok = wf_run_proc(batch, dir, NULL, log, log, NULL, 0u, 30u) == 0;
+    }
+    for (uint32_t i = 1u; i < 3u && ok; i += 1u)
+    {
+        char* one[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "-c", paths[i], "-o", alone, NULL };
+        snprintf(object, sizeof(object), "%s/%s.o", dir, names[i]);
+        ok = wf_run_proc(one, dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_files_equal(alone, object);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: %s has another object in a batch, or none\n", tag);
+        wf_print_file_tail(log, 2048u);
     }
     return ok;
 }
 
-// Lazy file-scope declaration deferral (#6546) must produce byte-for-byte identical -O2 objects to --opt-eager-decls
-// on regression shapes (held-back static inline with lazy params, deep typedef chains, shared sibling typedefs,
-// typeof expressions, multi-tile units) and a deterministic generator of random declaration/use units.
-static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
+// buster-opt takes a header's declarations on demand in a batch (compiler/demand.c, #6202): each unit has the object at -O2 that it has by itself.
+// The shapes have a static inline with parameters that are read late, deep typedef chains, typedefs that two others share,
+// typeof expressions and units of many tiles. A deterministic generator mixes such declarations and their uses.
+static bool wf_opt_demand_parity(const WfGateCfg* cfg)
 {
-    char src_path[PATH_MAX], obj_lazy[PATH_MAX], obj_eager[PATH_MAX], log[PATH_MAX];
-    snprintf(src_path, sizeof(src_path), "%s/lazy_decls.c", cfg->tmp_dir);
-    snprintf(obj_lazy, sizeof(obj_lazy), "%s/lazy_decls_l.o", cfg->tmp_dir);
-    snprintf(obj_eager, sizeof(obj_eager), "%s/lazy_decls_e.o", cfg->tmp_dir);
-    snprintf(log, sizeof(log), "%s/lazy_decls.log", cfg->tmp_dir);
-
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s/demand", cfg->tmp_dir);
+    (void)mkdir(dir, 0755);
     bool ok = true;
-    const char* const fixed_names[6] = {
-        "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof",
-        "inline_plain_proto", "typeof_redecl_cycle", "typeof_before_refine",
+    const char* const fixed_names[] = {
+        "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof", "inline_plain_proto",
+        "typeof_redecl_cycle", "typeof_before_refine", "attributes",
     };
-    const char* const fixed_srcs[6] = {
+    const char* const fixed_srcs[] = {
         "extern int f4(void);\n"
         "extern int a1, w17;\n"
         "static inline int u(int x) { return f4() + x; }\n"
+        "//uses\n"
         "int (*k)(int) = u;\n",
 
         "extern void die(void) __attribute__((noreturn));\n"
         "struct Q { int a; };\n"
         "static inline int u(int x) { if (x < 0) die(); return x + 1; }\n"
+        "//uses\n"
         "int (*k)(int) = u;\n",
 
         "typedef volatile int C;\n"
@@ -3822,6 +4386,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         "extern __typeof__(&gx) gpx;\n"
         "extern int use_a1(A1 f, B v);\n"
         "extern B use_a2(A2 f, C v);\n"
+        "//uses\n"
         "int check_diamond(B* p, A1 f1, A2 f2) {\n"
         "    (void)*p;\n"
         "    return *p - *p + use_a1(f1, gy + gz + gm + *gpx + gs.m) + use_a2(f2, *p);\n"
@@ -3830,23 +4395,36 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         "extern int f4(void) __attribute__((const));\n"
         "extern int r2(void) __attribute__((returns_twice));\n"
         "static inline int h(int x) { return f4() + f4() + (x ? r2() : 0); }\n"
+        "//uses\n"
         "int (*kh)(int) = h;\n",
 
         "extern volatile int* a;\n"
         "extern __typeof__(a) b;\n"
         "extern __typeof__(b) a;\n"
         "extern __typeof__(a) b;\n"
+        "//uses\n"
         "int f_both(void) { (void)*a; (void)*b; return (*b - *b) + (*a - *a); }\n",
 
         "extern int y[];\n"
         "extern __typeof__(y) x;\n"
         "extern int y[5];\n"
+        "//uses\n"
         "int f1(void) { return (int)sizeof(y) + y[0]; }\n"
         "int f2(void) { return x[0]; }\n",
+
+        "extern int seldom(int x) __attribute__((cold));\n"
+        "extern int often(int x);\n"
+        "static inline __attribute__((noinline)) int apart(int x) { return x ^ 5; }\n"
+        "static int kept(int x) __attribute__((noinline));\n"
+        "static int kept(int x) { return x + 1; }\n"
+        "static inline int inlined(int x) { return x > 9 ? seldom(x) : often(x); }\n"
+        "//uses\n"
+        "int uses(int x) { return apart(x) + kept(x) + inlined(x); }\n",
     };
-    for (uint32_t i = 0u; i < 6u && ok; i += 1u)
+    const uint32_t fixed = (uint32_t)(sizeof(fixed_srcs) / sizeof(fixed_srcs[0]));
+    for (uint32_t i = 0u; i < fixed && ok; i += 1u)
     {
-        ok = wf_opt_lazy_compare_one(cfg, fixed_names[i], fixed_srcs[i], src_path, obj_lazy, obj_eager, log);
+        ok = wf_opt_demand_compare_one(cfg, fixed_names[i], fixed_srcs[i], dir);
     }
 
     // Deep typedef chain (> 256 levels) with volatile qualifier and multi-tile padding.
@@ -3858,8 +4436,8 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         {
             pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef T%u T%u;\n", k - 1u, k);
         }
-        (void)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "int g_deep(T300* p) { (void)*p; return *p - *p; }\n");
-        ok = wf_opt_lazy_compare_one(cfg, "deep_typedef_300", gen_buf, src_path, obj_lazy, obj_eager, log);
+        (void)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "//uses\nint g_deep(T300* p) { (void)*p; return *p - *p; }\n");
+        ok = wf_opt_demand_compare_one(cfg, "deep_typedef_300", gen_buf, dir);
     }
 
     // 64 deterministic generated units mixing typedef chains, diamonds, attributes, redeclarations,
@@ -3873,14 +4451,14 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
     for (uint32_t u = 0u; u < ngen && ok; u += 1u)
     {
         size_t pos = 0u;
-        const uint32_t ntd = 4u + (wf_opt_lazy_rng(&rng) % 10u);
-        const uint32_t nfn = 3u + (wf_opt_lazy_rng(&rng) % 5u);
-        const uint32_t nglob = 2u + (wf_opt_lazy_rng(&rng) % 4u);
+        const uint32_t ntd = 4u + (wf_opt_demand_rng(&rng) % 10u);
+        const uint32_t nfn = 3u + (wf_opt_demand_rng(&rng) % 5u);
+        const uint32_t nglob = 2u + (wf_opt_demand_rng(&rng) % 4u);
         const bool multi_tile = (u == 0u || u == 31u);
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "struct S0 { int a; volatile int b; };\n");
         for (uint32_t t = 0u; t < ntd && pos + 256u < sizeof(gen_buf); t += 1u)
         {
-            const uint32_t r = wf_opt_lazy_rng(&rng);
+            const uint32_t r = wf_opt_demand_rng(&rng);
             if (t == 0u)
             {
                 const char* const q = (r & 1u) != 0u ? "volatile " : "";
@@ -3890,13 +4468,13 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
             else if ((r % 5u) == 0u && t >= 2u)
             {
                 // Shared diamond typedef referencing two earlier typedefs in random order.
-                const uint32_t d1 = wf_opt_lazy_rng(&rng) % t;
-                const uint32_t d2 = wf_opt_lazy_rng(&rng) % t;
+                const uint32_t d1 = wf_opt_demand_rng(&rng) % t;
+                const uint32_t d2 = wf_opt_demand_rng(&rng) % t;
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef TD%u (*TD%u)(TD%u);\n", d1, t, d2);
             }
             else
             {
-                const uint32_t prev = (r % 3u) == 0u ? (t - 1u) : (wf_opt_lazy_rng(&rng) % t);
+                const uint32_t prev = (r % 3u) == 0u ? (t - 1u) : (wf_opt_demand_rng(&rng) % t);
                 const char* const q = (r & 4u) != 0u ? "volatile " : ((r & 8u) != 0u ? "const " : "");
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef %sTD%u TD%u;\n", q, prev, t);
             }
@@ -3905,7 +4483,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef TD0 SC;\n");
         for (uint32_t f = 0u; f < nfn && pos + 256u < sizeof(gen_buf); f += 1u)
         {
-            const uint32_t r = wf_opt_lazy_rng(&rng);
+            const uint32_t r = wf_opt_demand_rng(&rng);
             const char* const attr1 = fn_attrs[r % 6u];
             const bool void_params = (r & 16u) != 0u;
             const bool noreturn = (r % 7u) == 0u;
@@ -3943,7 +4521,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         }
         for (uint32_t g = 0u; g < nglob && pos + 256u < sizeof(gen_buf); g += 1u)
         {
-            const uint32_t r = wf_opt_lazy_rng(&rng);
+            const uint32_t r = wf_opt_demand_rng(&rng);
             if ((r % 3u) == 0u)
             {
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern int g_multi_%u_a, g_multi_%u_b;\n", g, g);
@@ -3958,7 +4536,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                         "extern SC g_var_%u%s;\n", g, (r & 8u) != 0u ? " __attribute__((aligned(16)))" : "");
             }
         }
-        // Interleave typeof redeclarations in both directions, an eager struct and multi-decl before a held-back static inline.
+        // Interleave typeof redeclarations in both directions, a struct and multi-decl before a held-back static inline.
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
                                 "extern SC g_base;\n"
                                 "extern __typeof__(g_base) g_to1;\n"
@@ -3973,19 +4551,20 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                 "extern int m_a, m_b;\n");
         if (multi_tile)
         {
-            // Push past one 64K-token tile boundary with unused prototypes so !in_tile_decls is exercised.
+            // Push past one 64K-token tile boundary with unused prototypes.
             for (uint32_t p = 0u; p < 12000u && pos + 40u < sizeof(gen_buf) - 4096u; p += 1u)
             {
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern int pad_%u(void);\n", p);
             }
         }
-        const uint32_t pick_f = wf_opt_lazy_rng(&rng) % nfn;
+        const uint32_t pick_f = wf_opt_demand_rng(&rng) % nfn;
         const bool pick_void = strstr(gen_buf, "ext_fn_0(void)") != NULL;
         const bool has_f1 = nfn > 1u;
         const bool f1_void = has_f1 && strstr(gen_buf, "ext_fn_1(void)") != NULL;
         const bool has_nr0 = strstr(gen_buf, "ext_nr_0(void)") != NULL;
         const bool has_arr0 = strstr(gen_buf, "g_arr_0[]") != NULL;
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                "//uses\n"
                                 "extern int use_last_td(TD%u* p);\n"
                                 "static inline int held_inl(SC x, int y, TD%u* tp) {\n"
                                 "    SC loc = x + g_to1 + g_to2 + m_a;\n"
@@ -4015,12 +4594,13 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                 has_arr0 ? "SC g_arr_0[4] = { 1, 2, 3, 4 };\nint after_arr(void) { return (int)sizeof(g_arr_0); }\n" : "");
         char tag[64];
         snprintf(tag, sizeof(tag), "gen_unit_%u%s", u, multi_tile ? "_multitile" : "");
-        ok = wf_opt_lazy_compare_one(cfg, tag, gen_buf, src_path, obj_lazy, obj_eager, log);
+        ok = wf_opt_demand_compare_one(cfg, tag, gen_buf, dir);
     }
 
     if (ok)
     {
-        printf("  [self] lazy file-scope decls (#6546): 7 regression shapes + %u generated units match --opt-eager-decls byte for byte PASS\n", ngen);
+        printf("  [self] a header's declarations on demand at -O2 (#6202): %u shapes and %u generated units have the same objects in a batch and alone PASS\n",
+               fixed + 1u, ngen);
     }
     return ok;
 }
@@ -5234,7 +5814,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies =
-        wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg) && wf_opt_lazy_decls_parity(cfg) && wf_opt_named_sections(cfg);
+        wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg) && wf_opt_demand_parity(cfg) && wf_opt_named_sections(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool tail = wf_opt_tail(cfg);
     const bool zero_init_bss = wf_opt_zero_init_bss(cfg);
@@ -5242,7 +5822,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool arena_reuse = wf_opt_arena_reuse(cfg, cfg->wf_opt_cc_bin, "self", NULL, 0u, true);
     const bool promote = wf_opt_promote_gate(cfg);
     const bool isa = wf_opt_isa_control(cfg);
-    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg);
+    const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg) && wf_opt_atomic_align_and_vol(cfg) && wf_opt_sync16(cfg) && wf_opt_c11_atomic_vol_and_align(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
     const bool atomic = wf_opt_atomic(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
@@ -5253,7 +5833,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
-    const bool sema = wf_opt_sema(cfg);
+    const bool sema = wf_opt_shared_memory(cfg, "self", cfg->wf_cc_bin, cfg->wf_opt_cc_bin, NULL, 0u) && wf_opt_sema(cfg);
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-opt -O2 against clang's");
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
@@ -5581,9 +6161,9 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
     return wf_opt_rad_preprocessed(cfg) && ok;
 }
 
-// musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
+// musl's units that have functions with inline assembly, complex values or a type of variable size take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 95u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 83u
 
 // The musl functions that the musl gate's program calls (#5642). The host's libc has some of them too and gives the same answers,
 // so each executable must define them and not import them.
