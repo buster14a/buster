@@ -38,7 +38,18 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - **To tune, or where speed is the point of the change,** count instructions in your own container and time a cell or
     two on the 9700X while you work. The sweep still comes once, at the end.
   - **No more corpora than the change needs:** `sqlite3,shell`, and what **Inputs** below adds for the lexer, the
-    preprocessor and large changes. The first two take 42 s of the machine, all eight take six minutes.
+    preprocessor and large changes. The first two take 31 s of the machine for `buster-cc` and 112 s for `buster-opt`, the five for the
+    lexer 2 and 5.6 minutes, and all eight 4.4 and 12.6 minutes.
+
+  <a id="shared"></a>**Which programs: each one that compiles the changed code.** The [queue's planner](ci.md#profiles) refuses a head that lacks one.
+  - **`compiler/opt/`** is only `buster-opt`'s, `compiler/cxx/` only `buster-cxx`'s, and `predefs.h` only the two C drivers'. All other files of
+    `compiler/` are shared: a change there needs a sweep of `buster-cc`, one of `buster-opt` and one of `buster-cxx`, which takes 22 s, in one hold.
+  - **Each change of `buster-opt`** also needs what it generates compared. If speedtest1, radbin and Lua compile to the same
+    objects with both builds, that is enough and takes nothing of the 9700X. `runtime/samerun.sh` in the record
+    [wavefront-vector-size-places-5573](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-size-places-5573-2026-12-28)
+    compares them. Otherwise they are timed: 25 pairs at three placements, about 95 s of runs. The limits are [#5520](https://github.com/buster14a/buster/issues/5520)'s.
+  - The owner kept this rule on December 30, 2026, with these times known. Without it a shared change could slow the C++ driver or the generated
+    code unseen.
 
   <a id="line"></a>**Waiting for a turn.** `--sweep`, `--linker` and `--build-times` stand in one line for the 9700X
   (`src/buster/tools/dev/bench_line.c`). Each of them always has one request at `exclusive.sh`, and whoever's request is

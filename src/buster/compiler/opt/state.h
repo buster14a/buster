@@ -475,7 +475,8 @@ struct WfOptCtx
     uint32_t pending_decl_count;
     uint32_t pending_decl_active;
     uint32_t pending_decl_cap;
-    uint8_t* fn_kinds; // for wf_opt_puts_apart: as many as a tile has
+    uint8_t* fn_kinds;  // for wf_opt_puts_apart: as many as a tile has
+    uint32_t* fn_datas; // and the data of these tokens
 
     WfOptStructMeta* struct_meta;
     uint32_t* struct_from; // of a struct that a stored function may know without its body: the first function behind the body. Else 0
