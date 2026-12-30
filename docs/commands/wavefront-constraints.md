@@ -10,7 +10,7 @@ its violations to `diag/errors.txt` and a pair to `diag/clauses.txt`.
 ([#6498](https://github.com/buster14a/buster/issues/6498), [#6499](https://github.com/buster14a/buster/issues/6499))
 
 Each operator asks one function what it takes before it applies. `-O0`'s emitter, the optimizing driver's builder (B1) and
-`wf_infer_expr_type_cold`, which types what isn't evaluated, ask the same ones. So both drivers refuse the same programs with the same message,
+the walk for what isn't evaluated (`compiler/lower_walk_types.c`) ask the same ones. So both drivers refuse the same programs with the same message,
 `sizeof(-p)` is refused as `-p` is, and a new rule goes in there once:
 
 | Function | What it is about (C17) |

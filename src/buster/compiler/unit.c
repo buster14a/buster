@@ -1655,6 +1655,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->f64_ld_hi = (uint16_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_F64_POOL_INIT * sizeof(uint16_t), 64u);
         eng->types = (WfTypeTables*)wf_slab_alloc(s, sizeof(WfTypeTables), 4096u);
         eng->constants = (WfConstTables*)wf_slab_alloc(s, sizeof(WfConstTables), 4096u);
+        wf_type_log_start(eng);
         eng->ro_str.slab_ctrl = (uint8_t*)wf_slab_alloc(s, BUSTER_WF_RO_STR_SLAB_BYTES, 4096u);
         eng->macro_raw_span = (uint64_t*)wf_slab_alloc(s, (uint64_t)BUSTER_WF_MAX_MACROS * sizeof(uint64_t), 64u);
         if (use_dense_huge)
@@ -1992,6 +1993,7 @@ static void wf_engine_destroy(WfEngine* eng)
     if (eng->overloads != NULL)
     {
         wf_overload_destroy_cold(eng);
+        wf_type_log_destroy_cold(eng);
     }
     if (eng->init_notes != NULL)
     {
