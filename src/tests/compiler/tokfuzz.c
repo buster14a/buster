@@ -2654,10 +2654,11 @@ static int tf_cmd_self_test(const TfCfg* cfg)
                  tf_self_expect("worker dies", av_die, 2, "died by signal", log, NULL, 0u);
         }
 
-        // 8. --seconds mode runs and finishes cleanly.
+        // 8. --seconds mode runs and finishes cleanly. The mutants go by the unit's name, which the list fixes: with the path of this run's
+        // directory each run had others, and one in CI had two errors, of which the drivers name another one first.
         if (ok)
         {
-            char* av[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--seed", "11", "--seconds", "0.3", "--jobs", "2", sample, NULL };
+            char* av[] = { (char*)cfg->self, "run", "--cc", (char*)cfg->cc_bin[0], "--opt", (char*)cfg->opt_bin[0], "--list", list, "--seed", "11", "--seconds", "0.3", "--jobs", "2", NULL };
             ok = tf_self_expect("--seconds mode", av, 0, "findings=0", log, NULL, 0u);
         }
 

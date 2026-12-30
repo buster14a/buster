@@ -210,3 +210,23 @@ long ranked_frame(long x, long y)
     *p = (int)(h0 + h1 + h2 + h3 + b.high + cold[y & 127] + hot[y & 3]);
     return h0 + h1 + h2 + h3 + a.high + b.high + (long)cold[0] + (long)cold[159] + hot[0] + hot[3];
 }
+
+// Functions returning an aggregate that can reach their end without return (#6215): both in-memory and in-register results
+// keep their ABI class on the fallthrough undef return.
+struct block fallthrough_block(int x)
+{
+    if (x)
+    {
+        return fill(x);
+    }
+    global_count += 1;
+}
+
+struct pair fallthrough_pair(int x)
+{
+    if (x)
+    {
+        return (struct pair){ (double)x, (long)x };
+    }
+    global_sum += 1;
+}

@@ -643,6 +643,125 @@ static void wf_dr_own_source_batches(WfFx* fx)
     }
 }
 
+// The macros of a header that an earlier file of the batch has read wait for their first use, and the tables keep room for them. A file's own
+// macros used it up once: from some number of them on, others of the header landed behind the tables, and their values were wrong or gone.
+static void wf_dr_waiting_macros(WfFx* fx)
+{
+    const uint32_t waits = 1000u;
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_fresh(fx, "own");
+    wf_dr_write(fx, "own/first.c", "#include \"many.h\"\nint first = W1;\n");
+    FILE* const header = fopen(wf_dr_at(fx, "own/many.h"), "w");
+    wf_fx_need(fx, header != NULL ? 0 : 1, "a header with many macros");
+    if (header != NULL)
+    {
+        fputs("#ifndef MANY\n#define MANY\n", header);
+        for (uint32_t i = 0u; i < waits; i += 1u)
+        {
+            fprintf(header, "#define W%u %u\n#define E%u (W%u + 1)\n", i, i * 3u + 1u, i, i);
+        }
+        fputs("#endif\n", header);
+        fclose(header);
+    }
+    // The room that is left depends on how the tables grew, so the number of own macros goes through a whole range.
+    for (uint32_t k = 0u; k < 3u * 27u; k += 1u)
+    {
+        const char* const driver = drivers[k % 3u];
+        const uint32_t own = 1422u + k / 3u * 14u;
+        FILE* const file = fopen(wf_dr_at(fx, "own/own.c"), "w");
+        wf_fx_need(fx, file != NULL ? 0 : 1, "a file with many macros");
+        if (file != NULL)
+        {
+            fputs("#include \"many.h\"\n", file);
+            for (uint32_t i = 0u; i < own; i += 1u)
+            {
+                fprintf(file, "#define D%u %u\n", i, i * 5u + 2u);
+            }
+            fputs("int w[] = { 0", file);
+            for (uint32_t i = 0u; i < waits; i += 1u)
+            {
+                fprintf(file, ", W%u, E%u", i, i);
+            }
+            fputs(" };\nint d[] = { 0", file);
+            for (uint32_t i = 0u; i < own; i += 1u)
+            {
+                fprintf(file, ", D%u", i);
+            }
+            fputs(" };\n", file);
+            fclose(file);
+            wf_dr_need(fx, "a file with many macros alone", driver, "own", "-c own.c -o alone.o");
+            wf_dr_need(fx, "the same behind another file", driver, "own", "-c first.c own.c");
+            wf_dr_same(fx, driver, "the object of a file with many macros", "own/alone.o", "own/own.o");
+        }
+    }
+}
+
+// What a prototype returns can be a structure that nobody has read yet, whose pointers to functions make signatures of their own. In a small file they
+// can take the last row of the signatures' table, which the prototype's own had been promised: it landed behind the table.
+static void wf_dr_signature_rows(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "sig/first.c", "struct E { char e; }; struct Q { int q; };\n"
+                          "typedef struct { char (*m0)(double); } T1;\n"
+                          "long f2(short, T1, T1*, double, T1, struct Q*, short);\n"
+                          "struct S3 { int (*m1)(char, double); float m2; double m3; };\n"
+                          "struct S3 f8(T1, T1, unsigned, char, int, int*, struct Q*);\n"
+                          "int use0(struct E e, struct Q* q, T1* v, struct S3* s) { f2(1, *v, 0, 1, *v, q, 6); f8(*v, *v, 7, 0, 5, 0, q); return 0; }\n"
+                          "int use1(struct E e, struct Q q, struct S3 s) { return 1; }\n"
+                          "int use2(struct E e, struct S3 s) { return 2; }\n"
+                          "int use3(struct E e, struct Q q, struct S3 s) { return 3; }\n" },
+        { "sig/second.c", "struct E { char e; }; struct Q { int q; };\n"
+                          "typedef struct { void (*m0)(short); } T1;\n"
+                          "int (*p3)(T1, T1);\n"
+                          "typedef struct { char t; } T4;\n"
+                          "T1 f6(T1, double, _Bool, float, T1, T1, T4, unsigned);\n"
+                          "struct S7 { struct Q (*m0)(T1); };\n"
+                          "int d8(struct S7 a, T4 b) { return 8; }\n"
+                          "struct S9 { char s; };\n"
+                          "int d14(struct S9* a) { return 14; }\n"
+                          "void (*p15)(int);\n"
+                          "int use0(struct E e, struct Q* q, T1* v, T4* w, struct S7 s, struct S9 t) { f6(*v, 7, 1, 4, *v, *v, *w, 4); return 0; }\n"
+                          "int use1(struct E e, struct Q* q) { return 1; }\n" },
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t i = 0u; i < 3u * BUSTER_WF_FX_COUNT(files); i += 1u)
+    {
+        wf_dr_need(fx, "a structure's signatures behind a prototype's", drivers[i % 3u], "", "-c -w %s -o sig.o", files[i / 3u].path);
+    }
+}
+
+// A long table is read tile by tile, and the numbers of its tokens start again in each. A row without braces that is as long as a tile starts at the
+// same number as the one before it. That isn't the same value, for which a second row would be refused.
+static void wf_dr_long_rows(WfFx* fx)
+{
+    static const uint32_t ranges[2][2] = { { 7650u, 7780u }, { 24040u, 24110u } }; // with the smallest tiles, and with the usual ones
+    for (uint32_t r = 0u; r < 2u; r += 1u)
+    {
+        const char* const driver = r == 0u ? fx->extra : fx->cc;
+        for (uint32_t width = ranges[r][0]; width < ranges[r][1]; width += 1u)
+        {
+            FILE* const file = fopen(wf_dr_at(fx, "rows.c"), "w");
+            wf_fx_need(fx, file != NULL ? 0 : 1, "a table with long rows");
+            if (file != NULL)
+            {
+                fprintf(file, "enum { A = 1 };\nint table[][%u] = { A", width);
+                for (uint32_t i = 1u; i < 5u * width; i += 1u)
+                {
+                    fputs(", A", file);
+                }
+                fprintf(file, " };\n_Static_assert(sizeof(table) == 5 * %u * sizeof(int), \"5 rows\");\n", width);
+                fclose(file);
+                wf_dr_need(fx, "a table with long rows", driver, "", "%s-c rows.c -o rows.o", r == 0u ? "--tile-target 64 " : "");
+            }
+        }
+    }
+}
+
 // A later input that is a link to the output of a unit before it (#6541). Without a link before it and without reading ahead, the
 // drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
 static void wf_dr_own_source_later(WfFx* fx)
@@ -931,6 +1050,99 @@ static void wf_dr_accepted(WfFx* fx)
     wf_dr_need_filled(fx, fx->cc, "order_joined.o");
 }
 
+// Which conversions without a cast compile (#6497): those that C doesn't have are errors, as clang's are, unless an option or a pragma
+// says that the program means them. Clang decides each. A pragma counts from its place on, up to a `pop` or `error`, in a body that is read
+// later as well. It says nothing about the next unit of a batch, which can come to a header with another state than the one before.
+#define BUSTER_WF_DR_ALLOWED "#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wint-conversion\"\n"
+#define BUSTER_WF_DR_RESTORED "#pragma GCC diagnostic pop\n"
+static void wf_dr_conversions(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "pointers.c", "int* f(float* p) { return p; }\n" },
+        { "integers.c", "int* f(long i) { return i; }\nlong g(int* p) { return p; }\n" },
+        { "both.c", "int* f(float* p) { return p; }\nint* g(long i) { return i; }\n" },
+        { "complex.c", "int* f(_Complex double z) { return z; }\n_Complex double g(int* p) { return p; }\n" },
+        { "neither.c", "struct S { int a; } s;\nint f(void) { return s; }\n" },
+        { "pragma_pointers.c", "float v;\nstruct S { int* p; } s = {\n#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types\"\n    .p = &v,\n};\nint* f(float* p) { return p; }\n" },
+        { "pragma_integers.c", "#pragma clang diagnostic push\n#pragma clang diagnostic  warning  \"-Wint-conversion\"\nint* f(long i) { return i; }\n#pragma clang diagnostic pop\n" },
+        { "pragma_operator.c", "int* f(float* p)\n{\n    _Pragma(\"GCC diagnostic ignored \\\"-Wincompatible-pointer-types\\\"\") int* q = p;\n    return q;\n}\n" },
+        { "pragma_other.c", "#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types-discards-qualifiers\"\nint* f(float* p) { return p; }\n" },
+        { "allow.h", "#pragma GCC diagnostic ignored \"-Wincompatible-pointer-types\"\n" },
+        { "pragma_header.c", "#include \"allow.h\"\nint* f(float* p) { return p; }\n" },
+        { "functions.c", "int g(int);\nint (*f(void))(long) { return g; }\n" },
+        { "to_function.c", "int v;\nint (*f(void))(int) { return &v; }\n" },
+        { "allow_functions.c", "#pragma GCC diagnostic ignored \"-Wincompatible-function-pointer-types\"\nint g(int);\nint (*f(void))(long) { return g; }\n" },
+        { "allow_group.c", "#pragma GCC diagnostic ignored \"-Wconversion\"\nint* f(long i) { return i; }\n" },
+        { "allow_all.c", "#pragma GCC diagnostic warning \"-Weverything\"\nint* f(long i) { return i; }\nint* g(float* p) { return p; }\n" },
+        { "allow_more.c", "#pragma GCC diagnostic ignored \"-Wint-conversion\" more\nint* f(long i) { return i; }\n" },
+        { "error.c", "#pragma GCC diagnostic error \"-Wint-conversion\"\nint* f(long i) { return i; }\n" },
+        { "error_popped.c", "#pragma GCC diagnostic push\n#pragma GCC diagnostic error \"-Wint-conversion\"\n#pragma GCC diagnostic pop\nint* f(long i) { return i; }\n" },
+        { "pop_alone.c", "#pragma GCC diagnostic ignored \"-Wint-conversion\"\n#pragma GCC diagnostic pop\nint* f(long i) { return i; }\n" },
+        { "popped.c", BUSTER_WF_DR_ALLOWED "int* f(long i) { return i; }\n" BUSTER_WF_DR_RESTORED "int* g(long i) { return i; }\n" },
+        { "popped_body.c", "int* f(long i)\n{\n" BUSTER_WF_DR_ALLOWED "    int* p = i;\n" BUSTER_WF_DR_RESTORED "    return p ? p : i;\n}\n" },
+        { "popped_branch.c", "int* f(long i)\n{\n    int* p = 0;\n" BUSTER_WF_DR_ALLOWED "    if (i) { p = i; }\n" BUSTER_WF_DR_RESTORED "    else { p = 0; }\n    return p;\n}\n" },
+        { "popped_branch_late.c", "int* f(long i)\n{\n    int* p = 0;\n" BUSTER_WF_DR_ALLOWED "    if (i) { p = i; }\n" BUSTER_WF_DR_RESTORED "    else { p = 0; }\n    return i;\n}\n" },
+        { "within.c", "void g(int, int*);\nint* f(long i)\n{\n    g(1,\n" BUSTER_WF_DR_ALLOWED "    i);\n" BUSTER_WF_DR_RESTORED "    return 0;\n}\n" },
+        { "within_late.c", "void g(int, int*);\nint* f(long i)\n{\n    g(1,\n" BUSTER_WF_DR_ALLOWED "    i);\n" BUSTER_WF_DR_RESTORED "    return i;\n}\n" },
+        { "late_body.c", BUSTER_WF_DR_ALLOWED "static inline int* f(long i) { return i; }\n" BUSTER_WF_DR_RESTORED "int* g(long i) { return f(i); }\n" },
+        { "late_body_before.c", "static inline int* f(long i) { return i; }\n" BUSTER_WF_DR_ALLOWED "int* g(long i) { return f(i); }\n" },
+        { "expanded.c", BUSTER_WF_DR_ALLOWED "static inline __attribute__((always_inline)) int* f(long i) { return i; }\n" BUSTER_WF_DR_RESTORED "int* g(long i) { return f(i); }\n" },
+        { "expanded_before.c", "static inline __attribute__((always_inline)) int* f(long i) { return i; }\n" BUSTER_WF_DR_ALLOWED "int* g(long i) { return f(i); }\n" },
+        { "operators.c", "#define QUIET(x) ({ _Pragma(\"GCC diagnostic push\") _Pragma(\"GCC diagnostic ignored \\\"-Wint-conversion\\\"\") int* q = x; _Pragma(\"GCC diagnostic pop\") q; })\nint* f(long i) { return QUIET(i); }\n" },
+        { "operators_late.c", "#define QUIET(x) ({ _Pragma(\"GCC diagnostic push\") _Pragma(\"GCC diagnostic ignored \\\"-Wint-conversion\\\"\") int* q = x; _Pragma(\"GCC diagnostic pop\") q; })\nint* f(long i) { int* p = QUIET(i); return p ? p : i; }\n" },
+        { "begin.h", BUSTER_WF_DR_ALLOWED "int begun(void);\n" },
+        { "end.h", BUSTER_WF_DR_RESTORED "int ended(void);\n" },
+        { "quiet.h", "#pragma GCC diagnostic ignored \"-Wint-conversion\"\nint quiet(void);\n" },
+        { "quiet_twice.c", "#include \"begin.h\"\n#include \"quiet.h\"\nint* f(long i) { return i; }\n" },
+        { "quiet_once.c", "#include \"quiet.h\"\nint* f(long i) { return i; }\n" },
+        { "end_alone.c", "#include \"end.h\"\nint* f(long i) { return 0; }\n" },
+        { "begin_end.c", "#include \"begin.h\"\nint* f(long i) { return i; }\n#include \"end.h\"\nint* g(long i) { return 0; }\n" },
+        { "begin_end_late.c", "#include \"begin.h\"\nint* f(long i) { return i; }\n#include \"end.h\"\nint* g(long i) { return i; }\n" },
+    };
+    static const char* const options[] = {
+        "", "-w", "-Wno-error", "-Wno-incompatible-pointer-types", "-Wno-error=incompatible-pointer-types", "-Wno-int-conversion", "-Wno-error=int-conversion",
+        "-Wno-int-conversion -Wno-incompatible-pointer-types", "-Wno-everything", "-Wno-int-conversion -Werror=int-conversion", "-Werror=int-conversion -Wno-int-conversion",
+        "-Wno-incompatible-pointer-types-discards-qualifiers", "-Wno-incompatible-function-pointer-types", "-Wno-conversion", "-Wno-error=conversion",
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    uint32_t compiled = 0u;
+    uint32_t refused = 0u;
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t f = 0u; f < BUSTER_WF_FX_COUNT(files); f += 1u)
+    {
+        for (uint32_t o = 0u; o < BUSTER_WF_FX_COUNT(options) && strstr(files[f].path, ".c") != NULL; o += 1u)
+        {
+            const bool compiles = wf_dr_run(fx, fx->clang, "", "-c %s %s -o want.o", options[o], files[f].path) == 0;
+            compiled += compiles ? 1u : 0u;
+            refused += compiles ? 0u : 1u;
+            for (uint32_t d = 0u; d < 2u; d += 1u)
+            {
+                const int rc = wf_dr_run(fx, drivers[d], "", "-c %s %s -o got.o", options[o], files[f].path);
+                if (compiles ? rc != 0 : !wf_fx_exited_refusing(rc))
+                {
+                    wf_fx_fail(fx, "%s -c %s %s: exit %d, but clang %s it", wf_dr_name(drivers[d]), options[o], files[f].path, rc, compiles ? "compiles" : "refuses");
+                }
+            }
+        }
+    }
+    wf_fx_need(fx, compiled >= 40u && refused >= 40u ? 0 : 1, "conversions that clang compiles and others that it refuses");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_remove(fx, "pragma_header.o");
+        wf_dr_remove(fx, "pointers.o");
+        wf_dr_refuse(fx, "pointers.c:1: error: a pointer converts to one of an incompatible type only with a cast", drivers[d], "", "-c pragma_header.c pointers.c pragma_pointers.c");
+        wf_dr_need_filled(fx, drivers[d], "pragma_header.o");
+        wf_dr_need_absent(fx, "the unit behind one with a pragma", "pointers.o");
+        // A lane keeps a header's tokens for the next unit. Here each is first read where its pragma changes nothing.
+        wf_dr_need(fx, "a header that allows again what is allowed", drivers[d], "", "--lanes 1 -c quiet_twice.c quiet_once.c end_alone.c begin_end.c");
+        wf_dr_refuse(fx, "begin_end_late.c:4: error: a value that is neither a pointer", drivers[d], "", "--lanes 1 -c end_alone.c begin_end_late.c");
+    }
+}
+#undef BUSTER_WF_DR_ALLOWED
+#undef BUSTER_WF_DR_RESTORED
+
 // ---------------------------------------------------------------------------
 // 4. options: operands spelled --wf-opt (#5522)
 // ---------------------------------------------------------------------------
@@ -1131,6 +1343,9 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source(fx);
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
+        wf_dr_waiting_macros(fx);
+        wf_dr_long_rows(fx);
+        wf_dr_signature_rows(fx);
         wf_dr_own_source_later(fx);
         wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
@@ -1138,6 +1353,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_unknown(fx);
         wf_dr_accepted(fx);
         wf_dr_long_definitions(fx);
+        wf_dr_conversions(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
         wf_dr_bench_front(fx);
@@ -1225,6 +1441,76 @@ static void wf_dr_depfiles(WfFx* fx)
             snprintf(dep, sizeof(dep), "dep/u%u.o", u);
             wf_dr_same(fx, fx->cc, batch == 0u ? "with -MD" : "with -MD, in a batch", plain, dep);
         }
+    }
+}
+
+// A header names a tag for the first time in a bound or an attribute, which declares it, and a later unit has another kind of tag with that name.
+// It is refused in a batch as it is alone, though it doesn't mention what the header declares.
+static void wf_dr_named_tags(WfFx* fx)
+{
+    static const char* const headers[] = {
+        "extern int x[sizeof(struct S*)];",
+        "extern int x __attribute__((aligned(sizeof(struct S*))));",
+        "__attribute__((aligned(sizeof(struct S*)))) extern int x;",
+        "extern int (*x)[sizeof(struct S*)], y;",
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    for (uint32_t r = 0u; r < BUSTER_WF_FX_COUNT(headers); r += 1u)
+    {
+        wf_dr_fresh(fx, "tags");
+        wf_dr_writef(fx, "tags/h.h", "#ifndef H_H\n#define H_H\n%s\n#endif\n", headers[r]);
+        wf_dr_write(fx, "tags/a.c", "#include \"h.h\"\nint a;\n");
+        wf_dr_write(fx, "tags/b.c", "#include \"h.h\"\nunion S { int m; } b;\n");
+        wf_dr_write(fx, "tags/c.c", "#include \"h.h\"\nstruct S { int m; } c;\n");
+        wf_dr_refuse(fx, "", fx->clang, "", "-w -c tags/b.c -o tags/clang-b.o");
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            wf_dr_refuse(fx, "is the tag of another kind of type", drivers[d], "tags", "-w -c b.c -o alone.o");
+            wf_dr_refuse(fx, "is the tag of another kind of type", drivers[d], "tags", "-w -c a.c b.c");
+            wf_dr_need(fx, headers[r], drivers[d], "tags", "-w -c a.c c.c");
+        }
+    }
+}
+
+// A file that is refused is compiled a second time in a batch, and a third time for its messages. A macro that is first asked for behind the mistake is
+// one that nobody has read, and as such it was kept for the next compile, which then left its calls as they are: a second message.
+static void wf_dr_looks_after_a_mistake(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[2] = { fx->cc, opt_driver };
+    wf_dr_fresh(fx, "looks");
+    wf_dr_write(fx, "looks/m.h",
+                "#define ID(x) x\n#define P2(a, b) a ## b\n#define P(a, b) P2(a, b)\n#define NAME(n) P(n, _t)\n#define OPEN 'a\n#define NEED V\n#define TWO(a, b) (a * 10 + b)\n");
+    wf_dr_write(fx, "looks/h.h", "#if defined NEED && NEED > 1\nextern int NAME(q);\n#endif\n");
+    wf_dr_write(fx, "looks/a.c", "int a;\n");
+    wf_dr_write(fx, "looks/b.c",
+                "#include \"m.h\"\n#define V 5\n#include \"h.h\"\nint b(int x) { return x + OPEN; }\n#if ID(NEED)\n#endif\nint c[] = { TWO(1, 2), P(NE, ED) };\n");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        for (uint32_t batch = 0u; batch < 2u; batch += 1u)
+        {
+            wf_dr_refuse(fx, "b.c:4: error: missing terminating ' character", drivers[d], "looks", "-w -c %s", batch != 0u ? "a.c b.c" : "b.c");
+            if (wf_file_has(fx->log, "b.c:7"))
+            {
+                wf_fx_fail(fx, "%s: a second message for a file with one mistake%s:", wf_dr_name(drivers[d]), batch != 0u ? ", in a batch" : "");
+                wf_fx_print_file(fx->log);
+            }
+        }
+    }
+}
+
+// An array that isn't of plain numbers, though it starts like one, leaves nothing behind the end of .data: the next unit of a batch has a gap there.
+static void wf_dr_gaps(WfFx* fx)
+{
+    wf_dr_fresh(fx, "gaps");
+    wf_dr_write(fx, "gaps/a.c", "int a[] = { 5, 12, 4 };\nint b[] = { 9 * 0 };\n");
+    wf_dr_write(fx, "gaps/b.c", "int z[] = { 5 };\nint y[] = { 1 + 1, 2, 3, 4 };\n");
+    if (wf_dr_need(fx, "a gap in .data, alone", fx->cc, "gaps", "-c b.c -o alone.o") && wf_dr_need(fx, "a gap in .data, in a batch", fx->cc, "gaps", "-c a.c b.c"))
+    {
+        (void)wf_dr_same(fx, fx->cc, "a gap in .data", "gaps/alone.o", "gaps/b.o");
     }
 }
 
@@ -2320,6 +2606,42 @@ static void wf_dr_token_line(WfFx* fx)
     wf_dr_refuse(fx, "compile failed (tl.h): use of undeclared identifier 'missing'", fx->cc, "", "-x c -include tl/forced.h -c tl.h -o run/v.o");
 }
 
+// The search compiles the beginning of the unit with its open brackets closed. Both arms of a conditional can open the same block, one arm can open
+// it alone, and a cut inside a parameter list has an error of its own: none of them may move a line, or hide the error behind the first one.
+static void wf_dr_error_places(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "pl/arms.c", "int f(int a)\n{\n#ifdef SOME\n    if (a > 2) {\n#endif\n        a += 1;\n#ifdef SOME\n    }\n#endif\n    return a;\n}\n"
+                       "int h(int a)\n{\n    return missing;\n}\n"
+                       "int k(int a)\n{\n#ifndef SOME\n    if (a) {\n#else\n    {\n#endif\n        a = other;\n    }\n    return a;\n}\n" },
+        { "pl/stray.c", "int f(int a)\n{\n#if defined SOME\n    if (a > 2) {\n#else\n    if (a > 1) {\n#endif\n        a += 1;\n    }\n    return a;\n}\n"
+                        "int h(int a)\n{\n    a = 1;\n    return a;\n}\n}\nint k(int a)\n{\n    return a;\n}\n" },
+        { "pl/list.c", "int f(void) { return missing; }\nvoid g(\n    int a,\n    int b,\n    int c,\n    int d);\nint k;\n" },
+        { "pl/type.c", "typedef int T;\nstruct s\n{\n    const int m __attribute__((aligned(T)));\n};\nint f(int a)\n{\n    int r = T;\n    return r + a;\n}\n" },
+    };
+    // All that the compiler may say of each.
+    static const char* const wants[] = {
+        "pl/arms.c:14: error: use of undeclared identifier 'missing'\npl/arms.c:23: error: use of undeclared identifier 'other'\n",
+        "pl/stray.c:17: error: unmatched closing '}'\n",
+        "pl/list.c:1: error: use of undeclared identifier 'missing'\n",
+        "pl/type.c:4: error: not a constant in an integer constant expression: 'T'\npl/type.c:8: error: expected an expression after '='\n",
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(wants); u += 1u)
+    {
+        char arguments[64];
+        snprintf(arguments, sizeof(arguments), "-c %s -o run/v.o", files[u].path);
+        const int rc = wf_dr_exec(fx, fx->cc, "", NULL, NULL, arguments);
+        const size_t n = strlen(wants[u]);
+        struct stat st;
+        if (!wf_fx_exited_refusing(rc) || stat(fx->log, &st) != 0 || (size_t)st.st_size != n || !wf_file_has(fx->log, wants[u]))
+        {
+            wf_fx_fail(fx, "%s: other messages than\n%s(exit %d):", files[u].path, wants[u], rc);
+            wf_fx_print_file(fx->log);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 10. driver: batch manifests (#5307)
 // ---------------------------------------------------------------------------
@@ -3087,14 +3409,14 @@ static void wf_dr_trigraphs(WfFx* fx)
             wf_dr_same_value(fx, arguments, NULL);
         }
         // Without memory for it the unit is refused, and nothing is written to the text, which is read-only where it is mapped.
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/%s.c -o run/v.o", big != 0u ? "mapped" : "read");
         // The same text as the main file.
         wf_fx_need(fx, wf_copy_file(wf_dr_at(fx, "tri/%s.h", big != 0u ? "mapped" : "read"), wf_dr_at(fx, "tri/main_text.c")) ? 0 : 1, "a copy");
         FILE* const more = fopen(wf_dr_at(fx, "tri/main_text.c"), "a");
         wf_fx_need(fx, more != NULL && fputs("int get(void) { return all(); }\n", more) >= 0 && fclose(more) == 0 ? 0 : 1, "a main file");
         wf_dr_same_value(fx, "-w -std=c17 tri/main_text.c", NULL);
         wf_dr_same_value(fx, "-w -std=gnu17 tri/main_text.c", NULL);
-        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-trigraph-memory -std=c17 -c tri/main_text.c -o run/v.o");
+        wf_dr_refuse(fx, "no memory to replace the trigraphs in", fx->extra, "", "--no-text-memory -std=c17 -c tri/main_text.c -o run/v.o");
     }
     char arguments[256];
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict) * BUSTER_WF_FX_COUNT(units); i += 1u)
@@ -3186,6 +3508,40 @@ static void wf_dr_trigraphs(WfFx* fx)
         wf_dr_write(fx, "tri/batch/own.c", source);
         wf_dr_refuse(fx, "the output file is an input file", driver, "tri/batch", "-std=c17 -c own.c -o own.c");
         wf_dr_need_text(fx, driver, "tri/batch/own.c", source);
+    }
+}
+
+// A header of 64 KiB or more is mapped read-only. What is rewritten in a text has to be there, too: a splice with blanks in front of its newline (#5980), one
+// inside a token, and `%:` at a line's start (#5303).
+static void wf_dr_mapped_rewrites(WfFx* fx)
+{
+    static const char* const lines[] = {
+        "#define SUM(a) ((a) + 1 \\  \n + 2)",
+        "int lo\\\nng_name = 3;\n#define SUM(a) ((a) * 2 + long_name)",
+        "%:define SUM(a) ((a) - 1)",
+        "%:define SUM(a) ((a) \\ \t\n * 5) // \\  \n - 7",
+    };
+    char filler[4096];
+    memset(filler, 'x', sizeof(filler) - 1u);
+    filler[sizeof(filler) - 1u] = 0;
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(lines); t += 1u)
+    {
+        wf_dr_fresh(fx, "mapped");
+        FILE* const fp = fopen(wf_dr_at(fx, "mapped/big.h"), "wb");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a large header");
+        if (fp != NULL)
+        {
+            for (uint32_t i = 0u; i < 20u; i += 1u)
+            {
+                fprintf(fp, "// %s\n", filler);
+            }
+            fprintf(fp, "%s\n", lines[t]);
+            wf_fx_need(fx, fclose(fp), "a large header");
+        }
+        wf_dr_write(fx, "mapped/u.c", "#include \"big.h\"\nint get(void) { return SUM(20); }\n");
+        wf_dr_same_value(fx, "-w -std=gnu17 mapped/u.c", NULL);
+        // Without memory for it the unit is refused, and nothing is written to the text.
+        wf_dr_refuse(fx, "no memory to rewrite the splices in", fx->extra, "", "--no-text-memory -std=gnu17 -c mapped/u.c -o run/v.o");
     }
 }
 
@@ -3298,6 +3654,63 @@ static void wf_dr_lone_cr(WfFx* fx)
             wf_dr_need(fx, "one lone CR unit alone", driver, "cr/batch", "-std=gnu17 -c b%03u.c -o alone.o", u);
             wf_dr_same(fx, driver, "lone CR alone and in a batch", "cr/batch/alone.o", batch);
         }
+    }
+}
+
+// Texts of some length are checked for lone returns a few KiB in front of their readers (#6654). A macro and a string go on over many
+// such parts here, with each kind of splice where a part may end, at several places. A big header is mapped read-only: its splices with
+// blanks (#5980) and its `%:` (#5303) are rewritten in place, too.
+static void wf_dr_long_returns(WfFx* fx)
+{
+    // The first four have no lone return. The last is one newline here and two for clang's __LINE__.
+    static const char* const splices[] = { "\\\r\n", "\\\n", "\\ \t\r\n", "\\   \n", "\\\r", "\\ \r", "\\\n\r" };
+    static const struct
+    {
+        const char* end;
+        uint32_t kinds;
+        uint32_t terms;
+    } texts[] = {
+        { "\r", 1u, 900u }, { "\r\n", 1u, 900u }, { "\n", 7u, 900u }, { "\r", 6u, 900u }, { "\r\n", 7u, 900u }, { "\n", 6u, 900u }, { "\r", 7u, 900u },
+        // The two that are headers, and mapped.
+        { "\r\n", 6u, 3000u }, { "\r\n", 4u, 3000u },
+    };
+    wf_dr_fresh(fx, "crlong");
+    for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(texts); t += 1u)
+    {
+        const bool header = texts[t].terms > 900u;
+        const char* const end = texts[t].end;
+        const uint32_t kinds = texts[t].kinds;
+        const uint32_t terms = texts[t].terms;
+        char path[64];
+        snprintf(path, sizeof(path), "crlong/u%u.%c", t, header ? 'h' : 'c');
+        FILE* const fp = fopen(wf_dr_at(fx, "%s", path), "wb");
+        wf_fx_need(fx, fp != NULL ? 0 : 1, "a text with long lines");
+        if (fp != NULL)
+        {
+            fprintf(fp, "// %*s%s#define LONG (0 %s", (int)(t * 23u), "", end, splices[t % kinds]);
+            for (uint32_t i = 0u; i < terms; i += 1u)
+            {
+                fprintf(fp, "%*s+ %u /* %u */ %s", (int)(i * 7u % 37u), "", i % 5u, i, splices[(i + t) % kinds]);
+            }
+            fprintf(fp, ")%sstatic const char text[] = \"", end);
+            for (uint32_t i = 0u; i < terms; i += 1u)
+            {
+                fprintf(fp, "%c%.*s%s", (int)('a' + i % 26u), (int)(i * 11u % 41u), "........................................", splices[(i + t) % kinds]);
+            }
+            fprintf(fp, "\";%s#define ALL(X) X(3) \\\r\n X(4) \\\r\n%s#define ADD(n) + n%s%%:define LAST 5%s", end, kinds == 4u ? "\n" : "\r", end, end);
+            fprintf(fp, "static int all(void) { return LONG + (int)sizeof(text) * 3 + text[%u] ALL(ADD) + LAST; }%s", terms, end);
+            fprintf(fp, "static int line(void) { return %s; }%s", kinds < BUSTER_WF_FX_COUNT(splices) ? "__LINE__" : "0", end);
+            fprintf(fp, "%s%s", header ? "" : "int get(void) { return all() * 7 + line(); }", end);
+            wf_fx_need(fx, fclose(fp), "a text with long lines");
+        }
+        if (header)
+        {
+            snprintf(path, sizeof(path), "crlong/u%u.c", t);
+            wf_dr_writef(fx, path, "#include \"u%u.h\"\nint get(void) { return all() * 7 + line(); }\n", t);
+        }
+        char args[64];
+        snprintf(args, sizeof(args), "-w -std=gnu17 crlong/u%u.c", t);
+        wf_dr_same_value(fx, args, NULL);
     }
 }
 
@@ -3572,6 +3985,48 @@ static void wf_dr_dense_spill(WfFx* fx)
     {
         wf_dr_dense_run_pair(fx, "large header spill", "df5349/df_spill_clang", "df5349/df_spill");
         wf_dr_dense_run_pair(fx, "large header --wf-pipe spill", "df5349/df_spill_clang", "df5349/df_spill_pipe");
+    }
+}
+
+// In the pipe the lowering's thread needs names while the front end's thread makes some: library functions' (`__divti3`) and those in attributes'
+// strings. Behind each such use come as many functions as there were before it, so that a number or a place that is given out twice shows. And the
+// binary128 literals have a table of their own.
+static void wf_dr_pipe_names(WfFx* fx)
+{
+    static const char* const uses[] = {
+        "__int128 quotient(__int128 a, __int128 b) { return a / b; }",
+        "__attribute__((visibility(\"internal\"))) int hidden(int a) { return a; }",
+        "int target(int a) { return a + 1; }\nextern int other(int a) __attribute__((alias(\"target\")));",
+        "unsigned __int128 whole(double a) { return (unsigned __int128)a; }",
+        "_Complex double product(_Complex double a, _Complex double b) { return a * b; }",
+        "__attribute__((section(\"a_section\"))) int placed = 3;",
+        "__int128 rest(__int128 a, __int128 b) { return a % b + a / b; }",
+        "extern int weaker(int a) __attribute__((weak));\nint asks(int a) { return weaker != 0 ? weaker(a) : a; }",
+        "__float128 quads[] = { 0.1q, 1.0q, 3.0q };\n__float128 quad(void) { return 0.7q; }",
+    };
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "pipe"));
+    FILE* const fp = fopen(wf_dr_at(fx, "pipe/names.c"), "wb");
+    ok = ok && fp != NULL;
+    for (uint32_t u = 0u; ok && u <= BUSTER_WF_FX_COUNT(uses); u += 1u)
+    {
+        for (uint32_t i = 0u; ok && i < 2500u; i += 1u)
+        {
+            ok = fprintf(fp, "int f%u_%u%s(int a) { return a + %u; }\n", u, i, i % 3u == 0u ? "" : i % 3u == 1u ? "_medium_name" : "_name_that_is_longer_than_others", i) > 0;
+        }
+        ok = ok && (u == BUSTER_WF_FX_COUNT(uses) || fprintf(fp, "%s\n", uses[u]) > 0);
+    }
+    ok = (fp == NULL || fclose(fp) == 0) && ok;
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing pipe/names.c") && wf_dr_need(fx, "names in two threads", fx->cc, "pipe", "-c names.c -o one.o"))
+    {
+        static const char* const targets[] = { "", "--tile-target 256 ", "--tile-target 4096 " };
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(targets); i += 1u)
+        {
+            // The tile size is buster-wf's option.
+            if (wf_dr_need(fx, "names in two threads", i == 0u ? fx->cc : fx->extra, "pipe", "--wf-pipe %s-c names.c -o two.o", targets[i]))
+            {
+                (void)wf_dr_same(fx, fx->cc, "names in two threads", "pipe/one.o", "pipe/two.o");
+            }
+        }
     }
 }
 
@@ -4029,12 +4484,295 @@ static void wf_dr_unit_time_consistent(WfFx* fx)
 // 14. driver: the suite
 // ---------------------------------------------------------------------------
 
+// How deep C may be nested doesn't depend on the stack that the shell gives buster-cc, which has its own: each form is accepted at its
+// limit and refused one level deeper, with little stack as with much. With 1 MiB the calls and the statement expressions crashed.
+static void wf_dr_nesting(WfFx* fx)
+{
+    // A header that includes itself is found again in three ways, and each has to look at the depth.
+    static const WfDrFile headers[] = {
+        { "nest/in/quoted.h", "extern int q;\n#include \"quoted.h\"\n" },
+        { "nest/in/angled.h", "extern int a;\n#include <angled.h>\n" },
+        { "nest/in/dotted.h", "extern int d;\n#include <./dotted.h>\n" },
+        { "nest/in0.c", "#include <quoted.h>\n" },
+        { "nest/in1.c", "#include <angled.h>\n" },
+        { "nest/in2.c", "#include <dotted.h>\n" },
+    };
+    static const struct
+    {
+        const char* name;
+        const char* open;
+        const char* middle;
+        const char* close;
+        uint32_t levels;
+        const char* message;
+    } forms[] = {
+        { "parentheses", "(", "a", ")", 255u, "parentheses nested 256 or more levels deep" },
+        { "calls", "f(", "a", ")", 255u, "parentheses nested 256 or more levels deep" },
+        { "statement expressions", "({ ", "a", " + 1; })", 253u, "braces nested 255 or more levels deep" },
+        { "conditions", "a ? 1 : (", "a", ")", 63u, "expression stack capacity exceeded" },
+    };
+    static const uint32_t stacks[] = { 1024u, 8192u }; // KiB
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "nest"));
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms); i += 1u)
+    {
+        for (uint32_t deeper = 0u; deeper < 2u; deeper += 1u)
+        {
+            FILE* const fp = fopen(wf_dr_at(fx, "nest/%u_%u.c", i, deeper), "wb");
+            const uint32_t levels = forms[i].levels + deeper;
+            ok = ok && fp != NULL && fputs("int f(int a)\n{\n    return ", fp) >= 0;
+            for (uint32_t level = 0u; ok && level < levels; level += 1u)
+            {
+                ok = fputs(forms[i].open, fp) >= 0;
+            }
+            ok = ok && fputs(forms[i].middle, fp) >= 0;
+            for (uint32_t level = 0u; ok && level < levels; level += 1u)
+            {
+                ok = fputs(forms[i].close, fp) >= 0;
+            }
+            ok = ok && fputs(";\n}\n", fp) >= 0;
+            ok = (fp == NULL || fclose(fp) == 0) && ok;
+        }
+    }
+    wf_dr_write_files(fx, headers, BUSTER_WF_FX_COUNT(headers));
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing nest/"))
+    {
+        for (uint32_t i = 0u; i < 3u; i += 1u)
+        {
+            wf_dr_refuse(fx, "include nesting depth exceeded", fx->cc, "nest", "-Iin -c in%u.c -o out.o", i);
+        }
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(forms); i += 1u)
+        {
+            for (uint32_t k = 0u; k < BUSTER_WF_FX_COUNT(stacks); k += 1u)
+            {
+                char what[128];
+                snprintf(what, sizeof(what), "%u nested %s with %u KiB of stack", forms[i].levels, forms[i].name, stacks[k]);
+                (void)wf_dr_need(fx, what, "sh", "nest", "-c 'ulimit -s %u && exec \"$0\" -c %u_0.c -o out.o' %s", stacks[k], i, fx->cc);
+                wf_dr_refuse(fx, forms[i].message, "sh", "nest", "-c 'ulimit -s %u && exec \"$0\" -c %u_1.c -o out.o' %s", stacks[k], i, fx->cc);
+            }
+        }
+    }
+}
+
+// Writes a header of BYTES with declarations of every kind, as many of each.
+static bool wf_dr_write_large_header(const WfFx* fx, const char* path, uint32_t bytes)
+{
+    FILE* const fp = fopen(wf_dr_at(fx, "%s", path), "wb");
+    bool ok = fp != NULL;
+    long written = 0;
+    for (uint32_t i = 0u; ok && written >= 0 && written < (long)bytes; i += 1u)
+    {
+        ok = fprintf(fp,
+                     "extern int lh_object_%u;\n#define LH_CALL_%u(a, b) ((a) + (b) * %u + lh_object_%u)\n"
+                     "struct lh_s%u { int a%u; long b%u[%u]; struct lh_s%u* next; };\ntypedef struct lh_s%u lh_t%u;\n"
+                     "int lh_f%u(int a, const char* b%u, struct lh_s%u* c, double d);\n"
+                     "static inline int lh_h%u(int v) { if (v > %u) { v += %u; } return v * %u; }\n"
+                     "/* %0*d */\n",
+                     i, i, i, i, i, i, i, i % 7u + 1u, i, i, i, i, i, i, i, i, i * 7919u, i % 13u + 1u, (int)(bytes / 1024u), 0) > 0;
+        written = ok ? ftell(fp) : -1;
+    }
+    return (fp == NULL || fclose(fp) == 0) && ok && written >= 0;
+}
+
+// A small file with large headers: nearly every table grows, several times, while the headers' text takes the room that they grow into.
+// Alone it starts with small tables and in a batch with large ones, and the object is the same. The header that begins with a string
+// literal comes at each place where the text can go on in another mapping: its prefix is looked for in the bytes before the quote.
+static void wf_dr_large_headers(WfFx* fx)
+{
+    static const uint32_t sizes[] = { 1u << 20, 4u << 20, 16u << 20 };
+    static const WfDrFile intrinsics = { "lh/imm.c", "#include <immintrin.h>\nint imm(void) { return (int)sizeof(__m512i); }\n" };
+    wf_dr_write_files(fx, &intrinsics, 1u);
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "lh/one"));
+    // A function with more tokens than a tile starts with room for.
+    FILE* const longer = fopen(wf_dr_at(fx, "lh/longer.c"), "wb");
+    ok = ok && longer != NULL && fputs("#include <stdio.h>\nint longer(int* p)\n{\n    int v = 0;\n", longer) >= 0;
+    for (uint32_t i = 0u; ok && i < 9000u; i += 1u)
+    {
+        ok = fprintf(longer, "    v += p[%u] * %u;\n", i % 7u, i) > 0;
+    }
+    ok = ok && fputs("    return v;\n}\n", longer) >= 0;
+    ok = (longer == NULL || fclose(longer) == 0) && ok;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(sizes); i += 1u)
+    {
+        char header[64], text[512];
+        snprintf(header, sizeof(header), "lh/large%u.h", i);
+        snprintf(text, sizeof(text),
+                 "#include \"large%u.h\"\nint use%u(int v) { lh_t2 s = { .a2 = v }; return LH_CALL_1(v, 2) + lh_h0(v) + s.a2 + lh_f1(1, \"a\", 0, 2.5); }\n", i, i);
+        ok = ok && wf_dr_write_large_header(fx, header, sizes[i]) && wf_write_text(wf_dr_at(fx, "lh/use%u.c", i), text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing lh/") && wf_dr_need(fx, "large headers in a batch", fx->cc, "lh", "-c imm.c use0.c use1.c use2.c longer.c"))
+    {
+        static const char* const names[] = { "imm", "use0", "use1", "use2", "longer" };
+        for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(names); i += 1u)
+        {
+            char want[64], got[64];
+            snprintf(want, sizeof(want), "lh/%s.o", names[i]);
+            snprintf(got, sizeof(got), "lh/one/%s.o", names[i]);
+            if (wf_dr_need(fx, names[i], fx->cc, "lh", "-c %s.c -o one/%s.o", names[i], names[i]))
+            {
+                (void)wf_dr_same(fx, fx->cc, "a small file with a large header, alone and in a batch", want, got);
+            }
+            // With --wf-pipe one thread reads headers while another grows what it lowers into.
+            snprintf(got, sizeof(got), "lh/one/%s_pipe.o", names[i]);
+            if (wf_dr_need(fx, names[i], fx->extra, "lh", "--wf-pipe -c %s.c -o one/%s_pipe.o", names[i], names[i]))
+            {
+                (void)wf_dr_same(fx, fx->extra, "a small file with a large header, in two threads", want, got);
+            }
+        }
+    }
+    char* const filler = malloc(60001u);
+    ok = filler != NULL;
+    if (ok)
+    {
+        memset(filler, 'x', 60000u);
+        filler[60000] = '\0';
+        FILE* const fp = fopen(wf_dr_at(fx, "lh/literal.h"), "wb");
+        ok = fp != NULL && fprintf(fp, "\"abc\" \"def\"\n/*%s*/\n", filler) > 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    for (uint32_t i = 0u; ok && i < 160u; i += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "lh/fill%u.h", i), "wb");
+        ok = fp != NULL && fprintf(fp, "/*%s*/\nextern int fill%u;\n", filler, i) > 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    free(filler);
+    for (uint32_t fills = 0u; ok && fills <= 160u; fills += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "lh/literal.c"), "wb");
+        ok = fp != NULL;
+        for (uint32_t i = 0u; ok && i < fills; i += 1u)
+        {
+            ok = fprintf(fp, "#include \"fill%u.h\"\n", i) > 0;
+        }
+        ok = ok && fputs("const char text[] =\n#include \"literal.h\"\n;\n", fp) >= 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+        char what[96];
+        snprintf(what, sizeof(what), "a header that begins with a literal, behind %u others", fills);
+        ok = ok && wf_dr_need(fx, what, fx->cc, "lh", "-c literal.c -o literal.o");
+    }
+    (void)wf_fx_need(fx, ok ? 0 : 1, "the header that begins with a literal");
+}
+
+// Units with thousands of inline functions, some of which are called: what finds them needs more memory than a batch, or a small file,
+// starts with, and behind that stand the names of the first of them. In a batch they get the objects that they get alone.
+static void wf_dr_many_inlines(WfFx* fx)
+{
+    static const uint32_t counts[] = { 33000u, 5050u, 9000u };
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "mi/one"));
+    for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(counts); u += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "mi/m%u.h", u), "wb");
+        ok = ok && fp != NULL;
+        for (uint32_t i = 0u; ok && i < counts[u]; i += 1u)
+        {
+            const uint32_t x = i % 50u;
+            const uint32_t y = i % 37u;
+            ok = fprintf(fp, "static inline int f%u(int a) { int x%u = a; { int x%u = %u; int y%u = 2; a += x%u * y%u; } return x%u + a", i, x, x, i, y, x, y, x) > 0;
+            ok = ok && (i < 8u || i % 2u == 0u ? fputs("; }\n", fp) >= 0 : fprintf(fp, " + f%u(a - 1); }\n", i - 1u - i % 3u) > 0);
+        }
+        ok = ok && fprintf(fp, "int use%u(int a) { return 0", u) > 0;
+        for (uint32_t i = 0u; ok && i < 300u; i += 1u)
+        {
+            ok = fprintf(fp, " + f%u(a)", i) > 0;
+        }
+        ok = ok && fputs("; }\n", fp) >= 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+        char text[64];
+        snprintf(text, sizeof(text), "#include \"m%u.h\"\n", u);
+        ok = ok && wf_write_text(wf_dr_at(fx, "mi/m%u.c", u), text);
+    }
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing mi/") && wf_dr_need(fx, "thousands of inline functions in a batch", fx->cc, "mi", "-c m0.c m1.c m2.c"))
+    {
+        for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(counts); u += 1u)
+        {
+            char want[64], got[64];
+            snprintf(want, sizeof(want), "mi/one/m%u.o", u);
+            snprintf(got, sizeof(got), "mi/m%u.o", u);
+            if (wf_dr_need(fx, got, fx->cc, "mi", "-c m%u.c -o one/m%u.o", u, u))
+            {
+                (void)wf_dr_same(fx, fx->cc, "thousands of inline functions, alone and in a batch", want, got);
+            }
+        }
+    }
+}
+
+// What says that two headers are one file: not their names, and not that they have the same text. A header of `#pragma once` comes under a
+// symbolic and a hard link, and as three copies, each of which is entered once; __COUNTER__ says how often. The others have lengths around
+// the sizes at which a header is read in another way, and one name is a directory in the first place that is searched.
+static void wf_dr_same_headers(WfFx* fx)
+{
+    static const char once[] = "#pragma once\n_Static_assert(__COUNTER__ >= 0, \"\");\n";
+    static const uint32_t lengths[] = { 0u, 63u, 16383u, 16384u, 16385u, 65535u, 65536u, 65537u, 300000u };
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "sh/first/dir.h")) && wf_mkdir_p(wf_dr_at(fx, "sh/second"));
+    ok = ok && wf_write_text(wf_dr_at(fx, "sh/once.h"), once) && wf_write_text(wf_dr_at(fx, "sh/copy.h"), once) && wf_write_text(wf_dr_at(fx, "sh/third.h"), once);
+    ok = ok && symlink("once.h", wf_dr_at(fx, "sh/symbolic.h")) == 0 && link(wf_dr_at(fx, "sh/once.h"), wf_dr_at(fx, "sh/hard.h")) == 0;
+    ok = ok && symlink("third.h", wf_dr_at(fx, "sh/third_symbolic.h")) == 0;
+    ok = ok && wf_write_text(wf_dr_at(fx, "sh/second/dir.h"), "extern int behind_directory;\n");
+    FILE* const unit = fopen(wf_dr_at(fx, "sh/unit.c"), "wb");
+    ok = ok && unit != NULL &&
+         fputs("#include \"once.h\"\n#include \"symbolic.h\"\n#include \"hard.h\"\n_Static_assert(__COUNTER__ == 1, \"one file\");\n"
+               "#include \"copy.h\"\n#include \"copy.h\"\n_Static_assert(__COUNTER__ == 3, \"another file\");\n"
+               "#include \"third.h\"\n#include \"third_symbolic.h\"\n#include \"copy.h\"\n_Static_assert(__COUNTER__ == 5, \"a third file\");\n"
+               "#include <dir.h>\nint* directory(void) { return &behind_directory; }\n", unit) >= 0;
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(lengths); i += 1u)
+    {
+        char text[64];
+        const uint32_t end = (uint32_t)snprintf(text, sizeof(text), "\nextern int length%u;\n", lengths[i]);
+        FILE* const fp = fopen(wf_dr_at(fx, "sh/l%u.h", i), "wb");
+        ok = ok && fp != NULL;
+        for (uint32_t at = 0u; ok && at + end < lengths[i]; at += 1u)
+        {
+            ok = fputc(at < 2u || at + end + 1u == lengths[i] ? '/' : 'x', fp) != EOF;
+        }
+        ok = ok && (lengths[i] == 0u || fputs(text, fp) >= 0) && fprintf(unit, "#include \"l%u.h\"\n", i) > 0;
+        ok = ok && (lengths[i] == 0u || fprintf(unit, "int* at%u(void) { return &length%u; }\n", i, lengths[i]) > 0);
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    ok = (unit == NULL || fclose(unit) == 0) && ok;
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing sh/") &&
+        wf_dr_need(fx, "headers that are one file, or have one text", fx->cc, "sh", "-Ifirst -Isecond -c unit.c -o alone.o") &&
+        wf_dr_need(fx, "headers that are one file, in a batch", fx->cc, "sh", "-Ifirst -Isecond -c unit.c ../nest/0_0.c"))
+    {
+        (void)wf_dr_same(fx, fx->cc, "headers that are one file, alone and in a batch", "sh/alone.o", "sh/unit.o");
+    }
+}
+
+// A unity unit of 60 files with nearly as many names as there can be, the last of them macros, and long double constants. Such a unit's
+// tables of names and macros start again larger in their place before it is read, and what lies behind them must not be of another table.
+static void wf_dr_unity_names(WfFx* fx)
+{
+    bool ok = wf_mkdir_p(wf_dr_at(fx, "un"));
+    FILE* const unit = fopen(wf_dr_at(fx, "un/unit.c"), "wb");
+    ok = ok && unit != NULL && fputs("#include <float.h>\nint printf(const char*, ...);\nlong double first = LDBL_MAX;\n", unit) >= 0;
+    for (uint32_t file = 0u; ok && file < 60u; file += 1u)
+    {
+        FILE* const fp = fopen(wf_dr_at(fx, "un/part%u.c", file), "wb");
+        const bool macros = file >= 57u;
+        ok = fp != NULL && fprintf(unit, "#include \"part%u.c\"\n", file) > 0;
+        for (uint32_t i = 0u; ok && i < (macros ? 700u : 1080u); i += 1u)
+        {
+            ok = fprintf(fp, macros ? "#define un_macro%u_%u 7\n" : "extern int un_name%u_%u;\n", file, i) > 0;
+        }
+        ok = ok && fprintf(fp, "long double part%u = %u.25L + LDBL_MAX;\n", file, file) > 0;
+        ok = (fp == NULL || fclose(fp) == 0) && ok;
+    }
+    ok = ok && fputs("int main(void)\n{\n    long double half = 0.5L;\n    printf(\"%La %La %La %La %La\\n\", first, part3, part59, LDBL_MAX * half, LDBL_MIN + 1.5L);\n    return 0;\n}\n", unit) >= 0;
+    ok = (unit == NULL || fclose(unit) == 0) && ok;
+    if (wf_fx_need(fx, ok ? 0 : 1, "writing un/"))
+    {
+        wf_dr_dense_compare(fx, "a unity unit with 64,000 names", "un_unit", "un/unit.c", "", "");
+    }
+}
+
 static void wf_dr_driver(WfFx* fx)
 {
     if (wf_dr_start(fx) && wf_fx_build_checker(fx, "src/tests/compiler/manifest_tool.c", wf_dr_at(fx, "manifest_tool")))
     {
         wf_dr_depfiles(fx);
         wf_dr_dead_conditions(fx);
+        wf_dr_named_tags(fx);
+        wf_dr_looks_after_a_mistake(fx);
+        wf_dr_gaps(fx);
         wf_dr_depfile_names(fx);
         wf_dr_depfile_inplace(fx);
         wf_dr_depfile_probes(fx);
@@ -4048,6 +4786,8 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_short_reads(fx);
         wf_dr_trigraphs(fx);
         wf_dr_lone_cr(fx);
+        wf_dr_long_returns(fx);
+        wf_dr_mapped_rewrites(fx);
         wf_dr_byte_order_marks(fx);
         wf_dr_line_markers(fx);
         wf_dr_include_next(fx);
@@ -4055,6 +4795,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_empty_directory(fx);
         wf_dr_forced_includes(fx);
         wf_dr_token_line(fx);
+        wf_dr_error_places(fx);
         wf_dr_manifest_forms(fx);
         wf_dr_manifest_refusals(fx);
         wf_dr_manifest_failures(fx);
@@ -4062,6 +4803,12 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_dense_front_compat(fx);
         wf_dr_static_str_reuse(fx);
         wf_dr_unit_time_consistent(fx);
+        wf_dr_nesting(fx);
+        wf_dr_large_headers(fx);
+        wf_dr_pipe_names(fx);
+        wf_dr_unity_names(fx);
+        wf_dr_many_inlines(fx);
+        wf_dr_same_headers(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

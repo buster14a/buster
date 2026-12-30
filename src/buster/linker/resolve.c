@@ -855,7 +855,7 @@ typedef enum ForeignPhase
 #define BUSTER_FOREIGN_FAILURE_DETAIL_BYTES 64
 
 // A failure: what failed, the input (and member plus 1) or object it is about, its position, the reader's result (what
-// is wrong in the file, and where), errno for a file, and the argument for an option.
+// is wrong in the file, and where), the kernel's error for a file, and the argument for an option.
 typedef struct ForeignFailure ForeignFailure;
 struct ForeignFailure
 {
@@ -1243,7 +1243,7 @@ static bool foreign_proceed(Foreign* foreign, ForeignLane* lane)
             .tv_sec = 0,
             .tv_nsec = BUSTER_FOREIGN_SLOW_LANE_NANOSECONDS,
         };
-        nanosleep(&pause, 0);
+        os_sleep(&pause);
     }
     lane->decisions += 1;
     bool result = true;
@@ -1254,18 +1254,11 @@ static bool foreign_proceed(Foreign* foreign, ForeignLane* lane)
     return result;
 }
 
-static uint64_t foreign_now(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
-}
-
 // Adds this lane's time since `start` to the phase, and returns the time now: a phase ends at its last sync, which the
 // caller makes after this.
 static uint64_t foreign_time(ForeignLane* lane, ForeignPhase phase, uint64_t start)
 {
-    const uint64_t now = foreign_now();
+    const uint64_t now = os_now_ns();
     lane->nanoseconds[phase] += now - start;
     return now;
 }
@@ -1530,9 +1523,7 @@ static ForeignFileIdentity foreign_file_identity(const struct stat* status)
 // The clock that the kernel stamps a change with, as of its last tick, up to 10 ms ago.
 static int64_t foreign_tick(void)
 {
-    struct timespec tick = { 0 };
-    clock_gettime(CLOCK_REALTIME_COARSE, &tick);
-    return (int64_t)tick.tv_sec * 1000000000 + (int64_t)tick.tv_nsec;
+    return (int64_t)os_clock_ns(CLOCK_REALTIME_COARSE);
 }
 
 // `tick` is foreign_tick from before the status and the read, or INT64_MAX where nothing is read. A change in that tick or
@@ -1587,7 +1578,7 @@ static void foreign_ask(ForeignAskedList* list, Arena* arena, const char* path, 
 static bool foreign_exists(ForeignLane* lane, const char* path)
 {
     struct stat status;
-    const ForeignAnswer answer = foreign_answer(stat(path, &status) == 0 ? &status : 0);
+    const ForeignAnswer answer = foreign_answer(os_stat(path, &status) == 0 ? &status : 0);
     if (answer != FOREIGN_ANSWER_FILE && lane->asks)
     {
         foreign_ask(&lane->asked, &lane->arena, path, answer, 0);
@@ -1698,7 +1689,8 @@ static bool foreign_normalized_absolute(String8 path, char* buffer)
     bool result = path.length != 0;
     if (result && path.pointer[0] != '/')
     {
-        result = getcwd(combined, sizeof(combined)) != 0;
+        // A directory that the process can't reach has a path that doesn't begin with a slash.
+        result = os_getcwd(combined, sizeof(combined)) > 0 && combined[0] == '/';
         combined_length = result ? strlen(combined) : 0;
         result = result && combined_length + 1 + path.length < sizeof(combined);
         if (result)
@@ -1886,12 +1878,11 @@ static bool foreign_find(const Foreign* foreign, const ForeignInput* input, Fore
 static String8 foreign_map(const char* path, int* error, struct stat* status)
 {
     String8 result = { 0 };
-    const int file = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    *error = 0;
-    *status = (struct stat){ 0 };
-    if (file < 0 || fstat(file, status) != 0)
+    const int file = os_open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0);
+    *error = file < 0 ? -file : -os_fstat(file, status);
+    if (*error != 0)
     {
-        *error = errno;
+        *status = (struct stat){ 0 };
     }
     else if (!S_ISREG(status->st_mode))
     {
@@ -1899,20 +1890,20 @@ static String8 foreign_map(const char* path, int* error, struct stat* status)
     }
     else if (status->st_size != 0)
     {
-        void* mapping = mmap(0, (uint64_t)status->st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
-        if (mapping == MAP_FAILED)
+        const long mapping = os_mmap(0, (uint64_t)status->st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, 0);
+        if (os_failed(mapping))
         {
-            *error = errno;
+            *error = (int)-mapping;
         }
         else
         {
-            result.pointer = mapping;
+            result.pointer = (char*)mapping;
             result.length = (uint64_t)status->st_size;
         }
     }
     if (file >= 0)
     {
-        close(file);
+        os_close(file);
     }
     return result;
 }
@@ -1927,7 +1918,7 @@ static String8 foreign_map_beside(ForeignLane* lane, const char* path, int* erro
     if (lane->asks)
     {
         // One that doesn't open may be there all the same, without the right to read it.
-        const bool there = status.st_ino != 0 || stat(path, &status) == 0;
+        const bool there = status.st_ino != 0 || os_stat(path, &status) == 0;
         foreign_ask(&lane->asked, &lane->arena, path, there ? FOREIGN_ANSWER_READ : FOREIGN_ANSWER_NOTHING, &status);
     }
     return result;
@@ -1937,7 +1928,7 @@ static String8 foreign_map_beside(ForeignLane* lane, const char* path, int* erro
 static void foreign_ask_directory(ForeignLane* lane, const char* path)
 {
     struct stat status;
-    const ForeignAnswer answer = foreign_answer(stat(path, &status) == 0 ? &status : 0);
+    const ForeignAnswer answer = foreign_answer(os_stat(path, &status) == 0 ? &status : 0);
     const bool directory = answer == FOREIGN_ANSWER_OTHER && S_ISDIR(status.st_mode);
     foreign_ask(&lane->asked, &lane->arena, path, directory ? FOREIGN_ANSWER_READ : answer, &status);
 }
@@ -2218,7 +2209,7 @@ static void foreign_open_input(Foreign* foreign, uint32_t index, ForeignLane* la
             {
                 if (!borrowed && content.length != 0)
                 {
-                    munmap(content.pointer, content.length);
+                    os_munmap(content.pointer, content.length);
                 }
                 input->given = true;
                 input->borrowed = false;
@@ -2413,7 +2404,7 @@ static void foreign_open_counts(const Foreign* foreign, uint32_t* unopened, uint
 // between each wave's sync and its broadcast.
 static void foreign_open(Foreign* foreign, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     uint32_t unopened = 0;
     uint32_t unread_scripts = 0;
     if (lane_index() == 0)
@@ -2617,7 +2608,7 @@ static __attribute__((noinline)) bool foreign_synthesize_index(ForeignArchive* a
         }
         if (mapping.length != 0)
         {
-            munmap(mapping.pointer, mapping.length);
+            os_munmap(mapping.pointer, mapping.length);
         }
     }
     if (result)
@@ -3376,7 +3367,7 @@ static String8 foreign_thin_member(const ForeignInput* input, const ImportMember
         *error = valid ? 0 : EINVAL;
         if (!valid)
         {
-            munmap(mapping->pointer, mapping->length);
+            os_munmap(mapping->pointer, mapping->length);
             *mapping = none;
         }
     }
@@ -5120,7 +5111,7 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
 // places: the symbols after the rounds' before, and the groups likewise.
 static void foreign_parse(Foreign* foreign, uint32_t index, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     ForeignRound* round = &foreign->rounds[index];
     const uint32_t first_object = round->first_object;
     const uint32_t end_object = round->end_object;
@@ -5460,7 +5451,7 @@ static void foreign_exchange_items_direct(const Foreign* foreign, ForeignRound* 
 // The round's records into their partitions: count, place, fill.
 static void foreign_exchange(Foreign* foreign, uint32_t index, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     ForeignRound* round = &foreign->rounds[index];
     const uint32_t partitions = foreign->partition_count;
     const uint32_t lanes = lane_count();
@@ -6607,7 +6598,7 @@ __attribute__((cold, noinline)) static bool foreign_member_defines_data(const Fo
     }
     if (mapping.length != 0)
     {
-        munmap(mapping.pointer, mapping.length);
+        os_munmap(mapping.pointer, mapping.length);
     }
     return result;
 }
@@ -7016,7 +7007,7 @@ static void foreign_resolve_partition(Foreign* foreign, uint32_t partition, uint
 
 static void foreign_resolve(Foreign* foreign, uint32_t index, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     lane->need_count = 0;
     const Range64 partitions = lane_range(foreign->partition_count);
     for (uint64_t p = partitions.begin; p < partitions.end; p += 1)
@@ -7046,7 +7037,7 @@ static bool foreign_deferred(Foreign* foreign)
 // as foreign_redecide reads them, in the rare link that defers one.
 __attribute__((cold, noinline)) static void foreign_settle(Foreign* foreign, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     lane->need_count = 0;
     const Range64 partitions = lane_range(foreign->partition_count);
     for (uint64_t p = partitions.begin; p < partitions.end; p += 1)
@@ -7922,7 +7913,7 @@ static void foreign_search_conf(ForeignSearch* search, const char* path, String8
         {
             if (bytes.length != 0)
             {
-                munmap(bytes.pointer, bytes.length);
+                os_munmap(bytes.pointer, bytes.length);
             }
             depth -= 1;
             continue;
@@ -8087,7 +8078,7 @@ static uint32_t foreign_search_try(Foreign* foreign, ForeignSearch* search, cons
     }
     if (bytes.length != 0 && !kept)
     {
-        munmap(bytes.pointer, bytes.length);
+        os_munmap(bytes.pointer, bytes.length);
     }
     return result;
 }
@@ -8437,7 +8428,7 @@ static void foreign_check_versions(Foreign* foreign, ForeignLane* lane)
 // every partition's entries are final.
 static uint32_t foreign_load(Foreign* foreign, uint32_t index, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     Scratch scratch = scratch_begin(&lane->arena);
     // Each archive's pending members, a bit each, from its first word in `pending`.
     uint64_t* bases = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, (uint64_t)foreign->archive_count + 1);
@@ -8656,7 +8647,7 @@ static void foreign_discard_link_orders(ForeignObject* object)
 
 static void foreign_groups(Foreign* foreign, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     const uint32_t partitions = foreign->partition_count;
     const Range64 mine = lane_range(partitions);
     for (uint64_t p = mine.begin; p < mine.end; p += 1)
@@ -8985,7 +8976,7 @@ _Static_assert(sizeof(ForeignObjectSymtab) == 16, "object symtab metadata is 16 
 
 static void foreign_winners(Foreign* foreign, ForeignLane* lane)
 {
-    uint64_t start = foreign_now();
+    uint64_t start = os_now_ns();
     const uint32_t partitions = foreign->partition_count;
     const uint32_t lanes = lane_count();
     const Range64 mine = lane_range(partitions);
@@ -9385,7 +9376,7 @@ static void foreign_lane_main(void* argument)
     }
     if (foreign_proceed(foreign, lane))
     {
-        uint64_t start = foreign_now();
+        uint64_t start = os_now_ns();
         if (lane_index() == 0)
         {
             foreign_list_inputs(foreign, lane);
@@ -9442,7 +9433,7 @@ static void foreign_lane_main(void* argument)
         uint32_t added = 0;
         if (foreign_proceed(foreign, lane) && foreign->command->library_versions && lane_index() == 0)
         {
-            uint64_t start = foreign_now();
+            uint64_t start = os_now_ns();
             added = foreign_retain_unversioned(foreign, lane);
             start = foreign_time(lane, FOREIGN_PHASE_LOAD, start);
             BUSTER_UNUSED(start);
@@ -9467,7 +9458,7 @@ static void foreign_lane_main(void* argument)
     }
     if (foreign_proceed(foreign, lane) && foreign->command->library_versions && lane_index() == 0)
     {
-        uint64_t start = foreign_now();
+        uint64_t start = os_now_ns();
         foreign_keep_libraries(foreign, lane);
         if (!foreign_failed(foreign))
         {
@@ -9684,19 +9675,19 @@ static void foreign_release(Foreign* foreign)
     {
         if (foreign->inputs[i].bytes.length != 0 && !foreign->inputs[i].given && !foreign->inputs[i].borrowed)
         {
-            munmap(foreign->inputs[i].bytes.pointer, foreign->inputs[i].bytes.length);
+            os_munmap(foreign->inputs[i].bytes.pointer, foreign->inputs[i].bytes.length);
         }
     }
     for (uint32_t id = 0; foreign->objects != 0 && id < foreign->object_count; id += 1)
     {
         if (foreign->objects[id].mapping.length != 0)
         {
-            munmap(foreign->objects[id].mapping.pointer, foreign->objects[id].mapping.length);
+            os_munmap(foreign->objects[id].mapping.pointer, foreign->objects[id].mapping.length);
         }
     }
     for (uint32_t s = 0; s < foreign->searched_count; s += 1)
     {
-        munmap(foreign->searched_mappings[s].pointer, foreign->searched_mappings[s].length);
+        os_munmap(foreign->searched_mappings[s].pointer, foreign->searched_mappings[s].length);
     }
     for (uint32_t i = 0; foreign->lane_states != 0 && i < foreign->lanes; i += 1)
     {

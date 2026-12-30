@@ -967,7 +967,7 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
 {
     // The most bytes a descriptor takes: --build-id=0xHEX's 1,024 (LinkerOptions.build_id).
     uint8_t digest[1024] = { 0 };
-    const int file = open(path, O_RDWR);
+    const int file = os_open(path, O_RDWR, 0);
     bool result = file >= 0 && descriptor_bytes <= sizeof(digest);
     if (result && build_id->style == 4)
     {
@@ -975,11 +975,11 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
     }
     else if (result && build_id->style == 3)
     {
-        const int random = open("/dev/urandom", O_RDONLY);
-        result = random >= 0 && read(random, digest, descriptor_bytes) == (ssize_t)descriptor_bytes;
+        const int random = os_open("/dev/urandom", O_RDONLY, 0);
+        result = random >= 0 && os_read(random, digest, descriptor_bytes) == (long)descriptor_bytes;
         if (random >= 0)
         {
-            close(random);
+            os_close(random);
         }
     }
     else if (result)
@@ -1002,7 +1002,7 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
         while (result && at < file_size)
         {
             const uint64_t wanted = file_size - at < sizeof(buffer) ? file_size - at : sizeof(buffer);
-            const ssize_t took = pread(file, buffer, wanted, (off_t)at);
+            const long took = os_pread(file, buffer, wanted, (off_t)at);
             result = took > 0;
             if (result && sha)
             {
@@ -1023,10 +1023,10 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
             executable_md5_end(&md5, digest);
         }
     }
-    result = result && pwrite(file, digest, descriptor_bytes, (off_t)descriptor) == (ssize_t)descriptor_bytes;
+    result = result && os_pwrite(file, digest, descriptor_bytes, (off_t)descriptor) == (long)descriptor_bytes;
     if (file >= 0)
     {
-        result = close(file) == 0 && result;
+        result = os_close(file) == 0 && result;
     }
     return result;
 }
@@ -1466,6 +1466,12 @@ static bool relink_script_apply_binary(uint32_t op, RelinkScriptValue left, Reli
         *out = relink_script_val(left.value - right.value, right_abs ? left.section : UINT32_MAX);
         ok = true;
     }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LAND || op == BUSTER_LINKER_SCRIPT_TOKEN_LOR)
+    {
+        const bool truth = op == BUSTER_LINKER_SCRIPT_TOKEN_LAND ? (left.value != 0 && right.value != 0) : (left.value != 0 || right.value != 0);
+        *out = relink_script_val(truth ? 1 : 0, UINT32_MAX);
+        ok = true;
+    }
     else if (!left_abs && !right_abs && left.section == right.section &&
              (op == BUSTER_LINKER_SCRIPT_TOKEN_EQ || op == BUSTER_LINKER_SCRIPT_TOKEN_NE || op == '<' || op == '>' ||
               op == BUSTER_LINKER_SCRIPT_TOKEN_LE || op == BUSTER_LINKER_SCRIPT_TOKEN_GE))
@@ -1611,10 +1617,18 @@ static uint8_t relink_script_eval(RelinkScriptCtx* ctx, const LinkerScriptExpr* 
         {
             if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY)
             {
-                status = last.section == UINT32_MAX ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
-                *reason = last.section == UINT32_MAX ? *reason : "unary operator on section-relative value in -r";
-                last.value = expr->op == '-' ? 0 - last.value : expr->op == '~' ? ~last.value : (last.value == 0 ? 1 : 0);
-                sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+                if (expr->op == '!')
+                {
+                    last = relink_script_val(last.value == 0 ? 1 : 0, UINT32_MAX);
+                    sp -= 1;
+                }
+                else
+                {
+                    status = last.section == UINT32_MAX ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                    *reason = last.section == UINT32_MAX ? *reason : "unary operator on section-relative value in -r";
+                    last.value = expr->op == '-' ? 0 - last.value : ~last.value;
+                    sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+                }
             }
             else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY)
             {

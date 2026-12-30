@@ -21,10 +21,10 @@ static const char* const wf_opt_baseline[] = {
     "cmpeqpd",   "cmpeqps",   "cmpeqsd",   "cmpeqss",   "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",   "cmpltsd",
     "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "comisd",    "comiss",    "cpuid",     "cqto",      "cvtsd2si",  "cvtsd2ss",
     "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvtss2si",  "cvttsd2si", "cvttss2si",
-    "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
+    "dec",       "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
     "fcmovbe",   "fcomip",    "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",
     "fldz",      "fmulp",     "fnstcw",    "fnstsw",    "fprem",     "fprem1",    "frndint",   "fsqrt",     "fstp",
-    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "incl",
+    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "inc",       "incl",
     "incq",      "int3",      "ja",        "jae",       "jb",        "jbe",       "je",        "jg",        "jge",
     "jl",        "jle",       "jmp",       "jne",       "jnp",       "jns",       "jp",        "js",        "lea",
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
@@ -37,7 +37,7 @@ static const char* const wf_opt_baseline[] = {
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
-    "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
+    "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setno",     "setnp",     "setns",     "seto",      "setp",
     "sets",      "shl",       "shld",      "shr",       "shrd",      "shufps",    "sqrtsd",    "sqrtss",    "stos",      "sub",
     "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "syscall",   "test",
     "testb",     "testl",     "testq",     "testw",     "tzcnt",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
@@ -275,7 +275,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "stdatomic_c11", 1u, "", 0u },
-    { "attr_cleanup", 40u, "", 0u },
+    { "attr_cleanup", 47u, "", 0u },
     { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "attr_place", 1u, "", 0u },
@@ -291,8 +291,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
+    { "complex_to_scalar", 16u, "", 0u },
     { "const_contexts", 3u, "", 0u },
-    { "const_values", 7u, "", 0u },
+    { "const_values", 12u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -308,6 +309,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "half_float_fn_type", 1u, "", 0u },
     { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
+    { "init_none", 1u, "", 0u }, // na_texts
     { "init_outer", 2u, "", 0u },
     { "init_places", 24u, "", 0u }, // B1's walk refuses 25 levels, complex parts, a union that changes its member and a range over values
     { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
@@ -317,16 +319,21 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "list_commas", 1u, "", 0u }, // __auto_type
     { "list_names", 15u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
+    { "many_waiting", 80u, "", 0u }, // sizes of variable length
+    { "kept_sizes", 8u, "", 0u }, // sizes of variable length
     { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 15u, "", 0u },
+    { "overloadable", 9u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "read_again", 1u, "", 0u },
+    { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
+    { "unread_operands", 4u, "", 0u }, // __builtin_choose_expr, __auto_type and a cast to a union, and a size that varies
+    { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
+    { "scopes", 12u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_jump", 8u, "", 0u },
@@ -334,6 +341,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type
     { "str_subscript", 1u, "", 0u },
+    { "sysv_deep_abi", 3u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "sysv_packed_abi", 20u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "tgmath_ctrl", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
@@ -342,9 +352,11 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vector_init", 20u, "", 0u },
+    { "vector_large", 6u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and one that is too long
+    { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
-    { "vla_types", 39u, "", 0u },
+    { "vla_types", 42u, "", 0u },
     { "volatile_unused", 2u, "", 0u },
     { "x86_builtins", 0u, "bzhi 30 xgetbv 2 cmpxchg16b 2", 34u },
 };
@@ -762,9 +774,48 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
             wf_print_file_tail(log, 2048u);
         }
     }
+    // Errors at each level. A header's structures are read in another way than the unit's own,
+    // and a function that comes before the body still doesn't know the members, though it is read after it.
+    static const struct
+    {
+        const char* what;
+        const char* header;
+        const char* text;
+        const char* message;
+    } errors[] = {
+        { "a _Float16 variable", "", "#include <emmintrin.h>\nint f(double d) { _Float16 x = 1.5f, *p = &x; return (int)(d + (p != 0)); }\n", "'_Float16' is not supported" },
+        { "the size of a header's struct before its body", "struct S;\nstatic inline int f(struct S* p) { return (int)sizeof(*p); }\nstruct S { int a; };\n",
+          "int g(struct S* p) { return f(p) + p->a; }\n", "incomplete struct or union type" },
+        { "a member of a header's struct before its body", "struct S;\nint f(struct S* p) { return p->a; }\ntypedef struct S { int a; } S;\n",
+          "int g(S* p) { return f(p) + p->a; }\n", "a member of an incomplete struct or union" },
+        // M is worked out when U asks for it. By then N has a value too, and the parameter N in M's initializer isn't that one. clang takes the 0 of
+        // __builtin_constant_p for a value, and this program with it.
+        { "a constant that depends on a parameter with the name of a later object", "",
+          "int f(void)\n{\n    const int m = _Generic((int (*)(const int n, int (*)[__builtin_constant_p(n) ? 1 : 2]))0, int (*)(int, int (*)[1]): 1, default: 2);\n"
+          "    const int n = 7;\n    static int s = n;\n    static int u = m;\n    return s + u;\n}\n", "it reads an object 'm'" },
+    };
+    char header[PATH_MAX], text[1024];
+    snprintf(header, sizeof(header), "%s/opt_refusal.h", cfg->tmp_dir);
+    const uint32_t error_count = sizeof(errors) / sizeof(errors[0]);
+    for (uint32_t i = 0u; i < 2u * error_count && ok; i += 1u)
+    {
+        char* const level = i % 2u == 0u ? "-O1" : "-O2";
+        (void)unlink(obj);
+        snprintf(text, sizeof(text), "#include \"opt_refusal.h\"\n%s", errors[i / 2u].text);
+        ok = wf_write_text(header, errors[i / 2u].header) && wf_write_text(src, text);
+        char* av[] = { (char*)cfg->wf_opt_cc_bin, level, "-c", src, "-o", obj, NULL };
+        const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
+        ok = ok && rc == 1 && !wf_path_exists(obj) && wf_file_has(log, errors[i / 2u].message);
+        if (!ok)
+        {
+            fprintf(stderr, "[self] FAIL: buster-opt %s must refuse %s (rc=%d):\n", level, errors[i / 2u].what, rc);
+            wf_print_file_tail(log, 2048u);
+        }
+    }
     if (ok)
     {
-        printf("  [self] buster-opt --opt-strict and --opt-report (#5829): %u functions it can't compile refused by name and reason PASS\n", count);
+        printf("  [self] buster-opt --opt-strict and --opt-report (#5829): %u functions it can't compile refused by name and reason, and %u errors at -O1 and -O2 PASS\n", count,
+               error_count);
     }
     return ok;
 }
@@ -1789,6 +1840,58 @@ static bool wf_opt_promote_gate(const WfGateCfg* cfg)
     {
         fprintf(stderr, "[self] FAIL: opt/exec/promote.c with buster-opt --opt-strict --opt-verify:\n");
         wf_print_file_tail(log, 2048u);
+    }
+    return ok;
+}
+
+// Two stages may share memory once the first is done with it (WfEngine.const_stack). values/many_waiting.c needs an index of the functions that wait
+// from 64 on, and values/kept_sizes.c reads lists of parameters again whose sizes are computed meanwhile. CC and OPT, which may be NULL, compile both;
+// the programs must print what clang's do. The sanitizers' drivers fill the memory with garbage where the first stage's time ends.
+static bool wf_opt_shared_memory(const WfGateCfg* cfg, const char* tag, const char* cc, const char* opt, const char* const* env, uint32_t env_count)
+{
+    static const char* const units[][2] = {
+        { "many_waiting", "-DWAITING=63" }, { "many_waiting", "-DWAITING=64" }, { "many_waiting", "-DWAITING=65" }, { "many_waiting", "-DWAITING=81" }, { "kept_sizes", "-w" },
+    };
+    static const char* const levels[] = { "-w", "-O0", "-O1", "-O2" }; // the first is buster-cc's, which has no levels
+    bool ok = true;
+    for (uint32_t u = 0u; u < sizeof(units) / sizeof(units[0]) && ok; u += 1u)
+    {
+        char src[PATH_MAX], main_c[PATH_MAX], main_o[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], want[PATH_MAX], out[PATH_MAX], log[PATH_MAX];
+        snprintf(src, sizeof(src), "%.3000s/src/samples/compiler/values/%s.c", cfg->repo, units[u][0]);
+        snprintf(main_c, sizeof(main_c), "%.3000s/src/samples/compiler/values/%s_main.c", cfg->repo, units[u][0]);
+        snprintf(main_o, sizeof(main_o), "%.3000s/%s_shared_main.o", cfg->tmp_dir, tag);
+        snprintf(obj, sizeof(obj), "%.3000s/%s_shared.o", cfg->tmp_dir, tag);
+        snprintf(exe, sizeof(exe), "%.3000s/%s_shared", cfg->tmp_dir, tag);
+        snprintf(want, sizeof(want), "%.3000s/%s_shared.want", cfg->tmp_dir, tag);
+        snprintf(out, sizeof(out), "%.3000s/%s_shared.out", cfg->tmp_dir, tag);
+        snprintf(log, sizeof(log), "%.3000s/%s_shared.log", cfg->tmp_dir, tag);
+        char* harness[] = { (char*)cfg->clang_bin, "-w", "-c", main_c, "-o", main_o, NULL };
+        char* reference[] = { (char*)cfg->clang_bin, "-w", (char*)units[u][1], "-c", src, "-o", obj, NULL };
+        char* ld[] = { obj, main_o, "-o", exe, NULL };
+        ok = wf_run_proc(harness, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_run_proc(reference, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
+             wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[%s] FAIL: values/%s.c %s: clang doesn't make the program to compare with:\n", tag, units[u][0], units[u][1]);
+            wf_print_file_tail(log, 2048u);
+        }
+        for (uint32_t l = 0u; l < sizeof(levels) / sizeof(levels[0]) && ok; l += 1u)
+        {
+            const char* const driver = l == 0u ? cc : opt;
+            char* compile[] = { (char*)driver, "-w", (char*)levels[l], (char*)units[u][1], "-c", src, "-o", obj, NULL };
+            (void)unlink(obj);
+            ok = driver == NULL || (wf_run_proc(compile, cfg->tmp_dir, NULL, log, log, env, env_count, 60u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) &&
+                                    wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out));
+            if (!ok)
+            {
+                fprintf(stderr, "[%s] FAIL: values/%s.c %s, %s %s: it doesn't compile, link or print what clang's code does:\n", tag, units[u][0], units[u][1], driver, levels[l]);
+                wf_print_file_tail(log, 2048u);
+            }
+        }
+    }
+    if (ok)
+    {
+        printf("  [%s] memory that two stages share: 63, 64, 65 and 81 functions that wait and lists of parameters with sizes%s PASS\n", tag, opt != NULL ? ", from buster-opt -O0 to -O2, too" : "");
     }
     return ok;
 }
@@ -4206,7 +4309,7 @@ static bool wf_opt_tail(const WfGateCfg* cfg)
     return ok;
 }
 
-static uint32_t wf_opt_lazy_rng(uint32_t* state)
+static uint32_t wf_opt_demand_rng(uint32_t* state)
 {
     uint32_t x = *state;
     x ^= x << 13;
@@ -4216,51 +4319,67 @@ static uint32_t wf_opt_lazy_rng(uint32_t* state)
     return x;
 }
 
-static bool wf_opt_lazy_compare_one(const WfGateCfg* cfg, const char* tag, const char* src, const char* src_path,
-                                    const char* obj_lazy, const char* obj_eager, const char* log)
+// The unit SRC, whose text up to `//uses` stands in a header, by itself and in a batch behind one that only includes the header and one that
+// is the same: there the header's declarations come on demand.
+static bool wf_opt_demand_compare_one(const WfGateCfg* cfg, const char* tag, const char* src, const char* dir)
 {
-    bool ok = wf_opt_write_text(src_path, src);
+    static const char mark[] = "//uses\n";
+    static const char* const names[3] = { "first", "second", "third" };
+    static char text[262144 + 64];
+    char header[PATH_MAX], log[PATH_MAX], paths[3][PATH_MAX], alone[PATH_MAX], object[PATH_MAX];
+    const char* const uses = strstr(src, mark);
+    snprintf(header, sizeof(header), "%s/demand.h", dir);
+    snprintf(log, sizeof(log), "%s/demand.log", dir);
+    snprintf(alone, sizeof(alone), "%s/alone.o", dir);
+    bool ok = uses != NULL && snprintf(text, sizeof(text), "%.*s", (int)(uses - src), src) < (int)sizeof(text) && wf_opt_write_text(header, text);
+    for (uint32_t i = 0u; i < 3u && ok; i += 1u)
+    {
+        snprintf(paths[i], sizeof(paths[i]), "%s/%s.c", dir, names[i]);
+        ok = snprintf(text, sizeof(text), "#include \"demand.h\"\n%s", i != 0u ? uses + strlen(mark) : "") < (int)sizeof(text) && wf_opt_write_text(paths[i], text);
+    }
     if (ok)
     {
-        char* av_lazy[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "-c", (char*)src_path, "-o", (char*)obj_lazy, NULL };
-        char* av_eager[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "--opt-eager-decls", "-c", (char*)src_path, "-o", (char*)obj_eager, NULL };
-        const int rc0 = wf_run_proc(av_lazy, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
-        const int rc1 = wf_run_proc(av_eager, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
-        ok = rc0 == 0 && rc1 == 0 && wf_files_equal(obj_lazy, obj_eager);
-        if (!ok)
-        {
-            fprintf(stderr, "[self] FAIL: lazy vs eager file-scope decls differ on %s (rc=%d/%d)\n", tag, rc0, rc1);
-            wf_print_file_tail(log, 2048u);
-        }
+        char* batch[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "-c", paths[0], paths[1], paths[2], NULL };
+        ok = wf_run_proc(batch, dir, NULL, log, log, NULL, 0u, 30u) == 0;
+    }
+    for (uint32_t i = 1u; i < 3u && ok; i += 1u)
+    {
+        char* one[] = { (char*)cfg->wf_opt_cc_bin, "-w", "-O2", "-c", paths[i], "-o", alone, NULL };
+        snprintf(object, sizeof(object), "%s/%s.o", dir, names[i]);
+        ok = wf_run_proc(one, dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_files_equal(alone, object);
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "[self] FAIL: %s has another object in a batch, or none\n", tag);
+        wf_print_file_tail(log, 2048u);
     }
     return ok;
 }
 
-// Lazy file-scope declaration deferral (#6546) must produce byte-for-byte identical -O2 objects to --opt-eager-decls
-// on regression shapes (held-back static inline with lazy params, deep typedef chains, shared sibling typedefs,
-// typeof expressions, multi-tile units) and a deterministic generator of random declaration/use units.
-static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
+// buster-opt takes a header's declarations on demand in a batch (compiler/demand.c, #6202): each unit has the object at -O2 that it has by itself.
+// The shapes have a static inline with parameters that are read late, deep typedef chains, typedefs that two others share,
+// typeof expressions and units of many tiles. A deterministic generator mixes such declarations and their uses.
+static bool wf_opt_demand_parity(const WfGateCfg* cfg)
 {
-    char src_path[PATH_MAX], obj_lazy[PATH_MAX], obj_eager[PATH_MAX], log[PATH_MAX];
-    snprintf(src_path, sizeof(src_path), "%s/lazy_decls.c", cfg->tmp_dir);
-    snprintf(obj_lazy, sizeof(obj_lazy), "%s/lazy_decls_l.o", cfg->tmp_dir);
-    snprintf(obj_eager, sizeof(obj_eager), "%s/lazy_decls_e.o", cfg->tmp_dir);
-    snprintf(log, sizeof(log), "%s/lazy_decls.log", cfg->tmp_dir);
-
+    char dir[PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s/demand", cfg->tmp_dir);
+    (void)mkdir(dir, 0755);
     bool ok = true;
-    const char* const fixed_names[6] = {
-        "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof",
-        "inline_plain_proto", "typeof_redecl_cycle", "typeof_before_refine",
+    const char* const fixed_names[] = {
+        "inline_proto_multi", "inline_noreturn_struct", "diamond_typeof", "inline_plain_proto",
+        "typeof_redecl_cycle", "typeof_before_refine", "attributes",
     };
-    const char* const fixed_srcs[6] = {
+    const char* const fixed_srcs[] = {
         "extern int f4(void);\n"
         "extern int a1, w17;\n"
         "static inline int u(int x) { return f4() + x; }\n"
+        "//uses\n"
         "int (*k)(int) = u;\n",
 
         "extern void die(void) __attribute__((noreturn));\n"
         "struct Q { int a; };\n"
         "static inline int u(int x) { if (x < 0) die(); return x + 1; }\n"
+        "//uses\n"
         "int (*k)(int) = u;\n",
 
         "typedef volatile int C;\n"
@@ -4278,6 +4397,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         "extern __typeof__(&gx) gpx;\n"
         "extern int use_a1(A1 f, B v);\n"
         "extern B use_a2(A2 f, C v);\n"
+        "//uses\n"
         "int check_diamond(B* p, A1 f1, A2 f2) {\n"
         "    (void)*p;\n"
         "    return *p - *p + use_a1(f1, gy + gz + gm + *gpx + gs.m) + use_a2(f2, *p);\n"
@@ -4286,23 +4406,36 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         "extern int f4(void) __attribute__((const));\n"
         "extern int r2(void) __attribute__((returns_twice));\n"
         "static inline int h(int x) { return f4() + f4() + (x ? r2() : 0); }\n"
+        "//uses\n"
         "int (*kh)(int) = h;\n",
 
         "extern volatile int* a;\n"
         "extern __typeof__(a) b;\n"
         "extern __typeof__(b) a;\n"
         "extern __typeof__(a) b;\n"
+        "//uses\n"
         "int f_both(void) { (void)*a; (void)*b; return (*b - *b) + (*a - *a); }\n",
 
         "extern int y[];\n"
         "extern __typeof__(y) x;\n"
         "extern int y[5];\n"
+        "//uses\n"
         "int f1(void) { return (int)sizeof(y) + y[0]; }\n"
         "int f2(void) { return x[0]; }\n",
+
+        "extern int seldom(int x) __attribute__((cold));\n"
+        "extern int often(int x);\n"
+        "static inline __attribute__((noinline)) int apart(int x) { return x ^ 5; }\n"
+        "static int kept(int x) __attribute__((noinline));\n"
+        "static int kept(int x) { return x + 1; }\n"
+        "static inline int inlined(int x) { return x > 9 ? seldom(x) : often(x); }\n"
+        "//uses\n"
+        "int uses(int x) { return apart(x) + kept(x) + inlined(x); }\n",
     };
-    for (uint32_t i = 0u; i < 6u && ok; i += 1u)
+    const uint32_t fixed = (uint32_t)(sizeof(fixed_srcs) / sizeof(fixed_srcs[0]));
+    for (uint32_t i = 0u; i < fixed && ok; i += 1u)
     {
-        ok = wf_opt_lazy_compare_one(cfg, fixed_names[i], fixed_srcs[i], src_path, obj_lazy, obj_eager, log);
+        ok = wf_opt_demand_compare_one(cfg, fixed_names[i], fixed_srcs[i], dir);
     }
 
     // Deep typedef chain (> 256 levels) with volatile qualifier and multi-tile padding.
@@ -4314,8 +4447,8 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         {
             pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef T%u T%u;\n", k - 1u, k);
         }
-        (void)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "int g_deep(T300* p) { (void)*p; return *p - *p; }\n");
-        ok = wf_opt_lazy_compare_one(cfg, "deep_typedef_300", gen_buf, src_path, obj_lazy, obj_eager, log);
+        (void)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "//uses\nint g_deep(T300* p) { (void)*p; return *p - *p; }\n");
+        ok = wf_opt_demand_compare_one(cfg, "deep_typedef_300", gen_buf, dir);
     }
 
     // 64 deterministic generated units mixing typedef chains, diamonds, attributes, redeclarations,
@@ -4329,14 +4462,14 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
     for (uint32_t u = 0u; u < ngen && ok; u += 1u)
     {
         size_t pos = 0u;
-        const uint32_t ntd = 4u + (wf_opt_lazy_rng(&rng) % 10u);
-        const uint32_t nfn = 3u + (wf_opt_lazy_rng(&rng) % 5u);
-        const uint32_t nglob = 2u + (wf_opt_lazy_rng(&rng) % 4u);
+        const uint32_t ntd = 4u + (wf_opt_demand_rng(&rng) % 10u);
+        const uint32_t nfn = 3u + (wf_opt_demand_rng(&rng) % 5u);
+        const uint32_t nglob = 2u + (wf_opt_demand_rng(&rng) % 4u);
         const bool multi_tile = (u == 0u || u == 31u);
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "struct S0 { int a; volatile int b; };\n");
         for (uint32_t t = 0u; t < ntd && pos + 256u < sizeof(gen_buf); t += 1u)
         {
-            const uint32_t r = wf_opt_lazy_rng(&rng);
+            const uint32_t r = wf_opt_demand_rng(&rng);
             if (t == 0u)
             {
                 const char* const q = (r & 1u) != 0u ? "volatile " : "";
@@ -4346,13 +4479,13 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
             else if ((r % 5u) == 0u && t >= 2u)
             {
                 // Shared diamond typedef referencing two earlier typedefs in random order.
-                const uint32_t d1 = wf_opt_lazy_rng(&rng) % t;
-                const uint32_t d2 = wf_opt_lazy_rng(&rng) % t;
+                const uint32_t d1 = wf_opt_demand_rng(&rng) % t;
+                const uint32_t d2 = wf_opt_demand_rng(&rng) % t;
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef TD%u (*TD%u)(TD%u);\n", d1, t, d2);
             }
             else
             {
-                const uint32_t prev = (r % 3u) == 0u ? (t - 1u) : (wf_opt_lazy_rng(&rng) % t);
+                const uint32_t prev = (r % 3u) == 0u ? (t - 1u) : (wf_opt_demand_rng(&rng) % t);
                 const char* const q = (r & 4u) != 0u ? "volatile " : ((r & 8u) != 0u ? "const " : "");
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef %sTD%u TD%u;\n", q, prev, t);
             }
@@ -4361,7 +4494,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "typedef TD0 SC;\n");
         for (uint32_t f = 0u; f < nfn && pos + 256u < sizeof(gen_buf); f += 1u)
         {
-            const uint32_t r = wf_opt_lazy_rng(&rng);
+            const uint32_t r = wf_opt_demand_rng(&rng);
             const char* const attr1 = fn_attrs[r % 6u];
             const bool void_params = (r & 16u) != 0u;
             const bool noreturn = (r % 7u) == 0u;
@@ -4399,7 +4532,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
         }
         for (uint32_t g = 0u; g < nglob && pos + 256u < sizeof(gen_buf); g += 1u)
         {
-            const uint32_t r = wf_opt_lazy_rng(&rng);
+            const uint32_t r = wf_opt_demand_rng(&rng);
             if ((r % 3u) == 0u)
             {
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern int g_multi_%u_a, g_multi_%u_b;\n", g, g);
@@ -4414,7 +4547,7 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                         "extern SC g_var_%u%s;\n", g, (r & 8u) != 0u ? " __attribute__((aligned(16)))" : "");
             }
         }
-        // Interleave typeof redeclarations in both directions, an eager struct and multi-decl before a held-back static inline.
+        // Interleave typeof redeclarations in both directions, a struct and multi-decl before a held-back static inline.
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
                                 "extern SC g_base;\n"
                                 "extern __typeof__(g_base) g_to1;\n"
@@ -4429,19 +4562,20 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                 "extern int m_a, m_b;\n");
         if (multi_tile)
         {
-            // Push past one 64K-token tile boundary with unused prototypes so !in_tile_decls is exercised.
+            // Push past one 64K-token tile boundary with unused prototypes.
             for (uint32_t p = 0u; p < 12000u && pos + 40u < sizeof(gen_buf) - 4096u; p += 1u)
             {
                 pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos, "extern int pad_%u(void);\n", p);
             }
         }
-        const uint32_t pick_f = wf_opt_lazy_rng(&rng) % nfn;
+        const uint32_t pick_f = wf_opt_demand_rng(&rng) % nfn;
         const bool pick_void = strstr(gen_buf, "ext_fn_0(void)") != NULL;
         const bool has_f1 = nfn > 1u;
         const bool f1_void = has_f1 && strstr(gen_buf, "ext_fn_1(void)") != NULL;
         const bool has_nr0 = strstr(gen_buf, "ext_nr_0(void)") != NULL;
         const bool has_arr0 = strstr(gen_buf, "g_arr_0[]") != NULL;
         pos += (size_t)snprintf(gen_buf + pos, sizeof(gen_buf) - pos,
+                                "//uses\n"
                                 "extern int use_last_td(TD%u* p);\n"
                                 "static inline int held_inl(SC x, int y, TD%u* tp) {\n"
                                 "    SC loc = x + g_to1 + g_to2 + m_a;\n"
@@ -4471,12 +4605,13 @@ static bool wf_opt_lazy_decls_parity(const WfGateCfg* cfg)
                                 has_arr0 ? "SC g_arr_0[4] = { 1, 2, 3, 4 };\nint after_arr(void) { return (int)sizeof(g_arr_0); }\n" : "");
         char tag[64];
         snprintf(tag, sizeof(tag), "gen_unit_%u%s", u, multi_tile ? "_multitile" : "");
-        ok = wf_opt_lazy_compare_one(cfg, tag, gen_buf, src_path, obj_lazy, obj_eager, log);
+        ok = wf_opt_demand_compare_one(cfg, tag, gen_buf, dir);
     }
 
     if (ok)
     {
-        printf("  [self] lazy file-scope decls (#6546): 7 regression shapes + %u generated units match --opt-eager-decls byte for byte PASS\n", ngen);
+        printf("  [self] a header's declarations on demand at -O2 (#6202): %u shapes and %u generated units have the same objects in a batch and alone PASS\n",
+               fixed + 1u, ngen);
     }
     return ok;
 }
@@ -5690,7 +5825,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool inline_sizes = wf_opt_inline_sizes(cfg);
     const bool inline_small = wf_opt_inline_small(cfg);
     const bool struct_copies =
-        wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg) && wf_opt_lazy_decls_parity(cfg) && wf_opt_named_sections(cfg);
+        wf_opt_struct_copies(cfg) && wf_opt_jump_lists(cfg) && wf_opt_demand_parity(cfg) && wf_opt_named_sections(cfg);
     const bool periodic = wf_opt_periodic(cfg);
     const bool tail = wf_opt_tail(cfg);
     const bool zero_init_bss = wf_opt_zero_init_bss(cfg);
@@ -5709,7 +5844,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool wide_local = wf_opt_wide_local(cfg);
     const bool weak_objects = wf_opt_thread_local(cfg, true) && wf_opt_weak_units(cfg);
     const bool thread_local_objects = wf_opt_thread_local(cfg, false) && weak_objects;
-    const bool sema = wf_opt_sema(cfg);
+    const bool sema = wf_opt_shared_memory(cfg, "self", cfg->wf_cc_bin, cfg->wf_opt_cc_bin, NULL, 0u) && wf_opt_sema(cfg);
     const bool outside = wf_opt_suite(cfg, "outside", "addresses of functions and weak symbols from outside (#6106) from buster-opt -O2 against clang's");
     const bool linkage = wf_opt_suite(cfg, "attributes", "weak and hidden names (#5572, #6423: with a label and in a body, too) from buster-opt -O2 against clang's symbols") && outside;
     const bool pragmas = wf_opt_suite(cfg, "pragma", "pragma fixtures (#5303, #6124: weak and visibility, inside functions too) from buster-opt -O2 against clang's symbols") && linkage;
@@ -6037,9 +6172,9 @@ static bool wf_opt_rad(const WfGateCfg* cfg, const char* const* units, const cha
     return wf_opt_rad_preprocessed(cfg) && ok;
 }
 
-// musl's units that have functions with inline assembly, complex values or a local declaration's attribute take -O0's code for
+// musl's units that have functions with inline assembly, complex values or a type of variable size take -O0's code for
 // them: how many functions that is over the COUNT units of FILES. A change either way is a change of this number.
-#define BUSTER_WF_OPT_MUSL_FALLBACKS 95u
+#define BUSTER_WF_OPT_MUSL_FALLBACKS 83u
 
 // The musl functions that the musl gate's program calls (#5642). The host's libc has some of them too and gives the same answers,
 // so each executable must define them and not import them.

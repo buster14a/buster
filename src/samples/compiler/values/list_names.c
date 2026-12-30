@@ -76,6 +76,7 @@ static int ln_old_nested(p) int (*p)(struct ln_s { int a; long b; } *); { return
 static int ln_count(int a) { return a; }
 static int ln_entry(int (*p)[ln_count(3) + sizeof(enum { LN_A = 2 })]) { return LN_A * 100 + sizeof *p; }
 static int ln_entry_tag(int (*p)[ln_count(3) + sizeof(struct ln_s { int b; })]) { struct ln_s s = { 5 }; return s.b * 100 + sizeof *p; }
+static int ln_entry_other_kind(char (*p)[sizeof(enum ln_s { LN_A = 46 }) + sizeof(enum ln_s) + ln_count(1)]) { return LN_A * 100 + sizeof(enum ln_s) * 10 + sizeof *p; }
 static int ln_entry_both(char (*p)[sizeof(struct ln_s) + sizeof(enum ln_s { LN_A = 45 }) + ln_count(1)]) { return LN_A * 100 + sizeof(enum ln_s) * 10 + sizeof *p; }
 static int ln_entry_next(char (*p)[ln_count(1) + sizeof(struct ln_s { char b[6]; })], char (*q)[sizeof(struct ln_s) + LN_A]) { return sizeof *p * 100 + sizeof *q; }
 static int ln_entry_choice(int m, char (*p)[m ? ln_count(4) : sizeof(enum { LN_A = 31 })]) { return LN_A * 100 + sizeof *p; }
@@ -150,6 +151,7 @@ int list_names_values(long *out)
     PUT(ln_entry(0));
     PUT(ln_entry_tag(0));
     PUT(ln_entry_both(0));
+    PUT(ln_entry_other_kind(0));
     PUT(ln_entry_next(0, 0));
     PUT(ln_entry_choice(0, 0));
     PUT(ln_entry_choice(1, 0));

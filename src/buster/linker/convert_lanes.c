@@ -1655,7 +1655,7 @@ static void foreign_link_lane(void* argument)
         state->reloc_obj_bytes = build->result.error == FOREIGN_LINK_ERROR_NONE ? BUSTER_ARENA_PUSH_ARRAY(build->scratch.arena, uint64_t, foreign->object_count + 1) : 0;
         const bool allocated = state->decisions != 0 && state->reloc_obj_bytes != 0;
         build->result.error = build->result.error == FOREIGN_LINK_ERROR_NONE && !allocated ? FOREIGN_LINK_ERROR_MEMORY : build->result.error;
-        build->ends[FOREIGN_LINK_PHASE_SECTIONS] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_SECTIONS] = os_now_ns();
     }
     if (foreign_link_lanes_proceed(state))
     {
@@ -1663,7 +1663,7 @@ static void foreign_link_lane(void* argument)
     }
     if (lane == 0)
     {
-        build->ends[FOREIGN_LINK_PHASE_NAMES] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_NAMES] = os_now_ns();
     }
     if (foreign_link_lanes_proceed(state))
     {
@@ -1671,7 +1671,7 @@ static void foreign_link_lane(void* argument)
     }
     if (lane == 0)
     {
-        build->ends[FOREIGN_LINK_PHASE_MAPS] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_MAPS] = os_now_ns();
         if (build->result.error == FOREIGN_LINK_ERROR_NONE)
         {
             build->result = foreign_link_finish_unwind(build->output, build->foreign, build->arena);
@@ -1752,7 +1752,7 @@ static void foreign_link_lane(void* argument)
                 state->prepare_ok = true;
             }
         }
-        build->ends[FOREIGN_LINK_PHASE_UNWIND] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_UNWIND] = os_now_ns();
     }
     if (foreign_link_lanes_proceed(state))
     {
@@ -1761,7 +1761,7 @@ static void foreign_link_lane(void* argument)
     SymbolId pre_copy_symbols = 0;
     if (lane == 0)
     {
-        build->ends[FOREIGN_LINK_PHASE_RELOCATIONS] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_RELOCATIONS] = os_now_ns();
         const FixupId pre_bounds_fixups = build->output->link.fixups.count;
         pre_copy_symbols = build->output->link.symbols.count;
         foreign_link_build_end_before_copies(build);
@@ -1845,7 +1845,7 @@ static void foreign_link_lane(void* argument)
             check_skipped = post_ok;
         }
         state->check_skipped = check_skipped;
-        build->ends[FOREIGN_LINK_PHASE_COPIES] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_COPIES] = os_now_ns();
     }
     if (foreign_link_lanes_proceed(state) && !state->check_skipped && !build->defer_copies)
     {
@@ -1857,7 +1857,7 @@ static void foreign_link_lane(void* argument)
     }
     if (lane == 0)
     {
-        build->ends[FOREIGN_LINK_PHASE_CHECK] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_CHECK] = os_now_ns();
         state->export_marked = 0;
         state->canonical_bits = 0;
         state->exports = 0;
@@ -2052,7 +2052,7 @@ static void foreign_link_lane(void* argument)
     }
     if (lane == 0)
     {
-        build->ends[FOREIGN_LINK_PHASE_EXPORTS] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_EXPORTS] = os_now_ns();
         // The debug sections' plan, and their passes on every lane (linker/debug.c), unless the output leaves them out.
         state->debug = build->result.error == FOREIGN_LINK_ERROR_NONE && !build->options.strip_debug;
         if (state->debug)
@@ -2106,7 +2106,7 @@ static void foreign_link_lane(void* argument)
             build->result.place_offset = 0;
         }
         scratch_end(build->scratch);
-        build->ends[FOREIGN_LINK_PHASE_DEBUG] = foreign_now();
+        build->ends[FOREIGN_LINK_PHASE_DEBUG] = os_now_ns();
     }
 }
 

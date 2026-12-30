@@ -128,7 +128,7 @@ static const char* const wf_atomic_fn_names[WF_ATOMIC_FN_NONE] = {
 static uint32_t wf_atomic_symbol(WfEngine* eng, WfAtomicFn fn)
 {
     const char* const name = wf_atomic_fn_names[fn];
-    const uint32_t id = wf_intern_one(eng, (const uint8_t*)name, (uint32_t)strlen(name), NULL);
+    const uint32_t id = wf_lower_name_cold(eng, (const uint8_t*)name, (uint32_t)strlen(name));
     uint32_t sym_idx = eng->ident_sym_idx[id];
     if (sym_idx == 0u || wf_sym_is_object_cold(eng, &eng->syms[sym_idx]))
     {
@@ -289,7 +289,7 @@ static WfVal wf_emit_atomic_memory_store_cold(WfEngine* eng, WfVal lhs, WfVal rh
 // Copies the struct, union, complex or vector value IV to OFF in the frame, where it initializes an object of type TY. That is no
 // atomic access (C17 7.17.2.1p2). An atomic object has bytes behind its value where that one's size is no power of two: they
 // aren't IV's, and are 0. Writes the scratch registers.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_init_record_cold(WfEngine* eng, int32_t off, uint32_t ty, WfVal iv)
 {
     const uint32_t ity = wf_val_type(iv);
@@ -503,10 +503,15 @@ static bool wf_expr_binop_atomic_cold(WfEngine* eng, WfVal* out)
     const WfVal lv = eng->expr_io[0];
     const uint8_t tok = (uint8_t)eng->expr_io[1];
     const uint8_t dst = (uint8_t)((eng->expr_io[1] >> 8) & 15u);
-    const WfVal rv = wf_emit_atomic_read_cold(eng, eng->expr_io[2]);
+    WfVal rv = wf_emit_atomic_read_cold(eng, eng->expr_io[2]);
     const bool assigns = tok >= WF_TOK_ASSIGN && tok <= WF_TOK_SHR_ASSIGN;
     const bool memory = assigns && wf_val_is_atomic_memory(eng, lv);
     const bool pointer = assigns && wf_val_is_atomic_pointer(lv);
+    if (BUSTER_UNLIKELY((memory || pointer || (assigns && wf_ty_is_atomic_pointer(wf_val_type(lv)))) && wf_val_is_ov(rv)))
+    {
+        const uint8_t rdst = (!wf_val_is_stack(lv) && !wf_val_is_imm(lv) && wf_val_reg(lv) == WF_REG_R11) ? WF_REG_RCX : WF_REG_R11;
+        rv = wf_ov_emit_addr_cold(eng, wf_ov_val_id(rv), (WfType){ 0u, 0u }, rdst);
+    }
     eng->expr_io[2] = rv;
     if (memory)
     {
@@ -2602,6 +2607,22 @@ static bool wf_sync_builtin_check_cold(WfEngine* eng, WfSyncBuiltinKind kind, ui
     return ok;
 }
 
+// Checks that the values which SB takes behind the pointer, [as[k], ae[k]), convert to BASE. They are read afterwards, so what one declares is in
+// scope in the next one, but not kept.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_sync_check_values_cold(WfEngine* eng, const WfSyncBuiltin* sb, const uint32_t* as, const uint32_t* ae, WfType base)
+{
+    const WfNames names = wf_names_now(eng);
+    bool ok = !eng->failed;
+    for (uint32_t k = 1u; k < (uint32_t)sb->least && ok; k += 1u)
+    {
+        ok = wf_atomic_expr_assign_compat_cold(eng, as[k], ae[k], base, "incompatible value type for atomic builtin");
+        wf_declare_operand(eng, as[k], ae[k]);
+    }
+    wf_names_take_back(eng, names);
+    return ok;
+}
+
 // Validates argument count, empty boundaries, const/_Atomic target rules, required assignment-compatible operands,
 // and EVERY optional trailing fence-list argument (with no 8-argument cap) of a __sync_* builtin in an unevaluated
 // context (sizeof/typeof/_Generic) (#5565).
@@ -2640,11 +2661,7 @@ static void wf_sync_check_uneval_cold(WfEngine* eng, const WfSyncBuiltin* sb, ui
             }
             else if (!wf_atomic_reject_const_cold(eng, is_const))
             {
-                for (uint32_t k = 1u; k < (uint32_t)sb->least && !eng->failed; k += 1u)
-                {
-                    (void)wf_atomic_expr_assign_compat_cold(eng, as[k], ae[k], base_plain,
-                                                            "incompatible value type for atomic builtin");
-                }
+                (void)wf_sync_check_values_cold(eng, sb, as, ae, base_plain);
                 if (!eng->failed && total > (uint32_t)sb->least)
                 {
                     uint32_t idx = 0u;
@@ -2925,11 +2942,7 @@ static WfVal wf_eval_sync_builtin_cold(WfEngine* eng, const WfSyncBuiltin* sb, u
                 wf_fail_cold(eng, "atomic builtin operand type is not supported");
                 ok_ty = false;
             }
-            for (uint32_t k = 1u; k < (uint32_t)sb->least && ok_ty; k += 1u)
-            {
-                ok_ty = wf_atomic_expr_assign_compat_cold(eng, args_s[k], args_e[k], base_plain,
-                                                          "incompatible value type for atomic builtin");
-            }
+            ok_ty = ok_ty && wf_sync_check_values_cold(eng, sb, args_s, args_e, base_plain);
         }
         if (ok_ty)
         {

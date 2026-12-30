@@ -486,7 +486,7 @@ static bool linker_options_parse(LinkerOptions* options, const LinkerOption* opt
             if (legacy_rpath)
             {
                 struct stat info;
-                file_form = stat(value, &info) == 0 && !S_ISDIR(info.st_mode);
+                file_form = os_stat(value, &info) == 0 && !S_ISDIR(info.st_mode);
             }
             if (file_form)
             {

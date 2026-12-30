@@ -232,9 +232,9 @@ static const WfInlRule* wf_inl_rule_of(WfB1ModuleCtx* mc, uint32_t fi)
     }
     const bool hinted = !cfg->inline_hinted || (fn->flags & BUSTER_WF_OPT_FN_INLINE) != 0u;
     const bool stays = weak || !hinted || (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u ||
-                       (fn->attr_flags & BUSTER_WF_OPT_ATTR_TARGET) != 0u || wf_fn_target_of(eng, fn->name_id) != 0u ||
+                       (eng->opt->ident_meta[fn->name_id].attr_flags & BUSTER_WF_LINK_TARGET) != 0u || wf_fn_target_of(eng, fn->name_id) != 0u ||
                        (eng->binds[fn->name_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
-    return stays || mc->inl.rule == NULL ? NULL : (fn->attr_flags & BUSTER_WF_OPT_ATTR_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
+    return stays || mc->inl.rule == NULL ? NULL : (eng->opt->ident_meta[fn->name_id].attr_flags & BUSTER_WF_LINK_COLD) != 0u ? &wf_inl_even : mc->inl.rule;
 }
 
 // Finds out what the declarations of function FI say about its calls.
@@ -244,15 +244,14 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     const WfOptFnDesc* const fn = &opt->store.fns[fi];
     WfInlFn* const f = &mc->inl.fns[fi];
     const WfBind b = mc->eng->binds[fn->name_id];
-    wf_opt_ensure_ident_meta(mc->eng, fn->name_id);
-    const uint32_t attrs = fn->attr_flags | (fn->name_id < opt->ident_meta_cap ? opt->ident_meta[fn->name_id].attr_flags : 0u);
+    const uint32_t attrs = opt->ident_meta[fn->name_id].attr_flags;
     const bool always = (b & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u;
     const bool needed = always && (fn->flags & BUSTER_WF_OPT_FN_C99_INLINE) != 0u && !wf_bind_fn_needs_extdef(b);
     // An ordinary function with far more tokens than its rows may be isn't lowered early only to find that out.
     const WfInlRule* const rule = wf_inl_rule_of(mc, fi);
     const bool ordinary = rule != NULL && fn->tok_count <= 3u * rule->few + 64u;
     const bool may = (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
-                     (attrs & (BUSTER_WF_OPT_ATTR_NOINLINE | BUSTER_WF_OPT_ATTR_RETURNS_TWICE)) == 0u;
+                     (attrs & (BUSTER_WF_LINK_NOINLINE | BUSTER_WF_LINK_RETURNS_TWICE)) == 0u;
     f->func = UINT32_MAX;
     f->flags = (uint16_t)((may ? WF_INL_MAY : 0u) | (needed ? WF_INL_NEEDED : 0u) | (always ? WF_INL_ALWAYS : 0u));
 }
@@ -821,6 +820,7 @@ static inline __attribute__((always_inline)) bool wf_inl_row_value_core(const Wf
         known = kx && ky && !ay && (!ax || ((x & BUSTER_WF_INL_PLACE) != 0u && wf_inl_place_fits(x, (int64_t)y)));
         v = !known ? 0u : ax ? wf_inl_place_at(x, (int64_t)y) : x + y;
         av = ax;
+        *partly = !known && ky && !ay;
     }
     else if (in.op == WF_IR_OP_ICMP)
     {
@@ -3351,8 +3351,10 @@ static inline __attribute__((always_inline)) uint32_t wf_inl_copy_row_core(WfB1F
         const uint32_t z = wf_inl_value_core(fc, b, in.op2, spec);
         const bool binary = in.op >= WF_IR_OP_ADD && in.op <= WF_IR_OP_ASHR;
         const bool unary = in.op == WF_IR_OP_NEG || in.op == WF_IR_OP_NOT || (in.op >= WF_IR_OP_TRUNC && in.op <= WF_IR_OP_SEXT);
+        uint64_t ptr_off = 0u;
         id = (in.flags & BUSTER_WF_IR_F_IMPLICIT_HELPER) == 0u && (binary || unary) ? wf_b1_emit_int(fc, in.op, in.ty, in.flags, x, y)
              : in.op == WF_IR_OP_ICMP ? wf_b1_emit_icmp(fc, (uint8_t)ax.imm_u64, x, y)
+             : (in.op == WF_IR_OP_PTRADD && wf_b1_const_int(ssa, y, &ptr_off)) ? wf_b1_emit_ptradd_const(fc, x, (int64_t)ptr_off)
              : (!spec && BUSTER_UNLIKELY(in.op == WF_IR_OP_AGG_GET)) ? wf_b1_emit_agg_get(fc, in.ty, x, wf_ir_aux_lo(ax.imm_u64))
                                       : wf_b1_emit_checked(fc, in.op, in.ty, in.flags, x, y, z, ax.imm_u64, ax.alias_id, ax.meta);
     }
@@ -3974,7 +3976,7 @@ static uint32_t wf_inl_take_spec(WfB1FnCtx* fc, uint32_t depth)
 
 // The value of a call of function FI with ARGS: the function's rows, copied into the caller's current block and new ones.
 BUSTER_WF_OPT_B1_WARM
-static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, uint32_t ret_opt_ty)
+static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uint32_t nargs, uint32_t ret_wty, WfTypeCode ret_code)
 {
     WfOptSsaBuilder* const ssa = fc->ssa;
     WfInline* const inl = &fc->mc->inl;
@@ -4012,7 +4014,7 @@ static WfB1Val wf_inl_take(WfB1FnCtx* fc, uint32_t fi, const uint32_t* args, uin
             }
         }
     }
-    return nothing ? wf_b1_make_imm_i(0, wf_ty_void()) : wf_b1_make_rval(id, ret_wty, ret_opt_ty);
+    return nothing ? wf_b1_make_imm_i(0, wf_ty_void()) : wf_b1_make_rval(id, ret_wty, ret_code);
 }
 
 // ---------------------------------------------------------------------------

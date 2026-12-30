@@ -74,6 +74,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             uint32_t effect = 0u;
             uint8_t vis = STV_DEFAULT;
             uint8_t target_bits = 0u;
+            uint16_t target_idx = 0u;
             bool has_target = false;
             for (uint32_t i = q + 3u; i < end; i += 1u)
             {
@@ -99,10 +100,12 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                         {
                             const uint32_t arg_end = wf_find_rparen_depth(kinds, pdepths, i + 2u, end, pdepths[i + 1u]);
                             uint8_t parsed = 0u;
-                            if (wf_attr_target_bits_cold(eng, i + 2u, arg_end, &parsed))
+                            uint16_t parsed_idx = 0u;
+                            if (wf_attr_target_spec_cold(eng, i + 2u, arg_end, &parsed, &parsed_idx))
                             {
                                 has_target = true;
                                 target_bits = parsed;
+                                target_idx = parsed_idx;
                                 effect |= WF_AMEMO_TARGET;
                             }
                         }
@@ -115,7 +118,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                         const bool hidden = wf_attr_is(vs, vl, "hidden") || wf_attr_is(vs, vl, "internal");
                         const bool protect = wf_attr_is(vs, vl, "protected");
                         effect |= (hidden || protect || wf_attr_is(vs, vl, "default")) ? WF_AMEMO_VIS : WF_AMEMO_REFUSE;
-                        vis = hidden ? STV_HIDDEN : (protect ? STV_PROTECTED : STV_DEFAULT);
+                        vis = hidden ? STV_HIDDEN : (protect ? STV_PROTECTED : (uint8_t)BUSTER_WF_ATTR_VIS_DEFAULT);
                     }
                     else
                     {
@@ -125,6 +128,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             }
             e->vis = vis;
             e->target_bits = target_bits;
+            e->target_idx = target_idx;
             wf_attr_memo_keep(eng, q, len, effect, e);
         }
     }
@@ -255,6 +259,9 @@ static const WfPhraseMemo wf_fs_refused = {
     .around_mask = UINT32_MAX,
 };
 
+// A tile with this many tokens has definitions enough for their phrases to be learned.
+#define BUSTER_WF_LEARNS_DEFINITIONS 8192u
+
 // Reads the kinds in key, a declaration's tokens up to its first `(`, `[` or `;` without the attribute lists among them,
 // and remembers in e what they say of the declared name. That depends on nothing but the key and what is bound to the
 // first name from there on, which is the type's, or the declared name itself behind keywords and then new.
@@ -333,13 +340,13 @@ static const WfPhraseMemo* wf_fs_learn_phrase(uint64_t key, WfBind first_bind, u
 
 // What the declaration whose tokens up to its first `(` or its `;` are key's says of its name. first_bind and first_ex
 // are what is bound to the first name from the declaration's start on.
-static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(WfEngine* eng, uint64_t key, WfBind first_bind, uint16_t first_ex)
+static inline __attribute__((always_inline)) const WfPhraseMemo* wf_fs_phrase(WfEngine* eng, uint64_t key, WfBind first_bind, uint16_t first_ex, bool learns)
 {
     WfPhraseMemo* const slot = &eng->phrase_memos[_mm_crc32_u64(first_bind, key) & (BUSTER_WF_PHRASE_MEMOS - 1u)];
     const WfPhraseMemo* f = slot;
     if (BUSTER_UNLIKELY(f->kinds != key || f->first_bind != first_bind || f->first_ex != first_ex))
     {
-        f = wf_fs_learn_phrase(key, first_bind, first_ex, slot);
+        f = learns ? wf_fs_learn_phrase(key, first_bind, first_ex, slot) : &wf_fs_refused;
     }
     return f;
 }
@@ -426,12 +433,21 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
     const uint32_t extra = code | (linked * BUSTER_WF_IDENT_LINK_BIT);
     if (BUSTER_UNLIKELY(linked != 0u))
     {
-        eng->types->link_log[eng->link_log_count] = id | (vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        const uint32_t stv = vis == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint32_t)STV_DEFAULT : vis;
+        const uint32_t bits = (stv << BUSTER_WF_LINK_LOG_VIS_SHIFT) | BUSTER_WF_LINK_LOG_VIS_SET;
+        if (BUSTER_UNLIKELY(eng->link_log_count >= eng->link_log_cap))
+        {
+            (void)wf_grow_link_log_cold(eng);
+        }
+        eng->link_log[eng->link_log_count] = id | bits;
         eng->link_log_count += 1u;
-        eng->types->ident_link[id] = (uint16_t)vis;
+        eng->ident_link[id] = (uint16_t)(bits >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);
+#if BUSTER_WF_OPT
+    wf_opt_bind_changes(eng, id, bind);
+#endif
     eng->binds[id] = bind;
     eng->ident_ty_extra[id] = (uint16_t)extra;
 }
@@ -488,6 +504,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_bind_params(WfEngine
         eng->lazy_tok_used = off + (np & mask);
     }
     eng->lazy_proto_count = eng->lazy_proto_count + keep;
+#if BUSTER_WF_OPT
+    wf_opt_proto_changes(eng, id, (uint16_t)(pidx & mask));
+#endif
     eng->fn_proto_idx[id] = (uint16_t)(pidx & mask);
     WfBind bind = f->bind[none] | link;
     if (BUSTER_UNLIKELY(eng->has_half_float_typedef && wf_ty_hf_kind(eng, f->ty) != 0u))
@@ -506,17 +525,29 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_room(const WfEngine*
     return protos < lists ? protos : lists;
 }
 
+// The answer of wf_fs_param_tokens for np tokens with a string, a brace or a bracket among them.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint32_t wf_fs_odd_param_tokens_cold(const WfEngine* eng, const uint8_t* kinds, uint32_t ps, uint32_t np)
+{
+    const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
+    const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
+    return _bzhi_u32(odd, np) != 0u || wf_list_is_read_here_cold(eng, ps, np) ? 64u : np;
+}
+
 // The number of a function's parameter tokens from ps on, up to its `)`. 32 or more if there are too many to keep, or a
-// string or a brace among them, which wf_materialize_fn_proto_cold cannot read.
-static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfTile* tile, const uint8_t* kinds, uint32_t ps)
+// string or a brace among them, which wf_materialize_fn_proto_cold cannot read, or an array for
+// which the list is read where it stands (#6494).
+static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfEngine* eng, const WfTile* tile, const uint8_t* kinds, uint32_t ps)
 {
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
     const __m256i depths = _mm256_loadu_si256((const __m256i*)(const void*)(tile->paren_depth + ps));
     const __mmask32 close = _mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8(WF_TOK_RPAREN));
     const uint32_t np = (uint32_t)_tzcnt_u32((uint32_t)_mm256_mask_cmpeq_epi8_mask(close, depths, _mm256_setzero_si256()));
     const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
-                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
-    return _bzhi_u32(odd, np) == 0u ? np : 64u;
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR)) |
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACKET));
+    return BUSTER_LIKELY(_bzhi_u32(odd, np) == 0u) ? np : wf_fs_odd_param_tokens_cold(eng, kinds, ps, np);
 }
 
 // Binds id, whose phrase f ends at q, to an `extern` object of f's type or an array of it. Returns the token after the
@@ -537,7 +568,7 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
         {
             uint32_t after = 0u;
             const int64_t n = sized ? wf_eval_const_expr_cold(eng, q + 1u, count, &after) : 0;
-            const uint32_t dim = n > 0 ? wf_array_dim(eng, n) : 0u;
+            const uint32_t dim = wf_array_dim(eng, n);
             type = wf_type_array_of(eng, type, sized ? wf_count_of_dim(dim) : 0u);
         }
         wf_check_declarator(eng, q - 1u, end, count, wf_type_make(f->ty, f->code), WF_DECL_MODE_FILE, id, type);
@@ -552,6 +583,17 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
         next = end + 1u;
     }
     return next;
+}
+
+// Whether a function's body is queued or kept back here. The optimizer stores all of them, which the general reading does.
+static inline bool wf_fs_takes_bodies(const WfEngine* eng)
+{
+#if BUSTER_WF_OPT
+    return !wf_opt_should_capture(eng);
+#else
+    BUSTER_UNUSED(eng);
+    return true;
+#endif
 }
 
 // Stores a deferred `static inline` function body and binds its name. `(void)` inlines consume no lazy_protos slot;
@@ -579,6 +621,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
         base_inl |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
+    eng->inl_names[eng->inl_def_count] = id;
     uint32_t used_slot = 0u;
     if (BUSTER_UNLIKELY(is_void))
     {
@@ -595,9 +638,11 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .inl_flags = base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
+            .vis = eng->pragma_visibility,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
             .protos_known = wf_protos_known(eng),
+            .ov_limit = wf_ov_capture_limit(eng),
         };
         eng->inl_def_count += 1u;
         if (kept1 != 0u || hf_ret)
@@ -635,9 +680,11 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
+            .vis = eng->pragma_visibility,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
             .protos_known = wf_protos_known(eng),
+            .ov_limit = wf_ov_capture_limit(eng),
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){
@@ -667,6 +714,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
     uint32_t vis = eng->pragma_visibility;
     uint32_t effect = 0u;
     uint8_t target_bits = 0u;
+    uint16_t target_idx = 0u;
     bool has_target = false;
     WfBind first_bind = 0u;
     uint16_t first_ex = 0u;
@@ -690,6 +738,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
             {
                 has_target = true;
                 target_bits = m->target_bits;
+                target_idx = m->target_idx;
             }
             q += m->len;
         }
@@ -728,7 +777,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
     }
     if (ok && (effect & ~(uint32_t)(WF_AMEMO_VIS | WF_AMEMO_INLINE | WF_AMEMO_NORETURN | WF_AMEMO_TARGET)) == 0u)
     {
-        const WfPhraseMemo* const f = wf_fs_phrase(eng, key, first_bind, first_ex);
+        const WfPhraseMemo* const f = wf_fs_phrase(eng, key, first_bind, first_ex, true);
         // No list may stand behind the name.
         const uint32_t name = q + f->name_at;
         const uint32_t id = kinds[name] == WF_TOK_IDENT ? datas[name] : 0u;
@@ -745,7 +794,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
         else if (is_new && f->use == WF_PHRASE_FUNCTION && ((around ^ f->around) & f->around_mask) == 0u)
         {
             const uint32_t ps = q + f->params_at;
-            const uint32_t np = wf_fs_param_tokens(tile, kinds, ps);
+            const uint32_t np = wf_fs_param_tokens(eng, tile, kinds, ps);
             const uint32_t tail = ps + np + 1u;
             const uint64_t local = BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT;
             if (np < 32u && tail < count && wf_fs_room(eng) != 0u)
@@ -757,15 +806,19 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     if (!made_inline && (link & ~(uint32_t)WF_AMEMO_NORETURN) == 0u)
                     {
                         (void)wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis, link);
-                        if (BUSTER_UNLIKELY(target_bits != 0u))
+                        if (BUSTER_UNLIKELY(target_bits != 0u || target_idx != 0u))
                         {
-                            wf_note_fn_target_cold(eng, id, target_bits);
+                            wf_note_fn_target_cold(eng, id, target_bits, target_idx);
                         }
+#if BUSTER_WF_OPT
+                        wf_opt_note_attributes(eng, id, has_target ? BUSTER_WF_LINK_TARGET : 0u);
+#endif
                         next = end + 1u;
                     }
                 }
                 else if (end < count && kinds[end] == WF_TOK_RBRACE && kinds[tail] == WF_TOK_LBRACE && (f->bind[0] & local) == local &&
                          vis == STV_DEFAULT && np != 0u && (!(np == 1u && kinds[ps] == WF_TOK_KW_VOID) || f->kept[1] == 0u || f->code == 0u) &&
+                         wf_fs_takes_bodies(eng) &&
                          end + 1u - tail < 4096u && !eng->emitting_deferred && !(eng->lazy_static_fns && eng->qfn_count != 0u) &&
                          eng->inl_defs != NULL && eng->inl_def_count < eng->inl_def_cap &&
                          (eng->in_tile_lazy || wf_inl_store_fits(eng, end + 1u - tail)))
@@ -775,9 +828,9 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     const uint64_t bind1 = f->bind[1] | extra_link;
                     (void)wf_fs_store_inline(eng, tile, kinds, datas, id, f->ty, f->code, bind0, bind1, f->kept[1], ps, np, tail, end + 1u - tail,
                                              made_inline);
-                    if (BUSTER_UNLIKELY(target_bits != 0u))
+                    if (BUSTER_UNLIKELY(target_bits != 0u || target_idx != 0u))
                     {
-                        wf_note_fn_target_cold(eng, id, target_bits);
+                        wf_note_fn_target_cold(eng, id, target_bits, target_idx);
                     }
                     if (out_prefix != NULL && f->around_mask == 0u && name > p && name - p <= 32u)
                     {
@@ -795,6 +848,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                             .ty = f->ty,
                             .kept1 = f->kept[1],
                             .code = f->code,
+                            .target_idx = target_idx,
                             .plen = (uint8_t)plen,
                             .made_inline = made_inline ? 1u : 0u,
                             .target_bits = target_bits,
@@ -820,7 +874,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
     const bool in_tile = eng->in_tile_lazy;
     uint32_t p = *io_p;
     bool keep_going = true;
-    if (BUSTER_UNLIKELY(eng->lazy_static_fns && eng->qfn_count != 0u))
+    if (BUSTER_UNLIKELY((eng->lazy_static_fns && eng->qfn_count != 0u) || !wf_fs_takes_bodies(eng)))
     {
         keep_going = false;
     }
@@ -851,7 +905,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                 {
                     const uint32_t id = datas[p + plen];
                     const uint32_t ps = p + plen + 2u;
-                    const uint32_t np = wf_fs_param_tokens(tile, kinds, ps);
+                    const uint32_t np = wf_fs_param_tokens(eng, tile, kinds, ps);
                     const uint32_t tail = ps + np + 1u;
                     if (BUSTER_LIKELY(id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u && np < 32u &&
                                       kinds[tail] == WF_TOK_LBRACE && room != 0u && eng->inl_def_count < eng->inl_def_cap))
@@ -865,9 +919,9 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                         {
                             room -= wf_fs_store_inline(eng, tile, kinds, datas, id, c->ty, c->code, c->bind[0], c->bind[1], c->kept1, ps, np, tail,
                                                        body, c->made_inline != 0u);
-                            if (BUSTER_UNLIKELY(c->target_bits != 0u))
+                            if (BUSTER_UNLIKELY(c->target_bits != 0u || c->target_idx != 0u))
                             {
-                                wf_note_fn_target_cold(eng, id, c->target_bits);
+                                wf_note_fn_target_cold(eng, id, c->target_bits, c->target_idx);
                             }
                             p = end + 1u;
                             hit = true;
@@ -896,6 +950,235 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
     }
     *io_p = p;
     return keep_going;
+}
+
+// Binds the function id, whose phrase f ends at the parameters at ps, and queues its body, as wf_lower_tile does. Returns the token behind the
+// body, or 0 with nothing done for a definition that needs more than that: one with a list that isn't all plain items, an inline one, or in a unit
+// with overloaded functions one whose name may have others.
+BUSTER_WF_WARM_FE
+static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, uint32_t ps, uint32_t count)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t len = wf_fs_param_tokens(eng, tile, kinds, ps);
+    const uint32_t body = ps + len + 1u;
+    const WfBind before = eng->binds[id];
+    const bool known = wf_bind_sym_kind(before) == WF_SYM_FUNC;
+    const uint32_t po = eng->qfn_pused;
+    uint32_t next = 0u;
+    if (BUSTER_LIKELY((len - 1u < 31u) & (before == 0u || (known && !eng->has_overloads))) && kinds[body] == WF_TOK_LBRACE && !wf_bind_fn_is_static_inline(before) &&
+        eng->qfn_count < eng->qfn_cap && po + BUSTER_WF_MAX_PARAMS <= eng->qfn_param_cap)
+    {
+        WfItems items;
+        items.count = 0u;
+        items.next = len + 1u;
+        if (BUSTER_LIKELY(len != 1u || kinds[ps] != WF_TOK_KW_VOID))
+        {
+            wf_items_read(eng, kinds + ps, tile->data + ps, len, true, WF_TOK_COMMA, BUSTER_WF_NO_STOP, &items);
+            wf_check_items(eng, ps, body, WF_DECL_MODE_PROTOTYPE_PARAM, &items);
+        }
+        if (BUSTER_LIKELY(items.next == len + 1u))
+        {
+            const bool special = wf_result_is_special(eng, f->ty);
+            WfFnParamRes list = {
+                .dst_pids = eng->qfn_pids + po,
+                .dst_ptys = eng->qfn_ptys + po,
+                .has_special = special,
+                .record_sig = special,
+            };
+            wf_params_take(eng, &items, &list);
+            wf_check_item_names(eng, &items);
+            const uint32_t n = list.nparams;
+            list.has_special = list.has_special || n > 6u;
+            wf_declare_ty_extra(eng, id, f->code);
+            uint32_t is_static = (f->bind[0] & BUSTER_WF_FUNC_STATIC_BIT) != 0u ? 1u : 0u;
+            WfFnAgain again = WF_FN_OWN;
+            uint32_t at = po;
+            if (known)
+            {
+                again = wf_declare_fn_by_tokens(eng, id, f->ty, ps - 1u, is_static);
+                is_static |= wf_bind_fn_is_static(eng->binds[id]) ? 1u : 0u;
+                if (BUSTER_UNLIKELY(again == WF_FN_LATER))
+                {
+                    again = wf_declare_read_fn_cold(eng, id, f->ty, is_static, false, &list);
+                }
+                if (BUSTER_UNLIKELY(wf_queue_goes_first(eng, id, f->ty, false)))
+                {
+                    wf_flush_queued_fns(eng);
+                    at = 0u;
+                }
+            }
+            const WfBind prev = eng->binds[id];
+            const uint64_t linkage = (known ? prev & BUSTER_WF_FUNC_LINKAGE_MASK : 0u) | (is_static != 0u ? BUSTER_WF_FUNC_STATIC_BIT : BUSTER_WF_FUNC_EXTDEF_BIT);
+            wf_set_fn_proto_idx(eng, id, 0u);
+            if (BUSTER_UNLIKELY(again == WF_FN_KEPT))
+            {
+                wf_set_bind_inline(eng, id, prev | linkage);
+            }
+            else
+            {
+                wf_bind_fn_proto_params_cold(eng, id, f->ty, &list, linkage);
+            }
+            if (BUSTER_UNLIKELY((n == 0u) & !known) && wf_bind_fn_sig(eng->binds[id]) != 0u)
+            {
+                wf_keep_no_params_cold(eng, id);
+            }
+            const uint32_t end = wf_next_close_top(tile, body + 1u, count);
+            if (BUSTER_UNLIKELY(eng->param_align_count != 0u))
+            {
+                wf_record_param_aligns_cold(eng, id, NULL, 0u); // those of an earlier definition
+            }
+            eng->fn_defined_again = eng->fn_defined_again || (known && wf_may_be_kept_back(eng, prev));
+            if (BUSTER_UNLIKELY(at != po))
+            {
+                // The queue is empty now, and its lists start again.
+                memmove(eng->qfn_pids, list.dst_pids, (size_t)n * sizeof(uint32_t));
+                memmove(eng->qfn_ptys, list.dst_ptys, (size_t)n * sizeof(uint32_t));
+            }
+            eng->qfn_pused = at + n;
+            eng->qfn[eng->qfn_count] = (WfFnJob){
+                .name_id = id,
+                .ret_ty = f->ty,
+                .fn_flags = (n << 2) | (list.has_special ? 2u : 0u) | is_static,
+                .body_start = body,
+                .body_end = end,
+                .p_off = at,
+                .nparams = (uint8_t)n,
+                .tags_known = wf_tags_known(eng),
+                .protos_known = wf_protos_known(eng),
+            };
+            eng->qfn_count += 1u;
+            next = end < count ? end + 1u : count;
+        }
+    }
+    return next;
+}
+
+// Keeps the body of a struct or union from its `{` at open to its `}` at close, to be read when something asks for a member or the size, as
+// wf_parse_struct_spec_cold does. Returns the first kept token's place, or UINT32_MAX for a body that has to be read where it stands: one that
+// defines a tag, has an enumerator or a pragma, one that asks for a type, which a later declaration can complete (#6490), or one that there is no room
+// for. The tags that it only mentions are declared here (C17 6.7.2.3p8).
+static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngine* eng, uint32_t open, uint32_t close)
+{
+    const uint8_t* const kinds = eng->tile->kind + open + 1u;
+    const uint32_t* const datas = eng->tile->data + open + 1u;
+    const uint32_t len = close - open;
+    const uint32_t used = eng->lazy_tok_used;
+    const bool in_tile = eng->in_tile_lazy;
+    uint32_t result = UINT32_MAX;
+    if (in_tile || used + len + 64u <= eng->lazy_tok_cap)
+    {
+        uint64_t odd = 0u;
+        uint64_t behind_struct = 0u;
+        uint32_t i = 0u;
+        do
+        {
+            const uint64_t in = _bzhi_u64(~UINT64_C(0), len - i < 64u ? len - i : 64u);
+            const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
+            const uint64_t records = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_STRUCT)) |
+                                     (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_UNION));
+            // A `{` behind anything but the keyword belongs to a tag of its own.
+            const uint64_t opening = (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_LBRACE)) & ~((records << 1) | behind_struct);
+            const uint64_t mentioned = in & records;
+            behind_struct = records >> 63;
+            odd |= in & (opening | (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_ENUM)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_STR)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_GENERIC)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_TYPEOF)));
+            if (mentioned != 0u && odd == 0u)
+            {
+                odd = wf_declare_waiting_tags_cold(eng, open + 1u + i, mentioned, eng->tile->paren_depth[open]) ? 0u : 1u;
+            }
+            if (!in_tile)
+            {
+                // They stay unless the body is odd: nothing counts them before that is known.
+                _mm512_storeu_si512((void*)(eng->lazy_tok_k + used + i), k);
+                for (uint32_t j = 0u; j < 64u; j += 16u)
+                {
+                    _mm512_storeu_si512((void*)(eng->lazy_tok_d + used + i + j), _mm512_loadu_si512((const void*)(datas + i + j)));
+                }
+            }
+            i += 64u;
+        }
+        while (i < len);
+        if (odd == 0u)
+        {
+            result = in_tile ? (open + 1u) | BUSTER_WF_LAZY_IN_TILE_BIT : used;
+            eng->lazy_tok_used = used + (in_tile ? 0u : len);
+            eng->has_in_tile_lazy = eng->has_in_tile_lazy || in_tile;
+        }
+    }
+    return result;
+}
+
+// Declares the struct or union at p, if that is `struct T;`, `struct T { ... };`, `typedef struct T N;` or `typedef struct T { ... } N;` with or
+// without the tag, for a tag without members so far and a new name. Returns the token behind it, or 0 with nothing done, as for a body in the unit's
+// own file, which is read where it stands (#6494).
+BUSTER_WF_WARM_FE
+static uint32_t wf_fs_record(WfEngine* eng, uint32_t p, uint32_t count)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t* const datas = tile->data;
+    const bool is_typedef = kinds[p] == WF_TOK_KW_TYPEDEF;
+    const uint32_t keyword = p + (is_typedef ? 1u : 0u);
+    const bool tagged = kinds[keyword + 1u] == WF_TOK_IDENT;
+    const uint32_t tag = tagged ? datas[keyword + 1u] : 0u;
+    const uint32_t at = keyword + 1u + (tagged ? 1u : 0u);
+    const bool has_body = kinds[at] == WF_TOK_LBRACE;
+    const uint32_t close = has_body ? wf_next_close_top(tile, at + 1u, count) : at;
+    // What stands behind the type: a new name if it is a typedef, and `;`.
+    const uint32_t behind = close + (has_body ? 1u : 0u);
+    const uint32_t end = behind + (is_typedef ? 1u : 0u);
+    const uint32_t name = is_typedef && behind < count && kinds[behind] == WF_TOK_IDENT ? datas[behind] : 0u;
+    const bool is_union = kinds[keyword] == WF_TOK_KW_UNION;
+    // A tag that means another kind of type is an error, which wf_lower_tile has to find.
+    const uint32_t value = tagged ? eng->tag_struct_id[tag] : 0u;
+    const uint32_t known = wf_tag_record_sid(value, is_union);
+    uint32_t next = 0u;
+    if (BUSTER_LIKELY(end < count && kinds[end] == WF_TOK_SEMI && (name != 0u) == is_typedef && eng->binds[name] == 0u && eng->ident_ty_extra[name] == 0u &&
+                      (tagged || (has_body && is_typedef)) && (value == 0u) == (known == 0u) &&
+                      !(has_body && ((known != 0u && (eng->structs[known].complete != 0u || wf_si_is_lazy(&eng->structs[known]))) || wf_is_own_text_cold(eng, at)))))
+    {
+        // The type's own tag first, which its body may mention. It is declared as well if the body has to be read where it stands.
+        uint32_t sid = known;
+        if (tagged && known == 0u)
+        {
+            sid = wf_new_struct_sid(eng);
+            wf_set_tag_struct_id(eng, tag, wf_tag_pack_record(sid, is_union));
+        }
+        const uint32_t kept = has_body ? wf_fs_keep_members(eng, at, close) : 0u;
+        if (BUSTER_LIKELY(kept != UINT32_MAX))
+        {
+            if (has_body && tagged)
+            {
+                (void)wf_defines_first(eng, keyword);
+            }
+            sid = tagged ? sid : wf_new_struct_sid(eng);
+            if (has_body && sid != 0u)
+            {
+                eng->lazy_structs[sid] = (WfLazyStruct){
+                    .tok_off = kept,
+                    .tok_len = close - at,
+                    .pragma_pack = eng->pragma_pack,
+                    .is_union = is_union,
+                };
+                eng->structs[sid].lazy_flags |= BUSTER_WF_STRUCT_LAZY;
+#if BUSTER_WF_OPT
+                wf_opt_struct_completes(eng, sid, tag);
+#endif
+            }
+            if (is_typedef)
+            {
+                wf_check_waiting_protos(eng);
+                wf_fs_bind_new(eng, name, wf_bind_sym(WF_SYM_TYPEDEF, BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT)), 0u, STV_DEFAULT);
+            }
+            next = end + 1u;
+        }
+    }
+    return next;
 }
 
 // Binds the declarations from p on that this file reads, each the first of its name, up to limit. Returns the first
@@ -930,19 +1213,19 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
             vis = m->vis;
             b = p + m->len;
         }
+        const __m128i k = _mm_loadu_si128((const __m128i*)(const void*)(kinds + b));
+        const uint32_t lp = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_LPAREN));
+        const uint32_t names = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT));
         if (BUSTER_LIKELY(ends != 0u && kinds[end] == WF_TOK_SEMI && room != 0u))
         {
             // The first `(`, or the `;` that ends a typedef.
-            const __m128i k = _mm_loadu_si128((const __m128i*)(const void*)(kinds + b));
-            const uint32_t lp = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_LPAREN));
             const uint64_t stops = (uint64_t)(lp & 0xffu) | (UINT64_C(1) << ((end - b) & 63u));
-            const uint32_t names = (uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_IDENT));
             const uint32_t open = (uint32_t)_tzcnt_u64(stops);
             if (BUSTER_LIKELY(open < 8u && names != 0u))
             {
                 const uint64_t key = (uint64_t)_mm_cvtsi128_si64(k);
                 const uint32_t first = datas[b + (uint32_t)_tzcnt_u32(names)];
-                const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64(key, 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first]);
+                const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64(key, 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first], true);
                 const uint32_t at = b + open;
                 uint32_t around;
                 memcpy(&around, kinds + at, sizeof(around));
@@ -953,7 +1236,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                     {
                         // A function's parameters and the lists behind them.
                         const uint32_t ps = at + f->params_at;
-                        const uint32_t close = wf_fs_param_tokens(tile, kinds, ps);
+                        const uint32_t close = wf_fs_param_tokens(eng, tile, kinds, ps);
                         const uint32_t tail = ps + close + 1u;
                         const uint32_t tail_len = end - tail;
                         // `noreturn` in a list behind it goes the longer way, too.
@@ -966,11 +1249,37 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                     }
                     else if (BUSTER_LIKELY(eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u))
                     {
+                        wf_check_waiting_protos(eng);
                         wf_fs_bind_new(eng, id, f->bind[0], f->code, 0u);
                         next = end + 1u;
                     }
                 }
             }
+        }
+        else if ((lp & 0xffu) != 0u && names != 0u && b == p && vis == STV_DEFAULT)
+        {
+            // A definition has the same phrase as the prototype. A function's name is no type: the phrase is read as if it were new.
+            const uint32_t open = (uint32_t)_tzcnt_u32(lp);
+            const uint32_t named = datas[p + (uint32_t)_tzcnt_u32(names)];
+            const uint32_t first = wf_bind_sym_kind(eng->binds[named]) == WF_SYM_FUNC ? 0u : named;
+            // The few definitions of a small file aren't worth the code that learns a phrase: they use those of the prototypes before them.
+            const WfPhraseMemo* const f = wf_fs_phrase(eng, _bzhi_u64((uint64_t)_mm_cvtsi128_si64(k), 8u * open + 8u), eng->binds[first], eng->ident_ty_extra[first],
+                                                       count >= BUSTER_WF_LEARNS_DEFINITIONS);
+            uint32_t around;
+            memcpy(&around, kinds + p + open, sizeof(around));
+            // What `inline` makes of a definition depends on the declarations before it: it may have no external definition, or wait for a use.
+            const uint32_t inlines = _bzhi_u32((uint32_t)_mm_cmpeq_epi8_mask(k, _mm_set1_epi8((char)WF_TOK_KW_INLINE)), open);
+            if (((around ^ f->around) & f->around_mask) == 0u && f->use == WF_PHRASE_FUNCTION && inlines == 0u && wf_fs_takes_bodies(eng) &&
+                (f->bind[0] & BUSTER_WF_FUNC_NORETURN_BIT) == 0u)
+            {
+                next = wf_fs_define(eng, f, datas[p + open + f->name_at], p + open + f->params_at, count);
+            }
+        }
+        const uint8_t record = kinds[p + (kinds[p] == WF_TOK_KW_TYPEDEF ? 1u : 0u)];
+        if (next == 0u && (record == WF_TOK_KW_STRUCT || record == WF_TOK_KW_UNION))
+        {
+            next = wf_fs_record(eng, p, count);
+            room = wf_fs_room(eng);
         }
         if (BUSTER_UNLIKELY(next == 0u))
         {
