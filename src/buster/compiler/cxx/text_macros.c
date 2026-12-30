@@ -132,7 +132,7 @@ static void cxx_seed_queries(WfEngine* eng)
 
 static inline bool cxx_is_query(const WfEngine* eng, uint32_t id)
 {
-    return id - eng->cxx.first_query < BUSTER_CXX_QUERIES;
+    return eng->cxx.first_query != 0u && id - eng->cxx.first_query < BUSTER_CXX_QUERIES;
 }
 
 // Whether any of C++'s words is a macro, by the engine's bits of the identifiers that are.
@@ -238,6 +238,7 @@ static void cxx_push_command_text(WfEngine* eng)
     {
         (void)cxx_write_command_text(eng, eng->src_arena + start);
         memset(eng->src_arena + start + length, 0, BUSTER_WF_SRC_PAD);
+        wf_normalize_lone_cr(eng, eng->src_arena + start, length, false);
         cxx_normalise(eng, &start, &length);
     }
     if (!eng->failed)
@@ -258,8 +259,10 @@ static void cxx_push_command_text(WfEngine* eng)
         frame->virt_file_len = (uint32_t)sizeof(name) - 1u;
         frame->if_depth_base = eng->pp_if_depth;
         frame->hdr_idx = -1;
+        frame->cr_end = BUSTER_WF_CR_DONE;
         eng->cur_src_start = start;
         eng->cur_src_end = start + length;
+        eng->cur_cr_end = BUSTER_WF_CR_DONE;
         eng->lex_pos = start;
     }
 }
@@ -442,7 +445,6 @@ static bool cxx_if_line_value(WfEngine* eng, const WfPpTok* toks, uint32_t n, in
 {
     WfIfx x;
     x.eng = eng;
-    x.line = eng->src;
     x.nhide = 0u;
     x.pbuf_used = 0u;
     x.pool_used = 0u;

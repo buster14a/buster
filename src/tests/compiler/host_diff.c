@@ -641,7 +641,9 @@ static bool wf_hd_run_o0_and_o2(WfHdCfg* cfg)
         char label[256];
         snprintf(src, sizeof(src), "%s/src/samples/compiler/opt/exec/%s", cfg->repo_dir, wf_hd_opt_exec_units[i]);
         snprintf(label, sizeof(label), "-O0 opt/exec/%s", wf_hd_opt_exec_units[i]);
-        ok = wf_hd_compare_cc_unit(cfg, label, src, NULL, 0u, false);
+        // Its main calls AVX intrinsics, which clang and gcc refuse without AVX, too (#6252).
+        static const char* const avx[1] = { "-march=x86-64-v3" };
+        ok = wf_hd_compare_cc_unit(cfg, label, src, avx, strcmp(wf_hd_opt_exec_units[i], "wide_local.c") == 0 ? 1u : 0u, false);
         cfg->opt_exec_o0 += ok ? 1u : 0u;
         if (ok && i == 0u)
         {

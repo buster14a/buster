@@ -157,7 +157,7 @@
 // places the prioritized array atoms and copies the ABI note with the C runtime, opens the output for every lane, and
 // writes the build ID and closes it. The output is byte-identical for every lane count.
 //
-// main.c includes this file after lane.c and link.c, and its String8. executable_write takes
+// main.c includes this file after the base and link.c, and its String8. executable_write takes
 // BUSTER_LINKER_ENTRY rather than static: main.c's units emit it in DYNAMIC alone. This file keeps the shared API,
 // hash, unwind reader and debug helpers; linker/write_impl.c keeps the writer's private implementation. DYNAMIC and
 // the EXECUTABLE test owner include those bodies, as do standalone consumers and main.c's complete driver.
@@ -193,7 +193,6 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
-#include <sys/statvfs.h>
 #include <sys/random.h>
 #include <sys/uio.h>
 
@@ -321,26 +320,33 @@ typedef enum ExecutableSection
     EXECUTABLE_SECTION_RELR_DYN,
     EXECUTABLE_SECTION_RELA_IPLT,
     EXECUTABLE_SECTION_RODATA,
+    EXECUTABLE_SECTION_RODATA_NAMED,
     EXECUTABLE_SECTION_EH_FRAME_HDR,
     EXECUTABLE_SECTION_EH_FRAME,
     EXECUTABLE_SECTION_BEFORE_TEXT,
     EXECUTABLE_SECTION_TEXT,
+    EXECUTABLE_SECTION_TEXT_NAMED,
     EXECUTABLE_SECTION_AFTER_TEXT,
     EXECUTABLE_SECTION_INIT,
     EXECUTABLE_SECTION_FINI,
     EXECUTABLE_SECTION_PLT_GOT,
     EXECUTABLE_SECTION_TDATA,
+    EXECUTABLE_SECTION_TDATA_NAMED,
     EXECUTABLE_SECTION_TBSS,
+    EXECUTABLE_SECTION_TBSS_NAMED,
     EXECUTABLE_SECTION_PREINIT_ARRAY,
     EXECUTABLE_SECTION_INIT_ARRAY,
     EXECUTABLE_SECTION_FINI_ARRAY,
     EXECUTABLE_SECTION_DATA_RELRO,
+    EXECUTABLE_SECTION_DATA_RELRO_NAMED,
     EXECUTABLE_SECTION_DYNAMIC,
     EXECUTABLE_SECTION_GOT,
     EXECUTABLE_SECTION_BEFORE_DATA,
     EXECUTABLE_SECTION_DATA,
+    EXECUTABLE_SECTION_DATA_NAMED,
     EXECUTABLE_SECTION_AFTER_DATA,
     EXECUTABLE_SECTION_BSS,
+    EXECUTABLE_SECTION_BSS_NAMED,
     EXECUTABLE_SECTION_AFTER_BSS,
     EXECUTABLE_SECTION_DEBUG_INFO,
     EXECUTABLE_SECTION_DEBUG_ABBREV,
@@ -611,6 +617,17 @@ typedef enum ExecutableCause
     EXECUTABLE_CAUSE_UNSUPPORTED_STRING_TABLE,
     EXECUTABLE_CAUSE_UNSUPPORTED_BOUND,
     EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS,
+    EXECUTABLE_CAUSE_UNSUPPORTED_EMIT_RELOCS_FILL,
+    EXECUTABLE_CAUSE_UNSUPPORTED_GOT,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_NEEDED,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_COPY,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_IFUNC,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_TLS,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_PHDRS,
+    EXECUTABLE_CAUSE_UNSUPPORTED_SCRIPT_DYNAMIC,
+    EXECUTABLE_CAUSE_SCRIPT_ASSERT,
+    EXECUTABLE_CAUSE_SCRIPT_ORPHAN,
+    EXECUTABLE_CAUSE_SCRIPT_SECTION,
     // EXECUTABLE_ERROR_RELOCATION: a text relocation, a 32-bit absolute value that needs a load address, an
     // unrelocatable use of a dynamic symbol, address 0, an absolute symbol, or a shared library's rule.
     EXECUTABLE_CAUSE_RELOCATION_TEXT,
@@ -763,9 +780,15 @@ struct ExecutableDynamic
     bool bind_now;
     // Whether `-z origin` was given: DF_ORIGIN in DT_FLAGS and DF_1_ORIGIN in DT_FLAGS_1 (#5034).
     bool origin;
-    // -Bsymbolic's mode (#5033, #5171): 0 none, 1 functions, 2 non-weak functions, 3 all defined symbols bind
-    // locally in the writer; the full form also names it with DT_SYMBOLIC and DF_SYMBOLIC.
+    // -Bsymbolic's mode (#5033, #5171) and --dynamic-list (#6639): 0 none, 1 functions, 2 non-weak functions,
+    // 3 every defined symbol (also sets DT_SYMBOLIC and DF_SYMBOLIC), 4 every defined symbol except those
+    // marked in `dynamic_list_bits` (without DT_SYMBOLIC or DF_SYMBOLIC). With modes 1..2 and non-null
+    // `dynamic_list_bits`, marked symbols remain preemptible.
     uint32_t symbolic;
+    // Optional per-symbol bitset of `dynamic_list_words` words (indexed by SymbolId) marking symbols that
+    // remain preemptible in a shared library under --dynamic-list or -Bsymbolic* with --export-dynamic-symbol.
+    const uint64_t* dynamic_list_bits;
+    uint64_t dynamic_list_words;
     // Extra DT_FLAGS_1 bits from -z nodelete and kin (#5034), ORed with the PIE/NOW bits the writer owns.
     uint32_t flags_1;
 };
@@ -843,7 +866,7 @@ struct ExecutableOptions
     uint32_t orphan_handling;
     // -z norelro (#5034): no PT_GNU_RELRO segment (the loader leaves the RELRO span writable).
     bool no_relro;
-    // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a refusal.
+    // -z notext: ABS64 fixups in sections that aren't written take dynamic relocations (DT_TEXTREL) instead of a refusal.
     bool notext;
     // --no-eh-frame-hdr: no .eh_frame_hdr section (and no PT_GNU_EH_FRAME) however many FDEs there are.
     bool no_eh_frame_hdr;
@@ -852,11 +875,13 @@ struct ExecutableOptions
     // and not with emit_relocs: a scripted, a 32-bit or an --emit-relocs output keeps every CIE.
     bool pool_cies;
     // --build-id's style (#5044): 0 the writer's own 16-byte hash, 1 sha1 (20 bytes), 2 md5 (16), 3 uuid (16 random
-    // bytes), 4 build_id's build_id_length bytes exactly, BUSTER_EXECUTABLE_BUILD_ID_NONE no note (#5848). A scripted
-    // layout writes its own hash for every style but the last.
+    // bytes), 4 build_id's build_id_length bytes exactly, BUSTER_EXECUTABLE_BUILD_ID_NONE no note (#5848).
+    // `build_id_given` records whether --build-id (other than =none) was requested explicitly, which a scripted layout
+    // uses to decide whether a script-named .note.gnu.build-id without PHDRS emits a build-id note.
     uint32_t build_id_style;
     const uint8_t* build_id;
     uint32_t build_id_length;
+    bool build_id_given;
     // For a link whose atoms' bytes are borrowed from files mapped privately (link-foreign's): each chunk is copied into
     // a lane's buffer, patched there, hashed and written from it, so that the atoms' bytes are only read. Patched in
     // place, each page of a mapped file would be copied on its first write. An output written in order (a FIFO) is
@@ -969,6 +994,8 @@ struct ExecutableCapture
     uint32_t* got_slots;
     uint32_t* references;
     uint64_t* dynamic_bits;
+    uint64_t* dynamic_list_bits;
+    uint64_t dynamic_list_words;
     uint64_t* canonical_bits;
     uint64_t* relaxable_bits;
     // The symbols that have stubs, or null in an image without any.
@@ -991,7 +1018,7 @@ struct ExecutableResult
     ExecutablePhase phase;
     uint64_t value;
     uint64_t limit;
-    // For EXECUTABLE_ERROR_FILE: the call that failed, and its errno.
+    // For EXECUTABLE_ERROR_FILE: the call that failed, and its error.
     const char* call;
     int system_error;
     ExecutableWrite write;
@@ -1026,15 +1053,6 @@ BUSTER_LINKER_ENTRY BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const 
 #else
 BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #endif
-
-// The writer's clock, which its phases read (linker/write_impl.c) and its benchmark: a unit that has neither has no
-// call.
-static BUSTER_MAYBE_UNUSED uint64_t executable_now(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The chunk hash
@@ -2155,27 +2173,34 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RELR_DYN] = ".relr.dyn",
     [EXECUTABLE_SECTION_RELA_IPLT] = ".rela.iplt",
     [EXECUTABLE_SECTION_RODATA] = ".rodata",
+    [EXECUTABLE_SECTION_RODATA_NAMED] = "",
     [EXECUTABLE_SECTION_EH_FRAME_HDR] = ".eh_frame_hdr",
     [EXECUTABLE_SECTION_EH_FRAME] = ".eh_frame",
-    // Placeholders: no header names an insertion point, whose runs have their own (executable_section_is_point).
+    // Placeholders: no header names an insertion point or a named-run container, whose runs have their own.
     [EXECUTABLE_SECTION_BEFORE_TEXT] = "",
     [EXECUTABLE_SECTION_TEXT] = ".text",
+    [EXECUTABLE_SECTION_TEXT_NAMED] = "",
     [EXECUTABLE_SECTION_AFTER_TEXT] = "",
     [EXECUTABLE_SECTION_INIT] = ".init",
     [EXECUTABLE_SECTION_FINI] = ".fini",
     [EXECUTABLE_SECTION_PLT_GOT] = ".plt.got",
     [EXECUTABLE_SECTION_TDATA] = ".tdata",
+    [EXECUTABLE_SECTION_TDATA_NAMED] = "",
     [EXECUTABLE_SECTION_TBSS] = ".tbss",
+    [EXECUTABLE_SECTION_TBSS_NAMED] = "",
     [EXECUTABLE_SECTION_PREINIT_ARRAY] = ".preinit_array",
     [EXECUTABLE_SECTION_INIT_ARRAY] = ".init_array",
     [EXECUTABLE_SECTION_FINI_ARRAY] = ".fini_array",
     [EXECUTABLE_SECTION_DATA_RELRO] = ".data.rel.ro",
+    [EXECUTABLE_SECTION_DATA_RELRO_NAMED] = "",
     [EXECUTABLE_SECTION_DYNAMIC] = ".dynamic",
     [EXECUTABLE_SECTION_GOT] = ".got",
     [EXECUTABLE_SECTION_BEFORE_DATA] = "",
     [EXECUTABLE_SECTION_DATA] = ".data",
+    [EXECUTABLE_SECTION_DATA_NAMED] = "",
     [EXECUTABLE_SECTION_AFTER_DATA] = "",
     [EXECUTABLE_SECTION_BSS] = ".bss",
+    [EXECUTABLE_SECTION_BSS_NAMED] = "",
     [EXECUTABLE_SECTION_AFTER_BSS] = "",
     [EXECUTABLE_SECTION_DEBUG_INFO] = ".debug_info",
     [EXECUTABLE_SECTION_DEBUG_ABBREV] = ".debug_abbrev",
@@ -2233,11 +2258,9 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_RELA_DEBUG_GNU_PUBTYPES] = ".rela.debug_gnu_pubtypes",
 };
 
-// .shstrtab's bytes: room for every section's name with its NUL (the 94 names of executable_section_names with
-// --emit-relocs' slots, .iplt shorter than .plt.got which it replaces, which test-executable checks), and which
-// executable_lay_out refuses a layout past. A note section's name is its input section's, which the rest holds: a
-// link's notes are mostly of one or two alignments, whose names then have more than 300 bytes.
-#define BUSTER_EXECUTABLE_SHSTRTAB_BYTES 2048
+// .shstrtab's bytes: room for every fixed section's name, note sections', identifier-named runs' and
+// --emit-relocs' per-run .rela names with their NULs, which executable_lay_out refuses a layout past.
+#define BUSTER_EXECUTABLE_SHSTRTAB_BYTES 8192
 
 // .eh_frame_hdr's first 12 bytes: version 1; the encodings of .eh_frame's address (pc-relative sdata4), of the count
 // (udata4) and of the table's entries (datarel sdata4: from the header's start); .eh_frame's address and the count.
@@ -2247,7 +2270,7 @@ static const char* const executable_section_names[EXECUTABLE_SECTION_COUNT] = {
 #define BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 0x1c
 #define BUSTER_EXECUTABLE_EH_PE_UDATA4 0x03
 #define BUSTER_EXECUTABLE_EH_PE_DATAREL_SDATA4 0x3b
-// The CIEs an atom's walk keeps, among which its FDEs' must be.
+// The CIEs an atom's walk keeps in its vector register (and the most an atom pools); further CIEs spill to the overflow index.
 #define BUSTER_EXECUTABLE_EH_FRAME_CIES 8
 // An FDE's distance back to its CIE, between its length and its pc_begin.
 #define BUSTER_EXECUTABLE_CIE_POINTER_BYTES 4
@@ -2337,7 +2360,7 @@ static uint32_t executable_cie_fde_width(const uint8_t* bytes, uint64_t cie, uin
     return valid && encoded && position <= data_end ? width : 0;
 }
 
-static bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
+static BUSTER_MAYBE_UNUSED bool executable_cie_indexable(const uint8_t* bytes, uint64_t cie, uint32_t length)
 {
     return executable_cie_fde_width(bytes, cie, length) != 0;
 }

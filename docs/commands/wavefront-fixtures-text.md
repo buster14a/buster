@@ -38,6 +38,31 @@ Part of [the wavefront guide](wavefront.md).
 - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
   round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
   lines hung the driver at 17 of those targets before #5312's fix (below).
+- `pp_grow.c` has 24 macros of 58 new names each, so that the first use of one of them fills the table of names while the
+  loop that replaces macros reads it.
+- `pp_late.c`: macros that are named for the first time by a condition, a text, an argument, `##`, `#`, `push_macro` or their own text, after they were defined again, removed or
+  pushed, and names of all lengths. The unit is compiled alone, so its `#define`s wait for their names ([preprocessor](wavefront-preprocessor.md)).
+- `pp_made_names.c`: names that `##` makes in a macro's text before the macro is used, which become a macro's later, and a chain of `##` in whose middle a macro's name is made.
+- `pp_open_call.c`: a macro's text opens a call that the tokens behind the macro's use close (`#define F G(` and `F 1)`), with nested
+  parentheses, several arguments, `#`, `##` and `__COUNTER__`, and with a call of what the first one leaves. Every tile target from 16 to 80
+  must give the same object, since the call's end can lie in a later tile.
+- `pp_order.c` checks what a macro call reads of its arguments, and when: a `__LINE__` in an argument, behind an alias or where its macro
+  is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
+  a macro that a call's own text names where its plan was made outside of that call, and macros that are the name of another one, used for the
+  first time and again.
+- `pp_replaced.c`: the name at the end of a pasted argument that came out of its own macro, which nothing replaces again, and `__LINE__` through an
+  argument's macro in front of an `#if` that asks for its own line first.
+- `pp_called_results.c`: which names are replaced where a macro's result is called: a callee's own name behind a `##`, a `(` that another macro leaves, what left nothing in between, and empty
+  arguments.
+- `pp_cut_call.c`: a directive inside a call that a macro's text opens, with the macro's own name in it.
+- `pp_nested_change.c`: the same uses again and again while names two, three and four levels below them get a definition, another one, and none, by
+  `push_macro` too, with a definition in between that none of them needs. A text that is kept past such a change gives other values.
+- `pp_moved_ends.c`: macros that become a `)`, a `(` or a `,` in or behind a call that is only made of what another one left.
+- `pp_unused_counter.c`: a `__COUNTER__` in an argument that the text doesn't use.
+- `pp_waiting_operand.c`, `pp_empty_operand.c`: what a `##` takes from an argument that has a call or a made name left in it, and a hidden name beside an empty one. `pp_hidden_time.c`: how long
+  a macro is hidden that an argument has used ([#6635](https://github.com/buster14a/buster/issues/6635)).
+- `pp_read_again.c`: macros whose text becomes one that calls another macro: the name comes from an argument, from the number of the arguments or from a `##`, and may be hidden there;
+  and long object-like macros in a macro's text.
 - `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
   at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
   nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before
@@ -54,6 +79,12 @@ Part of [the wavefront guide](wavefront.md).
   ([#6207](https://github.com/buster14a/buster/issues/6207)) a pasted name that one macro hands to another, a row for each place it can
   have, and the other calls that a plan could write out wrongly. Each of these rows was wrong before, but for the ones with a name that
   is no macro, which are there to stay in the plan.
+- `va_comma_raw.c` ([#6980](https://github.com/buster14a/buster/issues/6980)): GNU `, ## __VA_ARGS__` and named
+  `, ## args` raw substitution and rescan hide sets (`f(x, f(y))`, `g(z, g(1, 2))`, mutual recursion), omitted vs
+  explicitly empty vs expands-to-empty arguments, zero/one/two/15/16 fixed parameters, 15/17/65-token variable
+  arguments, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA` logging plans, `__COUNTER__`
+  rollback, keyword macros, call-forming tail hazards, `#if`, and header re-inclusion (`va_comma_raw.h`), verified
+  against clang at every tile target from 16 to 80, under `-std=c17`, and across batch header replay (`batch/va_comma`).
 - `counter_if.c`: `__COUNTER__` read by `#if` and `#elif`
   ([#5317](https://github.com/buster14a/buster/issues/5317)), directly and through object-like and
   function-like macros, with text uses before, between and after; `#elif` after a false `#if`, in skipped
@@ -121,7 +152,7 @@ Part of [the wavefront guide](wavefront.md).
   ([#6207](https://github.com/buster14a/buster/issues/6207)): it has to be this unit's first one.
 - `pragma_in_body.c` ([#6124](https://github.com/buster14a/buster/issues/6124)): `#pragma STDC` and `#pragma pack` inside
   functions, one of them in a body that the optimizer leaves to `-O0`'s code, and the declarations after such functions
-  ([#6139](https://github.com/buster14a/buster/issues/6139)). `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
+  ([#6139](https://github.com/buster14a/buster/issues/6139)), and pragmas in a statement expression, in front of its value too. `unity.c` has them in functions that a unity unit keeps back. See [the language guide](wavefront-language.md#pragmas-in-a-captured-body).
 - `stringize_escape.c` ([#5917](https://github.com/buster14a/buster/issues/5917)): backslashes outside of literals in the operand of
   `#`. Each stays alone (C17 6.10.3.2p2), so `#` of `\n` is a newline and of `\u00e9` an é; both were spelled with two.
   clang and gcc drop one that would take the closing quote.
@@ -190,13 +221,15 @@ Part of [the wavefront guide](wavefront.md).
 - `dollar_names.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): names with a `$` as macros, parameters, objects
   and guards, in every directive that has a name, from one byte to more than 64, at every tile target from 16 to 80.
 - `condition_groups.c` ([#5916](https://github.com/buster14a/buster/issues/5916)): the group that a `#if` takes with a macro call
-  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens.
+  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens. Also `!`, `~` and `-` in front
+  of a comparison or a sum, and names of directives in a skipped group that begin like `#else` and go on for 34 to 38 letters (#4961),
+  and operators of every level, `?:` inside of groups, characters, queries behind a macro, comments and lines of more than 512 bytes.
 - `operand_blanks.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): tokens that touch, spelled by `#`: digraphs, numbers
   that start with a dot, dots, operators longer than any token, and the blanks of expansions that leave nothing, with case ranges
   and operators without blanks as code, at every tile target from 16 to 80.
 - `splice_comment.c` ([#5968](https://github.com/buster14a/buster/issues/5968),
   [#5969](https://github.com/buster14a/buster/issues/5969), [#5970](https://github.com/buster14a/buster/issues/5970)): splices in
-  comment ends and openers, before a `#define`'s name and in pragmas, also as CRLF, both at every tile target from 16 to
+  comment ends and openers, before a `#define`'s name and in pragmas, and comments that go on over a `#define`'s line behind a `//` in a string, also as CRLF, both at every tile target from 16 to
   80. The suite's sweep puts each behind 0 to 139 bytes, over the edges of a 64-byte block.
 - `splice_digraph.c` ([#5937](https://github.com/buster14a/buster/issues/5937)): splices in digraphs, as brackets, as a directive's
   `#` in active and skipped groups, and in macro bodies and `#` operands.
@@ -275,7 +308,7 @@ Part of [the wavefront guide](wavefront.md).
   - **The limits,** both refused by name: a name has at most 65,535 characters, since its length has 16 bits, and a string
     that `#` makes has to fit in the source arena.
   - **`wf_vl_long_names`** writes units with names of 65,535 characters in the source and in a header that each includes
-    twice. Alone, in a batch, in reverse and without the preamble pool they give the same objects, which link with clang's
+    twice. Alone, in a batch, in reverse and with `--no-demand` they give the same objects, which link with clang's
     harness.
   - **C++:** `src/samples/compiler/cxx/text-long.cpp` has raw strings and prefixes of those lengths.
 - `str_lit.c` ([#5448](https://github.com/buster14a/buster/issues/5448)): `#` on a literal the engine keeps in its
@@ -295,7 +328,8 @@ Part of [the wavefront guide](wavefront.md).
 - `directive_name.c` ([#6340](https://github.com/buster14a/buster/issues/6340)): the valid neighbours of the `directive
   name` refusal rows ([rules](wavefront-preprocessor.md#names-in-directives-6340)): null directives, blanks, comments and
   splices around macro names, each form of a parameter list, a list that ends at byte 63, 64 and 65 of the line's load,
-  line markers, and names that are none in a skipped group.
+  line markers, and names that are none in a skipped group. `directive_lone_hash.h` is a file of one byte, `#`: the
+  fuzzer, which starts from every fixture, found a read of the byte in front of such a file.
 - `directive_text.c` ([#6240](https://github.com/buster14a/buster/issues/6240)): strings in `#line N "file"`, in
   `#include` through a macro, and in `#if` and `#elif` lines with a splice. Their text is copied to a buffer before it
   is lexed, and a string's scan loads 64 bytes at a time, so 64 zero bytes follow the copy. The `msan` gate compiles
