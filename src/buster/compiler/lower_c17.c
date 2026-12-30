@@ -5363,6 +5363,21 @@ static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
     bool more = true;
     while (more && !result)
     {
+        // Unwrap deep-pointer (>7 levels) stand-in structs so VM targets are still reached (#7013).
+        uint32_t prev_sid = eng->struct_count + 1u;
+        while (BUSTER_UNLIKELY(eng->stand_in_count != 0u) && (t & BUSTER_WF_TY_STRUCT) != 0u)
+        {
+            const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (sid != 0u && sid < prev_sid && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_STANDS_IN) == BUSTER_WF_STRUCT_IS_POINTER)
+            {
+                prev_sid = sid;
+                t = eng->structs[sid].vec_elem_ty;
+            }
+            else
+            {
+                break;
+            }
+        }
         // What a pointer to an atomic pointer points to counts, too.
         const uint32_t last = (t & ~BUSTER_WF_TY_PTR_MASK) | (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
         t = (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_is_atomic_pointer(last) ? wf_ty_unatomic(eng, last) : t;

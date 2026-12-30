@@ -9050,9 +9050,10 @@ static uint64_t wf_parse_spelled_type_warm(WfEngine* eng, uint32_t q, uint32_t e
             const uint32_t tid = datas[q];
             const WfBind tb = eng->binds[tid];
             const uint32_t tty = wf_val_type(tb);
-            if (wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF && (tty & BUSTER_WF_TY_ARRAY) == 0u && !wf_bind_typedef_is_aligned(tb) &&
-                !wf_ty_is_i128(tty) && !wf_ty_is_ldouble(tty) && !wf_ty_is_fnptr(tty) && !wf_ty_is_half_float(tty) &&
-                !wf_ty_is_half_float_pointee_ptr(tty))
+            if (wf_bind_sym_kind(tb) == WF_SYM_TYPEDEF && (tty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_COMPLEX_ARR)) == 0u &&
+                !wf_bind_typedef_is_aligned(tb) && !wf_ty_is_i128(tty) && !wf_ty_is_ldouble(tty) && !wf_ty_is_fnptr(tty) &&
+                !wf_ty_is_half_float(tty) && !wf_ty_is_half_float_pointee_ptr(tty) &&
+                (BUSTER_LIKELY(eng->stand_in_count == 0u) || (tty & BUSTER_WF_TY_STRUCT) == 0u))
             {
                 type = wf_type_make(tty, wf_ident_code(eng, tid));
                 words |= WF_SPEC_NAMED;
@@ -9099,7 +9100,8 @@ static uint64_t wf_parse_fast_type_warm(WfEngine* eng, uint32_t q, uint32_t end)
         const uint32_t word = wf_val_type(b);
         // A structure, a plain integer, or a pointer to one of these. The bits of the types that need more questions are a structure's number.
         const uint32_t others = BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_FLOAT | ((word & BUSTER_WF_TY_STRUCT) != 0u ? 0u : BUSTER_WF_TY_I128 | BUSTER_WF_TY_HALF_FLOAT);
-        if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && !wf_bind_typedef_is_aligned(b) && (word & others) == 0u)
+        if (wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && !wf_bind_typedef_is_aligned(b) && (word & others) == 0u &&
+            (BUSTER_LIKELY(eng->stand_in_count == 0u) || (word & BUSTER_WF_TY_STRUCT) == 0u))
         {
             result = ((uint64_t)(q + 1u) << BUSTER_WF_FAST_TYPE_POS_SHIFT) | ((uint64_t)wf_ident_code(eng, id) << 24) | word;
         }
@@ -28239,7 +28241,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     {
                         wf_fail_cold(eng, "a variably modified declaration has no linkage");
                     }
-                    else if (!is_arr)
+                    else if (!is_arr || !wf_ty_is_vla(eng, var_ty))
                     {
                         (void)wf_check_jumps_into_cold(eng, old_p, stmt_semi);
                     }
