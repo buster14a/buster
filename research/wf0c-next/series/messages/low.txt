@@ -57,6 +57,8 @@ Mistakes of main that end here:
   are errors now (diag/errors.txt).
 - A local typedef with `vector_size` made a vector of each typedef behind it in
   the function. Fixture: values/local_vector_size.c.
+- `&((int (*)[n])"s")`, which isn't C, ended the compiler by a division by
+  zero. It has the type that the cast gives now.
 
 Each step was compared with its base on the eight corpora and on generated
 programs. buster-opt's test asks wf_is_addr_taken_fast, the one function that
