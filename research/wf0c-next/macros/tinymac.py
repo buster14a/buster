@@ -2,7 +2,7 @@
 # tinymac.py HOOKBUILD SEED COUNT [JOBS] [LETTERS]: tiny programs of macros whose five names are made of each other (`##`), so that nearly each has a hidden, a pasted or a called
 # name (letters: b also as one batch, v variadic macros and #x), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
 import sys,os,random,subprocess,re,concurrent.futures as cf
-W='/root/w'; b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5 and 'b' in sys.argv[5]; VA=len(sys.argv)>5 and 'v' in sys.argv[5]
+W=os.environ.get('WF0C','/root/w'); b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5 and 'b' in sys.argv[5]; VA=len(sys.argv)>5 and 'v' in sys.argv[5]
 NAMES=['A','B','AB','BA','C','CA']; D=f'/dev/shm/tiny.{os.getpid()}'; os.makedirs(D)
 def seq(r,params,n,defn):
     o=[]; open_=0
