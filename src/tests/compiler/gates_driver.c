@@ -1165,6 +1165,489 @@ static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
     }
 }
 
+// C23/GNU23 digit separators in preprocessing numbers, integer and floating constants, #if, #line,
+// stringizing, token pasting, rescan, line splicing, character literal boundaries and earlier editions (#6766).
+static void wf_dr_c23_digit_separators(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "digits/ints.c",
+          "#include <stdint.h>\n"
+          "int get(void) {\n"
+          "    int dec1 = 1'234'567;\n"
+          "    int dec2 = 1'0 + 2'3'4;\n"
+          "    int oct1 = 0'0 + 0'1 + 0'7 + 0'1'2'3;\n"
+          "    unsigned oct2 = 0'77u;\n"
+          "    int hex1 = 0x1'2 + 0X1'A'F + 0x0'0'0'0'0'0'0'0'0'0'0'0'0'0'0'0'1;\n"
+          "    unsigned hex2 = 0xdead'beef;\n"
+          "    int bin1 = 0b0 + 0b1'0 + 0B1010'0101;\n"
+          "    unsigned bin2 = 0B0'1'0'1'1'0'1'0u;\n"
+          "    long big_dec = 2'147'483'648;\n"
+          "    long long llv = 1'000'000'000'000LL;\n"
+          "    unsigned long long ullv = 18'446'744'073'709'551'615ULL;\n"
+          "    unsigned long long uhex = 0x1'0000'0000ULL;\n"
+          "    int t_dec = _Generic(1'234'567, int: 1, default: 0);\n"
+          "    int t_u = _Generic(1'2u, unsigned int: 1, default: 0);\n"
+          "    int t_l = _Generic(1'2L, long: 1, default: 0);\n"
+          "    int t_ll = _Generic(1'2LL, long long: 1, default: 0);\n"
+          "    int t_ull = _Generic(1'2uLL, unsigned long long: 1, default: 0);\n"
+          "    int t_llu = _Generic(1'2LLU, unsigned long long: 1, default: 0);\n"
+          "    int t_bdec = _Generic(2'147'483'648, long: 1, default: 0);\n"
+          "    int t_bhex = _Generic(0x8000'0000, unsigned int: 1, default: 0);\n"
+          "    int t_boct = _Generic(0'20000000000, unsigned int: 1, default: 0);\n"
+          "    int t_bbin = _Generic(0b1000'0000'0000'0000'0000'0000'0000'0000, unsigned int: 1, default: 0);\n"
+          "    int x = 5;\n"
+          "    int ch = ('1' + 1'2) + (L'a' + 1'2) + (int)(u'a' + 1'2) + (int)(U'a' + 1'2) + (1+'a') + (x+'a') + (0x1'a+3) + (0x1'2+3);\n"
+          "    int types = t_dec + t_u + t_l + t_ll + t_ull + t_llu + t_bdec + t_bhex + t_boct + t_bbin;\n"
+          "    int chunk64 = /* 012345678901234567890123456789012345678901234 */ 1'23 + /* 012345678901234567890123456789012345678901234567 */ 45'67;\n"
+          "    uint64_t h = (uint64_t)(unsigned)dec1 + (uint64_t)(unsigned)dec2 + (uint64_t)(unsigned)oct1 + (uint64_t)oct2;\n"
+          "    h = h * 31u + (uint64_t)(unsigned)hex1 + (uint64_t)hex2 + (uint64_t)(unsigned)bin1 + (uint64_t)bin2;\n"
+          "    h = h * 31u + (uint64_t)big_dec + (uint64_t)llv + (ullv ^ uhex) + (uint64_t)(unsigned)ch + (uint64_t)(unsigned)chunk64;\n"
+          "    return (types == 10 ? 100000 : 0) + (int)(h % 99991u);\n"
+          "}\n" },
+        { "digits/floats.c",
+          "#include <stdint.h>\n"
+          "#include <string.h>\n"
+          "static uint32_t fbits(float v) { uint32_t b = 0u; memcpy(&b, &v, 4u); return b; }\n"
+          "static uint64_t dbits(double v) { uint64_t b = 0u; memcpy(&b, &v, 8u); return b; }\n"
+          "int get(void) {\n"
+          "    int ok = 1;\n"
+          "    ok &= dbits(1'2.3'4) == dbits(12.34);\n"
+          "    ok &= dbits(.1'2) == dbits(.12);\n"
+          "    ok &= fbits(.5'0f) == fbits(.50f);\n"
+          "    ok &= fbits(1'2.f) == fbits(12.f);\n"
+          "    ok &= dbits(1'000.000'5e-1'0) == dbits(1000.0005e-10);\n"
+          "    ok &= dbits(1'2e+3'4) == dbits(12e+34);\n"
+          "    ok &= dbits(1'2e3'4) == dbits(12e34);\n"
+          "    ok &= dbits(0'8.5) == dbits(8.5);\n"
+          "    ok &= dbits(0'8'9e1'0) == dbits(89e10);\n"
+          "    ok &= dbits(0'7'8.5) == dbits(78.5);\n"
+          "    ok &= (1'2.3'4L == 12.34L);\n"
+          "    ok &= dbits(0x1'2.3'4p+1'2) == dbits(0x12.34p+12);\n"
+          "    ok &= dbits(0x1'a.b'cp-1'0) == dbits(0x1a.bcp-10);\n"
+          "    ok &= dbits(0x.1'2p0) == dbits(0x.12p0);\n"
+          "    ok &= dbits(0x1'2.p0) == dbits(0x12.p0);\n"
+          "    ok &= fbits(0x1'ap+1'0f) == fbits(0x1ap+10f);\n"
+          "    ok &= (0x1'ap-1'0L == 0x1ap-10L);\n"
+          "    return ok ? 42 : 0;\n"
+          "}\n" },
+        { "digits/ext_floats.c",
+          "#include <stdint.h>\n"
+          "#include <string.h>\n"
+          "int get(void) {\n"
+          "    __float128 q1 = 1'2.3'4Q;\n"
+          "    __float128 q2 = 12.34Q;\n"
+          "    __float128 q3 = 1'2.3'4q;\n"
+          "    __float128 q4 = 0x1'ap+2'0Q;\n"
+          "    __float128 q5 = 0x1ap+20Q;\n"
+          "    _Complex double c1 = 1'2.3'4 + 5'6.7'8i;\n"
+          "    _Complex double c2 = 12.34 + 56.78i;\n"
+          "    _Complex double c3 = 0x1'ap+1'0i;\n"
+          "    _Complex double c4 = 0x1ap+10i;\n"
+          "    int ok = (memcmp(&q1, &q2, 16u) == 0) && (memcmp(&q1, &q3, 16u) == 0) && (memcmp(&q4, &q5, 16u) == 0);\n"
+          "    ok &= (memcmp(&c1, &c2, sizeof(c1)) == 0) && (memcmp(&c3, &c4, sizeof(c3)) == 0);\n"
+          "    return ok ? 77 : 0;\n"
+          "}\n" },
+        { "digits/ext_f128.c",
+          "#include <string.h>\n"
+          "int get(void) {\n"
+          "    __float128 q1 = 1'2.3'4f128;\n"
+          "    __float128 q2 = 12.34Q;\n"
+          "    __float128 q3 = 0x1'ap+2'0F128;\n"
+          "    __float128 q4 = 0x1ap+20Q;\n"
+          "    return (memcmp(&q1, &q2, 16u) == 0 && memcmp(&q3, &q4, 16u) == 0) ? 78 : 0;\n"
+          "}\n" },
+        { "digits/guard.h",
+          "#ifndef WF_DIGITS_GUARD_H\n"
+          "#define WF_DIGITS_GUARD_H\n"
+          "static int wf_guard_val(void) {\n"
+          "    return 1'234 /*\n"
+          "#endif\n"
+          "*/ + 6;\n"
+          "}\n"
+          "#endif\n" },
+        { "digits/guard2.h",
+          "#ifndef WF_DIGITS_GUARD2_H\n"
+          "#define WF_DIGITS_GUARD2_H\n"
+          "#define WF_G2_DIR ' '1'2 /*\n"
+          "#if 1\n"
+          "*/\n"
+          "static int wf_guard2_val(void) { return 1'200 + 34; }\n"
+          "#endif\n" },
+        { "digits/unguard.h",
+          "#ifndef WF_DIGITS_UNGUARD_H\n"
+          "#define WF_DIGITS_UNGUARD_H\n"
+          "#define WF_UG_DIR ' '1'2 /*\n"
+          "#endif\n"
+          "*/\n"
+          "#endif\n"
+          "ug_count += 1;\n" },
+        { "digits/pp.c",
+          "#include <string.h>\n"
+          "#include \"guard.h\"\n"
+          "#include \"guard.h\"\n"
+          "#include \"guard2.h\"\n"
+          "#include \"guard2.h\"\n"
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define CAT(a, b) a##b\n"
+          "#define XCAT(a, b) CAT(a, b)\n"
+          "#define TWO(a, b) ((a) + (b))\n"
+          "#define CALL(m, a, b) m(a, b)\n"
+          "#define DROP(x) 0\n"
+          "#define VAL 1'234\n"
+          "#define ML 1'234 /* multi\n"
+          "line */ + 5'6\n"
+          "#define HASH_OK(x) 1'2 + '#'\n"
+          "#define HASH_EXP(x) 1'e+2 + '#'\n"
+          "#define HASH_SPL(x) 1'\\\n"
+          "2 + '#'\n"
+          "#define HASH_SEXP(x) 1'\\\n"
+          "e+2 + '#'\n"
+          "#define HASH_STR(x) 1'2 + #x\n"
+          "#define DIR_CMT ' '1'2 /*\n"
+          "*/\n"
+          "#define DIR_CMT_SPL ' '1'\\\n"
+          "2 /*\n"
+          "*/\n"
+          "#define REPL_A ' '1'L\"b\"\n"
+          "#define REPL_B ' 1'L\"b\"\n"
+          "#define REDEF_OK 1'2 /*c*/ + 3\n"
+          "#define REDEF_OK 1'2 + 3\n"
+          "#if 1'234 != 1234 || 0x1'0000'0000ULL != (1ULL << 32) || 0b1010'0101 != 0xa5 || 0'77 != 63\n"
+          "#error bad basic #if\n"
+          "#endif\n"
+          "#if !(-0x8000'0000 < 0) || !(-0x8000'0000U > 0)\n"
+          "#error bad signedness #if\n"
+          "#endif\n"
+          "#if (0 && 1'234) || !(1 || 1'234) || VAL != 1'234 || CLI_SEP != 1234567\n"
+          "#error bad macro #if\n"
+          "#endif\n"
+          "#if 1'\\\n"
+          "2 != 12\n"
+          "#error bad spliced #if\n"
+          "#endif\n"
+          "#if 1'234 /* a\n"
+          "b */ != 1234\n"
+          "#error bad commented #if\n"
+          "#endif\n"
+          "#if 0\n"
+          "int skipped = 1'234 /*\n"
+          "#endif\n"
+          "*/ ;\n"
+          "#endif\n"
+          "static int splice_check(void) {\n"
+          "    int l0 = __LINE__;\n"
+          "    int a = 1'\\\n"
+          "2;\n"
+          "    int l1 = __LINE__;\n"
+          "    int b = 1\\\n"
+          "'3;\n"
+          "    int c = 1'2\\\n"
+          "'3;\n"
+          "    int d = 1'2'\\\n"
+          "4;\n"
+          "    int e = 1'2\\\n"
+          "5;\n"
+          "    int f = 0x1'\\\n"
+          "a;\n"
+          "    double g = 1'2.3'\\\n"
+          "4e+1'\\\n"
+          "0;\n"
+          "    int l2 = __LINE__;\n"
+          "    return (l1 - l0 == 3 && l2 - l0 == 17 && a == 12 && b == 13 && c == 123 && d == 124 && e == 125 && f == 0x1a && g == 12.34e10) ? 1 : 0;\n"
+          "}\n"
+          "#line 1'000\n"
+          "static int line1(void) { return __LINE__; }\n"
+          "#line 0'8\n"
+          "static int line2(void) { return __LINE__; }\n"
+          "# 2'000 \"virt.c\"\n"
+          "static int line3(void) { return __LINE__; }\n"
+          "int get(void) {\n"
+          "    int ok = 1;\n"
+          "    ok &= strcmp(STR(1'234'567), \"1'234'567\") == 0;\n"
+          "    ok &= strcmp(XSTR(VAL), \"1'234\") == 0;\n"
+          "    ok &= strcmp(STR(1'2.3'4e+5'6), \"1'2.3'4e+5'6\") == 0;\n"
+          "    ok &= strcmp(STR(1'000'000'000'000ULL), \"1'000'000'000'000ULL\") == 0;\n"
+          "    ok &= strcmp(STR(1.'2), \"1.'2\") == 0;\n"
+          "    ok &= strcmp(STR(1'_2), \"1'_2\") == 0;\n"
+          "    ok &= strcmp(STR(1'e+2), \"1'e+2\") == 0;\n"
+          "    ok &= strcmp(STR(1e+'2'3), \"1e+'2'3\") == 0;\n"
+          "    ok &= strcmp(STR(0x1'2e+3), \"0x1'2e+3\") == 0;\n"
+          "    ok &= strcmp(STR(1'2 + 3'4), \"1'2 + 3'4\") == 0;\n"
+          "    ok &= strcmp(STR(x+1'2), \"x+1'2\") == 0;\n"
+          "    ok &= strcmp(STR(x + 1'2), \"x + 1'2\") == 0;\n"
+          "    ok &= strcmp(STR(1'2+x), \"1'2+x\") == 0;\n"
+          "    ok &= strcmp(STR(1'2 + x), \"1'2 + x\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'L\"b\"), \"' '1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'u8\"b\"), \"' '1'u8\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'u8\"b\"), \"' 1'u8\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'u\"b\"), \"' '1'u\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'U\"b\"), \"' 1'U\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(/* ' */ ' 1'L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(/* multi\n"
+          "' */ ' 1'L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' '1'\\\n"
+          "L\"b\"), \"' '1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'\\\n"
+          "L\"b\"), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(XSTR(REPL_A), \"' '1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(XSTR(REPL_B), \"' 1'L\\\"b\\\"\") == 0;\n"
+          "    ok &= strcmp(XSTR(DIR_CMT), \"' '1'2\") == 0;\n"
+          "    ok &= strcmp(XSTR(DIR_CMT_SPL), \"' '1'2\") == 0;\n"
+          "    ok &= strcmp(XSTR(HASH_STR(1'2)), \"1'2 + \\\"1'2\\\"\") == 0;\n"
+          "    ok &= (HASH_OK(0) == 12 + '#') && (HASH_SPL(0) == 12 + '#') && (REDEF_OK == 15);\n"
+          "    ok &= strcmp(STR(1'L'\\xff'), \"1'L'\\\\xff'\") == 0;\n"
+          "    ok &= strcmp(STR(1'u'\\xff'), \"1'u'\\\\xff'\") == 0;\n"
+          "    ok &= strcmp(STR(1'u8'\\xff'), \"1'u8'\\\\xff'\") == 0;\n"
+          "    ok &= strcmp(STR(' 1'L'\\xff'), \"' 1'L'\\\\xff'\") == 0;\n"
+          "    ok &= DROP(1'L'\\xff') == 0;\n"
+          "    ok &= strcmp(XSTR(XCAT(1'2, 3'4)), \"1'23'4\") == 0;\n"
+          "    ok &= XCAT(1'2, 3'4) == 1234;\n"
+          "    ok &= XCAT(0x, 1'2) == 0x12;\n"
+          "    ok &= _Generic(XCAT(1'2, u), unsigned int: 1, default: 0) && XCAT(1'2, u) == 12u;\n"
+          "    ok &= _Generic(XCAT(1'2, ULL), unsigned long long: 1, default: 0) && XCAT(1'2, ULL) == 12ULL;\n"
+          "    ok &= XCAT(1'2.3'4e+, 1'0) == 12.34e+10;\n"
+          "    ok &= XCAT(1'2., 3'4) == 12.34 && XCAT(1'2, .5) == 12.5;\n"
+          "    ok &= TWO(1'2, 3'4) == 46;\n"
+          "    ok &= CALL(TWO, VAL, 3'4) == 1268;\n"
+          "    int ug_count = 0;\n"
+          "#include \"unguard.h\"\n"
+          "#include \"unguard.h\"\n"
+          "    ok &= (ML == 1290) && (CLI_SEP == 1234567) && (wf_guard_val() == 1240) && (wf_guard2_val() == 1234) && (ug_count == 2);\n"
+          "    ok &= splice_check() && (line1() == 1000) && (line2() == 8) && (line3() == 2000);\n"
+          "    return ok ? 99 : 0;\n"
+          "}\n" },
+        { "digits/pre_c23_char.c",
+          "#include <string.h>\n"
+          "#define F(x) 1\n"
+          "#define S(x) #x\n"
+          "int get(void) {\n"
+          "    int a = F(1'2,3'4);\n"
+          "    const char* s = S(1'a' + 2);\n"
+          "    return a + (strcmp(s, \"1'a' + 2\") == 0 ? 10 : 0);\n"
+          "}\n" },
+        { "digits/pre_c23_basic.c", "int f(void) { return 1'234'567; }\n" },
+        { "digits/pre_c23_hex.c", "int f(void) { return 0x1'2; }\n" },
+        { "digits/pre_c23_bin.c", "int f(void) { return 0b1'0; }\n" },
+        { "digits/pre_c23_flt.c", "double f(void) { return 1'2.3'4; }\n" },
+        { "digits/pre_c23_if.c", "#if 1'234 == 1234\nint ok;\n#endif\n" },
+        { "digits/pre_c23_line.c", "#line 1'000\nint ok;\n" },
+        { "digits/bad_0x_sep.c", "int f(void) { return 0x'1; }\n" },
+        { "digits/bad_0b_sep.c", "int f(void) { return 0b'1; }\n" },
+        { "digits/bad_0_x.c", "int f(void) { return 0'x1; }\n" },
+        { "digits/bad_0_b.c", "int f(void) { return 0'b1; }\n" },
+        { "digits/bad_0_8.c", "int f(void) { return 0'8; }\n" },
+        { "digits/bad_bin2.c", "int f(void) { return 0b1'2; }\n" },
+        { "digits/bad_adj.c", "int f(void) { return 1''2; }\n" },
+        { "digits/bad_trail.c", "int f(void) { return 1'; }\n" },
+        { "digits/bad_suf_u.c", "unsigned f(void) { return 1'u; }\n" },
+        { "digits/bad_suf_l.c", "long f(void) { return 1'L; }\n" },
+        { "digits/bad_dot_after.c", "double f(void) { return 1.'2; }\n" },
+        { "digits/bad_dot_before.c", "double f(void) { return 1'.2; }\n" },
+        { "digits/bad_dot_end.c", "double f(void) { return 1'.; }\n" },
+        { "digits/bad_before_e.c", "double f(void) { return 1'e2; }\n" },
+        { "digits/bad_after_e.c", "double f(void) { return 1e'2; }\n" },
+        { "digits/bad_after_ep.c", "double f(void) { return 1e+'2; }\n" },
+        { "digits/bad_after_em.c", "double f(void) { return 1e-'2; }\n" },
+        { "digits/bad_before_p.c", "double f(void) { return 0x1'p2; }\n" },
+        { "digits/bad_after_p.c", "double f(void) { return 0x1p'2; }\n" },
+        { "digits/bad_after_pp.c", "double f(void) { return 0x1p+'2; }\n" },
+        { "digits/bad_hex_dot.c", "double f(void) { return 0x.'1p0; }\n" },
+        { "digits/bad_flt_f.c", "float f(void) { return 1.2'f; }\n" },
+        { "digits/bad_flt_l.c", "long double f(void) { return 1.2'L; }\n" },
+        { "digits/bad_f128_sep.c", "__float128 f(void) { return 1.2f1'28; }\n" },
+        { "digits/bad_imag_sep.c", "_Complex double f(void) { return 1'2.3'4'i; }\n" },
+        { "digits/bad_overflow.c", "unsigned long long f(void) { return 18'446'744'073'709'551'616ULL; }\n" },
+        { "digits/bad_dollar.c", "#define S(x) #x\nconst char* s = S(1'$2);\n" },
+        { "digits/bad_hex_e.c", "int f(void) { return 0x1'2e+3; }\n" },
+        { "digits/bad_char_eat.c", "#define S(x) #x\nconst char* s = S(1'a' + 2);\n" },
+        { "digits/bad_macro_args.c", "#define F(x) 1\nint x = F(1'2,3'4);\n" },
+        { "digits/bad_paste_char.c", "#define P(a, b) a##b\nint f(void) { return P(1, '2'); }\n" },
+        { "digits/bad_paste_id1.c", "#define P(a, b) a##b\nint f(void) { int foo1 = 0; return P(foo, 1'2); }\n" },
+        { "digits/bad_paste_id2.c", "#define P(a, b) a##b\nint f(void) { int foo1 = 0; return P(foo, 1'a); }\n" },
+        { "digits/bad_if_flt.c", "#if 1'2.3'4\nint ok;\n#endif\n" },
+        { "digits/bad_if_sep.c", "#if 1'u\nint ok;\n#endif\n" },
+        { "digits/bad_if_dead.c", "#if 0 && 1'u\nint ok;\n#endif\nint x;\n" },
+        { "digits/bad_if_oct8.c", "#if 0'8\nint ok;\n#endif\n" },
+        { "digits/bad_line_adj.c", "#line 1''0\nint ok;\n" },
+        { "digits/bad_line_trail.c", "#line 1'0'\nint ok;\n" },
+        { "digits/bad_line_hex.c", "#line 0x1'0\nint ok;\n" },
+        { "digits/bad_splice_dot.c", "double f(void) { return 1.\\\n'2; }\n" },
+        { "digits/bad_1l_char.c", "#define S(x) #x\nconst char* s = S(1.L'a');\n" },
+        { "digits/bad_def_hash.c", "#define F(x) 1'2 + #not_a_param\nint x;\n" },
+        { "digits/bad_def_paste.c", "#define G 1'2 + ##\nint x;\n" },
+        { "digits/bad_def_exp_hash.c", "#define F(x) 1'e+2 + #not_a_param\nint x;\n" },
+        { "digits/bad_def_spl_hash.c", "#define F(x) 1'\\\n2 + #not_a_param\nint x;\n" },
+        { "digits/bad_def_vaargs.c", "#define F(x) 1'2 + __VA_ARGS__\nint x;\n" },
+        { "digits/bad_redef_diff.c", "#define M 1'2 + 3\n#define M 1'2 + 4\nint x;\n" },
+        { "digits/bad_redef_sep.c", "#define M 1'2\n#define M 12\nint x;\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const strict_units[] = {
+        "digits/ints.c",
+        "digits/floats.c",
+        "-Idigits -DCLI_SEP=1'234'567 digits/pp.c",
+    };
+    static const char* const bad_c23_cases[] = {
+        "digits/bad_0x_sep.c", "digits/bad_0b_sep.c", "digits/bad_0_x.c", "digits/bad_0_b.c",
+        "digits/bad_0_8.c", "digits/bad_bin2.c", "digits/bad_adj.c", "digits/bad_trail.c",
+        "digits/bad_suf_u.c", "digits/bad_suf_l.c", "digits/bad_dot_after.c", "digits/bad_dot_before.c",
+        "digits/bad_dot_end.c", "digits/bad_before_e.c", "digits/bad_after_e.c", "digits/bad_after_ep.c",
+        "digits/bad_after_em.c", "digits/bad_before_p.c", "digits/bad_after_p.c", "digits/bad_after_pp.c",
+        "digits/bad_hex_dot.c", "digits/bad_flt_f.c", "digits/bad_flt_l.c", "digits/bad_f128_sep.c",
+        "digits/bad_imag_sep.c", "digits/bad_overflow.c", "digits/bad_dollar.c", "digits/bad_hex_e.c",
+        "digits/bad_char_eat.c", "digits/bad_macro_args.c", "digits/bad_paste_char.c", "digits/bad_paste_id1.c",
+        "digits/bad_paste_id2.c", "digits/bad_if_flt.c", "digits/bad_if_sep.c", "digits/bad_if_dead.c",
+        "digits/bad_if_oct8.c", "digits/bad_line_adj.c", "digits/bad_line_trail.c", "digits/bad_line_hex.c",
+        "digits/bad_splice_dot.c", "digits/bad_1l_char.c",
+        "digits/bad_def_hash.c", "digits/bad_def_paste.c", "digits/bad_def_exp_hash.c",
+        "digits/bad_def_spl_hash.c", "digits/bad_def_vaargs.c",
+    };
+    static const char* const bad_c23_strict_cases[] = {
+        "digits/bad_redef_diff.c",
+        "digits/bad_redef_sep.c",
+    };
+    static const char* const pre_c23_modes[] = {
+        "-ansi", "-std=c90", "-std=gnu90", "-std=iso9899:199409",
+        "-std=c99", "-std=gnu99", "-std=c11", "-std=gnu11", "-std=c17", "-std=gnu17",
+    };
+    static const char* const pre_c23_bad[] = {
+        "digits/pre_c23_basic.c", "digits/pre_c23_hex.c", "digits/pre_c23_bin.c",
+        "digits/pre_c23_flt.c", "digits/pre_c23_if.c", "digits/pre_c23_line.c",
+    };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    char arguments[256];
+    char opt_arguments[320];
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    // Valid C23/GNU23 units: match Clang 23 across buster-cc, buster-wf, and buster-opt -O2 --opt-strict --opt-verify.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(strict_units); u += 1u)
+        {
+            snprintf(arguments, sizeof(arguments), "%s %s", c23_modes[m], strict_units[u]);
+            wf_dr_same_value(fx, arguments, NULL);
+            const char* const want = wf_dr_value(fx, fx->cc, arguments);
+            snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+            const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+            if (strcmp(want, got) != 0)
+            {
+                wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+            }
+        }
+        // Binary128 and complex imaginary constants (B1 refuses binary128/complex -> buster-opt -O2 fallback).
+        snprintf(arguments, sizeof(arguments), "%s digits/ext_floats.c", c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "77");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 %s", arguments);
+        const char* const egot = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(egot, "77") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 77", opt_arguments, egot);
+        }
+        // TS 18661-3 f128/F128 suffix with digit separators (GCC/Buster extension; Clang rejects f128).
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            snprintf(opt_arguments, sizeof(opt_arguments), "%s %s digits/ext_f128.c", driver_flags[d], c23_modes[m]);
+            const char* const fgot = wf_dr_value(fx, drivers[d], opt_arguments);
+            if (strcmp(fgot, "78") != 0)
+            {
+                wf_fx_fail(fx, "%s %s: value %s, want 78", wf_dr_name(drivers[d]), opt_arguments, fgot);
+            }
+        }
+        // Invalid placements in C23/GNU23: compile-only refusal across all drivers (never execute), no .o left behind.
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(bad_c23_cases); c += 1u)
+        {
+            const uint32_t nd = c < 12u ? 4u : 3u;
+            for (uint32_t d = 0u; d < nd; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/digits_bad.o"));
+                wf_dr_refuse(fx, "", drivers[d], "", "%s %s -c %s -o run/digits_bad.o",
+                             driver_flags[d], c23_modes[m], bad_c23_cases[c]);
+                wf_dr_need_absent(fx, "refused C23 digit separator", "run/digits_bad.o");
+            }
+        }
+    }
+    // Incompatible macro redefinition with C23 digit separators is refused in strict ISO mode (-std=c23).
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(bad_c23_strict_cases); c += 1u)
+    {
+        for (uint32_t d = 0u; d < 4u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/digits_bad.o"));
+            wf_dr_refuse(fx, "macro redefined", drivers[d], "", "%s -std=c23 -c %s -o run/digits_bad.o",
+                         driver_flags[d], bad_c23_strict_cases[c]);
+            wf_dr_need_absent(fx, "refused C23 macro redefinition", "run/digits_bad.o");
+        }
+    }
+
+    // C23/GNU23 spelling aliases and multi-unit batch reuse with a guarded header containing digit separators.
+    static const char* const c23_aliases[] = { "-std=c2x", "-std=iso9899:2024", "-std=gnu2x" };
+    const char* const ints_want = wf_dr_value(fx, fx->cc, "-std=c23 digits/ints.c");
+    for (uint32_t a = 0u; a < BUSTER_WF_FX_COUNT(c23_aliases); a += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s digits/ints.c", c23_aliases[a]);
+        const char* const got_cc = wf_dr_value(fx, fx->cc, arguments);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got_opt = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got_cc, ints_want) != 0 || strcmp(got_opt, ints_want) != 0)
+        {
+            wf_fx_fail(fx, "%s digits/ints.c: got cc=%s opt=%s, want %s", c23_aliases[a], got_cc, got_opt, ints_want);
+        }
+    }
+    wf_dr_fresh(fx, "digits/batch");
+    for (uint32_t u = 0u; u < 4u; u += 1u)
+    {
+        char path[64];
+        snprintf(path, sizeof(path), "digits/batch/u%u.c", u);
+        wf_dr_writef(fx, path, "#include \"../guard.h\"\nint get(void) { return wf_guard_val() + 1'000 + %u; }\n", u);
+    }
+    for (uint32_t d = 0u; d < 4u; d += 1u)
+    {
+        wf_dr_need(fx, "a -std=c23 digit-separator batch", drivers[d], "digits/batch",
+                   "%s -std=c23 -c u0.c u1.c u2.c u3.c", driver_flags[d]);
+        for (uint32_t u = 0u; u < 4u; u += 1u)
+        {
+            char obj[64];
+            char want[16];
+            snprintf(obj, sizeof(obj), "digits/batch/u%u.o", u);
+            snprintf(want, sizeof(want), "%u", 2240u + u);
+            wf_dr_need_linked(fx, drivers[d], obj, want);
+        }
+    }
+
+    // Earlier editions (strict ISO and GNU): digit separators are refused, while pre-C23 char literals stay intact.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_c23_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(pre_c23_bad); c += 1u)
+        {
+            if (m < 8u && c > 0u && c != 4u && c != 5u)
+            {
+                continue;
+            }
+            for (uint32_t d = 0u; d < 3u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/digits_old.o"));
+                wf_dr_refuse(fx, "", drivers[d], "", "%s %s -c %s -o run/digits_old.o",
+                             driver_flags[d], pre_c23_modes[m], pre_c23_bad[c]);
+                wf_dr_need_absent(fx, "refused pre-C23 digit separator", "run/digits_old.o");
+            }
+        }
+    }
+    static const char* const pre_char_modes[] = { "-std=c17", "-std=gnu17" };
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_char_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s digits/pre_c23_char.c", pre_char_modes[m]);
+        wf_dr_same_value(fx, arguments, "11");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "11") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 11", opt_arguments, got);
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -1318,6 +1801,7 @@ static void wf_dr_accepted(WfFx* fx)
         }
     }
     wf_dr_c23_auto_guard(fx, opt_driver);
+    wf_dr_c23_digit_separators(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);

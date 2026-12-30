@@ -4868,7 +4868,7 @@ static bool wf_fixup_float_at_cold(WfEngine* eng, WfTile* tile, uint32_t i)
         {
             // Every dotted hexadecimal constant is a floating constant that needs its p exponent and significand.
             WfNumDiag error;
-            valid = !wf_num_diagnose_cold(spelling, flen, &error);
+            valid = !wf_num_diagnose_ext_cold(spelling, flen, wf_pp_digit_seps_enabled(eng), &error, NULL);
             imaginary = valid && wf_pp_number_is_imaginary(spelling, flen);
         }
         else if (!valid && parse_end < flen)
@@ -4947,7 +4947,7 @@ static void wf_number_tails_cold(WfEngine* eng, uint32_t start_count)
         {
             const uint64_t start = tile->data[head];
             uint64_t p = start;
-            const uint64_t end = wf_num_end(src, start + 1u);
+            const uint64_t end = wf_num_end(src, start + 1u, wf_pp_digit_seps_enabled(eng));
             while (i < count && p < end)
             {
                 const uint64_t from = p;
