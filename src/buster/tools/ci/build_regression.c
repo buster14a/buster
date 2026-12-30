@@ -3339,7 +3339,7 @@ static void check_parallel_codegen_sanitizers(void)
     pass("sanitizer builds' parts keep AddressSanitizer's comdat constructor (one for every unit) and MemorySanitizer's retained one, and run");
 }
 
-// The address of the function `name` in `symbols` (nm's), also under the name that a part gave it, or 0 if there is none or more than one.
+// The address of the function `name` in `symbols` (nm's), also under the name that a part gave it, or 0 if there is none or two have it.
 static unsigned long long function_address(const char* symbols, const char* name)
 {
     unsigned long long address = 0;
@@ -3356,8 +3356,9 @@ static unsigned long long function_address(const char* symbols, const char* name
             {
                 line -= 1;
             }
-            address = strtoull(line, 0, 16);
-            count += 1;
+            const unsigned long long own = strtoull(line, 0, 16);
+            count += count == 0 || own != address ? 1 : 0;
+            address = own;
         }
     }
     return count == 1 ? address : 0;
