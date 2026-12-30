@@ -1068,10 +1068,10 @@ composite type of all such declarations (`wf_note_linked_cold`).
 
 **Order.** `-O0` keeps function bodies in a queue and lowers it before a name that exists changes its meaning, as
 `extern int a[3];` does after `a[]`, since those bodies must not see it. It does so for objects, typedefs, enumerators and
-prototypes, such as `int g(int);` after `g()`. New names and completions don't lower the
-queue, because that could cost more than the 1% gate allows. That part, held-back functions and buster-opt are
-[#6172](https://github.com/buster14a/buster/issues/6172)'s, by the rules for [late
-readings](#what-a-late-reading-sees).
+prototypes, such as `int g(int);` after `g()`, and for the body of a structure whose tag it had. New names don't lower the
+queue, because that could cost more than the 1% gate allows: they are [hidden](commands/wavefront-language.md#late-names)
+from the bodies in front of them ([#6172](https://github.com/buster14a/buster/issues/6172)). buster-opt goes by the rules for
+[late readings](#what-a-late-reading-sees).
 
 ## buster-opt's types
 

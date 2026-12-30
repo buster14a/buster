@@ -443,6 +443,7 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
         eng->link_log_count += 1u;
         eng->ident_link[id] = (uint16_t)(bits >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
+    wf_note_late_name(eng, id, true);
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);
 #if BUSTER_WF_OPT
@@ -607,6 +608,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
     uint32_t data_off = 0u;
     uint32_t tok_off;
+    wf_note_held_body(eng, ps, tail + body);
     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
     if (eng->in_tile_lazy)
     {
@@ -1048,6 +1050,7 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
                 .protos_known = wf_protos_known(eng),
             };
             eng->qfn_count += 1u;
+            eng->late_watch = UINT32_MAX;
             next = end < count ? end + 1u : count;
         }
     }

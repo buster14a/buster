@@ -793,6 +793,24 @@ static void wf_ai_bind(WfEngine* eng, uint32_t id, WfBind b, WfTypeCode code)
     (void)wf_swap_local_ex(eng, id, code);
 }
 
+// The body of F, which is read next, has the names that the file had declared where it stands. Of those that it may use, hides the ones behind it, and shows the ones in front of it that
+// the body around it doesn't see. The end of the expansion takes this back with the parameters.
+BUSTER_WF_COLD
+static void wf_ai_late_names_cold(WfEngine* eng, const WfAlwaysInlineFn* f)
+{
+    for (uint32_t row = 0u; row < eng->late_name_count; row += 1u)
+    {
+        WfLateName* const name = &eng->late_names[row];
+        const WfBind now = eng->binds[name->id];
+        const bool sees = name->behind >> BUSTER_WF_LATE_FNS_BITS <= f->def;
+        if ((f->names >> (name->id & 63u) & 1u) != 0u && sees != (now != 0u))
+        {
+            name->bind = now != 0u ? now : name->bind;
+            wf_ai_bind(eng, name->id, sees ? name->bind : 0u, wf_ident_code(eng, name->id));
+        }
+    }
+}
+
 // Gives the names of the body their file-scope meaning: what the lowest undo entry of each put aside. st's bit of a
 // name may be another's, whose own meaning is then hidden from a body that doesn't use it.
 //
@@ -1123,6 +1141,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
         wf_ai_names_at(eng, st->clock, eng->late_clock);
+    }
+    if (BUSTER_UNLIKELY(eng->late_name_count != 0u) && kept_back)
+    {
+        wf_ai_late_names_cold(eng, f);
     }
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {
