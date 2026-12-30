@@ -1260,7 +1260,8 @@ compiles in 0.018 s instead of 0.40 s, because the walk finds a member by the ta
   calls, `?:`, `&&`, statement expressions, loops and `goto` in their initializers. Each has the value that clang or gcc gives.
 - 55,495 random functions that ask for constants as a result, an extent, a `case`, an enumerator, a width, a designator or a static object's
   value. Each has clang's value.
-- A build with sanitizers, with 5,798, 6,496 and 85 files of these and the samples, finds nothing.
+- A build with sanitizers finds nothing in 4,866, 3,746 and 8,136 more of these, and in 332 of the samples.
+- `volatile`: 24 forms have the stores that they had, but one: a vector without braces of its own lost its `volatile`, and has clang's now.
 
 The two compilers differ where a later designator names a part of what an expression gave: gcc drops the rest, and clang keeps it, which the engine
 follows. clang has two faults there. After `.m = (S){ a }, .m.x = 0` `x` stays `a`, and after `.m = f(), .m.x = 5` a bit-field beside `x` is 0.
