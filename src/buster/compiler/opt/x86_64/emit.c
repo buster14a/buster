@@ -17,7 +17,7 @@
 #define BUSTER_WF_EMIT_RBP BUSTER_WF_B2_GPR_RBP
 
 #if defined(__clang__) && defined(__x86_64__) && defined(__ELF__)
-#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_agg")))
+#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold, minsize, aligned(16), section(".wf_opt_agg")))
 #else
 #define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold))
 #endif
@@ -255,7 +255,7 @@ struct WfEmitAt
     uint8_t base;
 };
 
-static WfEmitAt wf_ke_slot(const WfEmit* e, int32_t disp)
+static inline __attribute__((always_inline)) WfEmitAt wf_ke_slot(const WfEmit* e, int32_t disp)
 {
     const bool wide = disp >= 0;
     return (WfEmitAt){ .disp = wide ? disp + e->slots_at : disp - e->bias, .base = wide ? e->slots_base : (uint8_t)BUSTER_WF_EMIT_RBP };
@@ -2437,7 +2437,7 @@ static void wf_ke_wide_fp(WfEmit* e, WfOptPhysMop m, uint8_t op, uint8_t pred, u
             const uint8_t cc = wf_b2_fcmp_to_x86_cc(pred, &swap);
             wf_ke_x87_push(e, swap ? m.src0_reg : m.src1_reg, from, a);
             wf_ke_x87_push(e, swap ? m.src1_reg : m.src0_reg, from, b);
-            wf_ke_raw(e, 0xD8DDE9DFu, 4u); // fucomip st, st(1); fstp st(0)
+            wf_ke_raw(e, (pred & BUSTER_WF_IR_FCMP_SIGNAL) != 0u ? 0xD8DDF1DFu : 0xD8DDE9DFu, 4u); // (u)fcomip st, st(1); fstp st(0)
             WfOptPhysMop set = wf_ke_mop(WF_MOP2_SETCC, 1u, m.dst_reg, BUSTER_WF_EMIT_NONE, BUSTER_WF_EMIT_NONE);
             set.cc_scale = cc;
             wf_ke_setcc(e, set);

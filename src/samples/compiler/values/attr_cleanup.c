@@ -549,3 +549,189 @@ int ac_ret_var_cleanup(int n)
     (void)k;
     return n * 19 + 5;
 }
+
+static int ac_step(int x)
+{
+    ac_trace[ac_ntrace++] = 500 + x;
+    return x + 1;
+}
+
+static void ac_mut_int(int* p)
+{
+    ac_trace[ac_ntrace++] = *p;
+    *p = -999;
+    ac_clobber_regs(p);
+}
+
+static void ac_mut_big(struct ac_big* p)
+{
+    ac_trace[ac_ntrace++] = (int)(p->a + p->b + p->c);
+    p->a = -1;
+    p->b = -2;
+    p->c = -3;
+}
+
+int ac_for_init(int n)
+{
+    int outer __attribute__((cleanup(ac_note))) = 510;
+    int sum = 0;
+    const int lim = 10 + (n & 3);
+    for (int i __attribute__((cleanup(ac_note))) = 10, j __attribute__((cleanup(ac_note))) = 20; i < lim; i++, j += 2)
+    {
+        int body __attribute__((cleanup(ac_note))) = 100 + i;
+        if (i == 11)
+        {
+            continue;
+        }
+        if (i == 12)
+        {
+            break;
+        }
+        sum += body + j;
+    }
+    return sum + outer;
+}
+
+int ac_for_leading_attr(int n)
+{
+    int sum = 0;
+    const int lim = n & 3;
+    for (__attribute__((cleanup(ac_note))) int i = 0; i < lim; i = ac_step(i))
+    {
+        sum += i + 1;
+    }
+    return sum;
+}
+
+int ac_for_exit(int mode)
+{
+    int outer __attribute__((cleanup(ac_note))) = 520;
+    int acc = 0;
+    for (int z __attribute__((cleanup(ac_note))) = 521; 0; z++)
+    {
+        acc += z;
+    }
+    for (int u __attribute__((cleanup(ac_note))) = 0; u < 2; u++)
+        acc += u + 1;
+    for (int i __attribute__((cleanup(ac_note))) = 1; i < 4; i++)
+    {
+        int b __attribute__((cleanup(ac_note))) = 530 + i;
+        if (mode == 1 && i == 2)
+        {
+            goto out;
+        }
+        if (mode == 2 && i == 2)
+        {
+            return acc + b + outer;
+        }
+        acc += b;
+    }
+out:
+    return acc + outer;
+}
+
+int ac_for_nested_se(int mode)
+{
+    int acc = 0;
+    for (int i __attribute__((cleanup(ac_note))) = 0; i < 4; i += ({
+             int st __attribute__((cleanup(ac_note))) = 600 + i;
+             st - 599 - i;
+         }))
+    {
+        int b __attribute__((cleanup(ac_note))) = 610 + i;
+        acc += ({
+            int se __attribute__((cleanup(ac_note))) = 620 + i;
+            if (mode == 1 && i == 1)
+            {
+                continue;
+            }
+            if (mode == 2 && i == 1)
+            {
+                break;
+            }
+            if (mode == 3 && i == 1)
+            {
+                return acc + b + se;
+            }
+            se + b;
+        });
+    }
+    return acc;
+}
+
+int ac_se_values(int n)
+{
+    int a = ({
+        int x __attribute__((cleanup(ac_mut_int))) = 700 + (n & 7);
+        x;
+    });
+    double d = ({
+        int k __attribute__((cleanup(ac_clobber))) = 710;
+        (void)k;
+        (double)(n & 7) + 2.5;
+    });
+    struct ac_big bg = ({
+        struct ac_big s __attribute__((cleanup(ac_mut_big))) = { 10 + (n & 7), 20, 30 };
+        s;
+    });
+    int nested = ({
+        int o __attribute__((cleanup(ac_note))) = 720;
+        int iv = ({
+            int in __attribute__((cleanup(ac_note))) = 721;
+            int vla[(n & 3) + 2];
+            vla[0] = in + o;
+            vla[0];
+        });
+        iv + 1;
+    });
+    return a + (int)(d * 10.0) + (int)(bg.a + bg.b + bg.c) + nested;
+}
+
+int ac_se_jumps(int mode)
+{
+    int outer __attribute__((cleanup(ac_note))) = 800;
+    int sum = 0;
+    for (int i = 0; i < 3; i++)
+    {
+        int lp __attribute__((cleanup(ac_note))) = 810 + i;
+        sum += ({
+            int se __attribute__((cleanup(ac_note))) = 820 + i;
+            if (mode == 1 && i == 1)
+            {
+                goto inner;
+            }
+            if (mode == 2 && i == 1)
+            {
+                goto leave;
+            }
+            if (mode == 3 && i == 1)
+            {
+                return sum + lp + se + outer;
+            }
+            se += 5;
+        inner:
+            se + lp;
+        });
+    }
+leave:
+    return sum + outer;
+}
+
+int ac_computed_goto(int k)
+{
+    int outer __attribute__((cleanup(ac_note))) = 900;
+    int r = 0;
+    {
+        int x __attribute__((cleanup(ac_note))) = 901;
+        void* t[2] = { &&a, &&b };
+        goto *t[k & 1];
+    a:
+        r = x + 10;
+        goto done;
+    b:
+        r = x + 20;
+    done:
+        (void)x;
+    }
+    return r + outer;
+}

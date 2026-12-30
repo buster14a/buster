@@ -2752,7 +2752,10 @@ static bool b2_run_float_conditions(bool quiet)
             };
             bool swap = false;
             const uint8_t cc = wf_b2_fcmp_to_x86_cc(p, &swap);
-            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc;
+            bool swap_sig = false;
+            const uint8_t cc_sig = wf_b2_fcmp_to_x86_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, &swap_sig);
+            bool right = b2_cc_after_ucomisd(cc, swap ? b : a, swap ? a : b) == want[p] && wf_b2v_float_cc(p, swap) == cc &&
+                         cc_sig == cc && swap_sig == swap && wf_b2v_float_cc(p | BUSTER_WF_IR_FCMP_SIGNAL, swap) == cc;
             for (uint32_t s = 0u; s < 2u; s += 1u)
             {
                 const uint8_t accepted = wf_b2v_float_cc(p, s != 0u);
@@ -2774,13 +2777,202 @@ static bool b2_run_float_conditions(bool quiet)
     return ok;
 }
 
+// Controls for FCMP -> COND_BR folding (#6796, #6581):
+// 0) quiet non-.fenv fcmp across a store folds into cond_br (ucomisd) and passes wf_b2_verify_match,
+// 1) .fenv signalling fcmp with no barrier stays unfolded (comisd, SIDE_EFFECT) and passes wf_b2_verify_match,
+// 2) .fenv signalling fcmp across a store stays unfolded (comisd) and passes, while a planted fold is rejected,
+// 3) .fenv quiet fcmp across a store stays unfolded (ucomisd) and passes wf_b2_verify_match.
+static bool b2_run_fcmp_barrier_controls(bool quiet)
+{
+    static const char ir[] =
+        "fn @quiet_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp olt %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n"
+        "fn @sig_nobar(f64, f64) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:i1 = fcmp.fenv solt %0, %1\n"
+        "  cond_br %2, bb1, bb2\n"
+        "bb1:\n"
+        "  %3:i64 = iconst 1\n"
+        "  ret %3\n"
+        "bb2:\n"
+        "  %4:i64 = iconst 2\n"
+        "  ret %4\n"
+        "}\n"
+        "fn @sig_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp.fenv solt %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n"
+        "fn @fenv_quiet_bar(f64, f64, ptr) -> i64 [auto] {\n"
+        "bb0:\n"
+        "  %0:f64 = param 0\n"
+        "  %1:f64 = param 1\n"
+        "  %2:ptr = param 2\n"
+        "  %3:i1 = fcmp.fenv oeq %0, %1\n"
+        "  %4:i64 = iconst 7\n"
+        "  store %2, %4 align 8 alias 0\n"
+        "  cond_br %3, bb1, bb2\n"
+        "bb1:\n"
+        "  %5:i64 = iconst 1\n"
+        "  ret %5\n"
+        "bb2:\n"
+        "  %6:i64 = iconst 2\n"
+        "  ret %6\n"
+        "}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    WfOptVerifyResult vr = { 0 };
+    vr.ok = true;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(4) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(4) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) && mod.func_count == 4u;
+    if (ok)
+    {
+        vr = wf_opt_verify_module(&scratch, &mod);
+        ok = vr.ok && wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(4) << 20);
+    }
+    const char* bad = ok ? NULL : (!vr.ok ? vr.msg : why);
+    WfOptB2FuncOut quiet_out;
+    memset(&quiet_out, 0, sizeof(quiet_out));
+    WfOptMop saved_mops[64];
+    uint8_t saved_folded[32];
+    uint64_t saved_live[4];
+    uint32_t saved_moff[4];
+    uint32_t saved_mcnt[4];
+    for (uint32_t fi = 0u; ok && fi < 4u; fi += 1u)
+    {
+        WfOptB2FuncOut out;
+        memset(&out, 0, sizeof(out));
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+             wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+             wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err);
+        if (!ok)
+        {
+            bad = err.ok ? "B2 failed on fcmp barrier control" : err.msg;
+            break;
+        }
+        const uint32_t fcmp_row = fi == 1u ? 2u : 3u;
+        const bool want_folded = fi == 0u;
+        if ((out.folded_away[fcmp_row] != 0u) != want_folded)
+        {
+            ok = false;
+            bad = want_folded ? "expected quiet non-.fenv fcmp to fold into cond_br" : "fenv fcmp folded into cond_br";
+            break;
+        }
+        uint32_t ucomis_cnt = 0u;
+        uint8_t ucomis_sig = 0u;
+        for (uint32_t k = 0u; k < out.vmop_count; k += 1u)
+        {
+            if (out.vmops[k].op == WF_MOP2_UCOMIS_RR)
+            {
+                ucomis_cnt += 1u;
+                ucomis_sig = out.vmops[k].cc_scale;
+            }
+        }
+        const uint8_t want_sig = (fi == 1u || fi == 2u) ? 1u : 0u;
+        if (ucomis_cnt != 1u || ucomis_sig != want_sig)
+        {
+            ok = false;
+            bad = "wrong ucomis*/comis* signalling flag";
+            break;
+        }
+        if (fi == 0u && out.vmop_count <= 64u && mod.funcs[0].inst_count <= 32u && mod.funcs[0].block_count <= 4u)
+        {
+            quiet_out = out;
+            memcpy(saved_mops, out.vmops, (size_t)out.vmop_count * sizeof(WfOptMop));
+            memcpy(saved_folded, out.folded_away, mod.funcs[0].inst_count);
+            memcpy(saved_live, out.live_bits, sizeof(saved_live));
+            memcpy(saved_moff, out.bb_vmop_off, (size_t)mod.funcs[0].block_count * sizeof(uint32_t));
+            memcpy(saved_mcnt, out.bb_vmop_cnt, (size_t)mod.funcs[0].block_count * sizeof(uint32_t));
+            quiet_out.vmops = saved_mops;
+            quiet_out.folded_away = saved_folded;
+            quiet_out.live_bits = saved_live;
+            quiet_out.bb_vmop_off = saved_moff;
+            quiet_out.bb_vmop_cnt = saved_mcnt;
+        }
+    }
+    if (ok)
+    {
+        // Planted fault: apply the folded-across-store MOP stream (switched to comisd) to @sig_bar; verifier must reject it.
+        for (uint32_t k = 0u; k < quiet_out.vmop_count; k += 1u)
+        {
+            if (quiet_out.vmops[k].op == WF_MOP2_UCOMIS_RR)
+            {
+                quiet_out.vmops[k].cc_scale = 1u;
+                quiet_out.vmops[k].flags |= BUSTER_WF_VMOP_F_SIDE_EFFECT;
+            }
+        }
+        WfOptB2VerifyErr perr;
+        memset(&perr, 0, sizeof(perr));
+        perr.ok = true;
+        wf_opt_ir_arena_reset(&scratch);
+        const bool accepted = wf_b2_verify_match(&scratch, &mod.funcs[2], 2u, &quiet_out, &perr) && perr.ok;
+        if (accepted || strstr(perr.msg, "illegally folded away") == NULL)
+        {
+            ok = false;
+            bad = "verifier did not reject folded signalling fcmp";
+        }
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [fcmp barrier controls]: %s\n", bad != NULL ? bad : "unknown");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: fcmp barrier controls (quiet fold across store, .fenv sig/quiet stay unfolded + planted reject)\n");
+    }
+    wf_b2_work_destroy(&work);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_b2_soa_destroy(&soa);
+    wf_opt_mod_destroy(&mod);
+    return ok;
+}
+
 // Round-trip both rows for every final SIMD width. End the input at the array boundary so ASan can see any overread.
 static bool b2_run_columns(bool quiet)
 {
     WfOptInst insts[65];
     WfOptInstAux aux[65];
     uint8_t homes[] = { WF_IR_TY_F32, WF_IR_TY_PTR };
-    _Alignas(64) uint8_t bytes[128u * 32u];
+    _Alignas(64) uint8_t bytes[128u * 16u];
     bool ok = true;
     for (uint32_t n = 0u; n <= 65u && ok; n += 1u)
     {
@@ -2807,24 +2999,23 @@ static bool b2_run_columns(bool quiet)
         memset(bytes, 0xa5, sizeof(bytes));
         WfOptIrArena arena = { .base = bytes, .cap = sizeof(bytes), .high_water = sizeof(bytes) };
         WfOptSoAFunc sf;
-        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u &&
+        ok = wf_b2_soa_build_func(&arena, &fn, &sf) && sf.base_fn == &fn && sf.block_count == 1u && sf.aux == fn.aux &&
              sf.inst_count == n && sf.inst_pad == (n <= 64u ? 64u : 128u) && sf.home_count == nh &&
-             sf.val_count == values && sf.val_pad == pad && arena.used == 32u * pad;
+             sf.val_count == values && sf.val_pad == pad && arena.used == 16u * pad;
         for (uint32_t i = 0u; i < n && ok; i += 1u)
         {
             const WfOptInst row = { sf.op[i], sf.ty[i], sf.flags[i], sf.op0[i], sf.op1[i], sf.op2[i] };
-            const WfOptInstAux extra = { sf.imm_u64[i], sf.alias_id[i], sf.meta[i] };
+            const WfOptInstAux extra = { sf.aux[i].imm_u64, sf.aux[i].alias_id, sf.aux[i].meta };
             ok = memcmp(&row, fn.insts + i, sizeof(row)) == 0 && memcmp(&extra, fn.aux + i, sizeof(extra)) == 0;
         }
         for (uint32_t i = n; i < pad && ok; i += 1u)
         {
             const uint8_t ty = i < n + nh ? homes[i - n] : i < values ? WF_IR_TY_I64 : 0u;
             ok = sf.op[i] == 0u && sf.ty[i] == ty && sf.flags[i] == 0u && sf.op0[i] == BUSTER_WF_IR_VAL_NONE &&
-                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE && sf.imm_u64[i] == 0u &&
-                 sf.alias_id[i] == 0u && sf.meta[i] == 0u;
+                 sf.op1[i] == BUSTER_WF_IR_VAL_NONE && sf.op2[i] == BUSTER_WF_IR_VAL_NONE;
         }
         arena.used = 0u;
-        arena.cap = 32u * pad - 1u;
+        arena.cap = 16u * pad - 1u;
         ok = ok && !wf_b2_soa_build_func(&arena, &fn, &sf);
         if (!ok)
         {
@@ -3109,6 +3300,339 @@ static bool b2_run_exec(const WfOptModule* covered, uint32_t inputs, bool every)
         b2x_suite_close(s);
     }
     free(s);
+    return ok;
+}
+
+// Each of these branches reads a home across a write, so B2 reserves 18 more numbers on top of the 64 homes.
+// Check the first cache line outside the arena even when a later allocation fails and the solver gives up.
+static bool b2_run_branch_slots(bool quiet)
+{
+    char ir[4096];
+    size_t at = (size_t)snprintf(ir, sizeof(ir), "fn @f(i1) -> void [auto] {\n  homes [i1");
+    for (uint32_t h = 1u; h < 64u; h += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, ", i1");
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "]\nbb0:\n  %%0:i1 = param 0\n  home_write %%h0 = %%0\n  br bb1\n");
+    for (uint32_t b = 1u; b <= 18u; b += 1u)
+    {
+        at += (size_t)snprintf(ir + at, sizeof(ir) - at, "bb%u:\n  home_write %%h0 = %%0\n  cond_br %%h0, bb%u, bb20\n", b, b + 1u);
+    }
+    at += (size_t)snprintf(ir + at, sizeof(ir) - at, "bb19:\n  ret\nbb20:\n  ret\n}\n");
+    B2xSuite s;
+    const WfOptB2FuncOut* const full = b2_mask_compile(&s, ir, at, NULL);
+    bool ok = full != NULL && full->val_count == full->inst_count + 64u + 18u;
+    WfOptIrArena* const work = &s.code.work.arena;
+    const size_t cap = work->cap;
+    bool solved = false;
+    for (size_t limit = 64u; ok && !solved && limit + 64u <= cap; limit += 64u)
+    {
+        WfOptB2FuncOut out;
+        memset(work->base + limit, 0xa5, 64u);
+        work->cap = limit;
+        solved = wf_b2_soa_run_func(&s.code.work, &s.code.soa.funcs[0], 0u, WF_B2_K_LIVE, false, &out);
+        for (size_t i = 0u; i < 64u && ok; i += 1u)
+        {
+            ok = work->base[limit + i] == 0xa5;
+        }
+        if (!ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [B2 branch copies] wrote past %zu bytes\n", limit);
+        }
+    }
+    work->cap = cap;
+    b2_mask_close(&s);
+    if (ok && solved && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: 64 homes and 18 branch copies stay inside the arena\n");
+    }
+    return ok && solved;
+}
+
+#define BUSTER_B2_HOME_OP(opcode, fl, dst, s0, s1, s2, extra) \
+    { .op = (uint8_t)(opcode), .width = 8u, .flags = (uint8_t)(fl), .v_dst = (dst), .v_src0 = (s0), .v_src1 = (s1), .v_src2 = (s2), .aux = (extra) }
+
+typedef struct B2HomeCase B2HomeCase;
+struct B2HomeCase
+{
+    const char* name;
+    const WfOptHomeWrite* writes;
+    uint32_t write_count;
+    uint32_t body_count;
+    uint32_t op_count;
+    const WfOptMop* ops;
+    const WfOptMop* want;
+    uint32_t want_count;
+    uint32_t hw_at[4];
+    uint32_t term_used;
+};
+
+static const WfOptHomeWrite b2_home_w_ties[] = { { 0u, 1u }, { 1u, 2u }, { 2u, 3u } };
+static const WfOptHomeWrite b2_home_w_calls[] = { { 0u, 1u }, { 1u, 2u } };
+static const WfOptHomeWrite b2_home_w_mutual[] = { { 0u, 1u }, { 1u, 8u }, { 2u, 14u } };
+static const WfOptHomeWrite b2_home_w_shared[] = { { 0u, 1u }, { 2u, 1u } };
+
+static const WfOptMop b2_home_in_ties[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 4u, 8u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_VEC, BUSTER_WF_VMOP_F_TWO_ADDR, 2u, 5u, 9u, 6u, WF_VEC_MADDF64),
+    BUSTER_B2_HOME_OP(WF_MOP2_SUB_RR, BUSTER_WF_VMOP_F_TWO_ADDR, 3u, 7u, 10u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_ties[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 8u, 4u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_VEC, BUSTER_WF_VMOP_F_TWO_ADDR, 9u, 9u, 5u, 6u, WF_VEC_MADDF64 | (1u << 8)),
+    BUSTER_B2_HOME_OP(WF_MOP2_SUB_RR, BUSTER_WF_VMOP_F_TWO_ADDR, 3u, 7u, 10u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 10u, 3u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_calls[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 1u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 2u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 2u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_calls[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 1u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 9u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 9u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 4u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 2u, 6u, 7u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 2u, 8u, 8u, 0u),
+};
+static const WfOptMop b2_home_want_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 4u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 9u, 6u, 7u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 9u, 12u, 12u, 0u),
+};
+
+static const WfOptMop b2_home_in_slots[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 1u, 14u, 1u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_OR_RR, 0u, 5u, 2u, 1u, 9u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 9u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_slots[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 8u, 14u, 8u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_OR_RR, 0u, 5u, 2u, 8u, 9u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 10u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 9u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_mutual[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_mutual[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 9u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 10u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_next[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 8u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_next[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 8u, 5u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 14u, 14u, 14u, 0u),
+};
+
+static const WfOptHomeWrite b2_home_w_single_home[] = { { 0u, 9u } };
+
+static const WfOptMop b2_home_in_s_defcall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 1u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_defcall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 8u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_latecall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 4u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_latecall[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_CALL_REL, BUSTER_WF_VMOP_F_SIDE_EFFECT, 4u, 14u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 8u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_snap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 1u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 1u, 12u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_remap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 8u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 1u, 1u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_remap[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 8u, 2u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 8u, 8u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_noread[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 6u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_noread[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 8u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_XOR_RR, 0u, 4u, 5u, 6u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 4u, 14u, 14u, 0u),
+};
+
+static const WfOptMop b2_home_in_s_hcopy[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 8u, 14u, 14u, 0u),
+};
+static const WfOptMop b2_home_want_s_hcopy[] = {
+    BUSTER_B2_HOME_OP(WF_MOP2_ADD_RR, BUSTER_WF_VMOP_F_TWO_ADDR | BUSTER_WF_VMOP_F_COMMUT, 1u, 2u, 3u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_MOV_RR, 0u, 12u, 8u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_HOME_MOV, 0u, 8u, 9u, 14u, 14u, 0u),
+    BUSTER_B2_HOME_OP(WF_MOP2_RET, BUSTER_WF_VMOP_F_SIDE_EFFECT, 14u, 12u, 14u, 14u, 0u),
+};
+
+static const B2HomeCase b2_home_cases[] = {
+    { "a read right after the definition", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_next, b2_home_want_next, 4u, { 2u }, 0u },
+    { "single write: defining call reading home and term use", b2_home_w_calls, 1u, 1u, 2u, b2_home_in_s_defcall, b2_home_want_s_defcall, 2u, { 0u }, 0u },
+    { "single write: later call blocks coalescing", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_latecall, b2_home_want_s_latecall, 4u, { 2u }, 0u },
+    { "single write: terminator snapshot blocks coalescing", b2_home_w_calls, 1u, 1u, 2u, b2_home_in_s_snap, b2_home_want_s_snap, 4u, { 2u }, 1u },
+    { "single write: commutable tie and suffix remap", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_remap, b2_home_want_s_remap, 3u, { 0u }, 0u },
+    { "single write: coalesced with no later reader", b2_home_w_calls, 1u, 2u, 3u, b2_home_in_s_noread, b2_home_want_s_noread, 3u, { 0u }, 0u },
+    { "single write: home-to-home copy with terminator snapshot", b2_home_w_single_home, 1u, 1u, 2u, b2_home_in_s_hcopy, b2_home_want_s_hcopy, 4u, { 2u }, 1u },
+    { "ties: commutable, write_over, conflict", b2_home_w_ties, 3u, 3u, 4u, b2_home_in_ties, b2_home_want_ties, 5u, { 0u, 1u, 3u }, 0u },
+    { "defining call vs later call", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_calls, b2_home_want_calls, 4u, { 2u, 1u }, 0u },
+    { "terminator snapshot and value use", b2_home_w_calls, 2u, 2u, 3u, b2_home_in_snap, b2_home_want_snap, 5u, { 3u, 1u }, 1u },
+    { "all source slots and shared value", b2_home_w_shared, 2u, 3u, 4u, b2_home_in_slots, b2_home_want_slots, 5u, { 0u, 3u }, 0u },
+    { "mutual writes, foreign home and sentinel values", b2_home_w_mutual, 3u, 1u, 2u, b2_home_in_mutual, b2_home_want_mutual, 5u, { 1u, 2u, 3u }, 0u },
+};
+
+static bool b2_home_eq(const WfOptMop* m, const WfOptMop* e)
+{
+    const bool eq = m->op == e->op && m->width == e->width && m->flags == e->flags && m->v_dst == e->v_dst &&
+                    m->v_src0 == e->v_src0 && m->v_src1 == e->v_src1 && m->v_src2 == e->v_src2 && m->aux == e->aux;
+    return eq;
+}
+
+// K-Match's home-write resolver on one hand-made block: values 0..7, homes h0..h3 at 8..11 (home_end 12),
+// snapshot temps 12..13, and 14 as the non-instruction sentinel. Each row fixes the exact operation stream,
+// hw_at offsets, snapshot use and alias cleanup; a reverse scan must keep all of them.
+static bool b2_run_home_match(bool quiet)
+{
+    const uint32_t ni = 8u;
+    const uint32_t nh = 4u;
+    const uint32_t nval = 14u;
+    bool ok = true;
+    for (uint32_t c = 0u; c < sizeof(b2_home_cases) / sizeof(b2_home_cases[0]) && ok; c += 1u)
+    {
+        const B2HomeCase* const cs = &b2_home_cases[c];
+        WfOptMop buf[32];
+        WfOptMop* const origin = buf + 8u;
+        WfOptMop* const term_m = origin + cs->body_count;
+        WfOptMop* const end_m = origin + cs->op_count;
+        for (uint32_t i = 0u; i < cs->op_count; i += 1u)
+        {
+            origin[i] = cs->ops[i];
+        }
+        WfOptHomeWrite writes[4];
+        memcpy(writes, cs->writes, cs->write_count * sizeof(writes[0]));
+        WfOptBlock block = { 0 };
+        block.hw_count = cs->write_count;
+        WfOptFunc fn = { 0 };
+        fn.blocks = &block;
+        fn.home_writes = writes;
+        uint8_t sf_op[8];
+        uint8_t sf_ty[14];
+        uint32_t sf_op0[8] = { 0u };
+        memset(sf_op, WF_IR_OP_ADD, sizeof(sf_op));
+        memset(sf_ty, WF_IR_TY_I64, sizeof(sf_ty));
+        WfOptSoAFunc sf = { 0 };
+        sf.inst_count = ni;
+        sf.home_count = nh;
+        sf.val_count = nval;
+        sf.op = sf_op;
+        sf.ty = sf_ty;
+        sf.op0 = sf_op0;
+        uint32_t inst_bb[8] = { 0u };
+        uint32_t use_cnt[14] = { 0u };
+        uint8_t hw_live[4] = { 0u };
+        uint8_t hw_written_bb[4] = { 0u };
+        uint32_t hw_at[4] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+        uint32_t tmp_at[4] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+        for (uint32_t k = 0u; k < cs->write_count; k += 1u)
+        {
+            hw_live[k] = 1u;
+            hw_written_bb[writes[k].home] = 1u;
+        }
+        uint64_t no_coal_bits[1] = { 0u };
+        uint32_t home_last_read[4] = { 0u };
+        uint32_t def_vmop[8] = { 0u };
+        uint32_t coal_alias[8];
+        uint32_t coal_list[8] = { 0u };
+        memset(coal_alias, 0xFF, sizeof(coal_alias));
+        WfB2SoaCtx ctx = { 0 };
+        ctx.inst_bb = inst_bb;
+        ctx.use_cnt = use_cnt;
+        ctx.hw_live = hw_live;
+        ctx.hw_at = hw_at;
+        ctx.tmp_at = tmp_at;
+        uint32_t term_tmp_used = 0u;
+        WfOptMop* const got = wf_b2_soa_match_block_homes(&sf, &fn, &ctx, 0u, origin, term_m, end_m, no_coal_bits,
+                                                          hw_written_bb, home_last_read, def_vmop, coal_alias, coal_list,
+                                                          &term_tmp_used);
+        const uint32_t added = cs->want_count - cs->op_count;
+        bool case_ok = got == origin - added && term_tmp_used == cs->term_used;
+        for (uint32_t i = 0u; i < cs->want_count && case_ok; i += 1u)
+        {
+            case_ok = b2_home_eq(&got[i], &cs->want[i]);
+        }
+        for (uint32_t k = 0u; k < cs->write_count && case_ok; k += 1u)
+        {
+            case_ok = hw_at[k] == cs->hw_at[k];
+        }
+        for (uint32_t v = 0u; v < ni && case_ok; v += 1u)
+        {
+            case_ok = coal_alias[v] == UINT32_MAX;
+        }
+        if (case_ok)
+        {
+            case_ok = cs->term_used != 0u ? tmp_at[0] == 0u && tmp_at[1] == cs->body_count
+                                          : tmp_at[0] == UINT32_MAX && tmp_at[1] == UINT32_MAX;
+        }
+        if (!case_ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [home match]: %s\n", cs->name);
+            ok = false;
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: K-Match home writes keep ties, calls, snapshots, slots, foreign and shared values\n");
+    }
     return ok;
 }
 
@@ -3941,6 +4465,700 @@ static bool b2_run_agg_overlap_checker(bool quiet)
     return ok;
 }
 
+// Aggregate return of UNDEF (fallthrough without return, #6215): accepted when the ABI class is present on the IR return,
+// still refused when the class is missing, and K-Match / K-RA reject planted faults on the fallthrough WF_MOP2_RET.
+static bool b2_run_agg_undef_ret_checker(bool quiet)
+{
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        const char* missing_cls_ir;
+        int32_t bad_cls;
+    } cases[2] = {
+        {
+            "in_memory",
+            "fn @f(i32) -> agg 24 in_memory [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1 abi 2\n}\n",
+            "fn @f(i32) -> agg 24 in_memory [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1\n}\n",
+            WF_IR_ABI_INT,
+        },
+        {
+            "in_regs",
+            "fn @f(i32) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1 abi 9\n}\n",
+            "fn @f(i32) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i32 = param 0\n  %1:agg = undef\n  ret %1\n}\n",
+            WF_IR_ABI_SSE,
+        },
+    };
+    bool ok = true;
+    for (uint32_t ci = 0u; ci < 2u && ok; ci += 1u)
+    {
+        char why[256] = "";
+        B2xSuite s;
+        WfOptIrArena v_arena;
+        memset(&s, 0, sizeof(s));
+        memset(&v_arena, 0, sizeof(v_arena));
+        const bool built = wf_opt_ir_arena_init(&v_arena, UINT64_C(2) << 20) &&
+                           wf_opt_mod_init(&s.mod, UINT64_C(8) << 20) &&
+                           wf_opt_parse_ir(cases[ci].ir, strlen(cases[ci].ir), &s.mod, why, sizeof(why)) &&
+                           wf_opt_verify_module(&v_arena, &s.mod).ok && b2x_compile(&s.code, &s.mod);
+        if (!built)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: build/B2 failed (%s)\n", cases[ci].name,
+                    why[0] != '\0' ? why : "init/verify/compile");
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &s.mod.funcs[0];
+            const WfOptB2FuncOut* const real_out = &s.code.outs[0];
+            WfOptB2VerifyErr err;
+            memset(&err, 0, sizeof(err));
+            err.ok = true;
+            const bool real_ok = wf_b2_verify_live_dce(&v_arena, fn, 0u, real_out, &err) &&
+                                 wf_b2_verify_match(&v_arena, fn, 0u, real_out, &err) &&
+                                 wf_b2_verify_ra(&v_arena, fn, 0u, real_out, &err) && err.ok;
+            uint32_t ret_row = UINT32_MAX;
+            uint32_t ret_vmop = UINT32_MAX;
+            uint32_t ret_pmop = UINT32_MAX;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                if (fn->insts[i].op == WF_IR_OP_RET)
+                {
+                    ret_row = i;
+                }
+            }
+            for (uint32_t k = 0u; k < real_out->vmop_count; k += 1u)
+            {
+                if (real_out->vmops[k].ir_id == ret_row && real_out->vmops[k].op == WF_MOP2_RET)
+                {
+                    ret_vmop = k;
+                }
+            }
+            for (uint32_t k = 0u; k < real_out->pmop_count; k += 1u)
+            {
+                if (real_out->pcerts[k].vmop == ret_vmop && real_out->pmops[k].op == WF_MOP2_RET)
+                {
+                    ret_pmop = k;
+                }
+            }
+            if (!real_ok || ret_row == UINT32_MAX || ret_vmop == UINT32_MAX || ret_pmop == UINT32_MAX ||
+                real_out->vmop_count > 32u || real_out->pmop_count > 32u)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: real verify failed (%s)\n", cases[ci].name,
+                        err.msg[0] != '\0' ? err.msg : "missing RET");
+                ok = false;
+            }
+            for (uint32_t fault = 0u; fault < 5u && ok; fault += 1u)
+            {
+                WfOptMop vmops_buf[32];
+                WfOptPhysMop pmops_buf[32];
+                memcpy(vmops_buf, real_out->vmops, (size_t)real_out->vmop_count * sizeof(vmops_buf[0]));
+                memcpy(pmops_buf, real_out->pmops, (size_t)real_out->pmop_count * sizeof(pmops_buf[0]));
+                WfOptB2FuncOut planted = *real_out;
+                planted.vmops = vmops_buf;
+                planted.pmops = pmops_buf;
+                if (fault == 0u)
+                {
+                    vmops_buf[ret_vmop].disp = cases[ci].bad_cls;
+                }
+                else if (fault == 1u)
+                {
+                    vmops_buf[ret_vmop].aux += 8u;
+                }
+                else if (fault == 2u)
+                {
+                    vmops_buf[ret_vmop].v_src0 = 0u;
+                }
+                else if (fault == 3u)
+                {
+                    pmops_buf[ret_pmop].disp = cases[ci].bad_cls;
+                }
+                else
+                {
+                    pmops_buf[ret_pmop].imm32 += 8;
+                }
+                WfOptB2VerifyErr perr;
+                memset(&perr, 0, sizeof(perr));
+                perr.ok = true;
+                wf_opt_ir_arena_reset(&v_arena);
+                const bool accepted = fault < 3u ? (wf_b2_verify_match(&v_arena, fn, 0u, &planted, &perr) && perr.ok)
+                                                 : (wf_b2_verify_ra(&v_arena, fn, 0u, &planted, &perr) && perr.ok);
+                if (accepted || (fault < 2u && perr.item_idx != ret_row) ||
+                    (fault == 2u && perr.item_idx != ret_row && perr.item_idx != ret_vmop))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s fault %u: accepted=%d item=%u (want %u or %u)\n",
+                            cases[ci].name, fault, (int)accepted, perr.item_idx, ret_row, ret_vmop);
+                    ok = false;
+                }
+            }
+        }
+        b2x_free(&s.code);
+        wf_opt_mod_destroy(&s.mod);
+        wf_opt_ir_arena_destroy(&v_arena);
+        if (ok)
+        {
+            // An undescribed aggregate return of UNDEF must still be refused by K-Match.
+            B2xSuite bad;
+            WfOptB2VerifyErr berr;
+            memset(&bad, 0, sizeof(bad));
+            memset(&berr, 0, sizeof(berr));
+            const bool opened = wf_opt_mod_init(&bad.mod, UINT64_C(8) << 20) &&
+                                wf_opt_ir_arena_init(&bad.scratch, UINT64_C(16) << 20) &&
+                                wf_opt_parse_ir(cases[ci].missing_cls_ir, strlen(cases[ci].missing_cls_ir), &bad.mod, why, sizeof(why)) &&
+                                wf_opt_verify_module(&bad.scratch, &bad.mod).ok;
+            const bool accepted = opened && b2x_compile(&bad.code, &bad.mod) && b2x_accepted(&bad, 0u, &berr);
+            if (!opened || accepted)
+            {
+                fprintf(stderr, "SELF-TEST FAIL [agg_undef_ret] %s: undescribed undef return was %s\n",
+                        cases[ci].name, !opened ? "not parsed" : "accepted");
+                ok = false;
+            }
+            b2x_free(&bad.code);
+            wf_opt_ir_arena_destroy(&bad.scratch);
+            wf_opt_mod_destroy(&bad.mod);
+        }
+    }
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: agg_undef_ret_checker (2 cases: valid accepted, missing class and 10 planted faults rejected)\n");
+    }
+    return ok;
+}
+
+typedef struct B2AggUnpackExpect
+{
+    uint32_t reg_results;
+    uint32_t frame_results;
+    uint32_t unpacked_params;
+    uint32_t frame_params;
+    uint32_t lea_frames;
+    uint32_t agg_loads;
+} B2AggUnpackExpect;
+
+static bool b2_check_agg_unpack_ir(const char* name, const char* ir, uint32_t target_fn,
+                                   const B2AggUnpackExpect* expect)
+{
+    char why[256] = "";
+    B2xSuite s;
+    WfOptIrArena v_arena;
+    memset(&s, 0, sizeof(s));
+    memset(&v_arena, 0, sizeof(v_arena));
+    bool ok = wf_opt_ir_arena_init(&v_arena, UINT64_C(8) << 20) && wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, strlen(ir), &s.mod, why, sizeof(why)) && wf_opt_verify_module(&v_arena, &s.mod).ok &&
+              b2x_compile(&s.code, &s.mod) && target_fn < s.mod.func_count;
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [agg_unpack] %s: build/B2 failed (%s)\n", name,
+                why[0] != '\0' ? why : "init/verify/compile");
+    }
+    for (uint32_t fi = 0u; fi < s.mod.func_count && ok; fi += 1u)
+    {
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        wf_opt_ir_arena_reset(&v_arena);
+        if (!wf_b2_verify_live_dce(&v_arena, &s.mod.funcs[fi], fi, &s.code.outs[fi], &err) ||
+            !wf_b2_verify_match(&v_arena, &s.mod.funcs[fi], fi, &s.code.outs[fi], &err) ||
+            !wf_b2_verify_ra(&v_arena, &s.mod.funcs[fi], fi, &s.code.outs[fi], &err) || !err.ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_unpack] %s fn#%u verify failed [%s]: %s\n", name, fi, err.stage,
+                    err.msg);
+            ok = false;
+        }
+    }
+    if (ok && expect != NULL)
+    {
+        const WfOptFunc* const fn = &s.mod.funcs[target_fn];
+        const WfOptB2FuncOut* const out = &s.code.outs[target_fn];
+        B2AggUnpackExpect got;
+        memset(&got, 0, sizeof(got));
+        for (uint32_t k = 0u; k < out->vmop_count; k += 1u)
+        {
+            const WfOptMop* const m = &out->vmops[k];
+            if (m->op == WF_MOP2_RESULT)
+            {
+                if ((m->flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u)
+                {
+                    got.frame_results += 1u;
+                }
+                else
+                {
+                    got.reg_results += 1u;
+                }
+            }
+            else if (m->op == WF_MOP2_PARAM_IN)
+            {
+                if (m->cc_scale != 0u)
+                {
+                    got.unpacked_params += 1u;
+                }
+                else if ((m->flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u)
+                {
+                    got.frame_params += 1u;
+                }
+            }
+            else if (m->op == WF_MOP2_LEA_FRAME)
+            {
+                got.lea_frames += 1u;
+            }
+            else if (m->op == WF_MOP2_LOAD && m->ir_id < fn->inst_count && fn->insts[m->ir_id].op == WF_IR_OP_AGG_GET)
+            {
+                got.agg_loads += 1u;
+            }
+        }
+        if (got.reg_results != expect->reg_results || got.frame_results != expect->frame_results ||
+            got.unpacked_params != expect->unpacked_params || got.frame_params != expect->frame_params ||
+            got.lea_frames != expect->lea_frames || got.agg_loads != expect->agg_loads)
+        {
+            fprintf(stderr,
+                    "SELF-TEST FAIL [agg_unpack] %s: got(rr=%u fr=%u up=%u fp=%u lea=%u ld=%u) want(rr=%u fr=%u up=%u fp=%u lea=%u ld=%u)\n",
+                    name, got.reg_results, got.frame_results, got.unpacked_params, got.frame_params, got.lea_frames,
+                    got.agg_loads, expect->reg_results, expect->frame_results, expect->unpacked_params,
+                    expect->frame_params, expect->lea_frames, expect->agg_loads);
+            ok = false;
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    wf_opt_ir_arena_destroy(&v_arena);
+    return ok;
+}
+
+// Exhaustive old/new ABI predicate verification plus targeted matcher/RA controls for the B2 aggregate unpack cache,
+// 64-parameter cutoff, mixed/padded/vector ABI classes, frame fallback, has_reg_result fixup, and RA pref overflow (#6523).
+static bool b2_run_agg_unpack_and_tables(bool quiet)
+{
+    bool ok = true;
+    // 1. Exhaustive check of wf_b2_abi_part_matches_ty over every 8-bit ABI class (all bases + alignment decorations),
+    //    parts 0..3, and IR types 0..WF_IR_TY_COUNT against the original predicate and b2_verify's independent copy.
+    for (uint32_t cls_u = 0u; cls_u < 256u && ok; cls_u += 1u)
+    {
+        const uint8_t cls = (uint8_t)cls_u;
+        for (uint32_t part = 0u; part < 4u && ok; part += 1u)
+        {
+            for (uint32_t ty_u = 0u; ty_u <= WF_IR_TY_COUNT && ok; ty_u += 1u)
+            {
+                const uint8_t ty = (uint8_t)ty_u;
+                const bool got = wf_b2_abi_part_matches_ty(cls, part, ty);
+                bool expect = false;
+                if (part < 2u && ty < WF_IR_TY_COUNT)
+                {
+                    const uint8_t kind = wf_ir_abi_part(cls, part);
+                    const uint8_t rc = wf_b2_type_rclass(ty);
+                    const uint8_t w = wf_b2_type_width(ty);
+                    if (kind == 1u)
+                    {
+                        expect = rc == WF_B2_RC_GPR && ty != WF_IR_TY_I1 && w >= 1u && w <= 8u;
+                    }
+                    else if (kind == 2u)
+                    {
+                        expect = ty == WF_IR_TY_F32 || ty == WF_IR_TY_F64;
+                    }
+                    else if (kind == 3u)
+                    {
+                        expect = wf_ir_type_is_vec(ty) && w == wf_ir_abi_part_bytes(cls);
+                    }
+                }
+                const bool ver = wf_b2v_abi_part_matches_ty(cls, part, ty);
+                if (got != expect || (ty < WF_IR_TY_COUNT && got != ver))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_unpack] abi_part_matches_ty(cls=%u part=%u ty=%u): got=%d expect=%d ver=%d\n",
+                            cls_u, part, ty_u, (int)got, (int)expect, (int)ver);
+                    ok = false;
+                }
+            }
+        }
+    }
+
+    // 2. Non-aggregate call argument LUT coverage in wf_b2_soa_match_call_abi across every C-ABI scalar/wide/vector type
+    //    (in registers and overflowing onto the stack).
+    if (ok)
+    {
+        static const char all_arg_tys_ir[] =
+            "extern fn @sink_all(i1, i8, i16, i32, i64, ptr, i128, f32, f64, f80, v128, v256, v512, i64, i128, f64, f80, v128, v256, v512) -> i64\n"
+            "fn @f(i1, i8, i16, i32, i64, ptr, i128, f32, f64, f80, v128, v256, v512) -> i64 [auto, x86-64-v4] {\nbb0:\n"
+            "  %0:i1 = param 0\n  %1:i8 = param 1\n  %2:i16 = param 2\n  %3:i32 = param 3\n"
+            "  %4:i64 = param 4\n  %5:ptr = param 5\n  %6:i128 = param 6\n  %7:f32 = param 7\n"
+            "  %8:f64 = param 8\n  %9:f80 = param 9\n  %10:v128 = param 10\n  %11:v256 = param 11\n"
+            "  %12:v512 = param 12\n"
+            "  %13:i64 = call @sink_all(%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %4, %6, %8, %9, %10, %11, %12)\n"
+            "  ret %13\n}\n";
+        ok = b2_check_agg_unpack_ir("call_abi_all_scalar_types", all_arg_tys_ir, 0u, NULL);
+    }
+
+    // 3. Static call/param unpack, fallback, ABI-class, consecutive-call, and frame-materialization controls.
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        B2AggUnpackExpect expect;
+    } static_cases[] = {
+        {
+            "call_one_getter",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_two_int_int",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:i64 = add %2, %3\n"
+            "  ret %4\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_mixed_int_sse",
+            "extern fn @mk_is(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_is(%0) abi 16:8\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:f64 = agg.get %1, 8\n"
+            "  %4:i64 = bitcast %3\n"
+            "  %5:i64 = xor %2, %4\n"
+            "  ret %5\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_mixed_sse_int",
+            "extern fn @mk_si(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_si(%0) abi 16:9\n"
+            "  %2:f64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:i64 = bitcast %2\n"
+            "  %5:i64 = add %3, %4\n"
+            "  ret %5\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_mixed_sse_sse",
+            "extern fn @mk_ss(i64) -> agg\n"
+            "fn @f(i64) -> f64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ss(%0) abi 16:7\n"
+            "  %2:f64 = agg.get %1, 0\n"
+            "  %3:f64 = agg.get %1, 8\n"
+            "  %4:f64 = fadd %2, %3\n"
+            "  ret %4\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_pad_int",
+            "extern fn @mk_pi(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_pi(%0) abi 16:10\n"
+            "  %2:i64 = agg.get %1, 8\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_pad_sse",
+            "extern fn @mk_ps(i64) -> agg\n"
+            "fn @f(i64) -> f64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ps(%0) abi 16:11\n"
+            "  %2:f64 = agg.get %1, 8\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_vec16",
+            "extern fn @mk_v16(i64) -> agg\n"
+            "fn @f(i64) -> v128 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_v16(%0) abi 16:12\n"
+            "  %2:v128 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_vec32",
+            "extern fn @mk_v32(i64) -> agg\n"
+            "fn @f(i64) -> v256 [auto, x86-64-v3] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_v32(%0) abi 32:16\n"
+            "  %2:v256 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_vec64",
+            "extern fn @mk_v64(i64) -> agg\n"
+            "fn @f(i64) -> v512 [auto, x86-64-v4] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_v64(%0) abi 64:17\n"
+            "  %2:v512 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_dead_intervening",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = add %0, %1\n"
+            "  %4:i64 = agg.get %2, 0\n"
+            "  %5:i64 = xor %0, %1\n"
+            "  %6:i64 = agg.get %2, 8\n"
+            "  %7:i64 = add %4, %6\n"
+            "  ret %7\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_dup_part",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 0\n"
+            "  %4:i64 = add %2, %3\n"
+            "  ret %4\n}\n",
+            { 0u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "call_cross_block_use",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i1) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i1 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = agg.get %2, 0\n"
+            "  cond_br %1, bb1, bb2\n"
+            "bb1:\n"
+            "  %4:i64 = agg.get %2, 8\n"
+            "  %5:i64 = add %3, %4\n"
+            "  ret %5\n"
+            "bb2:\n"
+            "  ret %3\n}\n",
+            { 0u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "call_intervening_live_op",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = add %0, %1\n"
+            "  %4:i64 = agg.get %2, 0\n"
+            "  %5:i64 = agg.get %2, 8\n"
+            "  %6:i64 = add %3, %4\n"
+            "  %7:i64 = xor %6, %5\n"
+            "  ret %7\n}\n",
+            { 0u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "two_calls_both_unpacked",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "extern fn @mk_is(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:agg = call @mk_is(%2) abi 16:8\n"
+            "  %5:i64 = agg.get %4, 0\n"
+            "  %6:f64 = agg.get %4, 8\n"
+            "  %7:i64 = bitcast %6\n"
+            "  %8:i64 = add %3, %5\n"
+            "  %9:i64 = xor %8, %7\n"
+            "  ret %9\n}\n",
+            { 4u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "two_calls_fallback_then_unpack",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = add %0, %1\n"
+            "  %4:i64 = agg.get %2, 0\n"
+            "  %5:i64 = agg.get %2, 8\n"
+            "  %6:agg = call @mk_ii(%3) abi 16:5\n"
+            "  %7:i64 = agg.get %6, 0\n"
+            "  %8:i64 = agg.get %6, 8\n"
+            "  %9:i64 = add %4, %5\n"
+            "  %10:i64 = add %7, %8\n"
+            "  %11:i64 = xor %9, %10\n"
+            "  ret %11\n}\n",
+            { 2u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "two_calls_unpack_then_fallback",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:agg = call @mk_ii(%2) abi 16:5\n"
+            "  %5:i64 = agg.get %4, 0\n"
+            "  %6:i64 = agg.get %4, 0\n"
+            "  %7:i64 = add %3, %5\n"
+            "  %8:i64 = xor %7, %6\n"
+            "  ret %8\n}\n",
+            { 2u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "param_dup_and_live_fallback",
+            "fn @f(agg 16, agg 16, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:agg = param 0 size 16 abi 5\n"
+            "  %1:agg = param 1 size 16 abi 5\n"
+            "  %2:i64 = param 2\n"
+            "  %3:i64 = agg.get %0, 0\n"
+            "  %4:i64 = agg.get %0, 0\n"
+            "  %5:i64 = add %2, %3\n"
+            "  %6:i64 = agg.get %1, 8\n"
+            "  %7:i64 = add %4, %5\n"
+            "  %8:i64 = xor %7, %6\n"
+            "  ret %8\n}\n",
+            { 0u, 0u, 0u, 2u, 2u, 3u },
+        },
+        {
+            "param_cross_block_use",
+            "fn @f(agg 16, i1) -> i64 [auto] {\nbb0:\n"
+            "  %0:agg = param 0 size 16 abi 5\n"
+            "  %1:i1 = param 1\n"
+            "  %2:i64 = agg.get %0, 0\n"
+            "  cond_br %1, bb1, bb2\n"
+            "bb1:\n"
+            "  %3:i64 = agg.get %0, 8\n"
+            "  %4:i64 = add %2, %3\n"
+            "  ret %4\n"
+            "bb2:\n"
+            "  ret %2\n}\n",
+            { 0u, 0u, 0u, 1u, 1u, 2u },
+        },
+        {
+            "agg_make_frame_and_ret_s1",
+            "fn @f(i64, i64) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = agg.make2 %0, %1 size 16\n"
+            "  %3:i64 = agg.get %2, 8\n"
+            "  %4:i64 = xor %0, %3\n"
+            "  %5:agg = agg.make2 %4, %4 size 16\n"
+            "  ret %5 abi 5\n}\n",
+            { 0u, 0u, 0u, 0u, 1u, 1u },
+        },
+    };
+    const uint32_t static_cnt = (uint32_t)(sizeof(static_cases) / sizeof(static_cases[0]));
+    for (uint32_t ci = 0u; ci < static_cnt && ok; ci += 1u)
+    {
+        ok = b2_check_agg_unpack_ir(static_cases[ci].name, static_cases[ci].ir, 0u, &static_cases[ci].expect);
+    }
+
+    // 4. Parameter cutoff controls at exactly 64 parameters (unpacked) and 65 parameters (frame fallback, zero UB).
+    for (uint32_t nparams = 64u; nparams <= 65u && ok; nparams += 1u)
+    {
+        char ir[8192];
+        size_t pos = (size_t)snprintf(ir, sizeof(ir), "fn @p%u(agg 16", nparams);
+        for (uint32_t k = 1u; k + 1u < nparams; k += 1u)
+        {
+            pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, ", i64");
+        }
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, ", agg 16) -> i64 [auto] {\nbb0:\n");
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, "  %%0:agg = param 0 size 16 abi 8\n");
+        for (uint32_t k = 1u; k + 1u < nparams; k += 1u)
+        {
+            pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, "  %%%u:i64 = param %u\n", k, k);
+        }
+        const uint32_t last = nparams - 1u;
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, "  %%%u:agg = param %u size 16 abi 5\n", last, last);
+        // Dead intervening instruction before param getters exercises dead-row skipping in scan_unpacked_params_cold.
+        const uint32_t d = nparams;
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos,
+                                "  %%%u:i64 = add %%1, %%2\n"
+                                "  %%%u:i64 = agg.get %%0, 0\n"
+                                "  %%%u:f64 = agg.get %%0, 8\n"
+                                "  %%%u:i64 = agg.get %%%u, 0\n"
+                                "  %%%u:i64 = agg.get %%%u, 8\n"
+                                "  %%%u:i64 = bitcast %%%u\n"
+                                "  %%%u:i64 = add %%%u, %%%u\n"
+                                "  %%%u:i64 = xor %%%u, %%%u\n"
+                                "  %%%u:i64 = add %%%u, %%%u\n"
+                                "  ret %%%u\n}\n",
+                                d, d + 1u, d + 2u, d + 3u, last, d + 4u, last, d + 5u, d + 2u, d + 6u, d + 1u, d + 3u,
+                                d + 7u, d + 6u, d + 4u, d + 8u, d + 7u, d + 5u, d + 8u);
+        const B2AggUnpackExpect expect64 = { 0u, 0u, 4u, 0u, 0u, 0u };
+        const B2AggUnpackExpect expect65 = { 0u, 0u, 0u, 2u, 2u, 4u };
+        ok = pos < sizeof(ir) &&
+             b2_check_agg_unpack_ir(nparams == 64u ? "param_at_64_cutoff" : "param_over_64_cutoff", ir, 0u,
+                                    nparams == 64u ? &expect64 : &expect65);
+    }
+
+    // 5. RA aggregate preference overflow (>32 recorded prefs) + coalesced remap (wf_b2_soa_remap_agg_prefs_cold) +
+    //    unpacked PARAM + register RESULTs crossing calls (has_reg_result -> wf_b2_soa_fixup_result_moves_cold).
+    if (ok)
+    {
+        char ir[16384];
+        size_t pos = (size_t)snprintf(ir, sizeof(ir),
+                                      "extern fn @mk_ii(i64) -> agg\n"
+                                      "fn @pref_ovf(agg 16, i1) -> agg 16 [auto] {\nbb0:\n"
+                                      "  %%0:agg = param 0 size 16 abi 5\n"
+                                      "  %%1:i1 = param 1\n"
+                                      "  %%2:i64 = agg.get %%0, 0\n"
+                                      "  %%3:i64 = agg.get %%0, 8\n");
+        uint32_t acc = 2u;
+        uint32_t nxt = 10u;
+        for (uint32_t c = 0u; c < 20u; c += 1u)
+        {
+            const uint32_t cid = nxt;
+            const uint32_t g0 = nxt + 1u;
+            const uint32_t g1 = nxt + 2u;
+            const uint32_t s0 = nxt + 3u;
+            const uint32_t s1 = nxt + 4u;
+            pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos,
+                                    "  %%%u:agg = call @mk_ii(%%%u) abi 16:5\n"
+                                    "  %%%u:i64 = agg.get %%%u, 0\n"
+                                    "  %%%u:i64 = agg.get %%%u, 8\n"
+                                    "  %%%u:i64 = add %%%u, %%%u\n"
+                                    "  %%%u:i64 = xor %%%u, %%%u\n",
+                                    cid, acc, g0, cid, g1, cid, s0, acc, g0, s1, s0, g1);
+            acc = s1;
+            nxt += 5u;
+        }
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos,
+                                "  cond_br %%1, bb1, bb2\n"
+                                "bb1:\n"
+                                "  %%%u:i64 = add %%%u, %%3\n"
+                                "  br bb3\n"
+                                "bb2:\n"
+                                "  %%%u:i64 = xor %%%u, %%3\n"
+                                "  br bb3\n"
+                                "bb3:\n"
+                                "  %%%u:i64 = phi2 %%%u, %%%u\n"
+                                "  %%%u:agg = agg.make2 %%%u, %%3 size 16\n"
+                                "  ret %%%u abi 5\n}\n",
+                                nxt, acc, nxt + 1u, acc, nxt + 2u, nxt, nxt + 1u, nxt + 3u, nxt + 2u, nxt + 3u);
+        const B2AggUnpackExpect expect_ovf = { 40u, 0u, 2u, 0u, 0u, 0u };
+        ok = pos < sizeof(ir) && b2_check_agg_unpack_ir("ra_pref_overflow_and_remap", ir, 0u, &expect_ovf);
+    }
+
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: agg_unpack_and_tables (exhaustive 256x4x20 ABI LUT, all scalar arg LUTs, %u unpack/fallback controls, 64/65 param cutoff, RA pref overflow)\n",
+               static_cnt);
+    }
+    return ok;
+}
+
+
 // Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
 // BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
 // that must stay shifts.
@@ -4242,6 +5460,436 @@ static bool b2_run_rotates(bool quiet)
     return ok;
 }
 
+// Chained constant-offset addressing and two-load rotations (#6958): single-instruction memory operands for
+// (p + c1) + c2 across params, globals, locals, indexed members, i32 overflow / far-frame boundaries, and vector
+// accesses; single-load rotates for repeated non-volatile loads of one pure address, keeping two loads across
+// volatility, stores, calls, mismatches, extra uses, and block boundaries, plus verifier rejection of illegal folds.
+static bool b2_run_chained_addr_and_rot2(bool quiet)
+{
+    static const char ir[] =
+        "global @g bss align 16 size 512\n"
+        "global @g2 bss align 16 size 512\n"
+        "extern fn @side() -> void\n"
+        // 0: param chained 2-hop load: (s + 264) + 16 -> disp 280, no index, no lea/imm
+        "fn @addr_member(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = iconst 264\n  %2:ptr = ptradd %0, %1\n"
+        "  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n  %5:i32 = load %4 align 4 alias 0\n  ret %5\n}\n"
+        // 1: param chained 3-hop load: ((s + 8) + 264) + 16 -> disp 288
+        "fn @addr_nested(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n"
+        "  %3:i64 = iconst 264\n  %4:ptr = ptradd %2, %3\n"
+        "  %5:i64 = iconst 16\n  %6:ptr = ptradd %4, %5\n  %7:i32 = load %6 align 4 alias 0\n  ret %7\n}\n"
+        // 2: param chained 2-hop store -> disp 280, no index
+        "fn @addr_store(ptr, i32) -> void [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = param 1\n  %2:i64 = iconst 264\n  %3:ptr = ptradd %0, %2\n"
+        "  %4:i64 = iconst 16\n  %5:ptr = ptradd %3, %4\n  store %5, %1 align 4 alias 0\n  ret\n}\n"
+        // 3: global chained 2-hop load -> MEM_RIP disp 280, 0 LEA_RIP
+        "fn @addr_global() -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = symaddr @g\n  %1:i64 = iconst 264\n  %2:ptr = ptradd %0, %1\n"
+        "  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n  %5:i32 = load %4 align 4 alias 0\n  ret %5\n}\n"
+        // 4: local alloca chained 2-hop load -> MEM_FRAME, 0 LEA_FRAME
+        "fn @addr_local(i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:ptr = alloca size 320 align 16\n"
+        "  %2:i64 = iconst 264\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n  %5:ptr = ptradd %3, %4\n"
+        "  store %5, %0 align 4 alias 0\n"
+        "  %6:ptr = ptradd %1, %2\n  %7:ptr = ptradd %6, %4\n  %8:i32 = load %7 align 4 alias 0\n  ret %8\n}\n"
+        // 5: variable index into member: (s + 8) + (i << 2) -> disp 8, scale 2, 0 LEA
+        "fn @addr_idx_member(ptr, i64) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = param 1\n  %2:i64 = iconst 8\n  %3:ptr = ptradd %0, %2\n"
+        "  %4:i64 = iconst 2\n  %5:i64 = shl %1, %4\n  %6:ptr = ptradd %3, %5\n"
+        "  %7:i32 = load %6 align 4 alias 0\n  ret %7\n}\n"
+        // 6: i32 overflow boundary: 0x7ffffff0 + 32 does not fit i32 -> must not wrap disp
+        "fn @addr_i32_ovf(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = iconst 0x7ffffff0\n  %2:ptr = ptradd %0, %1\n"
+        "  %3:i64 = iconst 32\n  %4:ptr = ptradd %2, %3\n  %5:i32 = load %4 align 4 alias 0\n  ret %5\n}\n"
+        // 7: far local chained boundary: alloca 16 + (INT32_MIN + 80) + (-32) = INT32_MIN + 48 -> minus 16 out of reach
+        "fn @addr_far_local() -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = alloca size 16 align 16\n  %1:i64 = iconst 0xffffffff80000050\n  %2:ptr = ptradd %0, %1\n"
+        "  %3:i64 = iconst 0xffffffffffffffe0\n  %4:ptr = ptradd %2, %3\n  %5:i32 = load %4 align 4 alias 0\n  ret %5\n}\n"
+        // 8: vector load/store on chained global -> no MEM_RIP on WF_MOP2_VEC, disp 80
+        "fn @addr_vec_global() -> void [auto, x86-64-v4] {\nbb0:\n"
+        "  %0:ptr = symaddr @g\n  %1:i64 = iconst 64\n  %2:ptr = ptradd %0, %1\n"
+        "  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n  %5:k8 = iconst 15\n"
+        "  %6:v128 = vec.load load.d %4, %5 imm 0\n"
+        "  %7:ptr = symaddr @g2\n  %8:ptr = ptradd %7, %1\n  %9:ptr = ptradd %8, %3\n"
+        "  vec.store store.d %9, %6, %5 imm 0\n  ret\n}\n"
+        // 9: vector store on chained constant over indexed pointer -> no index on VEC_STORE, disp 32
+        "fn @addr_vec_store_idx(ptr, i64, ptr) -> void [auto, x86-64-v4] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = param 1\n  %2:ptr = param 2\n  %3:k8 = iconst 15\n"
+        "  %4:v128 = vec.load load.d %2, %3 imm 0\n"
+        "  %5:ptr = ptradd %0, %1\n  %6:i64 = iconst 16\n  %7:ptr = ptradd %5, %6\n"
+        "  %8:ptr = ptradd %7, %6\n  vec.store store.d %8, %4, %3 imm 0\n  ret\n}\n"
+        // 10..21: positive two-load rotates (1 load, 1 rotate)
+        // 10: bare deref twice
+        "fn @rot2_bare(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = load %0 align 4 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+        "  %4:i32 = load %0 align 4 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+        "  %7:i32 = or %3, %6\n  ret %7\n}\n"
+        // 11: constant ptradd twice (distinct ptradd rows)
+        "fn @rot2_disp(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = iconst 16\n  %2:ptr = ptradd %0, %1\n  %3:i32 = load %2 align 4 alias 0\n"
+        "  %4:i32 = iconst 6\n  %5:i32 = lshr %3, %4\n"
+        "  %6:i64 = iconst 16\n  %7:ptr = ptradd %0, %6\n  %8:i32 = load %7 align 4 alias 0\n"
+        "  %9:i32 = iconst 26\n  %10:i32 = shl %8, %9\n  %11:i32 = or %5, %10\n  ret %11\n}\n"
+        // 12: chained ptradd twice -> 1 load (disp 280), 1 rotate
+        "fn @rot2_chained(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = iconst 264\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 16\n"
+        "  %4:ptr = ptradd %2, %3\n  %5:i32 = load %4 align 4 alias 0\n  %6:i32 = iconst 6\n  %7:i32 = lshr %5, %6\n"
+        "  %8:i64 = iconst 264\n  %9:ptr = ptradd %0, %8\n  %10:i64 = iconst 16\n  %11:ptr = ptradd %9, %10\n"
+        "  %12:i32 = load %11 align 4 alias 0\n  %13:i32 = iconst 26\n  %14:i32 = shl %12, %13\n"
+        "  %15:i32 = or %7, %14\n  ret %15\n}\n"
+        // 13: global chained twice -> 1 RIP load, 1 rotate, 0 LEA_RIP
+        "fn @rot2_global() -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = symaddr @g\n  %1:i64 = iconst 264\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 16\n"
+        "  %4:ptr = ptradd %2, %3\n  %5:i32 = load %4 align 4 alias 0\n  %6:i32 = iconst 6\n  %7:i32 = lshr %5, %6\n"
+        "  %8:ptr = symaddr @g\n  %9:i64 = iconst 280\n  %10:ptr = ptradd %8, %9\n"
+        "  %11:i32 = load %10 align 4 alias 0\n  %12:i32 = iconst 26\n  %13:i32 = shl %11, %12\n"
+        "  %14:i32 = or %7, %13\n  ret %14\n}\n"
+        // 14: local alloca twice -> 1 frame load, 1 rotate
+        "fn @rot2_local(i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:ptr = alloca size 64 align 16\n  %2:i64 = iconst 16\n  %3:ptr = ptradd %1, %2\n"
+        "  store %3, %0 align 4 alias 0\n"
+        "  %4:ptr = ptradd %1, %2\n  %5:i32 = load %4 align 4 alias 0\n  %6:i32 = iconst 6\n  %7:i32 = lshr %5, %6\n"
+        "  %8:i64 = iconst 12\n  %9:ptr = ptradd %1, %8\n  %10:i64 = iconst 4\n  %11:ptr = ptradd %9, %10\n"
+        "  %12:i32 = load %11 align 4 alias 0\n  %13:i32 = iconst 26\n  %14:i32 = shl %12, %13\n"
+        "  %15:i32 = or %7, %14\n  ret %15\n}\n"
+        // 15: variable-indexed s->W[(i - 15) & 15] twice -> 1 indexed load, 1 rotate
+        "fn @rot2_indexed(ptr, i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = param 1\n  %2:i32 = iconst 15\n  %3:i32 = sub %1, %2\n  %4:i32 = and %3, %2\n"
+        "  %5:i64 = sext %4\n  %6:i64 = iconst 2\n  %7:i64 = shl %5, %6\n  %8:i64 = iconst 8\n  %9:ptr = ptradd %0, %8\n"
+        "  %10:ptr = ptradd %9, %7\n  %11:i32 = load %10 align 4 alias 0\n  %12:i32 = iconst 7\n  %13:i32 = lshr %11, %12\n"
+        "  %14:i32 = iconst 15\n  %15:i32 = sub %1, %14\n  %16:i32 = and %15, %14\n  %17:i64 = sext %16\n"
+        "  %18:i64 = iconst 2\n  %19:i64 = shl %17, %18\n  %20:i64 = iconst 8\n  %21:ptr = ptradd %0, %20\n"
+        "  %22:ptr = ptradd %21, %19\n  %23:i32 = load %22 align 4 alias 0\n  %24:i32 = iconst 25\n  %25:i32 = shl %23, %24\n"
+        "  %26:i32 = or %13, %25\n  ret %26\n}\n"
+        // 16: narrow 16-bit two-load rotate
+        "fn @rot2_i16(ptr) -> i16 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n  %3:i16 = load %2 align 2 alias 0\n"
+        "  %4:i32 = zext %3\n  %5:i32 = iconst 5\n  %6:i32 = shl %4, %5\n"
+        "  %7:i64 = iconst 8\n  %8:ptr = ptradd %0, %7\n  %9:i16 = load %8 align 2 alias 0\n"
+        "  %10:i32 = zext %9\n  %11:i32 = iconst 11\n  %12:i32 = ashr %10, %11\n"
+        "  %13:i32 = or %6, %12\n  %14:i16 = trunc %13\n  ret %14\n}\n"
+        // 17: narrow 8-bit two-load rotate
+        "fn @rot2_i8(ptr) -> i8 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i8 = load %0 align 1 alias 0\n  %2:i32 = zext %1\n  %3:i32 = iconst 3\n"
+        "  %4:i32 = shl %2, %3\n  %5:i8 = load %0 align 1 alias 0\n  %6:i32 = zext %5\n  %7:i32 = iconst 5\n"
+        "  %8:i32 = lshr %6, %7\n  %9:i32 = xor %4, %8\n  %10:i8 = trunc %9\n  ret %10\n}\n"
+        // 18: variable-count two-load rotate
+        "fn @rot2_var(ptr, i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = param 1\n  %2:i32 = iconst 31\n  %3:i32 = and %1, %2\n"
+        "  %4:i32 = neg %1\n  %5:i32 = and %4, %2\n  %6:i32 = load %0 align 4 alias 0\n  %7:i32 = shl %6, %3\n"
+        "  %8:i32 = load %0 align 4 alias 0\n  %9:i32 = lshr %8, %5\n  %10:i32 = or %7, %9\n  ret %10\n}\n"
+        // 19: store AFTER second load -> still 1 load (kept before store) and 1 rotate
+        "fn @rot2_store_after(ptr, i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = param 1\n  %2:i32 = load %0 align 4 alias 0\n"
+        "  %3:i32 = load %0 align 4 alias 0\n  store %0, %1 align 4 alias 0\n"
+        "  %4:i32 = iconst 6\n  %5:i32 = lshr %2, %4\n  %6:i32 = iconst 26\n  %7:i32 = shl %3, %6\n"
+        "  %8:i32 = or %5, %7\n  ret %8\n}\n"
+        // 20: first load also used later -> 1 load, 1 rotate
+        "fn @rot2_first_live(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = load %0 align 4 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+        "  %4:i32 = load %0 align 4 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+        "  %7:i32 = or %3, %6\n  %8:i32 = add %7, %1\n  ret %8\n}\n"
+        // 21: reversed order (shl uses earlier load, lshr uses later load)
+        "fn @rot2_rev(ptr) -> i64 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = load %0 align 8 alias 0\n  %2:i64 = iconst 13\n  %3:i64 = shl %1, %2\n"
+        "  %4:i64 = load %0 align 8 alias 0\n  %5:i64 = iconst 51\n  %6:i64 = lshr %4, %5\n"
+        "  %7:i64 = or %6, %3\n  ret %7\n}\n"
+        // 22..31: negative two-load cases (0 rotates, 2 loads)
+        // 22: volatile first load
+        "fn @rot2_no_vol0(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = load.volatile %0 align 4 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+        "  %4:i32 = load %0 align 4 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+        "  %7:i32 = or %3, %6\n  ret %7\n}\n"
+        // 23: volatile second load
+        "fn @rot2_no_vol1(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = load %0 align 4 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+        "  %4:i32 = load.volatile %0 align 4 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+        "  %7:i32 = or %3, %6\n  ret %7\n}\n"
+        // 24: intervening store between loads
+        "fn @rot2_no_store(ptr, ptr, i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = param 1\n  %2:i32 = param 2\n"
+        "  %3:i32 = load %0 align 4 alias 0\n  %4:i32 = iconst 6\n  %5:i32 = lshr %3, %4\n"
+        "  store %1, %2 align 4 alias 0\n"
+        "  %6:i32 = load %0 align 4 alias 0\n  %7:i32 = iconst 26\n  %8:i32 = shl %6, %7\n"
+        "  %9:i32 = or %5, %8\n  ret %9\n}\n"
+        // 25: intervening call between loads
+        "fn @rot2_no_call(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = load %0 align 4 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+        "  call @side()\n"
+        "  %4:i32 = load %0 align 4 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+        "  %7:i32 = or %3, %6\n  ret %7\n}\n"
+        // 26: different constant offsets
+        "fn @rot2_no_off(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i64 = iconst 16\n  %2:ptr = ptradd %0, %1\n  %3:i32 = load %2 align 4 alias 0\n"
+        "  %4:i32 = iconst 6\n  %5:i32 = lshr %3, %4\n"
+        "  %6:i64 = iconst 20\n  %7:ptr = ptradd %0, %6\n  %8:i32 = load %7 align 4 alias 0\n"
+        "  %9:i32 = iconst 26\n  %10:i32 = shl %8, %9\n  %11:i32 = or %5, %10\n  ret %11\n}\n"
+        // 27: different base pointers
+        "fn @rot2_no_base(ptr, ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:ptr = param 1\n  %2:i32 = load %0 align 4 alias 0\n  %3:i32 = iconst 6\n"
+        "  %4:i32 = lshr %2, %3\n  %5:i32 = load %1 align 4 alias 0\n  %6:i32 = iconst 26\n  %7:i32 = shl %5, %6\n"
+        "  %8:i32 = or %4, %7\n  ret %8\n}\n"
+        // 28: different globals
+        "fn @rot2_no_sym() -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = symaddr @g\n  %1:i32 = load %0 align 4 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+        "  %4:ptr = symaddr @g2\n  %5:i32 = load %4 align 4 alias 0\n  %6:i32 = iconst 26\n  %7:i32 = shl %5, %6\n"
+        "  %8:i32 = or %3, %7\n  ret %8\n}\n"
+        // 29: different allocas
+        "fn @rot2_no_alloca(i32) -> i32 [auto] {\nbb0:\n"
+        "  %0:i32 = param 0\n  %1:ptr = alloca size 16 align 8\n  %2:ptr = alloca size 16 align 8\n"
+        "  store %1, %0 align 4 alias 0\n  store %2, %0 align 4 alias 0\n"
+        "  %3:i32 = load %1 align 4 alias 0\n  %4:i32 = iconst 6\n  %5:i32 = lshr %3, %4\n"
+        "  %6:i32 = load %2 align 4 alias 0\n  %7:i32 = iconst 26\n  %8:i32 = shl %6, %7\n"
+        "  %9:i32 = or %5, %8\n  ret %9\n}\n"
+        // 30: second load has a second use
+        "fn @rot2_no_second_use(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = load %0 align 4 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+        "  %4:i32 = load %0 align 4 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+        "  %7:i32 = or %3, %6\n  %8:i32 = add %7, %4\n  ret %8\n}\n"
+        // 31: cross-block loads
+        "fn @rot2_no_xbb(ptr) -> i32 [auto] {\nbb0:\n"
+        "  %0:ptr = param 0\n  %1:i32 = load %0 align 4 alias 0\n  br bb1\nbb1:\n"
+        "  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n  %4:i32 = load %0 align 4 alias 0\n"
+        "  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n  %7:i32 = or %3, %6\n  ret %7\n}\n";
+    char why[256] = "out of memory";
+    WfOptModule mod;
+    WfOptSoAModule soa;
+    WfOptIrArena scratch;
+    WfOptB2Work work;
+    memset(&mod, 0, sizeof(mod));
+    memset(&soa, 0, sizeof(soa));
+    memset(&scratch, 0, sizeof(scratch));
+    memset(&work, 0, sizeof(work));
+    WfOptVerifyResult vr = { 0 };
+    vr.ok = true;
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20) && wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20) &&
+              wf_b2_work_init(&work, UINT64_C(8) << 20) &&
+              wf_opt_parse_ir(ir, sizeof(ir) - 1u, &mod, why, sizeof(why)) && mod.func_count == 32u;
+    if (ok)
+    {
+        vr = wf_opt_verify_module(&scratch, &mod);
+        ok = vr.ok && wf_b2_soa_build_from_mod(&mod, &soa, UINT64_C(8) << 20);
+    }
+    const char* bad = ok ? NULL : (!vr.ok ? vr.msg : why);
+    for (uint32_t isa_i = 0u; ok && isa_i < 2u; isa_i += 1u)
+    {
+        const bool bmi2 = isa_i == 1u;
+        work.isa = bmi2 ? BUSTER_WF_B2_ISA_ALL : 0u;
+        work.syms = mod.syms;
+        for (uint32_t fi = 0u; ok && fi < mod.func_count; fi += 1u)
+        {
+            if ((fi == 8u || fi == 9u) && !bmi2)
+            {
+                continue;
+            }
+            WfOptB2FuncOut out;
+            memset(&out, 0, sizeof(out));
+            WfOptB2VerifyErr err;
+            memset(&err, 0, sizeof(err));
+            err.ok = true;
+            ok = wf_b2_soa_run_func(&work, &soa.funcs[fi], fi, WF_B2_K_ALL, true, &out) &&
+                 wf_b2_verify_live_dce(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+                 wf_b2_verify_match(&scratch, &mod.funcs[fi], fi, &out, &err) &&
+                 wf_b2_verify_ra(&scratch, &mod.funcs[fi], fi, &out, &err);
+            if (!ok)
+            {
+                bad = err.ok ? "B2 failed on chained-addr / rot2 case" : err.msg;
+                break;
+            }
+            uint32_t load_cnt = 0u;
+            uint32_t store_cnt = 0u;
+            uint32_t rot_cnt = 0u;
+            uint32_t lea_cnt = 0u;
+            uint32_t lea_rip_cnt = 0u;
+            uint32_t lea_frame_cnt = 0u;
+            uint32_t mov_imm_cnt = 0u;
+            uint32_t vec_rip_cnt = 0u;
+            uint32_t vec_disp80_cnt = 0u;
+            uint32_t vec_disp32_cnt = 0u;
+            WfOptPhysMop first_load = { 0 };
+            WfOptPhysMop first_store = { 0 };
+            for (uint32_t k = 0u; k < out.pmop_count; k += 1u)
+            {
+                const WfOptPhysMop pm = out.pmops[k];
+                if (pm.op == WF_MOP2_LOAD)
+                {
+                    if (load_cnt == 0u)
+                    {
+                        first_load = pm;
+                    }
+                    load_cnt += 1u;
+                }
+                else if (pm.op == WF_MOP2_STORE)
+                {
+                    if (store_cnt == 0u)
+                    {
+                        first_store = pm;
+                    }
+                    store_cnt += 1u;
+                }
+                else if ((pm.op == WF_MOP2_SHLX || pm.op == WF_MOP2_SHRX) && (pm.cc_scale & 3u) != 0u)
+                {
+                    rot_cnt += 1u;
+                }
+                else if (pm.op == WF_MOP2_LEA_SIB)
+                {
+                    lea_cnt += 1u;
+                }
+                else if (pm.op == WF_MOP2_LEA_RIP)
+                {
+                    lea_rip_cnt += 1u;
+                }
+                else if (pm.op == WF_MOP2_LEA_FRAME)
+                {
+                    lea_frame_cnt += 1u;
+                }
+                else if (pm.op == WF_MOP2_MOV_RI32 || pm.op == WF_MOP2_MOV_RI64)
+                {
+                    mov_imm_cnt += 1u;
+                }
+                else if (pm.op == WF_MOP2_VEC)
+                {
+                    vec_rip_cnt += (pm.flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u ? 1u : 0u;
+                    vec_disp80_cnt += pm.disp == 80 ? 1u : 0u;
+                    vec_disp32_cnt += pm.disp == 32 ? 1u : 0u;
+                }
+            }
+            if (fi == 0u)
+            {
+                ok = load_cnt == 1u && first_load.disp == 280 && first_load.src1_reg == BUSTER_WF_B2_REG_NONE &&
+                     lea_cnt == 0u && mov_imm_cnt == 0u;
+                bad = ok ? NULL : "addr_member did not fold (p + 264) + 16 into disp 280";
+            }
+            else if (fi == 1u)
+            {
+                ok = load_cnt == 1u && first_load.disp == 288 && first_load.src1_reg == BUSTER_WF_B2_REG_NONE &&
+                     lea_cnt == 0u && mov_imm_cnt == 0u;
+                bad = ok ? NULL : "addr_nested did not fold 3-hop constant ptradd into disp 288";
+            }
+            else if (fi == 2u)
+            {
+                ok = store_cnt == 1u && first_store.disp == 280 && first_store.src1_reg == BUSTER_WF_B2_REG_NONE &&
+                     lea_cnt == 0u && mov_imm_cnt == 0u;
+                bad = ok ? NULL : "addr_store did not fold (p + 264) + 16 into store disp 280";
+            }
+            else if (fi == 3u)
+            {
+                ok = load_cnt == 1u && (first_load.flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u && first_load.disp == 280 &&
+                     lea_rip_cnt == 0u && mov_imm_cnt == 0u;
+                bad = ok ? NULL : "addr_global did not fold chained global into MEM_RIP disp 280";
+            }
+            else if (fi == 4u)
+            {
+                ok = load_cnt == 1u && store_cnt == 1u && (first_load.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u &&
+                     (first_store.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && first_load.disp == first_store.disp &&
+                     lea_frame_cnt == 0u && mov_imm_cnt == 0u;
+                bad = ok ? NULL : "addr_local did not fold chained alloca into MEM_FRAME";
+            }
+            else if (fi == 5u)
+            {
+                ok = load_cnt == 1u && first_load.disp == 8 && first_load.src1_reg != BUSTER_WF_B2_REG_NONE &&
+                     wf_b2_unpack_scale(first_load.cc_scale) == 2u && lea_cnt == 0u && mov_imm_cnt == 0u;
+                bad = ok ? NULL : "addr_idx_member did not fold (s + 8) + (i << 2) into SIB disp 8";
+            }
+            else if (fi == 6u)
+            {
+                ok = load_cnt == 1u && first_load.disp >= 0;
+                bad = ok ? NULL : "addr_i32_ovf wrapped displacement across i32 boundary";
+            }
+            else if (fi == 7u)
+            {
+                ok = load_cnt == 1u && (first_load.flags & BUSTER_WF_PMOP_F_MEM_FRAME) == 0u;
+                bad = ok ? NULL : "addr_far_local illegally folded out-of-reach chained alloca into MEM_FRAME";
+            }
+            else if (fi == 8u)
+            {
+                ok = vec_rip_cnt == 0u && vec_disp80_cnt == 2u;
+                bad = ok ? NULL : "addr_vec_global leaked MEM_RIP or failed to fold disp 80";
+            }
+            else if (fi == 9u)
+            {
+                ok = vec_rip_cnt == 0u && vec_disp32_cnt == 1u;
+                bad = ok ? NULL : "addr_vec_store_idx failed to fold disp 32 without index";
+            }
+            else if (fi >= 10u && fi <= 21u)
+            {
+                ok = rot_cnt == 1u && load_cnt == 1u;
+                if (ok && fi == 12u)
+                {
+                    ok = first_load.disp == 280 && first_load.src1_reg == BUSTER_WF_B2_REG_NONE && mov_imm_cnt == 0u;
+                }
+                else if (ok && fi == 13u)
+                {
+                    ok = (first_load.flags & BUSTER_WF_PMOP_F_MEM_RIP) != 0u && first_load.disp == 280 &&
+                         lea_rip_cnt == 0u;
+                }
+                else if (ok && fi == 14u)
+                {
+                    ok = (first_load.flags & BUSTER_WF_PMOP_F_MEM_FRAME) != 0u && lea_frame_cnt == 0u;
+                }
+                else if (ok && fi == 15u)
+                {
+                    ok = first_load.disp == 8 && first_load.src1_reg != BUSTER_WF_B2_REG_NONE &&
+                         wf_b2_unpack_scale(first_load.cc_scale) == 2u && lea_cnt == 0u;
+                }
+                bad = ok ? NULL : "two-load rotate did not collapse to one load and one rotate";
+            }
+            else
+            {
+                ok = rot_cnt == 0u && load_cnt == 2u;
+                bad = ok ? NULL : "negative two-load rotate illegally collapsed loads or selected rotate";
+            }
+            // Negative verifier checks: synthesize an illegal two-load rotate vmop on volatile, intervening-store,
+            // different-offset, and cross-block functions and confirm b2_verify rejects each one.
+            if (ok && bmi2 && (fi == 22u || fi == 24u || fi == 26u || fi == 31u))
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                const uint32_t or_row = fn->inst_count - 2u;
+                const uint32_t load0_row = fi == 22u ? 1u : fi == 24u ? 3u : fi == 26u ? 3u : 1u;
+                for (uint32_t m = 0u; m < out.vmop_count; m += 1u)
+                {
+                    if (out.vmops[m].ir_id == or_row)
+                    {
+                        WfOptMop saved = out.vmops[m];
+                        out.vmops[m].op = WF_MOP2_SHRX;
+                        out.vmops[m].cc_scale = BUSTER_WF_B2_ROT_RORX;
+                        out.vmops[m].flags = BUSTER_WF_VMOP_F_HAS_IMM;
+                        out.vmops[m].v_src0 = load0_row;
+                        out.vmops[m].v_src1 = fn->inst_count;
+                        out.vmops[m].v_src2 = fn->inst_count;
+                        out.vmops[m].disp = 6;
+                        out.vmops[m].aux = 0u;
+                        WfOptB2VerifyErr nerr;
+                        memset(&nerr, 0, sizeof(nerr));
+                        nerr.ok = true;
+                        if (wf_b2_verify_match(&scratch, fn, fi, &out, &nerr) && nerr.ok)
+                        {
+                            ok = false;
+                            bad = "b2_verify accepted an illegal two-load rotate";
+                        }
+                        out.vmops[m] = saved;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    wf_b2_work_destroy(&work);
+    wf_opt_ir_arena_destroy(&soa.arena);
+    wf_opt_ir_arena_destroy(&scratch);
+    wf_opt_mod_destroy(&mod);
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [chained_addr_and_rot2]: %s\n", bad != NULL ? bad : "unknown");
+    }
+    else if (!quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: chained constant offsets and two-load rotates select, guard and verify (#6958)\n");
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 1;
@@ -4451,13 +6099,14 @@ int main(int argc, char** argv)
     if (arg_ok && do_self_test)
     {
         rc = (b2_run_columns(quiet) && b2_run_self_test(dump_mop_path, quiet) && b2_run_tie_fixture(quiet) && b2_static_labels(quiet) &&
-              b2_run_float_conditions(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
+              b2_run_float_conditions(quiet) && b2_run_fcmp_barrier_controls(quiet) && b2_run_described(quiet) && b2_run_graphs(quiet) && b2_run_loop_order(quiet) &&
               b2_run_register_numbers(quiet) && b2_run_wide_choices(quiet) && b2_run_mask_choices(quiet) &&
               b2_run_access_choices(quiet) && b2_run_arith_choices(quiet) && b2_run_frame_places(quiet) && b2_run_far_places(quiet) && b2_run_frame_placement(quiet) && b2_run_operand_symbols(quiet) &&
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
-              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_vec_shift_imm(quiet) &&
-              b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
-              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet)) ? 0 : 1;
+              b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
+              b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_chained_addr_and_rot2(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
+              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet) &&
+              b2_run_agg_unpack_and_tables(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {

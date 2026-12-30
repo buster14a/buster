@@ -400,22 +400,19 @@ the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none 
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
-**File-scope initializers (#6596)** stay in the engine's object. Constant evaluation and B1 read the same bytes and
-relocations through `wf_init_view`. B1 maps the original symbols in order, preserving distinct objects with equal bytes,
-aliases and section-relative addends. This says nothing about whether C permits a load to fold. Only additions from
-functions, including static locals, need placement. Standalone IR takes a snapshot for interpretation, serialization
-and whole-module verification. `--opt-verify` checks each function and its new relocations in place.
+**File-scope initializers (#6596)** stay in the object. B1 and constant evaluation share `wf_init_view`.
+Symbol order preserves identity even for identical bytes. Standalone IR copies the initializers and rejects
+missing bytes, relocation owners or targets. `--opt-verify` checks functions and new relocations in place.
 
-**The unit's tables (#6396)** start at `wf_opt_mod_set_caps_for_engine`'s estimates. A full table doubles at the top
-of the arena (`wf_opt_mod_grow_cold`). Keep indices across calls that can add entries. Both drivers limit an object to
-65,535 symbols (`symbol table capacity exceeded`) and a unit to 131,071 names. Under memory pressure the optimizer
-falls back with its only warning, `warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`.
-It ignores `-w` and `-W` options. `--opt-strict` fails instead.
+**The unit's tables (#6396)** start at `wf_opt_mod_set_caps_for_engine`'s estimates. A full table doubles in
+the arena. Keep indices across calls that can add entries. Both drivers limit an object to 65,535 symbols
+(`symbol table capacity exceeded`) and a unit to 131,071 names. On allocation failure the optimizer warns
+even with `-w` or `-W` options. `--opt-strict` fails instead.
 
 **Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
 function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
 a plain branch (`wf_b1_known_cond`), and ends the block behind a call that doesn't return (`wf_b1_end_no_return`). An `if` that
-guards only `__builtin_unreachable()` is left out with its test. Null pointers and floating-point constants aren't known here.
+guards only `__builtin_unreachable()` is left out with its test. Constant pointers, floats and 128-bit ints fold too (#6454).
 Until B2 drops them the blocks are in the IR, and a loop there may lead into one that runs: `wf_opt_scc_is_irreducible` doesn't take
 that for a second entry, which would cost the function the faster interval builder.
 [`-O0`'s rules](wavefront-codegen.md#code-that-cant-run-leaves-nothing-in-the-object-6319) say what a call that doesn't return is.
@@ -425,6 +422,10 @@ it finds an error, `-O0`'s copy of the reader reads the function again and words
 function's code, and the report says `B1 alone finds an error`. It also checks what B1 hasn't read to its end: a function
 that B1 refuses, and one with tokens that it stepped over. A static or inline function that only `-O0`'s code or dead code
 called is checked at the end.
+
+**B1 asks the engine what C's rules alone decide** ([how](../c-types-and-constants.md#buster-opts-constants-and-initializers), #6202): sizes and
+offsets, what `_Generic` chooses, constants, and where each value of an initializer goes. A rule about these belongs in the engine's reader,
+never in a second one here.
 
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
 operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
@@ -468,7 +469,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     constant.
   - A subscript with a constant reads a lane from the register. A variable whose lanes the function assigns to by subscript has
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
-    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
+    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized, nor is one that `__builtin_choose_expr` does: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
   - **Builtins:** every one that `-O0`'s lowering knows, from [the same table](wavefront-language.md#builtins). One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
     instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes
@@ -517,8 +518,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. About 200 of their functions take `-O0`'s code, mostly for atomic
-  operations by inline assembly and for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
+- musl's 1,336 units, and its run set against clang's build. 83 of their functions take `-O0`'s code, most of them
+  for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `samples/compiler/opt/exec/verified.c`: valid functions that a verifier once rejected.
 - `samples/compiler/opt/exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and
   `-v4`, and

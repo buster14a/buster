@@ -9,7 +9,7 @@ shift_of_double|invalid operands to a binary operator: '%', a shift or a bitwise
 double_to_pointer|a floating value and a pointer cannot be converted to each other|int||double d = a; p = (int*)d;
 undeclared_size|use of undeclared identifier 'nowhere'|int||int v[nowhere];
 case_not_constant|not a constant in an integer constant expression: 'b'|int||switch (a) { case b: a = 1; }
-sizeof_nothing|unexpected ')' after '('|int||a = sizeof();
+sizeof_nothing|expected an expression after '('|int||a = sizeof();
 call_of_int|called object is not a function or function pointer|int||a = b(1);
 undeclared_function|call of undeclared function 'nowhere'|int||a = nowhere(1);
 empty_parentheses|expected an expression after '('|int||a = ();
@@ -27,7 +27,7 @@ return_without_semicolon|expected ';' after an expression|int||if (a) { return b
 asm_without_parentheses|unsupported inline assembly|int||__asm__ "nop";
 initialized_typedef|unexpected '=' after 'A'|int||typedef int A = 3;
 declarators_without_comma|unexpected 'y' after 'x'|int||int u, x y;
-array_of_functions|unexpected '[' after 'h'|int|int g(int);|__typeof__(g) h[3];
+array_of_functions|an array of functions|int|int g(int);|__typeof__(g) h[3];
 initialized_vla|an array of variable length cannot be initialized|int||int v[a] = { 1 };
 no_member|no member named 'x'|int|struct S { int m; };|struct S s; s.x = 1;
 offsetof_two_names|unexpected 'm' after 'm'|int|struct S { int m; };|a = __builtin_offsetof(struct S, m m);

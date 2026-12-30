@@ -380,8 +380,13 @@ static void wf_ir_print_inst(WfIrOutBuf* ob, const WfOptModule* mod, const WfOpt
             }
             case WF_IR_OP_FCMP:
             {
-                const uint32_t pred = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t raw = wf_ir_aux_lo(aux->imm_u64);
+                const uint32_t pred = raw & BUSTER_WF_IR_FCMP_PRED_MASK;
                 wf_ir_out_str(ob, " ", 1u);
+                if ((raw & BUSTER_WF_IR_FCMP_SIGNAL) != 0u && pred < WF_IR_FCMP_COUNT)
+                {
+                    wf_ir_out_str(ob, "s", 1u);
+                }
                 wf_ir_out_cstr(ob, pred < WF_IR_FCMP_COUNT ? wf_ir_fcmp_names[pred] : "badpred");
                 wf_ir_out_str(ob, " ", 1u);
                 wf_ir_out_val(ob, inst->op0);
@@ -2198,8 +2203,15 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                     const char* pw = NULL;
                     uint32_t plen = 0u;
                     uint32_t pred = WF_IR_FCMP_COUNT;
+                    uint32_t sig = 0u;
                     if (wf_ir_read_word(lx, &pw, &plen))
                     {
+                        if (plen > 1u && pw[0] == 's')
+                        {
+                            sig = BUSTER_WF_IR_FCMP_SIGNAL;
+                            pw += 1;
+                            plen -= 1u;
+                        }
                         for (uint32_t k = 0u; k < WF_IR_FCMP_COUNT; k += 1u)
                         {
                             if (wf_ir_word_eq(pw, plen, wf_ir_fcmp_names[k]))
@@ -2215,7 +2227,7 @@ static bool wf_ir_parse_func_body(WfIrLex* lx, WfOptIrArena* pscratch, WfOptModu
                         body_ok = false;
                         break;
                     }
-                    aux->imm_u64 = wf_ir_aux_pack(pred, 0u);
+                    aux->imm_u64 = wf_ir_aux_pack(pred | sig, 0u);
                     inst->op0 = wf_ir_parse_val_id(lx);
                     if (!wf_ir_consume_ch(lx, ','))
                     {
