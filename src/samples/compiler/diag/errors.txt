@@ -103,6 +103,8 @@ return_nothing_struct|non-void function should return a value||struct S { int a;
 return_nothing_struct_local|non-void function should return a value||struct S { int a; }; struct S f(void) { struct S s; return; }
 static_nonconst|not a compile-time constant: it reads an object 'a'||int f(int a) { static int b = a; return b; }
 case_nonconst|not a constant in an integer constant expression: 'b'||int f(int a, int b) { switch (a) { case b: return 1; } return 0; }
+case_const_of_function_before|not a constant in an integer constant expression: 'k'||int f(int x) { const int k = 5; static int s = k; return s + x; } int g(int x, const int k) { switch (x) { case k: return 1; } return 0; }
+enum_const_of_function_before|not a constant in an integer constant expression: 'k'||int f(int x) { const int k = 5; static int s = k; return s + x; } int g(int x, const int k) { enum { E = k }; return x + E; }
 case_not_constant_call|not a constant in an integer constant expression: 'g'||int g(void); int f(int a) { switch (a) { case g(): return 1; } return 0; }
 static_reads_parameter|not a compile-time constant: it reads an object 'x'||int f(int x) { static int y = x; return y; }
 dup_label|redefinition of label 'l'||int f(void) { l: ; l: return 1; }
