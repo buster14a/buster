@@ -444,6 +444,7 @@ struct WfVlUnit
 // kind of operand, static objects included, and `+`, `-`, unary `-`, scalar broadcasts and subscripts of __int128, long
 // double and __float128 lanes. extra/vector_incdec.c, compiled by wavefront and by gcc, checks `++` and `--` on vectors,
 // which clang refuses in C.
+// local_vector_size.c has typedefs in functions beside others that are vectors.
 // stack_args_dense.c fills the encoder's tables by calls that all have an argument on the stack.
 // vector_init.c has lists whose first value is a vector, for a vector object, and vectors among the values of other lists.
 // union_cast.c covers GNU C's casts to a union (#6241): every kind of member, wherever such a cast can stand. array_literal.c
@@ -674,6 +675,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "literals", false },
     { "local_init", true },
     { "local_sizeof", true },
+    { "local_vector_size", true },
     { "loop_return", true },
     { "long_double", true },
     { "long_double_conv", true },
@@ -4869,9 +4871,9 @@ static void wf_vl_depths(WfFx* fx)
     wf_dr_write(fx, "hash.c", "#define BAD(x) x # 1\nint f(void) { return BAD(1); }\n");
     wf_vl_clang(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, false);
     wf_vl_refuse(fx, "a macro's '#' without a parameter", wf_dr_at(fx, "hash.c"), NULL, NULL, "not followed by a macro parameter", NULL, 0u);
-    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The last names a type that no header
+    // Each case of elide_refuse.c, within 10 seconds and with clang's diagnostic (#5375). The ninth names a type that no header
     // declares.
-    for (uint32_t i = 1u; i <= 9u; i += 1u)
+    for (uint32_t i = 1u; i <= 13u; i += 1u)
     {
         char option[32];
         snprintf(option, sizeof(option), "-DCASE=%u", i);
