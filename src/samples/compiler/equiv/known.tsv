@@ -137,6 +137,10 @@ values/redeclare	both	symbol table	differs	a static function behind a gnu_inline
 values/stmt_expr_goto	both	sg_assigned	differs	the order of two calls in one expression
 values/stringize_escape	both	-	refused	clang refuses a string that ends in a backslash once it is preprocessed
 values/sync_builtins	cc	sb_race_worker_ops	differs	-O0 lowers unused __sync_fetch_and_xor via a lock cmpxchg loop where clang emits lock xor
+values/sysv_deep_abi	both	sd_b_int32_v	differs	with %al 0, which no caller that passes a double leaves there, va_arg reads its register save area, which neither code has written
+values/sysv_deep_abi	both	sd_b_mix32_v	differs	with %al 0, which no caller that passes a double leaves there, va_arg reads its register save area, which neither code has written
+values/sysv_packed_abi	both	sp_b_fc1_v	differs	with %al 0, which no caller that passes a double leaves there, va_arg reads its register save area, which neither code has written
+values/sysv_packed_abi	both	sp_b_fc4_v	differs	with %al 0, which no caller that passes a double leaves there, va_arg reads its register save area, which neither code has written
 values/transparent_union	both	floats_inlined	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/transparent_union	opt	floats	differs	clang converts a number to a transparent union's first member, where gcc and ours pass its bits
 values/union_cast	both	uc_mix	differs	a union has no value behind the member that a cast gives one: ours is 0, and clang writes nothing

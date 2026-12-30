@@ -2204,9 +2204,11 @@ static bool wf_bytes_all_zero(const uint8_t* bytes, uint32_t len)
 BUSTER_WF_COLD
 static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
 {
+    const uint32_t max_steps = eng->struct_count + eng->arr_count + 1u;
     uint32_t depth = 0u;
     bool ok = true;
-    while (ok && depth < 16u)
+    bool reached = false;
+    while (ok && !reached && depth < max_steps)
     {
         if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
         {
@@ -2256,10 +2258,10 @@ static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
         else
         {
             depth += 1u;
-            break;
+            reached = true;
         }
     }
-    return ok ? depth : 0u;
+    return ok && reached ? depth : 0u;
 }
 
 // Whether token(s) at `q` form a provably all-zero positive constant (never negative floating zero).
