@@ -389,6 +389,7 @@
 6.8.4.2p1|switch_pointer|a switch on a value that is no integer|int f(int *p){switch(p){default:return 0;}}|int f(int *p){switch(*p){default:return 0;}}
 6.8.4.2p1|switch_struct|a struct or union value cannot be converted to a scalar type|struct S{int a;}; int f(struct S s){switch(s){default:return 0;}}|struct S{int a;}; int f(struct S s){switch(s.a){default:return 0;}}
 6.8.4.2p1|switch_void_call|a void expression cannot be used as a value|void g(void){} int f(void){switch(g()){default:return 0;}}|int g(void){return 0;} int f(void){switch(g()){default:return 0;}}
+6.8.4.2p1|switch_complex|a switch on a value that is no integer|int f(_Complex double z){switch(z){default:return 0;}}|int f(_Complex double z){switch((int)z){default:return 0;}}
 6.8.4.2p2|switch_into_vla|a jump into the scope of a variably modified declaration|int f(int n) { switch (n) { int a[n]; case 1: return sizeof a; } return 0; }|int f(int n) { switch (n) { case 1: { int a[n]; return sizeof a; } } return 0; }
 6.8.4.2p3|case_variable|not a constant in an integer constant expression: 'b'|int f(int a, int b) { switch (a) { case b: return 1; } return 0; }|enum { b }; int f(int a) { switch (a) { case b: return 1; } return 0; }
 6.8.4.2p3|default_twice|a second 'default' in one switch|int f(int x){switch(x){default:return 0; default:return 1;}}|int f(int x){switch(x){default:return 0; case 1:return 1;}}
@@ -396,6 +397,7 @@
 6.8.4.2p3|default_nested_inner|a second 'default' in one switch|int f(int x,int y){switch(x){default:switch(y){default:return 0; default:return 1;}} return 2;}|int f(int x,int y){switch(x){default:switch(y){default:return 0; case 1:return 1;}} return 2;}
 6.8.4.2p3|default_nested_case|a second 'default' in one switch|int f(int x,int y){switch(x){case 0:switch(y){default:return 0;} break; default:return 1; default:return 2;}}|int f(int x,int y){switch(x){case 0:switch(y){default:return 0;} break; default:return 1; case 1:return 2;}}
 6.8.4.2p3|default_nested_both|a second 'default' in one switch|int f(int x,int y){switch(x){case 0:switch(y){default:return 0; default:return 1;} default:return 2;}}|int f(int x,int y){switch(x){case 0:switch(y){default:return 0; case 1:return 1;} default:return 2;}}
+6.8.4.2p3|bitfield_case_dup|duplicate case value|struct S { unsigned long x : 20; }; int f(struct S s) { switch (s.x) { case -1: return 1; case 0xffffffff: return 2; } return 0; }|struct S { unsigned long x : 33; }; int f(struct S s) { switch (s.x) { case -1: return 1; case 0xffffffff: return 2; } return 0; }
 6.8.5p1|while_empty_condition|expected an expression after '('|void f(void) { while () { } }|void f(int a) { while (a) { a--; } }
 6.8.5p1|do_no_while|unexpected '}' after '}'|void f(int a) { do { a--; } }|void f(int a) { do { a--; } while (a); }
 6.8.5p1|do_no_semicolon|unexpected '}' after ')'|void f(int a) { do { a--; } while (a) }|void f(int a) { do { a--; } while (a); }

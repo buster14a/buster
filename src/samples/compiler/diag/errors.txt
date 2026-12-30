@@ -334,6 +334,8 @@ late_member_without_type|unexpected '1'||typedef struct S { 1; } S; S* sp; int f
 late_struct_without_type|a member of incomplete type||typedef struct S { struct Nowhere a; int b; } T; extern T *sp; void* f(void) { return &(struct S){ 0 }; }
 case_range_converted|duplicate case value||int f(int i) { switch (i) { case 0 ... 0x8000000000000001: return 1; case 1: return 2; } return 0; }
 case_range_converted_long|duplicate case value||int f(unsigned long i) { switch (i) { case 5 ... -1: return 1; case 0x8000000000000000: return 2; } return 0; }
+bitfield_case_range_dup|duplicate case value||struct S { unsigned x : 3; }; int f(struct S s) { switch (s.x) { case -1 ... 0: return 1; case 0: return 2; } return 0; }
+bitfield_case_range_ok|ok||struct S { unsigned x : 3; }; int f(struct S s) { switch (s.x) { case -1 ... 0: return 1; case 1: return 2; } return 0; }
 void_returns_function|void function should not return a value||void g(void); void f(void) { return g; }
 variadic_too_few_after_struct|too few arguments to function call||struct S { int a; }; int v(struct S, int, ...); int f(struct S s) { return v(s); }
 variadic_too_few_after_double|too few arguments to function call||int v(double, int, ...); int f(void) { return v(1); }

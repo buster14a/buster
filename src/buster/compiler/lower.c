@@ -29787,12 +29787,12 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     }
                     const WfVal sv = wf_lower_expr_slice(eng, cs, ce, WF_REG_RAX);
                     const uint32_t cty = wf_val_type(sv);
-                    (void)wf_operand_invalid_cold(eng, wf_ty_strip_bitfield(cty), WF_OPERAND_INTEGER, BUSTER_WF_SWITCH_KEY_ERROR);
-                    bool nonzero = false;
                     const bool is_i128 = wf_ty_is_i128(cty);
+                    uint32_t sw_cty = is_i128 ? cty : wf_ty_promote_bitfield(cty);
+                    (void)wf_operand_invalid_cold(eng, sw_cty, WF_OPERAND_INTEGER, BUSTER_WF_SWITCH_KEY_ERROR);
+                    bool nonzero = false;
                     const bool known = !is_i128 && wf_val_known(sv, &nonzero) && (cty & BUSTER_WF_TY_PTR_MASK) == 0u && !eng->dead;
                     int32_t sw_slot = 0;
-                    uint32_t sw_cty = cty;
                     if (BUSTER_UNLIKELY(is_i128))
                     {
                         sw_slot = wf_switch_i128_store_val_cold(eng, sv, &sw_cty);
@@ -29802,7 +29802,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                         wf_emit_load_warm(eng, sv, WF_REG_RAX);
                         eng->fn_next_slot -= 8;
                         sw_slot = eng->fn_next_slot;
-                        const uint32_t rsz = wf_ty_size_log2(cty) < 2u ? 2u : wf_ty_size_log2(cty);
+                        const uint32_t rsz = wf_ty_size_log2(sw_cty) < 2u ? 2u : wf_ty_size_log2(sw_cty);
                         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, rsz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, sw_slot));
                     }
                     const uint32_t dispatch_lbl = eng->label_count++;
@@ -29812,7 +29812,7 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
                     {
                         eng->fn_pad0 |= 1u;
                         eng->switch_known[eng->switch_depth] = (WfSwitchKnown){
-                            .value = known ? (int64_t)wf_imm_to_u64(sv, cty) : 0,
+                            .value = known ? (int64_t)wf_imm_to_u64(sv, sw_cty) : 0,
                             .body = p,
                             .known = known,
                         };

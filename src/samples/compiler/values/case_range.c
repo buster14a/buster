@@ -9,6 +9,26 @@ enum
     CR_EHI = 6,
 };
 
+struct CrUnsigned3
+{
+    unsigned x : 3;
+};
+
+struct CrSigned4
+{
+    signed x : 4;
+};
+
+struct CrUnsignedLong20
+{
+    unsigned long x : 20;
+};
+
+struct CrUnsignedLong33
+{
+    unsigned long x : 33;
+};
+
 int cr_int(int v)
 {
     int r = 0;
@@ -222,6 +242,58 @@ int cr_nested(int a, int b)
     default:
         r = 5;
         break;
+    }
+    return r;
+}
+
+// Bit-field switch selectors undergo the integer promotions (C17 6.3.1.1p2, 6.8.4.2p5, #6500): fields of at most 32 bits
+// promote to int unless a 32-bit unsigned field stays unsigned int, while a wider field keeps its declared type.
+int cr_bitfield_u3(unsigned v)
+{
+    struct CrUnsigned3 s = { v };
+    int r = 0;
+    switch (s.x)
+    {
+    case -1 ... 0: r = 1; break;
+    case 7: r = 2; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_bitfield_s4(int v)
+{
+    struct CrSigned4 s = { v };
+    int r = 0;
+    switch (s.x)
+    {
+    case -8 ... -1: r = 1; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_bitfield_ul20(unsigned long v)
+{
+    struct CrUnsignedLong20 s = { v };
+    int r = 0;
+    switch (s.x)
+    {
+    case -1 ... 0: r = 1; break;
+    default: r = -1; break;
+    }
+    return r;
+}
+
+int cr_bitfield_ul33(unsigned long v)
+{
+    struct CrUnsignedLong33 s = { v };
+    int r = 0;
+    switch (s.x)
+    {
+    case 0xffffffff: r = 1; break;
+    case -1: r = 2; break;
+    default: r = -1; break;
     }
     return r;
 }
