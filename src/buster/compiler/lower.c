@@ -35937,15 +35937,14 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
                                 !eng->pipe_active && !body_pragmas &&
                                 tile == eng->main_tile && tile->kind == tile->kind_buf0 && tile->data == tile->base_data;
-            // Most declarations of a header are read by their phrase (compiler/lower_decl_phrase.c). The trace census and
-            // the optimizing path note each one below, so they read them all here, as is a body with a pragma.
+            // Most declarations of a header are read by their phrase (compiler/lower_decl_phrase.c). The trace census notes each
+            // one below, so it reads them all here, as is a body with a pragma.
             bool by_phrase = eng->undo_count == 0u && tile != eng->lazy_tile && !body_pragmas;
 #if BUSTER_WF_ENABLE_TRACE
             by_phrase = by_phrase && eng->census == NULL;
 #endif
 #if BUSTER_WF_OPT
-            by_phrase = by_phrase && eng->opt == NULL;
-            in_tile_lazy = in_tile_lazy && eng->opt == NULL;
+            in_tile_lazy = in_tile_lazy && eng->opt == NULL; // functions are read behind the file's last tile
 #endif
             eng->in_tile_lazy = in_tile_lazy;
             uint32_t p = 0u;

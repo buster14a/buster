@@ -481,8 +481,9 @@ hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_o
 hook   lower      capture    field      WfOptUnitStore.param_wf_tys buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_data buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_kind buster-opt wf_opt_b1_test
-because lower knows what the attributes of a declaration say of its function's calls
+because lower knows what the attributes of a declaration say of its function's calls, and which prototype its name gets
 hook   lower      capture    function   wf_opt_note_attributes buster-opt wf_opt_b1_test
+hook   lower      capture    inline     wf_opt_proto_changes buster-opt wf_opt_b1_test
 because B1 must still perform required reads when the shared statement walk discards an expression value
 hook   lower      b1         inline     wf_sink_discard buster-opt wf_opt_b1_test
 because the walk keeps a cast's type, a word and a code, until its operand is read

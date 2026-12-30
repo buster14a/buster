@@ -5765,8 +5765,8 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
 // Compiles the unit at PATH. A driver calls this for each of its inputs, and wf_engine_reset_warm between two of them.
 //
-// In a batch the headers come on demand (demand.c): their macros always, their declarations unless the optimizer or the C++
-// front end reads the tokens. A unit that fails is compiled again with its headers in full, for its diagnostic, and so is one
+// In a batch the headers come on demand (demand.c): their macros always, their declarations unless the C++ front end reads
+// the tokens. A unit that fails is compiled again with its headers in full, for its diagnostic, and so is one
 // whose implicit symbols need a declaration that was left out. The text of a pipe can't be read again (#6517), so that unit
 // has them in full at once. One that fails when the units before it have used most identifiers gets the table for itself.
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
@@ -5774,8 +5774,6 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
 {
 #if BUSTER_WF_CXX
     eng->dm_items = false;
-#elif BUSTER_WF_OPT
-    eng->dm_items = eng->batch_mode && !wf_opt_captures(eng->opt);
 #else
     eng->dm_items = eng->batch_mode;
 #endif
