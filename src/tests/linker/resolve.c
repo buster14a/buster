@@ -3279,6 +3279,44 @@ static bool foreign_test_refusals(const char* directory, Arena* arena)
 }
 
 // Page edges: each input in memory, ending at a PROT_NONE page.
+// What foreign_map says of a file that it can't map: the call's own error, whatever errno has.
+static bool foreign_test_map(const char* directory)
+{
+    ForeignTestTally tally = {
+        .check = "files that can't be mapped",
+    };
+    char fifo[BUSTER_FOREIGN_TEST_PATH_BYTES + 8];
+    char none[BUSTER_FOREIGN_TEST_PATH_BYTES + 8];
+    snprintf(fifo, sizeof(fifo), "%s/fifo", directory);
+    snprintf(none, sizeof(none), "%s/none", directory);
+    foreign_test_expect(&tally, mkfifo(fifo, 0600) == 0, "a FIFO", 0);
+    // A file of sysfs is an ordinary one that has a size, and no mapping. A system without sysfs doesn't have it.
+    const char* const attribute = "/sys/kernel/uevent_seqnum";
+    const struct
+    {
+        const char* path;
+        int error;
+    } cases[] = {
+        { none, ENOENT },
+        { directory, EISDIR },
+        { fifo, EINVAL },
+        { attribute, access(attribute, F_OK) == 0 ? ENODEV : ENOENT },
+    };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(cases); i += 1)
+    {
+        struct stat status;
+        int error = 0;
+        errno = ENOTTY;
+        const String8 mapped = foreign_map(cases[i].path, &error, &status);
+        const bool untouched = errno == ENOTTY;
+        foreign_test_expect(&tally, mapped.length == 0 && error == cases[i].error, "its error", cases[i].path);
+        foreign_test_expect(&tally, untouched, "errno isn't touched", cases[i].path);
+        foreign_test_expect(&tally, (status.st_ino != 0) == (error != ENOENT), "its status", cases[i].path);
+    }
+    unlink(fifo);
+    return foreign_test_report(&tally);
+}
+
 static bool foreign_test_edges(const char* directory, uint64_t seed, Arena* arena)
 {
     ForeignTestTally tally = {
@@ -3621,6 +3659,7 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
 #include <tests/linker/icf.c>
 #include <tests/linker/section_order.c>
 #include <tests/linker/driver_dedup.c>
+#include <tests/linker/relink_frames.c>
 #include <tests/linker/literals.c>
 #include <tests/linker/driver_pipeline.c>
 #include <tests/linker/place.c>
@@ -3819,8 +3858,10 @@ static int run_foreign_tests(int argc, char** argv)
         passed = foreign_test_compiled(cross_check, directory, &system, &arena) && passed;
         passed = foreign_test_refusals(directory, &arena) && passed;
         passed = foreign_test_edges(directory, seed, &arena) && passed;
+        passed = foreign_test_map(directory) && passed;
         passed = foreign_test_extended(directory, &arena) && passed;
         passed = foreign_link_test(directory, &arena, cross_check) && passed;
+        passed = foreign_link_test_scripts(&arena, seed) && passed;
         passed = foreign_dynamic_test(directory, &arena, cross_check, &system) && passed;
         passed = foreign_order_test(directory, &arena) && passed;
         passed = foreign_versions_test(directory, &arena) && passed;
@@ -3839,6 +3880,7 @@ static int run_foreign_tests(int argc, char** argv)
         passed = foreign_link_order_test(directory, &arena, cross_check) && passed;
         passed = foreign_test_versioned_driver(cross_check, directory, &arena) && passed;
         passed = foreign_driver_dedup_test(directory, &arena, &system) && passed;
+        passed = foreign_relink_frames_test(directory, &arena, cross_check, &system) && passed;
         passed = foreign_literals_test(directory, &arena) && passed;
         passed = foreign_driver_pipeline_test(directory, &arena) && passed;
         passed = foreign_place_test(directory, &arena, cross_check) && passed;

@@ -11,6 +11,10 @@
 // What "the tool has ended" means: the watcher waits for the caller and for every process that the caller forked and that runs no
 // other program. A program that the caller started doesn't hold it up: the directory goes from under one that still runs, whose
 // next file there fails.
+//
+// The watcher is a child of the caller, and wf_scratch_end waits for its end once the directory is gone. So a run that ends normally and could
+// remove its directory leaves no process behind, not even for a moment. If it couldn't, the watcher stays to try again. CI's supervisor counts each one that it has to reap itself, and takes no measurement from such a run
+// (campaign_process.h). A caller mustn't wait for any child, only for its own by their numbers.
 #pragma once
 
 #include <errno.h>
@@ -75,8 +79,15 @@ struct WfScratch
 {
     struct stat made; // the directory
     int fd;           // to the watcher, or -1 without one
-    pid_t watcher;    // no child of the caller, which may wait for any child
+    pid_t watcher;    // a child of the caller
 };
+
+static void wf_scratch_reap(pid_t child)
+{
+    while (child > 0 && waitpid(child, NULL, 0) < 0 && errno == EINTR)
+    {
+    }
+}
 
 // The watcher, which says that it is there with its number, and removes DIRECTORY at the end of SOCKET unless a message comes.
 static void wf_scratch_watcher(const char* directory, const struct stat* made, int socket)
@@ -114,16 +125,13 @@ __attribute__((unused)) static WfScratch wf_scratch_watch(const char* directory,
         {
             // Out of the caller's session, so that what ends its process group doesn't end the watcher.
             (void)setsid();
-            if (!lost && fork() == 0)
+            if (!lost)
             {
                 wf_scratch_watcher(directory, &result.made, ends[0]);
             }
             _exit(0);
         }
         (void)close(ends[0]);
-        while (pid > 0 && waitpid(pid, NULL, 0) < 0 && errno == EINTR)
-        {
-        }
         // Its number, or the end if it isn't there.
         ssize_t n;
         do
@@ -138,6 +146,7 @@ __attribute__((unused)) static WfScratch wf_scratch_watch(const char* directory,
         {
             result.watcher = -1;
             (void)close(ends[1]);
+            wf_scratch_reap(pid);
         }
     }
     if (result.fd < 0)
@@ -163,6 +172,7 @@ __attribute__((unused)) static bool wf_scratch_end(WfScratch scratch, const char
         {
             // Its name may be another's from here on.
             (void)send(scratch.fd, &byte, sizeof(byte), MSG_NOSIGNAL);
+            wf_scratch_reap(scratch.watcher);
         }
         (void)close(scratch.fd);
     }

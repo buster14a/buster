@@ -56,6 +56,7 @@ Part of [the wavefront guide](wavefront.md).
   to a counter that the caller prints last, unless gcc built it: gcc `-O2` itself puts some of these temporaries at a
   multiple of 16 only. Calls that return a 32-byte vector stay in the caller's file: clang uses two registers for it, gcc
   and wavefront memory. The fixture is paired, checked at every tile target and compiled in `san` as `aligned_args` is.
+- `aligned_compound.c` ([#6056](https://github.com/buster14a/buster/issues/6056)): over-aligned compound literals (32–4096 bytes) across forms and contexts.
 - `builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): every supported ordinary builtin (`expect`,
   `clz`/`ctz` and 64-bit forms, `popcount` forms, `bswap16`/`32`/`64`, `rotateleft`/`rotateright`, `floor`/`ceil`,
   `inf`/`huge_val`/`inff`/`nanf`, `offsetof`, `va_list` and the `va_*` family, the supported `__atomic_*` and
@@ -79,7 +80,7 @@ Part of [the wavefront guide](wavefront.md).
   then its code is taken back, so the object doesn't refer to what only the argument names.
   Lists that are parameters, `const`, a typedef's, an array's element and copies of each other give their arguments
   ([#5637](https://github.com/buster14a/buster/issues/5637)).
-- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 133 functions with `volatile` and
+- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 134 functions with `volatile` and
   `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
   assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
   access faults, is noted, and runs with the pages open for that one instruction. So it prints every access in order, and a
@@ -164,7 +165,7 @@ Part of [the wavefront guide](wavefront.md).
   - **Types.** An array type whose size is not a constant has its own `WfArrayInfo`, whose `elem_count` names the frame
     slot with the array's bytes (`wf_count_varies`). `sizeof` loads the slot, and a subscript, a step or a difference of
     pointers scales by it. The code that computes the slots is emitted where the program reaches the declarator: a
-    declaration, a type name in `sizeof` or a cast, and a function's entry set `vm_eval` while the declarator is read.
+    declaration, a type name in `sizeof`, a cast or `va_arg`, and a function's entry read it with `wf_walk_sizes`.
     Any other reader gets `BUSTER_WF_VLA_UNKNOWN`, and a use that needs such a size fails the compile.
   - **Storage.** `wf_declare_vla_cold` lowers the stack pointer, aligned, and keeps the array's address in a slot, from
     which a name bound as `WF_SYM_VLA` loads it. The scope is an entry of `cleanups` without a function, so everything
@@ -189,8 +190,7 @@ Part of [the wavefront guide](wavefront.md).
     and need checking again (`after_expression` in `opt/exec/verified.c`).
     `buster-wf --test` counts the work on unused labels, repeated targets, distinct targets and initializer lists.
   - **Refused** are GNU C's and C23's uses: an array of variable length with `cleanup` or an initializer, a computed `goto`
-    that may leave its scope and `typeof` of such an expression with a side effect; and more than 512 in scope at once,
-    cleanup variables included.
+    that may leave its scope; and more than 512 in scope at once, cleanup variables included.
   - `buster-opt` lowers an array with one extent whose address, size and type nothing asks for, where nothing declares it
     again before the function returns, as a loop would, for its stack space goes back only then (`wf_b1_lowers_vla`). Any
     other function with a variably modified type takes `-O0`'s code.
@@ -211,9 +211,8 @@ Part of [the wavefront guide](wavefront.md).
   that brings a constant to a home's spill slot must not be one that another home of the same block has just got. Also a
   `switch` on a constant, which finds no register free and has no spill slot either.
 - `case_conditional.c` ([#6079](https://github.com/buster14a/buster/issues/6079)): case labels with a `?:` in them. The
-  value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_typed_cold` takes a `:` only
-  for an open `?`. It also reads GNU C's `c ?: b`, and refuses an expression with more than `BUSTER_WF_CONST_STACK`
-  operands or operators waiting.
+  value's reader decides where the label's `:` is, in both compilers: `wf_eval_const_expr_named_cold` takes a `:` only
+  for an open `?`. It also reads GNU C's `c ?: b`.
 - `dead_code.c` ([#6319](https://github.com/buster14a/buster/issues/6319)): code that can't run, before and between code
   that uses the same strings, constants, `__func__`, static and thread-local objects and tables. Both take their places in the
   object when they are first read, so what the first one put there must not be missed when it is taken back. Also values
@@ -225,20 +224,22 @@ Part of [the wavefront guide](wavefront.md).
   an operand of; `push_bytes` counts them, each statement expression being lowered has its extent and its count in a
   `WfStmtExprScope`, and the jump first pops down to the count at its label (`wf_goto_pop_cold`), a `return` to zero. A
   computed `goto` is refused when its function's labels are under different counts, which `buster-opt` compiles.
-  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. A `break` or `continue` out of
-  a statement expression to a loop or `switch` around it is refused by both drivers ("not in loop").
+  `wf_next_label_cold` finds the labels, for this and for the cleanups that a `goto` runs. `stmt_expr_jump.c`
+  ([#6253](https://github.com/buster14a/buster/issues/6253)) breaks and continues out of statement expressions across
+  loops, switches, cleanups and variable-length arrays, keeping outer frames behind a sentinel and popping to the
+  target frame's pushed depth after any VLA release.
 - `stmt_expr_value.c` ([#6020](https://github.com/buster14a/buster/issues/6020)): a statement expression's value when
   its last statement holds a compound literal. `wf_stmt_end_cold` walks the block forward, for the lowering and for
   the typer: a `}` ends a statement only when its `{` opens a compound statement, which after a `)` takes an `if`,
   `while`, `for` or `switch`. It needs no type names, so a typedef declared in the block doesn't matter.
   `wf_stmt_kind_cold` then says, for both, whether the last statement has a value. The fixture asks for the types of
   such expressions as well as their values.
-- `always_inline.c` ([#5830](https://github.com/buster14a/buster/issues/5830)): calls of `always_inline` functions with
-  parameters and results of every kind of type, alone, right of a live value and as an argument; names that the caller
-  and the body share; arguments that the body changes or takes the address of; bodies that stay calls; and callers that
-  are variadic, that realign their frame or that have 20 parameters. The suite also checks that an expanded function
-  leaves no copy in the object. `always_inline_needed.c` is the same text with C17 inline definitions that have no external
-  one, and `always_inline_c99.c` has more, with loops and early returns: they link only when every call is expanded.
+- `always_inline.c` (#5830): calls of `always_inline` functions with parameters and results of every type kind,
+  alone, right of a live value or as an argument; names shared by caller and body; arguments the body modifies or
+  takes the address of; bodies that stay calls; and variadic, realigning or 20-parameter callers. The suite checks that
+  expanded functions leave no copy in the object. `always_inline_needed.c` uses C17 inline definitions with no external
+  copy, `always_inline_c99.c` adds loops, early returns and pragmas, and `always_inline_paren.c` (#6151) calls them via `(f)(x)`,
+  `(*f)(x)` and `(&f)(x)`: they link only if every call expands.
 - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
   `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made
   in `r11`, so code that runs until the store keeps out of `r11`: a conversion from or to `float` or `double`, the 1.0
@@ -290,7 +291,7 @@ Part of [the wavefront guide](wavefront.md).
   inheritance (`STB_LOCAL`) from prior file-scope `static` and `static inline` function prototypes onto subsequent
   non-`static`, `extern`, `inline`, K&R, `ret_fnptr`, and `used` declarations/definitions, plus unreferenced
   `static inline` deferral, `gnu_inline` external-linkage preservation, file-scope `static`+`extern` object
-  initializers, and multi-TU link, warm-engine, header-replay, and preamble-pool isolation (`static_linkage_hdr.h`).
+  initializers, and multi-TU link, warm-engine and header-replay isolation (`static_linkage_hdr.h`).
   Verified against clang values and `nm` bindings, at every tile target from 16 to 80, and under ASan+UBSan in `san`.
 - `inline_linkage_a.c`, `inline_linkage_b.c`, `inline_linkage_c.c`, `inline_linkage_d.c` and `inline_linkage_main.c`
   with `inline_linkage.h` ([#5605](https://github.com/buster14a/buster/issues/5605)): ordinary C99 §6.7.4p7
@@ -299,7 +300,7 @@ Part of [the wavefront guide](wavefront.md).
   declaration and an inline definition after either provide the external definition. A `WfBind` bit records that a
   file-scope external declaration was not `inline` without `extern`; pure C99 inline definitions are kept in
   `WfDeferredInline` with `BUSTER_WF_INL_C99_ONLY` and skipped unless that bit is set, while GNU inline keeps its
-  mode. The `values` suite compares values and `nm` bindings with clang, cold/batch/reverse-order/no-preamble-pool objects,
+  mode. The `values` suite compares values and `nm` bindings with clang, cold/batch/reverse-order/`--no-demand` objects,
   `--wf-opt -O2` cold and batch objects and symbols, cross-linked callers and providers, every tile target from 16
   to 80, and that linking without an external definition fails like clang. Verified under ASan+UBSan in `san`.
 - `always_linkage_a.c`, `always_linkage_b.c` and `always_linkage_main.c` with `always_linkage.h`
@@ -423,22 +424,25 @@ Part of [the wavefront guide](wavefront.md).
   names (#5598's descriptor: return type and parameter types resolved where the typedef was declared, read by
   `wf_fn_typedef_sig_cold`), so a block that shadows a typedef the parameter list names does not change it.
   `wf_lower_tile`'s fast path and the body's statement dispatcher leave `F name` to the slow and cold declaration
-  paths, whatever the binding's upper half (#5571's alignment) holds: `wf_lower_fn_typedef_decls_cold` and
-  `wf_lower_local_decl_loop_cold` bind each plain declarator through `wf_bind_func_sig_cold`, as a
-  spelled-out prototype is bound. `F *p` keeps its paths and objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
+  paths, whatever the binding's upper half (#5571's alignment) holds: `wf_lower_global_fn_item_cold` and
+  `wf_lower_block_fn_cold` bind each such declarator, as a spelled-out prototype is bound. `F *p` keeps its paths and objects. Covers narrow, floating, `_Bool`, struct, variadic, unprototyped and `(void)` lists, lists with an `F*`
   object after the functions, attributes, `asm` labels, an aligned function typedef, `(*f)(x)`, a block declaration
   hiding a local object, shadowed parameter typedefs, and a typedef'd struct with an `F*` member (still a struct).
   Verified against clang and gcc and at every tile target from 16 to 80.
 - `fn_declarators.c` ([#6041](https://github.com/buster14a/buster/issues/6041),
   [#6042](https://github.com/buster14a/buster/issues/6042), [#5960](https://github.com/buster14a/buster/issues/5960)): a
   function inside another declarator, `short (*(*p)(int))[5]`, as an object, member, local, parameter, typedef and type
-  name, and a function whose result points to one, `long (*(*f(int))(int))(void) { ... }`. The readers of members,
-  locals, typedefs and file-scope objects read only a plain `(*name)(...)` or `(*name)[...]` themselves
-  (`wf_group_is_plain_cold`). Every other parenthesized declarator, a type name's (`WF_DECL_MODE_TYPE_NAME`) and those of
-  a statement expression's block are `wf_parse_decl_item_cold`'s, which reads all of it and then builds the type from
-  the outermost level in. A new form belongs there, not in another reader. The fixture also declares pointers,
+  name, and a function whose result points to one, `long (*(*f(int))(int))(void) { ... }`. `wf_parse_decl_item_cold` reads all
+  of a declarator and then builds the type from the outermost level in. The fixture also declares pointers,
   functions, aliases and parameters through `__typeof__(f)`, and asks `_Generic` for each type with its pointer levels.
   Verified against clang and at every tile target from 16 to 80.
+- `one_reader.c` ([#6202](https://github.com/buster14a/buster/issues/6202), T2): declarators in every place, with half of its
+  functions in `one_reader_main.c`.
+  - **Functions through a typedef** anywhere in a list, at file scope and in blocks (#5784), called, passed and compared.
+  - **Sizes in type names,** counted: `__auto_type`, `va_arg` and casts compute them once (#6223), and `__typeof__` evaluates its
+    operand as `sizeof` does (#6227).
+  - **Sizes in parameters:** only those of a definition's own list are computed, at each entry.
+  - **Shapes:** 63 parentheses around names, and attributes with qualifiers behind them.
 - `fold_reloc.c` ([#5292](https://github.com/buster14a/buster/issues/5292)): direct PC-relative `.text` -> `.text`
   relocations (`R_X86_64_PLT32` / `R_X86_64_PC32`) targeting `STB_LOCAL` symbols defined in `.text` are resolved
   directly into `eng->text` and compacted out of `.rela.text` in `wf_build_elf` (`wf_fold_local_text_relocs`),
@@ -468,6 +472,12 @@ Part of [the wavefront guide](wavefront.md).
   narrower and floating operands, live registers across calls, results used and unused, and barrier-synchronized four-thread
   contention; `wf_opt_atomic16_calls` verifies the libatomic `*_16` relocations from both drivers, and `atomic_builtin_operands`
   checks that unsupported operand types are refused before an object is written.
+- `atomic_builtin_args.c` ([#6676](https://github.com/buster14a/buster/issues/6676), [#6675](https://github.com/buster14a/buster/issues/6675)):
+  same-width and cross-width operand conversions (`float`/`double`/`long double` to integer, `unsigned char`/integer/floating/pointer
+  to `_Bool` checking raw stored bytes, bitfields, widths 1 to 8 bytes plus 16-byte `compare_exchange_n`, signed and unsigned,
+  results used and unused) and exact-once evaluation of memory-order and `weak` arguments (direct/indirect calls, increments,
+  commas, statement expressions, `_Atomic` and `volatile` reads, live registers across calls); `wf_opt_atomic_vol_args` checks
+  that both drivers retain volatile loads in `memorder` and `weak`.
 - `atomic_objects.c` ([#5754](https://github.com/buster14a/buster/issues/5754)): pointers, `__int128`, `long double`, `__float128`,
   complex numbers, structs of 1 to 40 bytes and unions behind `_Atomic`, read, stored, stepped and updated through pointers, members,
   elements, calls, `?:` and commas, and initialized from plain ones. The harness prints every byte of the objects, padding
@@ -494,8 +504,9 @@ Part of [the wavefront guide](wavefront.md).
   `objdump -d` on `fold64-wf.o` (no `div`/`idiv` in `f_sizeof_div`/`f_long_mod`, no `imul` in
   `f_idx_enum`/`f_idx_neg`, no `push` in `f_bf_const`) and tile invariance from 16 to 80; `san` compiles `fold64.c`
   under ASan+UBSan.
+- `pointer_params.c`: an `int` without a cast for a pointer to a pointer to a function or array keeps its sign.
 - `pointee_addr.c` ([#5278](https://github.com/buster14a/buster/issues/5278)): direct-pointee address-taken
-  precision in `wf_scan_addr_taken_cold` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
+  precision in `wf_scan_addr_taken` (`&p->f`, `&p->a.b`, `&p[i]`, `&(p->f)`, `&((p)[i])`, `&(*p)` keep
   pointer params/locals register-eligible) alongside mandatory soundness cases (`&p` later in same scope,
   `&(p)`, `&((p))`, outer-subscripted `(&p)[0]` / `(&(p))[0]` / `(&((p)))[0]`, inner `&p` inside `&p[...]`,
   `(__typeof__(p)*)&p`, `&__extension__ x`, `&__real__ x` and `&_Generic(...)`, struct `&s.f` / `&(s.f)` /

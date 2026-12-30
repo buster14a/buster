@@ -1095,17 +1095,9 @@ BUSTER_WF_COLD static bool wf_manifest_run(WfEngine* eng, WfCli* cli, WfManifest
             WfManifestJob* const job = &m->jobs[fi];
             if (fi != 0u)
             {
-                if (wf_pre_pool_active(eng))
-                {
-                    eng->deferred_warm_reset = true;
-                }
-                else
-                {
-                    wf_engine_reset_warm(eng);
-                }
+                wf_engine_reset_warm(eng);
             }
-            eng->batch_rem_plus1 = m->job_count - fi;
-            const bool built = wf_compile_unit_pooled(eng, job->source, false);
+            const bool built = wf_compile_unit(eng, job->source, false);
             const bool want_dep = cli->dep_write || job->dep_path_len != 0u || job->dep_target_len != 0u;
             bool dep_ok = built;
             if (built && want_dep)
