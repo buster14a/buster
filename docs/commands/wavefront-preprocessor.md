@@ -101,7 +101,20 @@ next quote and the lines between were lost without a message.
   (`wf_pp_string_kind`), so an unused or discarded body compiles, and `#if "abc` fails even in an operand that isn't
   evaluated, as under clang. `#include` and `#line` keep their own messages for an open file name.
 - **`#`** spells an open string to the end of its line and keeps its backslashes, as clang and gcc do.
-- **Not covered:** a lone carriage return, which clang takes for a line's end and this engine takes for a blank everywhere.
+- **A lone carriage return** ends a line, as for clang ([#6654](https://github.com/buster14a/buster/issues/6654)). Whoever meets the first `\r` of a text calls
+  `wf_on_cr_cold`, which turns lone ones into newlines, and reads again; a text without a `\r` is never searched. From then on `cur_cr_end` says up to where the
+  text is checked, and it is read only there. Behind the check every `\r` stands in front of a newline and is a blank: the lexer's table of classes goes by that
+  state (`wf_ascii_lut_lo`), so CRLF files run through the same code as others. Entering another text has to set the state.
+  - The loops that read a text from front to back (the lexer's, and that over skipped groups) move the limit along 1 KiB at a time, just in front of them
+    (`wf_cr_step`), so that a big file comes from memory once and not twice. They keep `BUSTER_WF_CR_AHEAD` (4 KiB) checked behind the place where they are.
+    So a directive's or a token's reader needs a check of its own only where it goes on farther than that: `wf_cr_unchecked` for a block of the
+    text, `wf_cr_checked_at` on the way along a line and `wf_cr_check_line_cold` before splices are moved to the end of their logical line.
+  - A check ends right behind a visible character (`wf_cr_border`), since a `\r` can change what stands before it: `\<LF><CR>` becomes `\<CR><LF>`. Behind
+    `\<CR><LF>` it is a newline of its own. So a second pass over a text finds nothing.
+  - An error's place is searched in the unit's whole text, so `wf_diag_check_returns` checks the rest of it first.
+  - Once a file has asked for a line's number, its lines are counted tile by tile (`wf_pp_count_on`), while the text is still in the cache. Where a `\r` stands that no
+    reader has met, as in a comment, they are counted only when somebody asks: the check can make one line of the two in `\<LF><CR>`.
+- **Text that is rewritten in place** (lone returns, splices, `%:`) may be mapped read-only, a header's as well as the unit's: `wf_src_make_writable_cold`.
 - **Fixtures:** `open_string.c` (LF and CRLF, at every tile target from 16 to 80) holds what must compile, and
   The `values` suite's `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline
   on both sides of a 64-byte block edge.
