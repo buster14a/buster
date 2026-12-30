@@ -3170,7 +3170,7 @@ static bool wf_test_pool_growth(const char* driver)
     return ok;
 }
 
-static int wf_run_oracle_test(const char* driver)
+static int wf_run_oracle_test(void)
 {
     int result;
     bool done = false;
@@ -3306,6 +3306,10 @@ static int wf_run_oracle_test(const char* driver)
     char work[PATH_MAX];
     const char* const tmp = getenv("TMPDIR");
     snprintf(work, sizeof(work), "%s/wf_test.XXXXXX", tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp");
+    // This program's own path: argv[0] may be relative to the directory that --test leaves.
+    char driver[PATH_MAX];
+    const ssize_t driver_size = readlink("/proc/self/exe", driver, sizeof(driver) - 1u);
+    driver[driver_size > 0 ? driver_size : 0] = '\0';
     const bool work_ok = mkdtemp(work) != NULL && chdir(work) == 0;
     // The ring first: it names what the much longer chains below would crash in.
     const bool limits_ok = work_ok && wf_test_ring(driver) && wf_test_pool_growth(driver);
@@ -5920,7 +5924,7 @@ int main(int argc, char** argv)
             {
                 if (argc >= 2 && strcmp(argv[1], "--test") == 0)
                 {
-                    result = wf_run_oracle_test(argv[0]);
+                    result = wf_run_oracle_test();
                 }
                 else
                 {
