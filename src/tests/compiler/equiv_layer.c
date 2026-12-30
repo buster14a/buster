@@ -38,6 +38,7 @@ static const EqImmediate eq_immediates[] = {
     { "_mm512_extracti64x4_epi64", 2u, false, NULL, NULL },
     { "_mm512_inserti64x4", 2u, false, NULL, NULL },
     { "_mm512_rol_epi32", 256u, false, NULL, NULL },
+    { "_mm512_rol_epi64", 256u, false, NULL, NULL },
     { "_mm512_bslli_epi128", 256u, false, "__m512i", "__m512i a, int n" },
     { "_mm512_i32gather_epi32", 4u, true, "__m512i", "__m512i a, const void* p, int n" },
     { "_mm512_mask_i32gather_epi32", 4u, true, "__m512i", "__m512i a, __mmask16 k, __m512i b, const void* p, int n" },
