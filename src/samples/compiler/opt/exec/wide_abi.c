@@ -28,6 +28,22 @@ typedef __int128 Int128x2 __attribute__((vector_size(32)));
 
 struct Nothing { };
 
+// WRAPS(P) puts struct P0 in 40 more structures: more than the classifier's own stack of 32 holds (#6956).
+#define WRAP(P, N, M) struct P##N { struct P##M in; };
+#define WRAP8(P, A, B, C, D, E, F, G, H, I) \
+    WRAP(P, B, A) WRAP(P, C, B) WRAP(P, D, C) WRAP(P, E, D) WRAP(P, F, E) WRAP(P, G, F) WRAP(P, H, G) WRAP(P, I, H)
+#define WRAPS(P) \
+    WRAP8(P, 0, 1, 2, 3, 4, 5, 6, 7, 8) WRAP8(P, 8, 9, 10, 11, 12, 13, 14, 15, 16) WRAP8(P, 16, 17, 18, 19, 20, 21, 22, 23, 24) \
+    WRAP8(P, 24, 25, 26, 27, 28, 29, 30, 31, 32) WRAP8(P, 32, 33, 34, 35, 36, 37, 38, 39, 40)
+struct Vector0 { V32 v; };
+struct Vectors0 { V64 v[1]; };
+struct Float0 { float f; };
+struct Int0 { int i; };
+WRAPS(Vector)
+WRAPS(Vectors)
+WRAPS(Float)
+WRAPS(Int)
+
 // In one register, by every compiler. The 64-byte ones are in memory for x86-64-v3.
 typedef struct { V32 v; } One32;
 typedef struct { struct { Float32 v; } in; } Nested32;
@@ -45,6 +61,9 @@ typedef union { V32 v; int none[0]; } WithNone;
 typedef struct { V64 v; } One64;
 typedef struct { Double64 v[1]; } Array64;
 typedef union { V64 v; V32 half; } WithHalf64;
+typedef struct Vector40 Deep32;
+typedef union { V32 v; struct { float a; struct Float40 b; } f; } WithDeepFloats;
+typedef struct Vectors40 Deep64;
 
 // In memory.
 typedef struct { int k; V32 v; } After;
@@ -62,6 +81,8 @@ typedef union { V32 v; double _Complex c; } WithDoubles;
 typedef union { V32 v; float f[3]; } WithThreeFloats;
 typedef union { V32 v; Double1 d; } WithDouble1;
 typedef union { V32 v; Pair16 p; } WithPair16;
+typedef union { V32 v; struct Int40 i; } WithDeepInt;
+typedef union { V32 v; struct { float a, b; struct Float40 c; } f; } WithThreeDeepFloats;
 
 // The psABI's class comes from every eightbyte of every member. Clang leaves an array of more than 16 bytes in a union out of
 // it, which gives a register and not memory, and a vector beside an empty member is in memory for it and not in a register.
@@ -75,12 +96,14 @@ typedef struct { int none[0]; V32 v; } NoneFirst;
 #define EACH_REGISTER_TYPE(X)                                                                                                \
     X(V32, 0, 32) X(Byte32, 0, 32) X(Float32, 0, 32) X(Double32, 0, 32) X(One32, 0, 32) X(Nested32, 0, 32) X(Array32, 0, 32) \
     X(ZeroBits32, 0, 32) X(Packed32, 0, 32) X(WithDouble, 0, 32) X(WithTwoFloats, 0, 32) X(WithFloats, 0, 32)                \
-    X(WithHalf, 0, 32) X(WithFloat8, 0, 32) X(WithComplex, 0, 32) X(Two32, 0, 32) X(WithNone, 0, 32)
-#define EACH_64_TYPE(X) X(V64, 0, 64) X(Double64, 0, 64) X(One64, 0, 64) X(Array64, 0, 64) X(WithHalf64, 0, 64)
+    X(WithHalf, 0, 32) X(WithFloat8, 0, 32) X(WithComplex, 0, 32) X(Two32, 0, 32) X(WithNone, 0, 32)                \
+    X(Deep32, 0, 32) X(WithDeepFloats, 0, 32)
+#define EACH_64_TYPE(X) X(V64, 0, 64) X(Double64, 0, 64) X(One64, 0, 64) X(Array64, 0, 64) X(WithHalf64, 0, 64) X(Deep64, 0, 64)
 #define EACH_MEMORY_TYPE(X)                                                                                                  \
     X(After, 32, 64) X(Before, 0, 36) X(Pair32, 0, 64) X(Aligned64, 0, 32) X(Pair16, 0, 32) X(Doubles, 0, 32)                \
     X(Int128x2, 0, 32) X(Int128s, 0, 32) X(WithLong, 0, 32) X(WithBits, 0, 32) X(WithPointer, 0, 32) X(WithX87, 0, 32)       \
-    X(WithDoubles, 0, 32) X(WithThreeFloats, 0, 32) X(WithDouble1, 0, 32) X(WithPair16, 0, 32)
+    X(WithDoubles, 0, 32) X(WithThreeFloats, 0, 32) X(WithDouble1, 0, 32) X(WithPair16, 0, 32)                      \
+    X(WithDeepInt, 0, 32) X(WithThreeDeepFloats, 0, 32)
 #ifdef PSABI
 #define EACH_SPLIT_TYPE(X) X(WithNothing, 0, 32) X(NoneFirst, 0, 32)
 #define EACH_SPLIT_MEMORY_TYPE(X) X(WithInts, 0, 32) X(WithHalves, 0, 32) X(WithHalves64, 0, 64)

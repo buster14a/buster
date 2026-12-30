@@ -250,6 +250,40 @@ static void wf_b1_vec_store(WfB1FnCtx* fc, uint32_t ptr, uint32_t off, uint32_t 
     (void)wf_b1_emit_store(fc, 0u, at, x, 0u, wf_ir_meta_pack(1u, 0u));
 }
 
+// Whether every lane of type LANE_WTY takes the scalar V, of type WTY. One that has to be a constant isn't one if it is read from an object. The
+// value of an expression, as of `-0.5` or of `x + 1`, doesn't say whether it is one: -O0's copy of the reader, which reads the tokens
+// again, checks the function for that.
+BUSTER_WF_COLD_END
+static bool wf_b1_vec_takes_scalar(WfB1FnCtx* fc, WfB1Val v, uint32_t wty, uint32_t lane_wty)
+{
+    const WfLaneFit fit = wf_lane_fit_cold(fc->eng, wty, lane_wty);
+    const uint32_t kind = wf_b1_v_kind(v);
+    bool takes = fit == WF_LANE_ALWAYS;
+    if (fit == WF_LANE_CONSTANT && (kind == WF_B1_V_IMM_I || kind == WF_B1_V_IMM_F))
+    {
+        WfConst c = {
+            .type = wf_type_make(wty, 0u),
+            .kind = kind == WF_B1_V_IMM_I ? WF_CONST_INT : WF_CONST_FLOAT,
+            .facts = BUSTER_WF_FACT_KNOWN,
+        };
+        if (kind == WF_B1_V_IMM_I)
+        {
+            c.integer = wf_int_wrap((__int128)(int64_t)v.u, wf_type_int_bits(c.type), wf_type_int_unsigned(c.type));
+        }
+        else
+        {
+            memcpy(&c.real.re, &v.u, sizeof(v.u));
+        }
+        takes = wf_lane_holds_cold(fc->eng, &c, lane_wty);
+    }
+    else if (fit == WF_LANE_CONSTANT && (kind == WF_B1_V_SSA || kind == WF_B1_V_IMM_F80))
+    {
+        takes = true;
+        fc->unread = true;
+    }
+    return takes;
+}
+
 // The operand V, a vector of T's size or a scalar that every lane takes.
 BUSTER_WF_COLD
 static WfB1VecSrc wf_b1_vec_src(WfB1FnCtx* fc, const WfB1VecTy* t, WfB1Val v)
@@ -259,6 +293,10 @@ static WfB1VecSrc wf_b1_vec_src(WfB1FnCtx* fc, const WfB1VecTy* t, WfB1Val v)
     if (!wf_ty_is_vector(fc->eng, wty) && wf_b1_cast_invalid(fc, v, t->lane_wty))
     {
         // An error.
+    }
+    else if (!wf_ty_is_vector(fc->eng, wty) && !wf_b1_vec_takes_scalar(fc, v, wty, t->lane_wty))
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a scalar that a vector's lanes don't hold");
     }
     else if (!wf_ty_is_vector(fc->eng, wty))
     {
@@ -651,7 +689,7 @@ static WfB1Val wf_b1_vec_unary(WfB1FnCtx* fc, uint8_t tok, WfB1Val v)
 {
     const WfB1VecTy t = wf_b1_vec_ty(fc, wf_ty_strip_bitfield(v.wf_ty));
     WfB1Val res = wf_b1_v_none();
-    if (tok != WF_TOK_PLUS && tok != WF_TOK_MINUS && tok != WF_TOK_BITNOT)
+    if ((tok != WF_TOK_PLUS && tok != WF_TOK_MINUS && tok != WF_TOK_BITNOT) || (tok == WF_TOK_BITNOT && t.fp))
     {
         wf_b1_refuse(fc, WF_B1_REFUSE_VECTOR_OP, "a vector operator on lanes of this type");
     }
@@ -684,7 +722,7 @@ static WfB1Val wf_b1_vec_unary(WfB1FnCtx* fc, uint8_t tok, WfB1Val v)
 
 // A cast that keeps the bits, between two vectors or a vector and a scalar of its size (GCC's vector extensions).
 BUSTER_WF_COLD
-static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uint32_t dst_opt_ty)
+static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, WfTypeCode dst_code)
 {
     WfEngine* const eng = fc->eng;
     const uint32_t from = wf_ty_strip_bitfield(src.wf_ty);
@@ -706,27 +744,27 @@ static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uint
     }
     else if (to_vector && wf_ty_is_vector(eng, from))
     {
-        res = size == 16u ? wf_b1_make_rval(wf_b1_materialize_rval(fc, src), dst_wty, dst_opt_ty) : src;
+        res = size == 16u ? wf_b1_make_rval(wf_b1_materialize_rval(fc, src), dst_wty, dst_code) : src;
         res.wf_ty = dst_wty;
-        res.meta = (res.meta & 0xFFu) | (dst_opt_ty << 8);
+        res.meta = (res.meta & 0xFFu) | (dst_code << BUSTER_WF_B1_CODE_SHIFT);
     }
     else if (size == 16u)
     {
         // The scalar is an __int128: a long double has another size of value than of object.
         const uint32_t v = wf_b1_materialize_rval(fc, src);
-        res = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, to_vector ? WF_IR_TY_V128 : wf_b1_ir_ty_from_wfty(eng, dst_wty), v), dst_wty, dst_opt_ty);
+        res = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, to_vector ? WF_IR_TY_V128 : wf_b1_ir_ty_from_wfty(eng, dst_wty), v), dst_wty, dst_code);
     }
     else if (to_vector)
     {
         const uint32_t ptr = wf_b1_vec_temp(fc, &t);
         (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, from, 0u, 0u), src);
-        res = wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, dst_wty, dst_opt_ty, 0u);
+        res = wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, dst_wty, dst_code, 0u);
     }
     else
     {
         const uint32_t ptr = wf_b1_vec_address(fc, &t, src);
         const WfB1Val at = wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, dst_wty, 0u, wf_b1_v_mfl(src));
-        res = wf_b1_make_rval(wf_b1_materialize_rval(fc, at), dst_wty, dst_opt_ty);
+        res = wf_b1_make_rval(wf_b1_materialize_rval(fc, at), dst_wty, dst_code);
     }
     return res;
 }
@@ -770,7 +808,7 @@ static WfB1Val wf_b1_vec_index(WfB1FnCtx* fc, WfB1Val base, WfB1Val idx)
     const uint32_t ity = wf_ty_strip_bitfield(idx.wf_ty);
     if (wf_b1_v_kind(idx) == WF_B1_V_FN_SYM || (!wf_ty_is_vec_cast_int(ity) && !wf_ty_is_bool(ity)))
     {
-        wf_b1_invalid(fc->eng, "a vector's index that isn't an integer");
+        wf_b1_invalid(fc->eng, BUSTER_WF_INDEX_ERROR);
     }
     if (wf_b1_ok(fc))
     {
@@ -941,7 +979,7 @@ static uint32_t wf_b1_vec_fill(WfB1FnCtx* fc, const WfB1VecTy* t, const uint32_t
 
 // The vector of type WTY whose lanes, COUNT of them, are at LANES; the rest are zero.
 BUSTER_WF_COLD
-static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t* lanes, uint32_t count)
+static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t* lanes, uint32_t count, uint16_t align)
 {
     const uint32_t total = t->size / t->lane;
     const uint8_t ty = t->fp ? (uint8_t)(t->lane == 8u ? WF_IR_TY_F64 : WF_IR_TY_F32) : wf_b1_vec_lane_ir(t->lane);
@@ -950,7 +988,19 @@ static WfB1Val wf_b1_vec_from_lanes(WfB1FnCtx* fc, const WfB1VecTy* t, uint32_t*
     {
         lanes[k] = zero;
     }
-    const uint32_t ptr = wf_b1_vec_open(fc, t);
+    uint32_t ptr = BUSTER_WF_IR_VAL_NONE;
+    if (align > 16u && t->size > 16u)
+    {
+        ptr = wf_b1_ok(fc) ? wf_opt_ssa_emit_stack(fc->ssa, t->size, align) : BUSTER_WF_IR_VAL_NONE;
+        if (ptr == BUSTER_WF_IR_VAL_NONE && wf_b1_ok(fc))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for a temporary vector");
+        }
+    }
+    else
+    {
+        ptr = wf_b1_vec_open(fc, t);
+    }
     return wf_b1_vec_close(ptr, wf_b1_vec_fill(fc, t, lanes, ptr), t->wty);
 }
 

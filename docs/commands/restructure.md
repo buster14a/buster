@@ -1,13 +1,14 @@
 # restructure
 
 The repository gets [a new structure](../structure.md) step by step ([#6269](https://github.com/buster14a/buster/issues/6269)).
-`src/buster/tools/ci/restructure.c` makes the moves, from two lists beside it. It also brings a branch from before a move
+`src/buster/tools/ci/restructure.c` makes the moves, from the lists beside it. It also brings a branch from before a move
 over it, and refuses what comes to an old place.
 
 | Move | List | State |
 | --- | --- | --- |
 | Files, directories and programs got new places and names (Mod 2) | `restructure.map` | In force since December 27, 2026 |
-| Definitions go from the base's files to [modules](../modules.md#mod-3-the-base) (Mod 3) | `restructure.names` | Staged: nothing has moved yet |
+| Definitions go from the base's files to [modules](../modules.md#mod-3-the-base) (Mod 3) | `restructure.names` | In force since December 28, 2026 |
+| The same for [the linker and its tests](../modules.md#mod-4-the-linker) (Mod 4) | `restructure.linker.names` | Staged |
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md). [Command index](README.md).
 
@@ -25,9 +26,12 @@ build/restructure merge origin/main
 
 - **The result is an ordinary merge commit** of your branch and `main`, with your files and definitions in their new
   places. After it, `git merge` works as ever.
-- **It makes the moves that `main` has and your branch doesn't,** one or both. If there is none, it says so.
+- **It makes the moves that `main` has and your branch doesn't,** one after the other. If there is none, it says so.
 - **It moves your branch and the commit that it started from,** each by itself, and merges with these two. So only what you
   changed meets what `main` changed.
+- **A file of a list that came to `main` after your branch started** comes with the merge, in its new place.
+- **If your branch has merged another one that `main` has too,** the two have started from more than one commit. The tool
+  merges those first, as `git merge` does.
 - **A conflict that is left is a real one.** Resolve it, `git add` the file, and `git commit`. `git merge --abort` takes the
   whole merge back.
 - **It prints what the map can't decide:** a new file of yours without a place, and each mention that your branch brings of
@@ -62,20 +66,34 @@ in texts, the programs' names, the files that keep old names on purpose, and the
   [style check](ci.md) finds out whether it exists.
 - **A tool that builds old and new revisions** takes the places in either from `src/buster/tools/dev/revisions.h`.
 
-## The list of names
+## The lists of names
 
-The first lines of `restructure.c` have its format too. For each old file it says which names go to which file, which header
-declares them, what an `#include` of the old file becomes, and which conditions the move decides. It also has the first
-lines of each new file.
+The first lines of `restructure.c` have their format too. For each old file a list says which names go to which file, which
+header declares them, what an `#include` of the old file becomes, and which conditions the move decides. It also has the
+first lines of each new file.
 
-- **`staged` in its first line** keeps it out of force. `check` and `merge` pass over it then. `apply --staged` moves the
-  definitions and takes that line away.
+- **`staged` in its first line** keeps a list out of force. `check` and `merge` pass over it then. `apply --staged` moves the
+  definitions and takes that line away. That also makes the pull request one that [needs a receipt](receipt.md#when-its-needed).
+- **There is one list for each move,** in the order of the moves. A later one starts from the files that those before it have
+  made, and `check`, `merge` and `account` go through all of them.
+- **What only the linker's list needs:**
+
+| Line | For |
+| --- | --- |
+| `decide MACRO=-` | A condition about a macro that nobody defines, such as `BUSTER_UNIT` in `buster-ld` |
+| `means MACRO static` | A macro that stands for `static` and goes, such as `BUSTER_LINKER_ENTRY` |
+| `means MACRO inline` | One that makes a function inline, and stays, such as `BUSTER_INLINE` |
+| `size NAME=NUMBER` | A table without a size. The header's declaration needs one, and clang holds it against the definition |
+| `units PROGRAM` | A program that has other units after the move. For `account` they count together |
+
 - **`restructure cut FILE`** prints the pieces that the tool sees in a file, each with its lines, what it gives and its name.
   Below `src/buster/` it can't name assembly at the top level, and `compiler/lower_walk_expr.c` is no file of definitions.
 - **`apply` prints what it drops:** old first lines, `#include` lines, decided conditions, and what the list calls `gone`.
-- **Once the list is in force, `check` finds** a definition in a file that it has left, and says where it belongs.
+- **`check` finds** a definition in a file that it has left, and says where it belongs.
 
 ### Try a move
+
+This tries a list that is staged:
 
 ```sh
 git worktree add --detach build/trial HEAD
@@ -92,6 +110,13 @@ build/modules --builds $builds raw > build/old.txt
 build/modules --builds $builds --root build/trial raw > build/new.txt
 build/restructure account . build/old.txt build/trial build/new.txt
 ```
+
+A definition that was changed by hand needs a line `hand` with the reason. If a program has given up some definitions on
+purpose, lines `without` name each of them. The program must have had them before, and none after. The last line says how
+many these were.
+
+**An assertion has no name,** so `account` knows it by its text, and doesn't ask which file has it. A structure that a new
+header only names (`typedef struct X X;`) is no definition, if the list has that line at the top of this header.
 
 **Every open branch that changes one of the old files** gets a trial too before the move merges: `restructure merge` onto
 the trial has to give the same files as merging the branch first and moving afterwards.
@@ -115,5 +140,6 @@ build/restructure --self-test
 
 It moves small repositories with one of each case, twice, and merges a branch without a conflict and one with one. For the
 definitions it makes 13 kinds of change on a branch from before the move and by hand after it, and compares the files. It
-tries each change that can't come along, plants faults in a moved tree for `account`, and merges at each stage. CI runs it in
-the policy job.
+tries each change that can't come along, plants faults in a moved tree for `account`, and merges at each stage, also with two
+lists one after the other, and with a branch that has started from up to three commits. CI runs it among the glue fixtures,
+and `check` in the policy job.

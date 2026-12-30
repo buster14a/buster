@@ -400,9 +400,7 @@ int main(void)
     must_write(format_alloc("%s/ccache-4.14.4-linux-x86_64-glibc/LICENSE.md", work), "");
     must_shell("cd '%s' && tar -czf tool.tar.gz ccache-4.14.4-linux-x86_64-glibc", work);
     char* tool_digest = capture("sha256sum '%s/tool.tar.gz' | cut -c 1-64", work);
-    must_shell("mkdir -p '%s/repo/src/buster/tools/dev/performance'", work);
     char* source_tool_path = format_alloc("%s/src/buster/tools/ci/parent-objects.c", root);
-    char* core_source = format_alloc("%s/src/buster/tools/dev/performance/core.c", root);
     size_t source_length = 0;
     char* source_text = read_text(source_tool_path, &source_length);
     if (source_text == NULL)
@@ -419,9 +417,9 @@ int main(void)
     must_write(format_alloc("%s/repo/src/buster/tools/ci/parent-objects.c", work), modified);
     free(source_text);
     free(modified);
-    if (run_shell("cp '%s' '%s/repo/src/buster/tools/dev/performance/core.c'", core_source, work) != 0)
+    if (run_shell("cp '%s'/src/buster/string.[ch] '%s'/src/buster/sha256.[ch] '%s'/src/buster/file.[ch] '%s'/src/buster/base.h '%s'/src/buster/os*.[ch] '%s/repo/src/buster/'", root, root, root, root, root, work) != 0)
     {
-        fail("cannot copy the SHA-256 core");
+        fail("cannot copy what the tool includes of the base");
     }
     snprintf(tool_path, sizeof(tool_path), "%s/repo/src/buster/tools/ci/parent-objects", work);
     must_shell("clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing '%s/repo/src/buster/tools/ci/parent-objects.c' -o '%s'", work, tool_path);

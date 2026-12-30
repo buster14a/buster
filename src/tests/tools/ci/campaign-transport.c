@@ -296,6 +296,39 @@ static int run_collect(const char* name)
     return run_worker_in(root, log_path, "collect \"$temporary/artifacts\"");
 }
 
+// The files of a finished preparation of the fixture's tree in $directory, with these blocks as jq writes them.
+static void fixture_preparation(const char* blocks)
+{
+    must_sh("source hashes",
+        "(cd \"$tree\" && sha256sum fixture.c src/fixture.c src/buster/tools/ci/campaign-worker.c src/buster/tools/ci/build-benchmarks.c) > \"$directory/source.sha256\"");
+    must_sh("source entries",
+        "printf '%%s\\t%%s\\t\\0' d src f src/fixture.c d src/buster d src/buster/tools d src/buster/tools/ci f src/buster/tools/ci/campaign-worker.c f src/buster/tools/ci/build-benchmarks.c | LC_ALL=C sort -z > \"$directory/source.entries\"");
+    must_sh("copy campaign tool", "cp \"$tool\" \"$directory/campaign\"");
+    must_sh("fixture environment", "jq -S -n '{host:\"fixture\",native:\"passed\",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:\"full\"}}' > \"$directory/environment.json\"");
+    must_sh("truncate fixture inputs", ": > \"$directory/fixture-inputs.jsonl\"");
+    must_sh("fixture input records",
+        "for path in \"$directory/environment.json\" \"$directory/source.sha256\" \"$directory/source.entries\" "
+        "\"$directory/specification.json\" \"$directory/campaign\"; do "
+        "digest=$(sha256sum < \"$path\" | cut -d' ' -f1); "
+        "jq -cn --arg path \"$path\" --arg digest \"$digest\" '{path:$path,sha256:$digest}' >> \"$directory/fixture-inputs.jsonl\"; "
+        "done");
+    must_sh("fixture inputs json", "jq -s . \"$directory/fixture-inputs.jsonl\" > \"$directory/fixture-inputs.json\"");
+    must_sh("fixture contract",
+        "jq -S --slurpfile inputs \"$directory/fixture-inputs.json\" "
+        "'{version:1,request,source,harness:.recipe,config,campaign_seconds:60,"
+        "inputs:$inputs[0],blocks:%s}' \"$directory/specification.json\" > \"$directory/contract.json\"", blocks);
+    char* campaign = cap("sha256sum \"$directory/contract.json\" | cut -d' ' -f1");
+    export_env("campaign", campaign);
+    free(campaign);
+    must_sh("fixture prepared",
+        "jq -S --arg campaign \"$campaign\" --arg tree \"$tree\" "
+        "'.+{version:1,campaign:$campaign,tree:$tree,preparation_seconds:0}' "
+        "\"$directory/environment.json\" > \"$directory/prepared.json\"");
+    must_sh("fixture prepared checksums",
+        "(cd \"$directory\" && sha256sum contract.json prepared.json source.sha256 source.entries specification.json environment.json) > \"$directory/prepared.sha256\"");
+    must_sh("fixture prepared complete", "sha256sum < \"$directory/prepared.sha256\" | cut -d' ' -f1 > \"$directory/prepared.complete\"");
+}
+
 static void prepare_tree_test(void)
 {
     must_sh("check out fixture", "mkdir -p \"$repo/src/buster/tools/ci\" \"$repo/src\" \"$runner\" \"$artifacts/campaign-prepare-1\"");
@@ -370,33 +403,7 @@ static void prepare_tree_test(void)
     export_env("tree", tree);
     must_sh("compile campaign tool snapshot",
         "cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing -I\"$root/src\" -pthread \"$root/src/buster/tools/ci/campaign.c\" -lm -o \"$tool\"");
-    must_sh("source hashes",
-        "(cd \"$tree\" && sha256sum fixture.c src/fixture.c src/buster/tools/ci/campaign-worker.c src/buster/tools/ci/build-benchmarks.c) > \"$directory/source.sha256\"");
-    must_sh("source entries",
-        "printf '%%s\\t%%s\\t\\0' d src f src/fixture.c d src/buster d src/buster/tools d src/buster/tools/ci f src/buster/tools/ci/campaign-worker.c f src/buster/tools/ci/build-benchmarks.c | LC_ALL=C sort -z > \"$directory/source.entries\"");
-    must_sh("copy campaign tool", "cp \"$tool\" \"$directory/campaign\"");
-    must_sh("fixture environment", "jq -S -n '{host:\"fixture\",native:\"passed\",environment:{BUSTER_CAMPAIGN_NATIVE_MODE:\"full\"}}' > \"$directory/environment.json\"");
-    must_sh("truncate fixture inputs", ": > \"$directory/fixture-inputs.jsonl\"");
-    must_sh("fixture input records",
-        "for path in \"$directory/environment.json\" \"$directory/source.sha256\" \"$directory/source.entries\" "
-        "\"$directory/specification.json\" \"$directory/campaign\"; do "
-        "digest=$(sha256sum < \"$path\" | cut -d' ' -f1); "
-        "jq -cn --arg path \"$path\" --arg digest \"$digest\" '{path:$path,sha256:$digest}' >> \"$directory/fixture-inputs.jsonl\"; "
-        "done");
-    must_sh("fixture inputs json", "jq -s . \"$directory/fixture-inputs.jsonl\" > \"$directory/fixture-inputs.json\"");
-    must_sh("fixture contract",
-        "jq -S --slurpfile inputs \"$directory/fixture-inputs.json\" "
-        "'{version:1,request,source,harness:.recipe,config,campaign_seconds:60,"
-        "inputs:$inputs[0],blocks:[{id:\"machine\",seconds:30,cases:[\"c001\"]}]}' \"$directory/specification.json\" > \"$directory/contract.json\"");
-    char* campaign = cap("sha256sum \"%s/contract.json\" | cut -d' ' -f1", directory);
-    export_env("campaign", campaign);
-    must_sh("fixture prepared",
-        "jq -S --arg campaign \"$campaign\" --arg tree \"$tree\" "
-        "'.+{version:1,campaign:$campaign,tree:$tree,preparation_seconds:0}' "
-        "\"$directory/environment.json\" > \"$directory/prepared.json\"");
-    must_sh("fixture prepared checksums",
-        "(cd \"$directory\" && sha256sum contract.json prepared.json source.sha256 source.entries specification.json environment.json) > \"$directory/prepared.sha256\"");
-    must_sh("fixture prepared complete", "sha256sum < \"$directory/prepared.sha256\" | cut -d' ' -f1 > \"$directory/prepared.complete\"");
+    fixture_preparation("[{id:\"machine\",seconds:30,cases:[\"c001\"]}]");
     if (!write_text(getenv("GITHUB_OUTPUT"), ""))
     {
         fail_fixture("cannot reset output");
@@ -412,7 +419,8 @@ static void prepare_tree_test(void)
         "cd \"$repo\" && BUSTER_CAMPAIGN_DIRECTORY=\"%s\" BUSTER_CAMPAIGN_HOST=fixture \"$worker\" save", directory);
     must_sh("matrix output",
         "sed -n 's/^matrix=//p' \"$GITHUB_OUTPUT\" | jq -e "
-        "'.include == [{\"block\":\"machine\",\"seconds\":30,\"minutes\":13}]' > /dev/null");
+        "'.include == [{\"block\":\"machine\",\"name\":\"Native measurement block (machine)\",\"seconds\":30,\"minutes\":13}]' > /dev/null");
+    must_sh("no idle block", "grep -qx 'idle=' \"$GITHUB_OUTPUT\"");
     must_sh("added source", "printf 'int added_source;\\n' > \"$tree/src/added.c\"");
     reject_prepared("an added source file");
     must_sh("remove added source", "rm \"$tree/src/added.c\"");
@@ -441,7 +449,6 @@ static void prepare_tree_test(void)
     must_sh("tree fixture retained", "test -f \"$tree/src/fixture.c\"");
     must_sh("restore prepared marker", "mv \"$temporary/prepared.complete\" \"$directory/prepared.complete\"");
     free(directory);
-    free(campaign);
 }
 
 static void check_ownership_heading(const char* product)
@@ -662,6 +669,103 @@ static void calendar_identity_test(void)
         must_sh("explicit cycle unchanged", "jq -e '.cycle==\"20261130\"' \"$explicit/specification.json\" > /dev/null");
         free(explicit);
     }
+}
+
+// Saves a prepared campaign with three blocks: machine has the case c001, object c002 and c003, and backend c004. SAYS has what the workflow says
+// of each, whether it has something to measure, and BEFORE a command to run first.
+static void save_idle(const char* name, const char* purpose, const char* const says[4], const char* before)
+{
+    char path[4096];
+    format_text(path, sizeof(path), "%s/%s", temporary, name);
+    export_env("directory", path);
+    export_env("RUNNER_TEMP", path);
+    format_text(path, sizeof(path), "%s/%s/tree", temporary, name);
+    export_env("tree", path);
+    must_sh("idle tree", "mkdir \"$directory\" && git clone -q \"$repo\" \"$tree\"");
+    must_sh("idle specification", "jq -n --arg source \"$GITHUB_SHA\" --arg hash \"$(printf idle | sha256sum | cut -d' ' -f1)\" "
+        "'{request:$hash,source:$source,recipe:$hash,config:$hash,native_mode:\"full\"}' > \"$directory/specification.json\"");
+    fixture_preparation("[{id:\"machine\",seconds:20,cases:[\"c001\"]},{id:\"object\",seconds:20,cases:[\"c002\",\"c003\"]},{id:\"backend\",seconds:20,cases:[\"c004\"]}]");
+    must_sh("idle state", "\"%s\" init \"$directory/contract.json\" \"$directory/state\" > /dev/null", tool_path);
+    for (size_t i = 0; i < 4; i += 1)
+    {
+        char variable[64];
+        format_text(variable, sizeof(variable), "BUSTER_CAMPAIGN_CASE_c%03zu", i + 1);
+        export_env(variable, says[i]);
+    }
+    must_sh("before the idle save", "%s", before);
+    export_env("BUSTER_CAMPAIGN_PURPOSE", purpose);
+    if (!write_text(getenv("GITHUB_OUTPUT"), ""))
+    {
+        fail_fixture("cannot reset output");
+    }
+    must_sh("idle save", "cd \"$repo\" && BUSTER_CAMPAIGN_DIRECTORY=\"$directory\" BUSTER_CAMPAIGN_HOST=fixture \"$worker\" save > \"$directory/save.log\"");
+}
+
+static void expect_matrices(const char* name, const char* measured, const char* idle)
+{
+    const char* const matrices[2][3] = { { "matrix", measured, "name" }, { "idle", idle, "idle_name" } };
+    for (size_t i = 0; i < 2; i += 1)
+    {
+        char* names = cap("value=$(sed -n 's/^%s=//p' \"$GITHUB_OUTPUT\"); test -z \"$value\" || jq -r '[.include[] | .block + \" \" + .%s] | join(\",\")' <<EOF\n$value\nEOF\n", matrices[i][0], matrices[i][2]);
+        if (strcmp(names, matrices[i][1]) != 0)
+        {
+            fail_fixture("%s: the %s blocks are '%s'", name, matrices[i][0], names);
+        }
+        free(names);
+    }
+}
+
+// Blocks that have nothing to measure are sealed by the preparation, and the collector takes that as their jobs' evidence.
+static void idle_blocks_test(void)
+{
+    static const char all[] = "machine Native measurement block (machine),object Native measurement block (object),backend Native measurement block (backend)";
+    static const char* const nothing[4] = { "false", "false", "false", "false" };
+    save_idle("idle-some", "backlog", (const char* const[4]){ "false", "false", "true", "true" }, ":");
+    expect_matrices("one of three", "object Native measurement block (object),backend Native measurement block (backend)", "machine Native measurement block (machine)");
+    must_sh("only that one's evidence", "test \"$(ls \"$RUNNER_TEMP/campaign-idle\")\" = machine && test \"$(ls \"$directory/state/blocks\")\" = machine");
+    // Nothing said of the case, or something else than false, and it's measured. So is a block whose first case alone has something to do.
+    save_idle("idle-unsaid", "backlog", (const char* const[4]){ "", "true", "false", "False" }, ":");
+    expect_matrices("unsaid", all, "");
+    // One that can't be sealed, here since its attempt has begun already, has its job on the 9700X, which says why.
+    char unsealed[4096];
+    format_text(unsealed, sizeof(unsealed), "\"%s\" begin \"$directory/contract.json\" \"$directory/state\" object \"$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\" > /dev/null", tool_path);
+    save_idle("idle-unsealed", "backlog", nothing, unsealed);
+    expect_matrices("unsealed", "object Native measurement block (object)", "machine Native measurement block (machine),backend Native measurement block (backend)");
+    save_idle("idle-snapshot", "snapshot", nothing, ":");
+    expect_matrices("a snapshot", all, "");
+    must_sh("no evidence for a snapshot", "test ! -e \"$RUNNER_TEMP/campaign-idle\" && test ! -e \"$directory/state/blocks/machine\"");
+
+    save_idle("idle-all", "backlog", nothing, ":");
+    expect_matrices("all", "", all);
+    must_sh("idle artifacts", "mkdir -p \"$artifacts/campaign-prepare-1\" && cp \"$directory/contract.json\" \"$directory/prepared.json\" \"$directory/environment.json\" "
+        "\"$artifacts/campaign-prepare-1/\" && for block in machine object backend; do cp -a \"$RUNNER_TEMP/campaign-idle/$block\" \"$artifacts/campaign-block-$block-1\"; done");
+    // Saved again, as by a second attempt of the job: the blocks are complete already, and are sealed no second time.
+    if (!write_text(getenv("GITHUB_OUTPUT"), ""))
+    {
+        fail_fixture("cannot reset output");
+    }
+    must_sh("a second save", "cd \"$repo\" && GITHUB_RUN_ATTEMPT=2 BUSTER_CAMPAIGN_DIRECTORY=\"$directory\" BUSTER_CAMPAIGN_HOST=fixture \"$worker\" save > \"$directory/save.log\"");
+    expect_matrices("all, once more", "", all);
+    must_sh("one attempt each", "test \"$(ls \"$directory\"/state/blocks/*/attempts | grep -c -- -1)\" = 3 && ! ls \"$directory\"/state/blocks/*/attempts | grep -q -- -2");
+    export_env("BUSTER_CAMPAIGN_ID", getenv("campaign"));
+    export_env("BUSTER_CAMPAIGN_IDLE_RESULT", "success");
+    if (run_collect("idle-complete") != 0)
+    {
+        fail_fixture("idle blocks sealed by the preparation aren't complete");
+    }
+    must_sh("idle report", "jq -e '.complete and .completed_blocks==3 and .required_blocks==3' \"$RUNNER_TEMP/campaign-report/report.json\" > /dev/null");
+    export_env("BUSTER_CAMPAIGN_IDLE_RESULT", "failure");
+    if (run_collect("idle-failed") == 0)
+    {
+        fail_fixture("a failed job of an idle block passed");
+    }
+    export_env("BUSTER_CAMPAIGN_IDLE_RESULT", "success");
+    must_sh("drop an idle block", "rm -r \"$artifacts/campaign-block-object-1\"");
+    if (run_collect("idle-missing") == 0)
+    {
+        fail_fixture("an idle block without its evidence passed");
+    }
+    must_sh("clear the idle artifacts", "rm -r \"$artifacts\" && mkdir -p \"$artifacts/campaign-prepare-1\"");
 }
 
 static void collect_fixture_setup(void)
@@ -901,6 +1005,7 @@ int main(void)
     prepare_tree_test();
     restored_bundle_test();
     calendar_identity_test();
+    idle_blocks_test();
     collect_tests();
     return 0;
 }

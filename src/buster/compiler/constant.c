@@ -948,6 +948,92 @@ static WfConst wf_const_logical(WfEngine* eng, bool either, const WfConst* a, co
     return r;
 }
 
+// The facts of an integer constant as wf_const_integer makes it, beside its kind: accepted, ISO C and without an overflow.
+#define BUSTER_WF_FACTS_PLAIN (BUSTER_WF_FACT_KNOWN | BUSTER_WF_FACTS(WF_ANSWER_YES, WF_ANSWER_YES))
+
+// Whether C is such a constant and has a type of at most 64 bits that its word alone tells, no `long long` or enum.
+static inline __attribute__((always_inline)) bool wf_const_is_plain(const WfConst* c)
+{
+    const uint32_t others = (c->type.word & ~7u) | c->type.code | (uint32_t)(c->kind ^ WF_CONST_INT) | (uint32_t)(c->facts ^ BUSTER_WF_FACTS_PLAIN);
+    return others == 0u;
+}
+
+// wf_const_binary for the operators from `|` to `%` on two plain constants, as nearly all sizes, enumerators and case labels have them. B becomes the
+// value. False, and B as it was, where an operand is another constant or C says more of the value: that it overflows, or that there is none.
+BUSTER_WF_WARM
+static bool wf_const_plain_binary(uint8_t op, const WfConst* a, WfConst* b)
+{
+    bool done = false;
+    if (((uint32_t)wf_const_is_plain(a) & (uint32_t)wf_const_is_plain(b) & (uint32_t)((uint32_t)(op - WF_TOK_BITOR) <= WF_TOK_PERCENT - WF_TOK_BITOR)) != 0u)
+    {
+        // The types after the integer promotions, by their rank and sign (C17 6.3.1.8): int, unsigned, long and unsigned long are 0 to 3, two bits
+        // for each of the eight type codes. The larger is the common type. Bit 1 is a long's, bit 0 an unsigned type's.
+        const uint32_t ranks = 0xd080u;
+        const uint32_t left = (ranks >> (2u * a->type.word)) & 3u;
+        const uint32_t right = (ranks >> (2u * b->type.word)) & 3u;
+        const bool shift = op == WF_TOK_SHL || op == WF_TOK_SHR;
+        const uint32_t common = shift || left > right ? left : right;
+        const uint32_t bits = common > 1u ? 64u : 32u;
+        const bool is_unsigned = (common & 1u) != 0u;
+        const uint64_t mask = common == 1u ? UINT32_MAX : UINT64_MAX;
+        const int64_t x = (int64_t)((uint64_t)a->integer & mask);
+        const int64_t y = (int64_t)((uint64_t)b->integer & (shift ? UINT64_MAX : mask));
+        const uint64_t ux = (uint64_t)x;
+        const uint64_t uy = (uint64_t)y;
+        const uint32_t count = (uint32_t)uy & 63u;
+        const uint64_t top = (uint64_t)is_unsigned << 63;
+        bool fits = true;
+        bool compares = false;
+        int64_t value = 0;
+        switch (op)
+        {
+            case WF_TOK_BITOR: value = x | y; break;
+            case WF_TOK_BITXOR: value = x ^ y; break;
+            case WF_TOK_AMP: value = x & y; break;
+            case WF_TOK_PLUS: fits = !__builtin_add_overflow(x, y, &value) || is_unsigned; break;
+            case WF_TOK_MINUS: fits = !__builtin_sub_overflow(x, y, &value) || is_unsigned; break;
+            case WF_TOK_STAR: fits = !__builtin_mul_overflow(x, y, &value) || is_unsigned; break;
+            case WF_TOK_SHL:
+                value = (int64_t)(ux << count);
+                fits = uy < bits && (is_unsigned || (x >= 0 && value >> count == x));
+                break;
+            case WF_TOK_SHR:
+                value = is_unsigned ? (int64_t)(ux >> count) : x >> count;
+                fits = uy < bits;
+                break;
+            case WF_TOK_SLASH:
+            case WF_TOK_PERCENT:
+                fits = y != 0 && (is_unsigned || y != -1);
+                if (fits && is_unsigned)
+                {
+                    value = (int64_t)(op == WF_TOK_SLASH ? ux / uy : ux % uy);
+                }
+                else if (fits)
+                {
+                    value = op == WF_TOK_SLASH ? x / y : x % y;
+                }
+                break;
+            default:
+            {
+                // `==` to `>=`: four bits for each, whether it holds for less, equal and greater.
+                const uint32_t order = (int64_t)(ux ^ top) < (int64_t)(uy ^ top) ? 1u : x == y ? 2u : 4u;
+                value = ((0x643152u >> (4u * (op - WF_TOK_EQ))) & order) != 0u;
+                compares = true;
+                break;
+            }
+        }
+        value = (int64_t)((uint64_t)value & mask);
+        done = fits && (common != 0u || compares || value == (int64_t)(int32_t)value);
+        if (done)
+        {
+            const uint32_t type = compares ? 0u : common;
+            b->type.word = 2u | (type >> 1) | ((type & 1u) << 2);
+            b->integer = (type & 1u) != 0u ? (__int128)(uint64_t)value : (__int128)value;
+        }
+    }
+    return done;
+}
+
 // The binary operator OP, a token from `||` to `%` or the comma, on two rvalues.
 BUSTER_WF_COLD
 static WfConst wf_const_binary(WfEngine* eng, uint8_t op, WfConst a, WfConst b)

@@ -59,7 +59,7 @@ struct LinkerOptions
     bool no_relro;
     // --emit-relocs: keep the inputs' relocations in the output (.rela.* sections rewritten against the output).
     bool emit_relocs;
-    // -z notext: ABS64 fixups in text atoms take dynamic relocations instead of a refusal (#5034).
+    // -z notext: ABS64 fixups in sections that aren't written take dynamic relocations instead of a refusal (#5034).
     bool notext;
     // --eh-frame-hdr / --no-eh-frame-hdr, last of them: whether the writer emits .eh_frame_hdr (#5034).
     bool no_eh_frame_hdr;
@@ -232,7 +232,7 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
             if (legacy_rpath)
             {
                 struct stat info;
-                file_form = stat(value, &info) == 0 && !S_ISDIR(info.st_mode);
+                file_form = os_stat(value, &info) == 0 && !S_ISDIR(info.st_mode);
             }
             if (file_form)
             {
@@ -395,8 +395,8 @@ static bool linker_options_parse(LinkerOptions* options, int count, char** argum
         }
         else if (strcmp(value, "notext") == 0 || strcmp(value, "text") == 0)
         {
-            // -z notext: ABS64 fixups in text atoms take dynamic relocations (DT_TEXTREL) instead of a
-            // refusal (#5034); -z text restores the refusal, the default. The last counts.
+            // -z notext: ABS64 fixups in sections that aren't written take dynamic relocations (DT_TEXTREL) instead
+            // of a refusal (#5034); -z text restores the refusal, the default. The last counts.
             options->notext = strcmp(value, "notext") == 0;
         }
         else if (strcmp(value, "execstack") == 0 || strcmp(value, "noexecstack") == 0)
