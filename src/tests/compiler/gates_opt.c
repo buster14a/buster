@@ -1829,13 +1829,18 @@ static bool wf_opt_shared_memory(const WfGateCfg* cfg, const char* tag, const ch
         char* reference[] = { (char*)cfg->clang_bin, "-w", (char*)units[u][1], "-c", src, "-o", obj, NULL };
         char* ld[] = { obj, main_o, "-o", exe, NULL };
         ok = wf_run_proc(harness, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 && wf_run_proc(reference, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) == 0 &&
-             wf_link(cfg, ld, false, cfg->tmp_dir, log, 30u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+             wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) && wf_opt_run_to(exe, cfg->tmp_dir, want) == 0;
+        if (!ok)
+        {
+            fprintf(stderr, "[%s] FAIL: values/%s.c %s: clang doesn't make the program to compare with:\n", tag, units[u][0], units[u][1]);
+            wf_print_file_tail(log, 2048u);
+        }
         for (uint32_t l = 0u; l < sizeof(levels) / sizeof(levels[0]) && ok; l += 1u)
         {
             const char* const driver = l == 0u ? cc : opt;
             char* compile[] = { (char*)driver, "-w", (char*)levels[l], (char*)units[u][1], "-c", src, "-o", obj, NULL };
             (void)unlink(obj);
-            ok = driver == NULL || (wf_run_proc(compile, cfg->tmp_dir, NULL, log, log, env, env_count, 60u) == 0 && wf_link(cfg, ld, false, cfg->tmp_dir, log, 30u) &&
+            ok = driver == NULL || (wf_run_proc(compile, cfg->tmp_dir, NULL, log, log, env, env_count, 60u) == 0 && wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) &&
                                     wf_opt_run_to(exe, cfg->tmp_dir, out) == 0 && wf_files_equal(want, out));
             if (!ok)
             {
