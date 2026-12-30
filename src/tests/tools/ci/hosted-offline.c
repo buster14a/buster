@@ -1038,9 +1038,9 @@ static const char wavefront_setup_script[] =
     "#!/usr/bin/env bash\n"
     "set -euo pipefail\n"
     "work=$1\n"
-    "mkdir -p \"$work/src/buster/tools/ci\" \"$work/src/buster/tools/dev/performance\" \"$work/upstream\" \"$work/sources\" \"$work/corpus-tree\" \"$work/lua-tree/lua-5.4.8/src\"\n"
+    "mkdir -p \"$work/src/buster/tools/ci\" \"$work/upstream\" \"$work/sources\" \"$work/corpus-tree\" \"$work/lua-tree/lua-5.4.8/src\"\n"
     "cp $(\"$work/src/buster/tools/ci/hosted-offline\" key-files) \"$work/src/buster/tools/ci/\"\n"
-    "cp src/buster/tools/dev/performance/core.c \"$work/src/buster/tools/dev/performance/core.c\"\n"
+    "cp src/buster/{string,sha256,file}.[ch] src/buster/base.h src/buster/os*.[ch] \"$work/src/buster/\"\n"
     // The corpus's layout with a file or two a directory, and its pins in the copied fetcher moved to this tree's.
     "fetcher=\"$work/src/buster/tools/ci/fetch-pinned.c\"\n"
     "repin()\n"

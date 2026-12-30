@@ -827,6 +827,106 @@ static void b2x_gen_memory(B2xGen* g)
     b2x_def(g, B2X_INDEX, "alloca_index", "ptr, i64, i64", "i64",
             "  %3:ptr = alloca size 128 align 16\n  %4:i64 = iconst 64\n  %5:ptr = ptradd %3, %4\n  %6:i64 = iconst 3\n  %7:i64 = shl %1, %6\n  %8:ptr = ptradd %5, %7\n"
             "  store %8, %2 align 8 alias 0\n  %9:i64 = load %8 align 8 alias 0\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    // Chained constant-offset addressing and two-load rotations (#6958).
+    b2x_def(g, B2X_MEMORY, "chained_load_2hop", "ptr", "i32",
+            "  %1:i64 = iconst 48\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i32 = load %4 align 1 alias 0\n  ret %5\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "chained_load_3hop", "ptr", "i32",
+            "  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 48\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i64 = iconst 16\n  %6:ptr = ptradd %4, %5\n  %7:i32 = load %6 align 1 alias 0\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "chained_store_2hop", "ptr, i32", "void",
+            "  %2:i64 = iconst 48\n  %3:ptr = ptradd %0, %2\n  %4:i64 = iconst 16\n  %5:ptr = ptradd %3, %4\n"
+            "  store %5, %1 align 1 alias 0\n  ret\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "chained_global_2hop", "i32", "i32",
+            "  %1:ptr = symaddr @buf\n  %2:i64 = iconst 200\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  %6:i32 = load %5 align 1 alias 0\n  %7:i32 = xor %6, %0\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "chained_frame_2hop", "i32", "i32",
+            "  %1:ptr = alloca size 96 align 16\n  %2:i64 = iconst 64\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  store %5, %0 align 4 alias 0\n  %6:ptr = ptradd %1, %2\n"
+            "  %7:ptr = ptradd %6, %4\n  %8:i32 = load %7 align 4 alias 0\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_INDEX, "chained_idx_member", "ptr, i64", "i32",
+            "  %2:i64 = iconst 7\n  %3:i64 = and %1, %2\n  %4:i64 = iconst 2\n  %5:i64 = shl %3, %4\n"
+            "  %6:i64 = iconst 12\n  %7:ptr = ptradd %0, %6\n  %8:ptr = ptradd %7, %5\n"
+            "  %9:i32 = load %8 align 1 alias 0\n  ret %9\n", BUSTER_B2X_ARGS(""));
+    g->isa = ", x86-64-v4";
+    b2x_def(g, B2X_ANY, "chained_vec_global", "i32", "i32",
+            "  %1:ptr = symaddr @buf\n  %2:i64 = iconst 64\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  %6:k8 = iconst 15\n  %7:v128 = vec.load load.d %5, %6 imm 0\n"
+            "  %8:ptr = symaddr @out\n  %9:i64 = iconst 8\n  %10:ptr = ptradd %8, %9\n  %11:ptr = ptradd %10, %9\n"
+            "  vec.store store.d %11, %7, %6 imm 0\n  %12:ptr = symaddr @out\n  %13:i64 = iconst 16\n"
+            "  %14:ptr = ptradd %12, %13\n  %15:i32 = load %14 align 1 alias 0\n  %16:i32 = xor %15, %0\n  ret %16\n",
+            BUSTER_B2X_ARGS(""));
+    g->isa = NULL;
+    b2x_def(g, B2X_MEMORY, "rot2_bare_i32", "ptr", "i32",
+            "  %1:i32 = load %0 align 1 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+            "  %4:i32 = load %0 align 1 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+            "  %7:i32 = or %3, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_bare_i64", "ptr", "i64",
+            "  %1:i64 = load %0 align 1 alias 0\n  %2:i64 = iconst 13\n  %3:i64 = shl %1, %2\n"
+            "  %4:i64 = load %0 align 1 alias 0\n  %5:i64 = iconst 51\n  %6:i64 = lshr %4, %5\n"
+            "  %7:i64 = or %6, %3\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_chained_i32", "ptr", "i32",
+            "  %1:i64 = iconst 48\n  %2:ptr = ptradd %0, %1\n  %3:i64 = iconst 16\n  %4:ptr = ptradd %2, %3\n"
+            "  %5:i32 = load %4 align 1 alias 0\n  %6:i32 = iconst 6\n  %7:i32 = lshr %5, %6\n"
+            "  %8:i64 = iconst 48\n  %9:ptr = ptradd %0, %8\n  %10:i64 = iconst 16\n  %11:ptr = ptradd %9, %10\n"
+            "  %12:i32 = load %11 align 1 alias 0\n  %13:i32 = iconst 26\n  %14:i32 = shl %12, %13\n"
+            "  %15:i32 = or %7, %14\n  ret %15\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "rot2_global_i32", "i32", "i32",
+            "  %1:ptr = symaddr @buf\n  %2:i64 = iconst 200\n  %3:ptr = ptradd %1, %2\n  %4:i64 = iconst 16\n"
+            "  %5:ptr = ptradd %3, %4\n  %6:i32 = load %5 align 1 alias 0\n  %7:i32 = iconst 6\n  %8:i32 = lshr %6, %7\n"
+            "  %9:ptr = symaddr @buf\n  %10:i64 = iconst 216\n  %11:ptr = ptradd %9, %10\n"
+            "  %12:i32 = load %11 align 1 alias 0\n  %13:i32 = iconst 26\n  %14:i32 = shl %12, %13\n"
+            "  %15:i32 = or %8, %14\n  %16:i32 = xor %15, %0\n  ret %16\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "rot2_frame_i32", "i32", "i32",
+            "  %1:ptr = alloca size 64 align 16\n  %2:i64 = iconst 16\n  %3:ptr = ptradd %1, %2\n"
+            "  store %3, %0 align 4 alias 0\n  %4:ptr = ptradd %1, %2\n  %5:i32 = load %4 align 4 alias 0\n"
+            "  %6:i32 = iconst 11\n  %7:i32 = lshr %5, %6\n  %8:i64 = iconst 12\n  %9:ptr = ptradd %1, %8\n"
+            "  %10:i64 = iconst 4\n  %11:ptr = ptradd %9, %10\n  %12:i32 = load %11 align 4 alias 0\n"
+            "  %13:i32 = iconst 21\n  %14:i32 = shl %12, %13\n  %15:i32 = or %7, %14\n  ret %15\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_INDEX, "rot2_indexed_i32", "ptr, i32", "i32",
+            "  %2:i32 = iconst 15\n  %3:i32 = sub %1, %2\n  %4:i32 = and %3, %2\n  %5:i64 = sext %4\n"
+            "  %6:i64 = iconst 2\n  %7:i64 = shl %5, %6\n  %8:i64 = iconst 8\n  %9:ptr = ptradd %0, %8\n"
+            "  %10:ptr = ptradd %9, %7\n  %11:i32 = load %10 align 1 alias 0\n  %12:i32 = iconst 7\n"
+            "  %13:i32 = lshr %11, %12\n  %14:i32 = iconst 15\n  %15:i32 = sub %1, %14\n  %16:i32 = and %15, %14\n"
+            "  %17:i64 = sext %16\n  %18:i64 = iconst 2\n  %19:i64 = shl %17, %18\n  %20:i64 = iconst 8\n"
+            "  %21:ptr = ptradd %0, %20\n  %22:ptr = ptradd %21, %19\n  %23:i32 = load %22 align 1 alias 0\n"
+            "  %24:i32 = iconst 25\n  %25:i32 = shl %23, %24\n  %26:i32 = or %13, %25\n  ret %26\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_narrow_i16", "ptr", "i16",
+            "  %1:i64 = iconst 8\n  %2:ptr = ptradd %0, %1\n  %3:i16 = load %2 align 1 alias 0\n"
+            "  %4:i32 = zext %3\n  %5:i32 = iconst 5\n  %6:i32 = shl %4, %5\n"
+            "  %7:i64 = iconst 8\n  %8:ptr = ptradd %0, %7\n  %9:i16 = load %8 align 1 alias 0\n"
+            "  %10:i32 = zext %9\n  %11:i32 = iconst 11\n  %12:i32 = ashr %10, %11\n"
+            "  %13:i32 = or %6, %12\n  %14:i16 = trunc %13\n  ret %14\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_narrow_i8", "ptr", "i8",
+            "  %1:i8 = load %0 align 1 alias 0\n  %2:i32 = zext %1\n  %3:i32 = iconst 3\n  %4:i32 = shl %2, %3\n"
+            "  %5:i8 = load %0 align 1 alias 0\n  %6:i32 = zext %5\n  %7:i32 = iconst 5\n  %8:i32 = lshr %6, %7\n"
+            "  %9:i32 = xor %4, %8\n  %10:i8 = trunc %9\n  ret %10\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_var_i32", "ptr, i32", "i32",
+            "  %2:i32 = iconst 31\n  %3:i32 = and %1, %2\n  %4:i32 = neg %1\n  %5:i32 = and %4, %2\n"
+            "  %6:i32 = load %0 align 1 alias 0\n  %7:i32 = shl %6, %3\n"
+            "  %8:i32 = load %0 align 1 alias 0\n  %9:i32 = lshr %8, %5\n  %10:i32 = or %7, %9\n  ret %10\n",
+            BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_live_first_i32", "ptr", "i32",
+            "  %1:i32 = load %0 align 1 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+            "  %4:i32 = load %0 align 1 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+            "  %7:i32 = or %3, %6\n  %8:i32 = add %7, %1\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_store_after_i32", "ptr, i32", "i32",
+            "  %2:i32 = load %0 align 1 alias 0\n  %3:i32 = load %0 align 1 alias 0\n  store %0, %1 align 1 alias 0\n"
+            "  %4:i32 = iconst 6\n  %5:i32 = lshr %2, %4\n  %6:i32 = iconst 26\n  %7:i32 = shl %3, %6\n"
+            "  %8:i32 = or %5, %7\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_neg_store_between_i32", "ptr, i32", "i32",
+            "  %2:i32 = load %0 align 1 alias 0\n  %3:i32 = iconst 6\n  %4:i32 = lshr %2, %3\n"
+            "  store %0, %1 align 1 alias 0\n  %5:i32 = load %0 align 1 alias 0\n  %6:i32 = iconst 26\n"
+            "  %7:i32 = shl %5, %6\n  %8:i32 = or %4, %7\n  ret %8\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_neg_volatile_i32", "ptr", "i32",
+            "  %1:i32 = load.volatile %0 align 1 alias 0\n  %2:i32 = iconst 6\n  %3:i32 = lshr %1, %2\n"
+            "  %4:i32 = load.volatile %0 align 1 alias 0\n  %5:i32 = iconst 26\n  %6:i32 = shl %4, %5\n"
+            "  %7:i32 = or %3, %6\n  ret %7\n", BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_MEMORY, "rot2_neg_diff_off_i32", "ptr", "i32",
+            "  %1:i64 = iconst 16\n  %2:ptr = ptradd %0, %1\n  %3:i32 = load %2 align 1 alias 0\n"
+            "  %4:i32 = iconst 6\n  %5:i32 = lshr %3, %4\n  %6:i64 = iconst 20\n  %7:ptr = ptradd %0, %6\n"
+            "  %8:i32 = load %7 align 1 alias 0\n  %9:i32 = iconst 26\n  %10:i32 = shl %8, %9\n"
+            "  %11:i32 = or %5, %10\n  ret %11\n", BUSTER_B2X_ARGS(""));
     b2x_def(g, B2X_ANY, "alloca_dynamic_call", "i64, i8, i16, i32, i1", "i64",
             "  %5:i64 = iconst 48\n  %6:ptr = alloca dyn %5 size 0 align 16\n  %7:i64 = iconst 8\n  %8:ptr = ptradd %6, %7\n  %9:i64 = not %0\n  %10:i64 = iconst 40\n  %11:ptr = ptradd %6, %10\n"
             "  store %6, %0 align 8 alias 0\n  store %8, %9 align 8 alias 0\n  store %11, %0 align 8 alias 0\n  %12:i16 = call @h_stack(%0, %9, %0, %9, %0, %9, %1, %2, %3, %4, %9)\n"
@@ -2247,6 +2347,140 @@ static void b2x_gen_agg_direct(B2xGen* g)
             "  %13:i64 = sub %8, %12\n"
             "  ret %13\n",
             BUSTER_B2X_ARGS(""));
+    // 6. Unpack cache, fallback, consecutive-call, 64/65-param cutoff, and RA pref overflow exec controls (#6523).
+    b2x_put(g, "fn @h_dir_mk_is(i64, f64) -> agg 16 [auto] {\nbb0:\n"
+               "  %%0:i64 = param 0\n  %%1:f64 = param 1\n"
+               "  %%2:agg = agg.make2 %%0, %%1 size 16\n  ret %%2 abi 8\n}\n"
+               "fn @h_dir_mix(agg 16) -> agg 16 [auto] {\nbb0:\n"
+               "  %%0:agg = param 0 size 16 abi 5\n  %%1:i64 = agg.get %%0, 0\n  %%2:i64 = agg.get %%0, 8\n"
+               "  %%3:i64 = iconst 3\n  %%4:i64 = mul %%1, %%3\n  %%5:i64 = sub %%4, %%2\n"
+               "  %%6:i64 = xor %%1, %%2\n  %%7:agg = agg.make2 %%5, %%6 size 16\n  ret %%7 abi 5\n}\n");
+    b2x_def(g, B2X_ANY, "agg_unpack_dead_dup_live", "i64, i64, f64", "i64",
+            // Call 1: dead intervening rows between call and getters -> unpacks via slow loop.
+            "  %3:agg = agg.make2 %0, %1 size 16\n"
+            "  %4:agg = call @h_dir_swap(%3) abi 16:5, 16:5\n"
+            "  %5:i64 = add %0, %1\n"
+            "  %6:i64 = agg.get %4, 0\n"
+            "  %7:i64 = xor %0, %1\n"
+            "  %8:i64 = agg.get %4, 8\n"
+            // Call 2: duplicate offset getters -> frame fallback (both input regs affect offset 0 non-commutatively).
+            "  %9:agg = agg.make2 %6, %8 size 16\n"
+            "  %10:agg = call @h_dir_mix(%9) abi 16:5, 16:5\n"
+            "  %11:i64 = agg.get %10, 0\n"
+            "  %12:i64 = agg.get %10, 0\n"
+            // Call 3: live intervening op between call and getters -> frame fallback, then Call 4 unpacked INT_SSE!
+            "  %13:agg = call @h_dir_swap(%9) abi 16:5, 16:5\n"
+            "  %14:i64 = add %11, %12\n"
+            "  %15:i64 = agg.get %13, 0\n"
+            "  %16:i64 = agg.get %13, 8\n"
+            "  %17:agg = call @h_dir_mk_is(%14, %2) abi 16:8\n"
+            "  %18:i64 = agg.get %17, 0\n"
+            "  %19:f64 = agg.get %17, 8\n"
+            "  %20:i64 = bitcast %19\n"
+            "  %21:i64 = sub %15, %16\n"
+            "  %22:i64 = xor %21, %18\n"
+            "  %23:i64 = add %22, %20\n"
+            "  ret %23\n",
+            BUSTER_B2X_ARGS(""));
+    b2x_def(g, B2X_ANY, "agg_unpack_cross_block", "i64, i64, i1", "i64",
+            "  %3:agg = agg.make2 %0, %1 size 16\n"
+            "  %4:agg = call @h_dir_swap(%3) abi 16:5, 16:5\n"
+            "  %5:i64 = agg.get %4, 0\n"
+            "  cond_br %2, bb1, bb2\n"
+            "bb1:\n"
+            "  %6:i64 = agg.get %4, 8\n"
+            "  %7:i64 = add %5, %6\n"
+            "  ret %7\n"
+            "bb2:\n"
+            "  %8:i64 = xor %5, %0\n"
+            "  ret %8\n",
+            BUSTER_B2X_ARGS(""));
+    // 64-param (unpacked) and 65-param (frame fallback) callees executed end-to-end against the IR interpreter.
+    // All six GPR argument registers (param 0 parts in rdi/rsi plus scalar params 1..4 in rdx/rcx/r8/r9) fold
+    // non-commutatively into the result so --every-fault observes every argument-register mutation.
+    for (uint32_t nparams = 64u; nparams <= 65u; nparams += 1u)
+    {
+        const uint32_t last = nparams - 1u;
+        b2x_put(g, "fn @h_dir_p%u(agg 16", nparams);
+        for (uint32_t k = 1u; k + 1u < nparams; k += 1u)
+        {
+            b2x_put(g, ", i64");
+        }
+        b2x_put(g, ", agg 16) -> i64 [auto] {\nbb0:\n  %%0:agg = param 0 size 16 abi 5\n");
+        for (uint32_t k = 1u; k + 1u < nparams; k += 1u)
+        {
+            b2x_put(g, "  %%%u:i64 = param %u\n", k, k);
+        }
+        b2x_put(g,
+                "  %%%u:agg = param %u size 16 abi 5\n"
+                "  %%%u:i64 = agg.get %%0, 0\n"
+                "  %%%u:i64 = agg.get %%0, 8\n"
+                "  %%%u:i64 = agg.get %%%u, 0\n"
+                "  %%%u:i64 = agg.get %%%u, 8\n"
+                "  %%%u:i64 = iconst 3\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = sub %%%u, %%%u\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = xor %%%u, %%%u\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = add %%%u, %%%u\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = xor %%%u, %%1\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = sub %%%u, %%2\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = xor %%%u, %%3\n"
+                "  %%%u:i64 = mul %%%u, %%%u\n"
+                "  %%%u:i64 = add %%%u, %%4\n"
+                "  ret %%%u\n}\n",
+                last, last, nparams, nparams + 1u, nparams + 2u, last, nparams + 3u, last, nparams + 4u,
+                nparams + 5u, nparams, nparams + 4u, nparams + 6u, nparams + 5u, nparams + 1u,
+                nparams + 7u, nparams + 6u, nparams + 4u, nparams + 8u, nparams + 7u, nparams + 2u,
+                nparams + 9u, nparams + 8u, nparams + 4u, nparams + 10u, nparams + 9u, nparams + 3u,
+                nparams + 11u, nparams + 10u, nparams + 4u, nparams + 12u, nparams + 11u,
+                nparams + 13u, nparams + 12u, nparams + 4u, nparams + 14u, nparams + 13u,
+                nparams + 15u, nparams + 14u, nparams + 4u, nparams + 16u, nparams + 15u,
+                nparams + 17u, nparams + 16u, nparams + 4u, nparams + 18u, nparams + 17u,
+                nparams + 18u);
+    }
+    b2x_def(g, B2X_FEW, "agg_unpack_param64_65", "i64, i64", "i64",
+            "  %2:i64 = iconst 7\n  %3:i64 = add %0, %2\n  %4:i64 = xor %1, %2\n"
+            "  %7:i64 = sub %0, %1\n  %8:i64 = add %3, %4\n"
+            "  %5:agg = agg.make2 %0, %1 size 16\n  %6:agg = agg.make2 %3, %4 size 16\n",
+            BUSTER_B2X_ARGS(""));
+    g->used -= 2u;
+    b2x_put(g, "  %%10:i64 = call @h_dir_p64(%%5, %%3, %%4, %%7, %%8");
+    for (uint32_t k = 5u; k < 63u; k += 1u)
+    {
+        b2x_put(g, ", %%%u", k & 1u);
+    }
+    b2x_put(g, ", %%6) abi 16:5, 16:5\n  %%11:i64 = call @h_dir_p65(%%6, %%4, %%7, %%8, %%3");
+    for (uint32_t k = 5u; k < 64u; k += 1u)
+    {
+        b2x_put(g, ", %%%u", (k + 1u) & 1u);
+    }
+    b2x_put(g, ", %%5) abi 16:5, 16:5\n  %%12:i64 = xor %%10, %%11\n  ret %%12\n}\n");
+    // RA preference overflow (>32 aggregate prefs in one function) + same-source agg.make2 return executed natively.
+    b2x_def(g, B2X_FEW, "agg_unpack_pref_overflow", "i64, i64", "i64",
+            "  %2:agg = agg.make2 %0, %1 size 16\n", BUSTER_B2X_ARGS(""));
+    g->used -= 2u;
+    uint32_t oacc = 0u;
+    uint32_t onxt = 10u;
+    for (uint32_t c = 0u; c < 18u; c += 1u)
+    {
+        b2x_put(g,
+                "  %%%u:agg = agg.make2 %%%u, %%1 size 16\n"
+                "  %%%u:agg = call @h_dir_swap(%%%u) abi 16:5, 16:5\n"
+                "  %%%u:i64 = agg.get %%%u, 0\n"
+                "  %%%u:i64 = agg.get %%%u, 8\n"
+                "  %%%u:i64 = add %%%u, %%%u\n"
+                "  %%%u:i64 = xor %%%u, %%%u\n",
+                onxt, oacc, onxt + 1u, onxt, onxt + 2u, onxt + 1u, onxt + 3u, onxt + 1u, onxt + 4u, oacc, onxt + 2u,
+                onxt + 5u, onxt + 4u, onxt + 3u);
+        oacc = onxt + 5u;
+        onxt += 6u;
+    }
+    b2x_put(g, "  ret %%%u\n}\n", oacc);
 }
 
 static void b2x_generate(B2xGen* g)

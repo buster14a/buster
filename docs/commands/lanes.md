@@ -6,15 +6,34 @@ requirements. [Command index](README.md).
 
 ## Module overview
 
-- `src/buster/lane.c` is the lane base layer that every phase of the
-  linker runs on (groups of threads that run the same
-  code, their barrier and broadcast, `lane_range`, and arenas).
-  `tests/lane.c` holds its tests (`main.c` includes it; `./build/compiler
-  test-lanes` runs them) and `lane_benchmark.c` provides `benchmark-lanes`.
+- `src/buster/lane.{h,c}` is the lane base layer that every phase of the
+  linker runs on: groups of threads that run the same code, their barrier and
+  broadcast, and `lane_range`. `arena.{h,c}` has the arenas below it, and
+  `exit_helper.{h,c}` gives a process's memory back after its end. What only
+  their own files and tests use stands in `NAME_internal.h`. Until Mod 4
+  `arena_state.c` and `lane_state.c` have the variables that `main.c`'s units
+  share ([modules](../modules.md#programs-that-are-still-one-file)).
+- `tests/arena.c`, `tests/lane.c` and `tests/exit_helper.c` have their tests,
+  and `lane_benchmark.c` provides `benchmark-lanes`.
 
 ## Lane tests
 
-`./build/compiler test-lanes` checks the lane base layer. The arena checks run
+`./build/compiler test-lanes` runs the tests of these three modules, and those of
+`build/compiler` itself (`tests/app/main.c`: the state that its units share, its
+start page, and unwinding). It takes the names of tests, `--list`, `--seed N` and
+`--rounds N`. A test that crashes costs that test alone, since they run in a
+process of their own; `--here` keeps them in this one, for a debugger. `module-tests` builds each module's tests as a program of their own,
+linked with nothing but what the module may use
+([how](../modules.md#their-tests)):
+
+```sh
+clang -O2 -o build/module-tests src/buster/tools/ci/module-tests.c
+mkdir -p build/modules-out
+build/module-tests build/modules-out -- -march=native                      # all, or the names of some modules in front of --
+build/module-tests build/modules-out lane -- -march=native -fsanitize=thread
+```
+
+`test-lanes` checks the lane base layer. The arena checks run
 on the calling thread, and the collective checks run on groups of 1, 2, 3 and
 8 lanes and compare what the lanes produce with a sequential reference:
 
