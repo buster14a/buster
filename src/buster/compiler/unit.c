@@ -681,6 +681,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->linked, sizeof(WfLinkedNames));
         eng->linked = NULL;
     }
+    if (eng->places != NULL)
+    {
+        (void)munmap(eng->places, sizeof(WfPlaces));
+        eng->places = NULL;
+    }
     if (eng->fn_target_bits != NULL)
     {
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
@@ -1318,6 +1323,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tags_known = 0u;
     eng->late_proto = 0u;
     eng->protos_known = 0u;
+    eng->places_known = 0u;
+    if (eng->place_count != 0u)
+    {
+        wf_forget_places_cold(eng);
+    }
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->const_lit_count = 0u;

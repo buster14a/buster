@@ -461,33 +461,73 @@ static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* t
     }
 }
 
-// The row in lazy_protos that says where the file's definition of the name id stands (wf_note_place_cold), or 0.
+// The number of the place that the file's definition of the name id has (wf_note_place_cold), or 0. Each place is indexed once, by the first question
+// behind it, so that a unit's questions take the time of its places and one step each.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_place_of_cold(const WfEngine* eng, uint32_t id)
+static uint32_t wf_place_of_cold(WfEngine* eng, uint32_t id)
 {
-    _Static_assert(sizeof(WfLazyProto) == 16u && offsetof(WfLazyProto, ret_type) == 8u && offsetof(WfLazyProto, name_id) == 12u, "four rows are a vector");
-    const __m512i want = _mm512_set1_epi64((int64_t)((uint64_t)id << 32 | BUSTER_WF_PLACE_ROW));
-    const uint32_t rows = eng->lazy_proto_count + 1u;
-    uint32_t found = 0u;
-    for (uint32_t i = 0u; i < rows && found == 0u; i += 4u)
+    uint32_t number = 0u;
+    if (eng->place_count <= BUSTER_WF_FEW_PLACES)
     {
-        const __mmask8 in = (__mmask8)_bzhi_u32(0xaau, 2u * (rows - i < 4u ? rows - i : 4u));
-        const uint32_t hit = _mm512_mask_cmpeq_epi64_mask(in, _mm512_maskz_loadu_epi64(in, eng->lazy_protos + i), want);
-        found = hit != 0u ? i + _tzcnt_u32(hit) / 2u : 0u;
+        const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, eng->place_count);
+        const uint32_t hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_loadu_si512((const void*)eng->few_places), _mm512_set1_epi32((int)id));
+        number = hit != 0u ? _tzcnt_u32(hit) + 1u : 0u;
     }
-    return found;
+    else if (eng->places != NULL)
+    {
+        WfPlaces* const places = eng->places;
+        for (uint32_t i = eng->places_indexed; i < eng->place_count; i += 1u)
+        {
+            uint32_t* const first = &places->number_of[places->ids[i]];
+            *first = *first != 0u ? *first : i + 1u;
+        }
+        eng->places_indexed = eng->place_count;
+        number = places->number_of[id];
+    }
+    return number;
 }
 
 // Notes where the definition of the name id stands that is being read. Bodies that are read late compare it with their own place (wf_note_linked_cold).
+// A name comes here at most twice, as a function and as an array, of which one is refused.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_place_cold(WfEngine* eng, uint32_t id)
 {
-    const uint32_t row = eng->lazy_proto_count + 1u;
-    if (row < eng->lazy_proto_cap || wf_grow_cold(eng, WF_TABLE_LAZY_PROTO, row))
+    const uint32_t count = eng->place_count;
+    if (count == BUSTER_WF_FEW_PLACES && eng->places == NULL)
     {
-        eng->lazy_protos[row] = (WfLazyProto){ .ret_type = BUSTER_WF_PLACE_ROW, .name_id = id };
-        eng->lazy_proto_count = row;
+        void* const m = mmap(NULL, sizeof(WfPlaces), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        eng->places = m != MAP_FAILED ? (WfPlaces*)m : NULL;
     }
+    if (count < BUSTER_WF_FEW_PLACES)
+    {
+        eng->few_places[count] = id;
+        eng->place_count = count + 1u;
+    }
+    else if (eng->places == NULL || count == BUSTER_WF_MAX_IDENTS)
+    {
+        wf_fail_cold(eng, "out of memory for the places of definitions");
+    }
+    else
+    {
+        if (count == BUSTER_WF_FEW_PLACES)
+        {
+            memcpy(eng->places->ids, eng->few_places, sizeof(eng->few_places));
+        }
+        eng->places->ids[count] = id;
+        eng->place_count = count + 1u;
+    }
+}
+
+// Forgets the places, for a new unit.
+BUSTER_WF_PRESERVE_COLD
+static void wf_forget_places_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->places_indexed; i += 1u)
+    {
+        eng->places->number_of[eng->places->ids[i]] = 0u;
+    }
+    eng->places_indexed = 0u;
+    eng->place_count = 0u;
 }
 
 // The array id with external linkage gets its size from its initializer. Its place counts only if a body waits.
@@ -2047,7 +2087,7 @@ static void wf_note_linked_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeC
     const bool apart = linked && is_static && wf_bind_sym_kind(file) == WF_SYM_FUNC && wf_file_is_hidden_cold(eng, id, u);
     const uint16_t flags = (uint16_t)((is_static ? 0u : BUSTER_WF_LINKED_EXTERNAL) | (is_open ? BUSTER_WF_LINKED_OPEN : 0u) | (apart ? 0u : BUSTER_WF_LINKED_FILES));
     // A body that is read late sees a definition behind it already, but knows its own place.
-    const bool is_early = linked && eng->protos_known != 0u && eng->protos_known <= wf_place_of_cold(eng, id);
+    const bool is_early = linked && eng->places_known != 0u && eng->places_known <= wf_place_of_cold(eng, id);
     const WfType declared = wf_type_make(wf_val_type(file), file_code);
     const bool has_no_size = linked && wf_type_is_array(declared) && !wf_type_array_is_counted(eng, declared); // `extern int x[];`
     bool in_front = !linked || is_early || has_no_size;

@@ -2104,6 +2104,15 @@ struct WfLinkedChange
 };
 #define BUSTER_WF_MAX_LINKED_CHANGES 262144u
 
+// Names in the order in which the file defines them, and the number of each one's first place, from 1 on, for those that are indexed.
+#define BUSTER_WF_FEW_PLACES 16u
+typedef struct WfPlaces WfPlaces;
+struct WfPlaces
+{
+    uint32_t ids[BUSTER_WF_MAX_IDENTS];
+    uint32_t number_of[BUSTER_WF_MAX_IDENTS];
+};
+
 // One row for each name, and where each name's is, plus one. Both are zero behind linked_count.
 typedef struct WfLinkedNames WfLinkedNames;
 struct WfLinkedNames
@@ -3754,6 +3763,7 @@ struct WfFnJob
     uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
@@ -4790,6 +4800,7 @@ struct WfEngine
     uint32_t tags_known;
     uint32_t late_proto;
     uint32_t protos_known; // lazy_proto_count + 1 where a queued or held-back function stood, else 0 (#6732)
+    uint32_t places_known; // the same for place_count
     uint32_t link_log_count;
     uint32_t link_log_cap;
     uint32_t* link_log;
@@ -5020,6 +5031,12 @@ struct WfEngine
     uint32_t type_probes;    // answers that these looked at
     uint32_t type_kept;      // answers
     uint32_t type_slices;    // how often the buffer for bodies that wait has got other tokens
+    // The names whose definitions have a place, in the text's order: `int f() { ... }`, and `int x[] = { 1, 2 };` (wf_note_place_cold). The first
+    // BUSTER_WF_FEW_PLACES are here, and with more of them all are in places.
+    uint32_t place_count;
+    uint32_t places_indexed; // of those in places
+    uint32_t few_places[BUSTER_WF_FEW_PLACES];
+    WfPlaces* places; // mapped when it is needed
     uint32_t const_depth;    // readings of constant expressions inside one another, by wf_ce_expr_cold
     // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
     // it, with what its pushes keep.
@@ -5422,6 +5439,12 @@ static inline uint32_t wf_tags_known(const WfEngine* eng)
 static inline uint32_t wf_protos_known(const WfEngine* eng)
 {
     return eng->protos_known != 0u ? eng->protos_known : eng->lazy_proto_count + 1u;
+}
+
+// The same for place_count.
+static inline uint32_t wf_places_known(const WfEngine* eng)
+{
+    return eng->places_known != 0u ? eng->places_known : eng->place_count + 1u;
 }
 
 static inline bool wf_proto_is_known(const WfEngine* eng, uint16_t pidx)
@@ -5915,9 +5938,6 @@ struct WfLazyStruct
     bool is_packed;
 };
 
-// A prototype whose list waits to be read. The numbers of these rows also say what stands in front of what, for a body that is read late. So two other
-// declarations take one, too, without a list and with BUSTER_WF_PLACE_ROW for a type (wf_note_place_cold): `int f() { ... }`, and `int x[] = { 1, 2 };`.
-#define BUSTER_WF_PLACE_ROW UINT32_MAX
 typedef struct WfLazyProto WfLazyProto;
 struct WfLazyProto
 {
@@ -6583,6 +6603,7 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     uint32_t ov_limit; // overload candidate count at definition time (#6927)
 };
 

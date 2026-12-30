@@ -954,9 +954,10 @@ only then:
 - **A size that only an initializer gives** doesn't conflict with that of a block in front: `extern int x[4];` in a block, then
   `int x[] = { 1, 2, 3 };`. clang and gcc compare the block's declaration with the open one. `BUSTER_WF_LINK_LOG_COUNTED` marks such a
   name. The blocks in front have to agree with each other, and one behind the initializer with the file.
-- **On which side a late body stands:** it sees a definition behind it already, but knows how many prototypes stood in front of it
-  (`protos_known`). So such an array, if a body waits, and `int f() { ... }` take a number among the stored prototypes, too
-  (`wf_note_place_cold`), and `wf_note_linked_cold` compares the two. For the optimizer the names have the meanings from each place.
+- **On which side a late body stands:** it sees a definition behind it already. So such an array, if a body waits, and `int f() { ... }`
+  take a place in the text's order (`wf_note_place_cold`), and each queued or held-back body knows how many there were in front of it
+  (`places_known`). `wf_note_linked_cold` compares the two. The places are a list of their own, whose index by name is made
+  when somebody asks. For the optimizer the names have the meanings from each place.
 - **Looser than C17 for an empty list:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
   definition's list at the `f()`. So we do, too, by the rule for errors below. The `f()` can also stand in a block, which is
   read later. So `int f(int);` leaves a note, `BUSTER_WF_LINKED_EMPTY`, and `wf_check_linked_cold` refuses it at the unit's
