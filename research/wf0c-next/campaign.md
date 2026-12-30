@@ -80,3 +80,43 @@ New are `roomfuzz.py` (a header's waiting macros and many own ones that call eac
 - `vector_size` on a variable or a member still does nothing (#5573).
 
 No other valid program differs from main, and no invalid one compiles here and not there.
+
+# The third round: room that is asked for too early, and the newest main
+
+In the night to 30 December, on 8f66cc4d and 8ab103f8, against main 3520153a and e5cb1f1a with the known fixes and the repaired error search.
+
+## The hunt
+
+A function asks whether a table has room, something in between takes a row of the same table, and then it writes. Fault 2 of the second round was
+one. Two ways to find the others:
+
+- `everyrow.py` makes a compiler whose tables start with 3 rows, grow by exactly what is asked for, or by a random surplus, and free their old
+  places, with ASan at the end of each column. All 877 files of src/samples/compiler, also at -O2, c-testsuite, Lua, musl and sqlite3.c, one process
+  a file, and the generators: about 125,000 programs after the last fix. `everymove.py` does this for the macros' tables.
+- Every call that makes a table grow, read from the question to the write.
+
+What they found, all fixed:
+
+1. **Wrong objects for small valid files** (85738b07): the encoder didn't ask for room for branches and relocations behind 16 micro-ops of which one
+   addresses `rsp`. Ten calls with seven arguments, six of them strings, were enough. Main has it, too: 700 conditional calls in a function give an
+   object that doesn't link there, and 1,000 crash it. `values/stack_args_dense.c`.
+2. A declaration's return type was read in the names' old place (85738b07), and a macro's row was used after the chain of names that it starts
+   (74a71f84). The results were right.
+
+After that nobody writes behind a column or in an old place any more. What still reads behind one are whole vectors that mask it.
+
+## The newest main
+
+`structfuzz.py` is new: structures in a file's own text, between up to 24 includes, and in its headers, with old-style definitions and `[*]`: 12,100 sets
+of three files with the shipped build and 9,000 with the checks. With each build 45,000 programs and 2,100 batches of `declfuzz.py`, 30,700 broken real
+files, 19,300 of them made from src/samples/compiler, 62,800 programs of the others and 3,000 batches. The last fix (89298005) came after these.
+
+- No valid program is refused here that main takes. Where valid ones differ, the branch has clang's values: five sample files (#6635), and files
+  of macros that call each other, which main refuses ("macro hide-set pool exhausted").
+- Invalid files that compile here and not in main are those of main's case D above, and `has_include.c`, which clang takes, too.
+- **A lost message, fixed** (89298005): behind the first error the search leaves out lines that share a word with the statement that it took away, but
+  not for "unexpected 'x' after 'y'". The new "expected an expression after" wasn't excepted.
+- Left alone: `int` counts as such a shared word. Without the keywords the search would find 118 more of clang's errors in 2,100 broken files, and
+  21 at lines that clang doesn't name.
+- Left alone, in both: a value that is longer than a tile once its macros are expanded is refused. And in one of the 45,000 programs of `declfuzz.py` main names line 1
+  for a broken list where we name none.
