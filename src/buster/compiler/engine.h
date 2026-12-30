@@ -167,6 +167,8 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
+// What hardly any unit runs. Among the cold functions that every unit runs a few times, it would only move those.
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
@@ -186,6 +188,7 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_end")))
@@ -2021,6 +2024,18 @@ struct WfTagUndo
     uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
 
+// A statement that is a scope and declares tags or enumerators without a block's braces (C17 6.8.4p3, 6.8.5p5): in its header, or in what it
+// controls. They end behind it, at token end, and are the undo logs' entries from the two marks on.
+typedef struct WfStatementNames WfStatementNames;
+struct WfStatementNames
+{
+    uint32_t statement; // wf_scope_of_token_cold's low half
+    uint32_t end;
+    uint32_t undo_mark;
+    uint32_t tag_mark;
+};
+#define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
+
 // The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
 // scopes are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenScopes WfHiddenScopes;
@@ -2028,7 +2043,8 @@ struct WfHiddenScopes
 {
     uint32_t names;
     uint32_t tags;
-    uint32_t base; // undo_base
+    uint32_t base;       // undo_base
+    uint32_t statements; // statement_base
     bool no_room;
 };
 
@@ -4470,6 +4486,11 @@ struct WfEngine
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
     uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
+    // The statements around the current token that declare names, the innermost last. Those before statement_base are of the function that
+    // this one is expanded in. While there is one, a tag is bound too, so tag_undo_count asks for both.
+    uint32_t statement_base;
+    uint32_t statement_count;
+    WfStatementNames statements[BUSTER_WF_MAX_STATEMENT_NAMES];
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];

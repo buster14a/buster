@@ -326,7 +326,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "read_again", 1u, "", 0u },
+    { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
     { "return_bounds", 58u, "", 0u },
     { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
     { "sizeof_operand", 1u, "", 0u },
