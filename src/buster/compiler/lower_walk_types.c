@@ -659,19 +659,28 @@ static WfExprInfo wf_type_postfix_cold(WfEngine* eng, WfTypeWalk* tw, WfExprInfo
     }
     else if (k == WF_TOK_DOT || k == WF_TOK_ARROW)
     {
-        const bool arrow = k == WF_TOK_ARROW;
-        const bool points = (x.type.word & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_fnptr(x.type.word);
-        const WfExprInfo object = arrow && points ? wf_expr_deref(eng, x) : x;
-        const bool record = arrow == points && wf_expr_is_record(object.type);
-        if (BUSTER_LIKELY(record) || !wf_member_base_invalid_cold(eng, wf_expr_convert(eng, x).type.word, arrow))
+        if (BUSTER_UNLIKELY(p + 1u >= tw->limit || kinds[p + 1u] != WF_TOK_IDENT))
         {
-            x = wf_expr_member_cold(eng, object, eng->tile->data[p + 1u], tw->aligned);
+            wf_fail_unexpected_cold(eng, p + 1u < tw->limit ? p + 1u : tw->limit);
+            x = wf_type_int_value();
+            *p_io = p + 1u;
         }
         else
         {
-            x = wf_type_int_value();
+            const bool arrow = k == WF_TOK_ARROW;
+            const bool points = (x.type.word & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_fnptr(x.type.word);
+            const WfExprInfo object = arrow && points ? wf_expr_deref(eng, x) : x;
+            const bool record = arrow == points && wf_expr_is_record(object.type);
+            if (BUSTER_LIKELY(record) || !wf_member_base_invalid_cold(eng, wf_expr_convert(eng, x).type.word, arrow))
+            {
+                x = wf_expr_member_cold(eng, object, eng->tile->data[p + 1u], tw->aligned);
+            }
+            else
+            {
+                x = wf_type_int_value();
+            }
+            *p_io = p + 2u;
         }
-        *p_io = p + 2u;
     }
     else if (k == WF_TOK_LBRACKET)
     {

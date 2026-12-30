@@ -1766,46 +1766,12 @@ static void wf_fail_no_operand_cold(WfEngine* eng, uint32_t p)
     }
 }
 
-// Whether FID in wf_fail_no_member_cold came from a non-identifier token after '.' or '->' (whose data slot holds its
-// source offset rather than an identifier ID, #6731). Scans the current function or tile only on this cold error path.
-BUSTER_WF_PRESERVE_COLD
-static bool wf_fail_non_ident_member_cold(WfEngine* eng, uint32_t fid)
-{
-    bool found = false;
-    const WfTile* const tile = eng->tile;
-    if (tile != NULL && tile->count > 1u)
-    {
-        const uint8_t* const kinds = tile->kind;
-        const uint32_t* const datas = tile->data;
-        const bool in_fn = eng->cur_fn_body_start < eng->fn_body_end && eng->fn_body_end <= tile->count;
-        const uint32_t lo = in_fn ? eng->cur_fn_body_start : 0u;
-        const uint32_t hi = in_fn ? eng->fn_body_end : tile->count;
-        for (uint32_t q = lo; q + 1u < hi && !found; q += 1u)
-        {
-            const uint8_t k = kinds[q];
-            if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && kinds[q + 1u] != WF_TOK_IDENT && (datas[q + 1u] & 0x7ffffu) == fid)
-            {
-                const bool ellipsis = k == WF_TOK_DOT &&
-                                      ((q >= 2u && kinds[q - 2u] == WF_TOK_DOT && kinds[q - 1u] == WF_TOK_DOT) ||
-                                       (q >= 1u && q + 1u < hi && kinds[q - 1u] == WF_TOK_DOT && kinds[q + 1u] == WF_TOK_DOT) ||
-                                       (q + 2u < hi && kinds[q + 1u] == WF_TOK_DOT && kinds[q + 2u] == WF_TOK_DOT));
-                if (!ellipsis)
-                {
-                    wf_fail_unexpected_cold(eng, q + 1u);
-                    found = true;
-                }
-            }
-        }
-    }
-    return found;
-}
-
 // A member name a complete struct or union does not have (C17 6.5.2.3p1, #5564). Field keys keep 19 bits of the
 // member's identifier, so the name is given only while every identifier fits them.
 BUSTER_WF_PRESERVE_COLD
 static void wf_fail_no_member_cold(WfEngine* eng, const WfStructInfo* si, uint32_t fid)
 {
-    if (!eng->failed && wf_checks_on(eng) && !wf_fail_non_ident_member_cold(eng, fid))
+    if (!eng->failed && wf_checks_on(eng))
     {
         if ((si->complete & 1u) != 0u && !wf_struct_is_late(eng, (uint32_t)(si - eng->structs)))
         {
@@ -17871,18 +17837,18 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
 
     if (pk == WF_TOK_ARROW || pk == WF_TOK_DOT)
     {
-        if (wf_member_base_invalid_cold(eng, wf_val_type(vtop), pk == WF_TOK_ARROW))
+        if (BUSTER_UNLIKELY(p + 1u >= end || tile->kind[p + 1u] != WF_TOK_IDENT))
+        {
+            wf_fail_unexpected_cold(eng, p + 1u < end ? p + 1u : end);
+            eng->expr_io[1] = (uint64_t)(p + 1u);
+            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+        }
+        else if (wf_member_base_invalid_cold(eng, wf_val_type(vtop), pk == WF_TOK_ARROW))
         {
             eng->expr_io[1] = (uint64_t)(p + 2u);
             result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
         }
-        else if (p + 1u < end && tile->kind[p + 1u] != WF_TOK_IDENT)
-        {
-            wf_fail_unexpected_cold(eng, p + 1u);
-            eng->expr_io[1] = (uint64_t)(p + 1u);
-            result = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
-        }
-        else if (p + 1u < end)
+        else
         {
             // A constant pointer has no register until it is loaded (#5590).
             const bool constant = wf_val_is_imm(vtop);
@@ -17911,11 +17877,6 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
                     result = (uint64_t)((uint32_t)mf | (uint32_t)sreg_v);
                 }
             }
-        }
-        else
-        {
-            eng->expr_io[1] = (uint64_t)(p + 1u);
-            result = vtop;
         }
     }
     else
