@@ -642,7 +642,7 @@ static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_
 {
     const uint8_t* const kinds = eng->tile->kind;
     const char* fail = NULL;
-    bool next = true;
+    bool next = (words & (WF_SPEC_FUNCTION | WF_SPEC_THREAD_LOCAL | WF_SPEC_REGISTER | WF_SPEC_AUTO)) != 0u;
     while (next)
     {
         uint32_t groups = 0u; // the parentheses around the name

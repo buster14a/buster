@@ -478,9 +478,10 @@ For a failed C unit, `buster-cc` and `buster-opt` print e.g. `demo.c:5: error: n
 can already supply the line (#6190). Otherwise, after discarding the failed unit's outputs, the driver copies its
 source and reuses the engine to compile prefixes in memory (`compiler/cli_diagnostic.c`). A binary search over line
 ends looks for the shortest prefix that gives the same error. A probe closes open brackets, statements and conditional
-groups so the end of the prefix needn't be the end of a function. Cutting a function between a forward jump and its
+groups so the end of the prefix needn't be the end of a function. It counts one arm of each conditional, and takes a brace
+more or fewer if the compiler says so. A cut falls where a statement ends, if it can. One between a forward jump and its
 label can create an undeclared-label error. For that message the probe also has to match at the function's real
-closing brace. With no match, the original message stands without a line. A successful compile never enters this search.
+closing brace. With no match, the message stands without a line. A successful compile never enters this search.
 
 The first message stays first. A bad token pair can therefore precede a type error earlier in the file. The drivers
 then try to isolate one bad statement at a time in the copy. The scanners recognize digraphs and skip literals,
@@ -663,11 +664,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 476 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 501 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 482 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 507 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.

@@ -453,6 +453,8 @@ if(buster_sanitizer STREQUAL "none" AND NOT buster_fuzz)
                 message(FATAL_ERROR "Expected one buster-${name} ${phase} line in ${wf_flags_file}")
             endif()
             string(REGEX REPLACE "^buster-${name} ${phase} " "" line "${line}")
+            # The files that a line names are below the root, and this build runs elsewhere.
+            string(REPLACE "src/buster/app/" "${CMAKE_SOURCE_DIR}/src/buster/app/" line "${line}")
             separate_arguments(${phase} UNIX_COMMAND "${line}")
         endforeach()
         # Preserve repeated -mllvm options and override the optimization level last.

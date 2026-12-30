@@ -101,7 +101,20 @@ next quote and the lines between were lost without a message.
   (`wf_pp_string_kind`), so an unused or discarded body compiles, and `#if "abc` fails even in an operand that isn't
   evaluated, as under clang. `#include` and `#line` keep their own messages for an open file name.
 - **`#`** spells an open string to the end of its line and keeps its backslashes, as clang and gcc do.
-- **Not covered:** a lone carriage return, which clang takes for a line's end and this engine takes for a blank everywhere.
+- **A lone carriage return** ends a line, as for clang ([#6654](https://github.com/buster14a/buster/issues/6654)). Whoever meets the first `\r` of a text calls
+  `wf_on_cr_cold`, which turns lone ones into newlines, and reads again; a text without a `\r` is never searched. From then on `cur_cr_end` says up to where the
+  text is checked, and it is read only there. Behind the check every `\r` stands in front of a newline and is a blank: the lexer's table of classes goes by that
+  state (`wf_ascii_lut_lo`), so CRLF files run through the same code as others. Entering another text has to set the state.
+  - The loops that read a text from front to back (the lexer's, and that over skipped groups) move the limit along 1 KiB at a time, just in front of them
+    (`wf_cr_step`), so that a big file comes from memory once and not twice. They keep `BUSTER_WF_CR_AHEAD` (4 KiB) checked behind the place where they are.
+    So a directive's or a token's reader needs a check of its own only where it goes on farther than that: `wf_cr_unchecked` for a block of the
+    text, `wf_cr_checked_at` on the way along a line and `wf_cr_check_line_cold` before splices are moved to the end of their logical line.
+  - A check ends right behind a visible character (`wf_cr_border`), since a `\r` can change what stands before it: `\<LF><CR>` becomes `\<CR><LF>`. Behind
+    `\<CR><LF>` it is a newline of its own. So a second pass over a text finds nothing.
+  - An error's place is searched in the unit's whole text, so `wf_diag_check_returns` checks the rest of it first.
+  - Once a file has asked for a line's number, its lines are counted tile by tile (`wf_pp_count_on`), while the text is still in the cache. Where a `\r` stands that no
+    reader has met, as in a comment, they are counted only when somebody asks: the check can make one line of the two in `\<LF><CR>`.
+- **Text that is rewritten in place** (lone returns, splices, `%:`) may be mapped read-only, a header's as well as the unit's: `wf_src_make_writable_cold`.
 - **Fixtures:** `open_string.c` (LF and CRLF, at every tile target from 16 to 80) holds what must compile, and
   The `values` suite's `open_string` rows compare refusals and acceptances with clang. Its sweep puts the quote and the newline
   on both sides of a 64-byte block edge.
@@ -216,9 +229,17 @@ name built from macros or a function-like macro, a stringized one) is unchanged.
 
 A directory with the header's name is no match, and the search goes on with the next one, as in clang and gcc (#6217):
 with `-I qt6 -I qt6/QtCore`, `<QtCore>` is the file `qt6/QtCore/QtCore`. `wf_pp_header_fd` closes it where the search
-opens it, with the `fstat` that `wf_pp_push_fd_cold` needs for every header, so an `#include` makes no system call more;
-a `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty header. The
-`driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+opens it, without a system call more for an `#include`: the read or the `fstat` that every header needs says that it is
+a directory. A `__has_include` that finds a file makes one `stat` more. Before, the directory was read as an empty
+header. The `driver` fixtures (`wf_dr_directory_headers`) hold it against clang.
+
+**How a header is read.** A file compiled alone asks for 16 KiB of each header at once (`wf_pp_header_fd`). Nine in ten
+are shorter, and the short count is their size, so they need no `fstat`. A longer one has its status asked for, and the
+rest is read, or the file is mapped from 64 KiB on. What says that two headers are one file, for `#pragma once` and to
+read each only once, is device and inode in a batch. In a file alone a header is known by its size and its first and
+last 64 bytes, and only when two have the same are both asked for device and inode (`wf_hdr_same_file_cold`), so links
+and copies are told apart as before. Memory behind the last header has to stay zero, since tables start there too. The
+`driver` fixture `wf_dr_same_headers` has links, copies and headers around those sizes.
 
 An include directory without entries is skipped once it has been listed, but not for a name that begins with a dot:
 `<../x.h>` leaves the directory, so it doesn't matter what is in it (#6707). Before, the next directory's `../x.h` was
@@ -387,66 +408,117 @@ white space (C17 5.1.1.2, 6.10p2). `T((mov r0, #1))` has none, and `int t = 2; #
 
 ## Calls written out in a macro's plan (#6207)
 
-A macro's plan (`wf_pp_compile_tmpl_complex_cold`) has the calls in the macro's body written out: `#define F(x) G(x, 1)` becomes G's
+A macro's plan (`wf_pp_plan_make`) has the calls in the macro's body written out: `#define F(x) G(x, 1)` becomes G's
 body with `x` in it. C replaces step by step instead. First the parameters are replaced and the pastes made, then the result is
 read again, and G's arguments have their own macros replaced before G's body is around them (C17 6.10.3.1p1, 6.10.3.4p1). The plan
 may only be used where both give the same tokens. Otherwise it isn't made, or it ends when it runs and the general expander takes
 the call. That one works step by step and is right in all of these cases.
 
-- **A pasted name in an argument**, `G(NAME_ ## x)`, is only known when the plan runs. `wf_flat_mark_arg_pastes` marks where such a paste
+- **A pasted name in an argument**, `G(NAME_ ## x)`, is only known when the plan runs. `wf_pp_plan_mark_pastes` marks where such a paste
   begins and ends (`BUSTER_WF_PP_PASTE_OPENS`, `_CLOSES`). `wf_pp_exec_paste_bc_cold` ends the plan if the marked part names a macro, and
   goes on if it doesn't. A call costs more only if it needs to: in the eight corpora no call leaves its plan for this. In glibc's
   `<math.h>` the marked part is the second operand of another paste (`__DECL_SIMD_ ## sin ## f`), so `wf_pp_paste_groups` makes it on its
   own and then joins it to the front.
-- **An argument that the inner macro drops** leaves nothing to check when the plan runs. With a marked paste in it there is only a plan if
-  the same paste stands in another place of it, where it is checked (`wf_flat_has_dropped_cold`). The RAD Debugger's `DumpSubset` is one:
-  without its plan each of 22 calls took about 66,000 instructions more. A parameter in a variadic macro's arguments stays in
-  `exp_pmask`, since a comma in its replacement decides which argument is which.
+- **An argument that the inner macro drops** leaves nothing to check when the plan runs. With a paste in it there is no plan. A parameter in a call's
+  arguments stays in `exp_pmask`, since a comma in its replacement decides which argument is which.
 - **What replaces a parameter** may have a comma outside of parentheses (`wf_pp_toks_divide_args`). It may also have a parenthesis whose
   partner is elsewhere (`1)(`), but only if the unit has a macro with such a body. `wf_pp_parens_split` sees that as each used macro's body
   is read, and until then nothing else looks for it (`pp_has_split_parens`). A dropped replacement isn't looked at,
   so its parentheses don't count and it takes no `__COUNTER__` ([#6634](https://github.com/buster14a/buster/issues/6634)).
-- **A name that becomes a call** only with the next tokens: behind an alias (`#define A G`, then `A(M)`), G has to get `M` as it is
-  written, so `wf_pp_flat_go_on_cold` keeps the pass from replacing it. Where a parameter, a paste or a macro may supply the `(`, there
-  is no plan, or it ends (`wf_pp_plan_may_open`). In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro
-  (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a macro's name and T is `(1, 2)`.
-- **What is hidden:** the names of the macros written out around a paste follow its operands in the bytecode
-  (`BUSTER_WF_BC_PASTE_HIDES`), and stay hidden while the pasted name's macro is replaced. A plan with such names isn't taken over into
-  another macro's (`wf_pp_tmpl_hides_names`), since its tokens don't show them. A call's hide set is the one that its name and its `)`
-  share, as in the general expander. clang and gcc hide a macro for a shorter time
-  ([#6635](https://github.com/buster14a/buster/issues/6635)).
+- **A name that becomes a call** when an argument, a paste or the number of the arguments has brought it (`F` in MD5's `ROUND(F, a, b, c)`, or musl's
+  `__syscall3`): the plan's tokens are a text then, which is read again with these names as its macros (`wf_pp_plan_again`). An alias (`#define A G`, then
+  `A(M)`) is called as the macro that it names. Where a parameter or a macro may supply the `(`, there is no plan, or it ends (`wf_pp_plan_may_open`).
+  In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a
+  macro's name and T is `(1, 2)`. `wf_pp_expand_xlist_soa_cold` asks it behind each row and each macro between the rows. A `(` with nothing but a vanished macro
+  between it and a name in the same text calls nothing (`BUSTER_WF_PP_APART`); a plan that has lost such a place (`BUSTER_WF_CF_BLANK`) is taken to have it at its
+  end and beside each empty argument.
+- **What is hidden:** a macro's own name in what it became has the flag `BUSTER_WF_PP_NO_EXPAND` in the plans of others (`wf_pp_plan_settle`). A name that
+  is read again may stand in what several macros became, so its plan must not have read one of the names that came before (`wf_pp_plan_meets_cold`), nor may
+  the name be a word for one of them. A `##`
+  that stays in the plan has the macros around it as a list (`BUSTER_WF_PP_PLAN_HIDES`), which follows its operands in the bytecode
+  (`BUSTER_WF_BC_PASTE_HIDES`), and they stay hidden while the pasted name's macro is replaced. A plan that has read the name of the macro that uses it is
+  made once more for that macro alone, without replacing the name (`wf_pp_plan_here_cold`). In the general expander a token's hide set is what is being
+  replaced around it, as in clang and gcc: a call has the one of its `)`, and so have its arguments, whose names are marked for good if they are hidden
+  where they stand ([#6635](https://github.com/buster14a/buster/issues/6635)).
+- **What waits in an argument**, a name that `##` made or a call that the next reading replaces, can't be the operand of a `##` (`wf_pp_plan_waits`), and
+  neither can a hidden name if the other operand is a parameter, which may be empty. Behind what is still to be called, no macro may leave a `,` or half a
+  pair of parentheses (`WfPpPlan.calls`), and in a second reading no dropped argument may have a macro: it came out of an argument, replaced.
+- **`...`** is one parameter while a text passes it on whole. A text that gives it to a call which takes it apart has a plan for each number of arguments that
+  it is called with, up to eight (`wf_pp_prepare_va_spec_cold`), and so has a variadic macro that a text calls.
+- **A long object-like macro** in a text, one whose plan has more than 128 tokens, is run when the plan runs (`BUSTER_WF_BC_CALL_OBJ`).
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
 - **GNU `, ## __VA_ARGS__` (and named `, ## args`)** takes its variable argument raw as an operand of `##` and only rescans it
   with the enclosing macro hidden ([#6980](https://github.com/buster14a/buster/issues/6980)); the comma is deleted only when the
-  variable argument is omitted (`WfPpExpFrame.va_omitted`, keeping the comma for zero-fixed variadics under `-std=c17`), not when
-  an explicitly empty argument is passed. Bodies whose only `##` uses are standalone `, ## va_pid` triplets compile into `cm == 7u`
-  plans via `BUSTER_WF_BC_VA_COMMA` (`wf_pp_mac_va_paste_kind == 1u`, carrying `BUSTER_WF_ARG_VA_OMITTED` in bit 16 of
-  `wf_pp_collect_args_soa`'s `arg_mac_mask`): calls whose variadic argument has no macro to replace stay on the fast SoA plan,
-  and calls with a macro in the variadic argument roll back to Prosser so rescan applies the active hide set.
+  variable argument is left out (`WfPpExpFrame.va_omitted`, keeping the comma for a macro without other parameters under `-std=c17`), not when
+  an explicitly empty argument is passed. If a text has no other `##` (`wf_pp_mac_va_paste_kind` is 1), its plan has one parameter in place of each
+  three tokens (`wf_pp_plan_va_commas`) and `BUSTER_WF_BC_VA_COMMA` for it. That writes the argument as it stands; if it has a macro, the plan ends and the
+  general expander does the call. The plan of another macro takes neither such a macro nor a call with such an argument into it. That the comma's
+  neighbours can make a call without it needs no check of its own: a parameter behind a name or a parameter counts as one that may bring a `(`.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/va_comma_raw.c`, the end of `values/macro_nest.c`, the batches of
-  `batch/paste` and `batch/va_comma`, which the sanitizer gates run too, and the families of macros in `wf_cxx_check --generate`
-  ([guide](cxx.md#checks)), which compares the tokens with clang's.
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, `values/pp_called_results.c`, `pp_waiting_operand.c`, `pp_empty_operand.c`,
+  `pp_hidden_time.c`, `pp_moved_ends.c` and `va_comma_raw.c`, the end of `values/macro_nest.c`, the batches of `batch/paste` and `batch/va_comma`, which the
+  sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
+  with clang's.
+
+## #defines that wait for their names (#4961)
+
+A small file uses few of the macros that its headers define, and in a process for one musl file 672 of 1,385 directive lines are #defines of new
+names. In a process that compiles one file of less than 64 KiB with an `#include` (`late_on`) such a line isn't read. `wf_late_define`
+notes the hash of its name, where the name stands and where the line ends (`WfLateDef`, 16 bytes), and goes on with the next line in the same loop.
+
+- **A name takes its #define when it is first met** (`wf_late_claim`): in the interner, which asks for a name that has no identifier yet, and in
+  conditions that need the macro's value. The macro is then put into the tables as `wf_handle_directive` would have done at its line.
+  `#ifdef`, `defined` and `#undef` need no more than the note (`wf_late_find`): `#undef` drops it.
+  `defined_bloom` has the waiting names too, so most names are told apart from them by one word.
+- **Only a #define of a new name can wait.** If the name has an identifier, or another #define of it waits, the line goes the ordinary way, which
+  compares the two (C17 6.10.3p2). `named_bloom` says for most names that they have none.
+- **What is wrong with a line without its being used** is found at the line: its parameters (`wf_pp_params_check`), and a `#` without a
+  parameter or a `__VA_ARGS__` that has no place there (`wf_pp_define_rare`, for lines with a `#`, a `%`, a splice or a `__V`).
+- **Not in larger files, batches or `--wf-pipe`.** A large unit uses too many of its macros: `sqlite3.c` was 2.4% slower with it on the 9700X,
+  `shell.c` 2.3% and `radbin_main.c` 1.9%.
+
+`deffuzz.py` in the record of #4961 compares two builds over random programs of #defines, #undefs, conditions and headers.
+
+## Which directories are asked for a header
+
+A header is looked for in one directory after another, and an `openat` that finds nothing takes 700 cycles on btrfs and 1,850 on tmpfs. So the engine
+learns from each miss (`wf_pp_note_dir_miss_cold`): that the directory doesn't have the first part of the header's path (`bits/`), and, once the misses
+have cost as much as reading the directory would, which names it has (`inc_dir_bloom`). The directory's size says when that is
+(`wf_pp_misses_worth_a_list`). A batch and a unity unit read the list after two misses and one. `wf_pp_dir_may_have` is asked before each
+`openat`. A path with `..` leaves the directory, so nothing of this holds for it (#6707).
 
 ## The form of a condition (#5916)
 
 A `#if` or `#elif` that is evaluated has to be an integer constant expression (C17 6.10.1p1), an operand that doesn't count
 (`0 && ...`) included. Its macros are expanded first, so what one puts there counts too.
 
-- **`wf_try_eval_if_flat`** reads the text of a plain line, and refuses a line that it can't read to its end. It reports nothing.
-- **A call such as glibc's `__GNUC_PREREQ (4, 3)`** is worked out in the macro's own body (`wf_ifx_scalar_call`), while each argument is
-  a number and each name in the body stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at
-  once: it compares each one's precedence with all later ones, and a bit transpose (GFNI) puts the results in order. On the 9700X a
-  process for one small file with system headers takes 1.4 to 2.0% fewer cycles with it (#4961).
-- **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked and nothing expanded (`wf_if_dead_end`): names, decimal
-  numbers, operators and parentheses. A call has the form of an operand if its macro's body has it with each parameter an operand
+- **`wf_if_one_defined`** answers `defined X`, `defined(X)` and the two with a `!`, which are a third to a half of all conditions, from the line itself.
+- **`wf_if_short`** evaluates most of the others. `wf_if_pack` makes one string of a line of up to 512 bytes first, with a letter for
+  each word, the operators as they are and each one's place in the source, without blanks, comments and splices. The walk over that
+  string takes a chain of `defined` by a loop of its own. Then it knows operands with `!` before them, comparisons of two or of a sum of two
+  with a third, `&&` and `||`, groups and one `?:`. An operand is `defined`, a name, a number or a call.
+- **`wf_if_tree`** walks over the same string for what that leaves: operators of every level, a `?:` anywhere, the values of groups and
+  characters such as `'\0'`. An operator waits on a stack for its right side, and the next one of its level or a weaker one
+  has its value worked out first. Neither reports anything: a line that can't be read to its end, or needs unsigned numbers, an overflow or a
+  division by zero, goes to `wf_pp_eval_if_cold`.
+- **A call** (`wf_pp_if_call`) goes by what its macro's text is, which is found out once and kept for the last eight macros (`WfIfCall`, `wf_pp_if_learn_call_cold`):
+  - numbers, names of numbers and operators, each with parentheses, as glibc's `__GNUC_PREREQ (4, 3)`: `wf_pp_if_numbers` works it out in the text, while each argument is a
+    decimal number and each name stands for one, so nothing is expanded. `wf_ifx_order` finds the order of up to eight operators at once when the macro is learned: it compares each one's precedence
+    with all later ones, and a bit transpose (GFNI) puts the results in order;
+  - a query with the parameter as its operand, as `__glibc_has_attribute (x)`: `wf_pp_if_query_answer`, which also has the queries that stand in the line. `wf_if_query` finds a query by a perfect hash of
+    its name;
+  - a name that `##` makes, as `__GLIBC_USE (X)`: `wf_ifx_join`;
+  - anything else is expanded alone and has to give one operand (`wf_pp_if_name_value`).
+- **A header that a batch records** uses the same readers. Each name that decides is noted (`wf_pp_if_notes_names`), and that a query was built in (`wf_hdr_rec_builtin_query_cold`).
+- **What doesn't count**, behind `0 &&` and `1 ||`, has its form checked, and no call in it is evaluated (`wf_if_dead_call_end`). A call has the form
+  of an operand if its macro's body has it with each parameter an operand
   (`wf_pp_if_call_has_form`) and no `||` or `?:` outside its parentheses, which would take in the text before the call: `0 && F(1)`
   is `(0 && 1) ? 2 : 3` if `F(a)` is `a ? 2 : 3`. That covers glibc's `__GNUC_PREREQ (4, 3)`, `__glibc_has_attribute (x)` and `__GLIBC_USE (X)`.
   A query of a header isn't looked up, unless the unit writes a depfile, which lists such a header. Anything else sends the
   line to `wf_pp_eval_if_cold`. The definition of every name that the walk looks at is recorded (`wf_pp_if_note_name_cold`), those
-  in macros' bodies included, so that a batch reads a kept header again where one differs. Evaluating these operands made c-testsuite and Lua 1 to 2% slower on the 9700X.
-- **`wf_pp_eval_if_cold`** takes the lines that the other refuses. `wf_pp_if_form_cold` checks the expanded tokens before the
+  in macros' bodies included, so that a batch reads a kept header again where one differs. Evaluating these calls made c-testsuite and Lua 1 to 2% slower on the 9700X.
+- **`wf_pp_eval_if_cold`** takes the lines that both refuse. `wf_pp_if_form_cold` checks the expanded tokens before the
   arithmetic: operands and operators in turn, closed parentheses, and a `:` for each `?` within the same ones. The comma operator is
   accepted, as gcc does.
 - **`__has_include` and `__has_include_next`** replace the macros of an operand that is neither a string nor starts with `<`, as an
@@ -460,6 +532,8 @@ A `#if` or `#elif` that is evaluated has to be an integer constant expression (C
   `defined(__has_c_attribute) && __has_c_attribute(x)` on one line. The name of any other macro that isn't defined can't be
   called, as under clang and gcc.
 - A condition in a skipped group, or an `#elif` behind a group that was taken, isn't read.
+- **A `defined` or a query that a macro gives** (#6197, #6418) is evaluated in the walk that expands the line (`eval_if` of `wf_pp_expand_stream_run`), where its operand isn't expanded. A macro's plan isn't taken there if one of these is in what it gives
+  (`wf_pp_if_any_live_cold`).
 - **Fixtures:** `values/condition_groups.c` and the `values` suite's `condition` rows, the `driver` suite's batches with a shared header, `wf_pptok`'s `if` places and, for C++, `wf_cxx_check`'s conditions, which
   compare the group taken too.
 
