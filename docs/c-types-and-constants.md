@@ -1102,7 +1102,7 @@ The capture needed the tokens of every declaration, so buster-opt went without t
 | --- | --- |
 | A header's declarations by their phrase (`by_phrase`) | on. `wf_fs_bind_new` keeps the old meaning of a name that a stored function has |
 | In a batch, a header's declarations on demand (`dm_items`, `demand.c`) | on |
-| Plain local declarations by the quick reader: off with `-fstrict-aliasing`, and so from `-O2` on | still off. A second pull request turns it on, because it changes code |
+| Plain local declarations by the quick reader: off with `-fstrict-aliasing`, and so from `-O2` on | on at every level, by a pull request of its own, because it changes code |
 
 Two others stay off. Inline functions go through the general reader, which stores them. And no function's tokens stay in the tile
 (`in_tile_lazy`), because the stored functions outlive it.
@@ -1144,25 +1144,25 @@ which a call's argument read with a plain load. Two more things are put right:
 - The qualifiers in a parameter's own brackets, `int a[volatile 3]`, are the pointer's (6.7.6.3p7), in both drivers.
 - `buster-opt -O1` refuses a `_Float16` variable, as every other level does.
 
-The second pull request will change 518 functions. A null pointer in a declaration is then a constant of pointer type, not an
+The quick reader of declarations changes 518 functions from `-O2` on. A null pointer in a declaration is then a constant of pointer type, not an
 integer that is converted, and most of the functions get an instruction or two shorter.
 
 ### What it costs and brings
 
 callgrind's instruction counts, as a part of `main`'s, with x86-64-v3 builds:
 
-| `buster-opt -O2` | First pull request | With the second |
+| `buster-opt -O2` | The types | And the quick reader |
 | --- | ---: | ---: |
-| `sqlite3.c` | 0.965 | 0.953 |
-| `shell.c` | 0.960 | 0.949 |
-| `lnk.c` | 0.966 | 0.960 |
-| 13 headers of the C library | 0.883 | 0.884 |
-| `<immintrin.h>` | 0.881 | 0.906 |
+| `sqlite3.c` | 0.966 | 0.954 |
+| `shell.c` | 0.961 | 0.950 |
+| `lnk.c` | 0.966 | 0.958 |
+| 13 headers of the C library | 0.882 | 0.882 |
+| `<immintrin.h>` | 0.887 | 0.887 |
 | musl, 1,336 units in one process | 0.407 | 0.405 |
-| c-testsuite, 220 units | 0.692 | 0.692 |
+| c-testsuite, 220 units | 0.692 | 0.690 |
 | Lua, 32 units | 0.779 | 0.772 |
 
-The second column is a prototype's. `buster-cc` takes at most 1.0004 of `main`'s.
+`buster-cc` takes at most 1.0004 of `main`'s.
 
 `wf_opt_test --opt1` checks the attributes in every place that a declaration can have them, and that none is left for the next unit.
 `wf_opt_b1_test`'s `[qualifiers]` rows run at `-O1` and `-O2`, and the `self` gate compares batches with a header against each unit
@@ -1203,7 +1203,7 @@ column adds holds.
 | **C3** | The context table, and the proofs that typing asks for | the callers' own rules; `wf_eval_const_expr_named_cold` stays as the fast path | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | **built.** `(void *)(2 - 2)` is right through the old typer |
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold`'s own reader of operators, with its frames | #6159, #6967 | **built.** 100,000 random operands have clang's types, and what isn't evaluated has the messages of evaluated code |
 | **C5** | One initializer walk at `-O0`, as deep as braces and types go | the static, automatic and counting walks | #5607's braces at `-O0`; #6890; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | **built.** Their tests and `wf_gen`'s initializers are right |
-| **O1** | [buster-opt's types](#buster-opts-types) on the shared table | `WfOptType`'s table, the capture's readers, B1's, and their five dimension loops, `wf_opt_eval_const_leaf`; the alias classes | #6078; what is left of #6229 | **built,** but for the quick reader from `-O2` on. The IR is unchanged or [explained](#what-changes-in-the-objects) |
+| **O1** | [buster-opt's types](#buster-opts-types) on the shared table | `WfOptType`'s table, the capture's readers, B1's, and their five dimension loops, `wf_opt_eval_const_leaf`; the alias classes | #6078; what is left of #6229 | **built.** The IR is unchanged or [explained](#what-changes-in-the-objects) |
 | **O2** | buster-opt's constants and initializer walk | B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
 
 **Order.** T1 to T5, C1 to C5 and O1 are built. O2 is last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the

@@ -344,7 +344,7 @@ Such a unit isn't qualified: the suite prints what each run did, and the `self` 
 refuses one or runs out of time. The judge (`wf_er_verdict`) has a test of its own, which every run does first.
 
 **Qualifiers** are in `wf_opt_b1_test`'s `[qualifiers]` suite: 199 functions with accesses to `volatile` and `_Atomic` objects, by the
-width, `volatile` and memory order that B1 gives them, at `-O1` and at `-O2`, which read plain local declarations in two ways.
+width, `volatile` and memory order that B1 gives them, at `-O1` and at `-O2`.
 
 ### Token-mutation fuzzer (`wf_tokfuzz`, #6325)
 

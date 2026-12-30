@@ -51,7 +51,7 @@ struct WfOptCfg
     bool opt_active;
     bool fast_math;
     bool no_math_errno;
-    bool strict_aliasing; // no pass asks for it: see "Alias classes" in docs/c-types-and-constants.md. wf_sink_local_decl does until that is timed
+    bool strict_aliasing; // no pass asks for it: see "Alias classes" in docs/c-types-and-constants.md
     bool strict_aliasing_explicit;
     bool wrapv;
     bool no_inline;     // -fno-inline: only always_inline functions go into their callers

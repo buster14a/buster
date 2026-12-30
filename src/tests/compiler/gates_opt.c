@@ -771,7 +771,7 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
             wf_print_file_tail(log, 2048u);
         }
     }
-    // Errors at each level: -O1 and -O2 read a plain local declaration in two ways. A header's structures are read in another way than the unit's own,
+    // Errors at each level. A header's structures are read in another way than the unit's own,
     // and a function that comes before the body still doesn't know the members, though it is read after it.
     static const struct
     {

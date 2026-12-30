@@ -6016,7 +6016,7 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        // -O2 reads local declarations in another way.
+        // -O1 and -O2 once read local declarations in two ways.
         for (b1_level = WF_OPT_O2; b1_level >= WF_OPT_O1; b1_level -= 1u)
         {
             all_ok = b1_run_qualifiers() && all_ok;

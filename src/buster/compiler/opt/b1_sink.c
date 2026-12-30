@@ -7571,8 +7571,7 @@ static uint32_t wf_sink_local_decl(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
     bool fast_ok = false;
     uint32_t out_p = p;
 
-    // From -O2 on the general reader takes these too: its null pointers are integers that are converted, and this one's are pointers.
-    if (BUSTER_LIKELY(p + 2u < body_end && !fc->opt->cfg.strict_aliasing))
+    if (BUSTER_LIKELY(p + 2u < body_end))
     {
         uint32_t dp = p;
         bool is_const = (kinds[dp] == WF_TOK_KW_CONST && dp + 2u < body_end);
