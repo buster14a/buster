@@ -1462,6 +1462,7 @@ static inline __attribute__((always_inline)) bool wf_place_changes(uint8_t k)
 // The body of the function FN begins: only its own `register` counts for what `&` asks (wf_place_ask_register_cold).
 static inline __attribute__((always_inline)) void wf_place_begin_function(WfEngine* eng, uint32_t fn)
 {
+    eng->place_fn = fn;
     eng->place_asks_register = BUSTER_UNLIKELY(eng->place_register_count != 0u) ? wf_place_has_registers_cold(eng, fn) : 0u;
 }
 
@@ -1792,7 +1793,12 @@ static inline void wf_place_members_drop(WfEngine* eng)
     eng->place_own = false;
     eng->place_registers = 0u;
     eng->place_asks_register = 0u;
-    eng->place_register_count = 0u;
+    eng->place_list_fn = 0u;
+    if (BUSTER_UNLIKELY(eng->place_register_count != 0u))
+    {
+        memset(eng->place_register_set, 0, (size_t)eng->place_register_cap * sizeof(*eng->place_register_set));
+        eng->place_register_count = 0u;
+    }
     if (BUSTER_UNLIKELY(eng->place_marked))
     {
         memset(eng->place_member, 0, sizeof(eng->place_member));

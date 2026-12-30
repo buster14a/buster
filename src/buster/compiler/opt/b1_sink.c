@@ -8485,6 +8485,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         const uint32_t saved_fn_name_ty = eng->cur_fn_name_ty;
         const uint32_t saved_ov_lim = eng->ov_visible_limit;
         const uint32_t saved_asks = eng->place_asks_register;
+        const uint32_t saved_place_fn = eng->place_fn;
         eng->pragma_pack = fn->pragma_pack;
         eng->cur_fn_name_id = fn->name_id;
         wf_place_begin_function(eng, fn->name_id);
@@ -8514,6 +8515,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_ty = saved_fn_name_ty;
         eng->ov_visible_limit = saved_ov_lim;
         eng->place_asks_register = saved_asks;
+        eng->place_fn = saved_place_fn;
         eng->opt->b1_sink = NULL;
         eng->b1_refused = NULL;
         eng->pragma_pack = saved_pack;

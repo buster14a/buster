@@ -236,6 +236,85 @@ static inline __attribute__((always_inline)) bool wf_place_is_no_object(const Wf
     return kind == WF_SYM_FUNC || kind == WF_SYM_ENUM_CONST || wf_bind_is_imm(b) || wf_ty_is_callable(wf_val_type(b));
 }
 
+// Where KEY is in the set of the parameters with `register` (WfEngine.place_register_set), or would be.
+static uint64_t* wf_place_register_slot(const WfEngine* eng, uint64_t key)
+{
+    const uint32_t mask = eng->place_register_cap - 1u;
+    uint32_t at = (uint32_t)(key * UINT64_C(0x9e3779b97f4a7c15) >> 32) & mask;
+    while (eng->place_register_set[at] != 0u && eng->place_register_set[at] != key)
+    {
+        at = (at + 1u) & mask;
+    }
+    return &eng->place_register_set[at];
+}
+
+// Adds KEY to it. At most half of its places are taken.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_place_register_add_cold(WfEngine* eng, uint64_t key)
+{
+    if (eng->place_register_count * 2u >= eng->place_register_cap)
+    {
+        const uint32_t cap = eng->place_register_cap;
+        uint64_t* const was = eng->place_register_set;
+        const uint32_t more = cap != 0u ? cap * 2u : BUSTER_WF_PLACE_REGISTERS;
+        uint64_t* const set = mmap(NULL, (size_t)more * sizeof(*set), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0); // zeros
+        if (set == MAP_FAILED)
+        {
+            wf_fail_cold(eng, "out of memory for the parameters with 'register'");
+        }
+        else
+        {
+            eng->place_register_set = set;
+            eng->place_register_cap = more;
+            for (uint32_t i = 0u; i < cap; i += 1u)
+            {
+                if (was[i] != 0u)
+                {
+                    *wf_place_register_slot(eng, was[i]) = was[i];
+                }
+            }
+            (void)(cap != 0u ? munmap(was, (size_t)cap * sizeof(*was)) : 0);
+        }
+    }
+    if (!eng->failed)
+    {
+        uint64_t* const slot = wf_place_register_slot(eng, key);
+        eng->place_register_count += *slot == 0u ? 1u : 0u;
+        *slot = key;
+    }
+}
+
+// The name of the function in whose parameter list the specifiers at token P stand, if its body follows. It stands in front of the parentheses around them, or of those in
+// front of the first declaration of an old-style list, or this is the list that the optimizer has kept with a body. 0 for a list in a parameter's own type.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_place_list_of_cold(WfEngine* eng, uint32_t p)
+{
+    const WfTile* const tile = eng->tile;
+    const uint8_t* const kinds = tile->kind;
+    const bool kept = eng->place_list_fn != 0u;
+    const bool old_style = !kept && tile->paren_depth[p] == 0u;
+    const uint32_t from = kept ? eng->place_list_from : 1u;
+    uint32_t function = kept ? eng->place_list_fn : 0u;
+    uint32_t q = p;
+    bool more = true;
+    while (more && q > from)
+    {
+        const uint8_t k = kinds[q - 1u];
+        const uint8_t next = kinds[q];
+        const bool closes = k == WF_TOK_RPAREN || k == WF_TOK_RBRACE || k == WF_TOK_RBRACKET;
+        const bool list = k == WF_TOK_RPAREN && (next == WF_TOK_IDENT || next >= WF_TOK_KW_BASE);
+        q = closes ? wf_place_open_cold(eng, q - 1u) : q - 1u;
+        more = k != WF_TOK_LPAREN && (kept || (!(list && kinds[q - 1u] == WF_TOK_IDENT) && !(k == WF_TOK_SEMI && !old_style)));
+        function = more ? function : !kept && k != WF_TOK_SEMI && kinds[q - 1u] == WF_TOK_IDENT ? tile->data[q - 1u] : 0u;
+    }
+    uint32_t body = p;
+    while (!kept && !old_style && body < tile->count && kinds[body] != WF_TOK_LBRACE && kinds[body] != WF_TOK_SEMI)
+    {
+        body += 1u;
+    }
+    return kept || old_style || (body < tile->count && kinds[body] == WF_TOK_LBRACE) ? function : 0u;
+}
+
 // The specifiers at token P have a `register`: no `&` may take the address of what they declare, or of a member of it (C17 6.7.1p6). A local's binding knows its
 // declaration (WfEngine.undo_at). That of a parameter is noted here, with its function's name, if a body follows: the optimizer's copy of a body has no list.
 BUSTER_WF_PRESERVE_END_COLD_OZ
@@ -243,44 +322,28 @@ static void wf_place_register_cold(WfEngine* eng, uint32_t p)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
-    eng->place_asks_register = tile->brace_depth[p] != 0u ? BUSTER_WF_VAL_LVAL : eng->place_asks_register;
-    if (tile->brace_depth[p] == 0u)
+    const bool kept = eng->place_list_fn != 0u;
+    const bool local = !kept && tile->brace_depth[p] != 0u;
+    eng->place_asks_register = local ? BUSTER_WF_VAL_LVAL : eng->place_asks_register;
+    if (!local)
     {
-        const bool old_style = tile->paren_depth[p] == 0u;
-        // The function's name stands in front of the parentheses around it, or of those in front of the first declaration of an old-style list.
-        uint32_t function = 0u;
-        uint32_t q = p;
-        bool more = true;
-        while (more && q > 1u)
-        {
-            const uint8_t k = kinds[q - 1u];
-            const uint8_t next = kinds[q];
-            const bool closes = k == WF_TOK_RPAREN || k == WF_TOK_RBRACE || k == WF_TOK_RBRACKET;
-            const bool list = k == WF_TOK_RPAREN && (next == WF_TOK_IDENT || next >= WF_TOK_KW_BASE);
-            q = closes ? wf_place_open_cold(eng, q - 1u) : q - 1u;
-            more = k != WF_TOK_LPAREN && !(list && kinds[q - 1u] == WF_TOK_IDENT) && !(k == WF_TOK_SEMI && !old_style);
-            function = !more && k != WF_TOK_SEMI && kinds[q - 1u] == WF_TOK_IDENT ? q - 1u : 0u;
-        }
-        uint32_t body = p;
-        while (!old_style && body < tile->count && kinds[body] != WF_TOK_LBRACE && kinds[body] != WF_TOK_SEMI)
-        {
-            body += 1u;
-        }
+        const uint64_t function = (uint64_t)wf_place_list_of_cold(eng, p) << 32;
+        const bool old_style = !kept && tile->paren_depth[p] == 0u;
         // The names have a bracket, a comma or a semicolon behind them.
-        more = function != 0u && (old_style || (body < tile->count && kinds[body] == WF_TOK_LBRACE));
-        for (q = p + 1u; more && q + 1u < tile->count; q += 1u)
+        const uint32_t limit = kept ? eng->place_list_to : tile->count;
+        bool more = function != 0u;
+        for (uint32_t q = p + 1u; more && q + 1u < limit; q += 1u)
         {
             const uint8_t k = kinds[q];
             const uint8_t next = kinds[q + 1u];
             if (k == WF_TOK_LBRACE || (k == WF_TOK_LPAREN && next != WF_TOK_STAR))
             {
-                q = wf_group_end(kinds, q, tile->count) - 1u;
+                q = wf_group_end(kinds, q, limit) - 1u;
             }
-            else if (k == WF_TOK_IDENT && (next == WF_TOK_RPAREN || next == WF_TOK_COMMA || next == WF_TOK_SEMI || next == WF_TOK_LBRACKET) &&
-                     eng->place_register_count < BUSTER_WF_PLACE_REGISTERS)
+            else if (k == WF_TOK_IDENT && (next == WF_TOK_RPAREN || next == WF_TOK_COMMA || next == WF_TOK_SEMI || next == WF_TOK_LBRACKET))
             {
-                eng->place_register_params[eng->place_register_count] = (uint64_t)tile->data[function] << 32 | tile->data[q];
-                eng->place_register_count += 1u;
+                wf_place_register_add_cold(eng, function);
+                wf_place_register_add_cold(eng, function | tile->data[q]);
             }
             more = k != WF_TOK_SEMI && (old_style || (k != WF_TOK_COMMA && k != WF_TOK_RPAREN));
         }
@@ -291,12 +354,7 @@ static void wf_place_register_cold(WfEngine* eng, uint32_t p)
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn)
 {
-    bool result = false;
-    for (uint32_t i = 0u; i < eng->place_register_count; i += 1u)
-    {
-        result = result || (uint32_t)(eng->place_register_params[i] >> 32) == fn;
-    }
-    return result ? BUSTER_WF_VAL_LVAL : 0u;
+    return *wf_place_register_slot(eng, (uint64_t)fn << 32) != 0u ? BUSTER_WF_VAL_LVAL : 0u;
 }
 
 // Whether the visible object ID was declared with `register`.
@@ -307,13 +365,10 @@ static bool wf_place_is_register_cold(WfEngine* eng, uint32_t id)
     const uint32_t u = wf_undo_of(eng, id);
     const uint32_t at = u != UINT32_MAX ? eng->undo_at[u] : 0u;
     bool result = false;
-    if (at != 0u && kinds[at - 1u] == WF_TOK_LBRACE)
+    // The body's `{` stands for the parameters. Those of a function that -O0 expands aren't among its body's names.
+    if (u == UINT32_MAX || (at != 0u && kinds[at - 1u] == WF_TOK_LBRACE))
     {
-        const uint64_t param = (uint64_t)eng->cur_fn_name_id << 32 | id;
-        for (uint32_t i = 0u; i < eng->place_register_count; i += 1u)
-        {
-            result = result || eng->place_register_params[i] == param;
-        }
+        result = eng->place_register_count != 0u && *wf_place_register_slot(eng, (uint64_t)eng->place_fn << 32 | id) != 0u;
     }
     else
     {

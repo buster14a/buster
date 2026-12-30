@@ -2053,6 +2053,13 @@ static void wf_engine_destroy(WfEngine* eng)
         eng->fn_sig_ext_used = 0u;
         eng->fn_sig_ext_cap = 0u;
     }
+    if (eng->place_register_cap != 0u)
+    {
+        (void)munmap(eng->place_register_set, (size_t)eng->place_register_cap * sizeof(*eng->place_register_set));
+        eng->place_register_set = NULL;
+        eng->place_register_cap = 0u;
+        eng->place_register_count = 0u;
+    }
     free(eng->eh_events);
     eng->eh_events = NULL;
     eng->eh_event_count = 0u;

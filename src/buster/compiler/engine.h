@@ -1146,7 +1146,7 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_CAP (5u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility and a counted array, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
-#define BUSTER_WF_PLACE_REGISTERS 64u // `register` parameters of a unit that `&` is checked for
+#define BUSTER_WF_PLACE_REGISTERS 512u // places for the first `register` parameters of a unit that `&` is checked for, a page: a power of two
 #define BUSTER_WF_PLACE_MEMBERS 32768u // names with a place of their own in WfEngine.place_member: two that share one cost time and change no answer
 
 // An object whose type a second declaration completed, or whose alignment it raised, while functions were held back: a body from before it
@@ -4830,8 +4830,14 @@ struct WfEngine
     uint32_t place_registers; // the flags of all locals by their names, taken together, that something was assigned to: one with BUSTER_WF_VAL_IMM is an enumeration constant
     uint32_t place_end;      // how far the walk has read where it applies a prefix operator or a cast
     uint32_t place_asks_register; // BUSTER_WF_VAL_LVAL once a declaration of the function had a `register`: each `&` asks whether its operand has one
-    uint32_t place_register_count; // the parameters with it of functions that have a body, by their functions' names
-    uint64_t place_register_params[BUSTER_WF_PLACE_REGISTERS];
+    // The parameters with it of functions that have a body: a set of their names behind their functions', and of each such function's name alone (wf_place_register_slot).
+    uint64_t* place_register_set;
+    uint32_t place_register_cap; // a power of two, or 0
+    uint32_t place_register_count;
+    uint32_t place_fn;        // the function whose body is being read, one that -O0 expands included
+    uint32_t place_list_fn;   // the function whose kept parameter list is being read, or 0 (wf_read_kept_list_cold)
+    uint32_t place_list_from; // and where that begins
+    uint32_t place_list_to;   // and ends
     // The members with a `const` in their types.
     bool place_own;        // whether one of them is `const` itself: nothing else of a member counts in `x->y = 1`, and most units have none
     bool place_marked;     // whether place_member has any
