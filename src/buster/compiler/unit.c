@@ -1328,6 +1328,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->const_image_open = false;
     eng->const_resolving = false;
     eng->const_local_first = 0u;
+    eng->const_local_level = 0u;
     eng->const_local_count = 0u;
     eng->const_locals_wait = false;
     wf_const_images_drop(eng);
@@ -1421,6 +1422,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tag_undo_count = 0u;
     eng->hidden_name_count = 0u;
     eng->hidden_tag_count = 0u;
+    eng->constants->text_types.count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
     eng->statement_base = 0u;

@@ -234,6 +234,7 @@
 6.7p3|enumerator_twice|'A' is defined twice|enum { A, B, A };|enum { A, B, C };
 6.7p3|enumerator_in_two_enums|'A' is defined twice|enum E { A }; enum F { A };|enum E { A }; enum F { B };
 6.7p3|enumerator_in_a_size_twice|'A' is defined twice|enum { A }; int a[sizeof(enum { A })];|enum { A }; int a[sizeof(enum { B })];
+6.7p3|enumerator_in_two_associations|'A' is defined twice|int x = _Generic(1, int: sizeof(enum { A }), default: sizeof(enum { A }));|int x = _Generic(1, int: sizeof(enum { A }), default: sizeof(enum { B }));
 6.7p3|local_twice|'a' is declared twice in one scope|int f(void) { int a = 1; int a = 2; return a; }|int f(void) { int a = 1; { int a = 2; return a; } }
 6.7p3|local_twice_in_a_list|'a' is declared twice in one scope|int f(void) { int a, *a; return 0; }|int f(void) { int a, *b; return 0; }
 6.7p3|local_and_parameter|'a' is declared twice in one scope|int f(int a) { int a = 1; return a; }|int f(int a) { { int a = 1; return a; } }
@@ -282,6 +283,13 @@
 6.7.1p3|thread_local_in_a_block|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int f(void) { extern int x; return x; }|extern _Thread_local int x; int f(void) { extern _Thread_local int x; return x; }
 6.7.1p3|thread_local_once|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int x;|extern _Thread_local int x; _Thread_local int x;
 6.7.1p7|static_function_in_a_block|a function declared in a block cannot be static|int f(void) { static int g(void); return 0; }|static int g(void) { return 0; } int f(void) { int g(void); return g(); }
+6.2.1p4|unread_literal_tag_again|'S' is defined twice|int f(void) { int a = sizeof(((int[]){ 1, sizeof(struct S { int b; }) })[1]); struct S { int c; }; return a; }|int f(void) { int a = sizeof(((int[]){ 1, sizeof(struct S { int b; }) })[1]); struct S s = { a }; return s.b; }
+6.2.1p4|unread_association_enumerator_again|'K' is declared twice in one scope|int f(void) { int a = _Generic(1, int: 2, default: sizeof(enum { K = 1 })); enum { K = 2 }; return a; }|int f(void) { int a = _Generic(1, int: 2, default: sizeof(enum { K = 1 })); { enum { K = 2 }; a += K; } return a + K; }
+6.2.1p7|subscript_in_front_of_its_enumerator|use of undeclared identifier 'K'|struct S { int a[9][9]; }; long f(int n) { return __builtin_offsetof(struct S, a[n + K][sizeof(enum { K = 3 })]); }|struct S { int a[9][9]; }; long f(int n) { return __builtin_offsetof(struct S, a[n + sizeof(enum { K = 3 })][K]); }
+6.2.1p7|null_pointer_constant_in_front_of_its_enumerator|use of undeclared identifier 'K'|int f(int *p, int c) { return (c ? p : (void *)(K + sizeof(enum { K = 3 }))) == 0; }|int f(int *p, int c) { return (c ? p : (void *)(sizeof(enum { K = 3 }) * 0 + K)) == 0; }
+6.5.16.1p1|deduced_types_of_two_bodies|a struct or union takes only a value of its own type|int f(void) { __extension__ __auto_type a = (struct { int a; }){ 1 }; __extension__ __auto_type b = (struct { int a; }){ 1 }; a = b; return a.a; }|int f(void) { __extension__ __auto_type a = (struct { int a; }){ 1 }; __extension__ __auto_type b = a; a = b; return a.a; }
+6.7.2.3p1|deduced_type_defined_again|'S' is defined twice|int f(void) { __extension__ __auto_type s = (struct S { int a; }){ 1 }; struct S { int a; } t; return s.a; }|int f(void) { __extension__ __auto_type s = (struct S { int a; }){ 1 }; struct S t = s; return t.a; }
+6.7p3|enumerator_of_evaluated_specifiers_again|'K' is declared twice in one scope|int f(int n) { __typeof__(int[n + sizeof(enum { K = 3 })]) a, b; enum { K = 3 }; return sizeof a + sizeof b; }|int f(int n) { __typeof__(int[n + sizeof(enum { K = 3 })]) a, b; enum { L = K }; return sizeof a + sizeof b + L; }
 6.2.1p7|later_struct_in_held_back|an object of incomplete type|static inline int f(void) { struct S s; return sizeof s; } int g(void) { return f(); } struct S { int a; };|struct S { int a; }; static inline int f(void) { struct S s; return sizeof s; } int g(void) { return f(); }
 6.2.1p7|later_struct_size|sizeof or _Alignof of an incomplete struct or union type|int f(void) { return sizeof(struct S); } struct S { int a; };|int f(struct S *p) { struct S { int b; }; return sizeof(struct S) + (p == 0); } struct S { int a; };
 6.2.1p7|later_struct_member|a member of an incomplete struct or union|static inline int f(struct S *p) { return p->a; } int g(void) { return f(0); } struct S { int a; };|struct S; static inline int f(struct S *p) { return p == 0; } int g(void) { return f(0); } struct S { int a; };
@@ -298,8 +306,11 @@
 6.7.2.3p1|local_struct_in_a_size_twice|'S' is defined twice|void f(void) { struct S { int a; }; int a[sizeof(struct S { int a; })]; }|void f(void) { struct S { int a; }; { int a[sizeof(struct S { int a; })]; } }
 6.7.2.3p1|struct_in_a_float_constant_twice|'S' is defined twice|struct S { int a; }; double x = 1.5 + sizeof(struct S { int a; });|struct S { int a; }; double x = 1.5 + sizeof(struct S);
 6.7.2.3p1|local_struct_in_a_static_constant_twice|'S' is defined twice|void f(void) { struct S { int a; }; static double x = 1.5 + sizeof(struct S { int a; }); }|void f(void) { struct S { int a; }; static double x = 1.5 + sizeof(struct S); }
+6.7.2.3p1|struct_in_an_unread_list_twice|'S' is defined twice|struct S { int a; }; int x = sizeof((int[]){ sizeof(struct S { int a; }) });|struct S { int a; }; int x = sizeof((int[]){ sizeof(struct S) });
+6.7.2.3p1|local_struct_in_an_unread_list_twice|'S' is defined twice|int f(void) { struct S { int a; }; return sizeof((int[]){ sizeof(struct S { int a; }) }); }|int f(void) { struct S { int a; }; return sizeof((int[]){ sizeof(struct S) }); }
 6.7.2.3p3|struct_then_union|'S' is the tag of another kind of type|struct S { int a; }; union S *p;|struct S { int a; }; struct S *p;
 6.7.2.3p3|struct_then_enum|'S' is the tag of another kind of type|struct S; enum S { A };|struct S; enum E { A };
+6.7.2.3p3|struct_then_enum_in_a_size|'S' is the tag of another kind of type|struct S; int a[sizeof(enum S { A })];|struct S; int a[sizeof(enum E { A })];
 6.7.2.3p3|struct_of_a_list_then_union|'S' is the tag of another kind of type|int f(struct S { int a; } *p) { union S *q = 0; return q == 0; }|void f(struct S { int a; } *p); union S { int b; }; int g(void) { union S *q = 0; return q == 0; }
 6.7.2.3p3|local_struct_then_union|'S' is the tag of another kind of type|int f(void) { struct S { int a; }; union S { int a; }; return 0; }|int f(void) { struct S { int a; }; { union S { int a; }; } return 0; }
 6.7.2.3p3|union_used_as_struct|'U' is the tag of another kind of type|union U { int a; }; int f(void) { struct U *p = 0; return p == 0; }|union U { int a; }; int f(void) { struct U; struct U *p = 0; return p == 0; }

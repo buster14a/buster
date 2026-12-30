@@ -141,6 +141,15 @@ static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid)
     return behind && (sid == 0u || wf_tag_entry(eng, id) == NULL) ? 0u : sid;
 }
 
+// Whether the body behind token p is the one that the tag id has: a constant or an initializer whose type is asked first is read twice, and
+// has one type.
+BUSTER_WF_PRESERVE_COLD
+static bool wf_tag_body_is_read_again(WfEngine* eng, uint32_t id, uint32_t p)
+{
+    const WfTagUndo* const entry = eng->local_scope_depth != 0u ? wf_tag_entry(eng, id) : NULL;
+    return eng->local_scope_depth != 0u ? entry != NULL && entry->defined != 0u && entry->at == p + 1u : eng->tile != eng->lazy_tile && p < eng->defs_end;
+}
+
 // Notes that the block which declares the tag id has its body behind token p.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
@@ -150,6 +159,40 @@ static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
     {
         entry->at = p + 1u;
         entry->defined = 1u;
+    }
+}
+
+// The number of the record or enum that the function has got from token P before, a body's `{` or the first tag that names it, or 0. An expression's
+// text is read for its type and then for its code, for example, and its types are the same both times: `__auto_type s = (struct { int a; }){ 1 };`.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
+{
+    const WfTextTypes* const types = &eng->constants->text_types;
+    const __m512i key = _mm512_set1_epi64((int64_t)((uint64_t)wf_type_slice(eng) << 32 | p));
+    const uint32_t count = eng->cur_fn_name_id != 0u ? types->count : 0u;
+    uint32_t known = 0u;
+    for (uint32_t i = 0u; i < count && known == 0u; i += 8u)
+    {
+        const uint32_t same = _bzhi_u32(_mm512_cmpeq_epi64_mask(_mm512_load_si512((const void*)(types->keys + i)), key), count - i < 8u ? count - i : 8u);
+        known = same != 0u ? types->numbers[i + (uint32_t)__builtin_ctz(same)] : 0u;
+    }
+    return known;
+}
+
+// Notes that the function has got the record or enum NUMBER from token P. Without room the unit fails: another reading would make another type.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t number)
+{
+    WfTextTypes* const types = &eng->constants->text_types;
+    if (BUSTER_LIKELY(types->count < BUSTER_WF_TEXT_TYPES))
+    {
+        types->keys[types->count] = (uint64_t)wf_type_slice(eng) << 32 | p;
+        types->numbers[types->count] = number;
+        types->count += eng->cur_fn_name_id != 0u ? 1u : 0u;
+    }
+    else
+    {
+        wf_fail_limit_cold(eng, "a function with more than 8192 structs, unions and enums");
     }
 }
 
@@ -163,6 +206,16 @@ static void wf_refuse_definition_cold(WfEngine* eng, uint32_t id, const char* wh
     eng->fail_stays = eng->fail_stays || (checks && eng->failed);
 }
 
+// Whether the visible tag id has its body. A struct's may wait to be read.
+BUSTER_WF_COLD
+static bool wf_tag_has_body_cold(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t val = eng->tag_struct_id[id];
+    const uint32_t sid = wf_tag_struct_sid_value(val);
+    return sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
+                     : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
+}
+
 // wf_meet_tag's rest.
 BUSTER_WF_PRESERVE_COLD
 static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines)
@@ -170,6 +223,10 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
     const uint32_t val = eng->tag_struct_id[id];
     if (is_known && !wf_tag_is_later(eng, id, val))
     {
+        if (defines && val != 0u && (val & BUSTER_WF_TAG_KIND_MASK) != kind)
+        {
+            wf_refuse_definition_cold(eng, id, BUSTER_WF_AGAIN_TAG);
+        }
         wf_check_tag(eng, id, val, kind);
     }
     if (defines && is_known)
@@ -182,10 +239,7 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
         }
         else
         {
-            // A struct's body may wait to be read.
-            const uint32_t sid = wf_tag_struct_sid_value(val);
-            const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
-                                            : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
+            const bool has_body = wf_tag_has_body_cold(eng, id);
             const bool first = wf_defines_first(eng, p);
             twice = first && has_body;
         }
