@@ -32338,7 +32338,7 @@ static uint32_t wf_lower_global_decl_slow_ex(WfEngine* eng, uint32_t p, uint32_t
         }
         if (BUSTER_UNLIKELY(unsized_init && !is_static))
         {
-            wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+            wf_note_counted_cold(eng, cur_name);
         }
         if (BUSTER_UNLIKELY(unsized_init && !unsized_str && !unsized_brace && !wf_type_array_is_counted(eng, declared)))
         {
@@ -32822,7 +32822,7 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                 wf_set_ident_sym_idx(eng, name_id, sym_idx);
                 if (arr_n == 0u && sbind != STB_LOCAL)
                 {
-                    wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                    wf_note_counted_cold(eng, name_id);
                 }
                 wf_set_bind(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_BSS, aty));
                 wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
@@ -33031,7 +33031,7 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                     wf_set_ident_sym_idx(eng, name_id, sym_idx);
                     if (arr_n == 0u && sbind != STB_LOCAL)
                     {
-                        wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                        wf_note_counted_cold(eng, name_id);
                     }
                     wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
                     if (p < count && kinds[p] == WF_TOK_SEMI)
@@ -34533,7 +34533,7 @@ static bool wf_stream_init_start_obj_cold(WfEngine* eng, uint32_t p, uint32_t co
             const bool is_static = (si->decl_flags & 1u) != 0u;
             if (unsized_brace && !is_static)
             {
-                wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+                wf_note_counted_cold(eng, cur_name);
             }
             si->state = WF_STREAM_INIT;
             si->unsized_brace = unsized_brace;

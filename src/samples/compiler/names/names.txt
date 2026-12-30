@@ -131,3 +131,14 @@ block_prototype_before_parameters|7||static inline int g(void) { int f(int); ret
 block_prototype_before_old_style|7||int g(void) { int f(int); return f(7); }\nint f(a) int a; { return a; }\nint f();\nint main(void) { return g(); }
 block_prototype_of_another_before_empty|7||static inline int g(void) { int h(int); return h(3); }\nint f() { return 4; }\nint h(int a) { return a; }\nint main(void) { return g() + f(); }
 late_block_prototype_behind_forgotten_empty|7||int f() { return 7; }\nint e(void) { int f(); return f(); }\nstatic inline int g(void) { int f(int); return 0; }\nint f(int);\nint main(void) { return e() + g(); }
+#
+# `int x[] = { 1, 2, 7 };` gives x its size. A block in front of it can have declared another one, and none behind it can.
+block_array_behind_counted|'x' is declared again with another type||int x[] = { 1, 2, 7 };\nint g(void) { extern int x[4]; return x[2]; }\nint main(void) { return g(); }
+inline_block_array_behind_counted|'x' is declared again with another type||int x[] = { 1, 2, 7 };\nstatic inline int g(void) { extern int x[4]; return x[2]; }\nint main(void) { return g(); }
+hidden_block_array_behind_counted|'x' is declared again with another type||int x[] = { 1, 2, 7 };\nint g(int x) { { extern int x[4]; return x[2]; } }\nint main(void) { return g(1); }
+block_string_behind_counted|'x' is declared again with another type||static inline int f(void) { extern char x[]; return x[1]; }\nchar x[] = "ab";\nint g(void) { extern char x[4]; return x[2]; }\nint main(void) { return g() + f(); }
+two_block_arrays_before_counted|'x' is declared again with another type||int f(void) { extern int x[4]; return x[0]; }\nstatic inline int g(void) { extern int x[3]; return x[2]; }\nint x[] = { 1, 2, 7 };\nint main(void) { return g() + f(); }
+block_array_before_counted|7||int g(void) { extern int x[4]; return x[2]; }\nint x[] = { 1, 2, 7 };\nint main(void) { return g(); }
+inline_block_array_before_counted|7||static inline int g(void) { extern int x[4]; return x[2]; }\nint x[] = { 1, 2, 7 };\nint f(void) { extern int x[3]; return x[0]; }\nint main(void) { return g() + f() - 1; }
+expanded_block_array_before_counted|7||static inline __attribute__((always_inline)) int g(void) { extern int x[4]; return x[2]; }\nextern int x[];\nint x[] = { 1, 2, 7 };\nint h(void) { extern int x[]; return x[1]; }\nint main(void) { return g() + h() - 2; }
+block_array_behind_counted_same|7||int x[] = { 1, 2, 7 };\nstatic inline int g(void) { extern int x[3]; return x[2]; }\nint main(void) { return g(); }

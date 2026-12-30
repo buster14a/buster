@@ -2093,7 +2093,7 @@ struct WfLinkedName
 #define BUSTER_WF_LINKED_OPEN 2u     // one was `int f();`
 #define BUSTER_WF_LINKED_EMPTY 4u    // the file has `int f() { ... }` and a prototype behind it with parameters
 #define BUSTER_WF_LINKED_FILES 8u    // one may be the file's own: no name without linkage hid a static function there
-#define BUSTER_WF_LINKED_FRONT 16u   // one has parameters, and the file had not declared the function in front of it
+#define BUSTER_WF_LINKED_FRONT 16u   // the file had not declared the name in front of one, which has parameters if it is a function
 
 // What a declaration in a function changed: a row as it was, or one that is new, whose id was 0.
 typedef struct WfLinkedChange WfLinkedChange;
@@ -5915,9 +5915,9 @@ struct WfLazyStruct
     bool is_packed;
 };
 
-// A prototype whose list waits to be read. The numbers of these rows also say what stands in front of what, so `int f() { ... }`, which declares f, takes
-// one, too, without a list and with BUSTER_WF_NO_PARAMS_ROW for a type (wf_keep_no_params_cold).
-#define BUSTER_WF_NO_PARAMS_ROW UINT32_MAX
+// A prototype whose list waits to be read. The numbers of these rows also say what stands in front of what, for a body that is read late. So two other
+// declarations take one, too, without a list and with BUSTER_WF_PLACE_ROW for a type (wf_note_place_cold): `int f() { ... }`, and `int x[] = { 1, 2 };`.
+#define BUSTER_WF_PLACE_ROW UINT32_MAX
 typedef struct WfLazyProto WfLazyProto;
 struct WfLazyProto
 {
