@@ -167,6 +167,8 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold, minsize))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold")))
+// What hardly any unit runs. Among the cold functions that every unit runs a few times, it would only move those.
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, preserve_most, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, preserve_most, minsize, section(".text.wf_cold_end")))
@@ -186,6 +188,7 @@ __asm__(
 #define BUSTER_WF_PRESERVE_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_COLD_OZ __attribute__((noinline, cold))
 #define BUSTER_WF_PRESERVE_FE_COLD __attribute__((noinline, cold, section(".text.wf_cold")))
+#define BUSTER_WF_PRESERVE_RARE __attribute__((noinline, cold, section(".text.wf_cold")))
 #define BUSTER_WF_PRESERVE_TAIL_COLD __attribute__((noinline, cold, section(".text.wf_cold_tail")))
 #define BUSTER_WF_PRESERVE_END_COLD __attribute__((noinline, cold, section(".text.wf_cold_end")))
 #define BUSTER_WF_PRESERVE_END_COLD_OZ __attribute__((noinline, cold, section(".text.wf_cold_end")))
@@ -266,13 +269,15 @@ __asm__(
 #define BUSTER_WF_MAX_ARRAYS 2048u
 #define BUSTER_WF_MAX_SYMS 65536u
 #define BUSTER_WF_MAX_RELOCS 524288u
-#define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_DATA_CAP (UINT32_C(16) << 20)
+#define BUSTER_WF_DATA_RELOC_SLAB_CAP 131072u
+#define BUSTER_WF_DATA_RELOC_MAX (BUSTER_WF_DATA_CAP / 4u)
 #define BUSTER_WF_DATA_RELOC_WORDS (BUSTER_WF_DATA_CAP / 8u)
 #define BUSTER_WF_DATA_RELOC_LOOKS 65536u // that a unit makes before it pays for data_reloc_index: sqlite3.c makes 270,000
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
-#define BUSTER_WF_MAX_F64_POOL 32768u
+#define BUSTER_WF_F64_POOL_INIT 32768u
+#define BUSTER_WF_F64_POOL_MAX (UINT32_C(1) << 24)
 #define BUSTER_WF_MAX_LABELS 32768u
 // Free labels a function of up to 4,096 tokens starts with. The always_inline bodies in it have labels too (#5830).
 #define BUSTER_WF_FN_LABEL_ROOM 16384u
@@ -592,6 +597,7 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_NUMBER_MASK 0x3fffu
 #define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
 #define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
+#define BUSTER_WF_MAX_VECTOR 4096u     // bytes of a vector_size, which is also its alignment: as many as `aligned` takes
 // ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility,
 // `weak` or an object's alignment that a declaration gave it (#5303, #5572, #6063).
 #define BUSTER_WF_IDENT_LINK_BIT 0x8000u
@@ -732,12 +738,47 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
            (t & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
+// Conversions without a cast that C doesn't have and that an option or `#pragma GCC diagnostic` allows, as with clang and gcc 14: between
+// pointers to incompatible types, of which clang names those to two functions apart, and between a pointer and an integer.
+#define BUSTER_WF_ALLOW_POINTERS 1u
+#define BUSTER_WF_ALLOW_INTEGERS 2u
+#define BUSTER_WF_ALLOW_FUNCTIONS 4u
+#define BUSTER_WF_ALLOW_ALL 7u
+// eng->pragma_pack has them above the packing, so that they go with a body wherever that does.
+#define BUSTER_WF_PRAGMA_PACKING 31u
+#define BUSTER_WF_PRAGMA_ALLOW_SHIFT 5u
+
+// What the warning NAME, as in `-Wno-NAME`, says about them.
+static inline uint32_t wf_warning_allows(const char* name, size_t length)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t allows;
+    } warnings[] = {
+        { "incompatible-pointer-types", BUSTER_WF_ALLOW_POINTERS | BUSTER_WF_ALLOW_FUNCTIONS },
+        { "incompatible-function-pointer-types", BUSTER_WF_ALLOW_FUNCTIONS },
+        { "int-conversion", BUSTER_WF_ALLOW_INTEGERS },
+        { "conversion", BUSTER_WF_ALLOW_INTEGERS },
+        { "everything", BUSTER_WF_ALLOW_ALL },
+    };
+    uint32_t allows = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(warnings) / sizeof(warnings[0])) && allows == 0u; i += 1u)
+    {
+        allows = strlen(warnings[i].name) == length && memcmp(name, warnings[i].name, length) == 0 ? warnings[i].allows : 0u;
+    }
+    return allows;
+}
+
 // A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
 // depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
 // pointers all have a marker bit, and void** another depth. Its encoding is therefore exactly this constant.
+#define BUSTER_WF_TY_VOID_POINTER (3u | (1u << BUSTER_WF_TY_PTR_SHIFT))
+#define BUSTER_WF_TY_CHAR_POINTER (BUSTER_WF_TY_VOID_POINTER | BUSTER_WF_TY_UNSIGNED) // wf_ty_ptr's of `char`
+
 static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t t)
 {
-    return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
+    return t == BUSTER_WF_TY_VOID_POINTER;
 }
 
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
@@ -963,6 +1004,12 @@ static inline __attribute__((always_inline)) bool wf_ty_is_fn_type(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) ==
            (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT);
+}
+
+// Whether a value of type T can be called: a pointer to a function, not to a pointer to one, or the function itself.
+static inline __attribute__((always_inline)) bool wf_ty_is_callable(uint32_t t)
+{
+    return wf_ty_is_fn_type(t) || (wf_ty_is_fnptr(t) && (t & (BUSTER_WF_TY_PTR_MASK | 3u)) == BUSTER_WF_TY_VOID_POINTER);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_fn_type_of_fnptr(uint32_t fnptr)
@@ -1394,6 +1441,7 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_IMM UINT64_C(0x20)
 #define BUSTER_WF_VAL_STACK UINT64_C(0x40)
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
+#define BUSTER_WF_VAL_NULL (BUSTER_WF_VAL_IMM | (UINT64_C(2) << 8)) // the constant 0 of type int
 
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
@@ -1724,6 +1772,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
+    WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local or parameter in a 16-aligned frame (#6098, #6624): [32:59]=top>>4, [60:63]=log2(align)
 };
 
 typedef uint64_t WfBind;
@@ -1741,6 +1790,13 @@ static inline WfBind wf_bind_local_stack(int32_t slot, uint32_t type)
 static inline WfBind wf_bind_sym(uint8_t kind, uint32_t type)
 {
     return ((uint64_t)(kind & 0xfu)) | ((uint64_t)(type & BUSTER_WF_TY_MASK) << 8);
+}
+
+static inline WfBind wf_bind_local_aligned(int32_t top, uint32_t align, uint32_t type)
+{
+    return wf_bind_sym(WF_SYM_LOCAL_ALIGNED, type) |
+           (((uint64_t)(((uint32_t)top >> 4) & UINT32_C(0x0fffffff))) << 32) |
+           ((uint64_t)(uint32_t)__builtin_ctz(align) << 60);
 }
 
 // Bit 55 of a function binding reads by bit 32 (needs_full). With bit 32 set it is BUSTER_WF_FUNC_GP_VAR_BIT, which only
@@ -1761,6 +1817,11 @@ static inline WfBind wf_bind_func(uint32_t ret_type, uint32_t sig_idx, bool need
 static inline uint32_t wf_bind_fn_sig(WfBind b)
 {
     return (uint32_t)((b >> 33) & 0xffffu);
+}
+
+static inline WfBind wf_bind_fn_with_sig(WfBind b, uint32_t sig_idx)
+{
+    return (b & ~(UINT64_C(0xffff) << 33)) | ((uint64_t)(sig_idx & 0xffffu) << 33);
 }
 
 // Plain function designator signatures live in eng->fn_sig_ext_words and keep the binding's call signature
@@ -1795,6 +1856,14 @@ static inline uint32_t wf_bind_fn_plain_nparams(WfBind b)
 // The same of a function whose first declaration is a definition with an empty list, `int f() { ... }`: a prototype behind it has to take
 // no parameters (C17 6.7.6.3p15), though a call isn't checked (wf_keep_no_params_cold).
 #define BUSTER_WF_FUNC_NO_PARAMS_SIG 0x7ffeu
+// Sentinel signature number for a name that owns an `__attribute__((overloadable))` overload set (#6927):
+// `needs_full` (bit 32) is also set so direct calls escape the hot path with zero cost on other units.
+#define BUSTER_WF_FUNC_OVERLOAD_SIG 0x7ffdu
+
+static inline bool wf_bind_fn_is_overload(WfBind b)
+{
+    return (b & 0x8fu) == WF_SYM_FUNC && wf_bind_fn_sig(b) == BUSTER_WF_FUNC_OVERLOAD_SIG;
+}
 
 static inline WfBind wf_bind_func_open(uint32_t ret_type)
 {
@@ -1902,6 +1971,13 @@ static inline uint32_t wf_bind_sym_kind(WfBind b)
     return (uint32_t)(b & 0x8fu);
 }
 
+// The binding B, which another declaration of a name left, with what the binding NOW has besides a type: a function's linkage.
+static inline WfBind wf_bind_linked_as(WfBind b, WfBind now)
+{
+    const uint64_t kept = wf_bind_sym_kind(now) == WF_SYM_FUNC ? BUSTER_WF_FUNC_LINKAGE_MASK : 0u;
+    return (b & ~kept) | (now & kept);
+}
+
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
 // constants stay packed as fast immediates instead. The index names an entry of eng->enum_const_pool.
 static inline WfBind wf_bind_enum_const(uint32_t index, uint32_t type)
@@ -2001,6 +2077,18 @@ struct WfTagUndo
     uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
 
+// A statement that is a scope and declares tags or enumerators without a block's braces (C17 6.8.4p3, 6.8.5p5): in its header, or in what it
+// controls. They end behind it, at token end, and are the undo logs' entries from the two marks on.
+typedef struct WfStatementNames WfStatementNames;
+struct WfStatementNames
+{
+    uint32_t statement; // wf_scope_of_token_cold's low half
+    uint32_t end;
+    uint32_t undo_mark;
+    uint32_t tag_mark;
+};
+#define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
+
 // The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
 // scopes are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenScopes WfHiddenScopes;
@@ -2008,7 +2096,8 @@ struct WfHiddenScopes
 {
     uint32_t names;
     uint32_t tags;
-    uint32_t base; // undo_base
+    uint32_t base;       // undo_base
+    uint32_t statements; // statement_base
     bool no_room;
 };
 
@@ -2090,6 +2179,7 @@ struct WfConstLit
     uint32_t relocs;
     uint32_t reloc_max;
     uint32_t labels;
+    uint32_t notes;
 };
 #define BUSTER_WF_MAX_CONST_LITS 4096u
 
@@ -2160,10 +2250,64 @@ struct WfInitNote
     uint32_t prev; // the number from 1 on of the one before it in the list, or 0
 };
 
+// Whether and how the unit has failed, for one who reads an expression that another reader may take (wf_failure_now).
+typedef struct WfFailure WfFailure;
+struct WfFailure
+{
+    const char* reason;
+    bool failed;
+    bool untyped;
+    bool limit;
+    uint8_t refused; // B1's
+    uint8_t error;
+};
+
+// What a question about the tokens from AT on answered (compiler/lower_type_answers.c). HOW says what kind it is.
+#define BUSTER_WF_TYPE_ANSWERS 2048u
+#define BUSTER_WF_TYPE_BUCKET_BITS 9u
+#define BUSTER_WF_TYPE_REASON_BYTES 4096u
+#define BUSTER_WF_TYPE_NO_ANSWER UINT32_MAX
+typedef struct WfTypeAnswer WfTypeAnswer;
+struct WfTypeAnswer
+{
+    uint32_t at;
+    uint32_t how;
+    uint32_t slice; // of the buffer for bodies that wait, or 0 for the tokens of the file
+    uint32_t limit; // it could not end behind this token
+    uint32_t next;  // the token behind what was read
+    uint32_t tag;   // the entry of tag_undo that the last tag declared in it has, plus one, with that tag's token, or 0
+    uint32_t tag_at;
+    uint32_t name; // the same for names, of the undo log
+    uint32_t name_at;
+    uint32_t record[4]; // a WfExprInfo, or a type name's WfType
+    uint32_t before;    // the answer before it with the same hash
+    WfFailure failure;  // what failed while it was read
+    uint8_t from;       // BUSTER_WF_TYPE_*: how it was when it was asked
+    uint8_t to;         // and behind it
+};
+
+// Where the answers are: in WfConstTables, and once that is full, in a mapping of their own (WfTypeLogPages).
+typedef struct WfTypeLog WfTypeLog;
+struct WfTypeLog
+{
+    uint32_t* last; // the last answer with each hash
+    WfTypeAnswer* answers;
+    char* reasons; // the messages that name something
+    uint32_t bucket_bits;
+    uint32_t answer_cap;
+    uint32_t reason_cap;
+};
+#define BUSTER_WF_TYPE_UNDECIDED 0x01u // const_undecided
+#define BUSTER_WF_TYPE_FAILED 0x02u
+
 // What constant expressions read: one allocation, of which most units use no page.
 typedef struct WfConstTables WfConstTables;
 struct WfConstTables
 {
+    // The first room of WfTypeLog. Few units need more than a page.
+    _Alignas(4096) uint32_t type_last[UINT32_C(1) << BUSTER_WF_TYPE_BUCKET_BITS];
+    WfTypeAnswer type_answers[BUSTER_WF_TYPE_ANSWERS];
+    char type_reasons[BUSTER_WF_TYPE_REASON_BYTES];
     _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
     _Alignas(4096) uint32_t const_syms[BUSTER_WF_MAX_CONST_OBJECTS];
     _Alignas(4096) WfConstObject const_objects[BUSTER_WF_MAX_CONST_OBJECTS];
@@ -2285,6 +2429,9 @@ enum WfMacroKind
 // macros are replaced (wf_flat_mark_arg_pastes).
 #define BUSTER_WF_PP_PASTE_OPENS 0x40u
 #define BUSTER_WF_PP_PASTE_CLOSES 0x80u
+// While a plan is made, of a WF_TOK_PP_PARAM (the bit is a `##`'s above): a collapsed standalone GNU `, ## __VA_ARGS__`
+// (or named `, ## args`) triplet that emits BUSTER_WF_BC_VA_COMMA without prescanning the variadic argument (#6980).
+#define BUSTER_WF_PP_PARAM_VA_COMMA 0x40u
 
 #define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -2782,6 +2929,7 @@ struct WfInitSection
 {
     uint8_t* sec;
     WfObjReloc* relocs;
+    uint64_t reloc_heap_bytes;
     uint32_t used;
     uint32_t cap;
     uint32_t reloc_count;
@@ -2820,6 +2968,9 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_ALWAYS_INLINE 0x80u
 // `target(...)` (#6793): changes per-function AVX / AVX-512F bare-vector return ABI.
 #define BUSTER_WF_LINK_TARGET 0x100u
+// `overloadable` and `unavailable` (#6927): Clang C function overloading and availability diagnostics.
+#define BUSTER_WF_LINK_OVERLOADABLE 0x200u
+#define BUSTER_WF_LINK_UNAVAILABLE 0x400u
 // Per-function target(...) AVX / AVX-512F state bits (#6793).
 #define BUSTER_WF_TGT_AVX_ON 0x01u
 #define BUSTER_WF_TGT_AVX512F_ON 0x02u
@@ -2863,7 +3014,8 @@ struct WfCleanup
     uint16_t bdepth;
     uint16_t last_call; // stack height at the innermost cleanup function in this prefix, or 0
     uint32_t pos;
-    uint32_t end; // of an array of variable length in a `for`'s first clause: past the statement; else 0
+    uint32_t end; // of an array of variable length or cleanup variable in a `for`'s first clause: past the statement; else 0
+    uint8_t align_log2; // nonzero for an indirect over-aligned local (#6098): slot_off is its slack top
 };
 
 // Per-function facts, built by lower_jumps.c. Only the names seen in this body have rows.
@@ -3087,7 +3239,7 @@ static inline int32_t wf_count_slot(uint32_t count)
 // for their type alone, with a variable size left at BUSTER_WF_VLA_UNKNOWN, or where the program reaches them, with the code
 // that computes their sizes. It keeps the registers in live. In a parameter list any size may be variable, and may have a name that
 // isn't declared, as the parameters before it are not bound until the function's entry. An object that has to have a fixed size
-// takes one that is no constant expression's (C3). C4 adds evaluated code.
+// takes one that is no constant expression's (C3). Evaluated code is the business of the walk's other emitters (C4).
 typedef enum WfWalkMode
 {
     WF_WALK_TYPE,
@@ -3279,16 +3431,41 @@ struct WfInitItem
     bool whole; // the object itself
 };
 
+typedef enum WfStreamState
+{
+    WF_STREAM_NONE = 0u,
+    WF_STREAM_INIT,
+    WF_STREAM_AFTER,
+    WF_STREAM_NEXT,
+} WfStreamState;
+
 typedef struct WfStreamInit WfStreamInit;
 struct WfStreamInit
 {
     bool active;
+    uint8_t state; // WfStreamState
     bool unsized_brace;
     bool known; // an earlier declaration has bound cur_name
     uint8_t sbind;
     uint32_t cur_name;
     uint32_t gty;
     WfType element;
+    WfType spec; // base type from the declaration's specifiers, kept across declarators (#6458)
+    uint32_t decl_flags;
+    uint32_t spec_req_align;
+    uint32_t spec_attr_align;
+    uint32_t spec_alias;
+    uint32_t spec_section_id;
+    uint32_t spec_ctor_prio;
+    uint32_t spec_dtor_prio;
+    uint32_t spec_ifunc_id;
+    uint16_t spec_link_attrs;
+    uint8_t spec_attr_vis;
+    uint8_t spec_target_bits;
+    bool spec_is_weak;
+    bool spec_is_inline;
+    bool spec_is_gnu_inline;
+    bool spec_keep_fn;
     uint32_t min_sz;
     uint32_t first_reloc; // data_reloc_count at the initializer's start
     uint32_t home; // where the object belongs when it is built apart
@@ -3660,6 +3837,18 @@ struct WfLexRun
 // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of).
 #define BUSTER_WF_MAX_LEX_RUNS 64u
 
+// Where the tile's tokens come from the unit's own file and not from a header: [from, to) for each stretch between two `#include`s. The last one
+// goes on over the headers behind it if there are more.
+#define BUSTER_WF_OWN_TEXTS 16u
+typedef struct WfOwnText WfOwnText;
+struct WfOwnText
+{
+    bool known; // or all of it counts as the unit's own
+    uint32_t count;
+    uint32_t from[BUSTER_WF_OWN_TEXTS];
+    uint32_t to[BUSTER_WF_OWN_TEXTS];
+};
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfEngine WfEngine;
 struct WfEngine
@@ -3693,6 +3882,7 @@ struct WfEngine
     uint64_t expr_io[6];
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
+    uint64_t lane_checks; // tokens of operators with a scalar beside a vector that may be no constant which its lanes hold (wf_check_lanes_cold)
     const uint8_t* tok_kind;
     const uint32_t* tok_data;
     // The bits of a pointer's word with which the walks leave an assignment to it to wf_expr_binop_io_cold: BUSTER_WF_TY_ARRAY, and
@@ -3726,7 +3916,6 @@ struct WfEngine
     uint32_t label_data_end; // past every element in label_data_fixups, while there are any
     uint32_t sym_alias_count;
     uint32_t decl_alias_target_id;
-    uint32_t decl_vec_size;
     uint32_t decl_attr_align;
     bool decl_is_weak;
     bool decl_is_inline;
@@ -3810,6 +3999,7 @@ struct WfEngine
     uint64_t* f64_pool;
     uint8_t* f64_kind;
     uint32_t f64_count;
+    uint32_t f64_cap;
     uint16_t* ident_ty_extra; // the type's code, and BUSTER_WF_IDENT_LINK_BIT
     WfMacro* macros;
     struct WfMacFast* mac_fast;
@@ -3870,6 +4060,7 @@ struct WfEngine
     uint16_t raw_reloc_count;
     bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
     bool fail_stays; // it is in a body or a prototype, which was read for an expression and isn't read again (wf_failure_take_back)
+    bool fail_limit; // it is no error in the unit, but something that the engine doesn't have (wf_fail_limit_cold)
     const char* fail_reason;
     WfTimings stats;
 
@@ -3983,7 +4174,7 @@ struct WfEngine
     uint32_t inl_tok_cap;
     uint32_t vec_type_cache[BUSTER_WF_MAX_VEC_TYPES];
     uint32_t vec_type_count;
-    uint8_t pragma_pack;
+    uint8_t pragma_pack; // BUSTER_WF_PRAGMA_PACKING, and what conversions are allowed above it
     uint8_t pragma_pack_sp;
     uint8_t pragma_pack_stk[16];
     uint16_t stream_init_lead; // tokens wf_stream_init_continue_cold left open at the next tile's front (#5453)
@@ -4249,6 +4440,10 @@ struct WfEngine
 #define BUSTER_WF_PRAGMA_VIS_BIT 0x40000000u
 #define BUSTER_WF_PRAGMA_VIS_PUSH 1u
 #define BUSTER_WF_PRAGMA_VIS_POP 2u
+// One whose code has this bit is `#pragma GCC diagnostic`, with the BUSTER_WF_ALLOW_* from there on below it (lower_pragma.c).
+#define BUSTER_WF_PRAGMA_ALLOW_BIT 0x10000000u
+// One whose code has this bit is in a body whose pragmas have taken effect (wf_take_body_pragmas_cold): below it is pragma_pack from there on.
+#define BUSTER_WF_PRAGMA_STATE_BIT 0x08000000u
 // A WF_TOK_PRAGMA_PACK whose code has this bit is #pragma STDC FP_CONTRACT|FENV_ACCESS|CX_LIMITED_RANGE (#6124, #6796).
 #define BUSTER_WF_PRAGMA_OPT_STDC_BIT 0x20000000u
 #define BUSTER_WF_OPT_STDC_FP_CONTRACT 1u
@@ -4294,6 +4489,10 @@ struct WfEngine
     // Objects that were declared before their type was complete, arrays without a size, and what asks for an alignment above 16.
     WfLateObject late_objects[BUSTER_WF_MAX_LATE_OBJECTS];
     uint32_t late_object_count;
+    // Per-parameter explicit `aligned(...)` codes recorded on function definitions (#6624). Empty for ordinary units.
+    struct WfParamAlign* param_aligns;
+    uint32_t param_align_count;
+    uint32_t param_align_cap;
 #if BUSTER_WF_OPT
     // Opt-only context pointer (strictly absent from -O0 WfEngine -> +0 B in -O0 structs, #5522 Opt-1.3).
     WfOptCtx* opt;
@@ -4397,6 +4596,11 @@ struct WfEngine
     WfListName* list_names; // mapped by the first list that has one
     uint32_t list_names_kept; // those of definitions
     uint16_t list_scope; // of the parameter list being read, as wf_tag_scope_at has it, or 0
+    // The statements around the current token that declare names, the innermost last. Those before statement_base are of the function that
+    // this one is expanded in. While there is one, a tag is bound too, so tag_undo_count asks for both.
+    uint32_t statement_base;
+    uint32_t statement_count;
+    WfStatementNames statements[BUSTER_WF_MAX_STATEMENT_NAMES];
     uint32_t list_name_count; // and with those of the last list outside of every function
     uint32_t sizeof_vla; // the type of variable size that wf_eval_sizeof_size_cold's operand has, or 0
     WfCleanup cleanups[BUSTER_WF_MAX_CLEANUPS];
@@ -4571,6 +4775,40 @@ struct WfEngine
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
     uint32_t const_scope_gen;
     uint8_t const_val_count;
+    // Questions about types that are being answered, one inside the other (wf_type_asked). At the tail so no hot field moves.
+    struct WfTypeWalk* type_walk; // the stacks of the outermost, which those inside it use, too
+    uint32_t type_depth;
+    WfTypeLog type_log;
+    void* type_log_pages; // its mapping, or NULL
+    uint32_t type_answer_count;
+    uint32_t type_reason_bytes;
+    uint32_t type_questions; // begun so far. These and the next four are for wf_test_type_work, too
+    uint32_t type_walks;     // of wf_type_walk_expr: the operands of these, a call's arguments and subscripts
+    uint32_t type_lookups;   // for answers
+    uint32_t type_probes;    // answers that these looked at
+    uint32_t type_kept;      // answers
+    uint32_t type_slices;       // how often the buffer for bodies that wait has got other tokens
+    uint32_t const_depth; // readings of constant expressions inside one another, by wf_ce_expr_cold
+    // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
+    // it, with what its pushes keep. At the tail so no hot field moves.
+#define BUSTER_WF_PP_ALLOWED_DEPTH 64u
+    uint8_t allowed_conversions;
+    uint8_t pp_allowed;
+    uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
+    uint32_t pp_allowed_sp;
+    // `__attribute__((overloadable))` / `__attribute__((unavailable))` table (compiler/lower_overload.c, #6927).
+    // Lazily mapped on first use; at the tail so no hot field moves.
+    struct WfOverloadTable* overloads;
+    uint64_t* pipe_ident_bounds; // atomic (synth_top<<32)|fe_lim shared in --wf-pipe (#6927)
+    uint32_t ov_synth_top;
+    uint32_t ov_visible_limit;
+    bool has_overloads;
+    WfOwnText own_text;
+    // Heap-grown floating-point literal pool and data relocation backing (#6966); NULL/0 for ordinary units.
+    uint8_t* f64_heap_raw;
+    uint64_t f64_heap_bytes;
+    uint64_t data_reloc_heap_bytes;
+    struct WfPipeF64Retire* pipe_f64_retire;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -4697,6 +4935,9 @@ static void wf_opt_record_struct_fields_cold(
     WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
     uint32_t body_start, uint32_t body_end);
 static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
+BUSTER_WF_COLD static bool wf_opt_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id);
+static void wf_opt_stream_spec_begin_cold(WfEngine* eng, uint32_t decl_start, uint32_t spec_end);
+static void wf_opt_stream_decls_record_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
 static bool wf_opt_capture_fn_cold(
     WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
@@ -5500,6 +5741,12 @@ struct WfPlanDep
 #define BUSTER_WF_BC_DYN 5u
 #define BUSTER_WF_BC_PASTE 6u
 #define BUSTER_WF_BC_CALL_OBJ 7u
+// Standalone GNU `, ## __VA_ARGS__` (or named `, ## args`) in a compiled plan: payload is va_pid; elides `,` when omitted
+// (respecting -std=c17 for zero-fixed variadic macros), copies raw tokens when no macro is in the variadic argument, and
+// rolls back to Prosser when the variadic argument contains any macro so rescan applies the active hide set (#6980).
+#define BUSTER_WF_BC_VA_COMMA 8u
+// Bit 16 of the arg_mac_mask returned by wf_pp_collect_args_soa: variadic argument was omitted (not explicitly empty) (#6980).
+#define BUSTER_WF_ARG_VA_OMITTED (UINT32_C(1) << 16)
 // A paste's payload is the number of its operands, which come next, and that of the names behind them (at BUSTER_WF_BC_PASTE_HIDES):
 // the macros written out around the paste, which what it makes can't call again.
 #define BUSTER_WF_BC_PASTE_HIDES 8u
@@ -5958,6 +6205,7 @@ struct WfHdrRecorder
     uint32_t file_off;
     uint32_t inc_depth;
     uint32_t if_depth_base;
+    uint32_t allowed_sp; // pp_allowed_sp at the header's start
     uint32_t hdr_cache_base;
     uint32_t seg_no;   // the number of the segment that is being recorded, among all
     uint32_t number;   // the recording's, among all
@@ -6141,6 +6389,7 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t ov_limit; // overload candidate count at definition time (#6927)
 };
 
 #if BUSTER_WF_OPT
@@ -6167,6 +6416,7 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     if (counts)
     {
         eng->failed = true;
+        eng->fail_limit = false;
         eng->fail_reason = reason;
 #if BUSTER_WF_OPT
         if (eng->b1_refused != NULL)
@@ -6177,6 +6427,15 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
         }
 #endif
     }
+}
+
+// Fails for what is right and isn't supported. In a structure's body that nothing uses it doesn't matter (wf_read_body_here_cold).
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_limit_cold(WfEngine* eng, const char* reason)
+{
+    const bool was_failed = eng->failed;
+    wf_fail_cold(eng, reason);
+    eng->fail_limit = eng->fail_limit || (eng->failed && !was_failed);
 }
 
 BUSTER_WF_COLD
@@ -6221,7 +6480,12 @@ static inline __attribute__((always_inline)) uint32_t wf_checked_size(WfEngine* 
 static inline __attribute__((always_inline)) uint32_t wf_array_dim(WfEngine* eng, int64_t dim)
 {
     uint32_t result = 0u;
-    if (dim > 0)
+    if (BUSTER_UNLIKELY(dim < 0))
+    {
+        // C17 6.7.6.2p1. GNU C has arrays of no elements.
+        wf_fail_cold(eng, "an array has a negative size");
+    }
+    else if (dim > 0)
     {
         if (BUSTER_UNLIKELY((uint64_t)dim >= BUSTER_WF_OBJ_LIMIT))
         {
@@ -6445,6 +6709,23 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint32_t off = eng->ident_str_off[id];
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
+}
+
+// Fails for the name ID, which nothing declares. If it is one of the implementation's (C17 7.1.3), the engine lacks something: `_Float16 x;` isn't
+// supported, and `Float x;` is wrong.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_name_cold(WfEngine* eng, const char* reason, uint32_t id)
+{
+    const uint8_t* const name = wf_ident_ptr(eng, id);
+    const bool reserved = eng->ident_str_len[id] > 1u && name[0] == '_' && (name[1] == '_' || (name[1] >= 'A' && name[1] <= 'Z'));
+    if (reserved)
+    {
+        wf_fail_limit_cold(eng, reason);
+    }
+    else
+    {
+        wf_fail_cold(eng, reason);
+    }
 }
 
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.

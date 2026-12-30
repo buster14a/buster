@@ -208,6 +208,79 @@ static long sc_calls_expanded(void)
     return a * 100L + b;
 }
 
+// A statement that selects or repeats is a scope, and so is what it controls without braces (C17 6.8.4p3, 6.8.5p5): behind it the names
+// mean what they did in front.
+static inline __attribute__((always_inline)) long sc_statement_expanded(long a)
+{
+    if (sizeof(enum { sc_count = 5 }) == 4)
+        a += sc_count;
+    return a * 10 + sc_count;
+}
+
+static long sc_selects(int a)
+{
+    long sum = 0;
+    if (sizeof(enum { sc_count = 50, SC_IF = 3 }) == 4)
+        sum = sc_count + SC_IF;
+    sum = sum * 10 + sc_count;
+    if (a)
+        sum += (long)sizeof(struct sc_tag { char b[21]; }) + (long)sizeof(struct sc_tag);
+    else
+        sum += (long)sizeof(struct sc_tag);
+    sum = sum * 100 + (long)sizeof(struct sc_tag);
+    if (!a)
+        sum += (long)sizeof(struct sc_tag { char b[22]; });
+    else if (sizeof(struct sc_tag { char b[23]; }) == 23)
+        sum += (long)sizeof(struct sc_tag);
+    else
+        sum += (long)sizeof(struct sc_tag { char b[24]; });
+    sum = sum * 100 + (long)sizeof(struct sc_tag);
+    if (a)
+        if (sizeof(enum { sc_count = 60 }) == 4)
+            sum += sc_count + sc_statement_expanded(sc_count);
+        else
+            sum += 1;
+    else
+        sum += sc_count;
+    switch (a + sizeof(struct sc_tag { char b[25]; }))
+    {
+        case 26:
+            sum += (long)sizeof(struct sc_tag);
+            break;
+        default:
+            sum = 0;
+    }
+    return sum * 10 + sc_count + (long)sizeof(struct sc_tag);
+}
+
+static long sc_repeats(int a)
+{
+    long sum = 0;
+    while (sizeof(struct sc_tag { char b[5]; }) > (unsigned long)a)
+        a += (int)sizeof(struct sc_tag);
+    sum = a * 100 + (long)sizeof(struct sc_tag);
+    do
+        a += (int)sizeof(enum { sc_count = 9 }) + sc_count;
+    while (a < (int)sizeof(struct sc_tag) + sc_count + 20);
+    sum = (sum * 100 + a) * 10 + sc_count;
+    do
+    {
+        a += sc_count;
+    } while (a < (int)sizeof(enum { sc_count = 70 }) + sc_count);
+    sum = (sum * 100 + a) * 10 + sc_count;
+    for (int i = 0; i < 2; i += (int)sizeof(enum { sc_count = 1 }) / 4 + sc_count - 1)
+        sum += (long)sizeof(struct sc_tag { char b[31]; }) + (long)sizeof(struct sc_tag);
+    {
+        struct sc_tag;
+        struct sc_tag *own = 0;
+        while (sizeof(struct sc_tag { char b[6]; }) == 0)
+            ;
+        const int size = (int)sizeof(struct sc_tag { char b[7]; });
+        sum = sum * 10 + size + (long)sizeof *own;
+    }
+    return sum * 10 + sc_count + (long)sizeof(struct sc_tag);
+}
+
 // A body completes the tag that its list mentions, also where buster-opt reads the body twice, as it leaves this one to -O0's code.
 static long sc_completes(union sc_later *p, enum sc_later_too *q, int n)
 {
@@ -356,6 +429,56 @@ static long sc_waits_behind(int a)
 // The parameters of a prototype end with it, and two lists can have the same names.
 long sc_lists(int a, long (*f)(int a, int b), int b);
 
+// A parameter's type can take a size that the function's entry computes for one in front of it.
+static long sc_computed(int n, short (*rows)[n][3], __typeof__(**rows) *row, __typeof__(rows[0]) *all, char (*bytes)[sizeof *rows + n++], __typeof__(*bytes) *same)
+{
+    return ((((long)sizeof *row * 100 + (long)sizeof *all) * 100 + (long)sizeof *same) * 100 + n) * 10 + (rows == all);
+}
+
+static inline __attribute__((always_inline)) long sc_computed_expanded(double d, int n, float (*a)[n], __typeof__(*a) *b, ...)
+{
+    return (long)sizeof *b * 10 + ((char *)(b + 1) - (char *)b) + (long)d;
+}
+
+static long sc_computed_old_style(n, b, a) int n; int (*a)[n]; __typeof__(*a) *b;
+{
+    return (long)sizeof *b * 10 + (a == b);
+}
+
+// The names of a function pointer's own parameters are others, and a tag of the list is the body's and that of a call of itself.
+static long sc_computed_nested(int n, int (*a)[n], int (*call)(char n, char (*a)[3]), __typeof__(*a) *b)
+{
+    return (long)sizeof *b * 100 + (long)sizeof *a + (long)sizeof n;
+}
+
+static long sc_computed_tag(int n, struct sc_row { char c[3]; } (*a)[n], __typeof__(*a) *b)
+{
+    struct sc_row row[2];
+    return (long)sizeof *b * 100 + (long)sizeof row + (n > 2 ? sc_computed_tag(n - 1, a, 0) * 10000 : 0);
+}
+
+static inline __attribute__((always_inline)) long sc_computed_tag_expanded(int n, struct sc_row { char c[7]; } (*a)[n], __typeof__(*a) *b)
+{
+    struct sc_row row[2];
+    return ((long)sizeof *b * 100 + (long)sizeof row) * 100000000 + sc_computed_tag(n, 0, 0);
+}
+
+// The braces of an initializer or a compound literal are no scope: what a list declares goes on to the end of the block, or of the statement.
+static long sc_braces(int a)
+{
+    int v[2][2] = { { 1, sizeof(struct sc_tag { char b[9]; }) }, { sizeof(enum { sc_count = 7 }), sc_count } };
+    long sum = v[0][1] * 10 + v[1][1];
+    {
+        int inner[] = { sizeof(struct sc_tag { char b[3]; }), sizeof(struct sc_tag) };
+        sum = sum * 10 + inner[1];
+    }
+    if (((int[]){ 1, sizeof(struct sc_tag { char b[4]; }) })[1] == 4 && a)
+        sum = sum * 10 + (long)sizeof(struct sc_tag);
+    for (int i = 0; ((struct { int x; }){ sizeof(enum { sc_count = 5 }) + i }).x < sc_count; i += 1)
+        sum = sum * 10 + ((struct { int x[1]; }){ { sizeof(enum { sc_count = 2 }) + sc_count } }).x[0];
+    return (sum * 10 + sc_count) * 10 + (long)sizeof(struct sc_tag);
+}
+
 long sc_lists(int a, long (*f)(int b, int a), int b)
 {
     long sc_inner(int b, int a);
@@ -400,6 +523,16 @@ int scopes_values(long *out)
     PUT(sc_completes(0, 0, 2) + (long)sizeof(union sc_later));
     PUT(sc_other_kind(0) * 100 + sc_other_kind_expanded(0));
     PUT(sizeof(union sc_other) + sizeof(union sc_other_too));
+    PUT(sc_selects(1));
+    PUT(sc_selects(0));
+    PUT(sc_repeats(1));
+    PUT(sc_braces(1));
+    PUT(sc_computed(2, 0, 0, 0, 0, 0));
+    PUT(sc_computed_expanded(0.5, n, 0, 0, 1));
+    PUT(sc_computed_old_style(3, 0, 0));
+    PUT(sc_computed_nested(5, 0, 0, 0));
+    PUT(sc_computed_tag(3, 0, 0));
+    PUT(sc_computed_tag_expanded(3, 0, 0));
     return n;
 }
 

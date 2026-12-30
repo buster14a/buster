@@ -2570,7 +2570,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 }
 
 // ---------------------------------------------------------------------------
-// Gate 2: Self-tests (--test: oracle + >32,768 FP cap + __LINE__ tile straddle)
+// Gate 2: Self-tests (--test: oracle + >65,536 FP / >131,072 data relocs + __LINE__ tile straddle)
 // ---------------------------------------------------------------------------
 // Whether the file holds `text` with its terminating NUL right after a NUL: a symbol name in an object's string table.
 static bool wf_file_has_symbol_name(const char* path, const char* text)
@@ -3687,7 +3687,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         uint32_t timeout;
         const char* pass;
     } steps[] = {
-        { NULL, "self.log", 120u, NULL },
+        { NULL, "self.log", 300u, NULL },
         { "batch", "self-batch.log", 120u, "--test, and batches (each unit as alone, with headers on demand and in full, in every order)" },
         { "values", "self-values.log", 300u, "value fixtures (literals, conditional arms, dense data and calls, 65 tile targets) PASS against clang" },
         { "cond", "self-cond.log", 120u, "conditional fixtures (unmatched, unterminated and repeated #else per file, headers, batches) PASS against clang" },
@@ -6006,6 +6006,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "empty_init",
                                 "open_array_len",
                                 "init_again",
+                                "init_none",
                                 "init_outer",
                                 "init_places",
                                 "init_range_gnu",
@@ -6013,6 +6014,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "init_walk",
                                 "kr_declarator_callee",
                                 "kr_declarator_caller",
+                                "later_types",
                                 "lazy_member",
                                 "limits",
                                 "limits_held",
@@ -6059,6 +6061,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "union_cast",
                                 "unity",
                                 "va_opt",
+                                "va_comma_raw",
                                 "value_type",
                                 "unity_grow",
                                 "unwind",

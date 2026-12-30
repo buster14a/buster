@@ -21,10 +21,10 @@ static const char* const wf_opt_baseline[] = {
     "cmpeqpd",   "cmpeqps",   "cmpeqsd",   "cmpeqss",   "cmpl",      "cmplepd",   "cmpleps",   "cmpltpd",   "cmpltps",   "cmpltsd",
     "cmpneqpd",  "cmpneqps",  "cmpneqsd",  "cmpneqss",  "cmpq",      "cmpw",      "cmpxchg",   "comisd",    "comiss",    "cpuid",     "cqto",      "cvtsd2si",  "cvtsd2ss",
     "cvtsi2sd",  "cvtsi2sdl", "cvtsi2sdq", "cvtsi2ss",  "cvtsi2ssl", "cvtsi2ssq", "cvtss2sd",  "cvtss2si",  "cvttsd2si", "cvttss2si",
-    "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
+    "dec",       "decl",      "decq",      "div",       "divpd",     "divps",     "divsd",     "divss",     "fabs",      "faddp",     "fchs",
     "fcmovbe",   "fcomip",    "fdivrp",    "fildl",     "fildll",    "fistpll",   "fldcw",     "fldl",      "flds",      "fldt",
     "fldz",      "fmulp",     "fnstcw",    "fnstsw",    "fprem",     "fprem1",    "frndint",   "fsqrt",     "fstp",
-    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "incl",
+    "fstpl",     "fstps",     "fstpt",     "fsubrp",    "fucomi",    "fucomip",   "hlt",       "idiv",      "imul",      "inc",       "incl",
     "incq",      "int3",      "ja",        "jae",       "jb",        "jbe",       "je",        "jg",        "jge",
     "jl",        "jle",       "jmp",       "jne",       "jnp",       "jns",       "jp",        "js",        "lea",
     "leave",     "mfence",    "mov",       "movabs",    "movaps",    "movb",      "movd",      "movdqa",    "movdqu",
@@ -37,7 +37,7 @@ static const char* const wf_opt_baseline[] = {
     "por",       "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2", "pshufd",    "pslld",     "psllq",     "psllw",     "psrad",     "psraw",     "psrld",     "psrlq",
     "psrlw",     "psubb",     "psubd",     "psubq",     "psubw",     "punpcklbw", "punpckldq", "punpcklqdq", "push",      "pxor",
     "ret",       "rol",       "ror",       "sar",       "sbb",       "seta",      "setae",     "setb",      "setbe",
-    "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setnp",     "setns",     "setp",
+    "sete",      "setg",      "setge",     "setl",      "setle",     "setne",     "setno",     "setnp",     "setns",     "seto",      "setp",
     "sets",      "shl",       "shld",      "shr",       "shrd",      "shufps",    "sqrtsd",    "sqrtss",    "stos",      "sub",
     "subb",      "subl",      "subpd",     "subps",     "subq",      "subsd",     "subss",     "subw",      "syscall",   "test",
     "testb",     "testl",     "testq",     "testw",     "tzcnt",     "ucomisd",   "ucomiss",   "ud2",       "unpcklpd",  "xadd",
@@ -275,7 +275,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_paths", 72u, "", 0u },
     { "atomic_rmw", 4u, "", 0u },
     { "stdatomic_c11", 1u, "", 0u },
-    { "attr_cleanup", 40u, "", 0u },
+    { "attr_cleanup", 47u, "", 0u },
     { "attr_front", 1u, "", 0u },
     { "attr_init", 2u, "", 0u },
     { "attr_place", 1u, "", 0u },
@@ -291,8 +291,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "comma_inside", 2u, "", 0u },
     { "compare_exchange", 0u, "cmpxchg16b 18", 18u },
     { "complex", 93u, "", 0u },
+    { "complex_to_scalar", 16u, "", 0u },
     { "const_contexts", 3u, "", 0u },
-    { "const_values", 7u, "", 0u },
+    { "const_values", 8u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -308,6 +309,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "half_float_fn_type", 1u, "", 0u },
     { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
     { "index_first", 1u, "", 0u },
+    { "init_none", 1u, "", 0u }, // na_texts
     { "init_outer", 2u, "", 0u },
     { "init_places", 24u, "", 0u }, // B1's walk refuses 25 levels, complex parts, a union that changes its member and a range over values
     { "init_str_reuse", 1u, "", 0u }, // sr_check_c2_images_and_rollbacks reads const local objects
@@ -315,18 +317,20 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "kr_call", 2u, "", 0u },
     { "label_diff", 11u, "", 0u },
     { "list_commas", 1u, "", 0u }, // __auto_type
-    { "list_names", 15u, "", 0u },
+    { "list_names", 16u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 15u, "", 0u },
+    { "overloadable", 9u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
     { "prototypes", 4u, "", 0u },
-    { "read_again", 1u, "", 0u },
+    { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
+    { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
+    { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_jump", 8u, "", 0u },
@@ -334,6 +338,9 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "stmt_expr_value", 1u, "", 0u },
     { "str_address", 1u, "", 0u }, // __auto_type
     { "str_subscript", 1u, "", 0u },
+    { "sysv_deep_abi", 3u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "sysv_packed_abi", 20u, "", 0u }, // complex-valued functions take -O0's code (#6265)
+    { "tgmath_ctrl", 1u, "", 0u },
     { "tls_addr", 1u, "", 0u },
     { "tls_label", 3u, "", 0u },
     { "type_quals", 1u, "", 0u },
@@ -342,6 +349,8 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "value_type", 28u, "", 0u },
     { "vector_cast", 3u, "", 0u },
     { "vector_init", 20u, "", 0u },
+    { "vector_large", 6u, "", 0u }, // four that pass such a vector, one with 1,024 lanes, and one that is too long
+    { "vector_places", 3u, "", 0u },
     { "vla_align", 1u, "", 0u },
     { "vla_scope", 17u, "", 0u },
     { "vla_types", 39u, "", 0u },

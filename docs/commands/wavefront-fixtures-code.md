@@ -80,7 +80,7 @@ Part of [the wavefront guide](wavefront.md).
   then its code is taken back, so the object doesn't refer to what only the argument names.
   Lists that are parameters, `const`, a typedef's, an array's element and copies of each other give their arguments
   ([#5637](https://github.com/buster14a/buster/issues/5637)).
-- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 133 functions with `volatile` and
+- `volatile_unused.c` ([#6230](https://github.com/buster14a/buster/issues/6230)): 134 functions with `volatile` and
   `_Atomic` objects whose value nobody uses, in every kind of statement, `for` part, comma operand and cast to `void`, beside
   assignments, calls, `&` and `sizeof`, which read nothing. The objects are on pages that `volatile_unused_main.c` closes: each
   access faults, is noted, and runs with the pages open for that one instruction. So it prints every access in order, and a
@@ -238,7 +238,7 @@ Part of [the wavefront guide](wavefront.md).
   alone, right of a live value or as an argument; names shared by caller and body; arguments the body modifies or
   takes the address of; bodies that stay calls; and variadic, realigning or 20-parameter callers. The suite checks that
   expanded functions leave no copy in the object. `always_inline_needed.c` uses C17 inline definitions with no external
-  copy, `always_inline_c99.c` adds loops and early returns, and `always_inline_paren.c` (#6151) calls them via `(f)(x)`,
+  copy, `always_inline_c99.c` adds loops, early returns and pragmas, and `always_inline_paren.c` (#6151) calls them via `(f)(x)`,
   `(*f)(x)` and `(&f)(x)`: they link only if every call expands.
 - `assign_operand.c` ([#5751](https://github.com/buster14a/buster/issues/5751)): an assignment, compound assignment,
   `++` or `--` as an operand, `1 + (d += 2)`. When the target's address is in the result's register, the value is made

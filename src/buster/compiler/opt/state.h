@@ -126,7 +126,7 @@ enum WfOptTypeKind
     WF_OPT_TY_VECTOR = 28,
 };
 
-// Canonical C17 §6.5p7 TBAA alias-class IDs (0 = universal alias: char/schar/uchar/void/may_alias).
+// Canonical C17 §6.5p7 TBAA alias-class IDs (0 = universal alias: char/schar/uchar/void/may_alias and vectors).
 #define BUSTER_WF_TBAA_UNIVERSAL 0u
 #define BUSTER_WF_TBAA_BOOL 1u
 #define BUSTER_WF_TBAA_SHORT 2u
@@ -141,7 +141,6 @@ enum WfOptTypeKind
 #define BUSTER_WF_TBAA_COMPLEX_DOUBLE 11u
 #define BUSTER_WF_TBAA_COMPLEX_LDOUBLE 12u
 #define BUSTER_WF_TBAA_POINTER 13u
-#define BUSTER_WF_TBAA_VECTOR 14u
 #define BUSTER_WF_TBAA_RECORD_BASE 16u
 
 typedef uint32_t WfOptTypeId;
@@ -329,6 +328,7 @@ struct WfOptFnDesc
     uint8_t fenv_access;
     uint8_t pad0[3];
     WfParamMask kr_promoted_mask; // WfFnJob's (#5882)
+    uint32_t ov_limit; // overload candidate count at capture time (#6927)
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;
@@ -417,6 +417,17 @@ struct WfOptUnitStore
     uint32_t fallback_ref_cap;
 };
 
+typedef struct WfOptSpecRes WfOptSpecRes;
+struct WfOptSpecRes
+{
+    WfOptTypeId base_ty;
+    WfOptDeclAttr attr;
+    uint32_t vec_bytes;
+    bool is_typedef;
+    bool has_typeof;
+    bool seen;
+};
+
 typedef struct WfOptCtx WfOptCtx;
 struct WfOptCtx
 {
@@ -491,6 +502,7 @@ struct WfOptCtx
     // Cached identifier ID for C17 `_Atomic` (not in -O0 wf_keywords[] -> zero -O0 impact).
     uint32_t id_atomic;
     uint32_t cur_decl_start;
+    WfOptSpecRes stream_spec;
     uint32_t next_enum_id;
     uint32_t next_tbaa_record;
     uint8_t cur_fp_contract;

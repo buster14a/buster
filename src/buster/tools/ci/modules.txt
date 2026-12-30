@@ -45,7 +45,7 @@ alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
 
 outside src/buster/base_unity.c
 outside src/buster/app/cc_start.c
-outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
+outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/type_work.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
         src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
         src/tests/compiler/opt/b2_exec_mask.c src/tests/compiler/opt/b2_exec_mem.c src/tests/compiler/opt/b2_native_as.c src/tests/compiler/opt/b2_exec_homes.c src/tests/compiler/opt/b2_faults.c src/tests/compiler/opt/b2_graphs.c \
@@ -148,8 +148,10 @@ module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c
                    src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_decl_phrase.c \
                    src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
-                   src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_entity.h \
-                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c
+                   src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_walk_types.c src/buster/compiler/lower_pragma.c \
+                   src/buster/compiler/lower_type_answers.c src/buster/compiler/lower_entity.h \
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c \
+                   src/buster/compiler/lower_overload.c
 module unit        src/buster/compiler/unit.c
 module trace
 
@@ -167,7 +169,7 @@ module b2_interp   src/buster/compiler/opt/x86_64/b2_interp.c
 module capture     src/buster/compiler/opt/capture.c
 module b1          src/buster/compiler/opt/b1.h src/buster/compiler/opt/b1.c \
                    src/buster/compiler/opt/b1_vec.c src/buster/compiler/opt/b1_c17.c \
-                   src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_inline.c \
+                   src/buster/compiler/opt/b1_sink.c src/buster/compiler/opt/b1_asm.c src/buster/compiler/opt/b1_inline.c \
                    src/buster/compiler/opt/b1_tail.c src/buster/compiler/opt/promote.c src/buster/compiler/opt/ops.c
 module b2          src/buster/compiler/opt/b2.h src/buster/compiler/opt/b2_order.c \
                    src/buster/compiler/opt/b2_score.c src/buster/compiler/opt/b2_edge.c \
@@ -208,14 +210,14 @@ moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_*
                    BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
                    wf_array_dim BUSTER_WF_OBJ_LIMIT
-moves numeral      src/buster/compiler/engine.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_MAX_F64_POOL
+moves numeral      src/buster/compiler/engine.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_F64_POOL_*
 moves scan         src/buster/compiler/engine.h wf_lit_src_* wf_source_bom_len wf_tok_is_stray wf_is_control_stray wf_stray_reason
 moves intern       src/buster/compiler/engine.h WfSymKind wf_bind_sym WfT1* BUSTER_WF_T1* WfL2Set BUSTER_WF_L2_* \
                    BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_SRC_BIT BUSTER_WF_IDENT_LINK_BIT BUSTER_WF_LINK_LOG_* wf_ident_* wf_tag_* \
                    BUSTER_WF_TAG_* wf_set_ty_extra wf_declare_ty_extra wf_note_ident_vis wf_note_ident_link wf_align_code wf_object_align_code wf_set_object_align_code wf_tok_is_atomic_kw wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
                    wf_set_fn_proto_idx wf_set_ty_extra_full wf_fail_ident_cold
 moves object       src/buster/compiler/engine.h WfObjReloc BUSTER_WF_SYM_* wf_sym_* BUSTER_WF_ALIAS_* BUSTER_WF_INIT_PRIO_NONE \
-                   BUSTER_WF_MMAP_* BUSTER_WF_TMPFS_MAGIC BUSTER_WF_DATA_* BUSTER_WF_MAX_SYMS BUSTER_WF_MAX_RELOCS BUSTER_WF_MAX_DATA_RELOCS \
+                   BUSTER_WF_MMAP_* BUSTER_WF_TMPFS_MAGIC BUSTER_WF_DATA_* BUSTER_WF_MAX_SYMS BUSTER_WF_MAX_RELOCS \
                    BUSTER_WF_SECTION_LIMIT wf_section_end
 moves encode       src/buster/compiler/engine.h WfReg WfCond WfMopOp BUSTER_WF_MOP_FLAG_* BUSTER_WF_MOP_FLUSH_AT BUSTER_WF_MOP_MID_FLUSH_AT \
                    wf_mop_pack WfBranchPatch BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_LABEL_OFF_CAP BUSTER_WF_MAX_LABELS BUSTER_WF_MAX_PATCHES \
@@ -232,6 +234,7 @@ moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_stru
                    BUSTER_WF_OFFSETOF_INDEXES BUSTER_WF_GOTO_LABEL_PLACED WfSwitchCase BUSTER_WF_ATTR_VIS_DEFAULT WfInitNote \
                    WfInitNotes BUSTER_WF_INIT_NOTE_BLOCK WfConstLit WfConstObject WfConstLeaf WfConstLocal* WfConstTables BUSTER_WF_MAX_CONST_* \
                    BUSTER_WF_CONST_IMAGE_* BUSTER_WF_CONST_LANE_BYTES WfGlobalLit WfGInit* BUSTER_WF_GINIT_MAX_LEVELS WfFnJob WfLazyProto \
+                   wf_protos_known wf_proto_is_known \
                    BUSTER_WF_INL_VARIADIC BUSTER_WF_INL_PARAMS_LAZY BUSTER_WF_INL_DATA_PACKED BUSTER_WF_INL_C99_ONLY BUSTER_WF_INL_KR_PROMOTED BUSTER_WF_INL_ALWAYS \
                    BUSTER_WF_INL_IN_TILE BUSTER_WF_LAZY_IN_TILE_BIT BUSTER_WF_LAZY_OFF_MASK \
                    WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
@@ -344,7 +347,7 @@ owner lower        WfEngine.expr_* WfEngine.call_leaf_* WfEngine.addr_taken_ids 
                    WfEngine.fn_peak_callee WfEngine.fn_va_* WfEngine.fn_sret_* WfEngine.fn_local_align WfEngine.fn_param_align WfEngine.param_* \
                    WfEngine.def_param_* WfEngine.qfn* WfEngine.push_bytes WfEngine.local_scope_depth WfEngine.stmt_expr WfEngine.carry_*
 owner lower        WfEngine.jumps WfEngine.goto_* WfEngine.switch_* WfEngine.ctrl WfEngine.ctrl_* WfEngine.undo WfEngine.undo_count \
-                   WfEngine.tag_undo* WfEngine.cleanup* WfEngine.vm_* WfEngine.sizeof_vla
+                   WfEngine.tag_undo* WfEngine.cleanup* WfEngine.sizeof_vla
 owner lower        WfEngine.decl_* WfEngine.emitting_deferred WfEngine.keep_fn_* WfEngine.unity_checked \
                    WfEngine.pragma_pack* WfEngine.pragma_visibility* WfEngine.attr_memo* WfEngine.tail_memos \
                    WfEngine.phrase_memos
@@ -423,8 +426,7 @@ hook   unit       capture    function   wf_opt_reset_unit_cold buster-opt wf_opt
 hook   unit       capture    inline     wf_opt_should_capture buster-opt wf_opt_b1_test
 hook   unit       opt        function   wf_opt_destroy_cold buster-opt wf_opt_b1_test
 hook   unit       opt        function   wf_opt_finish_unit_cold buster-opt wf_opt_b1_test
-because the optimizer defines macros of its own, and a pragma STDC goes into the captured tokens
-hook   pp         capture    function   wf_opt_pragma_stdc_code_cold buster-opt wf_opt_b1_test
+because the optimizer defines macros of its own
 hook   pp         capture    function   wf_opt_seed_predefs_cold buster-opt wf_opt_b1_test
 because the optimizer reads a function after what follows it, and a structure whose body comes there isn't complete in it
 hook   type       capture    inline     wf_opt_struct_is_late buster-opt wf_opt_b1_test
@@ -447,7 +449,6 @@ hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_PARAMS_LAZY buster-opt 
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_VARIADIC buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_FN_WEAK buster-opt wf_opt_b1_test
 hook   lower      opt_state  macro      BUSTER_WF_OPT_NAMES_END buster-opt wf_opt_b1_test
-hook   lower      opt_state  macro      BUSTER_WF_PRAGMA_OPT_STDC_BIT buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_apply_pragma_stdc_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_capture_fn_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_keeps_sig buster-opt wf_opt_b1_test
@@ -458,6 +459,7 @@ hook   lower      capture    function   wf_opt_own_names buster-opt wf_opt_b1_te
 hook   lower      capture    function   wf_opt_record_file_decl_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_struct_fields_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_record_typedef_struct_cold buster-opt wf_opt_b1_test
+hook   lower      capture    function   wf_opt_rename_fn_cold buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_store_names buster-opt wf_opt_b1_test
 hook   lower      capture    function   wf_opt_wide_class_cold buster-opt wf_opt_b1_test
 hook   lower      capture    inline     wf_opt_is_atomic_tok buster-opt wf_opt_b1_test
@@ -469,9 +471,12 @@ hook   lower      capture    field      WfOptCtx.cur_decl_start buster-opt wf_op
 hook   lower      capture    field      WfOptCtx.id_atomic buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptCtx.store buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.data_off buster-opt wf_opt_b1_test
+because replaying an always_inline body needs the FENV_ACCESS setting saved with the callee
+hook   lower      capture    field      WfOptFnDesc.fenv_access buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.flags buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.name_id buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.nparams buster-opt wf_opt_b1_test
+hook   lower      capture    field      WfOptFnDesc.ov_limit buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.param_off buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.pragma_pack buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.tok_count buster-opt wf_opt_b1_test
@@ -484,8 +489,9 @@ hook   lower      capture    field      WfOptUnitStore.param_ids buster-opt wf_o
 hook   lower      capture    field      WfOptUnitStore.param_wf_tys buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_data buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptUnitStore.tok_kind buster-opt wf_opt_b1_test
+because B1 must still perform required reads when the shared statement walk discards an expression value
+hook   lower      b1         inline     wf_sink_discard buster-opt wf_opt_b1_test
 because the walk over expressions and statements is one text, and in buster-opt it also makes B1's functions
-hook   lower      b1         inline     wf_sink_stmt_value buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_emit_member buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_b1_store_to_lval buster-opt wf_opt_b1_test
 hook   lower      b1         function   wf_sink_close_brace buster-opt wf_opt_b1_test
@@ -527,8 +533,6 @@ hook   lower      b1         field      WfB1SinkCtx.loc_fast buster-opt wf_opt_b
 hook   lower      b1         field      WfB1SinkCtx.pre_vtop buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.refused_ptr buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.stmt_ctrl_base buster-opt wf_opt_b1_test
-hook   lower      b1         field      WfB1SinkCtx.stmt_depth buster-opt wf_opt_b1_test
-hook   lower      b1         field      WfB1SinkCtx.stmt_last_val buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk_sb buster-opt wf_opt_b1_test
 hook   lower      b1         field      WfB1SinkCtx.vstk_vsp buster-opt wf_opt_b1_test

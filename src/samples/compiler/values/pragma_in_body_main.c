@@ -24,6 +24,7 @@ int pb_calls(void);
 int pb_old_style();
 int (*pb_returns_function(void))(void);
 int pb_dead(void);
+int pb_value(int x);
 extern const int pb_after[13];
 void pb_fenv_discard_div(double a, double b);
 double pb_fenv_discard_keep(double a, double b);
@@ -52,7 +53,7 @@ int main(void)
     printf("stdc %d %d %d %d %g\n", pb_contract_default(), pb_contract_on(), pb_contract_off(), pb_fenv(), pb_bytes());
     printf("nested %d late %d places %d fallback %d\n", pb_nested(), pb_late(), pb_places(3), pb_fallback());
     printf("first %d opens %d inside %d own %d shuts %d calls %d\n", pb_first(), pb_opens(), pb_inside(), pb_own(), pb_shuts(1), pb_calls());
-    printf("old style %d returned %d dead %d after", pb_old_style(1, 2L), pb_returns_function()(), pb_dead());
+    printf("old style %d returned %d dead %d value %d after", pb_old_style(1, 2L), pb_returns_function()(), pb_dead(), pb_value(3));
     for (int i = 0; i < 13; i++)
     {
         printf(" %d", pb_after[i]);

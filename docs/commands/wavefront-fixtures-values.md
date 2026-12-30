@@ -282,6 +282,8 @@ Part of [the wavefront guide](wavefront.md).
     `wf_data_reloc_remove_cold`, calls `wf_data_reloc_index_drop`. `wf_driver --test`
     counts what is looked at for 24 kinds of element (`wf_test_replaced_values`) and compares the
     index's addresses with those of the plain look (`wf_test_reloc_index`), and `init_outer.c` has the values.
+  - **An array of no elements**, `[0]`, is full from the start and drops what its braces hold. `[]` grows a static object whose own
+    last member it is, and a value for it anywhere else is refused (`wf_init_open_member_cold`, `init_none.c`).
   - **Without braces**, a union takes one value or one member's: `wf_init_field_after` steps every walk behind it,
     also when it starts with a bit-field or holds an anonymous struct.
   - `buster-opt` refuses a function where a designator changes a union's member, or may, so it gets `-O0`'s code.
@@ -319,12 +321,9 @@ Part of [the wavefront guide](wavefront.md).
   locals, initializers, array elements, by-value arguments in registers and on the stack, returns, `__int128`,
   `long double`) and zeroing of 8 to 520 bytes (both sides of the 512-byte `rep stosq` crossover), with guard bytes around each destination.
 - `expr_types.c` ([#6003](https://github.com/buster14a/buster/issues/6003)): the type of an expression that is not
-  evaluated, for `sizeof`, `_Alignof`, `_Generic`, `__typeof__` and `__auto_type`. `wf_infer_expr_type_cold` keeps
-  what is still to apply in an explicit stack of frames (`WfTypeFrame`): postfix and prefix operators, a binary
-  operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
-  the declarations of a statement expression, which it binds until the last statement's type is known. An expression
-  that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
-  The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
+  evaluated, for `sizeof`, `_Alignof`, `_Generic`, `__typeof__` and `__auto_type`. The walk over evaluated code reads it, too,
+  and makes no code ([one walk](../c-types-and-constants.md#one-walk)). `et_nesting` has operands inside one another, 12 to 40 deep: each
+  is read once ([#6967](https://github.com/buster14a/buster/issues/6967)). The middle operand of `?:` is an expression of its own (#6230).
 - `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 222 values that depend on a type which has a row or on a
   rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
   stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the
@@ -335,31 +334,18 @@ Part of [the wavefront guide](wavefront.md).
   null pointer in each place, taken or not, and calls through a function pointer without a prototype beside one with it ([#6148](https://github.com/buster14a/buster/issues/6148)).
 - `deep_pointers.c` ([#6077](https://github.com/buster14a/buster/issues/6077)): pointers of eight to twelve levels, and of five and
   six to a function, which a type's word can't count: read, written, stepped, passed and compared, and the qualifiers of each level.
-- `redeclare.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 43 values of names that are declared more than
-  once at file scope. An array behind a declaration with a size has that size, whatever its initializer holds, and
-  `redeclare_main.c`, which clang builds, reads such arrays to their end. A function can be declared through a typedef behind
-  another declarator, `F *p, f;`. A pointer to an array that one declaration counts, `gnu_inline` bodies, old-style
-  definitions on both sides of a prototype, and types that a constant defines, are the others. The units that have to be
-  refused are in `diag/clauses.txt` under 6.7 and 6.9, and in `wf_fx_diagnostics` as `again_*`.
-- `list_names.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 38 values of tags and enumerators that a parameter list
-  declares under names that the file has too, for functions that are read at once, held back or expanded, and for lists without
-  a body. Behind each the file's names mean what they did. In 15 functions the list has a size that the entry computes, with
-  names on both sides of a call.
-- `scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 23 values that depend on which declaration a name
-  means, where blocks, `for`, statement expressions, expanded functions and parameter lists declare it again: where its scope
-  begins and ends, what may stand twice, an enumerator that hides a variable, a parameter that the rest of its list names, and
-  one that hides a prototype which nothing has read yet. The units that have to be refused are in `diag/clauses.txt` under
-  6.7p3, and in `wf_fx_diagnostics` as `again_local_*` and `again_param_*`.
-- `block_linkage.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 14 values about objects and functions that a block
-  declares: which one a name means behind names that hide it, the composite type inside the block and the file's outside, the
-  conversions of a call, and a name that is free again behind the block. The units that have to be refused are in
-  `diag/clauses.txt` under 6.5.1p2 and 6.7, and in `wf_fx_diagnostics` as `linked_*`.
-- `hidden_scopes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 13 values of a function's own tags, enumerators and
-  variables behind the first use of a file-scope declaration whose lists name undeclared tags, or that needs another one, of a variable
-  with the name of a function that a block declares, and of a call by such a declaration in front of the file's prototype.
-- `read_again.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 17 values of constants that declare a tag or an
-  enumerator behind a use of an outer one with the same name, and that one reader leaves to another one half-way. In sizes,
-  labels, widths, designators and initializers, and what the name means in the rest of the block.
+- Entities and scopes ([#6202](https://github.com/buster14a/buster/issues/6202), T4). Each value depends on which declaration a name
+  means, and the comment at the top of each file says how. The units that have to be refused are in `diag/clauses.txt` under 6.2.1p4,
+  6.5.1p2, 6.7, 6.7p3, 6.8.4p3, 6.8.5p5 and 6.9, and in `wf_fx_diagnostics` as `again_*`, `linked_*` and `statement_*`.
+  - `redeclare.c`: 47 values of names that are declared more than once at file scope. `redeclare_main.c`, which clang builds, reads the
+    arrays that a declaration with a size completes to their end.
+  - `list_names.c`: 39 of tags and enumerators that a parameter list declares, in functions that are read at once, held back or expanded.
+  - `scopes.c`: 33 of blocks, statements, lists, statement expressions, expanded functions and parameters.
+  - `block_linkage.c`: 14 of objects and functions that a block declares, and of their types inside the block and behind it.
+  - `hidden_scopes.c`: 13 of a function's own names behind the first use of a declaration that is only read then.
+  - `later_tags.c`: 14 of functions that name or complete a tag which the file declares behind them, and of tags that only a struct's unread
+    body had named in front of them.
+  - `read_again.c`: 27 of text that is read more than once and declares something: constants, operands, and the statements around them.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
   `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a
@@ -368,8 +354,7 @@ Part of [the wavefront guide](wavefront.md).
 - `prototypes_gnu.c` (#6202): GNU C's prototypes that pass `char`, `short`, `_Bool` or `float` to an old-style definition as such.
 - `str_address.c` ([#6167](https://github.com/buster14a/buster/issues/6167)): `&` of a string literal, a pointer to its array
   (C17 6.4.5p6), with each prefix, joined, in parentheses and for `__func__`: its type, `sizeof *&"abc"`, steps, reads, arguments and
-  static initializers. The typer keeps a literal as a pointer with its size beside it and makes the array's type for `&` alone
-  (`wf_str_array_type_cold`), so other literals make no type. At run time `wf_str_operand_type_cold` does the same in
+  static initializers. What isn't evaluated has the array itself (`wf_type_string_cold`). At run time `wf_str_operand_type_cold` does the same in
   `buster-cc`, and `buster-opt`'s sink where a `&` is in front of the literal.
 - `block_extern.c` ([#6154](https://github.com/buster14a/buster/issues/6154)): objects that a block declares `extern` before the
   file does. The block's declaration makes the symbol, and the file's binds the name all the same. It didn't, and then
@@ -495,7 +480,7 @@ Part of [the wavefront guide](wavefront.md).
   literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared
   in the type name. Their element count is a declared unsized array's:
   `wf_expr_compound_lit_cold` (a literal's storage in a function), `wf_eval_global_scalar_cold` (at file scope) and
-  `wf_infer_expr_type_cold` (`sizeof`) call `wf_count_unsized_elems_cold`, so
+  `wf_type_literal_cold` (`sizeof`) call `wf_count_unsized_elems_cold`, so
   designators that move the index back and forward size the literal as clang does. Verified at every tile target
   from 16 to 80 and under ASan+UBSan in `san`.
 - `scalar_excess.c` ([#5422](https://github.com/buster14a/buster/issues/5422)): braced scalars holding two and three

@@ -54,7 +54,33 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
     }
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
-BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_COLD static bool wf_brace_is_no_scope_cold(const WfTile* tile, uint32_t u);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_block_depth_cold(const WfTile* tile, uint32_t at, uint32_t* outside);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid);
+
+// The number of the struct or union that the tag id means in the text that is read now, or 0 for wf_parse_struct_spec_cold to find out: nothing
+// has declared it, it is another kind of tag, or the file may declare it behind the function or the list that is read late now.
+static inline __attribute__((always_inline)) uint32_t wf_tag_seen_sid(WfEngine* eng, uint32_t id, bool is_union)
+{
+    const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[id], is_union);
+    return BUSTER_UNLIKELY((eng->tags_known | eng->late_proto) != 0u) ? wf_tag_late_sid_cold(eng, id, sid) : sid;
+}
+
+BUSTER_WF_PRESERVE_RARE static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_RARE static uint32_t wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope);
+BUSTER_WF_PRESERVE_RARE static void wf_end_statements_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_RARE static void wf_hold_statements_cold(WfEngine* eng);
+BUSTER_WF_PRESERVE_RARE static void wf_end_for_names_cold(WfEngine* eng, uint32_t tag_mark, uint32_t p);
+
+// A `for` begins. Its step is lowered behind its body, whose last token can also be that of the statements around it, so those wait until the
+// `for` has ended (wf_end_for_names_cold). TAGS is tag_undo_count: a statement that waits has a tag.
+static inline void wf_hold_statements(WfEngine* eng, uint32_t tags)
+{
+    if (BUSTER_UNLIKELY(tags != 0u))
+    {
+        wf_hold_statements_cold(eng);
+    }
+}
 BUSTER_WF_PRESERVE_COLD static void wf_check_block_fn_cold(WfEngine* eng, uint32_t id, uint32_t result);
 BUSTER_WF_PRESERVE_COLD static void wf_hide_list_tags_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_forget_names_cold(WfEngine* eng, uint32_t mark, uint32_t tag_mark);
@@ -90,7 +116,7 @@ static inline bool wf_is_known_object(const WfEngine* eng, uint32_t id)
 }
 
 // Some file-scope text is read twice, such as `sizeof(struct S { int a; })` in a constant: what the tokens before eng->defs_end
-// define isn't defined again. Token p, which defines something, is read now. Returns whether it is for the first time.
+// define isn't defined again, so that never goes back. Token p, which defines something, is read now. Returns whether it is for the first time.
 static inline bool wf_defines_first(WfEngine* eng, uint32_t p)
 {
     const bool first = eng->tile == eng->lazy_tile || p >= eng->defs_end;
@@ -117,7 +143,7 @@ static inline __attribute__((always_inline)) void wf_meet_tag(WfEngine* eng, uin
     if (val == 0u)
     {
         // wf_defines_first's note of the first one, which is for the file's.
-        eng->defs_end = defines && eng->local_scope_depth == 0u && eng->tile != eng->lazy_tile ? p + 1u : eng->defs_end;
+        eng->defs_end = defines && eng->local_scope_depth == 0u && eng->tile != eng->lazy_tile && p >= eng->defs_end ? p + 1u : eng->defs_end;
     }
     else if (BUSTER_UNLIKELY(defines || (val & BUSTER_WF_TAG_KIND_MASK) != kind))
     {
@@ -150,6 +176,16 @@ static inline __attribute__((always_inline)) void wf_check_param_names(WfEngine*
 }
 
 BUSTER_WF_WARM_FE static void wf_check_stored_protos(WfEngine* eng);
+
+// A typedef's name is about to be declared: the prototypes in front of it are looked at without it. `int f(T a); typedef int T;` has no type for a.
+static inline __attribute__((always_inline)) void wf_check_waiting_protos(WfEngine* eng)
+{
+    if (BUSTER_UNLIKELY(eng->protos_checked != eng->lazy_proto_count))
+    {
+        wf_check_stored_protos(eng);
+    }
+}
+
 static bool wf_proto_names_repeat_warm(const uint8_t* kinds, const uint32_t* datas, uint32_t count);
 
 // Whether two parameters of a prototype that would stay unread may have one name, by the count tokens of its list: true for more than 32.
@@ -175,20 +211,42 @@ static inline __attribute__((always_inline)) bool wf_proto_names_repeat(const ui
     return count > 32u || (BUSTER_UNLIKELY(many || _mm512_test_epi32_mask(before, before) != 0u) && wf_proto_names_repeat_warm(kinds, datas, count));
 }
 
+// One explicit `aligned(...)` attribute recorded on a parameter of a function definition (#6624).
+typedef struct WfParamAlign WfParamAlign;
+struct WfParamAlign
+{
+    uint32_t fn_id;
+    uint16_t param_idx;
+    uint8_t align_code;
+    uint8_t pad;
+};
+
+BUSTER_WF_COLD static void wf_record_param_aligns_cold(WfEngine* eng, uint32_t fn_id, const uint8_t* codes, uint32_t nparams);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_param_own_align_code_cold(const WfEngine* eng, uint32_t fn_id, uint32_t param_idx);
+
+static inline uint32_t wf_param_own_align_code(const WfEngine* eng, uint32_t fn_id, uint32_t param_idx)
+{
+    return BUSTER_UNLIKELY(eng->param_align_count != 0u) ? wf_param_own_align_code_cold(eng, fn_id, param_idx) : 0u;
+}
+
 // The parameters of a function as wf_parse_fn_params_cold reads them.
 typedef struct WfFnParamRes WfFnParamRes;
 struct WfFnParamRes
 {
     uint32_t* dst_pids; // wf_param_pack's words
     uint32_t* dst_ptys;
+    uint8_t* dst_palign; // optional per-parameter wf_align_code (allocated by caller, zeroed lazily when has_palign turns true)
     uint32_t nparams;
     uint32_t p64_mask;
     bool is_variadic;
+    bool has_ellipsis; // explicit `...` (distinct from open `()`, #6927)
     bool has_special;
     bool record_sig;
+    bool has_palign;   // true once dst_palign has at least one nonzero entry
     bool may_be_names; // set by the caller: the list may be an old-style definition's, `(a, b)`
     bool has_names;    // and it is one
     bool computes;     // a size in it is computed on the function's entry (wf_vm_list_cold)
+    bool has_star;     // one of its parameters has a size `[*]`, which a definition's may not have
     WfWalk walk;       // set by the caller: whether this is that entry
     // Whether wf_parse_fn_param_slow_cold read one of its parameters: only that one declares names or finds a size to compute. Then the
     // undo logs' ends in front of the list.
@@ -208,7 +266,6 @@ struct WfFnDeclared
     bool is_static;           // here
     bool old_style;           // a definition with an identifier list
     bool defines;             // a definition with a list of its own, which may be empty
-    bool own_tag;             // the list was read and declares a tag or an enumerator, so its types are its own
 };
 
 // What the function's binding says of its type afterwards.
@@ -245,7 +302,7 @@ BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng,
 static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags);
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_read_fn_cold(
     WfEngine* eng, uint32_t id, uint32_t result, uint32_t flags, bool old_style, const WfFnParamRes* read);
-static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count);
+static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t proto);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* types, const uint32_t* idents, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_check_defined_once_cold(WfEngine* eng);
