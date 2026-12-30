@@ -10996,7 +10996,9 @@ static uint32_t wf_str_operand_type_cold(WfEngine* eng, uint32_t ty, uint8_t reg
     {
         const uint32_t element = wf_ty_deref_ext(eng, ty);
         const uint32_t bytes = eng->rodata_used - (uint32_t)(last >> 32);
-        result = wf_make_array_type_cold(eng, element, bytes / wf_type_byte_size(eng, element), wf_walk_type());
+        const uint32_t size = wf_type_byte_size(eng, element);
+        // A cast can have made it a pointer to what has no size here, a variable length array.
+        result = size != 0u ? wf_make_array_type_cold(eng, element, bytes / size, wf_walk_type()) : ty;
     }
     return result;
 }
