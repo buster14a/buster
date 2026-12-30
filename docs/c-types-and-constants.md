@@ -1257,14 +1257,14 @@ selection chooses or a subscript of an `offsetof`, up to the end that the engine
 
 ### What O2 changes in the objects
 
-`buster-cc`'s are identical. Of buster-opt's 43,302 functions, 275 differ at `-O2` and 239 at `-O1`, nearly all in `src/samples`. In the corpora
-there are 25, of which 24 are shorter, and one has taken in a function that became short enough:
+`buster-cc`'s are identical. Of buster-opt's 43,000 functions, 305 differ at `-O2` and 276 at `-O1`, nearly all in `src/samples`. In the corpora
+there are 26, of which 25 are shorter, and one has taken in a function that became short enough. SQLite, Lua and `radbin` have none:
 
-- **Fewer zeros.** B1 cleared each braced member behind a designator, in case it had a value. The walk knows. Most of the 25 are in the RAD
+- **Fewer zeros.** B1 cleared each braced member behind a designator, in case it had a value. The walk knows. Most of the 26 are in the RAD
   Debugger's linker, with `(HashMapKeyValue){ .key = { … }, .value = { … } }`.
-- **Fewer functions with `-O0`'s code:** 1,732 instead of 1,858. No automatic object's initializer is a reason any more, and a static one's only
+- **Fewer functions with `-O0`'s code:** 1,876 instead of 2,014. No automatic object's initializer is a reason any more, and a static one's only
   with a difference or an offset of labels. What is left are types that the IR doesn't have, inline assembly and variable sizes.
-- **Fewer functions read twice:** 155 of the samples instead of 575, with 0.8% of their tokens instead of 16.3%. `_Generic` was the
+- **Fewer functions read twice:** 155 of the samples instead of 582, with 0.8% of their tokens instead of 16.2%. `_Generic` was the
   reason for 414 of them.
 
 ### What O2 costs and brings
@@ -1274,12 +1274,12 @@ callgrind's instruction counts for a compile at `-O2`, as a part of O1's, with x
 | Unit | | Unit | |
 | --- | ---: | --- | ---: |
 | `sqlite3.c` | 0.9997 | 13 headers of the C library | 1.0000 |
-| `shell.c` | 0.9993 | `<immintrin.h>` | 1.0000 |
-| `lnk.c` | 0.9937 | musl, 1,336 units in one process | 1.0008 |
-| `raddbg_main.c` | 0.9905 | c-testsuite, 220 units | 0.9926 |
-| `radbin_main.c` | 0.9948 | Lua, 32 units | 0.9982 |
+| `shell.c` | 0.9994 | `<immintrin.h>` | 1.0000 |
+| `lnk.c` | 0.9930 | musl, 1,336 units in one process | 1.0006 |
+| `raddbg_main.c` | 0.9888 | c-testsuite, 220 units | 0.9921 |
+| `radbin_main.c` | 0.9945 | Lua, 32 units | 0.9981 |
 
-`buster-cc` takes 1.0000 of what it took. The source loses about 740 lines. A structure of 16,384 fields with a designator for each
+`buster-cc` takes 1.0000 of what it took. The source loses about 720 lines. A structure of 16,384 fields with a designator for each
 compiles in 0.018 s instead of 0.40 s, because the walk finds a member by the table of members, and B1 looked through the fields
 ([#6592](https://github.com/buster14a/buster/issues/6592)).
 
@@ -1292,6 +1292,9 @@ compiles in 0.018 s instead of 0.40 s, because the walk finds a member by the ta
   value. Each has clang's value.
 - `src/samples/compiler/values/init_variables.c` has 28 of these forms for good, and `wf_opt_b1_test` the lists that the lexer packs. 19 faults planted in
   O2's code, a lane that isn't written or zeros that go too early for example, are found by these two and the older fixtures.
+- **`wf_equiv`** named two mistakes that none of these shows. Two `static` pointers that get one string literal's address through `const` objects had a
+  copy of the text each: `WfConstLocal.strings_base` says now where the first one put it. And `(T){ v }` of a large vector was `v` itself, so `*to = (T){ *from }`
+  went wrong where a `T` of small alignment lets the two overlap: the literal has its own copy now.
 - A build with sanitizers finds nothing in 4,866, 3,746 and 8,136 more of these, and in 332 of the samples.
 - `volatile`: 24 forms have the stores that they had, but one: a vector without braces of its own lost its `volatile`, and has clang's now.
 
