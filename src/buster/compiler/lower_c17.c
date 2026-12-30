@@ -6567,8 +6567,8 @@ static void wf_generic_check_cold(WfEngine* eng, uint32_t p, uint32_t end)
         const uint32_t colon = wf_find_outside(kinds, type, end, WF_TOK_COLON);
         const uint32_t from = colon < end ? colon + 1u : end;
         const uint32_t to = wf_find_comma(kinds, from, end);
-        // Of `enum { K }: 1` the name is in scope in what is behind it. A type that declares something has four tokens.
-        if (colon >= type + 4u)
+        // Of `enum { K }: 1` the name is in scope in what is behind it, and of `struct T *: 1` the tag. A type that declares something has two tokens.
+        if (colon >= type + 2u)
         {
             wf_declare_unread_cold(eng, type, colon, wf_walk_type());
         }
