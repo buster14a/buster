@@ -44,7 +44,7 @@
 #endif
 
 #if BUSTER_WF_WALK_IR
-__attribute__((noinline, section(".text.wf_opt_b1")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
 static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #else
 BUSTER_WF_HOT_BE_FAST
