@@ -6363,7 +6363,8 @@ static uint32_t wf_sink_init_value(WfB1Init* in, const WfInitItem* item, WfType 
         }
         WfB1Val v = wf_sink_eval_expr_val(sink, item->s, 0u, &after);
         (void)(wf_b1_is_atomic_memory(eng, v.wf_ty) && wf_b1_refuse_type(fc, v.wf_ty));
-        if (total > 1u && wf_b1_ok(fc))
+        // Once for all elements of a range, but the 0 that becomes a null pointer has to stay the constant that it is.
+        if (total > 1u && wf_b1_ok(fc) && (wf_b1_v_kind(v) != WF_B1_V_IMM_I || (t.word & BUSTER_WF_TY_PTR_MASK) == 0u))
         {
             const uint32_t from = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
             v = wf_b1_make_rval(wf_b1_materialize_rval(fc, v), from, wf_b1_v_code(v));
