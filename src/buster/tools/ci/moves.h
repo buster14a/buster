@@ -380,12 +380,12 @@ static const char* moves_test_files(const char* root, const MovesCase* test)
     return made ? moves_git(root, 0, "diff --cached --no-renames --name-only base") : NULL;
 }
 
-// What `moves_need` says of a case, for its working tree and for the same as a commit, or NULL if these are two answers.
+// What `moves_need` says of a case's working tree, and in ONE whether it says the same of a commit with that, when the tree is the base's again.
 static const char* moves_test_need(const char* root, const char* files, bool* one)
 {
     const char* const need = moves_need(root, "base", NULL, files);
-    const bool made = system(moves_text("cd '%s' && git commit -q --allow-empty -m candidate", root)) == 0;
-    const char* const again = moves_need(root, "base", "HEAD", files);
+    const bool made = system(moves_text("cd '%s' && git commit -q --allow-empty -m candidate && git tag -f candidate > /dev/null && git checkout -q -f base", root)) == 0;
+    const char* const again = moves_need(root, "base", "candidate", files);
     // No file's name has run as a command (`ran`).
     *one = made && access("ran", F_OK) != 0 && (need == NULL) == (again == NULL) && (need == NULL || strcmp(need, again) == 0);
     return need;
