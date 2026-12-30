@@ -39865,6 +39865,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                         {
                             // Each new name has a new symbol, which says which function to read.
                             const uint32_t before = eng->sym_count;
+                            wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                             has_ready = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
                             for (uint32_t sym = before; sym < eng->sym_count; sym += 1u)
                             {
@@ -39882,6 +39883,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     if (!need_scalar && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
                     {
                         asm_checked_syms = eng->sym_count;
+                        wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                         need_scalar = wf_name_asm_referenced_inlines_cold(eng);
                     }
                 }
@@ -39902,6 +39904,10 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
                     continue;
                 }
                 const bool c99_only = (d->inl_flags & BUSTER_WF_INL_C99_ONLY) != 0u;
+                if (c99_only && eng->binds[d->name_id] == 0u)
+                {
+                    wf_late_names_move_cold(eng, &late_pos, di); // The body that was read last stands in front of it and doesn't see its name.
+                }
                 if (c99_only && !wf_bind_fn_needs_extdef(eng->binds[d->name_id]))
                 {
                     continue;
@@ -39949,6 +39955,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             if (!progress && !eng->failed && eng->has_asm_renames && eng->sym_count != asm_checked_syms)
             {
                 asm_checked_syms = eng->sym_count;
+                wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                 if (wf_name_asm_referenced_inlines_cold(eng))
                 {
                     progress = true;
@@ -39956,6 +39963,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             }
             if (!progress && !eng->failed && eng->dead_name_count != 0u)
             {
+                wf_late_names_move_cold(eng, &late_pos, UINT32_MAX);
                 progress = wf_name_dead_fns_marked_cold(eng, &checks, &kept);
             }
         }
