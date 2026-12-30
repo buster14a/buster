@@ -1944,8 +1944,8 @@ sizeof_bit_field_parens|sizeof of a bit-field||struct S { int b : 3; unsigned lo
 sizeof_bit_field_file|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int a[sizeof(((struct S*)0)->l)];
 sizeof_bit_field_unevaluated|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; struct S s; int g = sizeof(int[sizeof(s.b)]);
 alignof_bit_field|_Alignof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return _Alignof(s.b); }
-typeof_bit_field|typeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(s.b) x = 1; return x; }
-typeof_bit_field_parens|typeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S* s) { __typeof__((s->l)) x = 1; return (int)x; }
+typeof_bit_field|invalid application of 'typeof' to a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(s.b) x = 1; return x; }
+typeof_bit_field_parens|invalid application of 'typeof' to a bit-field||struct S { int b : 3; unsigned long l : 40; }; int f(struct S* s) { __typeof__((s->l)) x = 1; return (int)x; }
 sizeof_bit_field_right_1|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(+s.b) + sizeof(s.l + 1) + sizeof(0, s.b); }
 sizeof_bit_field_right_2|ok||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof(s.b = 1) + sizeof(s.b++) + sizeof(s.b ? s.b : 1); }
 typeof_bit_field_right|ok||struct S { int b : 3; unsigned long l : 40; }; int f(struct S s) { __typeof__(+s.b) x = 1; __typeof__(s) t = s; return x + t.b; }
