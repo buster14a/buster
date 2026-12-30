@@ -5519,7 +5519,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
                 const uint32_t eid = datas[p++];
                 if (BUSTER_UNLIKELY(eng->binds[eid] != 0u && defines_first))
                 {
-                    wf_declare_enumerator_again_cold(eng, eid, enum_start);
+                    wf_declare_enumerator_again_cold(eng, eid);
                 }
                 if (BUSTER_UNLIKELY(p < limit && kinds[p] == WF_TOK_KW_ATTRIBUTE))
                 {
@@ -37271,7 +37271,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         {
             const WfBind* const binds = eng->binds;
             eng->defs_end = 0u;
-            eng->defs_refused = 0u;
             const bool body_pragmas = BUSTER_UNLIKELY(pragmas) && wf_pragma_in_braces_cold(tile, safe_limit);
             eng->tile->body_pragmas = body_pragmas;
             bool in_tile_lazy = is_eof && !eng->multi_tile && eng->inl_def_count == 0u &&
