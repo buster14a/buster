@@ -30,38 +30,30 @@
 // exit status is 1 if the arguments are invalid, a program can't be made, or a resolution fails or differs between the
 // paths.
 
-#include <tests/paths.h>
+#include <buster/base.h>
+#include <buster/string.h>
 #include <buster/isa.h>
-#include <stdint.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/daemon.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/tools/dev/benchmarks.h>
+#include <tests/linker/link_program.h>
+#include <tests/paths.h>
+#include <fcntl.h>
+#include <spawn.h>
 #include <stdbool.h>
-#include <string.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <assert.h>
-
-// OS-dependent includes
-#include <time.h>
-#include <spawn.h>
-#include <fcntl.h>
-#include <unistd.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-
-typedef struct String8 String8;
-struct String8
-{
-    char* pointer;
-    uint64_t length;
-};
-
-extern char** environ;
-
-#include <buster/base_unity.c>
-#include <buster/linker/link.c>
-#include <buster/linker/import.c>
-#include <buster/linker/runtime.c>
-#include <tests/linker/link_program.c>
-#include <buster/linker/resolve.c>
+#include <time.h>
+#include <unistd.h>
 
 #define BUSTER_FOREIGN_BENCHMARK_RUNS 21
 #define BUSTER_FOREIGN_BENCHMARK_LINKER_RUNS 11
@@ -71,6 +63,17 @@ extern char** environ;
 #define BUSTER_FOREIGN_BENCHMARK_PATH_BYTES 4096
 #define BUSTER_FOREIGN_BENCHMARK_ARGUMENTS 4096
 #define BUSTER_FOREIGN_BENCHMARK_ARENA_BYTES (1ull << 34)
+
+// The resolution asks the daemon for a file only in a link that the daemon runs.
+String8 daemon_cache_map(void* cache_ptr, const char* path, int* error, ForeignFileIdentity* identity, ForeignFileTimes* times)
+{
+    BUSTER_UNUSED(cache_ptr);
+    BUSTER_UNUSED(path);
+    BUSTER_UNUSED(error);
+    BUSTER_UNUSED(identity);
+    BUSTER_UNUSED(times);
+    return (String8){ 0 };
+}
 
 typedef struct ForeignBenchmarkProgram ForeignBenchmarkProgram;
 struct ForeignBenchmarkProgram

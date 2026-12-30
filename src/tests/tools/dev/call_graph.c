@@ -5,7 +5,7 @@
 //
 //   build/compiler test-call-graph
 //
-// main.c includes this file after call_graph.c and calls run_call_graph_tests for the command. Each case is the IR of
+// Each case is the IR of
 // one or more translation units and an allowlist, and call_graph_check's report must be exactly the expected one, with
 // the expected success:
 //   - shapes: no cycle among the call forms clang writes (a variadic callee's type, a struct return type, a quoted name,
@@ -1116,7 +1116,7 @@ static const CallGraphInput call_graph_test_pointers[] = {
 };
 
 // What doesn't split a unit's state: a constant of the same name in both units, a variable both units share (defined
-// in one, declared in the other, as main.c's units share lane.c's thread context), and the driver's table, which only an
+// in one, declared in the other, as lane.c's thread context is), and the driver's table, which only an
 // inline assembly template and a section's name spell, besides a quoted name that holds it.
 static const CallGraphInput call_graph_test_shared[] = {
     {

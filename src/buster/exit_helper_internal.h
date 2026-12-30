@@ -63,8 +63,8 @@ long lane_exit_syscall(long number, long first, long second, long third, long fo
 // of 4 KB a fault (the kernel's fault-around), and its exit unmaps each page again. On the 9700X that was 0.67 M of the
 // 3.86 M kernel cycles of a unit of musl's compiled by a process of its own, and 3.4% of its user cycles for the
 // instruction TLB's misses. Where the page cache holds a 2 MB range of the file as one huge page, and the link placed
-// the segment so that the range starts on a 2 MB boundary in memory as in the file (CMakeLists.txt's -z max-page-size,
-// cmake/BusterStartOrder.cmake), one fault maps all of it and the exit unmaps it at once.
+// the segment so that the range starts on a 2 MB boundary in memory as in the file (CMakeLists.txt's -z max-page-size),
+// one fault maps all of it and the exit unmaps it at once.
 //
 // The kernel makes such a page of a file's own accord only for a process that lives long enough for khugepaged to reach
 // it, which a compile doesn't, or when asked (MADV_COLLAPSE, Linux 6.1, of a kernel with CONFIG_READ_ONLY_THP_FOR_FS).
@@ -72,9 +72,9 @@ long lane_exit_syscall(long number, long first, long second, long third, long fo
 // cache, for every later process of the executable, until the kernel reclaims them or the file is written: an
 // executable's first run asks, and the later ones find them.
 //
-// - The probe, the caller's as it exits (lane_exit_probe): the start order's link script leaves the first 128 KB of the
+// - The probe, the caller's as it exits (lane_exit_probe): a link script can leave the first 128 KB of the
 //   code it places empty (buster_start_probe), two windows of the kernel's fault-around that no fault of the process's
-//   own maps. So a page of them is mapped only where a huge page maps the whole 2 MB range. The caller reads a byte of
+//   own maps. build/compiler's did until its units went (#6269), and no link has it since. So a page of them is mapped only where a huge page maps the whole 2 MB range. The caller reads a byte of
 //   the first window between two readings of the time-stamp counter (lane_exit_touch): a read that returns in fewer
 //   ticks than a page fault can (BUSTER_LANE_EXIT_FAULT_TICKS) found its page mapped, and that read is all that a
 //   process of an executable in huge pages adds: no system call, and the helper it would have had without this. A
@@ -165,7 +165,7 @@ struct LaneExitSegment
 #define BUSTER_LANE_EXIT_REFUSALS_BYTES 64
 #define BUSTER_LANE_EXIT_REFUSAL_SECONDS 60
 // A window of the kernel's fault-around (fault_around_bytes, 64 KB), the most a fault on a file's page maps: the size of
-// each of the probe's two, which cmake/BusterStartOrder.cmake leaves empty.
+// each of the probe's two, which the script below leaves empty.
 #define BUSTER_LANE_EXIT_WINDOW_BYTES UINT64_C(0x10000)
 // Ticks of the time-stamp counter that no page fault returns in. A fault on a file's page takes the kernel's entry, its
 // mapping of the page and its return: about 3,000 ticks on the 9700X for one page (test-lanes says). The counter ticks

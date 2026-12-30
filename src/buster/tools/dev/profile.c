@@ -1516,15 +1516,13 @@ bool profile_branch_misses(Arena* arena, ProfileReport* report, String8 brstack,
 // ---------------------------------------------------------------------------------------------------------------------
 // start-order
 
-// A function's copy in the executable, from readelf -sW's FUNC symbols: its address, size and name, and for a local one
-// of main.c's units the FILE symbol before it, its unit's source.
+// A function's copy in the executable, from readelf -sW's FUNC symbols: its address, size and name.
 typedef struct ProfileFunction ProfileFunction;
 struct ProfileFunction
 {
     uint64_t address;
     uint64_t size;
     String8 name;
-    String8 unit;
     bool hit;
     // The first sample file that ran it, when hit; how many of that file's traces ran it, and the last of them that did.
     uint32_t first;
@@ -1561,15 +1559,6 @@ static int profile_function_compare(const void* a, const void* b)
     return (x->address > y->address) - (x->address < y->address);
 }
 
-// Whether `file` is one of main.c's units, whose objects the link names by their source (build.md, "The start's code
-// order"): main.c and main_unit_*.c.
-static bool profile_start_unit(String8 file)
-{
-    const String8 suffix = profile_string(".c");
-    const bool source = file.length > suffix.length && memcmp(file.pointer + file.length - suffix.length, suffix.pointer, suffix.length) == 0;
-    return source && (profile_equal(file, profile_string("main.c")) || profile_starts_with(file, profile_string("main_unit_")));
-}
-
 // The field of `line` at *position, the blanks before it skipped, and *position past it.
 static String8 profile_field(String8 line, uint64_t* position)
 {
@@ -1595,9 +1584,8 @@ static bool profile_symbol_size(String8 text, uint64_t* size)
     return hexadecimal ? profile_hex(text, &position, size) && position == text.length : profile_decimal(text, size);
 }
 
-// The functions of `symbols` (readelf -sW of the executable), sorted by address, each local one of main.c's units with
-// its unit: an alias the parallel parts' split names (NAME.buster_split) is left out, as its function is there under its
-// own name. Null if the arena is full.
+// The functions of `symbols` (readelf -sW of the executable), sorted by address: an alias the parallel parts' split names (NAME.buster_split) is left out, as
+// its function is there under its own name. Null if the arena is full.
 static ProfileFunction* profile_functions_read(Arena* arena, String8 symbols, uint64_t* count)
 {
     uint64_t lines = 1;
@@ -1607,7 +1595,6 @@ static ProfileFunction* profile_functions_read(Arena* arena, String8 symbols, ui
     }
     ProfileFunction* functions = BUSTER_ARENA_PUSH_ARRAY(arena, ProfileFunction, lines);
     uint64_t found = 0;
-    String8 file = { 0 };
     uint64_t position = 0;
     const String8 alias = profile_string(".buster_split");
     while (functions != 0 && position < symbols.length)
@@ -1618,7 +1605,7 @@ static ProfileFunction* profile_functions_read(Arena* arena, String8 symbols, ui
         const String8 value = profile_field(line, &at);
         const String8 size_text = profile_field(line, &at);
         const String8 type = profile_field(line, &at);
-        const String8 bind = profile_field(line, &at);
+        profile_field(line, &at);
         profile_field(line, &at);
         const String8 index = profile_field(line, &at);
         const String8 name = profile_field(line, &at);
@@ -1628,18 +1615,12 @@ static ProfileFunction* profile_functions_read(Arena* arena, String8 symbols, ui
         const bool symbol = number.length > 1 && number.pointer[number.length - 1] == ':' && name.length != 0 && profile_hex(value, &value_at, &address) &&
                             value_at == value.length && profile_symbol_size(size_text, &size);
         const bool aliased = name.length > alias.length && memcmp(name.pointer + name.length - alias.length, alias.pointer, alias.length) == 0;
-        if (symbol && profile_equal(type, profile_string("FILE")))
+        if (symbol && profile_equal(type, profile_string("FUNC")) && !profile_equal(index, profile_string("UND")) && size != 0 && !aliased)
         {
-            file = name;
-        }
-        else if (symbol && profile_equal(type, profile_string("FUNC")) && !profile_equal(index, profile_string("UND")) && size != 0 && !aliased)
-        {
-            const bool unit = profile_equal(bind, profile_string("LOCAL")) && profile_start_unit(file);
             functions[found] = (ProfileFunction){
                 .address = address,
                 .size = size,
                 .name = name,
-                .unit = unit ? file : (String8){ 0 },
             };
             found += 1;
         }
@@ -1731,15 +1712,11 @@ static uint64_t profile_start_hits(ProfileFunction* functions, uint64_t count, S
 
 // start-order: the functions that `samples` ran (start-trace's addresses, or perf script -F ip,brstack of user
 // instructions; one text per command profiled, the smallest command first), by their copies in `symbols` (readelf -sW
-// of the same executable), one a line: `UNIT NAME` for a local function of one of main.c's units, which the link script
-// places by its unit's object and its section (-ffunction-sections' .text.NAME), so that one unit's copy of a static
-// helper moves and the others' don't; and `- NAME` for any other, a global function (whose name is the link's alone) or
-// the C library's, which the symbol ordering file places by name. One whose name a unit's local function has too, which
-// the name would move as well, is left out. They go by the first file that ran each: the smallest command's functions
+// of the same executable), one a line, `- NAME`, for the link's symbol ordering file. It moves every function of that name, so a name that two of them have stands
+// where the first one goes. They go by the first file that ran each: the smallest command's functions
 // are together, in the fewest of the 64 KB windows the kernel's fault-around maps, and each larger command's add to
 // them (#1444, build.md's "The start's code order"). A file's functions go in address order; those of a file of
-// several traces (musl's units, a process each) by how many of its traces ran each, most first, so that what every
-// unit runs is together and what few run comes last (#2873).
+// several traces by how many of its traces ran each, most first, so that what every one of them runs is together and what few run comes last (#2873).
 bool profile_start_order(Arena* arena, ProfileReport* report, String8 symbols, const String8* samples, uint32_t sample_count)
 {
     uint64_t count = 0;
@@ -1752,54 +1729,35 @@ bool profile_start_order(Arena* arena, ProfileReport* report, String8 symbols, c
     {
         addresses += profile_start_hits(functions, count, samples[s], s, &outside);
     }
-    // A function placed by name whose name a unit's local function has too is left out, as its name would move both:
-    // each run one is looked for among all the functions, which a refresh does once.
-    uint64_t unit_functions = 0;
-    uint64_t other_functions = 0;
-    uint64_t unit_bytes = 0;
-    uint64_t other_bytes = 0;
-    uint64_t shared = 0;
+    uint64_t placed = 0;
+    uint64_t bytes = 0;
     for (uint64_t f = 0; valid && f < count; f += 1)
     {
-        const ProfileFunction* function = &functions[f];
-        bool named = false;
-        for (uint64_t g = 0; function->hit && function->unit.length == 0 && !named && g < count; g += 1)
-        {
-            named = functions[g].unit.length != 0 && profile_equal(functions[g].name, function->name);
-        }
-        unit_functions += function->hit && function->unit.length != 0;
-        unit_bytes += function->hit && function->unit.length != 0 ? function->size : 0;
-        other_functions += function->hit && function->unit.length == 0 && !named;
-        other_bytes += function->hit && function->unit.length == 0 && !named ? function->size : 0;
-        shared += function->hit && named;
-        functions[f].hit = function->hit && !named;
+        places[placed] = (ProfileStartPlace){
+            .first = functions[f].first,
+            .traces = functions[f].traces,
+            .function = f,
+        };
+        placed += functions[f].hit;
+        bytes += functions[f].hit ? functions[f].size : 0;
     }
     if (valid)
     {
-        profile_print(report, "# start-order: %llu addresses, %llu of them in no function; %llu local functions of main.c's units (%llu KB) and %llu by name (%llu KB)",
-                      (unsigned long long)addresses, (unsigned long long)outside, (unsigned long long)unit_functions, (unsigned long long)(unit_bytes >> 10),
-                      (unsigned long long)other_functions, (unsigned long long)(other_bytes >> 10));
-        if (shared != 0)
-        {
-            profile_print(report, ", %llu left out that share a unit's function's name", (unsigned long long)shared);
-        }
-        profile_print(report, "\n");
-        uint64_t placed = 0;
-        for (uint64_t f = 0; f < count; f += 1)
-        {
-            places[placed] = (ProfileStartPlace){
-                .first = functions[f].first,
-                .traces = functions[f].traces,
-                .function = f,
-            };
-            placed += functions[f].hit;
-        }
+        profile_print(report, "# start-order: %llu addresses, %llu of them in no function; %llu functions (%llu KB)\n", (unsigned long long)addresses, (unsigned long long)outside,
+                      (unsigned long long)placed, (unsigned long long)(bytes >> 10));
         qsort(places, placed, sizeof(ProfileStartPlace), profile_start_place_compare);
         for (uint64_t p = 0; p < placed; p += 1)
         {
-            const ProfileFunction* function = &functions[places[p].function];
-            const String8 unit = function->unit.length != 0 ? function->unit : profile_string("-");
-            profile_print(report, "%.*s %.*s\n", (int)unit.length, unit.pointer, (int)function->name.length, function->name.pointer);
+            const String8 name = functions[places[p].function].name;
+            bool listed = false;
+            for (uint64_t q = 0; !listed && q < p; q += 1)
+            {
+                listed = profile_equal(functions[places[q].function].name, name);
+            }
+            if (!listed)
+            {
+                profile_print(report, "- %.*s\n", (int)name.length, name.pointer);
+            }
         }
     }
     else
