@@ -43,7 +43,7 @@ One rule has several copies today:
 | What the specifiers mean | the phrase reader's table (`wf_fs_read_phrase`) and a second loop |
 | Whether two types match | `==` on type words, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold` |
 | The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, the typer elsewhere until C4, and buster-opt's |
-| An integer constant's value | `wf_eval_const_expr_named_cold`, the reader of `lower_constant.c`, `wf_opt_eval_const_leaf` |
+| An integer constant's value | `wf_eval_const_expr_named_cold` and the reader of `lower_constant.c`. `wf_opt_eval_const_leaf`, until O1 |
 | A static initializer's value | until C2: `wf_ac_*` for addresses, `wf_float_init_*` for floating values, the integer evaluator for the rest |
 | Where an initializer's values go | until C5 four walks: static objects, automatic objects, element counts, buster-opt; since then `wf_init_next` and buster-opt's |
 
@@ -1203,8 +1203,8 @@ column adds holds.
 | **C3** | The context table, and the proofs that typing asks for | the callers' own rules; `wf_eval_const_expr_named_cold` stays as the fast path | #5564's constants group; #6123 at `-O0`; the rest of #6155; #6158; #6161; #6162; #6195; #5573's arguments | **built.** `(void *)(2 - 2)` is right through the old typer |
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold`'s own reader of operators, with its frames | #6159, #6967 | **built.** 100,000 random operands have clang's types, and what isn't evaluated has the messages of evaluated code |
 | **C5** | One initializer walk at `-O0`, as deep as braces and types go | the static, automatic and counting walks | #5607's braces at `-O0`; #6890; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | **built.** Their tests and `wf_gen`'s initializers are right |
-| **O1** | [buster-opt's types](#buster-opts-types) on the shared table | `WfOptType`'s table, the capture's readers, B1's, and their five dimension loops; the alias classes | #6078; what is left of #6229 | **built,** but for the quick reader from `-O2` on. The IR is unchanged or [explained](#what-changes-in-the-objects) |
-| **O2** | buster-opt's constants and initializer walk | `wf_opt_eval_const_leaf`; B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
+| **O1** | [buster-opt's types](#buster-opts-types) on the shared table | `WfOptType`'s table, the capture's readers, B1's, and their five dimension loops, `wf_opt_eval_const_leaf`; the alias classes | #6078; what is left of #6229 | **built,** but for the quick reader from `-O2` on. The IR is unchanged or [explained](#what-changes-in-the-objects) |
+| **O2** | buster-opt's constants and initializer walk | B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
 
 **Order.** T1 to T5, C1 to C5 and O1 are built. O2 is last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
 slice keeps, not into a new copy.
