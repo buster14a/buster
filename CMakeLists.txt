@@ -276,12 +276,11 @@ if(buster_fuzz)
     list(APPEND objects "${fuzz_object}")
 endif()
 # A tree leaves the benchmarks out of its executables, and stand-ins say which builds have their commands (build_step absent): a sanitizer tree's in every
-# configuration (#2639), and a BUSTER_OMIT_BENCHMARKS=1 tree's (#4617), else Develop's alone. The benchmarks never had _GNU_SOURCE, which gives them other
-# functions of the C library.
+# configuration (#2639), and a BUSTER_OMIT_BENCHMARKS=1 tree's (#4617), else Develop's alone.
 set(benchmark_objects "")
 if(buster_sanitizer STREQUAL "none" AND NOT buster_omit_benchmarks AND NOT buster_fuzz)
     foreach(program IN LISTS BUSTER_BENCHMARK_PROGRAMS)
-        buster_object(object ${program} WHOLE FLAGS -U_GNU_SOURCE)
+        buster_object(object ${program} WHOLE)
         list(APPEND benchmark_objects "${object}")
     endforeach()
 endif()
@@ -558,7 +557,7 @@ foreach(source IN LISTS BUSTER_COMPILER_SOURCES linker_sources BUSTER_COMPILER_T
         list(APPEND captures "${CMAKE_BINARY_DIR}/Develop/objects/${name}")
     else()
         string(APPEND call_graph_units "${name}\n")
-        buster_capture("${source}" "${call_graph}/${name}")
+        buster_capture("${source}" "${call_graph}/${name}" ${BUSTER_FILE_FLAGS})
     endif()
 endforeach()
 file(CONFIGURE OUTPUT "${call_graph}/units.txt" CONTENT "${call_graph_units}" @ONLY)

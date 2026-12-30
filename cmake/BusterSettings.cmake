@@ -410,7 +410,7 @@ function(buster_settings_tools clang)
         set(ssp BUSTER_PREDEFINES_SSP_OFF)
     endif()
     set(flags ${buster_sysroot_flags} ${buster_host_flags} -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Werror -Wmissing-prototypes -fno-stack-protector
-        -D_GNU_SOURCE -DBUSTER_HOST_SSP_DEFAULT=${ssp})
+        -DBUSTER_HOST_SSP_DEFAULT=${ssp})
 
     # The target-query defaults follow the Clang driver used to build this compiler. Keep the triple as a single
     # argument and reject text that cannot be a triple.
@@ -520,6 +520,10 @@ function(buster_settings_tools clang)
     set(buster_link_mode ${link_mode} PARENT_SCOPE)
     set(buster_fuzz_libraries ${fuzz_libraries} PARENT_SCOPE)
 endfunction()
+
+# What a file of build/compiler and buster-ld that isn't a whole program has besides the flags. The benchmarks are whole programs' files without it, since they never
+# had it and it gives them other functions of the C library.
+set(BUSTER_FILE_FLAGS -D_GNU_SOURCE)
 
 # The Debug configuration's debug information and optimization, in place of the Release configuration's. Debug keeps
 # every other flag, so it has the same language and aliasing contracts (-fwrapv, -funsigned-char,

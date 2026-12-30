@@ -991,6 +991,17 @@ static bool modules_holds(CXType type, CXType record)
     return holds;
 }
 
+// Whether a declaration is `typedef struct X X;` for the structure NAMED: the name, for a pointer to it.
+static bool modules_declares_name(CXCursor declaration, CXCursor named)
+{
+    char* const alias = modules_string(clang_getCursorSpelling(declaration));
+    char* const tag = modules_string(clang_getCursorSpelling(named));
+    const bool same = clang_getCursorKind(declaration) == CXCursor_TypedefDecl && strcmp(alias, tag) == 0;
+    free(alias);
+    free(tag);
+    return same && clang_getCanonicalType(clang_getTypedefDeclUnderlyingType(declaration)).kind == CXType_Record;
+}
+
 // Whether a declaration or a cast names a structure only behind a pointer. C needs its name alone for that, which any file can
 // declare for itself, and nobody can do anything with such a pointer but hand it on.
 static bool modules_points(CXCursor declaration, CXCursor named)
@@ -1003,7 +1014,7 @@ static bool modules_points(CXCursor declaration, CXCursor named)
     {
         type = clang_getArrayElementType(type);
     }
-    return declares && record.kind == CXType_Record && type.kind == CXType_Pointer && !modules_holds(type, record);
+    return (declares && record.kind == CXType_Record && type.kind == CXType_Pointer && !modules_holds(type, record)) || modules_declares_name(declaration, named);
 }
 
 // The instruction that enters the kernel, where a table's line `past` or a message names it.
@@ -3665,7 +3676,7 @@ static const ModulesCase modules_cases[] = {
     // Names of each kind through a header that the file includes anyway: `first` may use those of `base`, not of `second`.
     { "a type, allowed", { BUSTER_MODULES_FIRST("(int)sizeof(Base*)") }, 0u, NULL },
     { "a type", { BUSTER_MODULES_FIRST("(int)sizeof(Second*)") }, 1u, "first uses the type Second of second" },
-    { "a type whose name stands before it, in an allowed module", { { "state.h", "typedef struct State State;\n", "typedef struct State State;\ntypedef struct Second Second;\n" }, { "second.h", "typedef struct Second Second;\n", "" }, BUSTER_MODULES_FIRST("(int)sizeof(Second*)") }, 2u, "first uses the type Second of second" },
+    { "a type whose name stands before it, in an allowed module", { { "state.h", "typedef struct State State;\n", "typedef struct State State;\ntypedef struct Second Second;\n" }, { "second.h", "typedef struct Second Second;\n", "" }, BUSTER_MODULES_FIRST("(int)sizeof(Second*)") }, 1u, "first uses the type Second of second" },
     { "a type by its tag", { BUSTER_MODULES_FIRST("(int)sizeof(struct Second)") }, 1u, "first uses the type Second of second" },
     { "an enumerator, allowed", { BUSTER_MODULES_FIRST("BASE_TWO") }, 0u, NULL },
     { "an enumerator", { BUSTER_MODULES_FIRST("SECOND_ONE") }, 1u, "first uses the enumerator SECOND_ONE of second" },
@@ -3697,6 +3708,8 @@ static const ModulesCase modules_cases[] = {
     { "the same, but nobody expands it there", { { "base.h", BUSTER_MODULES_BASE_END, BUSTER_MODULES_BASE_LIST BUSTER_MODULES_BASE_END }, { "second.h", "#define SECOND_MACRO 3\n", "#define SECOND_MACRO 3\n#define BASE_ROW(x) +(x)\n" } }, 0u, NULL },
     // A structure behind a pointer, whose name any file can declare for itself.
     { "a pointer to a structure", { { "first.c", "// top\n", "static Second* first_keeps;\n" } }, 0u, NULL },
+    { "such a name, declared", { { "first.c", "// top\n", "typedef struct Second Second;\n" } }, 0u, NULL },
+    { "another name for the structure", { { "first.c", "// top\n", "typedef struct Second FirstSecond;\n" } }, 1u, "first uses the type Second of second" },
     { "an array of such pointers", { { "first.c", "// top\n", "static const Second* const* first_keeps[2];\n" } }, 0u, NULL },
     { "a pointer to an array of it", { { "first.c", "// top\n", "static Second (*first_rows)[2];\n" } }, 1u, "first uses the type Second of second" },
     { "a function's result that leads to such an array", { { "first.c", "// top\n", "static const Second (*(*first_rows)(void))[2][3];\n" } }, 1u, "first uses the type Second of second" },

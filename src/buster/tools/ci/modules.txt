@@ -30,7 +30,7 @@ flags zen5 -std=gnu17 -Isrc -O3 -fno-strict-aliasing -march=x86-64-v4 -maes -mgf
 program buster-cc         src/buster/app/cc.c              @zen5
 program buster-opt        src/buster/app/opt.c          @zen5
 program buster-cxx        src/buster/app/cxx.c             @zen5
-program buster-ld            src/buster/app/ld.c      @zen5 -fwrapv -funsigned-char
+program buster-ld            src/buster/unity/buster-ld.c @zen5 -fwrapv -funsigned-char
 program buster-ldc           src/buster/app/ldc.c -Isrc -Os -ffreestanding
 program buster-wf            src/tests/compiler/driver.c          @zen5
 # These have the modules that no shipped program has.
@@ -40,13 +40,12 @@ program wf_opt_b2_test       src/tests/compiler/opt/b2.c     @zen5
 program wf_opt_enc_test      src/tests/compiler/opt/x86_64/enc.c    @zen5
 
 switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
-switch BUSTER_LINKER_ENTRY BUSTER_LD_DAEMON BUSTER_FOREIGN_ARENA_BYTES
 switch _GNU_SOURCE
 
 alone linker -fwrapv -funsigned-char -fno-strict-aliasing
 alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
 
-outside src/buster/base_unity.c
+outside src/buster/unity/buster-ld.c
 outside src/buster/app/cc_start.c
 outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/type_work.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
@@ -59,6 +58,7 @@ outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler
 
 # ---------------------------------------------------------------------------------------------------------------------
 area base
+module system      src/buster/system.h
 module base        src/buster/base.h
 module string      src/buster/string.h src/buster/string.c
 module sha256      src/buster/sha256.h src/buster/sha256.c
@@ -67,8 +67,8 @@ module isa         src/buster/isa.h
 module cpu         src/buster/cpu.h src/buster/cpu.c
 module os          src/buster/os.h src/buster/os.c src/buster/os_calls.c
 module file        src/buster/file.h src/buster/file.c
-module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/arena_state.c src/buster/arena.c
-module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane_state.c src/buster/lane.c
+module arena       src/buster/arena.h src/buster/arena_internal.h src/buster/arena.c
+module lane        src/buster/lane.h src/buster/lane_internal.h src/buster/lane.c
 module exit_helper src/buster/exit_helper.h src/buster/exit_helper_internal.h src/buster/exit_helper.c
 
 # isa.h refuses a CPU without AVX-512, and has a test of its own, wf_host_isa_test (src/tests/isa.c).
@@ -85,35 +85,29 @@ test exit_helper src/tests/exit_helper.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 area linker
-module inflate     src/buster/linker/inflate.h src/buster/linker/inflate.c
-module zstd        src/buster/linker/zstd.c
-module link        src/buster/linker/link.c src/buster/linker/link_x86.h
-module import      src/buster/linker/import.c
-module runtime     src/buster/linker/runtime.c src/buster/linker/runtime_paths.h
-module script      src/buster/linker/script.c
-module response    src/buster/linker/response.c
-module write       src/buster/linker/write.c src/buster/linker/write_impl.c
-module options     src/buster/linker/options.c
-module order       src/buster/linker/order.c
-module resolve     src/buster/linker/resolve.c
-module unwind      src/buster/linker/unwind.c
-module converted
-module debug       src/buster/linker/debug.c src/buster/linker/debug_strings.c
-module convert     src/buster/linker/convert.c src/buster/linker/convert_lanes.c src/buster/linker/convert_unwind.c
-module literals    src/buster/linker/literals.c src/buster/linker/literals_constants.c
-module gc          src/buster/linker/gc.c src/buster/linker/gc_link.c
-module icf         src/buster/linker/icf.c
-module place       src/buster/linker/place.c
-module relink      src/buster/linker/relink.c
-module driver      src/buster/linker/driver.c
+module inflate     src/buster/linker/inflate.h src/buster/linker/inflate_internal.h src/buster/linker/inflate.c
+module zstd        src/buster/linker/zstd.h src/buster/linker/zstd.c
+module link        src/buster/linker/link.h src/buster/linker/link_internal.h src/buster/linker/link_x86.h src/buster/linker/link.c
+module import      src/buster/linker/import.h src/buster/linker/import_internal.h src/buster/linker/import.c
+module runtime     src/buster/linker/runtime.h src/buster/linker/runtime_internal.h src/buster/linker/runtime_paths.h src/buster/linker/runtime.c
+module script      src/buster/linker/script.h src/buster/linker/script.c
+module response    src/buster/linker/response.h src/buster/linker/response.c
+module write       src/buster/linker/write.h src/buster/linker/write_internal.h src/buster/linker/write.c src/buster/linker/write_impl.c
+module options     src/buster/linker/options.h src/buster/linker/options.c
+module order       src/buster/linker/order.h src/buster/linker/order.c
+module resolve     src/buster/linker/resolve.h src/buster/linker/resolve_internal.h src/buster/linker/resolve.c
+module unwind      src/buster/linker/unwind.h src/buster/linker/unwind.c
+module converted   src/buster/linker/converted.h
+module debug       src/buster/linker/debug.h src/buster/linker/debug_internal.h src/buster/linker/debug.c src/buster/linker/debug_strings.c
+module convert     src/buster/linker/convert.h src/buster/linker/convert_internal.h src/buster/linker/convert.c src/buster/linker/convert_lanes.c src/buster/linker/convert_unwind.c
+module literals    src/buster/linker/literals.h src/buster/linker/literals_internal.h src/buster/linker/literals.c src/buster/linker/literals_constants.c
+module gc          src/buster/linker/gc.h src/buster/linker/gc_internal.h src/buster/linker/gc.c src/buster/linker/gc_link.c
+module icf         src/buster/linker/icf.h src/buster/linker/icf_internal.h src/buster/linker/icf.c
+module place       src/buster/linker/place.h src/buster/linker/place.c
+module relink      src/buster/linker/relink.h src/buster/linker/relink_internal.h src/buster/linker/relink.c
+module driver      src/buster/linker/driver.h src/buster/linker/driver_internal.h src/buster/linker/driver.c
 module wire        src/buster/linker/wire.h
-module daemon      src/buster/linker/daemon.c src/buster/linker/daemon_merged.c
-
-moves resolve      src/buster/linker/order.c foreign_name_order
-moves resolve      src/buster/linker/driver.c foreign_driver_map_object
-moves icf          src/buster/linker/gc_link.c foreign_gc_link_compact foreign_gc_link
-moves converted    src/buster/linker/convert.c ForeignLink ForeignLinkError ForeignLinkResult ForeignLinkPhase ForeignLinkBounds ForeignLinkBound ForeignVersionNode
-moves converted    src/buster/linker/convert_unwind.c ForeignLinkUnwind
+module daemon      src/buster/linker/daemon.h src/buster/linker/daemon_internal.h src/buster/linker/daemon.c src/buster/linker/daemon_merged.c
 
 # ---------------------------------------------------------------------------------------------------------------------
 # What the engine and opt/state.h, which is read without it too, both need.

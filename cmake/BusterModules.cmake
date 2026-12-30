@@ -50,7 +50,7 @@ function(buster_precompile)
         buster_configuration_flags(options ${test})
         set(pch "${CMAKE_BINARY_DIR}/$<CONFIG>/system-${kind}.pch")
         add_custom_command(OUTPUT "${pch}"
-            COMMAND "${CMAKE_C_COMPILER}" "${options}" ${flags} ${buster_defines} -x c-header "${CMAKE_SOURCE_DIR}/src/buster/system.h" -o "${pch}" -MD -MF "${pch}.d" -MT "${pch}"
+            COMMAND "${CMAKE_C_COMPILER}" "${options}" ${flags} ${BUSTER_FILE_FLAGS} ${buster_defines} -x c-header "${CMAKE_SOURCE_DIR}/src/buster/system.h" -o "${pch}" -MD -MF "${pch}.d" -MT "${pch}"
             DEPENDS "${CMAKE_SOURCE_DIR}/src/buster/system.h"
             DEPFILE "${pch}.d"
             COMMENT "Precompiling the system's headers for the ${kind}"
@@ -74,11 +74,13 @@ function(buster_object output source)
         set(kind test)
     endif()
     buster_configuration_flags(options ${object_TEST})
-    set(compile_flags ${flags} ${buster_defines} ${object_FLAGS} "-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=")
+    set(file_flags ${BUSTER_FILE_FLAGS})
     set(steps ${buster_two_steps})
     if(object_WHOLE)
+        set(file_flags "")
         set(steps FALSE)
     endif()
+    set(compile_flags ${flags} ${file_flags} ${buster_defines} ${object_FLAGS} "-fmacro-prefix-map=${CMAKE_SOURCE_DIR}/=")
     # In Develop a file with two steps has other commands than in the other configurations, and so another name.
     set(object "${CMAKE_BINARY_DIR}/$<CONFIG>/objects/${name}.c.o")
     set(headers "")
@@ -140,7 +142,7 @@ endfunction()
 # headers, which the first build makes, and without tuning, which an older clangd may not know.
 function(buster_editor_database)
     set(arguments "\"${CMAKE_C_COMPILER}\"")
-    foreach(flag IN LISTS flags buster_defines)
+    foreach(flag IN LISTS flags BUSTER_FILE_FLAGS buster_defines)
         string(REPLACE "\\" "\\\\" flag "${flag}")
         string(REPLACE "\"" "\\\"" flag "${flag}")
         if(NOT flag MATCHES "^-mtune=")
