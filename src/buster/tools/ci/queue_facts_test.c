@@ -222,7 +222,7 @@ static QftComparison qft_compare(const char* kind, const char* base, const char*
         times_take_tools(&settings, results);
         for (uint32_t scenario = 0; good && scenario < BUSTER_TIMES_SCENARIOS; scenario += 1)
         {
-            good = times_test_samples(results, &settings, scenario, 0u, 5u, (TimesTest){ .head = speed == QFT_OVER && scenario == 4u ? 3.0 : 0.25 });
+            good = times_test_samples(results, &settings, scenario, 0u, 5u, (TimesTest){ .head = speed == QFT_OVER && qp_is(times_scenarios[scenario].name, "import") ? 3.0 : 0.25 });
         }
     }
     else
@@ -421,6 +421,34 @@ static char* qft_errors(void)
     return output;
 }
 
+// What `changed` says of the commit that is checked out, against BASE.
+static char* qft_changed(const char* base)
+{
+    int status = 0;
+    char* rest = qft_run(qp_text("changed %s HEAD", base), &status);
+    char* got = qp_text("%s", status != 0 ? qp_text("exit %d", status) : "");
+    while (status == 0 && rest != NULL && rest[0] != 0)
+    {
+        char* const line = strsep(&rest, "\n");
+        char* save = NULL;
+        const char* const kind = strtok_r(line, "\t", &save);
+        const char* const first = strtok_r(NULL, "\t", &save);
+        const char* const second = strtok_r(NULL, "\t", &save);
+        got = qp_is(kind, "changed") ? qp_text("%s %s;", first, second) : qp_text("%s%s%s %s", got, qf_ends(got, ";") ? " " : "; ", first, second);
+    }
+    return got;
+}
+
+// Main as it was when two changes started, and as it is when they come in: it has got one name and lost another. Each of the changes says in a list in force where one
+// of the two goes, and the list's rule looks at the names that the base has (moves.h).
+static void qft_moving(const char* main)
+{
+    (void)qft_shell("git checkout -q --detach %s && echo 'file src/buster/linker/link.c' > src/buster/tools/ci/restructure.moving.names && echo 'int early_name;' >> src/buster/base.h && git add -A && git commit -qm before && "
+                    "git tag -f before && sed -i /early_name/d src/buster/base.h && echo 'int late_name;' >> src/buster/base.h && git commit -qam after && git tag -f after && "
+                    "for name in early late; do git checkout -q --detach before && echo \"to src/buster/linker/link.c ${name}_name\" >> src/buster/tools/ci/restructure.moving.names && git commit -qam $name && git tag -f $name; done",
+                    main);
+}
+
 static void qft_changes(void)
 {
     static const char both[] = "buster-cxx full; runtime full";
@@ -458,26 +486,33 @@ static void qft_changes(void)
         { "one driver's flags", "sed -i 's/buster-opt compile -O3/buster-opt compile -O2/' src/buster/app/drivers.flags", "buster-opt builds; buster-opt full; runtime full; builds full" },
         { "C++'s flags", "sed -i 's/buster-cxx compile -O3/buster-cxx compile -O2/' src/buster/app/drivers.flags", "buster-cxx builds; buster-cxx full; builds full" },
         { "the map of the moves", "echo y >> src/buster/tools/ci/restructure.map", "- builds; builds full" },
+        { "a list of names in force", "echo 'file a' > src/buster/tools/ci/restructure.names", "- builds; builds full" },
+        { "one that isn't in force", "printf 'staged\\nfile a\\n' > src/buster/tools/ci/restructure.names", "- -;" },
+        { "one whose name a shell reads", "echo staged > 'src/buster/tools/ci/restructure.$(touch ran).names'", "- builds; builds full" },
         { "an include that only the preprocessor knows", "echo '#include NAME' >> src/buster/compiler/lower.c", "exit 3" },
         { "a program that has another place", "git mv src/buster/app/opt.c src/buster/app/optimizer.c", "exit 3" },
     };
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(cases); i += 1)
     {
         (void)qft_shell("git checkout -q --detach origin/main && { %s; } && git add -A && git commit -qm change", cases[i].edit);
-        int status = 0;
-        char* rest = qft_run("changed origin/main HEAD", &status);
-        char* got = qp_text("%s", status != 0 ? qp_text("exit %d", status) : "");
-        while (status == 0 && rest != NULL && rest[0] != 0)
-        {
-            char* const line = strsep(&rest, "\n");
-            char* save = NULL;
-            const char* const kind = strtok_r(line, "\t", &save);
-            const char* const first = strtok_r(NULL, "\t", &save);
-            const char* const second = strtok_r(NULL, "\t", &save);
-            got = qp_is(kind, "changed") ? qp_text("%s %s;", first, second) : qp_text("%s%s%s %s", got, qf_ends(got, ";") ? " " : "; ", first, second);
-        }
-        qft_same(cases[i].what, got, cases[i].wanted);
+        qft_same(cases[i].what, qft_changed("origin/main"), cases[i].wanted);
     }
+    // What counts is main as it is, and what merging gives.
+    qft_moving("origin/main");
+    static const char* const moving[][4] = {
+        { "a place for a name that main has got", "late", "after", "- builds; builds full" },
+        { "for a name that main has lost", "early", "after", "- -;" },
+        { "for a new name, as main was", "late", "before", "- -;" },
+        { "for a name that main had", "early", "before", "- builds; builds full" },
+    };
+    for (uint32_t i = 0; i < BUSTER_QP_COUNT(moving); i += 1)
+    {
+        (void)qft_shell("git checkout -q --detach %s", moving[i][1]);
+        qft_same(moving[i][0], qft_changed(moving[i][2]), moving[i][3]);
+    }
+    (void)qft_shell("git checkout -q --detach late");
+    qft_same("one that has a conflict", qft_changed("early"), "- -;");
+    qft_check(strstr(qft_errors(), "so nobody can say yet whether this needs a receipt") != NULL, "that it's open is said", qft_errors());
     (void)qft_shell("git checkout -q main");
 }
 
@@ -685,6 +720,19 @@ static void qft_say(const char* lines)
     (void)chmod(path, 0600);
 }
 
+// What GitHub says of the pull request 10 + I with this head.
+static void qft_known(uint32_t i, const char* head)
+{
+    const uint32_t number = 10u + i;
+    const uint32_t run = 100u + i;
+    qft_checks_of(head, "Integration%20qualification", 1, qft_one_check("Integration qualification", head, 1000u + i, run, 1, "success", "15368"));
+    qft_checks_of(head, "Measurement%20storage%20policy", 1, qft_one_check("Measurement storage policy", head, 2000u + i, run, 1, "success", "15368"));
+    qft_run_of(run, ".github/workflows/9700x.yml", "pull_request");
+    qft_list(qp_text("issues/%u/comments", number), qft_comment(3000u + i, qp_text("**REVIEW CLEAR** — `%s`" BUSTER_QFT_DOT, head), BUSTER_QFT_NOW, BUSTER_QFT_NOW, "MEMBER"));
+    qft_list(qp_text("pulls/%u/reviews", number), "");
+    qft_list(qp_text("issues/%u/events", number), i == 4u ? qft_event(41, "added_to_merge_queue", "somebody", "2026-12-29T10:30:00Z") : "");
+}
+
 // Everything as it is before a case changes some of it.
 static void qft_world(void)
 {
@@ -692,14 +740,7 @@ static void qft_world(void)
     qft_pulls(qft_bodies);
     for (uint32_t i = 0; i < BUSTER_QFT_PULLS; i += 1)
     {
-        const uint32_t number = 10u + i;
-        const uint32_t run = 100u + i;
-        qft_checks_of(qft_heads[i], "Integration%20qualification", 1, qft_one_check("Integration qualification", qft_heads[i], 1000u + i, run, 1, "success", "15368"));
-        qft_checks_of(qft_heads[i], "Measurement%20storage%20policy", 1, qft_one_check("Measurement storage policy", qft_heads[i], 2000u + i, run, 1, "success", "15368"));
-        qft_run_of(run, ".github/workflows/9700x.yml", "pull_request");
-        qft_list(qp_text("issues/%u/comments", number), qft_comment(3000u + i, qp_text("**REVIEW CLEAR** — `%s`" BUSTER_QFT_DOT, qft_heads[i]), BUSTER_QFT_NOW, BUSTER_QFT_NOW, "MEMBER"));
-        qft_list(qp_text("pulls/%u/reviews", number), "");
-        qft_list(qp_text("issues/%u/events", number), i == 4u ? qft_event(41, "added_to_merge_queue", "somebody", "2026-12-29T10:30:00Z") : "");
+        qft_known(i, qft_heads[i]);
     }
     qft_queue_runs(qp_text("head_sha=%s", qft_candidate), qp_text("{\"id\": 900, \"run_attempt\": 1, \"status\": \"in_progress\", \"conclusion\": null, \"head_sha\": \"%s\"}", qft_candidate), 1);
 }
@@ -745,7 +786,7 @@ static void qft_collected(void)
     char* const facts = qft_collect("all of it", "", 0);
     qft_same("the repository is as it was", qft_shell("git ls-remote origin | sha256sum"), before);
     qft_has_line("a guide", facts, qp_text("pr\t10\t%s\t%s\tmain\topen\t-\tclaude:session_ten\t0", guide, qft_shell("git merge-base origin/main %s", guide)));
-    qft_has_line("a draft", facts, qp_text("pr\t13\t%s\t%s\tmain\tdraft\t-\tthirteen\t0", qft_heads[3], qft_shell("git merge-base origin/main %s", qft_heads[3])));
+    qft_has_line("a draft", facts, qp_text("pr\t13\t%s\t%s\tmain\tdraft\tunknown\tthirteen\t0", qft_heads[3], qft_shell("git merge-base origin/main %s", qft_heads[3])));
     qft_has_line("its check", facts, qp_text("check\t10\t%s\tIntegration qualification\t.github/workflows/9700x.yml\t15368\tsuccess\t2026-12-29T09:20:00Z\t100.1\t1000\t%s\t%s", guide, qft_main, guide));
     qft_has_line("its other check", facts, qp_text("check\t10\t%s\tMeasurement storage policy\t.github/workflows/9700x.yml\t15368\tsuccess\t2026-12-29T09:20:00Z\t100.1\t2000\t%s\t%s", guide, qft_main, guide));
     qft_has_line("its verdict", facts, qp_text("review\t10\t%s\tCLEAR\t" BUSTER_QFT_NOW "\tOpenAI-Dot\tcomment-3000", guide));
@@ -1057,6 +1098,29 @@ static void qft_queue_cases(void)
     }
 }
 
+// Main has moved since two of them started. The queue compares what merging gives with main as it is, so the plan has to say the same of them.
+static void qft_moving_cases(void)
+{
+    qft_world();
+    qft_moving(qft_main);
+    (void)qft_shell("git push -qf origin after:refs/heads/main late:refs/pull/15/head early:refs/pull/16/head");
+    char* const heads[] = { qft_shell("git rev-parse late"), qft_shell("git rev-parse early") };
+    char* const before = qft_shell("git rev-parse before");
+    char* list = qft_pull(0, qft_bodies[0], false);
+    for (uint32_t i = 0; i < 2u; i += 1)
+    {
+        qft_known(5u + i, heads[i]);
+        list = qp_text("%s, {\"number\": %u, \"draft\": false, \"body\": \"\", \"head\": {\"sha\": \"%s\"}, \"base\": {\"ref\": \"main\", \"repo\": {\"full_name\": \"buster14a/buster\"}}}", list, 15u + i, heads[i]);
+    }
+    qft_list("pulls?state=open", qp_text("%s%s", list, qft_pull(4, qft_bodies[4], false)));
+    char* const facts = qft_collect("main has moved since two started", "", 0);
+    qft_has_line("a place for a name that main has got", facts, qp_text("pr\t15\t%s\t%s\tmain\topen\tmap\tunnamed-author-of-15\t0", heads[0], before));
+    qft_has_line("one for a name that main has lost", facts, qp_text("pr\t16\t%s\t%s\tmain\topen\t-\tunnamed-author-of-16\t0", heads[1], before));
+    qft_has_line("both merge", facts, qp_text("merge\t15\t%s\t%s\tclean", heads[0], qft_shell("git rev-parse after")));
+    qft_check(strstr(facts, qp_text("\nmeasure\t15\t%s\tbuilds\tfull\t", heads[0])) != NULL && strstr(facts, qp_text("\nmeasure\t16\t%s\tbuilds\t", heads[1])) == NULL, "only the first one's builds are timed", facts);
+    (void)qft_shell("git push -qf origin %s:refs/heads/main", qft_main);
+}
+
 // What the manager says itself, and what the owner has directed.
 static void qft_said(void)
 {
@@ -1291,6 +1355,7 @@ static int qft_self_test(const char* root)
     qft_links = true;
     qft_collected();
     qft_links = false;
+    qft_moving_cases();
     qft_said();
     qft_verdict_cases();
     qft_check_cases();

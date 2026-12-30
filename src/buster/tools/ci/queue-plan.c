@@ -100,7 +100,7 @@ struct QpShape
 
 static const QpShape qp_facts[QP_FACTS] = {
     [QP_OBSERVED] = { "observed", { "1", "time", BUSTER_QP_REPOSITORY, "@sha", "complete|partial" } }, // main
-    [QP_PR] = { "pr", { "number", "@sha", "@sha", "text", "open|draft|closed", "map|-", "text", "count" } }, // head, merge base, target, state, whether it changes restructure.map, author, how often it left the queue
+    [QP_PR] = { "pr", { "number", "@sha", "@sha", "text", "open|draft|closed", "map|-|unknown", "text", "count" } }, // head, merge base, target, state, whether merging it into main needs a receipt (moves.h) or nobody can say as it has a conflict, author, how often it left the queue
     [QP_CHECK] = { "check", { "number", "@sha", BUSTER_QP_CONTEXTS, "text", "number", BUSTER_QP_CONCLUSIONS, "time", "@run", "number", "@sha", "@sha" } }, // workflow, app, conclusion, end, run, check, and both parents of the merge that it tested
     [QP_REVIEW] = { "review", { "number", "@sha", "CLEAR|BLOCKED|INCOMPLETE", "time", "text", "text" } }, // reviewer, comment
     [QP_RESOLVED] = { "resolved", { "number", "text", "text", "time", "text" } }, // the BLOCKED comment, who has seen it resolved, when, where
@@ -214,6 +214,7 @@ struct QpPull
     unsigned long id;
     uint32_t exits;
     bool map;
+    bool unknown; // whether it needs a receipt
     bool queued;
     bool admitted;
     QpReason* reasons;
@@ -274,9 +275,9 @@ static const char* const qp_noisy[] = {
 #define BUSTER_QP_RELINKS "text-synth_o,text-buster_self,text-synthcpp_g,fde-synth_o,fde-buster_self,letter-synth_o,letter-buster_self,letter-synthcpp_g,shared-synth_o," \
                           "shared-buster_self,shared-synthcpp_g,constant-buster_self,grown-synth_o,grown-buster_self,grown-synthcpp_g"
 
-// The six builds of `wf_bench --build-times`, each by its wall time and its CPU time. The wall time of a clean build may stay open: its CPU time then decides.
+// The seven builds of `wf_bench --build-times`, each by its wall time and its CPU time. The wall time of a clean build may stay open: its CPU time then decides.
 #define BUSTER_QP_CLEAN "release-wall,develop-wall"
-#define BUSTER_QP_TIMES "release-wall,release-cpu,develop-wall,develop-cpu,base-wall,base-cpu,arena-wall,arena-cpu,import-wall,import-cpu,lower-wall,lower-cpu"
+#define BUSTER_QP_TIMES "release-wall,release-cpu,develop-wall,develop-cpu,base-wall,base-cpu,system-wall,system-cpu,arena-wall,arena-cpu,import-wall,import-cpu,lower-wall,lower-cpu"
 
 // How fast the programs are that buster-opt compiles (#5520): Lua's scripts have 2% each, since placement alone moves some by more than 1%.
 #define BUSTER_QP_SCRIPTS "lua-arithmetic,lua-calls,lua-closures,lua-strings,lua-tables"
@@ -1119,7 +1120,7 @@ static void qp_profile(const QpPlan* plan, QpPull* pull, const QpLine* measure)
 // The comparisons on the 9700X: one for each program whose code this head changes, and one of the build times if it changes the build or the files'
 // structure. The second doesn't follow from the first: a change of the structure can leave all programs as they are and make every build slower. One that
 // changes buster-opt can also change how fast the programs are that it compiles, so that is always asked.
-// That it changes none of them has to be said, too, and a change of restructure.map is one of the structure whatever is said.
+// That it changes none of them has to be said, too, and one that needs a receipt is one of the structure whatever is said.
 static void qp_measurements(const QpPlan* plan, QpPull* pull)
 {
     uint32_t at = 0u;
@@ -1167,7 +1168,7 @@ static void qp_measurements(const QpPlan* plan, QpPull* pull)
         }
         if (pull->map && !builds)
         {
-            qp_because(pull, QP_REFUSED, "9700x", qp_text("builds: it changes restructure.map, so its build times have to be compared"));
+            qp_because(pull, QP_REFUSED, "9700x", qp_text("builds: it moves code, so its build times have to be compared"));
         }
         if (!programs)
         {
@@ -1200,10 +1201,14 @@ static void qp_merges(const QpPlan* plan, QpPull* pull)
     {
         qp_shown(pull, 0, qp_text("merge=%.10s", plan->main));
     }
+    if (pull->unknown && clean)
+    {
+        qp_because(pull, QP_REFUSED, "measured-base", qp_text("merges into main, and nobody has said whether it moves code"));
+    }
     const QpLine* const measured = qp_first(plan, QP_MEASURED, pull->number, pull->head);
     if (pull->map && measured == NULL)
     {
-        qp_because(pull, QP_REFUSED, "measured-base", qp_text("changes restructure.map, and its Measured-Base and Measured-Tree aren't shown"));
+        qp_because(pull, QP_REFUSED, "measured-base", qp_text("moves code, and its Measured-Base and Measured-Tree aren't shown"));
     }
     else if (measured != NULL && !qp_is(measured->fields[3], plan->main))
     {
@@ -1593,6 +1598,7 @@ static void qp_gather(QpPlan* plan)
                 .id = strtoul(f[1], NULL, 10),
                 .exits = (uint32_t)strtoul(f[8], NULL, 10),
                 .map = qp_is(f[6], "map"),
+                .unknown = qp_is(f[6], "unknown"),
             };
             plan->pulls = qp_grow(plan->pulls, plan->pull_count, sizeof(QpPull));
             plan->pulls[plan->pull_count] = pull;

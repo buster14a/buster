@@ -198,9 +198,10 @@ jobs:
                       git show "HEAD^1:$path" > "$RUNNER_TEMP/base/$path"
                   fi
               done < "$RUNNER_TEMP/files"
-              # A change of the restructuring's map has been measured from one base to one tree (docs/structure.md, "The
-              # move"). The pull request's last commit names both, and this candidate has to be them. It also names the
-              # evidence's receipt, a record on main of buster-performance, which is read here (docs/commands/receipt.md).
+              # What moves code, by the restructuring's map or by a list of names that comes into force, has been measured
+              # from one base to one tree (docs/structure.md, "The move"). The pull request's last commit names both, and
+              # this candidate has to be them. It also names the evidence's receipt, a record on main of
+              # buster-performance, which is read here (docs/commands/receipt.md).
               git log -1 --format=%B "$(git rev-parse --quiet --verify HEAD^2 || git rev-parse HEAD)" > "$RUNNER_TEMP/message"
               "$RUNNER_TEMP/changes" --measured "$RUNNER_TEMP/message" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)" --tree "$(git rev-parse 'HEAD^{tree}')" --receipt "$RUNNER_TEMP/record"
               if [ -s "$RUNNER_TEMP/record" ]; then
@@ -1724,6 +1725,16 @@ jobs:
           cc -std=c17 -O0 -Wall -Wextra -Werror -o "$RUNNER_TEMP/restructure" src/buster/tools/ci/restructure.c
           "$RUNNER_TEMP/restructure" check
 
+      # `wf_bench --build-times` times the build after small edits, each a text that a file has once. A change of that text
+      # fails here, and not when somebody next times a build (docs/commands/build.md, "Comparing build times").
+      - name: Check that the edits of the build times have their places
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c17 -O0 -Wno-format-truncation -o "$RUNNER_TEMP/wf_bench" src/buster/tools/dev/bench.c -lm
+          "$RUNNER_TEMP/wf_bench" --build-times edits
+
       # Every test, gate and check has an entry in src/tests/inventory.txt, and every entry names what there is (#6269): a
       # new row, gate, suite, fixture or step that runs a command fails here until it has one, or a line in the file's
       # list of what checks nothing (docs/commands/ci.md, "The inventory").
@@ -1946,9 +1957,9 @@ jobs:
         run: |
           cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/nightly-worker.c -o "$RUNNER_TEMP/nightly-worker"
           "$RUNNER_TEMP/nightly-worker" coverage "$RUNNER_TEMP/coverage"
-      # A candidate that changes the restructuring's map has to show each entry of the inventory that belongs to the queue by a step
-      # that succeeded: a job that did says nothing of a step that it skipped (src/buster/tools/ci/receipt.c's `queue`). Any
-      # other candidate only gets the list, and without one it passes too.
+      # A candidate that moves code (src/buster/tools/ci/moves.h) has to show each entry of the inventory that belongs to the queue
+      # by a step that succeeded: a job that did says nothing of a step that it skipped (src/buster/tools/ci/receipt.c's `queue`).
+      # Any other candidate only gets the list, and without one it passes too.
       - name: Check a merge-queue candidate's steps against the inventory
         if: ${{ github.event_name == 'merge_group' }}
         shell: bash
@@ -1958,7 +1969,7 @@ jobs:
           cc -std=c17 -O0 -Wall -Wextra -Werror src/buster/tools/ci/receipt.c -o "$RUNNER_TEMP/receipt"
           git diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/files"
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100&filter=latest" --jq '.jobs[] | . as $job | (if (.steps | length) == 0 then [{}] else .steps end)[] | ["step", $job.name, ($job.conclusion // ""), (.name // ""), (.conclusion // "")] | @tsv' > "$RUNNER_TEMP/steps.tsv" || : > "$RUNNER_TEMP/steps.tsv"
-          "$RUNNER_TEMP/receipt" queue "$RUNNER_TEMP/steps.tsv" --files "$RUNNER_TEMP/files"
+          "$RUNNER_TEMP/receipt" queue "$RUNNER_TEMP/steps.tsv" --files "$RUNNER_TEMP/files" --base-commit "$(git rev-parse HEAD^1)"
       - name: Require hosted and native correctness before successful qualification
         if: ${{ !cancelled() }}
         env:
