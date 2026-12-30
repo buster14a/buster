@@ -4337,6 +4337,12 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     const uint32_t outer = eng->const_waiting; // the operands of the expressions around this one
+#if BUSTER_WF_CHECK_TABLES
+    if (outer == 0u)
+    {
+        memset(eng->raw_payload, 0xa5, sizeof(eng->raw_payload)); // nobody else may have anything here now
+    }
+#endif
     WfConst* const vstack = (WfConst*)(void*)eng->const_stack + outer;
     uint32_t ostack[BUSTER_WF_CONST_STACK];
     uint32_t cstack[BUSTER_WF_CONST_STACK]; // the type of each operator that is a cast
@@ -38273,7 +38279,8 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         uint32_t* const names_cur = names_change ? &names_pos : NULL;
         // For large deferred pools (e.g. 5,050+ `<immintrin.h>` + static fns), index the names (WfKeptIndex) inside the dead,
         // pre-populated tile->buf1_data buffer (no page faults of its own) and walk only ready bitset words in exact pass order (#6506).
-        const bool use_buf1 = tile->buf1_data != NULL && saved_data != tile->buf1_data && !eng->pipe_active;
+        // A small unit has that buffer where its constants are computed (WfEngine.const_stack), which these functions can need.
+        const bool use_buf1 = tile->buf1_data != NULL && tile->buf1_data != eng->raw_payload && saved_data != tile->buf1_data && !eng->pipe_active;
         void* ht_buf = use_buf1 ? (void*)tile->buf1_data : (void*)eng->pp_work_out;
         size_t avail = use_buf1 ? (size_t)tile->raw_cap * sizeof(uint32_t) : (size_t)eng->pp_work_cap * sizeof(WfPpTok);
         bool use_ht = ndefs >= 64u && ndefs < 65535u && !eng->inl_has_c99 && ht_buf != NULL;

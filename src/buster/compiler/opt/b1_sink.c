@@ -7858,7 +7858,7 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     const uint32_t bpos = 2u + plen;
     const bool apart = wf_opt_puts_apart(eng, saved_k);
     uint8_t* const scratch_k = apart ? eng->opt->fn_kinds : saved_k;
-    uint32_t* const scratch_d = apart ? tile->buf1_data : saved_d;
+    uint32_t* const scratch_d = apart ? eng->opt->fn_datas : saved_d;
     tile->kind = scratch_k;
     tile->data = scratch_d;
     scratch_k[0] = WF_TOK_LPAREN;
