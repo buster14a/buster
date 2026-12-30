@@ -3015,9 +3015,9 @@ static bool wf_test_ring(const char* driver)
     bool ok = f != NULL;
     if (ok)
     {
-        fputs("struct S { struct S* n; int v; int b : 5; };\n"
-              "static int sum;\n"
-              "static void done(int* p) { sum = sum * 7 + *p; }\n"
+        fputs("struct S { struct S* n; unsigned v; unsigned b : 5; };\n"
+              "static unsigned sum;\n"
+              "static void done(unsigned* p) { sum = sum * 7 + *p; }\n"
               "#define F8 a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b;\n"
               "#define F64 F8 F8 F8 F8 F8 F8 F8 F8\n", f);
         uint32_t count = 0u;
@@ -3025,22 +3025,22 @@ static bool wf_test_ring(const char* driver)
         {
             for (uint32_t kind = 0u; kind < 5u; kind += 1u)
             {
-                fprintf(f, "static int f%u(int a, int b, struct S* s)\n{\n", count);
+                fprintf(f, "static unsigned f%u(unsigned a, unsigned b, struct S* s)\n{\n", count);
                 if (kind == 4u)
                 {
                     for (uint32_t i = 0u; i < 300u; i += 1u)
                     {
-                        fprintf(f, "    int v%u __attribute__((cleanup(done))) = b;\n", i);
+                        fprintf(f, "    unsigned v%u __attribute__((cleanup(done))) = b;\n", i);
                     }
                 }
-                const bool logical = kind == 3u; // these put the least in, and so the heights are close to one another and to the full ring
-                for (uint32_t i = 0u; i < (logical ? 29u : 18u); i += 1u)
+                const bool close_heights = kind == 2u || kind == 3u; // the first that overflows does it by less than what follows the ring in memory
+                for (uint32_t i = 0u; i < (close_heights ? 26u + kind : 18u); i += 1u)
                 {
                     fputs("    F64\n", f);
                 }
                 for (uint32_t i = 0u; i < fill; i += 1u)
                 {
-                    fputs(logical ? "    a = a * 3 + b; a = a * 3 + b; a = a * 3 + b;\n" : "    F8 F8 F8 F8\n", f);
+                    fputs(close_heights ? "    a = a * 3 + b; a = a * 3 + b; a = a * 3 + b;\n" : "    F8 F8 F8 F8\n", f);
                 }
                 fputs("    return ", f);
                 static const char* const open[4] = { "s", "s", "s->b = (a + b) * (", "a && (b || (" };
@@ -3079,14 +3079,14 @@ static bool wf_test_ring(const char* driver)
         fputs("int printf(const char*, ...);\nint main(void)\n{\n    struct S s = { &s, 3, 5 };\n", f);
         for (uint32_t i = 0u; i < count; i += 1u)
         {
-            fprintf(f, "    printf(\"%%d \", f%u(1, 2, &s));\n", i);
+            fprintf(f, "    printf(\"%%u \", f%u(1, 2, &s));\n", i);
         }
-        fputs("    printf(\"%d\\n\", sum);\n    return 0;\n}\n", f);
+        fputs("    printf(\"%u\\n\", sum);\n    return 0;\n}\n", f);
         fclose(f);
         char command[PATH_MAX * 2u];
         const int size = snprintf(command, sizeof(command),
                                   "'%s' -w -c wf_test_ring.c -o wf_test_ring.o && clang wf_test_ring.o -o wf_test_ring_got && "
-                                  "clang -w -fwrapv -O0 wf_test_ring.c -o wf_test_ring_want && "
+                                  "clang -w -O0 wf_test_ring.c -o wf_test_ring_want && "
                                   "./wf_test_ring_got > wf_test_ring.got && ./wf_test_ring_want > wf_test_ring.want && cmp wf_test_ring.got wf_test_ring.want",
                                   driver);
         ok = size > 0 && (size_t)size < sizeof(command) && system(command) == 0;
@@ -3170,7 +3170,7 @@ static bool wf_test_pool_growth(const char* driver)
     return ok;
 }
 
-static int wf_run_oracle_test(void)
+static int wf_run_oracle_test(const char* driver)
 {
     int result;
     bool done = false;
@@ -3307,10 +3307,15 @@ static int wf_run_oracle_test(void)
     const char* const tmp = getenv("TMPDIR");
     snprintf(work, sizeof(work), "%s/wf_test.XXXXXX", tmp != NULL && tmp[0] != '\0' ? tmp : "/tmp");
     const bool work_ok = mkdtemp(work) != NULL && chdir(work) == 0;
-    FILE* f = work_ok ? fopen("wf_test_unit.c", "wb") : NULL;
+    // The ring first: it names what the much longer chains below would crash in.
+    const bool limits_ok = work_ok && wf_test_ring(driver) && wf_test_pool_growth(driver);
+    FILE* f = limits_ok ? fopen("wf_test_unit.c", "wb") : NULL;
     if (f == NULL)
     {
-        fprintf(stderr, "FAIL: cannot create %s/wf_test_unit.c\n", work);
+        if (limits_ok || !work_ok)
+        {
+            fprintf(stderr, "FAIL: cannot create %s/wf_test_unit.c\n", work);
+        }
         result = 1;
     }
     else
@@ -5915,11 +5920,7 @@ int main(int argc, char** argv)
             {
                 if (argc >= 2 && strcmp(argv[1], "--test") == 0)
                 {
-                    result = wf_run_oracle_test();
-                    if (result == 0 && !(wf_test_ring(argv[0]) && wf_test_pool_growth(argv[0])))
-                    {
-                        result = 1;
-                    }
+                    result = wf_run_oracle_test(argv[0]);
                 }
                 else
                 {

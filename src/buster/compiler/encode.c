@@ -785,15 +785,18 @@ BUSTER_WF_HOT_ENC
 static void wf_encode_flush(WfEngine* eng)
 {
     bool done = false;
+#if BUSTER_WF_ENABLE_TRACE
+    // Whatever puts many in for one expression or statement asks for room on the way (wf_maybe_flush_mops, #6968).
+    if (BUSTER_UNLIKELY(eng->mop_count > BUSTER_WF_MOP_RING_CAP))
+    {
+        wf_fail_cold(eng, "the ring of micro-ops overflowed");
+        eng->mop_count = 0u; // what lies behind the ring isn't read
+    }
+#endif
     const uint32_t total = eng->mop_count;
     if (total != 0u)
     {
 #if BUSTER_WF_ENABLE_TRACE
-        // Whatever puts many in for one expression or statement asks for room on the way (wf_maybe_flush_mops, #6968).
-        if (BUSTER_UNLIKELY(total > BUSTER_WF_MOP_RING_CAP))
-        {
-            wf_fail_cold(eng, "the ring of micro-ops overflowed");
-        }
         if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_in_func != 0u))
         {
             wf_census_drain_mops_cold(eng);
