@@ -9,6 +9,7 @@
 uint32_t ap_plain(int32_t a, const uint8_t t[16], size_t i, uint32_t b);
 uint32_t ap_static(int32_t a, const uint8_t t[static 16], size_t i, uint32_t b);
 uint32_t ap_static_simple(const uint8_t t[static 16], size_t i);
+uint32_t ap_qualifiers(const uint8_t a[16], const uint8_t b[16], const uint8_t c[16], const uint8_t d[16], const uint8_t e[16], const uint8_t f[16]);
 uint32_t ap_const(int32_t a, const uint8_t t[const 16], size_t i, uint32_t b);
 uint32_t ap_restrict(int32_t a, const uint8_t t[restrict 16], size_t i, uint32_t b);
 uint32_t ap_volatile(int32_t a, const uint8_t t[volatile 16], size_t i, uint32_t b);
@@ -107,5 +108,6 @@ int main(void)
                ap_star_caller(a, bytes, i, b));
         printf("seed %d sizeof %u\n", seed, ap_sizeof((uint8_t)(a & 0x7f), (const uint8_t(*)[3])bytes, rows[0], (const uint8_t(*)[2][3])bytes, i));
     }
+    printf("qualifiers %u\n", ap_qualifiers(bytes, bytes, bytes, bytes, bytes, bytes));
     return 0;
 }
