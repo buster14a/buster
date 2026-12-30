@@ -1360,7 +1360,7 @@ static void wf_ke_copy(WfEmit* e, WfOptPhysMop m);
 static void wf_ke_memory_call(WfEmit* e, WfOptPhysMop m);
 
 // Both ret and a sibling jump start with the entry stack pointer and the caller's nonvolatile registers.
-static void wf_ke_leave(WfEmit* e)
+static inline __attribute__((always_inline)) void wf_ke_leave(WfEmit* e)
 {
     for (uint32_t k = 0u; k < e->pushes; k += 1u)
     {
@@ -1500,7 +1500,7 @@ static bool wf_ke_returned(const WfOptFunc* fn, uint32_t b, uint32_t call)
 
 // Eligible scalar SysV calls (#6538). K-RA may have copied the result to a register or a spill slot.
 // Drop only that suffix and the return edge. Keep every argument operation, including the parallel copies.
-static BUSTER_B2_OUTLINE uint32_t wf_ke_sibling(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
+static BUSTER_B2_OUTLINE bool wf_ke_sibling(WfEmit* e, const WfOptPhysMop* m, uint32_t count)
 {
     const WfOptFunc* const fn = e->fn;
     const WfOptBlock* const bb = &fn->blocks[e->cur_bb];
@@ -1547,8 +1547,13 @@ static BUSTER_B2_OUTLINE uint32_t wf_ke_sibling(WfEmit* e, const WfOptPhysMop* m
             }
         }
     }
-    e->sibling_args = ok ? m + first : NULL;
-    return ok ? end : 0u;
+    if (ok)
+    {
+        e->sibling_args = m + first;
+        wf_ke_ops(e, m, end);
+        e->sibling_args = NULL;
+    }
+    return ok;
 }
 
 static void wf_ke_sibling_jump(WfEmit* e, WfOptPhysMop m)
@@ -3607,39 +3612,46 @@ static void wf_ke_block(WfEmit* e, WfOptIrArena* arena, uint32_t b, uint32_t fir
     // The branch that ends the block, whose edges may have moves. One anywhere else is refused as an unknown operation.
     const WfOptPhysMop last = count > first ? m[count - 1u] : (WfOptPhysMop){ .op = WF_MOP2_NOP };
     const bool branches = last.op == WF_MOP2_JMP || last.op == WF_MOP2_JCC || last.op == WF_MOP2_JMP_TABLE;
-    const bool candidate = (last.op == WF_MOP2_RET || last.op == WF_MOP2_JMP) && count - first >= 2u &&
-                           e->b2->sibling_frame && fn->call_site_count != 0u;
-    const uint32_t sibling = candidate ? wf_ke_sibling(e, m + first, count - first) : 0u;
-    const uint32_t body = sibling != 0u ? sibling : count - first - (branches ? 1u : 0u);
-    if (body != 0u)
+    const uint32_t body = count - first - (branches ? 1u : 0u);
+    bool sibling = false;
+    if (BUSTER_UNLIKELY(e->b2->sibling_frame && (last.op == WF_MOP2_RET || last.op == WF_MOP2_JMP) &&
+                        blk->inst_count >= 2u && count - first >= 2u))
     {
-        wf_ke_ops(e, m + first, body);
-        e->sibling_args = NULL;
+        // Most jumps do not follow a call. Check the IR before scanning the physical moves.
+        const uint8_t op = fn->insts[blk->inst_off + blk->inst_count - 2u].op;
+        sibling = (op == WF_IR_OP_CALL || op == WF_IR_OP_CALL_IND) && wf_ke_sibling(e, m + first, count - first);
     }
-    if (e->refused == NULL && last.op == WF_MOP2_JMP && sibling == 0u)
+    if (!sibling)
     {
-        // A block with one successor makes that edge's moves itself.
-        wf_ke_edge_moves(e, blk->succ_off);
-        const uint32_t target = fn->succs[blk->succ_off];
-        const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
-        // A computed goto's block that only jumps: the moves have put the address where it expects it, so that jump goes here (#6534).
-        // The block stays for the ways that fall into it and for references to its label.
-        if (fn->ind_target_count != 0u && target != e->next_label && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND)
+        if (body != 0u)
         {
-            wf_ke_ops(e, there, 1u);
+            wf_ke_ops(e, m + first, body);
         }
-        else
+        if (e->refused == NULL && last.op == WF_MOP2_JMP)
         {
-            wf_ke_way_on(e, target);
+            // A block with one successor makes that edge's moves itself.
+            wf_ke_edge_moves(e, blk->succ_off);
+            const uint32_t target = fn->succs[blk->succ_off];
+            const WfOptPhysMop* const there = e->b2->pmops + e->b2->bb_pmop_off[target];
+            // A computed goto's block that only jumps: the moves have put the address where it expects it, so that jump goes here (#6534).
+            // The block stays for the ways that fall into it and for references to its label.
+            if (fn->ind_target_count != 0u && target != e->next_label && e->b2->bb_pmop_cnt[target] == 1u && there->op == WF_MOP2_JMP_IND)
+            {
+                wf_ke_ops(e, there, 1u);
+            }
+            else
+            {
+                wf_ke_way_on(e, target);
+            }
         }
-    }
-    else if (e->refused == NULL && last.op == WF_MOP2_JCC)
-    {
-        wf_ke_cond(e, wf_b2_unpack_cc(last.cc_scale));
-    }
-    else if (e->refused == NULL && last.op == WF_MOP2_JMP_TABLE)
-    {
-        wf_ke_switch(e, arena, last);
+        else if (e->refused == NULL && last.op == WF_MOP2_JCC)
+        {
+            wf_ke_cond(e, wf_b2_unpack_cc(last.cc_scale));
+        }
+        else if (e->refused == NULL && last.op == WF_MOP2_JMP_TABLE)
+        {
+            wf_ke_switch(e, arena, last);
+        }
     }
 }
 
