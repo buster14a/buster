@@ -2231,6 +2231,9 @@ static void wf_declare_block_fn_cold(WfEngine* eng, uint32_t id, WfBind own, WfT
     }
     else
     {
-        wf_declare_local(eng, id, own, code, at);
+        const uint64_t keep_ai = !later && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC
+                                     ? (eng->binds[id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT)
+                                     : 0u;
+        wf_declare_local(eng, id, own | keep_ai, code, at);
     }
 }

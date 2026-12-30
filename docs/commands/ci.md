@@ -339,7 +339,7 @@ All of it for the exact head, and the plan names it in the `evidence` line of ea
 | The last independent verdict is **REVIEW CLEAR**, and no BLOCKED is open, on this head or an older one. Only its own reviewer's later CLEAR ends one, or somebody else than the author who has seen the finding resolved | `review` |
 | For each timed program that this head changes, and for the build times if it changes the build or the files' structure: [one whole comparison](#profiles) on the 9700X in which every row is within its limit. Or it changes none of them, and that is said | `9700x` |
 | It merges into `main` as `main` is now | `main` |
-| If it changes `restructure.map`: [its measured base and tree](../ci.md#the-merge-queue) are `main` now and the merge's tree | `measured-base` |
+| If it needs [a receipt](receipt.md#when-its-needed): [its measured base and tree](../ci.md#the-merge-queue) are `main` now and the merge's tree | `measured-base` |
 | If candidates of this head have failed: for each one, somebody has shown since what that very run failed over, and that it wasn't this pull request. The facts have as many exits as GitHub counts | `candidate` |
 
 <a id="profiles"></a>**A comparison counts whole or not at all.** It is one run of `wf_bench --sweep`, `--linker` or `--build-times`, or for `runtime` one set of
@@ -354,7 +354,7 @@ rows. Two halves of two comparisons are none. The profile says which rows it nee
 | `buster-cxx` | `full` | `headers` | |
 | `buster-ld` | `full` | 20 links, 15 relinks and the mean of the noisy rows | |
 | | `links` | the 20 links | only [what can't touch the relinks](linker-comparison.md) |
-| `builds` | `full` | six builds, each by wall and CPU time: `release-wall`, `release-cpu` and so on for `develop`, `base`, `arena`, `import` and `lower` | [the build or the files' structure](build.md#comparing-build-times) |
+| `builds` | `full` | seven builds, each by wall and CPU time: `release-wall`, `release-cpu` and so on for `develop`, `base`, `system`, `arena`, `import` and `lower` | [the build or the files' structure](build.md#comparing-build-times) |
 | `runtime` | `full` | `speedtest1`, `radbin`, and Lua's scripts `lua-arithmetic`, `lua-calls`, `lua-closures`, `lua-strings` and `lua-tables` | what `buster-opt` generates ([#5520](https://github.com/buster14a/buster/issues/5520)) |
 | | `same-objects` | none | a change of `buster-opt` that compiles these programs to the same objects |
 
@@ -368,7 +368,7 @@ shows it.
 **Build times are a class of their own.** They're needed for a change of `build.sh`, CMake or the flags, of where files and definitions are, or of which
 headers the units share. Such a change can leave every program as it is and still make each build slower, so equal code says nothing
 about them, and neither do the lines `Measured-Base` and `Measured-Tree`. Each statement of what a head changes says it for the builds too. For a change
-of `restructure.map` they're always needed. All twelve results have to be within 1% by the upper end of their interval. Only the
+that needs [a receipt](receipt.md#when-its-needed) they're always needed. All fourteen results have to be within 1% by the upper end of their interval. Only the
 wall time of the two clean builds may be `open`, once the comparison is finished. A comparison counts for the head that it built and for no other.
 
 **The 1% gate is the timing tools' own:** 1% for each corpus and row, and 2% for the linker's 18 noisy rows, which together have 1%. Without that mean a
@@ -433,7 +433,7 @@ on December 29, 2026, it finds such a program in 32, and in 28 of these people h
 | `buster-cc` and `buster-opt` with `full` | `drivers.flags` or `build.sh` changes |
 | the same with `text` or `default` | up to 1,000 lines of the drivers' sources change, with the lexer or the preprocessor or without. Above that it names none, and the manager decides between `text` and `full` |
 | `buster-cxx`, `buster-ld` and `runtime` with `full` | always, if the program changes, and `buster-opt` for `runtime` |
-| `builds` with `full` | `build.sh`, CMake, `drivers.flags` or `restructure.map` changes, a source is gone or has moved, or a header outside of `compiler/` is included differently |
+| `builds` with `full` | `build.sh`, CMake or `drivers.flags` changes, the change [needs a receipt](receipt.md#when-its-needed), a source is gone or has moved, or a header outside of `compiler/` is included differently |
 
 - **It can't see** that a definition has moved between two files that stay, that a change leaves the machine code or the compiled programs as they were, or that
   the relinks can't be touched. That is for the manager's own file.
@@ -468,7 +468,7 @@ come, a queue with a gap, one that lists what has left it since, and a wrong cou
 | Line | Fields | Read from |
 | --- | --- | --- |
 | `observed` | `1`, when the reading began, `buster14a/buster`, `main`'s commit, `complete` or `partial` | *complete* only if every request succeeded, to its last page |
-| `pr` | number, head, merge base with `main`, target, `open`, `draft` or `closed`, `map` if it changes `restructure.map` or else `-`, its author's session, how often it left the queue | `pulls/N`, `pulls/N/files`, `git merge-base`, and the count of all `removed_from_merge_queue` in `issues/N/timeline` |
+| `pr` | number, head, merge base with `main`, target, `open`, `draft` or `closed`, `map` if merging it into `main` needs [a receipt](receipt.md#when-its-needed), `-` if not, `unknown` while it has a conflict, its author's session, how often it left the queue | `pulls/N`, `pulls/N/files`, `git merge-base`, and the count of all `removed_from_merge_queue` in `issues/N/timeline` |
 | `check` | number, head, check, its workflow's path, its app's number (`15368` is GitHub Actions), conclusion or `pending`, its end or else its start, `RUN.ATTEMPT`, the check's own number, and the two parents of the merge that it tested: `main`'s commit and the head | `commits/HEAD/check-runs?filter=all`, `actions/jobs/CHECK` for run and attempt, `actions/runs/RUN` for the path. The parents are in the log of a job that checks out: `HEAD is now at ... Merge HEAD into MAIN`. The run's own `pull_requests` has today's |
 | `review` | number, the commit that the verdict names, verdict, time, reviewer, comment | the comments, on all heads. A CLEAR only if the manager knows who has looked: the footer says it, and all agents post as the owner's account |
 | `resolved` | number, the comment with BLOCKED, who has seen it resolved, time, where | a reviewer's or the manager's own look at the finding. The author's word is none |
@@ -567,12 +567,12 @@ end	queued 1	admit 2	wait 2	held 1	refused 3
 - **#105** corrects wrong code, and one corpus is 1.3% slower. It needs a fix, or the owner's exception for this result.
 - **#106** changes the same lines as #103, and **#107** stands on #102. Both wait for that one to land.
 - **#108** has the owner's priority, and its green checks are for the head before.
-- **#109** leaves all programs as they are, and one of the six builds takes longer. The open wall time of the clean one is no reason.
+- **#109** leaves all programs as they are, and one of the seven builds takes longer. The open wall time of the clean one is no reason.
 
 `queue-plan --self-test` runs in the merge queue and on pull requests that change the CI tools. It has 3,300 checks: each kind of evidence taken away or
 given to another head, comparisons that aren't whole, each directive, each way out of the queue, and 1,500 drawn scenarios. Every plan is made again from shuffled facts.
 
-`queue-facts --self-test .` runs beside it, with 454 checks on a small repository, records and GitHub answers of its own, whose comparisons `wf_bench`'s own test code writes. The program that stands for `gh` there knows `api PATH` alone and fails
+`queue-facts --self-test .` runs beside it, with 458 checks on a small repository, records and GitHub answers of its own, whose comparisons `wf_bench`'s own test code writes. The program that stands for `gh` there knows `api PATH` alone and fails
 for anything else, so a write would show. It also compares the texts that it looks for with the sources of `wf_bench`.
 
 ## The inventory

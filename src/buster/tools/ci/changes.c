@@ -9,14 +9,15 @@
 //   changes --event push --workflow HEAD.yml [--output FILE]
 //   changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]
 //   changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]
-//   changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE
+//   changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE [--root DIR]
 //   changes --self-test [--root DIR]
 //
-// `--measured` is the merge queue's too (#6269, docs/structure.md, "The move"). A candidate that changes the restructuring's
-// map has to be the one that was measured: MESSAGE, the last commit's of its pull request, has a line `Measured-Base:` with
-// COMMIT, which the candidate starts from, a line `Measured-Tree:` with TREE, the candidate's, and a line `Measured-Receipt:`
-// with a commit of buster-performance and the record there, both of which go into FILE, for
-// src/buster/tools/ci/receipt.c. Any other candidate passes and leaves FILE empty.
+// `--measured` is the merge queue's too (#6269, docs/structure.md, "The move"). A candidate that moves code, by its map or by
+// a list of names that comes into force (src/buster/tools/ci/moves.h), has to be the one that was measured: MESSAGE, the last
+// commit's of its pull request, has a line `Measured-Base:` with COMMIT, which the candidate starts from, a line
+// `Measured-Tree:` with TREE, the candidate's, and a line `Measured-Receipt:` with a commit of buster-performance and the
+// record there, both of which go into FILE, for src/buster/tools/ci/receipt.c. Any other candidate passes and leaves FILE
+// empty.
 //
 // LIST holds the merge's changed paths, one a line (`git diff --no-renames --name-only HEAD^1 HEAD`); BASE.yml is the
 // base's workflow, empty where it has none; BASE, a directory holding the base's version of each changed file the base
@@ -69,14 +70,13 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include "moves.h"
 
 #define BUSTER_CHANGES_ARENA_BYTES (UINT64_C(1) << 32)
 #define BUSTER_CHANGES_PATH_BYTES 4096
 #define BUSTER_CHANGES_WORKFLOW ".github/workflows/9700x.yml"
 // The hosted correctness row that 9700x.yml's test job calls: its shards, and the build of a portable row's compiler.
 #define BUSTER_CHANGES_ROW_WORKFLOW ".github/workflows/hosted-correctness.yml"
-// What the tool that moves files works from: Mod 2, 4, 5 and 8 of docs/structure.md each change it.
-#define BUSTER_CHANGES_MAP "src/buster/tools/ci/restructure.map"
 #define BUSTER_CHANGES_ROW_WORKFLOW_USES "./" BUSTER_CHANGES_ROW_WORKFLOW
 // The test job's rows (the x86-64 rows are gone with the scalar host, #2924, and the hosted `native` plain row with
 // #5464): the vector row alone (#2033), whose sanitizer lists its configurations: the plain configuration on a pull
@@ -1101,13 +1101,12 @@ static bool changes_is_receipt(Text receipt)
     return good;
 }
 
-// What is wrong with a candidate that changes the restructuring's map, or null: it has to start from the commit and to have the
-// tree that the evidence in its pull request is about, and that evidence has a receipt. MESSAGE names each once. RECEIPT gets
-// where the receipt is, or stays empty if none is needed.
-static const char* changes_unmeasured(const TextList* files, Text message, Text base, Text tree, Text* receipt)
+// What is wrong with a candidate that needs a receipt (moves.h), or null: it has to start from the commit and to have the tree that the evidence in its pull
+// request is about, and that evidence has a receipt. MESSAGE names each once. RECEIPT gets where the receipt is, or stays empty if none is needed.
+static const char* changes_unmeasured(bool needs, Text message, Text base, Text tree, Text* receipt)
 {
     const char* wrong = NULL;
-    if (list_contains(files, text_c(BUSTER_CHANGES_MAP)))
+    if (needs)
     {
         uint32_t bases = 0;
         uint32_t trees = 0;
@@ -3356,7 +3355,7 @@ static bool changes_main_policy(Text workflow)
         { 5, "                  git -C \"$RUNNER_TEMP/performance\" merge-base --is-ancestor \"$record\" origin/main" },
         { 5, "                  \"$RUNNER_TEMP/receipt\" check \"$RUNNER_TEMP/performance/$path\" --base-commit \"$(git rev-parse HEAD^1)\" --base-tree \"$(git rev-parse 'HEAD^1^{tree}')\" --tree \"$(git rev-parse 'HEAD^{tree}')\"" },
         { 6, "        if: ${{ github.event_name == 'merge_group' }}" },
-        { 6, "          \"$RUNNER_TEMP/receipt\" queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\"" },
+        { 6, "          \"$RUNNER_TEMP/receipt\" queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\"" },
         { 5, "      auxiliary: ${{ steps.files.outputs.auxiliary }}" },
         { 6, "    if: ${{ always() && needs.evidence.outputs.retired != 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.purpose == 'backlog' || inputs.purpose == 'snapshot')) && !(github.event_name == 'push' && needs.evidence.outputs.hardware_reason == 'deferred') && !(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'hotfix')) }}" },
         { 6, "    name: Integration qualification" },
@@ -3617,44 +3616,62 @@ static void changes_test_measured(ChangesTest* test)
     static const char other[] = "76543210fedcba9876543210fedcba9876543210";
     static const struct
     {
-        const char* files;
+        bool needs;
         const char* message;
         const char* base;
         const char* tree;
         bool passes;
         const char* name;
     } cases[] = {
-        { "docs/a.md\n" BUSTER_CHANGES_MAP "\nsrc/b.c\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "the candidate that was measured" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a change of the map alone, as one that only renames, with its lines" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, other, BUSTER_CHANGES_TREE, false, "another base, with the same tree" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, other, false, "another tree" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH, BUSTER_CHANGES_TREE, BUSTER_CHANGES_BASE, false, "base and tree swapped" },
-        { BUSTER_CHANGES_MAP "\n", "Rename functions\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a change that only renames, without the lines" },
-        { BUSTER_CHANGES_MAP "\n", "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "an empty message" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no base" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no tree" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two bases" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Tree: 76543210fedcba9876543210fedcba9876543210\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two trees" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: 0123456789ab\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a base that is cut short" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree:\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a tree without a value" },
-        { BUSTER_CHANGES_MAP "\n", " Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a line that is quoted" },
-        { BUSTER_CHANGES_MAP "\n", "Measured-Base: 0123\nMeasured-Tree: 89ab\n", "0123", "89ab", false, "hashes that are cut short on both sides" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no receipt" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_BOTH "Measured-Receipt: " BUSTER_CHANGES_RECORD "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two receipts" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: main docs/measurements/move\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt of a branch, which can change" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt without a record" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/../x\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt outside of the records" },
-        { BUSTER_CHANGES_MAP "\n", BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/a;b\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a record whose name a shell reads" },
-        { "src/b.c\nsrc/buster/tools/ci/restructure.c\n", "Fix a bug\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that leaves the map alone" },
-        { "", "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that changes nothing" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "the candidate that was measured" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "one that only renames, with its lines" },
+        { true, BUSTER_CHANGES_BOTH, other, BUSTER_CHANGES_TREE, false, "another base, with the same tree" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_BASE, other, false, "another tree" },
+        { true, BUSTER_CHANGES_BOTH, BUSTER_CHANGES_TREE, BUSTER_CHANGES_BASE, false, "base and tree swapped" },
+        { true, "Rename functions\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a change that only renames, without the lines" },
+        { true, "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "an empty message" },
+        { true, "Measured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no base" },
+        { true, "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no tree" },
+        { true, BUSTER_CHANGES_BOTH "Measured-Base: " BUSTER_CHANGES_BASE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two bases" },
+        { true, BUSTER_CHANGES_BOTH "Measured-Tree: 76543210fedcba9876543210fedcba9876543210\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two trees" },
+        { true, "Measured-Base: 0123456789ab\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a base that is cut short" },
+        { true, "Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree:\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a tree without a value" },
+        { true, " Measured-Base: " BUSTER_CHANGES_BASE "\nMeasured-Tree: " BUSTER_CHANGES_TREE "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a line that is quoted" },
+        { true, "Measured-Base: 0123\nMeasured-Tree: 89ab\n", "0123", "89ab", false, "hashes that are cut short on both sides" },
+        { true, BUSTER_CHANGES_PAIR, BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "no receipt" },
+        { true, BUSTER_CHANGES_BOTH "Measured-Receipt: " BUSTER_CHANGES_RECORD "\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "two receipts" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: main docs/measurements/move\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt of a branch, which can change" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt without a record" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/../x\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a receipt outside of the records" },
+        { true, BUSTER_CHANGES_PAIR "Measured-Receipt: " BUSTER_CHANGES_TREE " docs/measurements/a;b\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, false, "a record whose name a shell reads" },
+        { false, "Fix a bug\n", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "a candidate that moves nothing" },
+        { false, "", BUSTER_CHANGES_BASE, BUSTER_CHANGES_TREE, true, "one without a message" },
     };
     for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
     {
-        const TextList files = text_lines(text_c(cases[i].files));
         Text receipt = { 0 };
-        const bool passes = changes_unmeasured(&files, text_c(cases[i].message), text_c(cases[i].base), text_c(cases[i].tree), &receipt) == NULL;
-        const bool needed = list_contains(&files, text_c(BUSTER_CHANGES_MAP));
-        changes_expect(test, passes == cases[i].passes && (!passes || text_equal(receipt, text_c(needed ? BUSTER_CHANGES_RECORD : ""))), "the queue's candidate against what was measured", text_c(cases[i].name));
+        const bool passes = changes_unmeasured(cases[i].needs, text_c(cases[i].message), text_c(cases[i].base), text_c(cases[i].tree), &receipt) == NULL;
+        changes_expect(test, passes == cases[i].passes && (!passes || text_equal(receipt, text_c(cases[i].needs ? BUSTER_CHANGES_RECORD : ""))), "the queue's candidate against what was measured", text_c(cases[i].name));
+    }
+    // Which candidates need a receipt. Without its lines each of these is refused, and with them it passes.
+    const char* const repository = moves_test_repository();
+    changes_expect(test, repository != NULL, "a repository for the cases of moves.h", (Text){ 0 });
+    changes_expect(test, moves_test_staged(), "where a list's line `staged` counts", (Text){ 0 });
+    for (uint32_t i = 0; i < BUSTER_MOVES_CASES && repository != NULL; i += 1)
+    {
+        const char* const files = moves_test_files(repository, &moves_cases[i]);
+        bool one = false;
+        const char* const need = files != NULL ? moves_test_need(repository, files, &one) : "its files can't be made";
+        Text receipt = { 0 };
+        const bool refused = changes_unmeasured(need != NULL, text_c("Move it\n"), text_c(BUSTER_CHANGES_BASE), text_c(BUSTER_CHANGES_TREE), &receipt) != NULL;
+        const bool passes = changes_unmeasured(need != NULL, text_c(BUSTER_CHANGES_BOTH), text_c(BUSTER_CHANGES_BASE), text_c(BUSTER_CHANGES_TREE), &receipt) == NULL;
+        changes_expect(test, moves_test_answer(&moves_cases[i], need) && one && refused == (moves_cases[i].need != NULL) && passes, "whether a candidate needs a receipt", text_c(moves_cases[i].what));
+    }
+    if (repository != NULL)
+    {
+        const char* const nowhere = moves_need(repository, "nowhere", NULL, "");
+        changes_expect(test, nowhere != NULL && strstr(nowhere, "the base's lists") != NULL, "a base that isn't there asks for a receipt", (Text){ 0 });
+        changes_expect(test, system(moves_text("rm -rf '%s'", repository)) == 0, "the repository of moves.h's cases goes", (Text){ 0 });
     }
 }
 
@@ -3687,7 +3704,8 @@ static void changes_test_main_policy(ChangesTest* test, Text workflow)
         { "  changes:", "merge-base --is-ancestor \"$record\" origin/main", "merge-base --is-ancestor \"$record\" origin/main || true", "a receipt that isn't on main" },
         { "  changes:", "--base-tree \"$(git rev-parse 'HEAD^1^{tree}')\"", "--base-tree \"$(git rev-parse 'HEAD^2^{tree}')\"", "a receipt of another base" },
         { "  qualification:", "        if: ${{ github.event_name == 'merge_group' }}\n", "        if: false\n", "a candidate's steps unchecked" },
-        { "  qualification:", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\"", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" || true", "a candidate that skipped a step passes" },
+        { "  qualification:", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\"", "queue \"$RUNNER_TEMP/steps.tsv\" --files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\" || true", "a candidate that skipped a step passes" },
+        { "  qualification:", "--files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD^1)\"", "--files \"$RUNNER_TEMP/files\" --base-commit \"$(git rev-parse HEAD)\"", "a candidate whose lists of names are compared with its own" },
         { "  changes:", "--base-commit \"$(git rev-parse HEAD^1)\"", "--base-commit \"$(git rev-parse HEAD^2^1)\"", "a measured base that isn't the candidate's" },
         { "  changes:", "--quiet --verify HEAD^2 || git rev-parse HEAD)", "--quiet --verify HEAD^1 || git rev-parse HEAD)", "the message of another commit" },
         { "  auxiliary-build:", "contains(needs.changes.outputs.auxiliary, ',build,')", "false", "an auxiliary workflow never called" },
@@ -5199,7 +5217,7 @@ static const char* changes_usage =
     "       changes --event push --workflow HEAD.yml [--output FILE]\n"
     "       changes --event push --files LIST --base-workflow BASE.yml --workflow HEAD.yml [--root DIR] [--output FILE]\n"
     "       changes --event merge_group --files LIST --workflow HEAD.yml [--base-root BASE] [--root DIR] [--output FILE]\n"
-    "       changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE\n"
+    "       changes --measured MESSAGE --files LIST --base-commit COMMIT --tree TREE --receipt FILE [--root DIR]\n"
     "       changes --self-test [--root DIR]\n";
 
 int main(int argc, char** argv)
@@ -5302,15 +5320,15 @@ int main(int argc, char** argv)
         Text list;
         Text message;
         const bool read = read_file(files, &list) && read_file(measured, &message);
-        const TextList changed = read ? text_lines(list) : (TextList){ 0 };
         Text record = { 0 };
-        const char* wrong = read ? changes_unmeasured(&changed, message, text_c(base_commit), text_c(tree), &record) : strerror(errno);
+        const char* const need = read ? moves_need(root, base_commit, NULL, text_terminated(list)) : NULL;
+        const char* wrong = read ? changes_unmeasured(need != NULL, message, text_c(base_commit), text_c(tree), &record) : strerror(errno);
         FILE* const file = fopen(receipt, "w");
         const bool written = file != NULL && fprintf(file, "%.*s%s", (int)record.length, record.length != 0 ? record.data : "", record.length != 0 ? "\n" : "") >= 0;
         wrong = (file == NULL || fclose(file) != 0 || !written) && wrong == NULL ? "where its receipt is can't be written down" : wrong;
         if (wrong != NULL)
         {
-            fprintf(stderr, "::error::changes: this candidate changes %s, and %s (docs/structure.md, \"The move\"). It starts from %s and has the tree %s.\n", BUSTER_CHANGES_MAP, wrong, base_commit, tree);
+            fprintf(stderr, "::error::changes: this candidate has to show that it only moves code, because %s. But %s (docs/commands/receipt.md). It starts from %s and has the tree %s.\n", need != NULL ? need : "of nothing that can be read", wrong, base_commit, tree);
         }
         status = wrong != NULL ? 1 : 0;
     }

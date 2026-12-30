@@ -72,6 +72,7 @@ struct WfCli
     bool pthread;
     bool arch_cx16;
     int8_t cx16_override;
+    const char* march;
     bool dep_write;
     bool dep_user_only;
     bool dep_phony;
@@ -248,6 +249,31 @@ BUSTER_WF_COLD static bool wf_cli_host_has_cx16_cold(void)
         __cpuid(1u, eax, ebx, ecx, edx);
     }
     return has_leaf1 && (ecx & (1u << 13)) != 0u;
+}
+
+BUSTER_WF_COLD static WfTargetMask wf_cli_tu_target_mask_cold(const char* march, int8_t cx16_override)
+{
+    WfTargetMask m = wf_target_x86_64_base;
+    if (march != NULL && march[0] != '\0')
+    {
+        if (strcmp(march, "native") == 0)
+        {
+            m = wf_target_host_mask_cold();
+        }
+        else
+        {
+            const WfTargetCpuEntry* const cpu = wf_target_lookup_cpu_cold((const uint8_t*)march, (uint32_t)strlen(march));
+            if (cpu != NULL)
+            {
+                m = cpu->on;
+            }
+        }
+    }
+    if (cx16_override != 0)
+    {
+        m = wf_target_apply_name_cold(m, "cx16", cx16_override > 0);
+    }
+    return wf_target_apply_post_rules_cold(m);
 }
 
 BUSTER_WF_COLD static void wf_cli_error(WfCli* cli, const char* what, const char* option)
@@ -617,6 +643,7 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     else if (wf_cli_starts_with(a, "-march="))
     {
         const char* const v = a + 7;
+        cli->march = v;
         if (strcmp(v, "x86-64-v2") == 0 || strcmp(v, "x86-64-v3") == 0 ||
             strcmp(v, "x86-64-v4") == 0 || strcmp(v, "znver5") == 0)
         {
@@ -796,6 +823,7 @@ BUSTER_WF_COLD static void wf_cli_apply(const WfCli* cli, WfEngine* eng)
 #endif
     {
         eng->target_cx16 = cli->cx16_override != 0 ? (cli->cx16_override > 0) : cli->arch_cx16;
+        eng->tu_target_mask = wf_cli_tu_target_mask_cold(cli->march, cli->cx16_override);
     }
 #if BUSTER_WF_CXX
     eng->cxx.no_library_dirs = cli->no_library_dirs;

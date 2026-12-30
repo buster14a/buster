@@ -7,10 +7,12 @@
 //   wf_bench --build-times send DIR OWNER TITLE LINK    copies DIR to the 9700X and starts the timing there
 //   wf_bench --build-times report DIR                   fetches the samples and prints the table: 0 every build passes, 1 one is
 //                                                       slower or undecided, 3 unfinished
+//   wf_bench --build-times edits [ROOT]                 whether each edit has its place in a tree, which CI asks of every change
 //
-// It builds everything that ships, with that machine's clang: clean in Develop and in Release, and in Develop after one of four
+// It builds everything that ships, with that machine's clang: clean in Develop and in Release, and in Develop after one of five
 // edits. An edit is a text that a file has once, and what stands there instead (times_scenarios), so both sides of a change get
-// the same one, in the first of its files that they have.
+// the same one, in the first of its files that they have. From Mod 4b of docs/structure.md on the system's headers are precompiled, by system.h. After an
+// edit of that the build has to make them anew, or its time isn't one of this edit.
 //
 // A round is four builds: base, head, head, base, and in every other round head, base, base, head, so that neither has the better
 // places. For an edit the first two are the edit and the others take it back. A round's ratio is the head's two times over the
@@ -55,12 +57,15 @@ struct TimesScenario
     const char* new_text;
 };
 
+#define BUSTER_TIMES_SYSTEM "src/buster/system.h"
+
 // The clean Develop builds come right before the edits, which start from one.
 static const TimesScenario times_scenarios[] = {
     { "release", "Clean, Release", "Release", { NULL }, NULL, NULL },
     { "develop", "Clean, Develop", "Develop", { NULL }, NULL, NULL },
     { "base", "A declaration in the shared header", "Develop", { "src/buster/base.h" }, "#define BUSTER_UNUSED(value) ((void)(value))\n",
       "#define BUSTER_UNUSED(value) ((void)(value))\nint buster_build_edit(int value);\n" },
+    { "system", "A declaration beside the system's headers", "Develop", { BUSTER_TIMES_SYSTEM, "src/buster/base.h" }, "#pragma once\n", "#pragma once\nint buster_system_edit(int value);\n" },
     { "arena", "A declaration beside the arena's", "Develop", { "src/buster/arena.h", "src/buster/lane.c", "src/buster/compiler/lane.c" }, "void arena_release(Arena* arena);\n",
       "void arena_release(Arena* arena);\nvoid arena_build_edit(Arena* arena);\n" },
     { "import", "A function of the linker", "Develop", { "src/buster/linker/import.c", "src/buster/compiler/import.c" }, " && header->sh_size % entry_size == 0;", " && header->sh_size % entry_size == 0 && header->sh_size != 1;" },
@@ -112,7 +117,7 @@ static void times_expect_only(const char* only)
     const char* const wrong = wfs_misnamed(only, names, BUSTER_TIMES_SCENARIOS);
     if (wrong != NULL)
     {
-        wfb_corpora_die("'%s' in '%s' is no build, or there twice: all, or some of release, develop, base, arena, import and lower", wrong, only);
+        wfb_corpora_die("'%s' in '%s' is no build, or there twice: all, or some of release, develop, base, system, arena, import and lower", wrong, only);
     }
 }
 
@@ -535,6 +540,27 @@ static TimesCell times_next(const char* directory, const TimesSettings* settings
     return next;
 }
 
+// The system's precompiled headers, which Mod 4b's build makes in a configuration's directory: one for the code and one for the tests (docs/structure.md, "Build").
+static const char* const times_headers[] = { "system-code.pch", "system-test.pch" };
+
+// Whether a build after an edit of the system's headers has made both of their precompiled forms anew. Another precompiled header says nothing of them. A tree without
+// the file has nothing to make.
+static bool times_headers_made(const char* tree, const TimesScenario* scenario)
+{
+    const char* const header = wfb_text("%s/" BUSTER_TIMES_SYSTEM, tree);
+    const bool asked = strcmp(scenario->files[0] != NULL ? scenario->files[0] : "", BUSTER_TIMES_SYSTEM) == 0 && access(header, F_OK) == 0;
+    bool made = true;
+    for (uint32_t i = 0u; asked && i < sizeof(times_headers) / sizeof(times_headers[0]); i += 1u)
+    {
+        if (wfs_shell("[ -n \"$(find '%s/build/cmake' -path '*/%s/%s' -newer '%s' -print -quit)\" ]", tree, scenario->config, times_headers[i], header) != 0)
+        {
+            fprintf(stderr, "build times: %s has changed, and the build has not made %s/%s since\n", header, scenario->config, times_headers[i]);
+            made = false;
+        }
+    }
+    return made;
+}
+
 // Times a cell. Both trees have no edit before it and after it, and for an edit they are built first, which isn't timed.
 static bool times_cell(const char* here, TimesCell cell, FILE* samples)
 {
@@ -553,7 +579,7 @@ static bool times_cell(const char* here, TimesCell cell, FILE* samples)
         const char* tree = trees[side];
         good = scenario->old_text == NULL || times_edit(tree, scenario, slot < BUSTER_TIMES_SLOTS / 2u);
         const TimesSample sample = good ? times_build(tree, scenario->config, scenario->old_text == NULL) : (TimesSample){ 0 };
-        good = sample.wall > 0.0;
+        good = sample.wall > 0.0 && times_headers_made(tree, scenario);
         fprintf(samples, BUSTER_TIMES_LINE "\n", slot, side, sample.wall, sample.cpu);
     }
     return good;
@@ -649,6 +675,27 @@ static int times_run(const char* directory, const char* self)
     return failures < 3 ? 0 : 1;
 }
 
+// Whether each edit has its place in a tree: its text stands there once, and what it puts there nowhere. It only reads.
+static bool times_edits(const char* tree)
+{
+    bool all = true;
+    for (uint32_t i = 0u; i < BUSTER_TIMES_SCENARIOS; i += 1u)
+    {
+        const TimesScenario* const scenario = &times_scenarios[i];
+        const char* path = scenario->files[0];
+        char* const text = scenario->old_text != NULL ? times_text(tree, scenario, &path) : NULL;
+        const char* const at = text != NULL ? strstr(text, scenario->old_text) : NULL;
+        const bool good = scenario->old_text == NULL || (at != NULL && strstr(at + 1, scenario->old_text) == NULL && strstr(text, scenario->new_text) == NULL);
+        if (!good)
+        {
+            fprintf(stderr, "build times: the edit '%s' has no place in %s. This has to stand there once (times_scenarios in src/buster/tools/dev/bench_times.c): %.*s\n", scenario->name, path, (int)strcspn(scenario->old_text, "\n"), scenario->old_text);
+        }
+        all = all && good;
+        free(text);
+    }
+    return all;
+}
+
 static int times_prepare(const char* directory, const char* revision)
 {
     char* head = NULL;
@@ -665,12 +712,7 @@ static int times_prepare(const char* directory, const char* revision)
     for (uint32_t side = 0u; side < 2u; side += 1u)
     {
         wfs_expect(wfs_shell("mkdir '%s/src-%s' && tar -xf '%s/%s.tar' -C '%s/src-%s'", directory, wfs_sides[side], directory, wfs_sides[side], directory, wfs_sides[side]), "exporting a side");
-        for (uint32_t scenario = 0u; scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
-        {
-            const char* tree = wfb_text("%s/src-%s", directory, wfs_sides[side]);
-            const bool good = times_scenarios[scenario].old_text == NULL || (times_edit(tree, &times_scenarios[scenario], true) && times_edit(tree, &times_scenarios[scenario], false));
-            wfs_expect(good ? 0 : 1, wfb_text("trying the edit '%s' on the %s", times_scenarios[scenario].name, wfs_sides[side]));
-        }
+        wfs_expect(times_edits(wfb_text("%s/src-%s", directory, wfs_sides[side])) ? 0 : 1, wfb_text("finding a place for each edit in the %s", wfs_sides[side]));
     }
     wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s' && %s; } > manifest", directory, only, base, head, times_hashes), "writing the manifest");
     wfs_keep_revisions(directory, base, head);
@@ -947,7 +989,7 @@ static void times_test_nothing(const char* directory)
 // Selections that name something else, and samples with a line, a word or a number that the harness doesn't write.
 static bool times_test_strict(const char* work, const TimesSettings* settings, uint32_t edit)
 {
-    static const char* const right[] = { "all", "release", "develop,import", "lower,arena,base" };
+    static const char* const right[] = { "all", "release", "develop,import", "lower,system,arena,base" };
     static const char* const wrong[] = { "", ",", "relese", "develop,imprt", "develop,", "develop,,import", "develop,develop", "dev", "all,develop" };
     bool good = true;
     for (size_t i = 0u; good && i < sizeof(right) / sizeof(right[0]); i += 1u)
@@ -986,7 +1028,7 @@ static int wfb_self_test_times(void)
     char* work = wfb_corpora_ask("mktemp -d");
     const TimesSettings settings = { .only = "develop,import", .base = "b", .head = "h", .identity = "0123456789abcdef", .tools = "fedcba9876543210" };
     const uint32_t clean = 1u;
-    const uint32_t edit = 4u;
+    const uint32_t edit = 5u;
     bool ok = work[0] != '\0' && wfs_shell("mkdir -p '%s/raw'", work) == 0 && strcmp(times_cell_name(times_next(work, &settings)), "develop-0-0") == 0;
     const TimesSettings alone = { .only = "import", .base = "b", .head = "h", .identity = settings.identity, .tools = settings.tools };
     ok = ok && times_test_verdict(work, &alone, edit, (TimesTest){ .head = 0.5, .scatter = 0.3 }, 5u, TIMES_PASSES);
@@ -1038,7 +1080,8 @@ static int wfb_self_test_times(void)
         ok = ok && wfs_shell("mkdir '%s/some' && for t in sh bash mktemp readlink ldd sed sort xargs sha256sum cut rm clang ld.lld cmake; do ln -s \"$(command -v $t)\" '%s/some/' || exit 1; done", work, work) == 0;
         ok = ok && setenv("PATH", wfb_text("%s/some", work), 1) == 0 && times_toolchain()[0] == '\0' && setenv("PATH", path, 1) == 0;
     }
-    // Each edit finds its place, changes it and takes it back.
+    // Each edit finds its place, changes it and takes it back. A tree where one is missing or there twice is refused.
+    ok = ok && wfs_shell("rm -rf '%s/src'", work) == 0;
     for (uint32_t scenario = 0u; ok && scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
     {
         const TimesScenario* s = &times_scenarios[scenario];
@@ -1056,6 +1099,28 @@ static int wfb_self_test_times(void)
             ok = ok && times_edit(work, s, false) && wfs_shell("cmp '%s' '%s.old'", path, path) == 0;
         }
     }
+    ok = ok && times_edits(work);
+    const int hidden = wfb_silence_stderr();
+    for (uint32_t scenario = 0u; ok && scenario < BUSTER_TIMES_SCENARIOS; scenario += 1u)
+    {
+        const TimesScenario* const s = &times_scenarios[scenario];
+        const char* const path = s->old_text != NULL ? wfb_text("%s/%s", work, s->files[0]) : NULL;
+        ok = path == NULL || (wfs_shell("cat '%s.old' '%s.old' > '%s'", path, path, path) == 0 && !times_edits(work) && wfs_shell("echo else > '%s'", path) == 0 && !times_edits(work) &&
+                              wfs_shell("cp '%s.old' '%s'", path, path) == 0 && times_edits(work));
+    }
+    // The precompiled headers: none yet, both from before the edit, and then newer ones that say nothing of the two: another header's, one with the right name in another
+    // configuration and in no tree of the build, and one of the two alone. Then both, then the edit undone behind them, and a tree or an edit that has none.
+    const TimesScenario* const system_headers = &times_scenarios[3];
+    ok = ok && strcmp(system_headers->name, "system") == 0 && strcmp(system_headers->config, "Develop") == 0 && !times_headers_made(work, system_headers) &&
+         wfs_shell("cd '%s' && mkdir -p build/cmake/a/Develop build/cmake/a/Release build/other/Develop && touch -d '1 hour ago' build/cmake/a/Develop/system-code.pch build/cmake/a/Develop/system-test.pch", work) == 0 &&
+         !times_headers_made(work, system_headers) &&
+         wfs_shell("cd '%s' && touch -d '1 hour' build/cmake/a/Develop/other.pch build/cmake/a/Develop/system.pch build/cmake/a/Release/system-code.pch build/cmake/a/Release/system-test.pch build/other/Develop/system-test.pch", work) == 0 &&
+         !times_headers_made(work, system_headers) && wfs_shell("touch -d '1 hour' '%s/build/cmake/a/Develop/system-code.pch'", work) == 0 && !times_headers_made(work, system_headers) &&
+         wfs_shell("touch -d '1 hour' '%s/build/cmake/a/Develop/system-test.pch'", work) == 0 && times_headers_made(work, system_headers) &&
+         wfs_shell("touch -d '2 hours' '%s/" BUSTER_TIMES_SYSTEM "'", work) == 0 && !times_headers_made(work, system_headers);
+    ok = ok && wfs_shell("rm -r '%s/build'", work) == 0 && times_headers_made(work, &times_scenarios[2]) && times_headers_made(work, &times_scenarios[0]) && wfs_shell("rm '%s/" BUSTER_TIMES_SYSTEM "'", work) == 0 &&
+         times_headers_made(work, system_headers);
+    wfb_restore_stderr(hidden);
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --build-times %s (heads that pass, are slower or stay undecided, after five rounds, ten or fifteen; a clean build's wall time that stays open; a place that is faster; the order of work; samples without a "
            "build, by the wrong side, with another receipt or with a line or number that isn't the harness's; a selection that names nothing or something twice; an edit that is killed while it writes, a tree that was changed, and a hold that was cut short, of which nothing goes on while processes of others do; another toolchain%s; each edit put in and taken back)\n",
@@ -1079,6 +1144,11 @@ static int times_main(const char* self, int count, char** arguments)
     {
         result = times_report(arguments[1]);
     }
+    else if (strcmp(step, "edits") == 0 && count <= 2)
+    {
+        result = times_edits(count == 2 ? arguments[1] : ".") ? 0 : 1;
+        printf("build times: %s\n", result == 0 ? "each edit has its place" : "an edit has no place, so no build could be timed");
+    }
     else if (strcmp(step, "run") == 0 && count == 2)
     {
         result = times_run(arguments[1], self);
@@ -1089,7 +1159,7 @@ static int times_main(const char* self, int count, char** arguments)
     }
     else
     {
-        fputs("usage: wf_bench --build-times build DIR [REV] | send DIR OWNER TITLE LINK | report DIR\n", stderr);
+        fputs("usage: wf_bench --build-times build DIR [REV] | send DIR OWNER TITLE LINK | report DIR | edits [ROOT]\n", stderr);
     }
     return result;
 }

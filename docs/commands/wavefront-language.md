@@ -253,9 +253,8 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
   double; the `values` suite pins each. Conversions between `__float128` and the complex types go through the real part, as
   `float128_gnu.c` checks against gcc.
-- **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
-  binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
-  lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
+- **`--wf-opt`.** The B1 IR has no binary128 type and refuses a function with a binary128 operation, conversion, literal
+  or initializer, which the base lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
   program result through the fallback-enabled driver cannot tell B1 support from fallback.
 
 The same work fixed three long double paths binary128 shares: an `int` or `double` compound-assigned a long double
@@ -293,11 +292,13 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   trailing tokens (its ignored-pragmas warnings), leaving the stack unchanged; `wf_pp_pragma_object_cold` validates the
   whole `push(name)` operand and trailing whitespace before emitting a token and likewise ignores the rest. Clang maps
   `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
-  `STV_PROTECTED` and `push(default)` to `STV_DEFAULT`; `pop` restores the previous visibility. At file scope, the
-  first non-default visibility a declaration gives an identifier sticks in bits 13-14 of `ident_ty_extra` (a later
-  default declaration does not clear it and a later non-default one does not replace it, as clang keeps the first
-  explicit visibility), so a later definition or reference in another scope keeps it (`wf_note_ident_vis`,
-  `wf_ident_vis_get`). `WfObjSym.type` keeps
+  `STV_PROTECTED` and `push(default)` to `STV_DEFAULT` (tracked explicitly via `BUSTER_WF_LINK_LOG_VIS_SET`); `pop`
+  restores the previous visibility. The first explicit visibility (pragma or attribute) a file-scope or block-scope
+  `extern` declaration gives an identifier sticks in `ident_link` (`wf_note_ident_vis`, `wf_note_vis_decl_cold`, #6378).
+  Deferred inline bodies (`WfDeferredInline.vis`), `always_inline` expansions and optimizer-captured bodies
+  (`WfOptFnDesc.pragma_visibility`) save the visibility active where the body begins alongside `pragma_pack`.
+  In-body visibility pragmas, one name declared under conflicting visibilities, and uncalled deferred inline bodies
+  are left out. `WfObjSym.type` keeps
   STT_* in bits 0-3 and the symbol's `STV_*` in bits 4-5; global symbols get their identifier's visibility in
   `wf_add_sym_id` and declaration updates, aliases keep their own declaration's visibility, and `wf_build_elf` writes
   `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
@@ -325,6 +326,9 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   - `body.c`: the pragmas inside function bodies, with both drivers: a push and its pop in one body, in two and at file
     scope, nested ones, bodies that are never emitted or expanded twice, and names made weak before their declaration. A batch of it at five
     tile targets gives the unit's own object.
+  - `visibility_block.c`: block-scope `extern` objects, functions, TLS, dead branches, statement expressions and
+    attributes across ordinary, `static`, `static inline`, C99 `inline`, `extern inline` and `always_inline` bodies
+    (#6378) on both drivers and in batches at 5 tile targets.
   - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
     `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
   - 15 refused units each fail with a diagnostic and leave no object.
@@ -439,7 +443,7 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 
 - **Reading it.** `wf_read_attr_cold` gives the bytes that a list asks for to who passes a `WfAttrOut`, and that reader of a type gives them
   to `wf_type_vector_cold`: the reader of specifiers (`wf_read_spec_list_cold`), the one of declarators and B1's own
-  (`wf_b1d_decl_attrs`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+  (`wf_b1d_take_attributes`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
 - **What it costs a type without one.** The loop over members runs for every structure of every header and has no register to spare, so the
   size and the alignment that attributes in front of a member ask for are one word there, with one test. Variables of their own, there and
   in the readers of specifiers before #6696, and a second function around the reader of attributes made `buster-opt` execute 0.4% more

@@ -783,6 +783,31 @@ static ModulesGives modules_given_by(CXCursor cursor, enum CXCursorKind kind)
     return gives;
 }
 
+static enum CXChildVisitResult modules_first_constant(CXCursor cursor, CXCursor parent, CXClientData data)
+{
+    (void)parent;
+    const bool found = clang_getCursorKind(cursor) == CXCursor_EnumConstantDecl;
+    if (found)
+    {
+        *(CXCursor*)data = cursor;
+    }
+    return found ? CXChildVisit_Break : CXChildVisit_Continue;
+}
+
+// The name of a declaration at the top level. An enumeration without one goes by its first constant, as restructure.c has it.
+static char* modules_top_name(CXCursor cursor, enum CXCursorKind kind)
+{
+    char* name = modules_word(modules_string(clang_getCursorSpelling(cursor)));
+    if (kind == CXCursor_EnumDecl && strcmp(name, "unnamed") == 0)
+    {
+        CXCursor constant = clang_getNullCursor();
+        clang_visitChildren(cursor, modules_first_constant, &constant);
+        free(name);
+        name = modules_word(modules_string(clang_getCursorSpelling(constant)));
+    }
+    return name;
+}
+
 // Keeps a declaration at the top level as an item.
 static void modules_top(ModulesWalk* walk, CXCursor cursor, enum CXCursorKind cursor_kind)
 {
@@ -797,13 +822,17 @@ static void modules_top(ModulesWalk* walk, CXCursor cursor, enum CXCursorKind cu
     {
         modules_item(walk, strdup(walk->items[asserted].name), walk->items[asserted].kind, MODULES_GIVES_ASSERTION, false, file, first, last, 0u); // another piece of the same name
     }
+    else if (cursor_kind == CXCursor_StaticAssert && file != BUSTER_MODULES_NONE)
+    {
+        modules_item(walk, strdup("unnamed"), MODULES_TYPE, MODULES_GIVES_ASSERTION, false, file, first, last, 0u); // in front of everything that it could go with
+    }
     else if (file != BUSTER_MODULES_NONE && (record || function || cursor_kind == CXCursor_VarDecl || cursor_kind == CXCursor_TypedefDecl))
     {
         const CXCursor definition = clang_getCursorDefinition(cursor);
         const bool inlined = function && clang_Cursor_isFunctionInlined(clang_Cursor_isNull(definition) ? cursor : definition);
         const ModulesKind kind = inlined ? MODULES_INLINE : function ? MODULES_FUNCTION : cursor_kind == CXCursor_VarDecl ? MODULES_TABLE : MODULES_TYPE;
         const bool external = (function || cursor_kind == CXCursor_VarDecl) && clang_getCursorLinkage(cursor) == CXLinkage_External;
-        modules_item(walk, modules_word(modules_string(clang_getCursorSpelling(cursor))), kind, modules_given_by(cursor, cursor_kind), external, file, first, last, line);
+        modules_item(walk, modules_top_name(cursor, cursor_kind), kind, modules_given_by(cursor, cursor_kind), external, file, first, last, line);
     }
 }
 
@@ -3867,6 +3896,9 @@ static const ModulesRole modules_roles[] = {
     { "struct Probe;\n", "6-6 6 type name internal Probe\n" },
     { "typedef struct Probe Probe;\nstruct Probe\n{\n    int one;\n};\n", "6-6 6 type name internal Probe\n6-6 6 type typedef internal Probe\n7-10 7 type body internal Probe\n" },
     { "struct Probe { int one; };\n_Static_assert(sizeof(struct Probe) == 4, \"one\");\n", "6-6 6 type body internal Probe\n7-7 0 type assertion internal Probe\n" },
+    { "enum\n{\n    PROBE = 3,\n    OTHER,\n};\n", "6-10 6 type body internal PROBE\n" },
+    { "typedef enum\n{\n    OTHER,\n} Probe;\n", "6-9 6 type body internal Probe\n6-9 9 type typedef internal Probe\n" },
+    { "typedef int Probe;\n_Static_assert(sizeof(int) == 4, \"one\");\n", "6-6 6 type typedef internal Probe\n7-7 0 type assertion internal Probe\n" },
     { "#define PROBE 1\n", "6-6 6 macro text internal PROBE\n" },
     { "static int probe(void)\n{\n#define PROBE 1\n    return PROBE;\n}\n", "6-10 6 function body internal probe\n8-8 8 macro inside internal PROBE\n" },
 };
