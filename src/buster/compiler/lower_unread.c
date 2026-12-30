@@ -5,7 +5,7 @@
 // asked for its type, which refuses what the evaluator would, and declares what stands in it, in the text's order:
 //   - wf_type_operand: an expression, as what __builtin_choose_expr leaves out
 //   - wf_type_initializer: an initializer, by the one walk that says where each value goes (compiler/lower_initializer.c)
-//   - wf_type_excess_cold: the values that an initializer has no place for, which nobody evaluates anywhere
+//   - wf_type_values_cold: some builtins' arguments, and the values that an initializer has no place for, which nobody evaluates anywhere
 //   - wf_type_statements_cold: the statements of a statement expression in front of the one with its value
 // Part of compiler/lower.c's unit, behind the walk of initializers.
 #pragma once
@@ -46,7 +46,7 @@ static void wf_type_value_for_cold(WfEngine* eng, uint32_t to, uint32_t s, uint3
             const WfConst c = wf_const_expr_cold(eng, s, end);
             if (!wf_const_known(&c))
             {
-                wf_const_refuse_cold(eng, &c);
+                wf_ce_refuse_cold(eng, c.name, c.reason);
             }
         }
     }
@@ -78,9 +78,10 @@ static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uin
     wf_init_note_rewind(eng, note_count);
 }
 
-// The values [p, end) that have no place in their object, in braces or not. C17 6.7.9p2 forbids them; clang and gcc only warn, but read them.
+// The values [p, end) with commas between them, in braces or not. C17 6.7.9p2 forbids those that have no place in their object; clang and gcc
+// only warn, but read them.
 BUSTER_WF_COLD
-static void wf_type_excess_cold(WfEngine* eng, uint32_t p, uint32_t end)
+static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
     while (p < end && !eng->failed)

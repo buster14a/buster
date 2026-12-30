@@ -3082,7 +3082,7 @@ static inline void wf_type_operand(WfEngine* eng, uint32_t p, uint32_t end)
     (void)wf_infer_expr_type_cold(eng, p, end, NULL);
 }
 BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end);
-BUSTER_WF_COLD static void wf_type_excess_cold(WfEngine* eng, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static void wf_type_label_name_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
@@ -22197,7 +22197,7 @@ static WfType wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t en
     if (kinds[p] == WF_TOK_KW_BUILTIN_VA_ARG)
     {
         const uint32_t comma = wf_find_comma(kinds, p + 2u, end - 1u);
-        wf_declare_operand(eng, p + 2u, comma);
+        wf_type_values_cold(eng, p + 2u, comma);
         if (wf_parse_type_name_cold(eng, comma + 1u, end, walk, &result) != end && wf_checks_on(eng))
         {
             wf_fail_cold(eng, BUSTER_WF_VA_ARG_TYPE_ERROR);
@@ -22220,7 +22220,7 @@ static WfType wf_builtin_result_type_cold(WfEngine* eng, uint32_t p, uint32_t en
         }
         else
         {
-            wf_declare_operand(eng, p + 2u, end - 1u);
+            wf_type_values_cold(eng, p + 2u, end - 1u);
         }
     }
     return result;
@@ -35898,7 +35898,8 @@ BUSTER_WF_COLD_OZ
 static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 {
     const uint16_t pidx = eng->fn_proto_idx[name_id];
-    if (pidx != 0u)
+    // Behind an error nothing is read. If that is taken back, as a constant's trial is, the next reader finds the prototype as it was.
+    if (pidx != 0u && !eng->failed)
     {
         const WfLazyProto lp = eng->lazy_protos[pidx];
         if (BUSTER_UNLIKELY(!wf_materialize_plain_proto_cold(eng, name_id, pidx, &lp)))
