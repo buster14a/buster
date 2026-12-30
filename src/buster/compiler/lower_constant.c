@@ -2235,7 +2235,7 @@ static const WfCeBuiltinRow* wf_ce_builtin_at_cold(const WfEngine* eng, uint32_t
 // The type that TYPE names in a row: the target's `long double` for WF_BT_NONE.
 static WfType wf_ce_builtin_type(WfEngine* eng, uint8_t type)
 {
-    return type == WF_BT_NONE ? wf_type_of_word(wf_ty_ldouble()) : wf_builtin_type_cold(eng, type);
+    return type == WF_BT_NONE ? wf_type_long_double() : wf_builtin_type_cold(eng, type);
 }
 
 // The length of the string that starts at the address c, or why it isn't known: it has to end inside its array.

@@ -313,12 +313,13 @@ void bi_nans_bits(unsigned* f, unsigned long long* d, unsigned char* ld)
     float ret_f = bi_nansf_return();
     double ret_d = bi_nans_return();
     long double ret_ld = bi_nansl_return();
+    const size_t ld_bytes = sizeof(long double) == 16u ? 10u : sizeof(long double);
     memcpy(f, &local_f, 4u);
     memcpy(f + 1, &ret_f, 4u);
     memcpy(d, &local_d, 8u);
     memcpy(d + 1, &ret_d, 8u);
-    memcpy(ld, &local_ld, 10u);
-    memcpy(ld + 10, &ret_ld, 10u);
+    memcpy(ld, &local_ld, ld_bytes);
+    memcpy(ld + ld_bytes, &ret_ld, ld_bytes);
 }
 
 void bi_nans_forms(unsigned* f, unsigned long long* d, unsigned char* ld)
@@ -328,15 +329,16 @@ void bi_nans_forms(unsigned* f, unsigned long long* d, unsigned char* ld)
     long double neg_ld = -__builtin_nansl("1");
     const struct bi_nans_holder h = { __builtin_nansf("0x2a"), __builtin_nans("0x2a"), __builtin_nansl("0x2a") };
     const struct bi_nans_holder c = (struct bi_nans_holder){ __builtin_nansf("7"), __builtin_nans("7"), __builtin_nansl("7") };
+    const size_t ld_bytes = sizeof(long double) == 16u ? 10u : sizeof(long double);
     memcpy(f, &neg_f, 4u);
     memcpy(f + 1, &h.f, 4u);
     memcpy(f + 2, &c.f, 4u);
     memcpy(d, &neg_d, 8u);
     memcpy(d + 1, &h.d, 8u);
     memcpy(d + 2, &c.d, 8u);
-    memcpy(ld, &neg_ld, 10u);
-    memcpy(ld + 10, &h.ld, 10u);
-    memcpy(ld + 20, &c.ld, 10u);
+    memcpy(ld, &neg_ld, ld_bytes);
+    memcpy(ld + ld_bytes, &h.ld, ld_bytes);
+    memcpy(ld + 2u * ld_bytes, &c.ld, ld_bytes);
 }
 
 #pragma STDC FENV_ACCESS ON

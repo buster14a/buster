@@ -109,6 +109,11 @@ IS(l = i, 3);
 _Static_assert(_Generic(i ? pl : (long*)0, int*: 1, long*: 2, default: 3) == 2, "pointers");
 _Static_assert(_Generic(i ? pl : (void*)0, int*: 1, long*: 2, default: 3) == 2, "pointers");
 _Static_assert(_Generic(takes, long (*)(int, long, unsigned long, long): 1, default: 2) == 1, "a function");
+_Static_assert(sizeof(__builtin_nansl("")) == sizeof(long double), "nansl size");
+IS(__builtin_nansf(""), 7);
+IS(__builtin_nans(""), 8);
+IS(__builtin_nansl(""), 9);
+NOT(__typeof__(__builtin_nans("")), __typeof__(__builtin_nansl("")));
 
 int sizes(long n)
 {

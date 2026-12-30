@@ -78,10 +78,11 @@ int main(void)
     unsigned nans_f[3] = {0};
     unsigned long long nans_d[3] = {0};
     unsigned char nans_ld[48] = {0};
+    const size_t ld_bytes = sizeof(long double) == 16u ? 10u : sizeof(long double);
     printf("nans %d %d\n", bi_nans_types(), bi_nans_fenv());
     bi_nans_bits(nans_f, nans_d, nans_ld);
     printf("nans_bits %08x %08x %016llx %016llx ", nans_f[0], nans_f[1], nans_d[0], nans_d[1]);
-    for (int i = 0; i < 20; i++)
+    for (size_t i = 0; i < 2u * ld_bytes; i++)
     {
         printf("%02x", nans_ld[i]);
     }
@@ -91,7 +92,7 @@ int main(void)
     memset(nans_ld, 0, sizeof nans_ld);
     bi_nans_forms(nans_f, nans_d, nans_ld);
     printf("nans_forms %08x %08x %08x %016llx %016llx %016llx ", nans_f[0], nans_f[1], nans_f[2], nans_d[0], nans_d[1], nans_d[2]);
-    for (int i = 0; i < 30; i++)
+    for (size_t i = 0; i < 3u * ld_bytes; i++)
     {
         printf("%02x", nans_ld[i]);
     }
@@ -102,12 +103,12 @@ int main(void)
         const long double rld = bi_nansl_return();
         unsigned rf_bits = 0u;
         unsigned long long rd_bits = 0ull;
-        unsigned char rld_bits[10] = {0};
+        unsigned char rld_bits[16] = {0};
         memcpy(&rf_bits, &rf, 4u);
         memcpy(&rd_bits, &rd, 8u);
-        memcpy(rld_bits, &rld, 10u);
+        memcpy(rld_bits, &rld, ld_bytes);
         printf("nans_return %08x %016llx ", rf_bits, rd_bits);
-        for (int i = 0; i < 10; i++)
+        for (size_t i = 0; i < ld_bytes; i++)
         {
             printf("%02x", rld_bits[i]);
         }

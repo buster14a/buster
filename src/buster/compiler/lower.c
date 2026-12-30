@@ -3707,7 +3707,7 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
             case WF_BT_FLOAT: result = wf_type_make(wf_ty_float(false), 0u); break;
             case WF_BT_DOUBLE: result = wf_type_make(wf_ty_float(true), 0u); break;
             case WF_BT_POINTER: result = wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u); break;
-            case WF_BT_LDOUBLE: result = wf_type_make(wf_ty_ldouble(), 0u); break;
+            case WF_BT_LDOUBLE: result = wf_type_long_double(); break;
             case WF_BT_CSTR: result = wf_type_pointer_to(eng, wf_type_qualify(eng, wf_type_int(WF_RANK_CHAR, false), BUSTER_WF_TYPE_CONST)); break;
             default: wf_fail_untyped_cold(eng, "the type of a builtin that is not evaluated is not known"); break;
         }

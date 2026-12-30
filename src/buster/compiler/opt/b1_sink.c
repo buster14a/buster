@@ -502,7 +502,7 @@ static WfB1Val wf_b1_emit_nans_builtin_cold(WfB1FnCtx* fc, WfNamedBuiltin which,
     }
     else
     {
-        const WfRealFormat format = which == WF_BUILTIN_NANSF ? WF_REAL_F32 : (which == WF_BUILTIN_NANS ? WF_REAL_F64 : WF_REAL_F80);
+        const WfRealFormat format = which == WF_BUILTIN_NANSF ? WF_REAL_F32 : (which == WF_BUILTIN_NANS ? WF_REAL_F64 : BUSTER_WF_TARGET_LONG_DOUBLE);
         const unsigned __int128 bits = wf_nans_bits_cold(format, payload);
         if (format == WF_REAL_F80)
         {

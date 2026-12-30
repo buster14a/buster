@@ -9113,8 +9113,8 @@ static int32_t wf_builtin_answer_cold(WfEngine* eng, WfNamedBuiltin which, uint3
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_nans_builtin_cold(WfEngine* eng, WfNamedBuiltin which, uint32_t s, uint32_t e, uint8_t dst_reg)
 {
-    const WfRealFormat format = which == WF_BUILTIN_NANSF ? WF_REAL_F32 : (which == WF_BUILTIN_NANS ? WF_REAL_F64 : WF_REAL_F80);
-    const uint32_t ty = format == WF_REAL_F32 ? wf_ty_float(false) : (format == WF_REAL_F64 ? wf_ty_float(true) : wf_ty_ldouble());
+    const WfRealFormat format = which == WF_BUILTIN_NANSF ? WF_REAL_F32 : (which == WF_BUILTIN_NANS ? WF_REAL_F64 : BUSTER_WF_TARGET_LONG_DOUBLE);
+    const uint32_t ty = which == WF_BUILTIN_NANSF ? wf_ty_float(false) : (which == WF_BUILTIN_NANS ? wf_ty_float(true) : wf_type_long_double().word);
     uint64_t payload = 0u;
     const WfNansTagResult tag = wf_nans_tag_parse_cold(eng, s, e, &payload);
     const char* const error = wf_nans_tag_error(tag);
