@@ -15,6 +15,34 @@
 // code refers to, and a hook's FDE in a merged code section, both of which must survive. And what -r writes after the
 // conversion (foreign_bounds_test_relink).
 
+#include <tests/linker/bounds.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <buster/linker/convert_internal.h>
+#include <buster/linker/gc.h>
+#include <buster/linker/icf_internal.h>
+#include <buster/linker/relink.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/copy.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 static const ForeignCopyTestSource foreign_bounds_test_sources[] = {
     {
         .file = "fb_main.c",
@@ -529,7 +557,7 @@ static void foreign_bounds_test_relink(ForeignTestTally* tally, const char* dire
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_bounds_test(const char* directory, Arena* arena, bool cross_check)
+bool foreign_bounds_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = {
         .check = "foreign __start_ and __stop_",

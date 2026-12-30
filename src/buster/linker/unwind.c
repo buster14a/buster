@@ -24,68 +24,18 @@
 // The adapter must separately translate references TO .eh_frame, including section-symbol-plus-addend expressions,
 // and symbol extents spanning removed records. An STT_SECTION symbol at zero names the compact section, even when
 // its first original record was removed. No terminator is synthesized; an all-discarded section stays empty.
+
+#include <buster/linker/unwind.h>
 #include <buster/base.h>
-
-typedef enum ForeignUnwindError
-{
-    FOREIGN_UNWIND_ERROR_NONE,
-    FOREIGN_UNWIND_ERROR_INPUT,
-    FOREIGN_UNWIND_ERROR_MEMORY,
-    FOREIGN_UNWIND_ERROR_MALFORMED,
-    FOREIGN_UNWIND_ERROR_UNSUPPORTED,
-} ForeignUnwindError;
-
-typedef enum ForeignUnwindKind
-{
-    FOREIGN_UNWIND_CIE,
-    FOREIGN_UNWIND_FDE,
-    FOREIGN_UNWIND_TERMINATOR,
-} ForeignUnwindKind;
-
-typedef struct ForeignUnwindInput ForeignUnwindInput;
-struct ForeignUnwindInput
-{
-    String8 bytes;
-    const Elf64_Rela* relocations;
-    uint32_t relocation_count;
-    const ImportSymbols* symbols;
-    const AtomId* sections;
-    uint32_t section_count;
-};
-
-typedef struct ForeignUnwindRecord ForeignUnwindRecord;
-struct ForeignUnwindRecord
-{
-    uint64_t old_offset;
-    uint64_t new_offset;
-    uint64_t length;
-    uint64_t cie_offset;
-    uint32_t kind;
-    uint32_t section;
-    AtomId atom;
-};
-
-typedef struct ForeignUnwind ForeignUnwind;
-struct ForeignUnwind
-{
-    String8 bytes;
-    Elf64_Rela* relocations;
-    uint32_t relocation_count;
-    ForeignUnwindRecord* records;
-    uint32_t record_count;
-    uint64_t old_length;
-    uint32_t fde_count;
-    bool borrowed;
-};
-
-typedef struct ForeignUnwindResult ForeignUnwindResult;
-struct ForeignUnwindResult
-{
-    ForeignUnwindError error;
-    uint64_t offset;
-    // Original relocation index plus one, or zero for a record-level failure.
-    uint32_t relocation;
-};
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/import.h>
+#include <buster/linker/write.h>
+#include <elf.h>
+#include <string.h>
+#include <x86intrin.h>
 
 typedef struct ForeignUnwindState ForeignUnwindState;
 struct ForeignUnwindState
@@ -124,7 +74,7 @@ static Elf64_Rela foreign_unwind_relocation(const ForeignUnwindInput* input, uin
 // Whether an .eh_frame's relocations may leave an orphan: one of type and symbol 0 at another offset than the entry
 // before it. GNU ld -r removes a discarded function's FDE, and moves its relocations to the offset of the entry before
 // them. 8 entries at a time, of which only r_info is tested until one is 0.
-static bool foreign_unwind_orphans(String8 relocations)
+bool foreign_unwind_orphans(String8 relocations)
 {
     const uint64_t count = relocations.length / sizeof(Elf64_Rela);
     bool result = false;
@@ -256,7 +206,7 @@ static ForeignUnwindError foreign_unwind_cie(const uint8_t* bytes, ForeignUnwind
 }
 
 // First record whose end is after offset; records cover the original section without gaps.
-static uint32_t foreign_unwind_record_at(const ForeignUnwind* output, uint64_t offset)
+uint32_t foreign_unwind_record_at(const ForeignUnwind* output, uint64_t offset)
 {
     uint32_t low = 0;
     uint32_t high = output->record_count;
@@ -281,7 +231,7 @@ static bool foreign_unwind_past_record(const ForeignUnwind* output, uint32_t ind
     return index < output->record_count && output->records[index].old_offset + output->records[index].length <= offset;
 }
 
-static bool foreign_unwind_offset(const ForeignUnwind* output, uint64_t old_offset, uint64_t* new_offset)
+bool foreign_unwind_offset(const ForeignUnwind* output, uint64_t old_offset, uint64_t* new_offset)
 {
     bool result = false;
     if (output->borrowed)
@@ -306,7 +256,7 @@ static bool foreign_unwind_offset(const ForeignUnwind* output, uint64_t old_offs
     return result;
 }
 
-static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* input, bool borrow_unchanged, Arena* arena, ForeignUnwind* output)
+ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* input, bool borrow_unchanged, Arena* arena, ForeignUnwind* output)
 {
     ForeignUnwindResult result = { 0 };
     const bool arguments = input != 0 && arena != 0 && output != 0 && input->symbols != 0 && input->sections != 0;
@@ -863,7 +813,7 @@ static ForeignUnwindResult foreign_unwind_prune_mode(const ForeignUnwindInput* i
     return result;
 }
 
-static BUSTER_MAYBE_UNUSED ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, Arena* arena, ForeignUnwind* output)
+ForeignUnwindResult foreign_unwind_prune(const ForeignUnwindInput* input, Arena* arena, ForeignUnwind* output)
 {
     return foreign_unwind_prune_mode(input, false, arena, output);
 }

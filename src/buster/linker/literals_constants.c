@@ -19,7 +19,17 @@
 // may find another lane's or this one's last.
 //
 // linker/literals.c includes this file.
+
+#include <buster/linker/literals.h>
+#include <buster/linker/literals_internal.h>
 #include <buster/base.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/write.h>
+#include <buster/linker/debug.h>
+#include <string.h>
+#include <x86intrin.h>
 
 // The entries hashed before their slots are read.
 #define BUSTER_FOREIGN_CONSTANT_BATCH 32
@@ -33,7 +43,7 @@ static inline uint32_t foreign_constants_zeros(const uint8_t* bytes, uint64_t le
 }
 
 // How many strings of such characters `size` bytes have.
-static uint64_t foreign_constants_count(const uint8_t* bytes, uint64_t size, uint32_t size_log2)
+uint64_t foreign_constants_count(const uint8_t* bytes, uint64_t size, uint32_t size_log2)
 {
     uint64_t result = 0;
     for (uint64_t at = 0; at < size; at += 64)
@@ -59,7 +69,7 @@ static void foreign_constants_starts(const uint8_t* bytes, uint64_t size, uint32
 }
 
 // Whether the string of such characters at `at` of a section ends before `end`, both within it.
-static bool foreign_constants_ends(const uint8_t* bytes, uint64_t at, uint64_t end, uint32_t size_log2)
+bool foreign_constants_ends(const uint8_t* bytes, uint64_t at, uint64_t end, uint32_t size_log2)
 {
     const uint64_t size = 1ull << size_log2;
     bool result = false;
@@ -252,18 +262,9 @@ static void foreign_constants_places(const ForeignDebugStringPool* pool, const F
     }
 }
 
-// Which of the passes over the sections foreign_constants_section does.
-typedef enum ForeignConstantsPass
-{
-    FOREIGN_CONSTANTS_FIND,
-    FOREIGN_CONSTANTS_COUNT,
-    FOREIGN_CONSTANTS_COPY,
-    FOREIGN_CONSTANTS_PLACES,
-} ForeignConstantsPass;
-
 // A pass over section `index` of a pool, of constants of 1 << `size_log2` bytes, or, with `strings`, of strings of such
 // characters, whose starts it finds in `arena`. Returns false if that can't hold them.
-static bool foreign_constants_section(ForeignDebugStringPool* pool, uint32_t index, uint32_t size_log2, bool strings, ForeignConstantsPass pass, Arena* arena)
+bool foreign_constants_section(ForeignDebugStringPool* pool, uint32_t index, uint32_t size_log2, bool strings, ForeignConstantsPass pass, Arena* arena)
 {
     const ForeignDebugStringSection* section = &pool->sections[index];
     const uint64_t mark = arena->length;

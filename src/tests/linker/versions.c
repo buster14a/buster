@@ -25,6 +25,21 @@
 // still keeps the provider as a regular-object root. Without bar, the provider stays too: GNU ld needed it when it came,
 // with foo still undefined, before the member loaded (#4631), as a definition after it leaves it needed; lld drops it.
 
+#include <tests/linker/versions.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <tests/linker/resolve.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
 #define BUSTER_FOREIGN_VERSIONS_TEST_COPIES 40
 
 // Builds the fixtures in `directory`: false, with the tally told, if one doesn't build.
@@ -585,7 +600,7 @@ static void foreign_versions_test_unversioned(const char* directory, Arena* aren
     }
 }
 
-static bool foreign_versions_test(const char* directory, Arena* arena)
+bool foreign_versions_test(const char* directory, Arena* arena)
 {
     ForeignTestTally tally = { .check = "foreign shared libraries' versions" };
     // The line's libraries after libA: the copies (BUSTER_FOREIGN_VERSIONS_TEST_COPIES of them, or none), libC or not,

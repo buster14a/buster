@@ -1,6 +1,5 @@
 # Which file each definition goes to when Mod 4 makes modules of the linker and its tests (#6269, docs/modules.md, "Mod 4: the linker"). restructure.c reads it,
 # and says there what each line means. It is written by a script from what clang says of the parent (docs/modules.md), and is made anew right before the move.
-staged
 
 units compiler
 

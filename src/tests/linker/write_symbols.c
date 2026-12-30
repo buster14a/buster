@@ -5,6 +5,24 @@
 // TLS module offsets, local ordering, lane identity and refusal before changing an existing output.
 // Included by tests/linker/write.c after its image, fixture and file helpers.
 
+#include <tests/linker/write_symbols.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/link_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <tests/linker/write.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 static SymbolId executable_symbols_test_add(Link* link, const char* name, AtomId atom, uint64_t value, uint64_t size, uint8_t flags, uint8_t source)
 {
     const NameId id = link_add_name(link, (const uint8_t*)name, (uint32_t)strlen(name));
@@ -299,7 +317,7 @@ static bool executable_symbols_test_dynamic(const ExecutableTestDirectory* direc
     return valid;
 }
 
-static bool executable_test_symbols(const ExecutableTestDirectory* directory)
+bool executable_test_symbols(const ExecutableTestDirectory* directory)
 {
     ExecutableTestTally tally = { .check = "regular symbol output" };
     ExecutableTestLink test = { 0 };

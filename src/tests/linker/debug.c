@@ -30,6 +30,39 @@
 // The strings' merge is checked against its rule a string at a time, on every lane count (foreign_debug_test_merge),
 // and through link-foreign on sections of strings assembled for it (foreign_debug_test_strings).
 
+#include <tests/linker/debug.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/debug.h>
+#include <buster/linker/debug_internal.h>
+#include <buster/linker/relink_internal.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/driver_dedup.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/relink_frames.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #define BUSTER_FOREIGN_DEBUG_TEST_STATISTICS 192
 // The most relocations a section of the kernels' fixture has (foreign_debug_test_kernels).
 #define BUSTER_FOREIGN_DEBUG_TEST_RELOCATIONS 16384
@@ -6827,7 +6860,7 @@ static void foreign_debug_test_comdat_macros(ForeignTestTally* tally, const char
     arena_pop_to(arena, mark);
 }
 
-static bool foreign_debug_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
+bool foreign_debug_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
         .check = "foreign DWARF",

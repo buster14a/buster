@@ -5,7 +5,30 @@
 // LSDA/personality references and cleanup destructors. The system C++ runtime is a separately linked oracle/runtime;
 // no external implementation is copied. Include after tests/linker/dynamic.c and its command/output helpers.
 
-static const char* const foreign_unwind_runtime_sources[] = {
+#include <tests/linker/unwind_runtime.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/unwind.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert_internal.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/dynamic.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
+const char* const foreign_unwind_runtime_sources[] = {
     "extern \"C\" int drops; extern \"C\" int run_b();\n"
     "struct Guard { ~Guard() { drops += 1; } };\n"
     "template<int N> __attribute__((noinline)) int shared_throw(int n) { Guard guard; if (n) throw n + N; return N; }\n"
@@ -98,7 +121,7 @@ static void foreign_unwind_runtime_orphan(ForeignTestTally* tally, const Foreign
 }
 
 // The two objects linked as they are or, with `merged`, as the one that ld.lld -r makes of them.
-static bool foreign_unwind_runtime_test(const char* directory, Arena* arena, bool cross_check, bool merged, ForeignTestSystem* system)
+bool foreign_unwind_runtime_test(const char* directory, Arena* arena, bool cross_check, bool merged, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
         .check = merged ? "foreign C++ unwind runtime, merged by ld.lld -r" : "foreign C++ unwind runtime",

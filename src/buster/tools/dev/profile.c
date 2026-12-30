@@ -1,110 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// The profiling tools: what the lexer's and the encoder's optimization rounds ran around perf and objdump on the 9700X,
-// as commands of this executable. docs/profiling.md has the method they serve and the perf and objdump commands that
-// make their inputs:
-//
-//   build/compiler ab [--rounds N] [--cpu N] [--lock PATH] TREE... -- ARGUMENT... [-- ARGUMENT...]...
-//   build/compiler hot-loops FUNCTION DISASSEMBLY SAMPLES [--loops N]
-//   build/compiler label-spills FUNCTION TAG INPUT.s OUTPUT.s
-//   build/compiler spill-report FUNCTION LABELED.s DISASSEMBLY SAMPLES [--slots N]
-//   build/compiler branch-misses BRSTACK [--bias ADDRESS] [--disassembly FILE] [--branches N]
-//   build/compiler start-order SYMBOLS SAMPLES...
-//   build/compiler start-trace OUTPUT COMMAND...
-//   build/compiler time-runs [--runs N] [--warmups N] [--after-scalar MS] [--copies N] [--directory PATH] [--uncounted]
-//                            [--executable PATH | --build NAME PATH]... --list ARGUMENT... [--list ARGUMENT...]...
-//
-// - ab runs `TREE/build/compiler ARGUMENT...` (or TREE itself, when it is a file) for every tree, every argument list
-//   and every round, the trees in each round's order of a Williams design (profile_ab_tree: each follows each other
-//   equally often), each run pinned to --cpu and under --lock (the 9700X's exclusive.sh), which a CI job can then take
-//   between two runs. Comparing builds in separate processes has
-//   about 2% of noise on the 9700X, a single round more; variants inside one process (benchmark-lexer's, build.sh
-//   lexer-variant) take turns in each pass, and a copy of the reference among them measures what placement alone moves.
-// - hot-loops reads `objdump -d --no-show-raw-insn` of the executable and `perf script -F ip,sym,symoff,dsoff` of its
-//   samples, finds each sample of the function by its offset in the file (a static function has a copy in every
-//   translation unit that includes it, and objdump 2.47's --disassemble=NAME prints only one), takes the copy with the
-//   most, and ranks its loops (each backward jump's range) by their share of the samples, then prints the smallest loop
-//   with at least half of them, instruction by instruction with its samples.
-// - label-spills copies clang's assembly (`clang -S`) with a label before every spill and reload of one function
-//   (clang's annotations on them, `# 64-byte Spill` and the others), `buster_spill.TAG.N`, and nothing else changed;
-//   spill-report finds the labeled copy and its labels by address in `objdump -d` of the program built from it, and
-//   reads its samples (IBS's), `perf script -F ip,sym,symoff,dsoff`, by their offsets in the file: each label's own
-//   samples are its spill's or reload's, by stack slot, with the source location of each slot's hottest, against all
-//   the copy's samples. Names aren't identities: static functions of the same name in other translation units, a
-//   static local's `f.name` and other labeled variants (other tags) don't count.
-// - branch-misses reads `perf script -F brstack` of last-branch records (`perf record -j any,u`) and ranks the branches
-//   by their mispredictions, at addresses less the load bias (where a PIE was mapped, from --show-mmap-events), so
-//   that `addr2line` and objdump of the file take them; with the file's disassembly, each with its instruction.
-// - start-order reads `readelf -sW` of the executable and what its commands ran (start-trace's addresses, or `perf
-//   script -F ip,brstack` of its samples; one file per command profiled, the smallest command first) and writes the
-//   functions they ran, by the first file that ran each, each file's in address order, or for a file of several traces
-//   by how many of them ran each: a local function of one of main.c's units as its unit and name, and any other (a
-//   global one, the C library's) as `-` and its name: cmake/BusterStartOrder.txt, which the link places before .text,
-//   and the parallel split first in .text.buster_checker (build.md, "The start's code order", #1444, #2873).
-// - start-trace runs COMMAND, whose first word is its executable's path, with a breakpoint at the entry of every
-//   function of the executable, each removed as it is reached, and appends to OUTPUT a line `trace` and the address of
-//   each function the command ran, in the order they first ran: exactly what it runs, each function stopping it once.
-//   Its exit status is the command's.
-// - time-runs times whole processes of this executable (or of each --executable, and of each --build's placements),
-//   one per argument list, executable and copy in each run, in each run's order of a Williams design (profile_ab_tree:
-//   each slot follows each other equally often), after warm-up runs in slot order: each one's wall time from its exec's release to wait4's return, its user and system time, peak
-//   resident set and page faults, from wait4's rusage, and its user cycles and instructions (perf_event_open from its
-//   exec, all its threads), every run's line and each one's medians. With --after-scalar MS, an untimed scalar loop
-//   runs MS ms before each timed process, on the same CPU, the state a compiler starts in after lighter work. Each
-//   process's output goes to /dev/null, and its exit status must be the one its first warm-up had. Each list starts at
-//   a `--list` (not `--`, which separates ab's own lists), so that ab, which pins it and takes the lock per run, can
-//   run it to compare whole drivers (#335). Comparing builds (#509): the same code runs up to 2% faster or slower from
-//   another address (a build's placement, build.sh's `shifts`) and 0.3% from another copy of the same file (other
-//   physical pages), so with several builds or --copies N it runs each executable from N copies made fresh in a
-//   directory of its own, interleaved with the other builds', and compares the builds by wall time and user cycles,
-//   with each one's spread over its placements and copies and each difference's range over them (profile_time_compare).
-//   With --uncounted it opens no counters: each process's user cycles and instructions print 0 and aren't compared (and
-//   draw no note that they weren't counted), and a command that counts processes of its own (perf_event_open,
-//   measure-tier1-rows) keeps the core's counters. The 9700X has five free (the NMI watchdog holds the sixth), and
-//   counters inherited by every process of a requested benchmark's recipe left too few for those that nest (#1432).
-//
-// Each tool's work is a function of its input texts that writes its report into a ProfileReport (profile_hot_loops,
-// profile_label_spills, profile_spill_report, profile_branch_misses, profile_start_order, profile_start_trace, and
-// time-runs' profile_time_compare), which
-// tests/tools/dev/profile.c checks, and ab's order is profile_ab_tree. main.c includes this file after the base, for its arenas, and
-// tests/tools/dev/profile.c after it.
-//
-// Layout, in this order: the report (ProfileReport, profile_print), reading text (profile_line and the others), the
-// disassembly (ProfileDisassembly, profile_disassembly_read, profile_jump_target), hot-loops, label-spills,
-// spill-report, branch-misses, start-order (profile_start_order), start-trace (profile_trace_breakpoints,
-// profile_trace_follow, profile_start_trace), ab (profile_ab_tree, profile_ab_run), time-runs (profile_time_slot, profile_time_one,
-// profile_time_compare, profile_time_make_copies, profile_time_runs), and the commands (run_profile_command).
-
+#include <buster/tools/dev/profile.h>
+#include <buster/tools/dev/profile_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/tools/dev/profile_order.h>
 #include <tests/paths.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/perf_event.h>
+#include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdarg.h>
-
-// OS-dependent includes
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <sys/resource.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/types.h>
 #include <sys/user.h>
-#include <errno.h>
-#include <elf.h>
-#include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
-#include <linux/perf_event.h>
+#include <unistd.h>
 
-// Every command's arena: the input files and what it builds from them. Its pages are committed only as they are touched.
-#define BUSTER_PROFILE_ARENA_CAPACITY (64ull << 30)
-// The report's own arena, so that what is printed into it stays one run of bytes.
-#define BUSTER_PROFILE_REPORT_CAPACITY (16ull << 30)
 // The defaults of hot-loops' --loops, spill-report's --slots and branch-misses' --branches.
 #define BUSTER_PROFILE_DEFAULT_LOOPS 6
 #define BUSTER_PROFILE_DEFAULT_SLOTS 24
@@ -116,27 +40,14 @@
 // translation unit that includes its file has a copy of the same name, and so may another labeled variant, of another
 // tag.
 #define BUSTER_PROFILE_SPILL_LABEL "buster_spill."
-// ab's --cpu: sched_setaffinity's mask of 1,024 CPUs, as glibc's cpu_set_t.
-#define BUSTER_PROFILE_CPUS 1024
+
 // time-runs' limits on executables and copies, whose numbers name the copies with three digits each, and the buffer it
 // copies them through.
 #define BUSTER_PROFILE_EXECUTABLES 999
 #define BUSTER_PROFILE_COPIES 999
 #define BUSTER_PROFILE_COPY_BUFFER (1ull << 20)
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The report
-
-typedef struct ProfileReport ProfileReport;
-struct ProfileReport
-{
-    // The text is arena.base, arena.length bytes: nothing else is pushed on it.
-    Arena arena;
-    // A push failed, so the text is incomplete.
-    bool full;
-};
-
-static String8 profile_report_text(const ProfileReport* report)
+String8 profile_report_text(const ProfileReport* report)
 {
     return (String8){ .pointer = (char*)report->arena.base, .length = report->arena.length };
 }
@@ -154,7 +65,7 @@ static void profile_append(ProfileReport* report, String8 text)
     }
 }
 
-static __attribute__((format(printf, 2, 3))) void profile_print(ProfileReport* report, const char* format, ...)
+__attribute__((format(printf, 2, 3))) void profile_print(ProfileReport* report, const char* format, ...)
 {
     va_list arguments;
     va_start(arguments, format);
@@ -180,7 +91,7 @@ static __attribute__((format(printf, 2, 3))) void profile_print(ProfileReport* r
 // Reading text
 
 // The line at *position, without its '\n', and *position past it.
-static String8 profile_line(String8 text, uint64_t* position)
+String8 profile_line(String8 text, uint64_t* position)
 {
     const uint64_t start = *position;
     uint64_t end = start;
@@ -217,18 +128,18 @@ static String8 profile_slice(String8 text, uint64_t start, uint64_t end)
     return (String8){ .pointer = text.pointer + start, .length = end - start };
 }
 
-static bool profile_equal(String8 a, String8 b)
+bool profile_equal(String8 a, String8 b)
 {
     return a.length == b.length && memcmp(a.pointer, b.pointer, a.length) == 0;
 }
 
-static bool profile_starts_with(String8 text, String8 prefix)
+bool profile_starts_with(String8 text, String8 prefix)
 {
     return text.length >= prefix.length && memcmp(text.pointer, prefix.pointer, prefix.length) == 0;
 }
 
 // The index of the first `needle` in `text`, or text.length if there is none.
-static uint64_t profile_find(String8 text, String8 needle)
+uint64_t profile_find(String8 text, String8 needle)
 {
     uint64_t result = text.length;
     uint64_t i = 0;
@@ -263,7 +174,7 @@ static int32_t profile_hex_digit(char c)
 
 // Reads a hexadecimal number, with or without 0x, at text[*position], and moves *position past it. False, and *position
 // unchanged, if there are no digits or there are more than 16.
-static bool profile_hex(String8 text, uint64_t* position, uint64_t* value)
+bool profile_hex(String8 text, uint64_t* position, uint64_t* value)
 {
     uint64_t i = *position;
     if (i + 1 < text.length && text.pointer[i] == '0' && (text.pointer[i + 1] == 'x' || text.pointer[i + 1] == 'X'))
@@ -303,7 +214,7 @@ static bool profile_decimal(String8 text, uint64_t* value)
     return result;
 }
 
-static String8 profile_string(const char* text)
+String8 profile_string(const char* text)
 {
     return (String8){ .pointer = (char*)text, .length = strlen(text) };
 }
@@ -760,7 +671,7 @@ static void profile_print_loop(ProfileReport* report, const ProfileDisassembly* 
 
 // Ranks the loops of `function` by their samples. Returns false, with the reason in the report, if the function isn't
 // in the disassembly or the inputs can't be read.
-static bool profile_hot_loops(Arena* arena, ProfileReport* report, String8 function, String8 disassembly_text, String8 samples_text, uint64_t loop_count)
+bool profile_hot_loops(Arena* arena, ProfileReport* report, String8 function, String8 disassembly_text, String8 samples_text, uint64_t loop_count)
 {
     bool result = false;
     const ProfileDisassembly disassembly = profile_disassembly_read(arena, disassembly_text);
@@ -1016,7 +927,7 @@ static bool profile_valid_tag(String8 tag)
 // Copies clang's assembly with a label (BUSTER_PROFILE_SPILL_LABEL, the tag and a number) before each spill and reload
 // of `function`, numbered from 0 in order, and nothing else changed. Returns false, with the reason in the report, if
 // the tag isn't valid or the function isn't in the assembly; the output is then empty.
-static bool profile_label_spills(ProfileReport* output, ProfileReport* report, String8 function, String8 tag, String8 assembly)
+bool profile_label_spills(ProfileReport* output, ProfileReport* report, String8 function, String8 tag, String8 assembly)
 {
     const bool valid = profile_valid_tag(tag);
     uint64_t labels = 0;
@@ -1158,7 +1069,7 @@ static void profile_print_location(ProfileReport* report, const char* what, cons
 // identity, since another translation unit may have a static function of the same name, the function may have a
 // static local `function.name`, and another labeled variant has its own labels. The copy runs from the function's
 // symbol before its first label to the next symbol that isn't its label.
-static bool profile_spill_report(Arena* arena, ProfileReport* report, String8 function, String8 labeled, String8 disassembly_text, String8 samples_text,
+bool profile_spill_report(Arena* arena, ProfileReport* report, String8 function, String8 labeled, String8 disassembly_text, String8 samples_text,
                                  uint64_t slot_count)
 {
     bool result = false;
@@ -1498,7 +1409,7 @@ static bool profile_brstack_record(String8 field, uint64_t* from, bool* mispredi
 // mispredicted and P when it wasn't) by the branch's address, and ranks the branches by mispredictions, each at its
 // address less `bias`, with its instruction from `disassembly_text` (objdump -d --no-show-raw-insn of the file) when that
 // isn't empty.
-static bool profile_branch_misses(Arena* arena, ProfileReport* report, String8 brstack, uint64_t bias, String8 disassembly_text, uint64_t branch_count)
+bool profile_branch_misses(Arena* arena, ProfileReport* report, String8 brstack, uint64_t bias, String8 disassembly_text, uint64_t branch_count)
 {
     bool result = false;
     ProfileBranchTable table = profile_branch_table(arena, BUSTER_PROFILE_BRANCH_TABLE_START);
@@ -1623,8 +1534,6 @@ struct ProfileFunction
 
 // start-order's sample files, one per command profiled.
 #define BUSTER_PROFILE_START_SAMPLES 64
-// The line that starts a trace in a sample file of several (start-trace writes one before each command's addresses).
-#define BUSTER_PROFILE_START_TRACE "trace"
 
 // A function start-order lists, for its place: after those of earlier files, among its file's after those that more of
 // the file's traces ran, and among those in address order (the functions' order).
@@ -1831,7 +1740,7 @@ static uint64_t profile_start_hits(ProfileFunction* functions, uint64_t count, S
 // them (#1444, build.md's "The start's code order"). A file's functions go in address order; those of a file of
 // several traces (musl's units, a process each) by how many of its traces ran each, most first, so that what every
 // unit runs is together and what few run comes last (#2873).
-static bool profile_start_order(Arena* arena, ProfileReport* report, String8 symbols, const String8* samples, uint32_t sample_count)
+bool profile_start_order(Arena* arena, ProfileReport* report, String8 symbols, const String8* samples, uint32_t sample_count)
 {
     uint64_t count = 0;
     ProfileFunction* functions = profile_functions_read(arena, symbols, &count);
@@ -1899,19 +1808,6 @@ static bool profile_start_order(Arena* arena, ProfileReport* report, String8 sym
     }
     return valid && !report->full;
 }
-// ---------------------------------------------------------------------------------------------------------------------
-// start-trace
-
-// A breakpoint: a function's entry, as its address in the file; the byte the breakpoint replaced in the traced
-// process; whether it was set there; and whether a task has reached it.
-typedef struct ProfileBreakpoint ProfileBreakpoint;
-struct ProfileBreakpoint
-{
-    uint64_t address;
-    uint8_t original;
-    bool set;
-    bool reached;
-};
 
 // The tasks a trace follows at once: the command's threads and the processes it starts.
 #define BUSTER_PROFILE_TRACE_TASKS 4096
@@ -1931,7 +1827,7 @@ static int profile_breakpoint_compare(const void* a, const void* b)
 // and are defined in a section of instructions, as breakpoints sorted by address, one an address (an alias has its
 // function's). *entry is the file's entry point, and *relocatable whether the kernel chooses where it is loaded
 // (ET_DYN). Null, with a count of 0, if the image isn't such a file, has no symbol table, or the arena is full.
-static ProfileBreakpoint* profile_trace_breakpoints(Arena* arena, String8 image, uint64_t* count, uint64_t* entry, bool* relocatable)
+ProfileBreakpoint* profile_trace_breakpoints(Arena* arena, String8 image, uint64_t* count, uint64_t* entry, bool* relocatable)
 {
     Elf64_Ehdr header = { 0 };
     bool valid = image.length >= sizeof(header);
@@ -1984,7 +1880,7 @@ static ProfileBreakpoint* profile_trace_breakpoints(Arena* arena, String8 image,
 }
 
 // The breakpoint at `address`, or count.
-static uint64_t profile_trace_find(const ProfileBreakpoint* breakpoints, uint64_t count, uint64_t address)
+uint64_t profile_trace_find(const ProfileBreakpoint* breakpoints, uint64_t count, uint64_t address)
 {
     uint64_t low = 0;
     uint64_t high = count;
@@ -2161,7 +2057,7 @@ static int profile_trace_follow(pid_t command, ProfileBreakpoint* breakpoints, u
 // the processes it starts are followed (profile_trace_follow); a process it replaces by another program (exec) runs on
 // untraced. *status is the command's exit status. False, with the reason in the report, if the executable has no symbol
 // table or the command can't be started and traced.
-static bool profile_start_trace(Arena* arena, ProfileReport* report, char** command, int* status)
+bool profile_start_trace(Arena* arena, ProfileReport* report, char** command, int* status)
 {
     const int file = open(command[0], O_RDONLY | O_CLOEXEC);
     struct stat stats;
@@ -2239,31 +2135,8 @@ static bool profile_start_trace(Arena* arena, ProfileReport* report, char** comm
     return result && !report->full;
 }
 
-#include "profile_order.h"
-
-typedef struct ProfileAb ProfileAb;
-struct ProfileAb
-{
-    // The trees' executables.
-    const char* const* executables;
-    const char* const* names;
-    uint64_t tree_count;
-    // Argument lists: configuration c is arguments[starts[c]] to arguments[starts[c] + counts[c] - 1].
-    char* const* arguments;
-    const uint64_t* starts;
-    const uint64_t* counts;
-    uint64_t configuration_count;
-    uint64_t rounds;
-    // The CPU each run is pinned to, or -1.
-    int64_t cpu;
-    // The command each run goes through (exclusive.sh), or null.
-    const char* lock;
-    // Where the headings and the runs' output and errors go.
-    int output;
-};
-
 // Runs every round, and returns how many runs failed: those that exited with another status than 0, or couldn't run.
-static uint64_t profile_ab_run(Arena* arena, const ProfileAb* ab)
+uint64_t profile_ab_run(Arena* arena, const ProfileAb* ab)
 {
     uint64_t failures = 0;
     for (uint64_t round = 0; round < ab->rounds; round += 1)
@@ -2365,47 +2238,6 @@ struct ProfileTimed
     bool counted;
     int status;
 };
-
-// What time-runs runs. Its builds are executables, each at one or more placements (one executable per placement: a
-// build linked at several code shifts, build.sh's `shifts`), and the executables are in the order the slots take them:
-// placement by placement, each build's in turn, so that neighbouring slots are other builds'. With copies, each
-// executable runs from that many copies of itself, made fresh for the command.
-typedef struct ProfileTimeRuns ProfileTimeRuns;
-struct ProfileTimeRuns
-{
-    // Executable e is placement placements[e] of build builds[e], named build_names[builds[e]].
-    const char* const* executables;
-    const uint64_t* builds;
-    const uint64_t* placements;
-    uint64_t executable_count;
-    const char* const* build_names;
-    uint64_t build_count;
-    // How many copies of each executable run in its place (0: the executables themselves), and the directory to make
-    // them in (null for $TMPDIR, or /tmp).
-    uint64_t copies;
-    const char* directory;
-    // Argument lists, as ab's: list l is arguments[starts[l]] to arguments[starts[l] + counts[l] - 1].
-    char* const* arguments;
-    const uint64_t* starts;
-    const uint64_t* counts;
-    uint64_t list_count;
-    uint64_t runs;
-    uint64_t warmups;
-    uint64_t after_scalar_ms;
-    // --uncounted: open no counters (profile_time_one's count), leaving the core's to the processes themselves.
-    bool uncounted;
-    int output;
-    // For a caller of profile_time_runs that reads the medians it prints (null for none): BUSTER_PROFILE_TIME_FIELDS
-    // of them per slot, in the slots' order (profile_time_slot), each as the line prints it: the wall time in
-    // nanoseconds, the user and system times in microseconds, the peak in KiB, the minor and major faults, the user
-    // cycles and the instructions.
-    uint64_t* medians;
-    // And each slot's status in its first warm-up (null for none), as waitpid gives it, -1 if the process couldn't run:
-    // time-runs fails a run only where its status differs from that one, which a caller that needs every process to
-    // succeed checks.
-    int* statuses;
-};
-#define BUSTER_PROFILE_TIME_FIELDS 8
 
 // A slot of a run: an executable, a copy of it (0 without copies) and a list.
 typedef struct ProfileTimeSlot ProfileTimeSlot;
@@ -2639,7 +2471,7 @@ static double profile_change(double value, double reference)
 // over the placements and the copies, each of its copies' medians against each of the first build's. The ranges pair
 // nothing: two trees' code starts at bases an arbitrary distance apart, so their placements of one number aren't the
 // same placement. Medians are printed divided by `scale`.
-static bool profile_time_compare(Arena* arena, ProfileReport* report, const ProfileTimeRuns* t, const uint64_t* values, uint64_t list, const char* metric, double scale)
+bool profile_time_compare(Arena* arena, ProfileReport* report, const ProfileTimeRuns* t, const uint64_t* values, uint64_t list, const char* metric, double scale)
 {
     const uint64_t copies = profile_time_copies(t);
     const uint64_t slot_count = profile_time_slot_count(t);
@@ -2841,7 +2673,7 @@ static char** profile_time_make_copies(Arena* arena, const ProfileTimeRuns* t, c
 // of its builds (profile_time_compare): by wall time, and by user cycles where every process was counted. Returns how
 // many processes failed: an exit status other than its slot's first warm-up's, a signal, or a process that didn't
 // start (status 127, or no wait); and one more if the copies couldn't be made or the report couldn't be printed.
-static uint64_t profile_time_runs(Arena* arena, const ProfileTimeRuns* t)
+uint64_t profile_time_runs(Arena* arena, const ProfileTimeRuns* t)
 {
     dprintf(t->output, "memory: wait4 peaks include pre-exec memory and waited descendants; executable-only peak unavailable (not measured)\n");
     uint64_t failures = 0;
@@ -3131,7 +2963,7 @@ static int run_time_runs_command(Arena* arena, int argc, char** argv)
 // The commands
 
 // Reads a whole file into the arena. A null pointer if it can't be read.
-static String8 profile_read_file(Arena* arena, const char* path)
+String8 profile_read_file(Arena* arena, const char* path)
 {
     String8 result = { 0 };
     const int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -3172,7 +3004,7 @@ static bool profile_count_option(const char* text, uint64_t* value)
     return profile_decimal(profile_string(text), value) && *value != 0;
 }
 
-static bool profile_write_file(const char* path, String8 text)
+bool profile_write_file(const char* path, String8 text)
 {
     const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     uint64_t written = 0;
@@ -3478,7 +3310,7 @@ static int run_start_trace_command(Arena* arena, ProfileReport* report, int argc
 
 // argv[0] is the command's name: ab, time-runs, start-trace, hot-loops, label-spills, spill-report, start-order or
 // branch-misses.
-static int run_profile_command(int argc, char** argv)
+int run_profile_command(int argc, char** argv)
 {
     int result = 1;
     Arena arena = arena_reserve(BUSTER_PROFILE_ARENA_CAPACITY);
