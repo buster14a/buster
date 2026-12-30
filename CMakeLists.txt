@@ -357,8 +357,9 @@ buster_link(compiler_link)
 buster_post_link(compiler_link "${compiler}" OBJECTS ${objects})
 add_custom_target(compiler ALL DEPENDS "${compiler}")
 
-# What an editor reads (docs/commands/build.md, "Editor"): each file of the base, the linker, their tests and their tools.
-file(GLOB editor_sources RELATIVE "${CMAKE_SOURCE_DIR}" CONFIGURE_DEPENDS src/buster/*.c src/tests/*.c)
+# What an editor reads (docs/commands/build.md, "Editor"): each file of the base, the linker, their tests and their tools. A file that no program has, as some of the
+# base's, is found when CMake configures: to look for one in every build would cost each of them.
+file(GLOB editor_sources RELATIVE "${CMAKE_SOURCE_DIR}" src/buster/*.c src/tests/*.c)
 foreach(program IN LISTS BUSTER_LINKER_PROGRAM BUSTER_BENCHMARK_PROGRAMS)
     buster_parts(sources ${program})
     list(APPEND editor_sources ${program} ${sources})
