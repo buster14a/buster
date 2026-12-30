@@ -8271,10 +8271,19 @@ static WfB1IndSig wf_b1_call_ind_sig_cold(WfB1FnCtx* fc, WfB1Val callee, uint32_
     return sig;
 }
 
+// The argument AV of type ATY as it is, for an aggregate parameter or without one. Its type has a body where the call stands, or it can't be passed (C17 6.5.2.2p4).
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, uint32_t aid, uint32_t aty, uint32_t i, uint32_t fixed_params,
+static uint32_t wf_b1_plain_arg_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t aty)
+{
+    wf_check_complete_cold(fc->eng, aty, BUSTER_WF_INCOMPLETE_CALL);
+    return wf_b1_materialize_rval(fc, av);
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static uint32_t wf_b1_call_arg_other_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t aty, uint32_t i, uint32_t fixed_params,
                                           const WfOptFnSig* opt_sig, uint32_t* io_passed_ty)
 {
+    uint32_t aid = wf_b1_plain_arg_cold(fc, av, aty);
     if (i >= fixed_params)
     {
         const uint32_t pty = wf_b1_default_arg_wty(aty);
@@ -8310,6 +8319,7 @@ static uint32_t wf_b1_call_abi_describe_cold(WfB1FnCtx* fc, uint8_t ret_irty, ui
     uint32_t described = 0u;
     if (ret_irty == WF_IR_TY_AGG)
     {
+        wf_check_complete_cold(fc->eng, ret_wty, BUSTER_WF_INCOMPLETE_CALL);
         wf_b1_abi_describe(fc, ret_wty, WF_B1_ABI_RESULT, call_target_bits, &described);
         const bool wide_mem_vec = call_target_bits != 0u && wf_ty_is_vector(fc->eng, ret_wty) &&
                                   (wf_fn_vec_ret_mask(fc->eng, call_target_bits) & BUSTER_WF_TGT_AVX_ON) != 0u &&
@@ -8544,15 +8554,14 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else
                     {
-                        aid = wf_b1_materialize_rval(fc, av);
+                        aid = wf_b1_plain_arg_cold(fc, av, aty);
                         passed_ty = wf_ty_is_vector(fc->eng, pty) ? pty : passed_ty;
                     }
                 }
                 else
                 {
                     wf_check_open_arg(fc->eng, aty);
-                    aid = wf_b1_materialize_rval(fc, av);
-                    aid = wf_b1_call_arg_other_cold(fc, aid, aty, i, fixed_params, opt_sig, &passed_ty);
+                    aid = wf_b1_call_arg_other_cold(fc, av, aty, i, fixed_params, opt_sig, &passed_ty);
                 }
                 dst_args[i] = aid;
                 passed[i] = passed_ty;

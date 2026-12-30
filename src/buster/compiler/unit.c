@@ -1492,6 +1492,8 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->qfn = (WfFnJob*)wf_slab_alloc(med_extra_s, (uint64_t)BUSTER_WF_MAX_QFN * sizeof(WfFnJob), 64u);
         eng->qfn_pids = (uint32_t*)wf_slab_alloc(med_extra_s, (uint64_t)BUSTER_WF_MAX_QFN_PARAMS * sizeof(uint32_t), 64u);
         eng->qfn_ptys = (uint32_t*)wf_slab_alloc(med_extra_s, (uint64_t)BUSTER_WF_MAX_QFN_PARAMS * sizeof(uint32_t), 64u);
+        eng->late_names = (WfLateName*)wf_slab_alloc(med_extra_s, (uint64_t)BUSTER_WF_LATE_NAMES * sizeof(WfLateName), 64u);
+        eng->late_name_cap = BUSTER_WF_LATE_NAMES;
 
         eng->structs = (WfStructInfo*)wf_slab_alloc(tab_s, (uint64_t)eng->struct_cap * sizeof(WfStructInfo), 64u);
         eng->f64_cap = BUSTER_WF_F64_POOL_INIT;
@@ -1980,6 +1982,7 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->list_names, BUSTER_WF_MAX_LIST_NAMES * sizeof(WfListName));
         eng->list_names = NULL;
     }
+    wf_free_late_names_cold(eng);
     if (eng->linked != NULL)
     {
         (void)munmap(eng->linked, sizeof(WfLinkedNames));
@@ -2623,6 +2626,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;
+    eng->late_name_count = 0u;
+    eng->held_ident = 0u;
+    eng->late_watch = 0u;
     eng->label_count = 0u;
     eng->patch_count = 0u;
     eng->fn_fixup_count = 0u;

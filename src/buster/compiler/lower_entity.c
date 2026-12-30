@@ -651,10 +651,13 @@ static void wf_bind_fn_params_cold(WfEngine* eng, uint32_t id, WfType result, co
         idents[i] = wf_param_pack(0u, t.code);
     }
     const uint64_t linkage = eng->binds[id] & BUSTER_WF_FUNC_LINKAGE_MASK;
-    // The signature that it had stays as it is: a type can have it.
+    // The signature that it had stays as it is: a type can have it. A name that had one isn't new.
+    const uint32_t names = eng->late_name_count;
+    const bool known = eng->binds[id] != 0u;
     wf_set_bind(eng, id, 0u);
     wf_bind_func_sig_cold(eng, id, result.word, types, idents, p->count, p->variadic || p->open, linkage);
     wf_set_ty_extra(eng, id, result.code);
+    eng->late_name_count = known ? names : eng->late_name_count;
 }
 
 // The list of the function ID, which declares a tag, was read again for its body, with TYPES for its COUNT parameters. The record is another one by its number, so
@@ -1402,9 +1405,11 @@ static void wf_read_stored_proto_cold(WfEngine* eng, uint32_t waits)
     const WfBind bind = eng->binds[id];
     const WfTypeCode code = wf_ident_code(eng, id);
     wf_set_fn_proto_idx(eng, id, (uint16_t)waits);
+    const uint32_t names = eng->late_name_count;
     wf_materialize_fn_proto_cold(eng, id);
     if (later != waits)
     {
+        eng->late_name_count = names;
         wf_set_bind(eng, id, bind);
         wf_set_ty_extra(eng, id, code);
         wf_set_fn_proto_idx(eng, id, later);
@@ -1572,10 +1577,12 @@ static WfBind wf_fn_bind_of_params_cold(WfEngine* eng, uint32_t id, WfType resul
 {
     const WfBind was = eng->binds[id];
     const WfTypeCode was_code = wf_ident_code(eng, id);
+    const uint32_t names = eng->late_name_count;
     wf_bind_fn_params_cold(eng, id, result, params);
     const WfBind made = eng->binds[id];
     wf_set_bind(eng, id, was);
     wf_set_ty_extra(eng, id, was_code);
+    eng->late_name_count = names;
     return made;
 }
 

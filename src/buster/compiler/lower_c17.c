@@ -10,7 +10,10 @@
 
 #include <buster/compiler/engine.h>
 
+#define BUSTER_WF_INCOMPLETE_CALL "a function takes or returns an incomplete type"
+
 // Forward declarations from compiler/lower.c (included after this file's declarations or via lower.c):
+static inline __attribute__((always_inline)) void wf_check_result_type(WfEngine* eng, uint32_t rty);
 BUSTER_WF_PRESERVE_COLD static void wf_eval_builtin_arg_cold(WfEngine* eng, uint8_t type, uint32_t as, uint32_t ae, uint8_t reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng, uint32_t vty, uint32_t lanes);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
@@ -835,7 +838,7 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
         else if (wf_checks_on(eng))
         {
             // A definition's or a call's (C17 6.5.2.2p1 and p4, 6.7.6.3p4, 6.9.1p3). A declaration may name one.
-            wf_fail_cold(eng, "a function takes or returns an incomplete type");
+            wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_CALL);
         }
     }
     return result;
@@ -6291,7 +6294,7 @@ static int32_t wf_copy_struct_to_slot_warm(WfEngine* eng, WfVal av, uint32_t ssz
 {
     if (BUSTER_UNLIKELY(wf_struct_is_late(eng, wf_val_struct_id(av))))
     {
-        wf_check_complete_cold(eng, wf_val_type(av), BUSTER_WF_INCOMPLETE_VALUE);
+        wf_check_complete_cold(eng, wf_val_type(av), BUSTER_WF_INCOMPLETE_CALL);
     }
     const uint32_t alloc_sz = (ssz + 7u) & ~7u;
     if (alloc_sz >= 16u)
@@ -9266,6 +9269,7 @@ static WfVal wf_emit_call_full_cold(
         uint32_t ret_st_sz = 0u;
         if (ret_is_struct)
         {
+            wf_check_result_type(eng, rty);
             const uint8_t call_target_bits = is_indirect ? eng->cur_fn_target_bits : wf_fn_target_of(eng, fn_id);
             if (call_target_bits == 0u && !is_indirect && sig != NULL && !ret_is_ld && !wf_ty_is_i128(rty) && sig->ret_plan != 0u)
             {

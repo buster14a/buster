@@ -291,6 +291,7 @@ __asm__(
 #define BUSTER_WF_MAX_HIDDEN (2u * BUSTER_WF_MAX_UNDO)
 #define BUSTER_WF_MAX_CONTROL 512u
 #define BUSTER_WF_MAX_QFN 512u
+#define BUSTER_WF_LATE_NAMES 512u // places for the first names in WfEngine.late_names
 #define BUSTER_WF_MAX_QFN_PARAMS (2048u + BUSTER_WF_MAX_PARAMS)
 
 // One byte per f64_pool entry: a double, a float, or an 80-bit long double (whose sign and exponent are in f64_ld_hi).
@@ -3606,6 +3607,19 @@ struct WfFnJob
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
+// A name that the file declared while a function's body waited to be read. The first FNS of the queued functions and the first HELD of the held-back ones stand in front of it and
+// don't see it (C17 6.2.1p7).
+typedef struct WfLateName WfLateName;
+struct WfLateName
+{
+    WfBind bind; // what it is, while a body that doesn't see it is read
+    uint32_t id;
+    uint32_t behind; // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
+    uint32_t proto;  // its number in fn_proto_idx, as BIND
+};
+#define BUSTER_WF_LATE_FNS_BITS 10u
+_Static_assert(BUSTER_WF_MAX_QFN < 1u << BUSTER_WF_LATE_FNS_BITS, "the number of queued functions fits");
+
 #define BUSTER_WF_ATTR_MEMOS 32u
 #define BUSTER_WF_TAIL_MEMOS 64u
 
@@ -3942,6 +3956,11 @@ struct WfEngine
     WfFnJob* qfn;
     uint32_t* qfn_pids;
     uint32_t* qfn_ptys;
+    WfLateName* late_names; // in the file's order
+    uint32_t late_name_count;
+    uint32_t late_name_cap;
+    uint32_t late_watch; // the names up to this identifier are noted when they are declared: all while functions are queued, else those up to held_ident, and none of a body's
+    uint32_t held_ident; // the last identifier, by number, in the held-back functions: they are numbered as they appear, so what appears behind those bodies has a higher number
     bool fn_is_variadic;
     // A return is followed by other code even at the end of the text being lowered: in main, and in a statement expression.
     bool fn_return_jumps;
@@ -5283,9 +5302,25 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t ta
     tags[tid] = val;
 }
 
+BUSTER_WF_PRESERVE_WARM_FE static void wf_note_late_name_warm(WfEngine* eng, uint32_t id);
+BUSTER_WF_WARM_FE static void wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end);
+BUSTER_WF_COLD_OZ static void wf_grow_late_names_cold(WfEngine* eng);
+BUSTER_WF_COLD_OZ static void wf_free_late_names_cold(WfEngine* eng);
+BUSTER_WF_COLD_OZ static void wf_place_late_name_cold(WfEngine* eng, uint32_t proto);
+
+// The name ID gets a binding, its first one if IS_NEW.
+static inline __attribute__((always_inline)) void wf_note_late_name(WfEngine* eng, uint32_t id, bool is_new)
+{
+    if (BUSTER_UNLIKELY(id <= eng->late_watch) && is_new)
+    {
+        wf_note_late_name_warm(eng, id);
+    }
+}
+
 static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 {
     WfBind* const binds = eng->binds;
+    wf_note_late_name(eng, id, binds[id] == 0u && val != 0u);
     if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u))
     {
         if (BUSTER_LIKELY(binds[id] == 0u))
@@ -5323,6 +5358,7 @@ static inline void wf_update_bind_quiet(WfEngine* eng, uint32_t id, WfBind val)
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
 {
     WfBind* const binds = eng->binds;
+    wf_note_late_name(eng, id, binds[id] == 0u && val != 0u);
     if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u))
     {
         if (BUSTER_LIKELY(binds[id] == 0u))
