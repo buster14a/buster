@@ -253,9 +253,8 @@ alone, and `wf_ty_ldouble_same` says two wide types need no conversion):
   `_Alignof`, `_Generic` and `__typeof__` operands) fail with a diagnostic and no object instead of computing as long
   double; the `values` suite pins each. Conversions between `__float128` and the complex types go through the real part, as
   `float128_gnu.c` checks against gcc.
-- **`--wf-opt`.** The side tables give binary128 long double's size, alignment and alias class; the B1 IR has no
-  binary128 type and refuses a function with a binary128 operation, conversion, literal or initializer, which the base
-  lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
+- **`--wf-opt`.** The B1 IR has no binary128 type and refuses a function with a binary128 operation, conversion, literal
+  or initializer, which the base lowering then compiles. `wf_opt_b1_test`'s `float128_refusal` suite checks those refusals directly, since a matching
   program result through the fallback-enabled driver cannot tell B1 support from fallback.
 
 The same work fixed three long double paths binary128 shares: an `int` or `double` compound-assigned a long double
@@ -439,7 +438,7 @@ or in front of a later one of a list, it belongs to that declarator alone and ap
 
 - **Reading it.** `wf_read_attr_cold` gives the bytes that a list asks for to who passes a `WfAttrOut`, and that reader of a type gives them
   to `wf_type_vector_cold`: the reader of specifiers (`wf_read_spec_list_cold`), the one of declarators and B1's own
-  (`wf_b1d_decl_attrs`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+  (`wf_b1d_take_attributes`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
 - **What it costs a type without one.** The loop over members runs for every structure of every header and has no register to spare, so the
   size and the alignment that attributes in front of a member ask for are one word there, with one test. Variables of their own, there and
   in the readers of specifiers before #6696, and a second function around the reader of attributes made `buster-opt` execute 0.4% more
