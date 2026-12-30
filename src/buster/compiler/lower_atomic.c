@@ -289,7 +289,7 @@ static WfVal wf_emit_atomic_memory_store_cold(WfEngine* eng, WfVal lhs, WfVal rh
 // Copies the struct, union, complex or vector value IV to OFF in the frame, where it initializes an object of type TY. That is no
 // atomic access (C17 7.17.2.1p2). An atomic object has bytes behind its value where that one's size is no power of two: they
 // aren't IV's, and are 0. Writes the scratch registers.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_init_record_cold(WfEngine* eng, int32_t off, uint32_t ty, WfVal iv)
 {
     const uint32_t ity = wf_val_type(iv);
