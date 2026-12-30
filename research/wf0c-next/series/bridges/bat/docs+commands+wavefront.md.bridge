@@ -501,7 +501,7 @@ the linker and the order apart.
   copies the log into the file, which has to report at least one frame and all of them copied, and a third process
   reads. The readers have `-readonly`, so that a missing database fails.
 
-- **Self-tests (differential oracle + `> 32,768` FP-literal explicit failure + tile-straddling and cache-order `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
+- **Self-tests (differential oracle + more than 65,536 floating constants, 131,072 addresses and chains of 12,000 `->` + tile-straddling and cache-order `__LINE__` invariance across `4,096 / 24,576 / 49,152` + signed-exponent literals and long double operands, bit-equal to clang -O0):**
   ```sh
   ./build/buster-wf --test
   ```

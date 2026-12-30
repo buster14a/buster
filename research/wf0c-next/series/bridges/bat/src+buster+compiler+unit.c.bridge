@@ -160,6 +160,12 @@ static void wf_engine_destroy(WfEngine* eng)
     }
 #endif
     wf_slab_destroy(&eng->grow_slab);
+    while (eng->own_memory != NULL)
+    {
+        WfOwnMemory* const last = eng->own_memory;
+        eng->own_memory = last->before;
+        (void)munmap(last, (size_t)last->bytes);
+    }
     wf_slab_destroy(&eng->slab);
     wf_slab_destroy(&eng->hot_slab);
 }
@@ -615,6 +621,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->hidden_tag_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
+    eng->statement_base = 0u;
+    eng->statement_count = 0u;
     eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;

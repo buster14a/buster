@@ -640,7 +640,12 @@ static bool wf_compile_memory_pipe_cold(
                     wf_pipe_wait_for(&pipe->published, be_seq + 1u);
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
                     eng->i64_count = s->i64_count;
+                    eng->f64_pool = s->f64_pool;
+                    eng->f64_src = s->f64_src;
+                    eng->f64_kind = s->f64_kind;
+                    eng->f64_ld_hi = s->f64_ld_hi;
                     eng->f64_count = s->f64_count;
+                    eng->f64_cap = s->f64_cap;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
                     if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
@@ -734,7 +739,12 @@ static bool wf_compile_memory_pipe_cold(
                     wf_pipe_wait_for(&pipe->published, be_seq + 1u);
                     WfPipeSlot* const s = &pipe->slots[be_seq & (BUSTER_WF_PIPE_SLOTS - 1u)];
                     eng->i64_count = s->i64_count;
+                    eng->f64_pool = s->f64_pool;
+                    eng->f64_src = s->f64_src;
+                    eng->f64_kind = s->f64_kind;
+                    eng->f64_ld_hi = s->f64_ld_hi;
                     eng->f64_count = s->f64_count;
+                    eng->f64_cap = s->f64_cap;
                     eng->main_ident_id = s->main_ident_id;
                     eng->ident_count = s->ident_count;
                     if (BUSTER_UNLIKELY(eng->has_overloads && eng->ident_count >= eng->ov_synth_top))
@@ -1013,6 +1023,12 @@ static void wf_engine_destroy(WfEngine* eng)
     }
 #endif
     wf_slab_destroy(&eng->grow_slab);
+    while (eng->own_memory != NULL)
+    {
+        WfOwnMemory* const last = eng->own_memory;
+        eng->own_memory = last->before;
+        (void)munmap(last, (size_t)last->bytes);
+    }
     wf_slab_destroy(&eng->slab);
     wf_slab_destroy(&eng->hot_slab);
 }
@@ -1779,6 +1795,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->hidden_tag_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
+    eng->statement_base = 0u;
+    eng->statement_count = 0u;
     eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
@@ -2373,7 +2391,12 @@ static void* wf_pipe_fe_thread(void* arg)
         s->count = fe->failed ? 0u : lower_end;
         s->saw_float = tile->saw_float;
         s->i64_count = fe->i64_count;
+        s->f64_pool = fe->f64_pool;
+        s->f64_src = fe->f64_src;
+        s->f64_kind = fe->f64_kind;
+        s->f64_ld_hi = fe->f64_ld_hi;
         s->f64_count = fe->f64_count;
+        s->f64_cap = fe->f64_cap;
         s->main_ident_id = fe->main_ident_id;
         s->ident_count = fe->ident_count;
         s->failed = fe->failed;
@@ -2421,7 +2444,12 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->has_macros = fe->has_macros;
     eng->has_defines = fe->has_defines;
     eng->i64_count = fe->i64_count;
+    eng->f64_pool = fe->f64_pool;
+    eng->f64_src = fe->f64_src;
+    eng->f64_kind = fe->f64_kind;
+    eng->f64_ld_hi = fe->f64_ld_hi;
     eng->f64_count = fe->f64_count;
+    eng->f64_cap = fe->f64_cap;
     eng->raw_bytes_count = fe->raw_bytes_count;
     eng->raw_byte_buf_used = fe->raw_byte_buf_used;
     eng->src_arena_used = fe->src_arena_used;

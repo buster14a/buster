@@ -400,6 +400,8 @@ walk are in `compiler/pp.c`). Of musl's 294,066 header declarations in 1,336 uni
     test with `#ifdef`; and the same header inside a structure, in a function and under another macro;
   - `refused`: a unit that must be refused behind valid ones, in the words that it is refused with alone;
   - `contexts`: declarations that are right in the units before and wrong in the last one, which doesn't name them;
+  - `literals`: 3 MB of headers that each begin with a string literal. Its reader looks at the bytes in front of it, and those of a header
+    that is the first behind the arena's hole weren't mapped;
   - `huge`: headers beyond the first size of each of a recording's tables, and `nested`: 40 headers, each inside the one before;
   - `full`: a unit that leaves no room in its tile for what it names of its header, between small ones;
   - `large`: 260 units, for which the tables start larger, from two directories with a header of one name. The later of two objects with

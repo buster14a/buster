@@ -223,9 +223,13 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                     {
                         (void)wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_len);
                     }
+                    if (BUSTER_UNLIKELY(eng->f64_count + nf64 > eng->f64_cap))
+                    {
+                        (void)wf_grow_f64_pool_cold(eng, eng->f64_count + nf64);
+                    }
                     const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                           (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
-                                          (eng->f64_count + nf64 < BUSTER_WF_MAX_F64_POOL) &&
+                                          (eng->f64_count + nf64 <= eng->f64_cap) &&
                                           (cm != 7u || (eng->pp_tmpl_used < eng->pp_tmpl_cap && eng->pp_bc_used + bc_len <= eng->pp_bc_cap));
                     if (space_ok && wf_pp_save_plan_deps_cold(eng, mid, dep_ids, ndep, false, bt->set_dep_bits != 0u))
                     {
@@ -431,9 +435,13 @@ static bool wf_pp_batch_va_lookup_cold(
                         {
                             (void)wf_grow_cold(eng, WF_TABLE_PP_BC, eng->pp_bc_used + bc_len);
                         }
+                        if (BUSTER_UNLIKELY(eng->f64_count + nf64 > eng->f64_cap))
+                        {
+                            (void)wf_grow_f64_pool_cold(eng, eng->f64_count + nf64);
+                        }
                         const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                               (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
-                                              (eng->f64_count + nf64 < BUSTER_WF_MAX_F64_POOL) &&
+                                              (eng->f64_count + nf64 <= eng->f64_cap) &&
                                               (eng->pp_tmpl_used < eng->pp_tmpl_cap) &&
                                               (eng->pp_tmpl_used < 0xfffeu) &&
                                               (eng->pp_bc_used + bc_len <= eng->pp_bc_cap);

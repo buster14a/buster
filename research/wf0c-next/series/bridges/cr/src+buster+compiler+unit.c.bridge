@@ -429,6 +429,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->hidden_tag_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
+    eng->statement_base = 0u;
+    eng->statement_count = 0u;
     eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
@@ -791,7 +793,15 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->has_macros = fe->has_macros;
     eng->has_defines = fe->has_defines;
     eng->i64_count = fe->i64_count;
+    eng->f64_pool = fe->f64_pool;
+    eng->f64_src = fe->f64_src;
+    eng->f64_kind = fe->f64_kind;
+    eng->f64_ld_hi = fe->f64_ld_hi;
     eng->f64_count = fe->f64_count;
+    eng->f64_cap = fe->f64_cap;
+    eng->f64_heap_raw = fe->f64_heap_raw;
+    eng->f64_heap_bytes = fe->f64_heap_bytes;
+    eng->pipe_f64_retire = NULL;
     eng->raw_bytes_count = fe->raw_bytes_count;
     eng->raw_byte_buf_used = fe->raw_byte_buf_used;
     eng->src_arena_used = fe->src_arena_used;

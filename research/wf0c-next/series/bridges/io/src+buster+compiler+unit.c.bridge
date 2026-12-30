@@ -159,6 +159,12 @@ static void wf_engine_destroy(WfEngine* eng)
     }
 #endif
     wf_slab_destroy(&eng->grow_slab);
+    while (eng->own_memory != NULL)
+    {
+        WfOwnMemory* const last = eng->own_memory;
+        eng->own_memory = last->before;
+        (void)munmap(last, (size_t)last->bytes);
+    }
     wf_slab_destroy(&eng->slab);
     wf_slab_destroy(&eng->hot_slab);
 }

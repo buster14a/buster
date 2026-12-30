@@ -26,6 +26,9 @@ statement comes next is hard to predict, and the chain of tests for it was
 wrong 55,000 times for sqlite3.c's 74,600 statements, where the jump is wrong
 40,700 times: -1.59% of its modelled cycles, -0.63% of shell.c's.
 
+The walk asks for room in the ring of micro-ops between two members of a chain
+(#6968). An operand has asked already, so a single `->` pays nothing.
+
 A cast's type may have a size that is an expression, whose walk speaks through
 the same places in the engine, so the operator that waits is read before it.
 Fixture: values/vla_types.c, with `5 - (*(char(*)[a && b ? 3 : 4])p)[1]`.

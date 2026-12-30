@@ -29,6 +29,9 @@ separate mappings for hot, work and dense tables.
   a micro-op takes four bytes and not the nine that it may take.
 - **The stack of initializers in progress** is a table of the plan. main maps
   it at a file's first initializer, with two system calls.
+- **The floating constants and the data relocations** (#6966) grow like all
+  other tables, up to main's limits. A piece of 16 MB or more is a mapping of
+  its own (WfOwnMemory).
 - **The fields of the engine** stand by how much of them a unit writes.
 
 A header that begins with a string literal crashed main if its text was the
