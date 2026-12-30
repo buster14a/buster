@@ -1107,7 +1107,81 @@ static void wf_read_stored_proto_cold(WfEngine* eng, uint32_t waits)
     }
 }
 
-// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3). Once a tile:
+// Those of the first COUNT tokens, 32 at most, that are the first name of a parameter, behind qualifiers and `register` if there are any: its type, or in `f(T (x))` and
+// `f(void (*x)(int))` the parameter itself. An inner list's parameters count, too.
+static inline __attribute__((always_inline)) uint32_t wf_proto_first_names(const uint8_t* kinds, uint32_t count)
+{
+    _Static_assert(WF_TOK_KW_VOLATILE == WF_TOK_KW_CONST + 1u && (WF_TOK_KW_CONST & 1u) == 0u, "one comparison finds both");
+    const __m256i k = _mm256_loadu_si256((const __m256i*)(const void*)kinds);
+    const uint32_t fronts = _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_COMMA)) | _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_LPAREN));
+    const uint32_t quals = _mm256_cmpeq_epi8_mask(_mm256_or_si256(k, _mm256_set1_epi8(1)), _mm256_set1_epi8((char)WF_TOK_KW_VOLATILE)) |
+                           _mm256_cmpeq_epi8_mask(k, _mm256_set1_epi8((char)WF_TOK_KW_REGISTER));
+    const uint32_t starts = fronts << 1 | 1u;
+    // The sum carries each start through the qualifiers behind it, to the token that follows them.
+    const uint32_t behind = (starts & ~quals) | (((starts & quals) + quals) & ~quals);
+    return _bzhi_u32(_mm256_mask_cmpeq_epi8_mask(behind, k, _mm256_set1_epi8((char)WF_TOK_IDENT)), count);
+}
+
+// Whether token AT of a list of parameters, which is the first name of one, stands for a type: in `f(T (x))` it is x that is declared.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_proto_name_is_type_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t at)
+{
+    const bool group = at > 1u && kinds[at - 1u] == WF_TOK_LPAREN;
+    const bool list = group && (kinds[at - 2u] == WF_TOK_RPAREN || (kinds[at - 2u] == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[at - 2u]]) != WF_SYM_TYPEDEF));
+    return !group || list;
+}
+
+// Reads the parameters of the prototype WAITS of eng->lazy_protos for what is wrong with their types. One that isn't supported stays as it was, until
+// something uses the function. A name that nothing declares can still stand behind what isn't: `int f(_Float16 a, nope b);`.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const uint32_t id = eng->lazy_protos[waits].name_id;
+    const WfFailure was = wf_failure_now(eng);
+    const bool stays = eng->fail_stays;
+    const uint16_t index = eng->fn_proto_idx[id];
+    const WfBind bind = eng->binds[id];
+    const WfTypeCode code = wf_ident_code(eng, id);
+    wf_read_stored_proto_cold(eng, waits);
+    bool limited = eng->failed && !was.failed && eng->fail_limit;
+    if (limited)
+    {
+        eng->fail_stays = stays;
+        wf_failure_take_back(eng, was);
+        wf_set_bind(eng, id, bind);
+        wf_set_ty_extra(eng, id, code);
+        wf_set_fn_proto_idx(eng, id, index);
+    }
+    for (uint32_t rest = limited ? wf_proto_first_names(kinds, count) : 0u; rest != 0u && limited; rest &= rest - 1u)
+    {
+        const uint32_t at = (uint32_t)__builtin_ctz(rest);
+        if (wf_bind_sym_kind(eng->binds[datas[at]]) != WF_SYM_TYPEDEF && wf_proto_name_is_type_cold(eng, kinds, datas, at))
+        {
+            wf_fail_name_cold(eng, "a function's parameter has no known type", datas[at]);
+            limited = eng->fail_limit;
+            if (limited)
+            {
+                eng->fail_stays = stays;
+                wf_failure_take_back(eng, was);
+            }
+        }
+    }
+}
+
+// Whether a parameter in the list of COUNT tokens, 32 at most, begins with a name that is no typedef's: `int f(sise_t n);`. For `T (x)` this says yes, too, and
+// the list is read for nothing. A `void n` is only found where the function is used.
+static inline __attribute__((always_inline)) bool wf_proto_lacks_type(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    bool lacks = false;
+    for (uint32_t rest = wf_proto_first_names(kinds, count); rest != 0u; rest &= rest - 1u)
+    {
+        lacks |= wf_bind_sym_kind(eng->binds[datas[__builtin_ctz(rest)]]) != WF_SYM_TYPEDEF;
+    }
+    return lacks;
+}
+
+// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3), or a parameter without
+// a type. Once a tile, and before the file declares a type's name, which none of them sees (wf_check_waiting_protos):
 // the readers that store them are the hottest that a file's declarations have.
 BUSTER_WF_WARM_FE
 static void wf_check_stored_protos(WfEngine* eng)
@@ -1123,6 +1197,10 @@ static void wf_check_stored_protos(WfEngine* eng)
         if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len)))
         {
             wf_read_stored_proto_cold(eng, i);
+        }
+        else if (BUSTER_UNLIKELY(wf_proto_lacks_type(eng, kinds, datas, proto.tok_len)))
+        {
+            wf_read_typeless_proto_cold(eng, i, kinds, datas, proto.tok_len);
         }
     }
     eng->protos_checked = count;

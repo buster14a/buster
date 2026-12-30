@@ -617,6 +617,13 @@ bracket_behind_type_in_generic|unexpected ']' after 'T'||typedef int T; int f(in
 qualifier_and_bracket_in_generic|unexpected ']' after 'const'||int f(int a) { return _Generic(const], int: 1, default: a); }
 name_behind_type_in_generic|unexpected 'a' after 'T'||typedef int T; int f(int a) { return _Generic(T a, int: 1, default: 2); }
 qualifier_behind_operand_of_sizeof|unexpected 'const' after 'a'||int f(int a) { return sizeof(a const); }
+type_selects_in_sizeof|ok||typedef int T; int f(int a) { return sizeof(a + _Generic(T *, int: 1, default: 2)) + sizeof(_Generic(long double, default: a)); }
+type_selects_in_typeof|ok||typedef int T; int f(int a) { __typeof__(_Generic(T (*)(T), default: a)) b = 1; return b + sizeof(_Generic(struct S { T m; }, default: 2)); }
+type_selects_in_generic|ok||typedef int T; int f(int a) { return _Generic(_Generic(T, default: a), T: 1, default: 2) + _Generic(T, default: _Generic(const T *, default: 4)); }
+function_type_selects|ok||typedef int T; int f(int a) { return _Generic(T *(T), int: 1, default: a) + sizeof(a * _Generic(T (T), default: a)); }
+typedef_hidden_by_a_variable|ok||typedef int T; int f(int a) { int T = a; return a * T + (T) + a + sizeof(T) + sizeof(a * T) + _Generic(T + 1, int: T, default: 2); }
+typedef_hidden_by_a_member|ok||typedef int T; struct S { T T; }; int f(struct S *p) { return p->T + sizeof(p->T + 1) + _Generic(1 * p->T, T: 1, default: 2); }
+types_in_operands_of_sizeof|ok||typedef int T; int f(int a) { return sizeof(a * (T)a) + sizeof(a + sizeof(T)) + sizeof((T){ 1 } + a) + sizeof(a * ({ T x = a; x; })); }
 bracket_in_typeof|unexpected ']' after 'a'||int f(int *a) { __typeof(a]) b = a; return *b; }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
 va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
@@ -1185,6 +1192,25 @@ declared_star_right_1|ok||int f(int b[*]); int f(int b[2]) { return b[0]; } int 
 unused_limit_behind_1|two members with the same name||char c[__builtin_popcount(7)]; struct S { int a; int a; };
 unused_limit_behind_2|an array has a negative size||struct T { _Float16 x; }; int f(int a[-1]);
 declared_names_definition|use of undeclared identifier 'zz'||int f(int a[zz]) { return 0; }
+# A prototype that nothing calls, with a type that nothing declares.
+unused_list_no_type|a function's parameter has no known type||int f(sise_t n);
+unused_list_no_type_second|a function's parameter has no known type||typedef int T; int f(T a, const char* b, nope* c); int x;
+unused_list_no_type_alone|*||extern void f(nope);
+unused_list_no_type_inner|*||int f(int a, int (*g)(nope b));
+unused_list_no_type_header|a function's parameter has no known type||#include <stddef.h>\nint f(size_t a, ptrdif_t b);\n#include <stdint.h>
+unused_list_no_type_const|type specifier missing (implicit int is not supported in C99 and later)||int f(const nope *p);
+unused_list_no_type_quals|type specifier missing (implicit int is not supported in C99 and later)||int f(int a, int (*g)(const volatile nope *p));
+unused_list_no_type_register|*||int f(register nope a);
+unused_list_type_later|a function's parameter has no known type||int f(T a); typedef int T;
+unused_list_type_later_struct|a function's parameter has no known type||int f(int b, T* a); typedef struct S T;
+unused_list_type_later_long|a function's parameter has no known type||int f(int b, T* a); __extension__ typedef struct { int a; } *U, T;
+unused_list_no_type_behind_limit|a function's parameter has no known type||int f(_Float16 a, nope b);
+unused_list_no_type_behind_limit_2|a function's parameter has no known type||typedef int T; int f(_Float16 a, T (x), int (*g)(__bf32, nope));
+unused_list_right_1|ok||int f(_Float16 a, int b); int g(int a, __bf16* b, ...); typedef struct S S; void h(S a, S* b, int (*c)(S)); int x;
+unused_list_right_2|ok||int f(_Float16 a, int b); int g(int f) { return f; } int f(_Float16 a, int b);
+unused_list_right_4|ok||typedef int T; int f(T a); typedef int T; typedef struct S U; int g(const U* a, volatile T b, register T c, int const d, int volatile e, const T (f));
+unused_list_right_5|ok||typedef int T; int f(_Float16 a, T (x), int (y), const T z);
+unused_list_right_3|ok||typedef int T; int f(T a, T); int g(T T); extern int h(int, T (*)(T, T*), register T b); struct T { int a; }; int i(struct T a, T b);
 declared_names_sizeof|use of undeclared identifier 'zz'||void f(int a[sizeof(zz)]);
 declared_names_sizeof_definition|use of undeclared identifier 'zz'||int f(int a[sizeof(zz)]) { return 0; }
 declared_names_inner|use of undeclared identifier 'zz'||int f(int n, int a[n][zz]);

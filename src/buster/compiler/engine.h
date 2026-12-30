@@ -4761,6 +4761,7 @@ struct WfEngine
     // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of, #6213).
     WfLexRun lex_runs[BUSTER_WF_MAX_LEX_RUNS];
     uint32_t lex_run_count;
+    WfOwnText own_text; // written for each unit, so it stands where the lexer has just written
     char fail_text[576]; // a failure that names its input (a header not found); fail_reason points here
     uint32_t pragma_weak_ids[BUSTER_WF_MAX_PRAGMA_WEAK];
     // Stable parameter scratch for definitions whose parameter list is parsed before `{` (K&R definitions,
@@ -4828,7 +4829,6 @@ struct WfEngine
         uint8_t is_temp_slot;
         _Alignas(16) uint8_t c_bytes[BUSTER_WF_CONST_BYTES];
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
-    WfOwnText own_text;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

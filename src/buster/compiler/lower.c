@@ -10996,7 +10996,9 @@ static uint32_t wf_str_operand_type_cold(WfEngine* eng, uint32_t ty, uint8_t reg
     {
         const uint32_t element = wf_ty_deref_ext(eng, ty);
         const uint32_t bytes = eng->rodata_used - (uint32_t)(last >> 32);
-        result = wf_make_array_type_cold(eng, element, bytes / wf_type_byte_size(eng, element), wf_walk_type());
+        const uint32_t size = wf_type_byte_size(eng, element);
+        // A cast can have made it a pointer to what has no size here, a variable length array.
+        result = size != 0u ? wf_make_array_type_cold(eng, element, bytes / size, wf_walk_type()) : ty;
     }
     return result;
 }
@@ -21910,18 +21912,16 @@ static void wf_check_inner_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
 }
 
-// Whether the operand that starts at token S can be a variable length array's type (#5560), which wf_infer_expr_type_cold does not infer, and token
-// Q is one that such a type has behind the one before it: a word or name of a type, a `*`, or what a tag's keyword needs.
+// Whether token Q is one that a type has behind the one before it: a word or name of a type, a `*`, or what a tag's keyword needs.
 BUSTER_WF_PRESERVE_COLD_OZ
-static bool wf_untyped_type_goes_on_cold(const WfEngine* eng, uint32_t s, uint32_t q)
+static bool wf_untyped_type_goes_on_cold(const WfEngine* eng, uint32_t q)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     const uint8_t before = kinds[q - 1u];
     const bool is_tag = before == WF_TOK_KW_STRUCT || before == WF_TOK_KW_UNION || before == WF_TOK_KW_ENUM;
-    return wf_can_start_type(eng, kinds[s], datas[s]) &&
-           (wf_can_start_type(eng, kinds[q], datas[q]) || (is_tag && (kinds[q] == WF_TOK_IDENT || kinds[q] == WF_TOK_LBRACE)) ||
-            (kinds[q] == WF_TOK_STAR && wf_can_start_type(eng, before, datas[q - 1u])));
+    return wf_can_start_type(eng, kinds[q], datas[q]) || (is_tag && (kinds[q] == WF_TOK_IDENT || kinds[q] == WF_TOK_LBRACE)) ||
+           (kinds[q] == WF_TOK_STAR && wf_can_start_type(eng, before, datas[q - 1u]));
 }
 
 BUSTER_WF_COLD_OZ
@@ -21955,6 +21955,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
         fs += 1u;
         fe -= 1u;
     }
+    // A type gets to the reading below when it can't be parsed, as `int[p->n]` (#5560), and as what a _Generic in an operand selects by,
+    // `sizeof(a + _Generic(T *, …))`. Nothing below knows which of the two it is in, so from there on the words of a type may stand anywhere.
+    bool has_type = s < e && wf_can_start_type(eng, kinds[s], datas[s]);
     bool fast_done = false;
     WfExprInfo x = wf_expr_value(int_type);
     if (fs < fe)
@@ -22321,6 +22324,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
                 cur_s = ctrl_s;
                 cur_e = ctrl_e;
+                has_type = has_type || wf_can_start_type(eng, kinds[ctrl_s], datas[ctrl_s]);
                 continue;
             }
             else if (prim_call && wf_builtin_takes_object(prim))
@@ -22505,9 +22509,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 else
                 {
                     uint32_t cid = id;
-                    if (BUSTER_UNLIKELY(wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF && !wf_can_start_type(eng, kinds[s], datas[s])))
+                    if (BUSTER_UNLIKELY(wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF && !has_type))
                     {
-                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value, but see below
+                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value
                     }
                     if (BUSTER_UNLIKELY(eng->has_overloads && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
                                         (wf_bind_fn_is_overload(eng->binds[id]) || wf_ov_is_unavailable_cold(eng, id))))
@@ -22581,13 +22585,11 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             }
             else
             {
-                // A type comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560) and `_Generic(T *(T), …)`, and then the whole operand
-                // begins with it.
                 if (BUSTER_UNLIKELY(!wf_can_start_type(eng, kinds[cur_s], datas[cur_s])))
                 {
                     wf_fail_untyped_cold(eng, "the type of an expression that is not evaluated is not known");
                 }
-                else if (!wf_can_start_type(eng, kinds[s], datas[s]))
+                else if (!has_type)
                 {
                     wf_fail_no_operand_cold(eng, cur_s);
                 }
@@ -22777,7 +22779,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
             }
             // The operand is read to its end. A subscript goes on from its `]`.
-            wf_expect(eng, in_brackets || q >= pe || wf_untyped_type_goes_on_cold(eng, s, q), q);
+            wf_expect(eng, in_brackets || q >= pe || (has_type && wf_untyped_type_goes_on_cold(eng, q)), q);
 
             if (in_brackets)
             {
@@ -33155,6 +33157,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             {
                 wf_declare_typedef_again_cold(eng, tid, t);
             }
+            wf_check_waiting_protos(eng);
             t = wf_type_of_typedef(eng, t, asked);
             wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
@@ -37100,6 +37103,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             wf_flush_queued_fns(eng);
                         }
                     }
+                    wf_check_waiting_protos(eng);
                     wf_set_bind_inline(eng, nid, wf_bind_sym(WF_SYM_TYPEDEF, sty));
                     if (BUSTER_UNLIKELY(wf_ident_code(eng, nid) != 0u))
                     {
