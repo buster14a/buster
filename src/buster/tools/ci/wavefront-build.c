@@ -7,7 +7,7 @@
 //   ./build.sh print-host-flags | wavefront-build OUT
 //
 // compiles, at once and with the drivers' flags of src/buster/app/drivers.flags, buster-wf, buster-cc and wf_gates,
-// and wf_memtrace and wf_bench, whose self-tests it runs. Standard input has the host's flags, each ended by a zero
+// and wf_memtrace and wf_bench, whose self-tests it runs, and wf_layout. Standard input has the host's flags, each ended by a zero
 // byte. Nothing it runs needs AVX-512. buster-cc is compiled and linked apart, as wf_gates builds it, so that its
 // object's undefined symbols are checked in between against the glibc functions it may call before glibc has
 // initialised (src/buster/app/cc_glibc.allow, #5465). Prints each program's log, and fails if any failed. CI
@@ -240,6 +240,13 @@ static bool build_wf_bench(void)
     return run(&compile, NULL) && run(&test, NULL);
 }
 
+// The tool that makes app/cc.layout, which nothing else builds.
+static bool build_wf_layout(void)
+{
+    const Command compile = command_of("clang", "-O2", "-Wall", "-Wextra", "-Werror", "src/buster/tools/dev/layout.c", "-o", out_path("wf_layout"), NULL);
+    return run(&compile, NULL);
+}
+
 static bool read_host_flags(void)
 {
     static char text[65536];
@@ -285,6 +292,7 @@ int main(int argc, char** argv)
         { "wf_gates", build_wf_gates },
         { "wf_memtrace", build_wf_memtrace },
         { "wf_bench", build_wf_bench },
+        { "wf_layout", build_wf_layout },
     };
     enum
     {

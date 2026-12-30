@@ -1225,7 +1225,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
             {
                 uint32_t ret_wty = wf_val_type(fb);
                 const WfFnSig* wf_sig = NULL;
-                const uint32_t* plain_words = NULL;
+                uint32_t plain = 0u; // as in wf_b1_emit_call
                 const WfOptFnSig* opt_sig = NULL;
                 uint32_t fixed_params = 0u;
                 bool is_variadic = false;
@@ -1239,7 +1239,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 }
                 else if (wf_bind_fn_has_plain_sig(fb))
                 {
-                    plain_words = eng->fn_sig_ext_words + wf_bind_fn_plain_off(fb);
+                    plain = wf_bind_fn_plain_off(fb) + 1u;
                     fixed_params = wf_bind_fn_plain_nparams(fb);
                 }
                 if (fc->opt != NULL && id < fc->opt->ident_meta_cap)
@@ -1268,7 +1268,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                 const uint8_t ret_ir_ty = wf_b1_ir_ty_from_wfty(eng, ret_wty);
                 const bool ret_ok = !wf_ty_is_float128(ret_wty) && !wf_ty_is_complex(eng, ret_wty) &&
                                     ret_ir_ty != WF_IR_TY_AGG && !wf_ir_type_is_vec(ret_ir_ty);
-                const bool sig_ok = (wf_sig != NULL || plain_words != NULL) && !is_variadic && fixed_params <= 8u &&
+                const bool sig_ok = (wf_sig != NULL || plain != 0u) && !is_variadic && fixed_params <= 8u &&
                                     !(opt_sig != NULL && opt_sig->is_kr != 0u);
                 if (ret_ok && sig_ok)
                 {
@@ -1280,7 +1280,7 @@ static uint32_t wf_sink_populate_fn_cache_cold(WfB1FnCtx* fc, uint32_t id)
                     for (uint32_t i = 0u; i < fixed_params; i += 1u)
                     {
                         const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(eng, wf_sig, i)
-                                                            : wf_param_word_type(eng, plain_words[i]);
+                                                            : wf_param_word_type(eng, eng->fn_sig_ext_words[plain - 1u + i]);
                         const uint32_t pb = wf_ty_strip_bitfield(pty);
                         if ((pb & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT ||
                             (pb & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_float128(pb) || wf_ty_is_complex(eng, pb) ||
@@ -7866,7 +7866,7 @@ static void wf_b1_sink_resolve_lazy_params_cold(WfEngine* eng, const WfOptFnDesc
     const uint32_t bpos = 2u + plen;
     const bool apart = wf_opt_puts_apart(eng, saved_k);
     uint8_t* const scratch_k = apart ? eng->opt->fn_kinds : saved_k;
-    uint32_t* const scratch_d = apart ? tile->buf1_data : saved_d;
+    uint32_t* const scratch_d = apart ? eng->opt->fn_datas : saved_d;
     tile->kind = scratch_k;
     tile->data = scratch_d;
     scratch_k[0] = WF_TOK_LPAREN;
