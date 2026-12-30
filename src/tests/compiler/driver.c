@@ -2065,6 +2065,48 @@ static bool wf_test_type_work_run(void)
     return ok;
 }
 
+// Calls of a macro with one and two parameters, of up to 63 tokens each, with a macro among their tokens: wf_pp_call_plain reads the arguments from a
+// copy of its own then, whose end the sanitizers watch. The values are C's.
+static bool wf_test_call_copies(void)
+{
+    const size_t room = 65536u;
+    char* const text = (char*)malloc(room);
+    bool ok = text != NULL && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    size_t at = ok ? (size_t)snprintf(text, room, "#define ID(a) a\n#define TWO(a, b) b + a\n#define ONE 1\n") : 0u;
+    for (uint32_t n = 0u; n < 31u && ok; n += 1u)
+    {
+        for (uint32_t rest = 0u; rest < 31u - n; rest += 1u)
+        {
+            const uint32_t split = rest + n;
+            at += (size_t)snprintf(text + at, room - at, "_Static_assert(");
+            at += (size_t)snprintf(text + at, room - at, rest == 0u ? "ID(ONE" : "TWO(ONE");
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                at += (size_t)snprintf(text + at, room - at, "+1");
+            }
+            at += (size_t)snprintf(text + at, room - at, rest == 0u ? "" : ",0");
+            for (uint32_t i = 1u; i < rest; i += 1u)
+            {
+                at += (size_t)snprintf(text + at, room - at, "+1");
+            }
+            at += (size_t)snprintf(text + at, room - at, ") == %u, \"\");\n", rest == 0u ? n + 1u : split);
+            ok = at < room;
+        }
+    }
+    ok = ok && wf_load_source_buf_into_slab(&eng, "call_copies.c", (const uint8_t*)text, at) && wf_compile_memory(&eng, false);
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: calls whose tokens are copied: %s\n", made && eng.fail_reason != NULL ? eng.fail_reason : "out of memory");
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    free(text);
+    return ok;
+}
+
 static bool wf_test_jump_work(void)
 {
     static const struct
@@ -4045,7 +4087,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_call_copies() || !wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;

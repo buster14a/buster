@@ -1210,21 +1210,18 @@ static uint32_t wf_block_depth_cold(const WfTile* tile, uint32_t at, uint32_t* o
     return block;
 }
 
-// The innermost scope that token at stands in within its block (C17 6.2.1p4): the depth of the block's braces, and in the low half 0 for the
-// block itself, or the keyword of an `if`, `else`, `while`, `switch`, `do` or `for` around it. Such a statement is a block, and so is what it
-// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum, a struct or an initializer are no scope. The
-// body's `{` stands for its function's parameters.
+// The walk of wf_scope_of_token_cold from token U, which stands in no group inside of its scope. *MET says that it came to token STOP first, on the
+// same level, which has the same scope then. *STEPS counts the tokens and groups that it goes over.
 BUSTER_WF_PRESERVE_COLD
-static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
+static uint32_t wf_scope_statement_cold(const WfTile* tile, uint32_t u, uint32_t stop, bool* met, uint32_t* steps)
 {
     const uint8_t* const kinds = tile->kind;
-    const bool brace = kinds[at] == WF_TOK_LBRACE;
-    uint32_t u = at;
-    const uint32_t depth = brace ? tile->brace_depth[at] : wf_block_depth_cold(tile, at, &u);
     uint32_t statement = 0u;
-    bool done = brace;
+    bool done = false;
+    *met = false;
     while (!done && u > 0u)
     {
+        *steps += 1u;
         u -= 1u;
         const uint8_t kind = kinds[u];
         const uint8_t before = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
@@ -1240,6 +1237,11 @@ static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
         }
         else if (kind == WF_TOK_LBRACE)
         {
+            done = true;
+        }
+        else if (u == stop)
+        {
+            *met = true;
             done = true;
         }
         else if (kind == WF_TOK_LPAREN && wf_tok_controls(before))
@@ -1259,7 +1261,42 @@ static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
             done = true;
         }
     }
+    return statement;
+}
+
+// The innermost scope that token at stands in within its block (C17 6.2.1p4): the depth of the block's braces, and in the low half 0 for the
+// block itself, or the keyword of an `if`, `else`, `while`, `switch`, `do` or `for` around it. Such a statement is a block, and so is what it
+// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum, a struct or an initializer are no scope. The
+// body's `{` stands for its function's parameters.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_scope_of_token_cold(WfEngine* eng, const WfTile* tile, uint32_t at)
+{
+    const bool brace = tile->kind[at] == WF_TOK_LBRACE;
+    uint32_t u = at;
+    const uint32_t depth = brace ? tile->brace_depth[at] : wf_block_depth_cold(tile, at, &u);
+    bool met = false;
+    const uint32_t statement = brace ? 0u : wf_scope_statement_cold(tile, u, UINT32_MAX, &met, &eng->jumps.scope_steps);
     return (uint64_t)depth << 32 | statement;
+}
+
+// The same for the declarator at token AT of the body, one of many in a declaration perhaps: the walk back ends at the last one asked about, whose scope is
+// in NOTE. Text of other tiles comes and goes while a body is read, so it has no notes.
+BUSTER_WF_PRESERVE_COLD
+static uint64_t wf_scope_of_name_cold(WfEngine* eng, WfScopeNote* note, uint32_t at)
+{
+    const WfTile* const tile = eng->tile;
+    const bool keeps = tile->kind == eng->jumps.text && at < eng->jumps.end && tile->kind[at] != WF_TOK_LBRACE;
+    bool met = false;
+    if (keeps && note->at != 0u && note->at < at)
+    {
+        (void)wf_scope_statement_cold(tile, at, note->at, &met, &eng->jumps.scope_steps);
+    }
+    const uint64_t scope = met || (keeps && note->at == at) ? note->scope : wf_scope_of_token_cold(eng, tile, at);
+    if (keeps)
+    {
+        *note = (WfScopeNote){ .at = at, .scope = scope };
+    }
+    return scope;
 }
 
 // The token behind the scope that wf_scope_of_token_cold gives token at, a statement that keyword begins, or what that controls without braces.
@@ -1355,13 +1392,13 @@ static uint32_t wf_statement_end_cold(const WfTile* tile, uint32_t keyword, bool
 // The scope of the tag at token p, as the log has it, from SCOPE, its wf_tag_scope_at, which counts every brace: only those of blocks count.
 // The low half of *BLOCK, its wf_scope_of_token_cold, is 0 in a parameter list.
 BUSTER_WF_PRESERVE_RARE
-static uint32_t wf_tag_block_scope_cold(const WfEngine* eng, uint32_t p, uint32_t scope, uint64_t* block)
+static uint32_t wf_tag_block_scope_cold(WfEngine* eng, uint32_t p, uint32_t scope, uint64_t* block)
 {
     uint32_t result = scope;
     *block = 0u;
     if ((scope & BUSTER_WF_TAG_SCOPE_LIST) == 0u)
     {
-        const uint64_t at = wf_scope_of_token_cold(eng->tile, p);
+        const uint64_t at = wf_scope_of_token_cold(eng, eng->tile, p);
         const uint32_t braces = (uint32_t)(at >> 32);
         const bool in_list = eng->list_scope != 0u && (uint32_t)eng->list_scope >> 8 == braces;
         result = in_list ? eng->list_scope : (braces << 8 | (scope & 0xffu));
@@ -1458,9 +1495,9 @@ static void wf_end_for_names_cold(WfEngine* eng, uint32_t tag_mark, uint32_t p)
 }
 
 // Whether two declarations, neither of which has left scope, stand in one, by tokens as in wf_declare_local.
-static bool wf_same_scope_cold(const WfTile* tile, uint32_t a, uint32_t b)
+static bool wf_same_scope_cold(WfEngine* eng, uint32_t a, uint32_t b)
 {
-    return wf_scope_of_token_cold(tile, a & ~BUSTER_WF_UNDO_AT_ENUMERATOR) == wf_scope_of_token_cold(tile, b & ~BUSTER_WF_UNDO_AT_ENUMERATOR);
+    return wf_scope_of_token_cold(eng, eng->tile, a & ~BUSTER_WF_UNDO_AT_ENUMERATOR) == wf_scope_of_token_cold(eng, eng->tile, b & ~BUSTER_WF_UNDO_AT_ENUMERATOR);
 }
 
 // Whether the last scope that declared the tag id is the one of token p, whose wf_tag_scope_at is SCOPE. In a parameter list that says it
@@ -1474,7 +1511,7 @@ static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t
     bool here = entry != NULL && entry->scope == mine;
     if (entry != NULL && entry->at != 0u && ((entry->scope | mine) & BUSTER_WF_TAG_SCOPE_LIST) == 0u)
     {
-        here = wf_same_scope_cold(eng->tile, entry->at - 1u, p);
+        here = wf_same_scope_cold(eng, entry->at - 1u, p);
     }
     return here;
 }
@@ -1497,7 +1534,9 @@ static void wf_declare_local_again_cold(WfEngine* eng, uint32_t id, WfBind bind,
     // One declarator can bind its name again, as a static array gets its size from its initializer, and an enum in a constant can be read more
     // than once.
     const bool read_again = before_at == at + 1u;
-    if (before_at != 0u && !read_again && wf_same_scope_cold(eng->tile, before_at - 1u, at))
+    if (before_at != 0u && !read_again &&
+        wf_scope_of_name_cold(eng, &eng->jumps.scope_notes[1], (before_at - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR) ==
+            wf_scope_of_name_cold(eng, &eng->jumps.scope_notes[0], at & ~BUSTER_WF_UNDO_AT_ENUMERATOR))
     {
         const WfBind known = eng->binds[id];
         const WfType before = wf_type_make(wf_val_type(known), wf_ident_code(eng, id));
