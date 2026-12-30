@@ -840,8 +840,9 @@ give 0.
 
 - **Its declaration notes** the initializer's first token and the marks of both undo logs just after its own name, in
   `const_locals`, a stack beside the undo log. Only `const` objects have an entry there, so a name's binding stores nothing
-  more. An entry whose place in the undo log is reached again has left its scope, and goes.
-- **On demand** the walk sets aside what was bound later, evaluates into a scratch image, and puts it back. It has its
+  more. An entry goes with its scope: a parameter, which is never noted, can have the same name and the same place in the undo log
+  afterwards. The entries of a function whose scopes are hidden are hidden, too (`const_local_first`).
+- **On demand** the walk sets aside what was bound later, entries included, evaluates into a scratch image, and puts it back. It has its
   own save buffer and leaves the logs' counts alone. So what an initializer declares, as in
   `sizeof(struct Q { int x; })`, is pushed above and popped again, and overwrites nothing.
 - **A search of the log skips what was set aside.** In
