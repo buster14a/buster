@@ -487,13 +487,7 @@ static const uint8_t wf_op_rr_lut[64] = {
 #define BUSTER_WF_ROLE_DECL_AFTER 0x40u
 #define BUSTER_WF_ROLE_QUAL       0x80u
 
-// Internal sentinel written only into eng->arrow_kinds for every 64th `->` in a long chain (#6968).
-// Routes that step through wf_expr_postfix_slow_io_cold (which reads tile->kind[p] == WF_TOK_ARROW and flushes)
-// without adding any test to wf_eval_expr's hot `->`/`.` loop or mutating tile->kind.
-#define BUSTER_WF_TOK_ARROW_FLUSH 255u
-
 static const uint8_t wf_role_lut[256] __attribute__((aligned(64))) = {
-    [BUSTER_WF_TOK_ARROW_FLUSH] = BUSTER_WF_ROLE_POSTFIX,
     [WF_TOK_LPAREN]      = BUSTER_WF_ROLE_POSTFIX | BUSTER_WF_ROLE_AFTER_TDEF,
     [WF_TOK_RPAREN]      = BUSTER_WF_ROLE_STMT_PREV | BUSTER_WF_ROLE_AFTER_TDEF,
     [WF_TOK_LBRACKET]    = BUSTER_WF_ROLE_POSTFIX | BUSTER_WF_ROLE_AFTER_TDEF,
@@ -12636,21 +12630,12 @@ static WfVal wf_lower_expr_slice_ex(
     else
     {
         WfTile* const tile = eng->tile;
-        const bool alt_tk = BUSTER_UNLIKELY(eng->arrow_kinds != NULL && eng->tok_kind == eng->arrow_kinds);
-        if (!alt_tk)
-        {
-            eng->tok_kind = tile->kind;
-        }
+        eng->tok_kind = tile->kind;
         eng->tok_data = tile->data;
         const uint8_t saved_k = tile->kind[end];
-        const uint8_t saved_ak = alt_tk ? eng->arrow_kinds[end] : 0u;
         const uint32_t saved_end = eng->expr_end;
         // Stop at end with WF_TOK_SEMI (not WF_TOK_EOF) so a missing trailing operand like `x *` reaches wf_fail_no_operand_cold.
         tile->kind[end] = WF_TOK_SEMI;
-        if (alt_tk)
-        {
-            eng->arrow_kinds[end] = WF_TOK_SEMI;
-        }
         eng->expr_end = end;
         uint32_t d_osp = ((uint32_t)dst_reg << 8) | BUSTER_WF_EXPR_UNUSED;
         const uint32_t saved_ol = eng->expr_outer_live;
@@ -12663,10 +12648,6 @@ static WfVal wf_lower_expr_slice_ex(
         const WfExprOut er = wf_eval_expr(eng, start, d_osp);
         eng->expr_outer_live = saved_ol;
         tile->kind[end] = saved_k;
-        if (alt_tk)
-        {
-            eng->arrow_kinds[end] = saved_ak;
-        }
         eng->expr_end = saved_end;
         wf_expect(eng, er.next_p == end, er.next_p);
         result = er.v;
@@ -18211,30 +18192,17 @@ static uint32_t wf_emit_branch_if_false(
     if (!BUSTER_UNLIKELY(start >= end))
     {
         WfTile* const tile = eng->tile;
-        const bool alt_tk = BUSTER_UNLIKELY(eng->arrow_kinds != NULL && eng->tok_kind == eng->arrow_kinds);
-        if (!alt_tk)
-        {
-            eng->tok_kind = tile->kind;
-        }
+        eng->tok_kind = tile->kind;
         eng->tok_data = tile->data;
         const uint8_t saved_k = tile->kind[end];
-        const uint8_t saved_ak = alt_tk ? eng->arrow_kinds[end] : 0u;
         const uint32_t saved_end = eng->expr_end;
         // Stop at end with WF_TOK_SEMI (not WF_TOK_EOF) so a missing trailing operand like `x *` reaches wf_fail_no_operand_cold.
         tile->kind[end] = WF_TOK_SEMI;
-        if (alt_tk)
-        {
-            eng->arrow_kinds[end] = WF_TOK_SEMI;
-        }
         eng->expr_end = end;
         const uint64_t cond = wf_emit_cond(eng, start, false_label);
         const uint32_t next_p = (uint32_t)cond;
         known = (uint32_t)(cond >> 32);
         tile->kind[end] = saved_k;
-        if (alt_tk)
-        {
-            eng->arrow_kinds[end] = saved_ak;
-        }
         eng->expr_end = saved_end;
         wf_expect(eng, next_p == end, next_p);
     }
@@ -30833,111 +30801,6 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     return (uint64_t)eng->mop_count;
 }
 
-typedef struct WfArrowKinds WfArrowKinds;
-struct WfArrowKinds
-{
-    const uint8_t* prev_tok_kind;
-    uint8_t* prev_arrow_kinds;
-    uint8_t* map;
-    uint64_t map_bytes;
-};
-
-// Pigeonhole scan for contiguous `{->, ., ident}` runs that could hold >= 64 `->` tokens (#6968).
-// Any run with >= 64 valid `->` steps is >= 127 tokens long and must fill at least one 64-token block.
-static inline bool wf_has_long_arrow_chain(const uint8_t* kinds, uint32_t s, uint32_t e)
-{
-    bool hit = false;
-    const __m512i v_arrow = _mm512_set1_epi8(WF_TOK_ARROW);
-    const __m512i v_dot = _mm512_set1_epi8(WF_TOK_DOT);
-    const __m512i v_ident = _mm512_set1_epi8(WF_TOK_IDENT);
-    for (uint32_t q = s; q + 64u <= e; q += 64u)
-    {
-        const __m512i vk = _mm512_loadu_si512((const void*)(kinds + q));
-        const __mmask64 m = _mm512_cmpeq_epi8_mask(vk, v_arrow) |
-                            _mm512_cmpeq_epi8_mask(vk, v_dot) |
-                            _mm512_cmpeq_epi8_mask(vk, v_ident);
-        if (BUSTER_UNLIKELY(m == ~UINT64_C(0)))
-        {
-            hit = true;
-            break;
-        }
-    }
-    return hit;
-}
-
-BUSTER_WF_PRESERVE_END_COLD_OZ
-static void wf_arrow_chain_mark_cold(WfEngine* eng, uint32_t body_start, uint32_t body_end, WfArrowKinds* saved)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    bool need_mark = false;
-    uint32_t arrows = 0u;
-    for (uint32_t q = body_start + 1u; q < body_end; q += 1u)
-    {
-        const uint8_t k = kinds[q];
-        if (k == WF_TOK_ARROW)
-        {
-            arrows += 1u;
-            if (arrows >= 64u)
-            {
-                need_mark = true;
-                break;
-            }
-        }
-        else if (k != WF_TOK_DOT && k != WF_TOK_IDENT)
-        {
-            arrows = 0u;
-        }
-    }
-    if (need_mark)
-    {
-        const uint64_t bytes = ((uint64_t)body_end + BUSTER_WF_TILE_PAD + 4095u) & ~UINT64_C(4095);
-        void* const mem = mmap(NULL, (size_t)bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (mem == MAP_FAILED)
-        {
-            wf_fail_cold(eng, "member access chain too long");
-        }
-        else
-        {
-            uint8_t* const buf = (uint8_t*)mem;
-            memcpy(buf + body_start, kinds + body_start, (size_t)(body_end - body_start + 1u));
-            arrows = 0u;
-            for (uint32_t q = body_start + 1u; q < body_end; q += 1u)
-            {
-                const uint8_t k = buf[q];
-                if (k == WF_TOK_ARROW)
-                {
-                    arrows += 1u;
-                    if (arrows == 64u)
-                    {
-                        buf[q] = BUSTER_WF_TOK_ARROW_FLUSH;
-                        arrows = 0u;
-                    }
-                }
-                else if (k != WF_TOK_DOT && k != WF_TOK_IDENT)
-                {
-                    arrows = 0u;
-                }
-            }
-            saved->prev_tok_kind = eng->tok_kind;
-            saved->prev_arrow_kinds = eng->arrow_kinds;
-            saved->map = buf;
-            saved->map_bytes = bytes;
-            eng->arrow_kinds = buf;
-            eng->tok_kind = buf;
-        }
-    }
-}
-
-BUSTER_WF_PRESERVE_END_COLD_OZ
-static void wf_arrow_chain_unmark_cold(WfEngine* eng, WfArrowKinds* saved)
-{
-    eng->tok_kind = saved->prev_tok_kind;
-    eng->arrow_kinds = saved->prev_arrow_kinds;
-    (void)munmap(saved->map, (size_t)saved->map_bytes);
-    saved->map = NULL;
-    saved->map_bytes = 0u;
-}
-
 BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
 BUSTER_WF_HOT_BE_HEAD
@@ -30952,11 +30815,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->tok_kind = tile->kind;
     eng->tok_data = tile->data;
     const uint32_t body_len = body_end - body_start;
-    WfArrowKinds arrow_saved = { 0 };
-    if (BUSTER_UNLIKELY(body_len >= 128u) && BUSTER_UNLIKELY(wf_has_long_arrow_chain(tile->kind, body_start + 1u, body_end)))
-    {
-        wf_arrow_chain_mark_cold(eng, body_start, body_end, &arrow_saved);
-    }
 
     if (BUSTER_UNLIKELY(has_special_params || (ret_type & BUSTER_WF_TY_STRUCT) != 0u))
     {
@@ -31233,10 +31091,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     BUSTER_UNUSED(mops_before);
 #endif
 
-    if (BUSTER_UNLIKELY(arrow_saved.map != NULL))
-    {
-        wf_arrow_chain_unmark_cold(eng, &arrow_saved);
-    }
     if (BUSTER_UNLIKELY(eng->tag_undo_count != 0u))
     {
         wf_tag_pop_to(eng, 0u);
@@ -34832,15 +34686,9 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
         lt->kind[rp] = old_style ? WF_TOK_LBRACE : WF_TOK_RPAREN;
         lt->paren_depth[rp] = 0u;
         lt->kind[rp + 1u] = WF_TOK_LBRACE;
-        const uint8_t* const saved_tk = eng->tok_kind;
         eng->tile = lt;
         eng->tok_kind = lt->kind;
         eng->tok_data = lt->data;
-        WfArrowKinds arrow_saved = { 0 };
-        if (BUSTER_UNLIKELY(len >= 128u) && BUSTER_UNLIKELY(wf_has_long_arrow_chain(lt->kind, base, rp)))
-        {
-            wf_arrow_chain_mark_cold(eng, base, rp + 1u, &arrow_saved);
-        }
         WfFnParamRes pr = {
             .dst_pids = ids,
             .dst_ptys = tys,
@@ -34891,12 +34739,8 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
                 }
             }
         }
-        if (BUSTER_UNLIKELY(arrow_saved.map != NULL))
-        {
-            wf_arrow_chain_unmark_cold(eng, &arrow_saved);
-        }
         eng->tile = caller;
-        eng->tok_kind = saved_tk;
+        eng->tok_kind = caller->kind;
         eng->tok_data = caller->data;
     }
     wf_slice_cursor(eng, saved_used);

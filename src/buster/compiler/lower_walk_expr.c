@@ -356,7 +356,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
                         const bool is_arrow = (pk == WF_TOK_ARROW);
                         // An array decays and a constant has no register yet: those, and what has no members, go out of line.
                         const uint32_t shape = ((uint32_t)vtop ^ (wf_member_shape(is_arrow) << 8)) & ((BUSTER_WF_TY_SHAPE << 8) | (is_arrow ? (uint32_t)BUSTER_WF_VAL_IMM : 0u));
-                        if (BUSTER_LIKELY(shape == 0u))
+                        // So does a member once the ring of micro-ops is nearly full: a chain of `->` puts one in for each (#6968).
+                        const uint32_t full = (mc + (BUSTER_WF_MOP_RING_CAP - BUSTER_WF_MOP_MID_FLUSH_AT)) & BUSTER_WF_MOP_RING_CAP;
+                        if (BUSTER_LIKELY((shape | full) == 0u))
                         {
                             const uint8_t base_reg = wf_val_reg(vtop);
                             const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);

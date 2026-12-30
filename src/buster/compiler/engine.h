@@ -4655,8 +4655,6 @@ struct WfEngine
     uint64_t f64_heap_bytes;
     uint64_t data_reloc_heap_bytes;
     struct WfPipeF64Retire* pipe_f64_retire;
-    // Active per-function marked token-kind copy for long `->` chains (#6968); NULL for ordinary functions.
-    uint8_t* arrow_kinds;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
