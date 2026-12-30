@@ -104,7 +104,10 @@ function(buster_object output source)
         endif()
         set(text "${CMAKE_BINARY_DIR}/Develop/objects/${name}.ll")
         set(pch "${CMAKE_BINARY_DIR}/Develop/system-${kind}.pch")
-        set(read "${CMAKE_C_COMPILER}" ${clang_timing_flags} ${BUSTER_DEVELOP_CONFIGURATION_DEBUG} ${BUSTER_LINE_TABLES_CODEGEN} -gno-call-site-info ${level} ${compile_flags}
+        # The text goes to the step's standard input, so clang has no output to name its trace by.
+        set(read_timing ${clang_timing_flags})
+        list(TRANSFORM read_timing REPLACE "^-ftime-trace$" "-ftime-trace=${CMAKE_BINARY_DIR}/Develop/objects/${name}.read.json")
+        set(read "${CMAKE_C_COMPILER}" ${read_timing} ${BUSTER_DEVELOP_CONFIGURATION_DEBUG} ${BUSTER_LINE_TABLES_CODEGEN} -gno-call-site-info ${level} ${compile_flags}
             -include-pch "${pch}" -Xclang -disable-llvm-passes -emit-llvm -S "${path}" -o - -MD -MF "${text}.d" -MT "${text}")
         add_custom_command(OUTPUT "${text}"
             COMMAND "${BUSTER_BUILD_STEP}" ir "OUTPUT=${text}" "COMMAND=${read}"

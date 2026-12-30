@@ -177,8 +177,8 @@ archive SHA-256 and preserving its licenses. A new completeness marker
 upgrades older compiler-only caches. No system packages are modified.
 
 The staged tree also keeps LLVM's static archives (`lib/libLLVM*.a`, 222
-files, 338 MB), as the hosted install does, so that the build can split its
-units into parts ([build guide](commands/build.md#units-in-parts)): the splitter
+files, 338 MB), as the hosted install does, so that a build can split a
+program into parts ([build guide](commands/build.md#the-splitters)): the splitter
 links them through `llvm-config --link-static`, the release having no shared
 `libLLVM`. Its system libraries name the release's build machine's
 `/usr/lib/x86_64-linux-gnu/libzstd.a`, which the Arch host doesn't have;

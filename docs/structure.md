@@ -10,8 +10,8 @@ changes the guides about its subject.
 that the comparisons can build an old revision ([guide](commands/wavefront-timing.md)), and the comparison of build
 times ([guide](commands/build.md#comparing-build-times)). With Mod 2 the files, directories and programs have
 [their new places and names](commands/restructure.md). [Modules](modules.md) says which modules there will be, and what
-each has and may use. Those of the base are there since [Mod 3](modules.md#mod-3-the-base). [Mod 4](modules.md#mod-4-the-linker)
-is under way: its tool is there, and the linker's modules and [their build](#build) come next. [The steps](#the-steps) come
+each has and may use. Those of the base are there since [Mod 3](modules.md#mod-3-the-base), and the linker's with [their
+build](#build) since [Mod 4b](modules.md#mod-4-the-linker). Its tests come next. [The steps](#the-steps) come
 one at a time, with one pull request each, or three for Mod 3 and Mod 4.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
@@ -138,8 +138,8 @@ tool stops at that place ([how](modules.md#how-definitions-move)).
 | Debug | An object for each file, `-O0` | The same |
 
 - **A program's file in `src/buster/unity/` is written by hand,** so one clang command builds the program. A modules build
-  makes an object of each `.c` that this file includes, and `modules check` holds it against the modules: none may be missing
-  or stand in another place. It holds no tests, because clang specializes the engine for its single instance, which is worth
+  makes an object of each `.c` that this file includes, and [`modules check`](modules.md#the-check) holds it against the modules:
+  none may be missing or stand in another place. It holds no tests, because clang specializes the engine for its single instance, which is worth
   1%.
 - **Develop compiles in two steps.** The first one reads the C file and writes LLVM's text, without optimizing it. The second
   one optimizes, and runs only if that text has changed. So after a new declaration in `base.h` clang reads all files again,
@@ -154,9 +154,9 @@ tool stops at that place ([how](modules.md#how-definitions-move)).
   and Windows call CMake directly, since macOS's own Bash is too old for `build.sh`.
 - **The table gives a program its switches,** such as `BUSTER_WF_OPT`. Today the entry file defines them, which a file
   that compiles alone doesn't see.
-- **What goes away:** in Mod 4 the `main_unit_*.c` files, the `BUSTER_UNIT` guards, the `BUSTER_*_ENTRY` macros,
-  `base_unity.c`, `link-foreign`, and the start order of `build/compiler`, which names functions by their unit. In Mod 5 the
-  stand-in units, `wavefront-build.c` and `drivers.flags`. In Mod 7 `build/compiler`.
+- **What has gone with Mod 4b:** the `main_unit_*.c` files, the `BUSTER_UNIT` guards, the `BUSTER_*_ENTRY` macros of the
+  linker, `base_unity.c`, and the start order of `build/compiler`, which named functions by their unit.
+- **What goes later:** `link-foreign` in Mod 4c, `wavefront-build.c` and `drivers.flags` in Mod 5, and `build/compiler` in Mod 7.
 
 **The file of a one-file build**, in this order:
 
@@ -174,9 +174,8 @@ tool stops at that place ([how](modules.md#how-definitions-move)).
 `no_builtin` is allowed on definitions alone. So `BUSTER_HOST_BASELINE`, which has it, gets a second form for
 declarations.
 
-**The linker's start order stays.** `cmake/BusterLdStartOrder.txt` has 297 names. The linker also takes the C library's
-names from `cmake/BusterStartOrder.txt`, the list of `build/compiler`: 148, of which 115 are in both. That list goes in
-Mod 4, and the other 33 move to the end of the linker's own, which gives the same 330 names in the same order.
+**The linker's start order stays.** `cmake/BusterLdStartOrder.txt` has 330 names. The last 33 come from the list that
+`build/compiler` had, and the order is the one that `buster-ld` was linked in before.
 
 ## Tests and samples
 

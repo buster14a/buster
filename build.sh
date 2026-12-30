@@ -513,6 +513,8 @@ build()
                 while IFS=$'\t' read -r _ _ _ target; do
                     [[ "$target" != /* ]] || continue
                     case "$target" in
+                        # In Develop a file's text and its object have a trace each: FILE.read.json and FILE.ll.json.
+                        *.ll) trace="${target%.ll}.read.json" ;;
                         *.o) trace="${target%.o}.json" ;;
                         *) continue ;;
                     esac

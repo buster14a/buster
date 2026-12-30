@@ -10,17 +10,15 @@ requirements. [Command index](README.md).
   linker runs on: groups of threads that run the same code, their barrier and
   broadcast, and `lane_range`. `arena.{h,c}` has the arenas below it, and
   `exit_helper.{h,c}` gives a process's memory back after its end. What only
-  their own files and tests use stands in `NAME_internal.h`. Until Mod 4
-  `arena_state.c` and `lane_state.c` have the variables that `main.c`'s units
-  share ([modules](../modules.md#programs-that-are-still-one-file)).
+  their own files and tests use stands in `NAME_internal.h`.
 - `tests/arena.c`, `tests/lane.c` and `tests/exit_helper.c` have their tests,
   and `lane_benchmark.c` provides `benchmark-lanes`.
 
 ## Lane tests
 
 `./build/compiler test-lanes` runs the tests of these three modules, and those of
-`build/compiler` itself (`tests/app/main.c`: the state that its units share, its
-start page, and unwinding). It takes the names of tests, `--list`, `--seed N` and
+`build/compiler` itself (`tests/app/main.c`: the state that its threads share,
+and unwinding). It takes the names of tests, `--list`, `--seed N` and
 `--rounds N`. A test that crashes costs that test alone, since they run in a
 process of their own; `--here` keeps them in this one, for a debugger. `module-tests` builds each module's tests as a program of their own,
 linked with nothing but what the module may use
