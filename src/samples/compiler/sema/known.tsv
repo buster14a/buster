@@ -73,7 +73,6 @@
 #6172	-	when	typedef int T, then aligned	64	after-a-held-back-one
 #6172	-	when	a new enumerator	accepted	after	after-a-held-back-one	read-again
 #6172	-	when	a new typedef	accepted	after	after-a-held-back-one	read-again
-#6172	-	when	a new struct	accepted	after	after-a-held-back-one	read-again
 #5564	-	when	int h(), then h(int)	accepted	before
 //
 // What may be assigned to, and what `&` takes

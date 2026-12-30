@@ -969,11 +969,14 @@ only then:
 - **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):
   `sizeof(struct S) + sizeof(struct S { int a; }) + 1.5` has two different `struct S`. Two readers of constants take turns,
   and the static initializers of buster-opt are read with other bindings.
-- **A body or list that is read late** can meet a tag that the file gives another kind behind it. That is no error, and one
-  in front of it is, as for text that is read in place. `wf_tag_is_later` tells them apart. A function that is queued or held
+- **A body or list that is read late** can meet a tag that the file declares behind it, of the same kind or another. That one
+  isn't in scope (6.2.1p7), so a mention declares the function's own. `wf_tag_is_later` tells it from one in front, and
+  `wf_tag_seen_sid` does so for the four fast readers of `struct S`. A function that is queued or held
   back has the number of tags from before it (`tags_known`). For a stored prototype, the tag's value says how many prototypes
-  stood in front of the tag. For the optimizer the names have the meanings from each function's place. A mention
-  of such a tag declares the function's own.
+  stood in front of the tag. For the optimizer the names have the meanings from each function's place.
+- **A struct's body that waits to be read** declares the tags that it mentions at once (`wf_declare_waiting_tag`), since they
+  are the file's from there on (6.7.2.3p8), and get their numbers in the text's order. A new tag in parentheses may be a
+  parameter list's, so such a body is read at once.
 - **What counts as an error is what both clang and gcc refuse.** Where they differ, C17 decides, and otherwise the unit is
   accepted: `static` behind a declaration that is only `inline`, and a `gnu_inline` body beside another.
 
