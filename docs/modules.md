@@ -455,6 +455,8 @@ sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, 
 - **`src/tests/test.{h,c}`** are the framework, in its simplest form: `BUSTER_TEST(name)` registers a test and
   `BUSTER_CHECK(condition)` counts and reports. The program takes names, `--list`, `--seed` and `--rounds`. A test without
   a check fails, and so does a name that fits nothing.
+- **A crash costs one test.** The tests run in a process of their own. One that ends it, by a signal or by `exit(0)` alike,
+  has failed, and those behind it run in a new process. For a debugger, `--here` runs them in the program itself.
 - **`module-tests`,** a tool beside `modules`, reads `modules.txt`, compiles each module alone, links its test with only
   what it may use, and runs it. The table's lines `test` name each module's test, and `alone` the sets of flags. If one
   module of an area has a test, all with code need one.
