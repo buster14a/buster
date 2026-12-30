@@ -515,8 +515,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. About 200 of their functions take `-O0`'s code, mostly for atomic
-  operations by inline assembly and for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
+- musl's 1,336 units, and its run set against clang's build. 83 of their functions take `-O0`'s code, most of them
+  for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `samples/compiler/opt/exec/verified.c`: valid functions that a verifier once rejected.
 - `samples/compiler/opt/exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and
   `-v4`, and

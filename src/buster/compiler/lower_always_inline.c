@@ -119,6 +119,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .tok_count = fn->tok_count,
         .inl_flags = inl,
         .fenv_access = fn->fenv_access,
+        .vis = fn->pragma_visibility,
         .pack = fn->pragma_pack,
         .ov_limit = fn->ov_limit,
     };
@@ -1088,9 +1089,14 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_fenv = eng->pragma_fenv_access;
+    const uint8_t saved_vis = eng->pragma_visibility;
     const uint16_t saved_link = eng->decl_link_attrs;
     const uint8_t saved_decl_target = eng->decl_target_bits;
+    const uint8_t saved_decl_vis = eng->decl_attr_vis;
+    const uint16_t saved_decl_target_idx = eng->decl_target_idx;
     const uint8_t saved_fn_target = eng->cur_fn_target_bits;
+    const uint16_t saved_fn_target_idx = eng->cur_fn_target_idx;
+    const uint32_t saved_fn_target_name = eng->cur_fn_target_name_id;
     const bool saved_packed = eng->decl_is_packed;
     const uint32_t saved_clock = eng->late_clock;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
@@ -1160,8 +1166,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->jumps.end = 0u;
     eng->pragma_pack = d->pack;
     eng->pragma_fenv_access = d->fenv_access;
+    eng->pragma_visibility = d->vis;
     const uint8_t callee_target = wf_fn_target_of(eng, d->name_id);
     eng->cur_fn_target_bits = callee_target != 0u ? callee_target : saved_fn_target;
+    eng->cur_fn_target_idx = wf_fn_target_idx_of(eng, d->name_id);
+    eng->cur_fn_target_name_id = d->name_id;
     eng->decl_cleanup_fn = 0u;
     eng->cleanup_base = eng->cleanup_count;
     eng->push_bytes = 0u;
@@ -1209,6 +1218,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         eng->binds[u.ident_id] = u.prev;
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
+    wf_const_locals_end(eng, saved_undo);
     eng->undo_base = saved_undo_base;
     eng->statement_count = eng->statement_base;
     eng->statement_base = saved_statements;
@@ -1246,9 +1256,14 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->ctrl_floor = saved_ctrl_floor;
     eng->pragma_pack = saved_pack;
     eng->pragma_fenv_access = saved_fenv;
+    eng->pragma_visibility = saved_vis;
     eng->decl_link_attrs = saved_link;
     eng->decl_target_bits = saved_decl_target;
+    eng->decl_attr_vis = saved_decl_vis;
+    eng->decl_target_idx = saved_decl_target_idx;
     eng->cur_fn_target_bits = saved_fn_target;
+    eng->cur_fn_target_idx = saved_fn_target_idx;
+    eng->cur_fn_target_name_id = saved_fn_target_name;
     eng->decl_is_packed = saved_packed;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
@@ -1269,6 +1284,11 @@ static WfExprOut wf_eval_always_inline_call_cold(
 {
     WfExprOut result = { .v = 0u, .next_p = 0u, .cc = 1u };
     wf_check_half_float_fn(eng, id);
+    if (BUSTER_UNLIKELY(eng->fn_target_max != 0u && !eng->dead))
+    {
+        const uint32_t caller_id = eng->cur_fn_target_name_id != 0u ? eng->cur_fn_target_name_id : eng->cur_fn_name_id;
+        wf_check_ai_target_for_cold(eng, caller_id, eng->cur_fn_target_idx, id);
+    }
     bv = eng->binds[id];
 #if BUSTER_WF_ENABLE_TRACE
     // The trace census counts the calls and the tokens of the unit's own text.
@@ -1306,7 +1326,8 @@ static WfExprOut wf_eval_always_inline_call_cold(
     {
         if (ok && (st->fns[fi].flags & WF_AI_REFUSE) != 0u)
         {
-            // Its other calls needn't come here.
+            // Its other calls needn't come here, while ident_link retains always_inline for #6252 target checks.
+            wf_note_ident_link(eng, id, BUSTER_WF_LINK_LOG_ALWAYS_INLINE);
             wf_set_bind(eng, id, eng->binds[id] & ~BUSTER_WF_FUNC_ALWAYS_INLINE_BIT);
             bv &= ~BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
         }

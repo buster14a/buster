@@ -424,6 +424,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->memb_rshift = 32u - (uint32_t)_tzcnt_u32(caps[WF_TABLE_MEMBERS]);
         eng->memb_mask = caps[WF_TABLE_MEMBERS] - 1u;
         eng->member_l1_shift = 32u - (uint32_t)_tzcnt_u32(caps[WF_TABLE_MEMBER_L1]);
+        eng->tu_target_mask = wf_target_x86_64_base;
         eng->memb_grow_limit = caps[WF_TABLE_MEMBERS] < BUSTER_WF_MEMB_SETS ? caps[WF_TABLE_MEMBERS] * 3u : UINT32_MAX;
 #if BUSTER_WF_CHECK_LABELS
         memset(eng->label_off, 0xff, (size_t)(eng->label_off_cap + 1u) * sizeof(uint32_t));
@@ -685,6 +686,18 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
         eng->fn_target_bits = NULL;
+    }
+    if (eng->fn_target_idx != NULL)
+    {
+        (void)munmap(eng->fn_target_idx, BUSTER_WF_MAX_IDENTS * sizeof(uint16_t));
+        eng->fn_target_idx = NULL;
+    }
+    if (eng->target_specs != NULL && eng->target_spec_cap != 0u)
+    {
+        (void)munmap(eng->target_specs, (size_t)eng->target_spec_cap * sizeof(WfTargetSpec));
+        eng->target_specs = NULL;
+        eng->target_spec_count = 0u;
+        eng->target_spec_cap = 0u;
     }
     if (eng->overloads != NULL)
     {
@@ -1327,7 +1340,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_keeps_notes = false;
     eng->const_image_open = false;
     eng->const_resolving = false;
-    wf_const_locals_drop(eng);
+    eng->const_local_first = 0u;
+    eng->const_local_level = 0u;
+    eng->const_local_count = 0u;
+    eng->const_locals_wait = false;
+    wf_const_images_drop(eng);
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
@@ -1377,9 +1394,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     if (BUSTER_UNLIKELY(eng->fn_target_max != 0u))
     {
         memset(eng->fn_target_bits, 0, (size_t)eng->fn_target_max + 1u);
+        memset(eng->fn_target_idx, 0, ((size_t)eng->fn_target_max + 1u) * sizeof(uint16_t));
         eng->fn_target_max = 0u;
     }
     eng->cur_fn_target_bits = 0u;
+    eng->cur_fn_target_idx = 0u;
+    eng->cur_fn_target_name_id = 0u;
     if (BUSTER_UNLIKELY(eng->has_overloads))
     {
         wf_overload_reset_cold(eng);
@@ -4428,8 +4448,8 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
 
 // Compiles the unit at PATH. A driver calls this for each of its inputs, and wf_engine_reset_warm between two of them.
 //
-// In a batch the headers come on demand (demand.c): their macros always, their declarations unless the optimizer or the C++
-// front end reads the tokens. A unit that fails is compiled again with its headers in full, for its diagnostic, and so is one
+// In a batch the headers come on demand (demand.c): their macros always, their declarations unless the C++ front end reads
+// the tokens. A unit that fails is compiled again with its headers in full, for its diagnostic, and so is one
 // whose implicit symbols need a declaration that was left out. The text of a pipe can't be read again (#6517), so that unit
 // has them in full at once. One that fails when the units before it have used most identifiers gets the table for itself.
 BUSTER_WF_COLD BUSTER_MAYBE_UNUSED
@@ -4437,8 +4457,6 @@ static bool wf_compile_unit(WfEngine* eng, const char* path, bool timed)
 {
 #if BUSTER_WF_CXX
     eng->dm_items = false;
-#elif BUSTER_WF_OPT
-    eng->dm_items = eng->batch_mode && !wf_opt_captures(eng->opt);
 #else
     eng->dm_items = eng->batch_mode;
 #endif

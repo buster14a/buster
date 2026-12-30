@@ -15,6 +15,8 @@
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
 #define BUSTER_WF_IR_SINK 1
+// For b1_run_statement_ends. The engine's code is otherwise the same.
+#define BUSTER_WF_OPT_TEST_METRICS 1
 
 #include <dirent.h>
 #include <limits.h>
@@ -64,6 +66,8 @@ static const char* b1_refuse_name(uint8_t r)
     return r < WF_B1_REFUSE_COUNT ? names[r] : "unknown";
 }
 
+static uint8_t b1_level = WF_OPT_O1;
+
 // The target (-march=), by the names that the IR's text form has too: the driver's own option isn't read here.
 static uint8_t b1_arch = WF_OPT_ARCH_X86_64;
 
@@ -72,7 +76,7 @@ static WfOptCfg b1_default_opt_cfg(void)
     WfOptCfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.opt_active = true;
-    cfg.opt_level = WF_OPT_O1;
+    cfg.opt_level = b1_level;
     cfg.arch = b1_arch;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
     cfg.capture_only = true;
@@ -2244,7 +2248,11 @@ static bool b1_run_refusals(void)
         "int r_vla_computed(int n) { static void *t[] = { &&x }; int a[n]; a[0] = 0; goto *t[a[0]]; x: return a[0]; }\n"
         "int r_vla_inner(int n) { int a[2][n]; a[0][0] = n; return a[0][0]; }\n"
         "int r_vla_extents(int n) { int a[n][n]; a[0][n - 1] = n; return a[0][n - 1]; }\n"
-        "int r_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2]; }\n"
+        "int k_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2] + (int)sizeof a[0]; }\n"
+        "int k_vla_effect(int *k, int n) { int a[(*k)++ + n][3], b = *k; a[1][2] = n; return a[1][2] + b; }\n"
+        "int k_vla_parentheses(int n) { int (a)[n], (*(p))[3] = 0; a[1] = n; return a[1] + (p != 0); }\n"
+        "int r_twice(int x) { extern int again(void *) __attribute__((returns_twice)); return again(&x) ? x : 1; }\n"
+        "int k_seldom(int x) { extern int seldom(int) __attribute__((cold, noinline)); return x ? seldom(x) : 1; }\n"
         "int r_vla_block(int n) { int s = 0; for (int i = 0; i < n; i++) { int a[n]; a[0] = i; s += a[0]; } return s; }\n"
         "int r_vla_goto(int n) { int i = 0; again:; int a[n]; a[0] = i; if (i++ < n) goto again; return a[0]; }\n"
         "void *r_vla_address(int n) { int a[n]; a[0] = 1; return &a; }\n"
@@ -2264,11 +2272,11 @@ static bool b1_run_refusals(void)
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
-                                           "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
+                                           "r_vla_extents", "r_twice", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
                                            "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
                                            "r_union_cast", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_seldom", "k_vla", "k_vla_rows", "k_vla_effect", "k_vla_parentheses", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
@@ -2524,6 +2532,20 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "builtin_volatile_test_and_set", "int @(volatile char* p) { return __atomic_test_and_set(p, __ATOMIC_ACQ_REL); }", "atomic.rmw i8 volatile acq_rel", NULL },
     { "builtin_volatile_sync_add", "int @(volatile int* p) { return __sync_fetch_and_add(p, 1); }", "atomic.rmw i32 volatile seq_cst", NULL },
     { "builtin_volatile_c11_load", "int @(volatile _Atomic int* p) { return __c11_atomic_load(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "local_pointer", "int @(int* v) { int* volatile l = v; return *l; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "local_pointer_to_volatile", "int @(int* v) { volatile int* l = v; return *l; }", "load i32 volatile", NULL },
+    { "local_pointers", "int @(int** v) { int *l = *v, *volatile *m = v, k = **m; return *l + k; }", "load ptr, load ptr volatile, load i32, load i32", NULL },
+    { "local_static_pointer", "int @(void) { static int* volatile l; return *l; }", "load ptr volatile, load i32", NULL },
+    { "parameter_in_brackets", "int @(int a[volatile 3]) { return a[1]; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "atomic_member_pointer", "int @(struct { int* _Atomic p; }* s) { return *s->p; }", "atomic.load ptr seq_cst, load i32", NULL },
+    { "atomic_pointer_stepped", "int @(volatile int* _Atomic* p) { return *(*p)++; }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "atomic_pointer_added", "int @(volatile int* _Atomic* p) { return *(*p += 2); }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "local_pointer_to_function", "void @(void (*f)(void)) { void (*volatile l)(void) = f; l(); }", "store ptr volatile, load ptr volatile", NULL },
+    { "local_pointer_to_int_function", "int @(int (*f)(int)) { int (*volatile l)(int) = f; return (*l)(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "parameter_pointer_to_function", "void @(void (*volatile f)(int)) { f(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "pointer_to_pointer_to_function", "void @(void (*volatile* p)(int, ...)) { (*p)(1, 2); }", "load ptr volatile", NULL },
+    { "function_with_volatile_result", "int @(volatile int* (*f)(void)) { return *f(); }", "load i32 volatile", NULL },
+    { "arm_integer_first", "int @(int c, volatile int* q) { return *(c ? 0 : q); }", "load i32 volatile", NULL },
     { "typeof_param", "int @(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }", "load i32 volatile", NULL },
     { "typeof_param_volatile", "int @(volatile __typeof__(&vi) p) { return *p; }", "store ptr volatile, load ptr volatile, load i32 volatile", NULL },
     { "typeof_return", "int @(void) { int a = *vf_typeof(); (void)a; return 1; }", "load i32 volatile", NULL },
@@ -2551,7 +2573,7 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "struct_copy_wide_plain_bound", "void @(struct WidePlain* p, struct WidePlain* q) { *q = *p; }", "memcpy volatile", NULL },
     { "struct_copy_deep_stack_bound", "void @(struct Deep8* p, struct Deep8* q) { *q = *p; }", "memcpy volatile", NULL },
     { "struct_copy_nested_plain", "void @(struct Plain2* p, struct Plain2* q) { *q = *p; }", "memcpy", NULL },
-    // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
+    // #6230: an object is read where nobody uses its value.
     { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
     { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },
     { "volatile_atomic_statement", "void @(void) { va; }", "atomic.load i32 volatile seq_cst", NULL },
@@ -2601,7 +2623,7 @@ static void b1_accesses(const WfOptFunc* fn, char* text, size_t size)
 
 static bool b1_run_qualifiers(void)
 {
-    static char src[1u << 16];
+    static char src[1u << 17];
     const uint32_t count = (uint32_t)(sizeof(b1_qualifier_cases) / sizeof(b1_qualifier_cases[0]));
     size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
     for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
@@ -2647,7 +2669,7 @@ static bool b1_run_qualifiers(void)
         }
         if (ok)
         {
-            printf("[qualifiers] PASS (%u functions, %u of them known to be wrong)\n", count, known);
+            printf("[qualifiers] PASS (%u functions at -O%u, %u of them known to be wrong)\n", count, b1_level == WF_OPT_O1 ? 1u : 2u, known);
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
@@ -5841,6 +5863,69 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
     return ok;
 }
 
+// The end of a statement with many values that no constant expression has is searched once, whichever they are and however they lie in one another. A search from
+// each of them would take 32,000 looks for 4,096 of them.
+static bool b1_run_statement_ends(void)
+{
+    static const struct
+    {
+        const char* name;
+        const char* open;
+        const char* part; // so many times
+        const char* close;
+        uint32_t tokens;  // of a part
+        uint32_t ends;    // the statements in it
+    } forms[] = {
+        { "commas", "int f(int i) { return (i, ", "0, ", "0); }\n", 2u, 0u },
+        { "conditions", "int f(int i) { return (", "i && 0, ", "0); }\n", 4u, 0u },
+        { "commas of commas", "int f(int i) { return (i, ", "(i, 0), ", "0); }\n", 6u, 0u },
+        { "statement expressions", "int f(int i) { return (i, 0, ", "({ i, 0; }), ", "0); }\n", 9u, 1u },
+        { "statement expressions in front", "int f(int i) { return (", "({ i, 0; }), ", "i, 0); }\n", 9u, 1u },
+        { "lists", "struct S { int a, b; }; int f(int i) { return (i, 0, ", "(struct S){ (i, 0), 1 }.a, ", "0); }\n", 16u, 0u },
+        { "loops", "int f(int i) { int* p = 0; ", "for (; i; i = (i, 0)) if (i) i = 1; else i = 2; ", "return p == 0; }\n", 28u, 4u },
+    };
+    const size_t room = 1u << 20;
+    char* const text = (char*)malloc(room);
+    bool ok = text != NULL;
+    for (uint32_t i = 0u; i < sizeof(forms) / sizeof(forms[0]) && ok; i += 1u)
+    {
+        for (uint32_t n = 512u; n <= 4096u && n * forms[i].tokens < 100000u && ok; n *= 2u) // B1 refuses larger functions
+        {
+            size_t at = strlen(forms[i].open);
+            const size_t part = strlen(forms[i].part);
+            memcpy(text, forms[i].open, at);
+            ok = at + part * n + strlen(forms[i].close) < room;
+            for (uint32_t k = 0u; k < n && ok; k += 1u, at += part)
+            {
+                memcpy(text + at, forms[i].part, part);
+            }
+            memcpy(text + (ok ? at : 0u), forms[i].close, strlen(forms[i].close) + 1u);
+            WfOptModule mod;
+            WfOptSsaBuilder ssa;
+            WfB1Stats st;
+            memset(&st, 0, sizeof(st));
+            wf_opt_test_metrics.statement_looks = 0u;
+            const bool made = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+            const bool compiled = made && wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) && b1_compile_and_build_mem(forms[i].name, text, &mod, &ssa, &st);
+            if (made)
+            {
+                wf_opt_ssa_destroy(&ssa);
+                wf_opt_mod_destroy(&mod);
+            }
+            const uint64_t looks = wf_opt_test_metrics.statement_looks;
+            const uint64_t most = 2u * ((uint64_t)n * forms[i].tokens / 64u + (uint64_t)n * forms[i].ends + 8u); // twice: a function is read again with more room for its rows
+            ok = compiled && looks != 0u && looks <= most;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: %u %s: %s, %llu looks for the statement's end, %llu at most\n", n, forms[i].name, compiled ? "compiled" : "refused", (unsigned long long)looks,
+                        (unsigned long long)most);
+            }
+        }
+    }
+    free(text);
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 0;
@@ -5997,10 +6082,16 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_qualifiers())
+        if (!b1_run_statement_ends())
         {
             all_ok = false;
         }
+        // -O1 and -O2 once read local declarations in two ways.
+        for (b1_level = WF_OPT_O2; b1_level >= WF_OPT_O1; b1_level -= 1u)
+        {
+            all_ok = b1_run_qualifiers() && all_ok;
+        }
+        b1_level = WF_OPT_O1;
         if (!b1_run_asm_effects())
         {
             all_ok = false;

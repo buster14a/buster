@@ -9,6 +9,7 @@
 
 #include <buster/base.h>
 #include <buster/isa.h>
+#include <cpuid.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1183,8 +1184,10 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_ALIGN_SHIFT 24u // the wf_align_code of an object, the largest that its declarations ask for (#6063)
 #define BUSTER_WF_LINK_LOG_ALIGN (UINT32_C(15) << BUSTER_WF_LINK_LOG_ALIGN_SHIFT)
 #define BUSTER_WF_LINK_LOG_COUNTED (UINT32_C(1) << 28) // an array with external linkage that got its size from its initializer
+#define BUSTER_WF_LINK_LOG_VIS_SET (UINT32_C(1) << 29) // a declaration gave the name an explicit visibility (#6378)
+#define BUSTER_WF_LINK_LOG_ALWAYS_INLINE (UINT32_C(1) << 30) // function declared always_inline even after body lowering clears the fast-expand bit (#6252)
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (5u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility and a counted array, once each, and wf_note_object_align_cold's share
+#define BUSTER_WF_LINK_LOG_CAP (6u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility, always_inline and a counted array, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
@@ -2175,6 +2178,8 @@ struct WfHiddenRows
     uint32_t tags;
     uint32_t name_mark;
     uint32_t tag_mark;
+    uint32_t consts;  // const_local_first
+    bool consts_wait; // const_locals_wait
     bool no_room;
 };
 
@@ -2316,6 +2321,7 @@ struct WfConstLocal
     uint32_t strings_size;
     uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
     uint16_t undo;         // its entry in the undo log
+    uint16_t hidden;       // which const_local_level put that aside, or 0
     uint16_t tag_undo;     // the entries that the tags' log had
     uint8_t state;
 };
@@ -3152,6 +3158,12 @@ struct WfSymAlias
 // `overloadable` and `unavailable` (#6927): Clang C function overloading and availability diagnostics.
 #define BUSTER_WF_LINK_OVERLOADABLE 0x200u
 #define BUSTER_WF_LINK_UNAVAILABLE 0x400u
+#if BUSTER_WF_OPT
+// What only the optimizer asks for: a function whose calls stay calls, a cold one, and one whose calls may return twice.
+#define BUSTER_WF_LINK_NOINLINE 0x800u
+#define BUSTER_WF_LINK_COLD 0x1000u
+#define BUSTER_WF_LINK_RETURNS_TWICE 0x2000u
+#endif
 // Per-function target(...) AVX / AVX-512F state bits (#6793).
 #define BUSTER_WF_TGT_AVX_ON 0x01u
 #define BUSTER_WF_TGT_AVX512F_ON 0x02u
@@ -3650,6 +3662,7 @@ struct WfStreamInit
     uint32_t spec_dtor_prio;
     uint32_t spec_ifunc_id;
     uint16_t spec_link_attrs;
+    uint16_t spec_target_idx;
     uint8_t spec_attr_vis;
     uint8_t spec_target_bits;
     bool spec_is_weak;
@@ -3787,6 +3800,7 @@ struct WfAttrMemo
     uint8_t vis;
     uint8_t per_unit; // 1 for a list with a value of this unit alone: which of attr_memo_gen gen is about
     uint8_t target_bits;
+    uint16_t target_idx;
 };
 
 #define BUSTER_WF_PHRASE_MEMOS 256u
@@ -3835,9 +3849,27 @@ struct WfFsInlPrefix
     uint32_t ty;
     uint16_t kept1;
     uint16_t code;
+    uint16_t target_idx;
     uint8_t plen;
     uint8_t made_inline;
     uint8_t target_bits;
+};
+
+// 128-bit x86-64 target feature set and parsed __attribute__((target(...))) spec (#6252).
+typedef struct WfTargetMask WfTargetMask;
+struct WfTargetMask
+{
+    uint64_t lo;
+    uint64_t hi;
+};
+
+typedef struct WfTargetSpec WfTargetSpec;
+struct WfTargetSpec
+{
+    WfTargetMask on;
+    WfTargetMask off;
+    WfTargetMask explicit_on;
+    uint8_t vec_bits;
 };
 
 // Per-instruction .eh_frame events (#6568, M5 of #6180): populated only for functions that differ from the ordinary
@@ -4814,7 +4846,9 @@ struct WfEngine
     uint32_t* const_syms;
     WfConstObject* const_objects;
     uint32_t const_leaf_count;
-    uint32_t const_local_count;
+    uint32_t const_local_count; // each goes with its scope
+    uint32_t const_local_first; // those before were there when rows went aside, and stay until these are back (wf_hide_rows_cold)
+    uint32_t const_local_level; // how many times rows are aside now
     uint32_t const_image_used;
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;
@@ -4864,8 +4898,16 @@ struct WfEngine
     uint32_t no_return_p;    // behind its `;`, which wf_end_no_return_cold hid from the statement's reader, or 0
     uint64_t last_mop;       // the last micro-op before the last flush
     uint16_t decl_own_link;  // decl_link_attrs that only the declarator before the comma has: wf_next_declarator
+    uint16_t decl_target_idx; // interned target(...) spec index for current declarator (#6252)
+    uint16_t cur_fn_target_idx; // interned target(...) spec index for active caller body (#6252)
+    uint32_t cur_fn_target_name_id; // caller function name for nested always_inline target diagnostics (#6252)
     uint8_t* fn_target_bits; // per-ident target(...) AVX/AVX-512F bits, lazily mapped on first use (#6793)
+    uint16_t* fn_target_idx; // per-ident interned target(...) spec index, lazily mapped with fn_target_bits (#6252)
     uint32_t fn_target_max;
+    WfTargetSpec* target_specs; // deduplicated target(...) specs across engine lifetime (#6252)
+    uint32_t target_spec_count;
+    uint32_t target_spec_cap;
+    WfTargetMask tu_target_mask; // unit baseline target features from -march= / -m<isa> (#6252)
     uint32_t* dead_names;    // functions that code taken back named: wf_note_dead_name_cold
     uint32_t dead_name_count;
     uint32_t dead_name_cap;
@@ -5148,24 +5190,17 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi);
 static void wf_opt_own_names(WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t n);
 static inline bool wf_opt_struct_is_late(const WfEngine* eng, uint32_t sid);
 static void wf_opt_store_names(WfEngine* eng);
+static void wf_opt_note_attributes(WfEngine* eng, uint32_t id, uint32_t link);
 static inline bool wf_opt_changes_later(const WfEngine* eng, uint32_t id);
 static inline uint32_t wf_opt_stored_functions(const WfEngine* eng);
 static inline uint32_t wf_opt_reading_function(const WfEngine* eng);
-static inline bool wf_opt_is_atomic_tok(const WfEngine* eng, uint8_t kind, uint32_t data);
 static inline bool wf_opt_should_capture(const WfEngine* eng);
 BUSTER_WF_COLD static void wf_opt_seed_predefs_cold(WfEngine* eng);
 BUSTER_WF_COLD static uint32_t wf_opt_wide_class_cold(WfEngine* eng, uint32_t sid, bool* in_array);
 BUSTER_WF_COLD static void wf_opt_apply_pragma_stdc_cold(WfEngine* eng, uint32_t code);
-static void wf_opt_record_typedef_struct_cold(WfEngine* eng, uint32_t tag_id, uint32_t typedef_id, uint32_t sid, bool is_union);
-static void wf_opt_record_struct_fields_cold(
-    WfEngine* eng, uint32_t sid, bool is_union, bool is_packed, uint32_t attr_align,
-    uint32_t body_start, uint32_t body_end);
-static void wf_opt_record_file_decl_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end, uint32_t name_id, bool no_comma);
 BUSTER_WF_COLD static bool wf_opt_rename_fn_cold(WfEngine* eng, uint32_t old_id, uint32_t new_id);
-static void wf_opt_stream_spec_begin_cold(WfEngine* eng, uint32_t decl_start, uint32_t spec_end);
-static void wf_opt_stream_decls_record_cold(WfEngine* eng, uint32_t decl_start, uint32_t decl_end);
 static bool wf_opt_capture_fn_cold(
-    WfEngine* eng, uint32_t decl_start, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
+    WfEngine* eng, uint32_t name_id, uint32_t wf_ret_ty, uint32_t wf_fn_flags,
     const uint32_t* pids, const uint32_t* ptys, uint32_t nparams, bool is_variadic,
     bool is_weak, uint32_t decl_flags, bool keep_fn, uint32_t body_start, uint32_t body_end,
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
@@ -5766,12 +5801,14 @@ static inline void wf_set_object_align_code(WfEngine* eng, uint32_t id, uint32_t
     }
 }
 
-// The first visibility but the default that a declaration gives an identifier stays its own (#5303).
-static inline void wf_note_ident_vis(WfEngine* eng, uint32_t id, uint8_t vis)
+// The first explicit visibility (from a pragma or attribute) that a declaration gives an identifier stays its own (#5303, #6378).
+static inline void wf_note_ident_vis(WfEngine* eng, uint32_t id, uint8_t evis)
 {
-    if (vis != STV_DEFAULT && id != 0u && id < BUSTER_WF_MAX_IDENTS && wf_ident_vis_get(eng, id) == STV_DEFAULT)
+    if (evis != 0u && id != 0u && id < BUSTER_WF_MAX_IDENTS &&
+        (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_VIS_SET) == 0u)
     {
-        wf_note_ident_link(eng, id, (uint32_t)vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        const uint32_t stv = evis == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint32_t)STV_DEFAULT : (uint32_t)evis;
+        wf_note_ident_link(eng, id, (stv << BUSTER_WF_LINK_LOG_VIS_SHIFT) | BUSTER_WF_LINK_LOG_VIS_SET);
     }
 }
 
@@ -5787,6 +5824,7 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
 {
     eng->decl_link_attrs = 0u;
     eng->decl_target_bits = 0u;
+    eng->decl_target_idx = 0u;
     eng->decl_attr_vis = 0u;
     eng->decl_attr_mode = 0u;
     eng->decl_is_transparent = false;
@@ -5824,6 +5862,12 @@ static inline uint8_t wf_target_bits_merge(uint8_t base, uint8_t add)
 static inline __attribute__((always_inline)) uint8_t wf_fn_target_of(const WfEngine* eng, uint32_t id)
 {
     return BUSTER_UNLIKELY(eng->fn_target_max != 0u && id <= eng->fn_target_max) ? eng->fn_target_bits[id] : 0u;
+}
+
+// Per-function interned target(...) spec index recorded for identifier id, or 0 (#6252).
+static inline __attribute__((always_inline)) uint16_t wf_fn_target_idx_of(const WfEngine* eng, uint32_t id)
+{
+    return BUSTER_UNLIKELY(eng->fn_target_max != 0u && id <= eng->fn_target_max) ? eng->fn_target_idx[id] : 0u;
 }
 
 // Effective bare-vector return ISA mask (BUSTER_WF_TGT_AVX_ON / BUSTER_WF_TGT_AVX512F_ON) for a function with target_bits (#6793).
@@ -5870,13 +5914,19 @@ static inline void wf_reset_dead_code(WfEngine* eng)
     eng->dead_name_count = 0u;
 }
 
-// The visibility a file-scope declaration gives its name: its own `visibility` attribute, else the
+// The explicit visibility a declaration carries: its own `visibility` attribute, else the active `#pragma GCC visibility`
+// (0 if neither; BUSTER_WF_ATTR_VIS_DEFAULT for an explicit default) (#5572, #6378).
+static inline uint8_t wf_decl_vis_explicit(const WfEngine* eng)
+{
+    return (eng->decl_link_attrs & BUSTER_WF_LINK_VIS) == 0u ? eng->pragma_visibility : eng->decl_attr_vis;
+}
+
+// The visibility a declaration gives its name: its own `visibility` attribute, else the
 // `#pragma GCC visibility` in effect (#5572).
 static inline uint8_t wf_decl_vis(const WfEngine* eng)
 {
-    const uint8_t av = eng->decl_attr_vis;
-    return (eng->decl_link_attrs & BUSTER_WF_LINK_VIS) == 0u ? eng->pragma_visibility
-                                                             : (av == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint8_t)STV_DEFAULT : av);
+    const uint8_t ev = wf_decl_vis_explicit(eng);
+    return ev == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint8_t)STV_DEFAULT : ev;
 }
 
 static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
@@ -6592,7 +6642,9 @@ struct WfDeferredInline
     uint32_t tok_count;
     uint8_t inl_flags;
     bool emitted;
-    uint8_t fenv_access; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
+    uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
+    uint8_t vis : 3; // `#pragma GCC visibility` at the definition (#6378)
+    uint8_t pad_vis : 4;
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
