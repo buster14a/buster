@@ -446,10 +446,17 @@ the call. That one works step by step and is right in all of these cases.
   it is called with, up to eight (`wf_pp_prepare_va_spec_cold`), and so has a variadic macro that a text calls.
 - **A long object-like macro** in a text, one whose plan has more than 128 tokens, is run when the plan runs (`BUSTER_WF_BC_CALL_OBJ`).
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
+- **GNU `, ## __VA_ARGS__` (and named `, ## args`)** takes its variable argument raw as an operand of `##` and only rescans it
+  with the enclosing macro hidden ([#6980](https://github.com/buster14a/buster/issues/6980)); the comma is deleted only when the
+  variable argument is left out (`WfPpExpFrame.va_omitted`, keeping the comma for a macro without other parameters under `-std=c17`), not when
+  an explicitly empty argument is passed. If a text has no other `##` (`wf_pp_mac_va_paste_kind` is 1), its plan has one parameter in place of each
+  three tokens (`wf_pp_plan_va_commas`) and `BUSTER_WF_BC_VA_COMMA` for it. That writes the argument as it stands; if it has a macro, the plan ends and the
+  general expander does the call. There is no plan where the comma's neighbours could make a call without it (`wf_pp_plan_commas_join`), and the plan
+  of another macro takes neither such a macro nor a call with such an argument into it.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, `values/pp_called_results.c`, `pp_waiting_operand.c`, `pp_empty_operand.c` and
-  `pp_hidden_time.c`, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, `values/pp_called_results.c`, `pp_waiting_operand.c`, `pp_empty_operand.c`,
+  `pp_hidden_time.c` and `va_comma_raw.c`, the end of `values/macro_nest.c`, the batches of `batch/paste` and `batch/va_comma`, which the
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 

@@ -2349,6 +2349,8 @@ enum WfMacroKind
 // macros are replaced (wf_pp_plan_mark_pastes).
 #define BUSTER_WF_PP_PASTE_OPENS 0x40u
 #define BUSTER_WF_PP_PASTE_CLOSES 0x80u
+// While a plan is made, of a parameter (the bit is a `##`'s above): it stands for `, ## __VA_ARGS__` or `, ## args` (wf_pp_plan_va_commas).
+#define BUSTER_WF_PP_PARAM_VA_COMMA 0x40u
 
 #define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -5755,6 +5757,8 @@ struct WfPlanDep
 #define BUSTER_WF_BC_DYN 5u
 #define BUSTER_WF_BC_PASTE 6u
 #define BUSTER_WF_BC_CALL_OBJ 7u
+// GNU's `, ## __VA_ARGS__` (or `, ## args`) without another `##` beside it, with the parameter's number (wf_pp_exec_va_comma, #6980).
+#define BUSTER_WF_BC_VA_COMMA 8u
 // A paste's payload is the number of its operands, which come next, and that of the names behind them (at BUSTER_WF_BC_PASTE_HIDES):
 // the macros written out around the paste, which what it makes can't call again.
 #define BUSTER_WF_BC_PASTE_HIDES 8u
