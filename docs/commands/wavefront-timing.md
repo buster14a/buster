@@ -375,6 +375,46 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   and require the sign to hold at every pad; a difference smaller than an arm's own placement spread is decided on
   `--perf-stages` cycles and instructions, with an untouched stage as the control.
 
+## Code layout (`wf_layout`)
+
+Two files that a tool writes lay out `buster-cc`'s image, in every build that uses `src/buster/app/drivers.flags`.
+
+`src/buster/app/cc.layout` says how often each block of the hot functions runs. clang reads it just before it places a
+function's blocks, when inlining, instruction selection and register allocation are done, so the instructions are those of a
+build without it: only the order of the blocks and the branches between them differ. It is a text sample profile of LLVM's: a
+function, a line counted from the function's first, a discriminator, which tells blocks on one line apart, and a count. It
+has the functions with 99% of the counts.
+
+`src/buster/app/cc.order` names the functions and constants in the order that lld gives them: first what most small processes
+use, then what only larger inputs use, hottest first. A process maps its image in parts of 64 KiB, a page fault each, and a
+file of c-testsuite needs about 130 functions, which used to lie in all twenty parts of the code. `BUSTER_WF_ORDERED` leaves
+every function in a section of its own for that; the drivers that aren't ordered keep the sections that
+`src/buster/compiler/engine.h` names. `src/buster/app/cc.ld` and the other link options save the faults of the data segments.
+What `-z relro` protects lies on pages of its own among the data, and `wf_cc_protect` makes them read-only once glibc has started.
+
+```sh
+clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/layout.c -o build/wf_layout
+build/fetch-pinned wavefront build/wavefront-inputs   # once; src/buster/tools/ci/fetch-pinned.c
+build/wf_layout                                       # writes both files, in half a minute
+```
+
+- It needs the pinned toolchain on `PATH` (or `--clang DIR`) and a CPU that runs `buster-cc`; no Pin, no counters of the
+  CPU. It counts with code of its own in front of each block, and reads the counts out of the process as it exits.
+- It trains on c-testsuite, musl, Lua and SQLite's two files. The RAD Debugger's programs are left out, to show what the
+  layout is worth on other code. Two runs on one tree and one directory of inputs write the same files.
+- **Old files lose their worth, and do no harm.** Lines that have moved within their function find no count or a neighbour's,
+  and a name that is gone is skipped. In a cloud container the counts alone gave 1.6% when new, 1.2% after 5 hours of `main`'s
+  merges, 0.6% after 14 hours to three days and 0.3% after five days. Names last longer. Make the files again when the
+  engine's hot code has changed much, and before a release. After a conflict take either side's and run the tool.
+- A comparison of two trees with one file can charge the head up to 0.4% for lines that it moved. If a result hangs on that,
+  make each side's own files, or build both with `-g0 -Wno-backend-plugin` behind the flags, which leaves the counts out.
+- Without `-disable-ra-fsprofile-loader`, register allocation reads the counts too. A new file is then worth a little more,
+  and one of three days adds 1% to the instructions.
+- The shipped file has the names of its functions, for `perf` and `gdb`, but no line numbers. Leave `-Wl,--strip-debug` out of the
+  link for those: the code and its places are the same.
+- `tools/dev/pad.c`'s padding is the first name of the order, so it moves all of the code, and `BUSTER_WF_HOT_PAD_BYTES` adds
+  only its part of a cache line.
+
 ## Data movement by stage and buffer (`wf_memtrace`, #5687)
 
 `wf_memtrace` answers how many bytes one `buster-cc` compile loads and stores for each byte of source, which stage
