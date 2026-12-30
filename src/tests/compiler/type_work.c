@@ -346,12 +346,62 @@ static bool wf_type_work_definitions(char* text, WfTypeWorkCompile compile)
     return ok;
 }
 
+// Declarations that name N things again: whether the scope has them already takes a walk back to the scope's start, which the next declarator of the same
+// declaration doesn't repeat. So twice as many names take twice as many steps. The merge queue's fuzzer ran out of time in such a list.
+static bool wf_type_work_scopes(char* text, WfTypeWorkCompile compile)
+{
+    static const struct
+    {
+        const char* name;
+        const char* first; // of each half, with the names' numbers
+        const char* next;
+        const char* half; // between the halves, or NULL for one alone
+    } cases[] = {
+        { "a typedef", "typedef int T", ", T", NULL },
+        { "an object", "extern int a", ", a", NULL },
+        { "a function", "int a(int (*)(void))", ", a(int (*)(void))", NULL },
+        { "names of an outer block", "int x%u", ", x%u", "; { " },
+        { "arrays of an outer block", "int x%u[(2)]", ", x%u[(2)]", "; { " },
+        { "enumerators of an outer block", "enum { x%u", ", x%u", " }; { " },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    {
+        uint32_t steps[2] = { 0u, 0u };
+        bool right = true;
+        for (uint32_t k = 0u; k < 2u && right; k += 1u)
+        {
+            const WfEngine* eng = NULL;
+            char part[64];
+            size_t at = 0u;
+            right = wf_type_work_put(text, &at, "void f(void) { ");
+            for (uint32_t half = 0u; half < (cases[i].half != NULL ? 2u : 1u); half += 1u)
+            {
+                right = right && (half == 0u || wf_type_work_put(text, &at, cases[i].half));
+                for (uint32_t n = 0u; n < 500u << k; n += 1u)
+                {
+                    (void)snprintf(part, sizeof(part), n == 0u ? cases[i].first : cases[i].next, n);
+                    right = right && wf_type_work_put(text, &at, part);
+                }
+            }
+            right = right && wf_type_work_put(text, &at, cases[i].half == NULL ? "; }\n" : cases[i].half[1] == '}' ? " }; } }\n" : "; } }\n") && compile(text, at, &eng);
+            steps[k] = eng != NULL ? eng->jumps.scope_steps : 0u;
+        }
+        if (!right || steps[0] < 500u || steps[1] > 2u * steps[0] + 16u)
+        {
+            fprintf(stderr, "FAIL: %s declared again: %s, %u steps for 500 names and %u for 1,000\n", cases[i].name, right ? "compiled" : "refused", steps[0], steps[1]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 static bool wf_test_type_work(WfTypeWorkCompile compile)
 {
     char* const text = (char*)malloc(BUSTER_WF_TYPE_WORK_TEXT);
     const bool ok = text != NULL && wf_type_work_levels(text, compile, "3", false) && wf_type_work_levels(text, compile, "nowhere", true) &&
                     wf_type_work_calls(text, compile) && wf_type_work_wide(text, compile) && wf_type_work_reasons(text, compile) && wf_type_work_places(text, compile) &&
-                    wf_type_work_definitions(text, compile);
+                    wf_type_work_definitions(text, compile) && wf_type_work_scopes(text, compile);
     free(text);
     if (ok)
     {
