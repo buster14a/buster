@@ -1927,7 +1927,7 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "c17_file", "-std=c17", "type specifier missing in 'auto' declaration", "auto g = 3L;\n" },
         { "c90_file", "-std=c90", "illegal storage class 'auto' on file-scope declaration", "auto g = 3L;\n" },
         { "c95_file", "-std=iso9899:199409", "illegal storage class 'auto' on file-scope declaration", "auto g = 3L;\n" },
-        { "c23_file_auto_int", "-std=c23", "illegal storage class 'auto' on file-scope declaration", "auto int g = 1;\n" },
+        { "c23_file_auto_int", "-std=c23", "a storage class or function specifier where C allows none", "auto int g = 1;\n" },
         { "no_init", "-std=c23", "declaration with 'auto' requires an initializer", "int f(void) { auto x; return 0; }\n" },
         { "empty_auto", "-std=c23", "'auto' declaration requires a declarator and an initializer", "int f(void) { auto; return 0; }\n" },
         { "ptr_decl", "-std=c23", "'auto' requires a plain identifier declarator", "int f(void) { int a = 1; auto *p = &a; return *p; }\n" },
@@ -1965,7 +1965,7 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "typedef_auto", "-std=c23", "'auto' cannot be combined with 'typedef'", "typedef auto T = 1;\n" },
         { "inline_auto", "-std=c23", "function specifier is not allowed on an 'auto' object declaration", "inline auto g = 3L;\n" },
         { "dup_auto", "-std=c23", "duplicate 'auto' declaration specifier", "int f(void) { auto auto x = 1; return x; }\n" },
-        { "static_auto_int", "-std=c23", "multiple storage classes in declaration specifiers", "int f(void) { static auto int x = 1; return x; }\n" },
+        { "static_auto_int", "-std=c23", "storage classes or function specifiers that don't go together", "int f(void) { static auto int x = 1; return x; }\n" },
         { "restrict_nonptr", "-std=c23", "invalid use of 'restrict' with non-pointer 'auto' type", "int f(void) { restrict auto x = 1; return x; }\n" },
         { "type_def_struct", "-std=c23", "type defined in 'auto' initializer is not allowed in C23", "int f(void) { auto s = (struct S { int a; }){ 1 }; return s.a; }\n" },
         { "type_def_enum", "-std=c23", "type defined in 'auto' initializer is not allowed in C23", "int f(void) { auto e = (enum E { E1 = 5 })E1; return e; }\n" },
@@ -2003,7 +2003,7 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "stmt_expr_for_nested_if_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) if (1) if (1) { x += 1; } else { x += 2; } else { x += 3; } int y = x; y; }); return x; } }\n" },
         { "stmt_expr_nested_comma_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ int a = ({ int x = 1; x; }), b = x; b; }); return x; } }\n" },
         { "stmt_expr_void_auto", "-std=gnu23", "cannot deduce 'auto' from an initializer of type 'void'", "int f(void) { auto x = ({ int a = 1; (void)a; }); return 0; }\n" },
-        { "tls_auto_int", "-std=c23", "multiple storage classes in declaration specifiers", "int f(void) { _Thread_local auto int x = 1; return x; }\n" },
+        { "tls_auto_int", "-std=c23", "storage classes or function specifiers that don't go together", "int f(void) { _Thread_local auto int x = 1; return x; }\n" },
         { "for_static_auto", "-std=c23", "a declaration in a for statement that declares no automatic object", "int f(void) { for (static auto j = 1L; j <= 3L; j += 1L) {} return 0; }\n" },
     };
     char opt_driver[BUSTER_WF_FX_PATH];

@@ -364,9 +364,22 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     const bool known = wf_spec_type_entry(mix)->mix == mix;
     const bool is_complex = (words & WF_SPEC_COMPLEX) != 0u;
     const char* fail = NULL;
-    if (mix == 0u && !is_complex)
+    if ((twice & WF_SPEC_AUTO) != 0u)
     {
-        fail = "type specifier missing (implicit int is not supported in C99 and later)";
+        fail = "duplicate 'auto' declaration specifier";
+    }
+    else if ((words & WF_SPEC_AUTO) != 0u && (place == WF_SPEC_IN_MEMBER || place == WF_SPEC_IN_PARAMETER || place == WF_SPEC_IN_TYPE_NAME))
+    {
+        fail = "'auto' is not allowed here";
+    }
+    else if ((words & WF_SPEC_AUTO) != 0u && place == WF_SPEC_IN_FILE && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_99)
+    {
+        fail = "illegal storage class 'auto' on file-scope declaration";
+    }
+    else if (mix == 0u && !is_complex)
+    {
+        fail = (words & WF_SPEC_AUTO) != 0u ? "type specifier missing in 'auto' declaration"
+                                            : "type specifier missing (implicit int is not supported in C99 and later)";
     }
     else if (is_complex && mix == WF_SPEC_NAMED && !wf_ty_is_half_float(type.word)) // which has its own message below
     {
