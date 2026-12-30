@@ -159,6 +159,9 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
         BUSTER_UNUSED(trace_on);
 #endif
 #endif
+#if BUSTER_WF_WALK_IR
+        wf_place_begin(eng);
+#endif
         const uint8_t k = kinds[p];
 
         // #1 hottest: IDENT (label, local declaration through a typedef's name, or an expression statement)
@@ -189,7 +192,12 @@ static inline __attribute__((always_inline)) void wf_lower_function_body_impl(
                     // Which members have a `const` is known once the body of the struct has been read.
                     wf_ensure_struct_parsed(eng, wf_val_struct_id(eng->binds[id]));
                 }
-                wf_place_check_cold(eng, k1 == WF_TOK_ARROW ? p + 3u : p + 1u, k1 == WF_TOK_INC || k1 == WF_TOK_DEC ? BUSTER_WF_PLACE_POSTFIX : BUSTER_WF_PLACE_STORE);
+                const uint32_t changed = k1 == WF_TOK_ARROW ? p + 3u : p + 1u;
+                const uint32_t how = k1 == WF_TOK_INC || k1 == WF_TOK_DEC ? BUSTER_WF_PLACE_POSTFIX : BUSTER_WF_PLACE_STORE;
+                if (!wf_place_is_short(eng, changed, how))
+                {
+                    wf_place_check_cold(eng, changed, how);
+                }
                 const uint32_t next_p = wf_sink_try_fast_assign(sink, p, body_end);
                 p = BUSTER_LIKELY(next_p != 0u) ? next_p : BUSTER_WF_WALK_STMT_EXPR();
             }

@@ -573,6 +573,11 @@ static inline uint8_t wf_b1_v_kind(WfB1Val v)
 {
     return (uint8_t)(v.meta & 0x0Fu);
 }
+// Whether V is what lies somewhere, an object nearly always.
+static bool wf_b1_has_place(WfB1Val v)
+{
+    return wf_b1_v_kind(v) >= WF_B1_V_VAR && wf_b1_v_kind(v) <= WF_B1_V_BF_VAR;
+}
 static inline uint16_t wf_b1_v_mfl(WfB1Val v)
 {
     return (uint16_t)(v.meta & 0xF0u);
@@ -7737,6 +7742,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id)
 {
     WfB1Val res = wf_b1_v_none();
+    fc->eng->place_value |= !is_arrow && wf_b1_v_kind(base) == WF_B1_V_SSA ? BUSTER_WF_VAL_LVAL : 0u; // `f().x`
     base = wf_b1_plain_pointer(fc->eng, base);
     uint32_t bty = wf_ty_strip_bitfield(base.wf_ty);
     if (BUSTER_UNLIKELY(is_arrow && (bty & BUSTER_WF_TY_ARRAY) != 0u))
@@ -7764,7 +7770,7 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
         {
             marks = wf_b1_scan_struct_opt_meta_cold(fc, sid);
         }
-        const uint32_t cached_fi = mc1->full_key == fkey ? mc1->field_idx : 0u;
+        const uint32_t cached_fi = mc1->full_key == fkey ? wf_member_cache_field(mc1) : 0u;
         uint32_t f_opt_ty = 0u;
         if ((marks & (WF_B1_STRUCT_OPT_TYPES | WF_B1_STRUCT_UNCHECKED)) != 0u)
         {
@@ -7884,7 +7890,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
         const bool typed = (marks & WF_B1_STRUCT_OPT_TYPES) != 0u;
         // The entry can be another field's. Each number in it is below field_meta_cap or read as none, and each type there is one of this unit
         // or 0, so what comes from it can be looked up, and isn't used.
-        const uint32_t f_oty = typed ? wf_b1_field_opt_ty(opt, mc1->field_idx) : 0u;
+        const uint32_t f_oty = typed ? wf_b1_field_opt_ty(opt, wf_member_cache_field(mc1)) : 0u;
         // Nothing volatile or atomic, neither the field nor on the way to it. Type 0 is empty.
         const uint32_t odd = (uint32_t)(marks & (WF_B1_STRUCT_LATE | WF_B1_STRUCT_UNCHECKED)) | opt->types[wf_b1_v_opt_ty(base)].meta_flags |
                              (uint32_t)(wf_b1_v_mfl(base) & BUSTER_WF_IR_F_VOLATILE) |

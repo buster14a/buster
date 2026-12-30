@@ -1745,10 +1745,16 @@ typedef struct WfMemberCache WfMemberCache;
 struct WfMemberCache
 {
     uint32_t full_key;
-    uint32_t field_idx;
+    uint32_t field_idx; // with BUSTER_WF_PLACE_MARK_MEMBER for one whose type mentions a `const`: wf_member_cache_field
     WfVal packed_val;
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
+
+// The member's number in WfEngine.struct_fields.
+static inline uint32_t wf_member_cache_field(const WfMemberCache* c)
+{
+    return c->field_idx & ~BUSTER_WF_PLACE_MARK_MEMBER;
+}
 
 // 512 KB 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;

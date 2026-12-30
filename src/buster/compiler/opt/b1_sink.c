@@ -2170,6 +2170,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                                 ep += 1u;
                             }
                             res = wf_sink_eval_expr_val(sink, ep, 0x40u, &ep);
+                            eng->place_value |= BUSTER_WF_VAL_LVAL;
                             wf_sink_end_no_return(sink);
                             (void)wf_sink_token(sink, ep, WF_TOK_SEMI);
                             for (uint32_t tp = last_semi + 1u; tp < inner_end; tp += 1u)
@@ -2334,7 +2335,10 @@ static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32
     }
     else if (pk == WF_TOK_INC || pk == WF_TOK_DEC)
     {
-        wf_place_check_cold(fc->eng, p, BUSTER_WF_PLACE_POSTFIX);
+        if (!wf_place_is_short(fc->eng, p, BUSTER_WF_PLACE_POSTFIX))
+        {
+            wf_place_check_cold(fc->eng, p, BUSTER_WF_PLACE_POSTFIX);
+        }
         p += 1u;
         out = wf_b1_emit_incdec(fc, base, pk == WF_TOK_INC, true);
     }
@@ -2850,6 +2854,10 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfB1Val out;
+    if (uop != WF_TOK_STAR && uop != WF_TOK_AMP)
+    {
+        wf_place_mark_prefixed(fc->eng, BUSTER_WF_VAL_LVAL);
+    }
     if (uop == 0xfeu && wf_b1_is_void(cty))
     {
         wf_sink_discard(sink, v, coty, UINT32_MAX);
@@ -2878,7 +2886,9 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
             }
             const uint8_t kind = wf_b1_v_kind(v);
             const bool value = kind == WF_B1_V_IMM_I || kind == WF_B1_V_IMM_F || kind == WF_B1_V_SSA || kind == WF_B1_V_SSA_I1;
-            if (BUSTER_UNLIKELY(value || wf_place_is_behind_value(fc->eng, fc->eng->place_end - 1u)))
+            // What is no value here is an object, but for that of a `,`, a cast, an assignment, a `?:` or a block, and a structure that a call returned.
+            const bool odd = fc->eng->place_value != 0u || fc->eng->place_value_end == fc->eng->place_end;
+            if (BUSTER_UNLIKELY(value || (odd && wf_place_is_behind_value(fc->eng, fc->eng->place_end - 1u))))
             {
                 wf_place_ask_address_cold(fc->eng, value);
             }
@@ -3097,6 +3107,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry e, WfB1Val vtop)
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
+    fc->eng->place_value |= BUSTER_WF_VAL_LVAL;
     WfOptSsaBuilder* const ssa = fc->ssa;
     WfEngine* const eng = fc->eng;
     WfB1Val out = vtop;
@@ -3487,6 +3498,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
     if (sc_kind == 5u)
     {
         // Comma `,`: discard already-evaluated LHS vtop and parse RHS!
+        eng->place_value |= BUSTER_WF_VAL_LVAL;
         if (BUSTER_UNLIKELY(wf_b1_v_kind(vtop) >= WF_B1_V_VAR && wf_b1_v_kind(vtop) <= WF_B1_V_BF_VAR))
         {
             const uint32_t comma = *p_io - 1u;

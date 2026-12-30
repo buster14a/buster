@@ -1645,6 +1645,36 @@ static inline __attribute__((always_inline)) bool wf_place_names_mention_const(c
     return (marks | (eng->ident_ty_extra[eng->tok_data[x.base]] & (BUSTER_WF_TYPE_CONST_ALL | BUSTER_WF_TYPE_ROW))) != 0u;
 }
 
+#if BUSTER_WF_OPT
+// Whether the last four tokens in front of token END show that B1's store to an object, or `x++` (HOW), is right: `x = 1`, `x->y = 1`, `x.y = 1` or `*x = 1` behind what no
+// operand goes on from, and no `const` in the types. Three of four are.
+static inline bool wf_place_is_short(WfEngine* eng, uint32_t end, uint32_t how)
+{
+    // A cast's `)` can stand in front of a name as an `if`'s does.
+    const uint64_t begins = UINT64_C(1) << WF_TOK_SEMI | UINT64_C(1) << WF_TOK_LBRACE | UINT64_C(1) << WF_TOK_RBRACE | UINT64_C(1) << WF_TOK_LPAREN | UINT64_C(1) << WF_TOK_COMMA |
+                            ((UINT64_C(1) << (WF_TOK_SHR_ASSIGN + 1u)) - (UINT64_C(1) << WF_TOK_ASSIGN)) |
+                            ((eng->place_mark & BUSTER_WF_PLACE_MARK_CAST) == 0u ? UINT64_C(1) << WF_TOK_RPAREN : 0u);
+    const uint8_t* const at = eng->tok_kind + end;
+    const uint32_t* const datas = eng->tok_data + end;
+    const bool member = (at[-2] | 1u) == WF_TOK_ARROW && at[-3] == WF_TOK_IDENT;
+    const bool star = !member && how == BUSTER_WF_PLACE_STORE && at[-2] == WF_TOK_STAR;
+    const uint8_t before = at[member ? -4 : star ? -3 : -2];
+    const bool alone = how == BUSTER_WF_PLACE_STORE ? (before < 64u && (begins >> before & 1u) != 0u) || before == WF_TOK_KW_ELSE || before == WF_TOK_KW_DO : (before | 1u) != WF_TOK_ARROW;
+    bool result = false;
+    if (at[-1] == WF_TOK_IDENT && alone)
+    {
+        const uint32_t base = datas[member ? -3 : -1];
+        const uint32_t consts = eng->ident_ty_extra[base] & (member || star ? BUSTER_WF_TYPE_CONST_ALL | BUSTER_WF_TYPE_ROW : BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_ROW);
+        const uint32_t own = member && eng->place_own ? wf_place_member_bits(eng, datas[-1]) & BUSTER_WF_PLACE_OWN : 0u;
+        const WfBind b = eng->binds[base];
+        const uint32_t kind = wf_bind_sym_kind(b);
+        result = (consts | own) == 0u && eng->place_fields == eng->struct_field_count && kind != WF_SYM_FUNC && kind != WF_SYM_ENUM_CONST && kind != WF_SYM_TYPEDEF && !wf_bind_is_imm(b) &&
+                 !wf_ty_is_callable(wf_val_type(b));
+    }
+    return result;
+}
+#endif
+
 // The rest of wf_place_check_store_warm, whose arguments these are.
 BUSTER_WF_PRESERVE_WARM
 static void wf_place_check_long_store_warm(WfEngine* eng, WfVal v, uint32_t end)
@@ -2418,7 +2448,7 @@ static inline __attribute__((always_inline)) WfVal wf_member_lookup_fi(
 #endif
     if (BUSTER_LIKELY(c->full_key == fkey))
     {
-        *out_fi = c->field_idx & ~BUSTER_WF_PLACE_MARK_MEMBER;
+        *out_fi = wf_member_cache_field(c);
         result = c->packed_val;
     }
     else

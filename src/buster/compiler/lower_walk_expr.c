@@ -594,6 +594,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
                         const WfB1Val lv = sink->vstk[sb + vsp];
                         const uint8_t tok = (uint8_t)((op_packed >> 9) & 0x3fu);
                         WfB1FnCtx* const fc = (WfB1FnCtx*)sink->fc_ptr;
+                        eng->place_value |= tok < WF_TOK_LOR ? BUSTER_WF_VAL_LVAL : 0u; // `(x = y).z`
                         vtop = tok == WF_TOK_ASSIGN                 ? wf_b1_store_to_lval(fc, lv, vtop)
                                : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
                                                                     : wf_b1_emit_binop(fc, tok, lv, vtop);
@@ -842,7 +843,11 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
                     {
                         wf_place_check_whole_cold(eng, vtop.wf_ty, false);
                     }
-                    wf_place_check_cold(eng, p - 1u, BUSTER_WF_PLACE_STORE);
+                    if (!wf_place_is_short(eng, p - 1u, BUSTER_WF_PLACE_STORE))
+                    {
+                        wf_place_mark_members(eng);
+                        wf_place_check_long_store_warm(eng, wf_b1_has_place(vtop) ? BUSTER_WF_VAL_LVAL : 0u, p - 1u);
+                    }
                 }
 #endif
                 if (BUSTER_UNLIKELY((push_op & 0xffffu) == 0u))
