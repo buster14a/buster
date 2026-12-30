@@ -215,6 +215,7 @@ struct WfB1SinkCtx
     uint32_t case_used;
     uint32_t i128_case_used;
     uint32_t expr_next_p;
+    bool no_constant; // an immediate of this statement came from an operator that no constant expression has, as in `(i, 0)`
     uint32_t loops; // those around the statement that is being lowered
     bool failed;
     WfB1LiveFrame* live_head;

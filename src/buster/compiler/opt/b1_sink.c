@@ -2168,7 +2168,7 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                                 ep += 1u;
                             }
                             res = wf_sink_eval_expr_val(sink, ep, 0x40u, &ep);
-                            fc->no_constant = fc->no_constant || wf_b1_v_kind(res) == WF_B1_V_IMM_I;
+                            sink->no_constant = sink->no_constant || wf_b1_v_kind(res) == WF_B1_V_IMM_I;
                             wf_sink_end_no_return(sink);
                             (void)wf_sink_token(sink, ep, WF_TOK_SEMI);
                             for (uint32_t tp = last_semi + 1u; tp < inner_end; tp += 1u)
@@ -3396,7 +3396,7 @@ static WfB1Val wf_sink_logical_value(WfB1SinkCtx* sink, WfB1SinkScEntry e, uint3
         }
         else if (decides || known != WF_B1_UNKNOWN)
         {
-            fc->no_constant = true; // unless all operands are constants
+            sink->no_constant = true; // unless all operands are constants
             out = wf_b1_make_imm_i(decides == any ? 1 : 0, wf_ty_scalar(2u, false));
         }
         else
@@ -3479,7 +3479,7 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             const uint32_t comma = *p_io - 1u;
             wf_sink_discard_cold(sink, vtop, wf_comma_left_cold(eng->tok_kind, comma), comma);
         }
-        fc->no_constant = fc->no_constant || wf_may_start_constant(eng, *p_io);
+        sink->no_constant = sink->no_constant || wf_may_start_constant(eng, *p_io);
         ok = wf_b1_ok(fc);
         wf_b1_end_no_return(fc);
         wf_b1_ensure_open_bb(fc);
