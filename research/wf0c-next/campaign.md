@@ -51,3 +51,32 @@ as right as that; f64bc2bf gives it main's again.
 - Main names no line, or one far away, for a macro call that is never closed.
 - `cutfuzz`: programs that clang refuses and that are read differently by tile size, or that main takes.
 - A type that an earlier parameter's name hides (`int f(u32 u32, u32 *x)`) is taken by both, unless the function is declared again.
+
+# The second round, before the freeze
+
+On 29 December, from ed805d24 (one planner for all plans, and the rule for elements that take no value) to cb2eaef9, against main 3204fc70 with the
+repaired error search. About 363,000 programs with the shipped build and 481,000 with the table checks, 16,000 and 33,000 batches of `roomfuzz.py`,
+and 6,700 and 14,300 other batches. Each fix was followed by new seeds, so not every program ran on the last commit: that had 35,000 of them, after
+169,000 on the commit before the last fault.
+
+Four generators are new: `macros/roomfuzz.py` (a header's waiting macros and many own ones that call each other, with `#`, `##` and `__VA_OPT__`),
+`tools/sigfuzz.py` (many signatures), `tools/elidefuzz.py` (lists without inner braces) and, for batches, `declfuzz.py` with `BATCH=8`.
+`roomfuzz.py` finds the fault it was written for: on ccbe460a 72 of 1,500 batches differ, and 1,187 with the checks.
+
+## Ours, all fixed
+
+1. **A valid table was refused** (246b1452) when a row had as many tokens as a tile.
+2. **Two small valid files were refused, and others had wrong code** (202a6e3d): one place took a signature's row without asking for room. 26 of
+   4,000 programs of `sigfuzz.py`.
+3. **An address kept while its table moved**, twice (492076c7, e1bbdce5): the macro of `LIST(X)` while its argument is expanded, and the names'
+   table over a call's arguments. Only the check build showed them, so they have no fixture. 1 and 2 have one.
+
+## Main's
+
+- G. **Wrong code, fixed here** (582e4baa): a function's typedefs take the `vector_size` of the typedef before them, or of the declaration behind
+  the function. `sizeof(T)` is 16 for `typedef int T;` then. It has a fixture.
+- H. `D1 ## 009` in an `#if` is refused, since main reads `009` as a number before it is joined. Right here, as in clang and gcc.
+- I. `weak` on a structure's member makes a function weak that returns the structure. Both do; in one of 90,000 programs only main does. Left alone.
+- `vector_size` on a variable or a member still does nothing (#5573).
+
+No other valid program differs from main, and no invalid one compiles here and not there.
