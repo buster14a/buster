@@ -6250,6 +6250,53 @@ static void wf_b1_init_copy_cold(WfEngine* eng, int32_t off, uint32_t size, cons
     wf_sink_init_copy(in, off, size, rep, wf_b1_type_mfl(eng, t));
 }
 
+// The vector that ITEM, of type T, is a lane of, or NULL: a lane that no range repeats and that had no value before waits for the others.
+BUSTER_WF_OPT_B1_COLD_OZ
+static const WfInitFrame* wf_sink_init_vector_of(const WfB1Init* in, const WfInitItem* item, WfType t)
+{
+    const WfEngine* const eng = wf_sink_fc(in->sink)->eng;
+    const WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    const bool lane = !item->whole && fr->is_array && wf_ty_is_vector(eng, fr->ty) && !wf_ty_is_vector(eng, t.word) && item->rep.n == 0u && fr->seen_hi == 0u &&
+                      fr->count <= sizeof(in->lanes) / sizeof(in->lanes[0]);
+    return lane ? fr : NULL;
+}
+
+// The next value goes to a lane of the vector FR, whose type has CODE, or with NULL to anything else.
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_init_enter_vector(WfB1Init* in, const WfInitFrame* fr, WfTypeCode code)
+{
+    if (in->vector.word != 0u && (fr == NULL || in->vector_off != fr->base_off))
+    {
+        wf_sink_init_end_vector(in);
+    }
+    if (fr != NULL && in->vector.word == 0u)
+    {
+        in->whole = in->whole || fr == &wf_sink_fc(in->sink)->eng->init_stack->frames[in->walk.first]; // it is the object
+        if (!in->whole)
+        {
+            wf_sink_init_settle(in);
+        }
+        in->vector = wf_type_make(fr->ty, code);
+        in->vector_off = fr->base_off;
+        in->lane_count = 0u;
+        in->live = (WfB1LiveFrame){ in->sink->live_head, NULL, &in->lane_count, 0u, in->lanes };
+        in->sink->live_head = &in->live;
+        in->sink->live_depth += 1u;
+    }
+}
+
+BUSTER_WF_OPT_B1_COLD_OZ
+static void wf_sink_init_add_lane(WfB1Init* in, WfB1Val v)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(in->sink);
+    const uint32_t ty = wf_b1_vec_ty(fc, in->vector.word).lane_wty;
+    if (wf_b1_ok(fc) && !wf_b1_convert_invalid(fc, v, ty))
+    {
+        in->lanes[in->lane_count] = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, v), wf_ty_strip_bitfield(v.wf_ty), ty);
+        in->lane_count += 1u;
+    }
+}
+
 // Reads the expression of ITEM, for an object of type T. Returns its end.
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_sink_init_value(WfB1Init* in, const WfInitItem* item, WfType t, uint32_t limit)
@@ -6257,40 +6304,15 @@ static uint32_t wf_sink_init_value(WfB1Init* in, const WfInitItem* item, WfType 
     WfB1SinkCtx* const sink = in->sink;
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfEngine* const eng = fc->eng;
-    const WfInitFrame* const fr = &eng->init_stack->frames[eng->init_frame_top - 1u];
+    const WfInitFrame* const vector = wf_sink_init_vector_of(in, item, t);
     const uint32_t total = wf_init_rep_total(&item->rep);
     const uint32_t size = wf_type_byte_size(eng, t.word);
-    const bool lane = !item->whole && fr->is_array && wf_ty_is_vector(eng, fr->ty) && !wf_ty_is_vector(eng, t.word) && total == 1u && fr->seen_hi == 0u &&
-                      fr->count <= sizeof(in->lanes) / sizeof(in->lanes[0]);
     uint32_t after = item->s;
     uint64_t constant = 0u;
-    if (in->vector.word != 0u && !(lane && in->vector_off == fr->base_off))
+    wf_sink_init_enter_vector(in, vector, t.code);
+    if (vector != NULL)
     {
-        wf_sink_init_end_vector(in);
-    }
-    if (lane)
-    {
-        const WfB1VecTy vt = wf_b1_vec_ty(fc, fr->ty);
-        if (in->vector.word == 0u)
-        {
-            in->whole = in->whole || eng->init_frame_top == in->walk.first + 1u; // it is the object
-            if (!in->whole)
-            {
-                wf_sink_init_settle(in);
-            }
-            in->vector = wf_type_make(fr->ty, t.code);
-            in->vector_off = fr->base_off;
-            in->lane_count = 0u;
-            in->live = (WfB1LiveFrame){ sink->live_head, NULL, &in->lane_count, 0u, in->lanes };
-            sink->live_head = &in->live;
-            sink->live_depth += 1u;
-        }
-        const WfB1Val v = wf_sink_eval_expr_val(sink, item->s, 0u, &after);
-        if (wf_b1_ok(fc) && !wf_b1_convert_invalid(fc, v, vt.lane_wty))
-        {
-            in->lanes[in->lane_count] = wf_b1_convert_id(fc, wf_b1_materialize_rval(fc, v), wf_ty_strip_bitfield(v.wf_ty), vt.lane_wty);
-            in->lane_count += 1u;
-        }
+        wf_sink_init_add_lane(in, wf_sink_eval_expr_val(sink, item->s, 0u, &after));
     }
     else if (in->gathers && !item->whole && wf_sink_is_plain_int_scalar(fc, t.word, t.code) && (total == 1u || (item->rep.n == 1u && item->rep.stride[0] == size)) &&
              wf_sink_try_const_int(fc, item->s, limit, &constant, &after))
@@ -6350,32 +6372,57 @@ static void wf_sink_init_text(WfB1Init* in, const WfInitItem* item, WfType t)
     }
 }
 
-// Stores the bytes of a run, for scalars of type T side by side.
+// Stores the bytes of a run, for scalars of type T side by side: lanes, constants that are gathered, or in a larger object a copy of them all.
 BUSTER_WF_OPT_B1_COLD_OZ
 static void wf_sink_init_bytes(WfB1Init* in, const WfInitItem* item, WfType t)
 {
     WfB1FnCtx* const fc = wf_sink_fc(in->sink);
+    const WfInitFrame* const vector = wf_sink_init_vector_of(in, item, t);
     const uint32_t size = wf_type_byte_size(fc->eng, t.word);
     const uint32_t total = wf_init_rep_total(&item->rep);
-    const bool gathers = in->gathers && total == 1u && wf_sink_is_plain_int_scalar(fc, t.word, t.code);
-    if (gathers)
-    {
-        wf_sink_init_end_vector(in);
-    }
-    else
+    const bool plain = vector == NULL && total == 1u && wf_sink_is_plain_int_scalar(fc, t.word, t.code);
+    const bool gathers = plain && in->gathers;
+    const bool copies = plain && !in->gathers && in->ptr != BUSTER_WF_IR_VAL_NONE && !wf_ty_is_bool(t.word);
+    wf_sink_init_enter_vector(in, vector, t.code);
+    if (vector == NULL && !gathers)
     {
         wf_sink_init_settle(in);
     }
-    for (uint32_t i = 0u; i < item->count && wf_b1_ok(fc); i += 1u)
+    if (copies)
+    {
+        const size_t mark = fc->ssa->scratch.used;
+        uint8_t* const image = (uint8_t*)wf_opt_ir_arena_alloc(&fc->ssa->scratch, (size_t)size * item->count, 16u);
+        if (image != NULL)
+        {
+            const WfB1ConstRun run = {
+                .base_ptr = in->ptr,
+                .base_align = size,
+                .align = size,
+            };
+            wf_store_raw_bytes_scalar_array(image, size, item->bytes, item->count);
+            wf_sink_const_run_emit_copy(fc, &run, (uint32_t)item->off, image, size * item->count);
+        }
+        else
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for local initializer constant pool");
+        }
+        fc->ssa->scratch.used = mark;
+    }
+    for (uint32_t i = 0u; i < item->count && !copies && wf_b1_ok(fc); i += 1u)
     {
         const int32_t off = item->off + (int32_t)(i * size);
-        if (gathers)
+        const WfB1Val v = wf_b1_make_imm_i(item->bytes[i], wf_ty_scalar(2u, false));
+        if (vector != NULL)
+        {
+            wf_sink_init_add_lane(in, v);
+        }
+        else if (gathers)
         {
             wf_sink_const_run_add(fc, &in->run, (uint32_t)off, t.word, t.code, item->bytes[i], 1u, size);
         }
-        for (uint32_t k = gathers ? 0u : total; k > 0u && wf_b1_ok(fc); k -= 1u)
+        for (uint32_t k = vector != NULL || gathers ? 0u : total; k > 0u && wf_b1_ok(fc); k -= 1u)
         {
-            wf_sink_init_put(in, off - (int32_t)wf_init_rep_back(&item->rep, k - 1u), t, wf_b1_make_imm_i(item->bytes[i], wf_ty_scalar(2u, false)));
+            wf_sink_init_put(in, off - (int32_t)wf_init_rep_back(&item->rep, k - 1u), t, v);
         }
     }
 }
