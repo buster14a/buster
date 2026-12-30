@@ -25,6 +25,7 @@
 #include <tests/linker/zstd.h>
 #include <tests/test.h>
 #include <tests/tools/dev/call_graph.h>
+#include <tests/tools/dev/floors_input.h>
 #include <tests/tools/dev/parallel.h>
 #include <tests/tools/dev/profile.h>
 #include <stdio.h>

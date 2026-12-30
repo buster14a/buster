@@ -30,35 +30,25 @@
 // Each file's bytes are checked against the source after its last timed write, outside the time. The exit status is
 // 1 if the arguments are invalid, a call fails, or a file differs.
 
-#include <tests/paths.h>
-#include <buster/tools/dev/floors_input.c>
-#include <tests/tools/dev/floors_input.c>
+#include <buster/base.h>
 #include <buster/isa.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
-
-// OS-dependent includes
-#include <time.h>
+#include <buster/lane.h>
+#include <buster/tools/dev/benchmarks.h>
+#include <buster/tools/dev/floors_input.h>
+#include <tests/paths.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <unistd.h>
-#include <buster/isa.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <sys/syscall.h>
-
-typedef struct String8 String8;
-struct String8
-{
-    char* pointer;
-    uint64_t length;
-};
-
-#include <buster/base_unity.c>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 #define BUSTER_FLOORS_BENCHMARK_PATH_BYTES 4096
 // The runs of a figure, and from BUSTER_FLOORS_BENCHMARK_LARGE_BYTES of output the large runs, with a syncfs after
@@ -883,8 +873,6 @@ static const char* const floors_benchmark_section_names[FLOORS_BENCHMARK_SECTION
     [FLOORS_BENCHMARK_MEMORY] = "memory",
     [FLOORS_BENCHMARK_TEARDOWN] = "teardown",
 };
-
-int run_floors_benchmark(int argc, char** argv);
 
 int run_floors_benchmark(int argc, char** argv)
 {

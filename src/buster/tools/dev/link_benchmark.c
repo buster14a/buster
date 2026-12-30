@@ -54,43 +54,34 @@
 // status is 1 if the arguments are invalid, a runtime doesn't import, the lanes don't start, a link fails, or a program
 // doesn't print what it should. A socket in BUSTER_LD_SOCKET doesn't count: buster-ld would hand its links to the daemon there.
 
-#include <tests/paths.h>
+#include <buster/base.h>
+#include <buster/string.h>
 #include <buster/isa.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
-
-// OS-dependent includes
-#include <time.h>
+#include <buster/os.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/tools/dev/benchmarks.h>
+#include <tests/linker/link_program.h>
+#include <tests/paths.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
-#include <unistd.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
-#include <sys/resource.h>
-#include <sys/syscall.h>
-
-extern char** environ;
-
-typedef struct String8 String8;
-struct String8
-{
-    char* pointer;
-    uint64_t length;
-};
-
-#include <buster/base_unity.c>
-#include <buster/linker/link.c>
-// The snapshot's hash is linker/write.c's.
-#include <buster/linker/import.c>
-#include <buster/linker/runtime.c>
-#include <tests/linker/link_program.c>
-#include <buster/linker/write.c>
+#include <time.h>
+#include <unistd.h>
 
 #define BUSTER_LINK_BENCHMARK_PATH_BYTES 4096
 #define BUSTER_LINK_BENCHMARK_MAX_PROGRAMS 16
@@ -991,8 +982,6 @@ static bool link_benchmark_build_harness(const LinkBenchmarkSettings* settings)
     unlink(source_path);
     return status == 0;
 }
-
-int run_link_benchmark(int argc, char** argv);
 
 int run_link_benchmark(int argc, char** argv)
 {

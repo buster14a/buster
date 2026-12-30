@@ -24,8 +24,6 @@
 #include <time.h>
 #include <unistd.h>
 
-extern char** environ;
-
 // Runs `arguments` (a program on PATH and its arguments, null-terminated) with stdout and stderr in the files at
 // `output_path` and `error_path`, using the null-terminated `environment`, for up to BUSTER_TEST_RUN_SECONDS,
 // and returns its exit status: -1 if it couldn't start, was killed by a signal or ran out of time, which `run` tells

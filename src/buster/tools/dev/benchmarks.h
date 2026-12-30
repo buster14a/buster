@@ -11,4 +11,3 @@ int run_executable_benchmark(int argc, char** argv);
 int run_foreign_benchmark(int argc, char** argv);
 int run_link_benchmark(int argc, char** argv);
 int run_floors_benchmark(int argc, char** argv);
-int run_floors_input_tests(void);
