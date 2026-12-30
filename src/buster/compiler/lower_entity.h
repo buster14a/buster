@@ -209,6 +209,24 @@ static inline __attribute__((always_inline)) bool wf_proto_names_repeat(const ui
     return count > 32u || (BUSTER_UNLIKELY(many || _mm512_test_epi32_mask(before, before) != 0u) && wf_proto_names_repeat_warm(kinds, datas, count));
 }
 
+// The last entry of the undo log from the one at `from` on that the name id has, or UINT32_MAX.
+static inline uint32_t wf_undo_from(const WfEngine* eng, uint32_t id, uint32_t from)
+{
+    _Static_assert(sizeof(WfUndo) == 16u && offsetof(WfUndo, ident_id) == 0u, "four entries in a vector");
+    const __m512i want = _mm512_set1_epi32((int)id);
+    uint32_t found = UINT32_MAX;
+    uint32_t end = eng->undo_count;
+    while (found == UINT32_MAX && end > from)
+    {
+        const uint32_t start = end - from > 4u ? end - 4u : from;
+        const __mmask16 in = (__mmask16)_bzhi_u32(0x1111u, 4u * (end - start));
+        const uint32_t hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_maskz_loadu_epi32(in, eng->undo + start), want);
+        found = hit != 0u ? start + (31u - (uint32_t)_lzcnt_u32(hit)) / 4u : UINT32_MAX;
+        end = start;
+    }
+    return found;
+}
+
 // One explicit `aligned(...)` attribute recorded on a parameter of a function definition (#6624).
 typedef struct WfParamAlign WfParamAlign;
 struct WfParamAlign
@@ -295,6 +313,18 @@ BUSTER_WF_PRESERVE_COLD static void wf_declare_enumerator_again_cold(WfEngine* e
 static inline bool wf_may_be_kept_back(const WfEngine* eng, WfBind before)
 {
     return BUSTER_WF_OPT || eng->inl_has_nonstatic || wf_bind_fn_is_static_inline(before);
+}
+
+// Whether the bodies in the queue come first where the function id, which has a binding, is bound again: a prototype without parameters or
+// with another type was in force for them.
+static inline bool wf_queue_goes_first(const WfEngine* eng, uint32_t id, uint32_t result, bool is_variadic)
+{
+    const WfBind before = eng->binds[id];
+    const uint32_t waits = eng->fn_proto_idx[id];
+    const uint32_t sig = wf_bind_fn_sig(before);
+    const bool was_variadic = sig != 0u && sig <= eng->fn_sig_count && wf_fn_sig_is_variadic(&eng->fn_sigs[sig]);
+    return eng->qfn_count != 0u && wf_bind_sym_kind(before) == WF_SYM_FUNC &&
+           (waits != 0u ? eng->lazy_protos[waits].tok_len == 0u : was_variadic != is_variadic || wf_val_type(before) != result);
 }
 
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d);
