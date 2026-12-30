@@ -2880,6 +2880,15 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 3u,
         .units = { "b_1.c", "b_2.c", "b_3.c" },
     },
+    // Batch header replay and compiled `BUSTER_WF_BC_VA_COMMA` template caching across units (#6980):
+    // u1 warms the template, u2 replays and exercises macro-argument rollback, u3/u4 change dependency macros
+    // and re-include an unguarded header.
+    {
+        .name = "va_comma",
+        .waits = true,
+        .unit_count = 4u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
 };
 
 // Writes unit k of neighbours/ into TEXT: 9,000 enums, whose values in the second have another type.

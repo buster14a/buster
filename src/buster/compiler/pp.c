@@ -5338,47 +5338,86 @@ static __attribute__((noinline)) bool wf_pp_paste_pair_fast(
     return ok;
 }
 
-static inline bool wf_pp_mac_has_va_paste(const WfEngine* eng, const WfMacro* mac)
+// Classifies paste use of the variadic parameter in mac (#6980):
+//   0: no paste on the variadic parameter (and no __VA_OPT__)
+//   1: every ## in the body is a standalone GNU `, ## va_pid` (a plan has BUSTER_WF_BC_VA_COMMA for it)
+//   2: __VA_OPT__, non-comma paste on va_pid, chained ##, or mixed ## + `, ## va_pid` (the general expander only)
+static inline uint32_t wf_pp_mac_va_paste_kind(const WfEngine* eng, const WfMacro* mac)
 {
-    bool result;
-    bool done = false;
+    uint32_t result = 0u;
     if ((mac->flags & BUSTER_WF_MAC_VA_OPT) != 0u)
     {
-        result = true;
+        result = 2u;
     }
-    else if (BUSTER_LIKELY((mac->flags & (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_VARIADIC)) !=
+    else if (BUSTER_UNLIKELY((mac->flags & (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_VARIADIC)) ==
                              (BUSTER_WF_MAC_HAS_PASTE | BUSTER_WF_MAC_VARIADIC)))
     {
-        result = false;
-    }
-    else
-    {
-        if ((mac->flags & BUSTER_WF_MAC_GNU_VA) != 0u || mac->param_count == 0u)
+        if (mac->param_count == 0u)
         {
-            result = true;
+            result = 2u;
         }
         else
         {
             const uint32_t va_pid = (uint32_t)(mac->param_count - 1u);
             const uint32_t ts = mac->tok_start;
             const uint32_t tc = mac->tok_count;
+            const uint8_t* const tks = eng->pp_tok_kind + ts;
+            const uint8_t* const tfls = eng->pp_tok_flags + ts;
+            const uint32_t* const tds = eng->pp_tok_data + ts;
+            bool saw_va_comma = false;
+            bool saw_other_paste = false;
+            bool saw_bad_va_paste = false;
             for (uint32_t i = 0u; i < tc; i += 1u)
             {
-                if (eng->pp_tok_kind[ts + i] == WF_TOK_PP_PARAM && eng->pp_tok_data[ts + i] == va_pid &&
-                    (eng->pp_tok_flags[ts + i] & BUSTER_WF_PP_PARAM_RAW) != 0u)
+                if (tks[i] == WF_TOK_PP_PASTE)
                 {
-                    result = true;
-                    done = true;
-                    break;
+                    const bool is_va_comma = i >= 1u &&
+                                             tks[i - 1u] == WF_TOK_COMMA &&
+                                             !(i >= 2u && tks[i - 2u] == WF_TOK_PP_PASTE) &&
+                                             i + 1u < tc &&
+                                             tks[i + 1u] == WF_TOK_PP_PARAM &&
+                                             tds[i + 1u] == va_pid &&
+                                             (tfls[i + 1u] & BUSTER_WF_PP_PARAM_RAW) != 0u &&
+                                             !(i + 2u < tc && tks[i + 2u] == WF_TOK_PP_PASTE);
+                    if (is_va_comma)
+                    {
+                        saw_va_comma = true;
+                    }
+                    else
+                    {
+                        saw_other_paste = true;
+                    }
+                }
+                else if (tks[i] == WF_TOK_PP_PARAM && tds[i] == va_pid &&
+                         (tfls[i] & BUSTER_WF_PP_PARAM_RAW) != 0u)
+                {
+                    const bool prev_va_comma = i >= 2u &&
+                                               tks[i - 1u] == WF_TOK_PP_PASTE &&
+                                               tks[i - 2u] == WF_TOK_COMMA &&
+                                               !(i >= 3u && tks[i - 3u] == WF_TOK_PP_PASTE) &&
+                                               !(i + 1u < tc && tks[i + 1u] == WF_TOK_PP_PASTE);
+                    if (!prev_va_comma)
+                    {
+                        saw_bad_va_paste = true;
+                    }
                 }
             }
-            if (!done)
+            if (saw_bad_va_paste || (saw_va_comma && saw_other_paste))
             {
-                result = false;
+                result = 2u;
+            }
+            else if (saw_va_comma)
+            {
+                result = 1u;
             }
         }
     }
     return result;
+}
+
+static inline bool wf_pp_mac_has_va_paste(const WfEngine* eng, const WfMacro* mac)
+{
+    return wf_pp_mac_va_paste_kind(eng, mac) != 0u;
 }
 
 BUSTER_WF_WARM_FE
@@ -5593,6 +5632,7 @@ struct WfPpExpFrame
     bool pending_space;
     bool is_va_pred;
     bool no_if_eval;
+    bool va_omitted;
 };
 
 // The Prosser expander, instantiated twice (#5378): wf_pp_expand_stream_local runs it on
@@ -5713,6 +5753,7 @@ static inline void wf_pp_init_header_query_frame(
     cf->pending_space = false;
     cf->is_va_pred = false;
     cf->no_if_eval = true;
+    cf->va_omitted = false;
 }
 
 // Evaluates an active built-in (or unknown C) #if query popped as q_tok from stk[ib..*io_sp) during #if expansion.
@@ -5984,6 +6025,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
         frames[0].pending_space = false;
         frames[0].is_va_pred = false;
         frames[0].no_if_eval = false;
+        frames[0].va_omitted = false;
 
         uint32_t scr_used = 0u;
         uint64_t work = 0u;
@@ -6124,6 +6166,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                             frames[fp].pending_space = false;
                                             frames[fp].is_va_pred = true;
                                             frames[fp].no_if_eval = fr->no_if_eval || fr->header_query_id != 0u;
+                                            frames[fp].va_omitted = false;
                                             fr->pre_param = va_pi;
                                             fr->va_pred_bi = bi;
                                             paused_for_prescan = true;
@@ -6205,16 +6248,21 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         else if ((tfl & BUSTER_WF_PP_PARAM_RAW) != 0u)
                         {
                             const bool is_gnu_va_comma = (m->flags & BUSTER_WF_MAC_VARIADIC) != 0u &&
+                                                         m->param_count > 0u &&
                                                          pi == (uint32_t)m->param_count - 1u &&
+                                                         bi >= 1u &&
+                                                         bks[bi - 1u] == WF_TOK_PP_PASTE &&
                                                          su >= fr->subst_base + 2u &&
                                                          scratch[su - 1u].kind == WF_TOK_PP_PASTE &&
                                                          scratch[su - 2u].kind == WF_TOK_COMMA;
                             if (al == 0u)
                             {
-                                // GNU `, ## __VA_ARGS__` comma elision:
-                                if (is_gnu_va_comma)
+                                // GNU `, ## __VA_ARGS__` (and named `args...`) comma elision: delete `, ##` only
+                                // when the variadic argument was omitted (and not followed by another `##`); an
+                                // explicitly empty variadic argument keeps `,` and discards only `##`.
+                                if (is_gnu_va_comma && !(cur_bi < bcount && bks[cur_bi] == WF_TOK_PP_PASTE))
                                 {
-                                    su -= 2u;
+                                    su -= fr->va_omitted ? 2u : 1u;
                                 }
                                 else if (BUSTER_WF_PP_ROOM(su, scr_cap))
                                 {
@@ -6229,17 +6277,19 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             }
                             if (is_gnu_va_comma)
                             {
-                                // Non-empty GNU `, ## __VA_ARGS__`: discard `##`, keep `,`, and prescan unless followed by `##`!
+                                // Non-empty GNU `, ## __VA_ARGS__`: discard `##`, keep `,`, and substitute the raw
+                                // variadic tokens without prescan so macros expand only on rescan (#6980).
                                 su -= 1u;
-                                const bool followed_by_paste = (cur_bi < bcount && bks[cur_bi] == WF_TOK_PP_PASTE);
-                                prescan = !followed_by_paste;
                             }
                             const uint32_t cp = (su + al <= scr_cap) ? al : (scr_cap - su);
                             overflow = overflow || cp < al;
-                            if (!prescan && cp > 0u)
+                            if (cp > 0u)
                             {
                                 wf_copy_pp_toks_small(scratch + su, scratch + as, cp);
-                                scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
+                                if (!is_gnu_va_comma)
+                                {
+                                    scratch[su].flags = (uint8_t)((scratch[su].flags & ~BUSTER_WF_PP_SPACE) | (tfl & BUSTER_WF_PP_SPACE));
+                                }
                                 su += cp;
                                 if (BUSTER_UNLIKELY(fr->pending_space))
                                 {
@@ -6351,6 +6401,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                                         frames[fp].pending_space = false;
                                         frames[fp].is_va_pred = false;
                                         frames[fp].no_if_eval = fr->no_if_eval || fr->header_query_id != 0u;
+                                        frames[fp].va_omitted = false;
                                         fr->pre_param = pi;
                                         paused_for_prescan = true;
                                         break;
@@ -7050,6 +7101,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         fr->cur_body_i = 0u;
                         fr->va_gap_len = 0u;
                         fr->pending_space = false;
+                        fr->va_omitted = false;
                     }
                     continue;
                 }
@@ -7342,6 +7394,7 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                     fr->cur_body_i = 0u;
                     fr->va_gap_len = 0u;
                     fr->pending_space = false;
+                    fr->va_omitted = is_var && raw_args < nparams && (fixed_params != 0u || !eng->pp_strict_ansi);
                     continue;
                 }
             }
@@ -18423,6 +18476,7 @@ struct WfPpPlan
     bool calls; // the text calls a parameter: what the macros in it leave mustn't change that call's arguments
     bool spread; // the text gives its `...` to a call whose plan depends on how many arguments it has
     bool full; // there was no room for all of it, or of one that it needs
+    bool commas; // the text has parameters that stand for `, ## va` (BUSTER_WF_PP_PARAM_VA_COMMA)
     uint64_t macros[BUSTER_WF_PP_PLAN_MAX / 64u]; // the names in the text that are macros now
     uint32_t deps[BUSTER_WF_PP_PLAN_DEPS + 64u]; // the names that the plan depends on
     uint8_t* kind; // its tokens, in WfPpPlanToks
@@ -19014,6 +19068,8 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
     uint8_t made_flags = 0u;
     if (p->ok)
     {
+        // `, ## va` in the arguments is one more of them or none.
+        p->ok = _mm512_mask_test_epi8_mask(params, _mm512_loadu_si512((const void*)(eng->pp_tok_flags + at)), _mm512_set1_epi8((char)BUSTER_WF_PP_PARAM_VA_COMMA)) == 0u;
         // The parameters in the arguments. `...` is any number of them, so a call takes it only as its own `...`.
         for (uint64_t left = _mm512_mask_testn_epi8_mask(params, _mm512_loadu_si512((const void*)(eng->pp_tok_flags + at)), _mm512_set1_epi8((char)BUSTER_WF_PP_PARAM_STR)); left != 0u; left = _blsr_u64(left))
         {
@@ -19024,7 +19080,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
             rest |= all != 0u;
             p->spread |= (all & ~(count >= wants ? own : 0u)) != 0u;
         }
-        p->ok = !p->spread;
+        p->ok &= !p->spread;
     }
     if (p->ok && eng->macros[mid].tok_count != 0u)
     {
@@ -19410,6 +19466,70 @@ static bool wf_pp_plan_again(WfPpPlan* p)
     return any != 0u;
 }
 
+// Copies the n tokens of the text behind the pool's, with one parameter in place of each `, ## va`. Those are the text's only `##`.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) uint32_t wf_pp_plan_va_commas(WfPpPlan* p, uint32_t n)
+{
+    WfEngine* const eng = p->eng;
+    const uint32_t text = eng->pp_tok_used;
+    uint32_t to = text;
+    uint32_t from = p->text;
+    const uint32_t end = p->text + n;
+    for (uint32_t i = from; i <= end && p->ok; i += 1u)
+    {
+        if (i == end || eng->pp_tok_kind[i] == WF_TOK_PP_PASTE)
+        {
+            const uint32_t run = i - from - (i != end ? 1u : 0u); // the comma is in front of the `##`
+#pragma clang loop unroll(disable)
+            for (uint32_t k = 0u; k < run; k += 16u)
+            {
+                _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_kind + to + k), _mm_loadu_si128((const __m128i*)(const void*)(eng->pp_tok_kind + from + k)));
+                _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_len + to + k), _mm_loadu_si128((const __m128i*)(const void*)(eng->pp_tok_len + from + k)));
+                _mm_storeu_si128((__m128i*)(void*)(eng->pp_tok_flags + to + k), _mm_loadu_si128((const __m128i*)(const void*)(eng->pp_tok_flags + from + k)));
+                _mm512_storeu_si512((void*)(eng->pp_tok_data + to + k), _mm512_loadu_si512((const void*)(eng->pp_tok_data + from + k)));
+            }
+            to += run;
+            if (i != end)
+            {
+                eng->pp_tok_kind[to] = WF_TOK_PP_PARAM;
+                eng->pp_tok_len[to] = 0u;
+                eng->pp_tok_flags[to] = (uint8_t)((eng->pp_tok_flags[i - 1u] & BUSTER_WF_PP_SPACE) | BUSTER_WF_PP_PARAM_VA_COMMA);
+                eng->pp_tok_data[to] = eng->pp_tok_data[i + 1u];
+                to += 1u;
+                from = i + 2u;
+            }
+        }
+    }
+    eng->pp_tok_used = to;
+    p->text = text;
+    p->pastes = false;
+    p->commas = true;
+    p->blank = true;
+    return to - text;
+}
+
+// Whether token i of a plan is or may become the name of a macro, or if OPENS a `(`.
+static inline bool wf_pp_plan_may_be(const WfPpPlan* p, uint32_t i, bool opens)
+{
+    const uint8_t kind = p->kind[i];
+    const bool name = kind == WF_TOK_IDENT || (kind >= WF_TOK_KW_FIRST && kind <= WF_TOK_KW_LAST);
+    return kind == WF_TOK_PP_PARAM || kind == WF_TOK_MACRO_IDENT || kind == WF_TOK_PP_PASTE || (opens && kind == WF_TOK_LPAREN) || (name && wf_pp_id_is_macro_bit(p->eng, p->data[i]));
+}
+
+// Whether a `, ## va` whose argument is left out can bring a macro's name in front of a `(`.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_plan_commas_join(const WfPpPlan* p)
+{
+    bool join = false;
+    for (uint32_t i = 1u; i + 1u < p->count && !join; i += 1u)
+    {
+        const bool comma = p->kind[i] == WF_TOK_PP_PARAM && (p->flags[i] & BUSTER_WF_PP_PARAM_VA_COMMA) != 0u;
+        const bool chain = (i >= 2u && p->kind[i - 2u] == WF_TOK_PP_PASTE) || (i + 2u < p->count && p->kind[i + 2u] == WF_TOK_PP_PASTE);
+        join = comma && (chain || (wf_pp_plan_may_be(p, i - 1u, false) && wf_pp_plan_may_be(p, i + 1u, true)));
+    }
+    return join;
+}
+
 // Writes the instructions of the chain of `##` whose first operand is token `at` of the pool's tokens [text, text + n). Returns their
 // number.
 BUSTER_WF_WARM_FE
@@ -19473,6 +19593,7 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
     uint64_t floats = 0u;
     uint64_t calls = 0u;
     uint64_t pastes = 0u;
+    uint64_t commas = 0u;
     uint64_t bloom = 0u;
     bool runs = false;
     const bool room = (eng->pp_plan_dep_used + p->dep_count <= eng->pp_plan_dep_cap || wf_grow_cold(eng, WF_TABLE_PP_PLAN_DEP, eng->pp_plan_dep_used + p->dep_count)) &&
@@ -19531,6 +19652,7 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
             strings |= params & ~plain;
             calls |= plain & opens & ~behind & inner;
             pastes |= joins;
+            commas |= _mm512_mask_test_epi8_mask(params, _mm512_loadu_si512((const void*)(flags + block)), _mm512_set1_epi8((char)BUSTER_WF_PP_PARAM_VA_COMMA));
             first = block == 0u ? params : first;
             uses += (uint32_t)_mm_popcnt_u64(params);
             for (uint64_t left = (params | dynamic | joined) & ~behind; left != 0u; left = _blsr_u64(left))
@@ -19549,12 +19671,13 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
                 const bool param = ((params >> bit) & 1u) != 0u;
                 const bool run = !param && eng->pp_tok_len[text + at] == BUSTER_WF_PP_PLAN_RUN;
                 runs |= run;
-                const uint32_t op = run ? BUSTER_WF_BC_CALL_OBJ : !param ? BUSTER_WF_BC_DYN : (how & BUSTER_WF_PP_PARAM_STR_EXP) != 0u ? BUSTER_WF_BC_STR_EXP : (how & BUSTER_WF_PP_PARAM_STR) != 0u ? BUSTER_WF_BC_STR_RAW : BUSTER_WF_BC_ARG_EXP;
+                const bool comma = param && (how & BUSTER_WF_PP_PARAM_VA_COMMA) != 0u;
+                const uint32_t op = comma ? BUSTER_WF_BC_VA_COMMA : run ? BUSTER_WF_BC_CALL_OBJ : !param ? BUSTER_WF_BC_DYN : (how & BUSTER_WF_PP_PARAM_STR_EXP) != 0u ? BUSTER_WF_BC_STR_EXP : (how & BUSTER_WF_PP_PARAM_STR) != 0u ? BUSTER_WF_BC_STR_RAW : BUSTER_WF_BC_ARG_EXP;
                 code[code_n] = wf_bc_make(BUSTER_WF_BC_LIT, ((at - from) << 14) | from);
                 code_n += at != from ? 1u : 0u;
                 code[code_n] = wf_bc_make(op, param || run ? what : eng->pp_tok_len[text + at]);
                 code_n += 1u;
-                reads |= param && op != BUSTER_WF_BC_STR_RAW ? 1u << what : 0u;
+                reads |= param && !comma && op != BUSTER_WF_BC_STR_RAW ? 1u << what : 0u;
                 from = at + 1u;
             }
         }
@@ -19562,13 +19685,13 @@ static __attribute__((noinline)) void wf_pp_plan_install(WfEngine* eng, uint32_t
         code_n += n != from ? 1u : 0u;
 
         const uint8_t marks = (uint8_t)((floats != 0u ? BUSTER_WF_CF_FLT : 0u) | (lines != 0u ? BUSTER_WF_CF_DYN : 0u) | (strings != 0u ? BUSTER_WF_CF_STR : 0u) | (p->blank ? BUSTER_WF_CF_BLANK : 0u) |
-                                        (pastes != 0u ? BUSTER_WF_CF_PASTE : 0u) | (p->painted ? BUSTER_WF_CF_BLUE_PAINT : 0u));
+                                        ((pastes | commas) != 0u ? BUSTER_WF_CF_PASTE : 0u) | (p->painted ? BUSTER_WF_CF_BLUE_PAINT : 0u));
         const bool fixed = uses == 0u && p->nested == 0u && lines == 0u && pastes == 0u && mid != 0u;
         const uint32_t tmpl_idx = eng->pp_tmpl_used;
         const uint32_t params = function ? mac->param_count : 0u;
         const uint8_t tmpl_flags = (uint8_t)((floats != 0u ? BUSTER_WF_TMPL_FLT : 0u) | (lines != 0u ? BUSTER_WF_TMPL_DYN : 0u) | (strings != 0u ? BUSTER_WF_TMPL_STR : 0u) |
                                              ((mac->flags & BUSTER_WF_MAC_VARIADIC) != 0u ? BUSTER_WF_TMPL_VARIADIC : 0u) | (p->nested != 0u ? BUSTER_WF_TMPL_NESTED_PARAM : 0u) |
-                                             (calls != 0u ? BUSTER_WF_TMPL_PARAM_CALL : 0u) | (pastes != 0u ? BUSTER_WF_TMPL_PASTE : 0u) | (runs ? BUSTER_WF_TMPL_CALL_OBJ : 0u));
+                                             (calls != 0u ? BUSTER_WF_TMPL_PARAM_CALL : 0u) | ((pastes | commas) != 0u ? BUSTER_WF_TMPL_PASTE : 0u) | (runs ? BUSTER_WF_TMPL_CALL_OBJ : 0u));
         // Nothing but tokens and parameters: wf_pp_call_plain runs it.
         const bool plain = params != 0u && n < 64u && (tmpl_flags & ~(BUSTER_WF_TMPL_FLT | BUSTER_WF_TMPL_NESTED_PARAM | BUSTER_WF_TMPL_VARIADIC)) == 0u;
         WfMacFast fast = { .aux = (uint16_t)gen, .tok_kind = floats != 0u ? 0x80u : 0u };
@@ -19651,6 +19774,7 @@ static __attribute__((noinline)) void wf_pp_plan_make_in(WfEngine* eng, uint32_t
     p.calls = false;
     p.spread = false;
     p.full = false;
+    p.commas = false;
     p.ok = eng->pp_tok_used + BUSTER_WF_PP_PLAN_MAX <= eng->pp_tok_cap || wf_grow_cold(eng, WF_TABLE_PP_TOK, eng->pp_tok_used + BUSTER_WF_PP_PLAN_MAX);
     uint32_t n = mac->tok_count;
     p.text = mac->tok_start;
@@ -19665,6 +19789,10 @@ static __attribute__((noinline)) void wf_pp_plan_make_in(WfEngine* eng, uint32_t
         eng->pp_tok_used = p.text + 1u;
     }
     p.ok &= n <= BUSTER_WF_PP_PLAN_MAX;
+    if (BUSTER_UNLIKELY(p.pastes && p.rest != UINT32_MAX) && p.ok && wf_pp_mac_va_paste_kind(eng, mac) == 1u)
+    {
+        n = wf_pp_plan_va_commas(&p, n);
+    }
     uint64_t any = 0u;
     uint64_t odd = 0u;
     uint64_t carry = 0u; // the last token of the block before is a `##`
@@ -19721,7 +19849,7 @@ static __attribute__((noinline)) void wf_pp_plan_make_in(WfEngine* eng, uint32_t
     }
     p.ok &= odd == 0u || !p.pastes; // a text with a stray character has no plan, but the mistakes in its macros are met
     uint32_t text = p.text;
-    if (p.ok && any != 0u)
+    if (p.ok && (any != 0u || p.commas))
     {
         p.calls = wf_pp_toks_call_param(eng->pp_tok_kind + p.text, n);
         uint32_t readings = 0u;
@@ -19737,7 +19865,7 @@ static __attribute__((noinline)) void wf_pp_plan_make_in(WfEngine* eng, uint32_t
             readings += 1u;
             p.ok &= readings <= 8u;
         } while (p.loose && p.ok && wf_pp_plan_again(&p) && p.ok);
-        p.ok = p.ok && !wf_pp_plan_leaves_call(&p);
+        p.ok = p.ok && !wf_pp_plan_leaves_call(&p) && !(p.commas && wf_pp_plan_commas_join(&p));
         for (uint32_t i = 0u; i < n && p.loose; i += 1u)
         {
             p.flags[i] &= p.kind[i] == WF_TOK_PP_PARAM ? 0xffu : (uint8_t)~(BUSTER_WF_PP_PLAN_MADE | BUSTER_WF_PP_PLAN_DOUBT);
@@ -19803,7 +19931,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
         // An object-like macro with a list, `X(...) X(...) ...`, is written once for each definition of X: wf_pp_expand_xlist_soa_cold does that
         // with X's plan alone.
         bool stream = (mac->flags & BUSTER_WF_MAC_VA_OPT) != 0u || (!text && mac->mac_kind != WF_MAC_SINGLE) ||
-                      (function && (mac->param_count > 16u || wf_pp_mac_has_va_paste(eng, mac))) || (text && mac->tok_count > 1024u);
+                      (function && (mac->param_count > 16u || wf_pp_mac_va_paste_kind(eng, mac) == 2u)) || (text && mac->tok_count > 1024u);
         if (!stream && mac->mac_kind == WF_MAC_OBJECT && (mac->flags & BUSTER_WF_MAC_HAS_PASTE) == 0u && mac->tok_count > 32u &&
             eng->pp_tok_kind[mac->tok_start] == WF_TOK_IDENT && eng->pp_tok_kind[mac->tok_start + 1u] == WF_TOK_LPAREN)
         {
@@ -20844,6 +20972,37 @@ static __attribute__((noinline)) bool wf_pp_plan_may_open(
     return opens;
 }
 
+// GNU's `, ## va` with argument p for the `...` of a macro with that many parameters: the comma and the argument as it is written, or nothing if the
+// argument is left out, which it is where no comma is in front of its place. A macro whose only parameter is `...` keeps the comma in the strict modes, as
+// clang has it. False if there is no room, or the argument has macros: they are replaced with the text around them.
+BUSTER_WF_WARM_FE
+static __attribute__((noinline)) bool wf_pp_exec_va_comma(
+    WfSoaCtx* ctx, const WfSoaArgs* sa, uint32_t params, uint16_t arg_mac_mask, uint32_t p, const uint8_t* src_k, const uint32_t* src_d,
+    uint8_t* out_k, uint32_t* out_d, uint32_t* io_on, uint32_t out_cap)
+{
+    const uint32_t from = sa->arg_s[p];
+    const uint32_t n = sa->arg_e[p] - from;
+    const bool omitted = n == 0u && src_k[from - 1u] != WF_TOK_COMMA && (params != 1u || !ctx->eng->pp_strict_ansi);
+    uint32_t on = *io_on;
+    const bool ok = ((arg_mac_mask >> p) & 1u) == 0u && !wf_pp_full(ctx, on + 1u + n > out_cap);
+    if (ok && !omitted)
+    {
+        out_k[on] = WF_TOK_COMMA;
+        out_d[on] = 0u;
+        on += 1u;
+        if (n <= 16u)
+        {
+            wf_soa_copy_unmasked_16(out_k + on, out_d + on, src_k + from, src_d + from);
+        }
+        else
+        {
+            wf_soa_copy_warm(out_k + on, out_d + on, src_k + from, src_d + from, n);
+        }
+        *io_on = on + n;
+    }
+    return ok;
+}
+
 // The tokens of a chain of `##`, without its empty operands.
 typedef struct WfPasteToks WfPasteToks;
 struct WfPasteToks
@@ -21701,6 +21860,9 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                                     }
                                     break;
                                 }
+                                case BUSTER_WF_BC_VA_COMMA:
+                                    row_ok = wf_pp_exec_va_comma(ctx, &sa, np, arg_mac_mask, pay, src_k, src_d, out_k, out_d, &on, out_cap);
+                                    break;
                                 case BUSTER_WF_BC_PASTE:
                                     row_ok = wf_pp_exec_paste_bc_cold(
                                         ctx, &sa, bks, bls, bds, bc, bc_len, &pc, pay,
@@ -22305,6 +22467,9 @@ static __attribute__((noinline)) uint32_t wf_pp_exec_tmpl_slow_cold(
                                 wf_pp_plan_may_open(&sa, bks, bc, bc_len, pc, src_k, next_i, src_end));
                     break;
                 }
+                case BUSTER_WF_BC_VA_COMMA:
+                    exec_ok = wf_pp_exec_va_comma(ctx, &sa, tmpl->param_count, arg_mac_mask, pay, src_k, src_d, out_k, out_d, &on, out_cap);
+                    break;
                 case BUSTER_WF_BC_PASTE:
                     exec_ok = wf_pp_exec_paste_bc_cold(
                         ctx, &sa, bks, bls, bds, bc, bc_len, &pc, pay,
