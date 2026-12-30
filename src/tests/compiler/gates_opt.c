@@ -771,24 +771,43 @@ static bool wf_opt_refusals(const WfGateCfg* cfg)
             wf_print_file_tail(log, 2048u);
         }
     }
-    // What no driver compiles is an error at each level: -O1 and -O2 read a plain local declaration in two ways.
-    for (uint32_t i = 0u; i < 2u && ok; i += 1u)
+    // Errors at each level: -O1 and -O2 read a plain local declaration in two ways. A header's structures are read in another way than the unit's own,
+    // and a function that comes before the body still doesn't know the members, though it is read after it.
+    static const struct
     {
-        char* const level = i == 0u ? "-O1" : "-O2";
+        const char* what;
+        const char* header;
+        const char* text;
+        const char* message;
+    } errors[] = {
+        { "a _Float16 variable", "", "#include <emmintrin.h>\nint f(double d) { _Float16 x = 1.5f, *p = &x; return (int)(d + (p != 0)); }\n", "'_Float16' is not supported" },
+        { "the size of a header's struct before its body", "struct S;\nstatic inline int f(struct S* p) { return (int)sizeof(*p); }\nstruct S { int a; };\n",
+          "int g(struct S* p) { return f(p) + p->a; }\n", "incomplete struct or union type" },
+        { "a member of a header's struct before its body", "struct S;\nint f(struct S* p) { return p->a; }\ntypedef struct S { int a; } S;\n",
+          "int g(S* p) { return f(p) + p->a; }\n", "a member of an incomplete struct or union" },
+    };
+    char header[PATH_MAX], text[1024];
+    snprintf(header, sizeof(header), "%s/opt_refusal.h", cfg->tmp_dir);
+    const uint32_t error_count = sizeof(errors) / sizeof(errors[0]);
+    for (uint32_t i = 0u; i < 2u * error_count && ok; i += 1u)
+    {
+        char* const level = i % 2u == 0u ? "-O1" : "-O2";
         (void)unlink(obj);
-        ok = wf_write_text(src, "#include <emmintrin.h>\nint f(double d) { _Float16 x = 1.5f, *p = &x; return (int)(d + (p != 0)); }\n");
+        snprintf(text, sizeof(text), "#include \"opt_refusal.h\"\n%s", errors[i / 2u].text);
+        ok = wf_write_text(header, errors[i / 2u].header) && wf_write_text(src, text);
         char* av[] = { (char*)cfg->wf_opt_cc_bin, level, "-c", src, "-o", obj, NULL };
         const int rc = wf_run_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u);
-        ok = ok && rc == 1 && !wf_path_exists(obj) && wf_file_has(log, "'_Float16' is not supported");
+        ok = ok && rc == 1 && !wf_path_exists(obj) && wf_file_has(log, errors[i / 2u].message);
         if (!ok)
         {
-            fprintf(stderr, "[self] FAIL: buster-opt %s must refuse a _Float16 variable (rc=%d):\n", level, rc);
+            fprintf(stderr, "[self] FAIL: buster-opt %s must refuse %s (rc=%d):\n", level, errors[i / 2u].what, rc);
             wf_print_file_tail(log, 2048u);
         }
     }
     if (ok)
     {
-        printf("  [self] buster-opt --opt-strict and --opt-report (#5829): %u functions it can't compile refused by name and reason PASS\n", count);
+        printf("  [self] buster-opt --opt-strict and --opt-report (#5829): %u functions it can't compile refused by name and reason, and %u errors at -O1 and -O2 PASS\n", count,
+               error_count);
     }
     return ok;
 }
