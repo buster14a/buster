@@ -348,6 +348,8 @@ src/buster/compiler/engine.h	def:wf_ty_may_hold_half_float	half=head
 src/buster/compiler/engine.h	def:wf_ty_ptr_slow_cold	walk=head
 src/buster/compiler/engine.h	def:wf_vfs_ino_find	mem=head
 src/buster/compiler/engine.h	def:wf_vfs_ino_put	mem=head
+src/buster/compiler/engine.h	define:BUSTER_WF_ARG_VA_OMITTED	mac=gone
+src/buster/compiler/engine.h	define:BUSTER_WF_BC_VA_COMMA	mac=head
 src/buster/compiler/engine.h	define:BUSTER_WF_CHECK_TABLES	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_COLD_END	lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_COLD_END_OZ	walk=bridge lay=head
@@ -406,6 +408,7 @@ src/buster/compiler/engine.h	define:BUSTER_WF_PLACED	lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_PLACED#2	lay=head
 src/buster/compiler/engine.h	define:BUSTER_WF_PP_APART	mac=head
 src/buster/compiler/engine.h	define:BUSTER_WF_PP_KEPT	mac=head
+src/buster/compiler/engine.h	define:BUSTER_WF_PP_PARAM_VA_COMMA	mac=head
 src/buster/compiler/engine.h	define:BUSTER_WF_PP_PASTE_OPENS	mac=head
 src/buster/compiler/engine.h	define:BUSTER_WF_PP_STREAM_FEW	mem=head
 src/buster/compiler/engine.h	define:BUSTER_WF_PRESERVE_COLD	low=head
@@ -601,6 +604,7 @@ src/buster/compiler/engine.h	struct:WfEngine.ov_synth_top	name=gone
 src/buster/compiler/engine.h	struct:WfEngine.ov_visible_limit	mem=move
 src/buster/compiler/engine.h	struct:WfEngine.overloads	mem=head
 src/buster/compiler/engine.h	struct:WfEngine.own_lazy_tile	mem=head
+src/buster/compiler/engine.h	struct:WfEngine.own_text	mem=head
 src/buster/compiler/engine.h	struct:WfEngine.own_tile	mem=head
 src/buster/compiler/engine.h	struct:WfEngine.param_ids_ext	mem=move
 src/buster/compiler/engine.h	struct:WfEngine.param_types_ext	mem=move
@@ -1664,6 +1668,7 @@ src/buster/compiler/pp.c	def:wf_pp_exec_mac_soa	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_mac_soa_to	mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_paste_bc_cold	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_tmpl_slow_cold	mem=bridge mac=head
+src/buster/compiler/pp.c	def:wf_pp_exec_va_comma	mac=head
 src/buster/compiler/pp.c	def:wf_pp_exec_xlist1_cold	mem=bridge mac=head
 src/buster/compiler/pp.c	def:wf_pp_exp_matches	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_expand_range_soa	mem=head
@@ -1688,9 +1693,11 @@ src/buster/compiler/pp.c	def:wf_pp_handle_include_impl_cold	cr=bridge mem=bridge
 src/buster/compiler/pp.c	def:wf_pp_header_fd	inc=head
 src/buster/compiler/pp.c	def:wf_pp_header_read	inc=head
 src/buster/compiler/pp.c	def:wf_pp_header_room	inc=head
-src/buster/compiler/pp.c	def:wf_pp_hs_intersect_add	mem=head
+src/buster/compiler/pp.c	def:wf_pp_hs_ids_have	mac=gone
+src/buster/compiler/pp.c	def:wf_pp_hs_intersect_add	mem=bridge mac=gone
+src/buster/compiler/pp.c	def:wf_pp_hs_intersect_add_fast	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_hs_union_add	mem=head
-src/buster/compiler/pp.c	def:wf_pp_hs_union_two	mem=head
+src/buster/compiler/pp.c	def:wf_pp_hs_union_two	mem=bridge mac=gone
 src/buster/compiler/pp.c	def:wf_pp_if_any_live_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_if_call	cond=bridge late=head
 src/buster/compiler/pp.c	def:wf_pp_if_call_has_form	cond=head
@@ -1715,6 +1722,7 @@ src/buster/compiler/pp.c	def:wf_pp_lit_spelled_at	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_load_header_cold	inc=head
 src/buster/compiler/pp.c	def:wf_pp_local_time_cold	io=head
 src/buster/compiler/pp.c	def:wf_pp_lone_name	mac=head
+src/buster/compiler/pp.c	def:wf_pp_mac_va_paste_kind	mac=head
 src/buster/compiler/pp.c	def:wf_pp_make_entry	mac=head
 src/buster/compiler/pp.c	def:wf_pp_mark_nested_params_cold	mac=gone
 src/buster/compiler/pp.c	def:wf_pp_materialize_macro_cold	mac=head
@@ -1747,6 +1755,7 @@ src/buster/compiler/pp.c	def:wf_pp_plan_came_before	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_can_ask	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_chain	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_chains	mac=head
+src/buster/compiler/pp.c	def:wf_pp_plan_commas_join	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_copy	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_fewer_deps_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_has_macros	mac=head
@@ -1760,6 +1769,7 @@ src/buster/compiler/pp.c	def:wf_pp_plan_make	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_make_first	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_make_in	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_mark_pastes	mac=head
+src/buster/compiler/pp.c	def:wf_pp_plan_may_be	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_meets_cold	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_operand	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_paste	mac=head
@@ -1774,6 +1784,8 @@ src/buster/compiler/pp.c	def:wf_pp_plan_settle	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_store	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_string	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plan_token	mac=head
+src/buster/compiler/pp.c	def:wf_pp_plan_va_commas	mac=head
+src/buster/compiler/pp.c	def:wf_pp_plan_waits	mac=head
 src/buster/compiler/pp.c	def:wf_pp_plans_share_macro	mac=head
 src/buster/compiler/pp.c	def:wf_pp_pop_include_cold	cr=head
 src/buster/compiler/pp.c	def:wf_pp_prepare_va_spec_cold	mem=bridge mac=head
@@ -2246,8 +2258,12 @@ src/samples/compiler/values/nested_room.c	file	decl=head
 src/samples/compiler/values/nested_room_main.c	file	decl=head
 src/samples/compiler/values/pp_called_results.c	file	mac=head
 src/samples/compiler/values/pp_called_results_main.c	file	mac=head
+src/samples/compiler/values/pp_empty_operand.c	file	mac=head
+src/samples/compiler/values/pp_empty_operand_main.c	file	mac=head
 src/samples/compiler/values/pp_grow.c	file	mac=head
 src/samples/compiler/values/pp_grow_main.c	file	mac=head
+src/samples/compiler/values/pp_hidden_time.c	file	mac=head
+src/samples/compiler/values/pp_hidden_time_main.c	file	mac=head
 src/samples/compiler/values/pp_late.c	file	late=head
 src/samples/compiler/values/pp_late_main.c	file	late=head
 src/samples/compiler/values/pp_made_names.c	file	mac=head
@@ -2262,10 +2278,13 @@ src/samples/compiler/values/pp_replaced.c	file	mac=head
 src/samples/compiler/values/pp_replaced_main.c	file	mac=head
 src/samples/compiler/values/pp_tmpl.c	file	mac=head
 src/samples/compiler/values/pp_tmpl_main.c	file	mac=head
+src/samples/compiler/values/pp_waiting_operand.c	file	mac=head
+src/samples/compiler/values/pp_waiting_operand_main.c	file	mac=head
 src/samples/compiler/values/stack_args_dense.c	file	mem=head
 src/samples/compiler/values/stack_args_dense_main.c	file	mem=head
 src/samples/compiler/values/vla_types.c	file	walk=head
 src/samples/compiler/values/vla_types_main.c	file	walk=head
+src/tests/compiler/cxx/check.c	def:check_random_family	mac=head
 src/tests/compiler/driver.c	def:main	cr=head
 src/tests/compiler/driver.c	def:wf_dump_baked_predefs_cold	name=head
 src/tests/compiler/driver.c	def:wf_dump_baked_words_cold	name=head

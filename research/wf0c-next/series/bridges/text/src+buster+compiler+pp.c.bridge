@@ -21,7 +21,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(
     }
     if (!done && ((mac->flags & BUSTER_WF_MAC_VA_OPT) != 0u ||
                   (mac->mac_kind != WF_MAC_SINGLE && mac->mac_kind != WF_MAC_OBJECT && !is_func) ||
-                  (is_func && (mac->param_count > 16u || wf_pp_mac_has_va_paste(eng, mac))) ||
+                  (is_func && (mac->param_count > 16u || wf_pp_mac_va_paste_kind(eng, mac) == 2u)) ||
                   (mac->mac_kind != WF_MAC_SINGLE && mac->tok_count > 1024u)))
     {
         if (mid != 0u && mid < BUSTER_WF_MAX_MACROS)
