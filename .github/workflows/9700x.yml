@@ -90,7 +90,7 @@ env:
 jobs:
   # Whether a pull request changes anything but documentation (`docs/**` and `*.md`, docs/performance aside), on a
   # GitHub-hosted runner so that it doesn't wait for the 9700X: the files the merge changes against its base. The selector must pass before tests or benchmarks run. And whether it changes the harnesses of the baselines, the linkers'
-  # times and the floors (link_benchmark.c and floors_benchmark.c): they measure other programs and the machine, the same
+  # times and the floors (link_benchmark.c, floors_benchmark.c and their files in unity/): they measure other programs and the machine, the same
   # for every pull request, so `benchmarks` measures them on the daily and dispatched runs and on pull requests that change
   # these harnesses, as when this job is skipped or fails. The same for benchmark-foreign's mold and wild
   # (tools/dev/resolve_benchmark.c's `--linkers`), apart, since its harness changes with the foreign path's phases. The

@@ -337,6 +337,8 @@ struct ChangesBenchmark
     const char* name;
     // The benchmark's one file in src/buster/unity/, whose includes it measures; or, for the compiler, `sources`.
     const char* unit;
+    // The one file of a program that it starts, whose includes it measures too.
+    const char* started;
     // ERE alternatives of the files under src/buster/compiler/ that define the functions it calls, transitively.
     const char* sources;
     // ERE alternatives of any repository path (repo-relative, no leading slash) whose change selects this benchmark.
@@ -371,8 +373,7 @@ static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "link",
         .unit = "benchmark-link.c",
-        // It runs buster-ld, whose conversion and debug sections its own file doesn't include.
-        .paths = "src/buster/linker/[a-z0-9_]*\\.c",
+        .started = "buster-ld.c",
     },
     {
         .name = "wavefront",
@@ -880,24 +881,27 @@ static TextList changes_includes(const char* root, Text unit)
     return seen;
 }
 
-// Each unit's closure, read once per root: a self-test decides a hundred merges over the same sources.
+// The closures of each benchmark's own file and of the program that it starts, read once per root: a self-test decides a hundred merges over the same sources.
+#define BUSTER_CHANGES_PROGRAMS 2u
 static const char* changes_closure_root;
-static bool changes_closure_read[BUSTER_CHANGES_BENCHMARK_COUNT];
-static TextList changes_closures[BUSTER_CHANGES_BENCHMARK_COUNT];
+static bool changes_closure_read[BUSTER_CHANGES_BENCHMARK_COUNT][BUSTER_CHANGES_PROGRAMS];
+static TextList changes_closures[BUSTER_CHANGES_BENCHMARK_COUNT][BUSTER_CHANGES_PROGRAMS];
 
-static const TextList* changes_unit_closure(const char* root, uint32_t benchmark)
+static const TextList* changes_unit_closure(const char* root, uint32_t benchmark, uint32_t program)
 {
     if (changes_closure_root == NULL || strcmp(changes_closure_root, root) != 0)
     {
         changes_closure_root = root;
         memset(changes_closure_read, 0, sizeof(changes_closure_read));
     }
-    if (!changes_closure_read[benchmark])
+    if (!changes_closure_read[benchmark][program])
     {
-        changes_closures[benchmark] = changes_includes(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(changes_benchmarks[benchmark].unit)));
-        changes_closure_read[benchmark] = true;
+        const char* const unit = program == 0 ? changes_benchmarks[benchmark].unit : changes_benchmarks[benchmark].started;
+        const TextList none = { 0 };
+        changes_closures[benchmark][program] = unit != NULL ? changes_includes(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(unit))) : none;
+        changes_closure_read[benchmark][program] = true;
     }
-    return &changes_closures[benchmark];
+    return &changes_closures[benchmark][program];
 }
 
 // --- The decision ---
@@ -974,7 +978,7 @@ static ChangesResult changes_decide(const ChangesInput* input)
             result.code = !document || text_starts_with(files->items[i], "docs/performance/");
         }
         regfree(&documentation);
-        result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "tools/dev/((link|floors)_benchmark|floors_input)\\.c|linker/runtime_paths\\.h", "", files);
+        result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "(tools/dev/((link|floors)_benchmark|floors_input)|unity/benchmark-(link|floors))\\.c|linker/runtime_paths\\.h", "", files);
         result.fixed[CHANGES_FOREIGN] = changes_files_match("src/buster/", "tools/dev/resolve_benchmark|unity/benchmark-foreign", "\\.c", files);
         result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
         // The qualification's inputs: the readers and tools with the base's modules in them, the schema, and the pages the publisher reads at the
@@ -1033,10 +1037,13 @@ static ChangesResult changes_decide(const ChangesInput* input)
             bool changed = false;
             if (benchmark->unit != NULL)
             {
-                const TextList* closure = changes_unit_closure(input->root, i);
-                for (uint32_t j = 0; j < closure->count && !changed; j += 1)
+                for (uint32_t program = 0; program < BUSTER_CHANGES_PROGRAMS && !changed; program += 1)
                 {
-                    changed = list_contains(files, closure->items[j]);
+                    const TextList* closure = changes_unit_closure(input->root, i, program);
+                    for (uint32_t j = 0; j < closure->count && !changed; j += 1)
+                    {
+                        changed = list_contains(files, closure->items[j]);
+                    }
                 }
             }
             else
@@ -1859,6 +1866,50 @@ static const ChangesFixture changes_fixtures[] = {
         .unmeasured = "wavefront",
     },
     {
+        .name = "the one file of the floors' benchmark, which says what it is made of",
+        .files = "src/buster/unity/benchmark-floors.c",
+        .outputs_true = "code baselines",
+        .outputs_false = "foreign",
+        .unmeasured = "executable foreign import lanes link wavefront",
+    },
+    {
+        .name = "the one file of the links' benchmark",
+        .files = "src/buster/unity/benchmark-link.c",
+        .outputs_true = "code baselines",
+        .outputs_false = "foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "buster-ld's one file, which the links' benchmark starts",
+        .files = "src/buster/unity/buster-ld.c",
+        .outputs_true = "code",
+        .outputs_false = "baselines foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "buster-ld's entry",
+        .files = "src/buster/app/ld.c",
+        .outputs_false = "baselines foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "a header that only buster-ld has",
+        .files = "src/buster/linker/relink.h",
+        .outputs_false = "baselines foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "another benchmark's one file measures that one alone",
+        .files = "src/buster/unity/benchmark-lanes.c",
+        .outputs_false = "baselines foreign",
+        .measured = "lanes",
+        .unmeasured = "executable foreign import link wavefront",
+    },
+    {
         .name = "the floors' shared-libc discovery",
         .files = "src/buster/tools/dev/floors_input.c",
         .outputs_true = "baselines",
@@ -2645,7 +2696,10 @@ static void changes_test_sources(ChangesTest* test, const char* root)
         const char* patterns = changes_benchmarks[i].sources;
         if (unit != NULL)
         {
+            const char* started = changes_benchmarks[i].started;
             changes_expect(test, regular_file(path_join(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(unit)))), "a benchmark's unit", text_c(unit));
+            changes_expect(test, started == NULL || regular_file(path_join(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(started != NULL ? started : "")))), "the program that a benchmark starts",
+                           text_c(started != NULL ? started : ""));
         }
         else
         {
