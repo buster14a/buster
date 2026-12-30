@@ -49,12 +49,376 @@ struct TgtProbe
     bool zmm;
 };
 
+typedef struct TgtMask TgtMask;
+struct TgtMask
+{
+    uint64_t lo;
+    uint64_t hi;
+};
+
 typedef struct TgtRow TgtRow;
 struct TgtRow
 {
     char name[TGT_MAX_LEN];
     uint8_t bits;
+    uint8_t feat_bit;
+    TgtMask on;
+    TgtMask off;
 };
+
+typedef struct TgtPostRule TgtPostRule;
+struct TgtPostRule
+{
+    uint8_t trigger_bit;
+    TgtMask add;
+};
+
+static TgtMask tgt_mask_bit(uint32_t bit)
+{
+    TgtMask m = { 0u, 0u };
+    if (bit < 64u)
+    {
+        m.lo = UINT64_C(1) << bit;
+    }
+    else if (bit < 128u)
+    {
+        m.hi = UINT64_C(1) << (bit - 64u);
+    }
+    return m;
+}
+
+static bool tgt_mask_has(TgtMask m, uint32_t bit)
+{
+    return bit < 64u ? ((m.lo >> bit) & 1u) != 0u : (bit < 128u && ((m.hi >> (bit - 64u)) & 1u) != 0u);
+}
+
+static TgtMask tgt_mask_or(TgtMask a, TgtMask b)
+{
+    return (TgtMask){ a.lo | b.lo, a.hi | b.hi };
+}
+
+static TgtMask tgt_mask_andnot(TgtMask a, TgtMask b)
+{
+    return (TgtMask){ a.lo & ~b.lo, a.hi & ~b.hi };
+}
+
+static bool tgt_mask_any(TgtMask m)
+{
+    return (m.lo | m.hi) != 0u;
+}
+
+static bool tgt_mask_eq(TgtMask a, TgtMask b)
+{
+    return a.lo == b.lo && a.hi == b.hi;
+}
+
+static uint8_t tgt_find_feat_bit(const TgtRow* frows, size_t nf, const char* name, size_t len)
+{
+    uint8_t bit = 255u;
+    for (size_t i = 0u; i < nf && bit == 255u; i += 1u)
+    {
+        if (frows[i].feat_bit != 255u && strlen(frows[i].name) == len && memcmp(frows[i].name, name, len) == 0)
+        {
+            bit = frows[i].feat_bit;
+        }
+    }
+    return bit;
+}
+
+static void tgt_parse_ir_features(const char* str, const TgtRow* frows, size_t nf, TgtMask* out_plus, TgtMask* out_minus)
+{
+    TgtMask plus = { 0u, 0u };
+    TgtMask minus = { 0u, 0u };
+    const char* p = str;
+    while (*p != '\0')
+    {
+        const char sign = *p;
+        if (sign == '+' || sign == '-')
+        {
+            p += 1;
+            const char* const s = p;
+            while (*p != '\0' && *p != ',')
+            {
+                p += 1;
+            }
+            const uint8_t bit = tgt_find_feat_bit(frows, nf, s, (size_t)(p - s));
+            if (bit != 255u)
+            {
+                const TgtMask bm = tgt_mask_bit(bit);
+                if (sign == '+')
+                {
+                    plus = tgt_mask_or(plus, bm);
+                }
+                else
+                {
+                    minus = tgt_mask_or(minus, bm);
+                }
+            }
+        }
+        else
+        {
+            while (*p != '\0' && *p != ',')
+            {
+                p += 1;
+            }
+        }
+        if (*p == ',')
+        {
+            p += 1;
+        }
+    }
+    *out_plus = plus;
+    *out_minus = minus;
+}
+
+static bool tgt_probe_llvm_ir(const char* clang, const char* tmpdir, TgtRow* frows, size_t nf, TgtRow* crows, size_t nc,
+                              TgtMask* out_base, TgtPostRule* post_rules, size_t* out_post_count, uint8_t* bit_to_feat,
+                              size_t* out_bit_count)
+{
+    bool ok = false;
+    size_t nbits = 0u;
+    for (size_t i = 0u; i < nf; i += 1u)
+    {
+        frows[i].feat_bit = 255u;
+        frows[i].on = (TgtMask){ 0u, 0u };
+        frows[i].off = (TgtMask){ 0u, 0u };
+        if (strncmp(frows[i].name, "no-", 3u) != 0 && strcmp(frows[i].name, "general-regs-only") != 0 &&
+            strcmp(frows[i].name, "apxf") != 0 && nbits < 128u)
+        {
+            frows[i].feat_bit = (uint8_t)nbits;
+            bit_to_feat[nbits] = (uint8_t)i;
+            nbits += 1u;
+        }
+    }
+    for (size_t i = 0u; i < nc; i += 1u)
+    {
+        crows[i].feat_bit = 255u;
+        crows[i].on = (TgtMask){ 0u, 0u };
+        crows[i].off = (TgtMask){ 0u, 0u };
+    }
+    *out_bit_count = nbits;
+
+    char cpath[512];
+    char lpath[512];
+    snprintf(cpath, sizeof(cpath), "%s/ir_probe.c", tmpdir);
+    snprintf(lpath, sizeof(lpath), "%s/ir_probe.ll", tmpdir);
+    FILE* const cf = fopen(cpath, "wb");
+    if (cf != NULL && nbits <= 128u)
+    {
+        fputs("void f_base(void) {}\n", cf);
+        for (size_t i = 0u; i < nf; i += 1u)
+        {
+            fprintf(cf, "__attribute__((target(\"%s\"))) void ff_%zu(void) {}\n", frows[i].name, i);
+            if (strncmp(frows[i].name, "no-", 3u) != 0 && strcmp(frows[i].name, "general-regs-only") != 0)
+            {
+                fprintf(cf, "__attribute__((target(\"general-regs-only,no-fxsr,%s\"))) void fp_%zu(void) {}\n", frows[i].name, i);
+                if (frows[i].feat_bit != 255u)
+                {
+                    fprintf(cf, "__attribute__((target(\"%s,no-%s\"))) void fn_%zu(void) {}\n", frows[i].name, frows[i].name, i);
+                }
+            }
+        }
+        for (size_t i = 0u; i < nc; i += 1u)
+        {
+            fprintf(cf, "__attribute__((target(\"arch=%s\"))) void fc_%zu(void) {}\n", crows[i].name, i);
+        }
+        fclose(cf);
+
+        char cmd[2048];
+        snprintf(cmd, sizeof(cmd), "'%s' -O0 -march=x86-64 -S -emit-llvm '%s' -o '%s' 2>/dev/null", clang, cpath, lpath);
+        if (system(cmd) == 0)
+        {
+            enum
+            {
+                MAX_ATTR_GROUPS = 2048
+            };
+            TgtMask* const ag_plus = (TgtMask*)calloc(MAX_ATTR_GROUPS, sizeof(TgtMask));
+            TgtMask* const ag_minus = (TgtMask*)calloc(MAX_ATTR_GROUPS, sizeof(TgtMask));
+            uint32_t* const ff_ag = (uint32_t*)calloc(nf, sizeof(uint32_t));
+            uint32_t* const fp_ag = (uint32_t*)calloc(nf, sizeof(uint32_t));
+            uint32_t* const fn_ag = (uint32_t*)calloc(nf, sizeof(uint32_t));
+            uint32_t* const fc_ag = (uint32_t*)calloc(nc, sizeof(uint32_t));
+            uint32_t base_ag = UINT32_MAX;
+            FILE* const lf = fopen(lpath, "rb");
+            if (lf != NULL && ag_plus != NULL && ag_minus != NULL && ff_ag != NULL && fp_ag != NULL && fn_ag != NULL && fc_ag != NULL)
+            {
+                for (size_t i = 0u; i < nf; i += 1u)
+                {
+                    ff_ag[i] = UINT32_MAX;
+                    fp_ag[i] = UINT32_MAX;
+                    fn_ag[i] = UINT32_MAX;
+                }
+                for (size_t i = 0u; i < nc; i += 1u)
+                {
+                    fc_ag[i] = UINT32_MAX;
+                }
+                char line[16384];
+                while (fgets(line, (int)sizeof(line), lf) != NULL)
+                {
+                    if (strncmp(line, "define ", 7u) == 0)
+                    {
+                        const char* const at = strchr(line, '@');
+                        const char* const hash = at != NULL ? strstr(at, ") #") : NULL;
+                        if (at != NULL && hash != NULL)
+                        {
+                            const unsigned long ag = strtoul(hash + 3, NULL, 10);
+                            if (ag < MAX_ATTR_GROUPS)
+                            {
+                                if (strncmp(at + 1, "f_base(", 7u) == 0)
+                                {
+                                    base_ag = (uint32_t)ag;
+                                }
+                                else if (strncmp(at + 1, "ff_", 3u) == 0)
+                                {
+                                    const unsigned long idx = strtoul(at + 4, NULL, 10);
+                                    if (idx < nf)
+                                    {
+                                        ff_ag[idx] = (uint32_t)ag;
+                                    }
+                                }
+                                else if (strncmp(at + 1, "fp_", 3u) == 0)
+                                {
+                                    const unsigned long idx = strtoul(at + 4, NULL, 10);
+                                    if (idx < nf)
+                                    {
+                                        fp_ag[idx] = (uint32_t)ag;
+                                    }
+                                }
+                                else if (strncmp(at + 1, "fn_", 3u) == 0)
+                                {
+                                    const unsigned long idx = strtoul(at + 4, NULL, 10);
+                                    if (idx < nf)
+                                    {
+                                        fn_ag[idx] = (uint32_t)ag;
+                                    }
+                                }
+                                else if (strncmp(at + 1, "fc_", 3u) == 0)
+                                {
+                                    const unsigned long idx = strtoul(at + 4, NULL, 10);
+                                    if (idx < nc)
+                                    {
+                                        fc_ag[idx] = (uint32_t)ag;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else if (strncmp(line, "attributes #", 12u) == 0)
+                    {
+                        const unsigned long ag = strtoul(line + 12, NULL, 10);
+                        const char* const tf = strstr(line, "\"target-features\"=\"");
+                        if (ag < MAX_ATTR_GROUPS && tf != NULL)
+                        {
+                            const char* const val = tf + 19;
+                            char* const end = strchr(val, '"');
+                            if (end != NULL)
+                            {
+                                *end = '\0';
+                                tgt_parse_ir_features(val, frows, nf, &ag_plus[ag], &ag_minus[ag]);
+                            }
+                        }
+                    }
+                }
+                fclose(lf);
+
+                ok = base_ag != UINT32_MAX;
+                if (ok)
+                {
+                    *out_base = ag_plus[base_ag];
+                    size_t npost = 0u;
+                    for (size_t i = 0u; i < nf && ok; i += 1u)
+                    {
+                        ok = ff_ag[i] != UINT32_MAX;
+                        if (ok && frows[i].feat_bit != 255u)
+                        {
+                            ok = fp_ag[i] != UINT32_MAX && fn_ag[i] != UINT32_MAX;
+                            if (ok)
+                            {
+                                const TgtMask p = tgt_mask_andnot(ag_plus[ff_ag[i]], *out_base);
+                                const TgtMask pn = tgt_mask_andnot(ag_plus[fn_ag[i]], *out_base);
+                                const TgtMask gone = tgt_mask_andnot(tgt_mask_andnot(p, pn), tgt_mask_bit(frows[i].feat_bit));
+                                if (tgt_mask_any(gone))
+                                {
+                                    if (npost < 16u)
+                                    {
+                                        post_rules[npost++] = (TgtPostRule){
+                                            .trigger_bit = frows[i].feat_bit,
+                                            .add = gone,
+                                        };
+                                    }
+                                    else
+                                    {
+                                        ok = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    *out_post_count = npost;
+
+                    for (size_t i = 0u; i < nf && ok; i += 1u)
+                    {
+                        frows[i].off = ag_minus[ff_ag[i]];
+                        if (fp_ag[i] != UINT32_MAX)
+                        {
+                            const TgtMask full = ag_plus[fp_ag[i]];
+                            TgtMask on = full;
+                            for (size_t r = 0u; r < npost; r += 1u)
+                            {
+                                if (tgt_mask_has(full, post_rules[r].trigger_bit))
+                                {
+                                    on = tgt_mask_andnot(on, post_rules[r].add);
+                                }
+                            }
+                            if (frows[i].feat_bit != 255u)
+                            {
+                                on = tgt_mask_or(on, tgt_mask_bit(frows[i].feat_bit));
+                            }
+                            frows[i].on = on;
+                            // Self-verify: applying post_rules to frows[i].on reproduces full bit-for-bit.
+                            TgtMask check = on;
+                            for (size_t r = 0u; r < npost; r += 1u)
+                            {
+                                if (tgt_mask_has(check, post_rules[r].trigger_bit))
+                                {
+                                    check = tgt_mask_or(check, post_rules[r].add);
+                                }
+                            }
+                            if (!tgt_mask_eq(check, full))
+                            {
+                                fprintf(stderr, "post-rule self-check failed for %s\n", frows[i].name);
+                                ok = false;
+                            }
+                        }
+                    }
+                    for (size_t i = 0u; i < nc && ok; i += 1u)
+                    {
+                        ok = fc_ag[i] != UINT32_MAX;
+                        if (ok)
+                        {
+                            crows[i].on = ag_plus[fc_ag[i]];
+                        }
+                    }
+                }
+            }
+            else if (lf != NULL)
+            {
+                fclose(lf);
+            }
+            free(ag_plus);
+            free(ag_minus);
+            free(ff_ag);
+            free(fp_ag);
+            free(fn_ag);
+            free(fc_ag);
+        }
+    }
+    else if (cf != NULL)
+    {
+        fclose(cf);
+    }
+    return ok;
+}
 
 static bool tgt_list_has(const TgtList* list, const char* s)
 {
@@ -303,12 +667,28 @@ static const char* tgt_bits_expr(uint8_t bits)
     return expr;
 }
 
-static void tgt_write_table(FILE* out, const char* decl, const TgtRow* rows, size_t count)
+static void tgt_write_feat_table(FILE* out, const TgtRow* rows, size_t count)
 {
-    fprintf(out, "static const WfTargetEntry %s[%zu] = {\n", decl, count);
+    fprintf(out, "static const WfTargetEntry wf_target_features[%zu] = {\n", count);
     for (size_t i = 0u; i < count; i += 1u)
     {
-        fprintf(out, "    { \"%s\", %zuu, %s },\n", rows[i].name, strlen(rows[i].name), tgt_bits_expr(rows[i].bits));
+        fprintf(out,
+                "    { \"%s\", %zuu, %s, %uu, { UINT64_C(0x%016llx), UINT64_C(0x%016llx) }, { UINT64_C(0x%016llx), UINT64_C(0x%016llx) } },\n",
+                rows[i].name, strlen(rows[i].name), tgt_bits_expr(rows[i].bits), (unsigned)rows[i].feat_bit,
+                (unsigned long long)rows[i].on.lo, (unsigned long long)rows[i].on.hi,
+                (unsigned long long)rows[i].off.lo, (unsigned long long)rows[i].off.hi);
+    }
+    fputs("};\n", out);
+}
+
+static void tgt_write_cpu_table(FILE* out, const TgtRow* rows, size_t count)
+{
+    fprintf(out, "static const WfTargetCpuEntry wf_target_cpus[%zu] = {\n", count);
+    for (size_t i = 0u; i < count; i += 1u)
+    {
+        fprintf(out, "    { \"%s\", %zuu, %s, { UINT64_C(0x%016llx), UINT64_C(0x%016llx) } },\n",
+                rows[i].name, strlen(rows[i].name), tgt_bits_expr(rows[i].bits),
+                (unsigned long long)rows[i].on.lo, (unsigned long long)rows[i].on.hi);
     }
     fputs("};\n", out);
 }
@@ -466,38 +846,77 @@ int main(int argc, char** argv)
                     qsort(frows, nf, sizeof(TgtRow), tgt_row_cmp);
                     qsort(crows, nc, sizeof(TgtRow), tgt_row_cmp);
 
-                    char clang_ver[256] = "unknown";
-                    char llc_ver[256] = "unknown";
-                    char vcmd[512];
-                    snprintf(vcmd, sizeof(vcmd), "'%s' --version 2>&1", clang);
-                    (void)tgt_first_line(vcmd, clang_ver, sizeof(clang_ver));
-                    snprintf(vcmd, sizeof(vcmd), "'%s' --version 2>&1 | sed -n '2p'", llc);
-                    (void)tgt_first_line(vcmd, llc_ver, sizeof(llc_ver));
-
-                    FILE* const out = out_path != NULL ? fopen(out_path, "wb") : stdout;
-                    if (out != NULL)
+                    TgtMask base_mask = { 0u, 0u };
+                    TgtPostRule post_rules[16];
+                    size_t post_count = 0u;
+                    uint8_t bit_to_feat[128];
+                    size_t bit_count = 0u;
+                    if (tgt_probe_llvm_ir(clang, tmpdir, frows, nf, crows, nc, &base_mask, post_rules, &post_count, bit_to_feat, &bit_count))
                     {
-                        fputs("// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\n", out);
-                        fputs("// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.\n", out);
-                        fputs("// Auto-generated by src/buster/tools/dev/target_tables.c; do not hand-edit (#6793).\n", out);
-                        fprintf(out, "// Generator inputs: %s | %s\n", clang_ver, llc_ver);
-                        fprintf(out, "// Probed %zu candidate features -> %zu accepted; %zu candidate CPUs -> %zu accepted.\n",
-                                cand_feats.count, nf, cand_cpus.count, nc);
-                        fputs("#pragma once\n\n", out);
-                        fputs("typedef struct WfTargetEntry WfTargetEntry;\n", out);
-                        fputs("struct WfTargetEntry\n{\n", out);
-                        fputs("    const char* name;\n", out);
-                        fputs("    uint8_t len;\n", out);
-                        fputs("    uint8_t bits;\n", out);
-                        fputs("};\n\n", out);
-                        tgt_write_table(out, "wf_target_features", frows, nf);
-                        fputc('\n', out);
-                        tgt_write_table(out, "wf_target_cpus", crows, nc);
-                        if (out_path != NULL)
+                        char clang_ver[256] = "unknown";
+                        char llc_ver[256] = "unknown";
+                        char vcmd[512];
+                        snprintf(vcmd, sizeof(vcmd), "'%s' --version 2>&1", clang);
+                        (void)tgt_first_line(vcmd, clang_ver, sizeof(clang_ver));
+                        snprintf(vcmd, sizeof(vcmd), "'%s' --version 2>&1 | sed -n '2p'", llc);
+                        (void)tgt_first_line(vcmd, llc_ver, sizeof(llc_ver));
+
+                        FILE* const out = out_path != NULL ? fopen(out_path, "wb") : stdout;
+                        if (out != NULL)
                         {
-                            fclose(out);
+                            fputs("// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception\n", out);
+                            fputs("// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.\n", out);
+                            fputs("// Auto-generated by src/buster/tools/dev/target_tables.c; do not hand-edit (#6793, #6252).\n", out);
+                            fprintf(out, "// Generator inputs: %s | %s\n", clang_ver, llc_ver);
+                            fprintf(out, "// Probed %zu candidate features -> %zu accepted (%zu feature bits); %zu candidate CPUs -> %zu accepted.\n",
+                                    cand_feats.count, nf, bit_count, cand_cpus.count, nc);
+                            fputs("#pragma once\n\n", out);
+                            fputs("typedef struct WfTargetEntry WfTargetEntry;\n", out);
+                            fputs("struct WfTargetEntry\n{\n", out);
+                            fputs("    const char* name;\n", out);
+                            fputs("    uint8_t len;\n", out);
+                            fputs("    uint8_t bits;\n", out);
+                            fputs("    uint8_t feat_bit;\n", out);
+                            fputs("    WfTargetMask on;\n", out);
+                            fputs("    WfTargetMask off;\n", out);
+                            fputs("};\n\n", out);
+                            fputs("typedef struct WfTargetCpuEntry WfTargetCpuEntry;\n", out);
+                            fputs("struct WfTargetCpuEntry\n{\n", out);
+                            fputs("    const char* name;\n", out);
+                            fputs("    uint8_t len;\n", out);
+                            fputs("    uint8_t bits;\n", out);
+                            fputs("    WfTargetMask on;\n", out);
+                            fputs("};\n\n", out);
+                            fputs("typedef struct WfTargetPostRule WfTargetPostRule;\n", out);
+                            fputs("struct WfTargetPostRule\n{\n", out);
+                            fputs("    uint8_t trigger_bit;\n", out);
+                            fputs("    WfTargetMask add;\n", out);
+                            fputs("};\n\n", out);
+                            fprintf(out, "static const WfTargetMask wf_target_x86_64_base = { UINT64_C(0x%016llx), UINT64_C(0x%016llx) };\n\n",
+                                    (unsigned long long)base_mask.lo, (unsigned long long)base_mask.hi);
+                            fprintf(out, "static const uint8_t wf_target_bit_to_feat[%zu] = {\n", bit_count);
+                            for (size_t i = 0u; i < bit_count; i += 1u)
+                            {
+                                fprintf(out, "    %uu,\n", (unsigned)bit_to_feat[i]);
+                            }
+                            fputs("};\n\n", out);
+                            fprintf(out, "static const WfTargetPostRule wf_target_post_rules[%zu] = {\n", post_count);
+                            for (size_t i = 0u; i < post_count; i += 1u)
+                            {
+                                fprintf(out, "    { %uu, { UINT64_C(0x%016llx), UINT64_C(0x%016llx) } },\n",
+                                        (unsigned)post_rules[i].trigger_bit,
+                                        (unsigned long long)post_rules[i].add.lo, (unsigned long long)post_rules[i].add.hi);
+                            }
+                            fputs("};\n\n", out);
+                            tgt_write_feat_table(out, frows, nf);
+                            fputc('\n', out);
+                            tgt_write_cpu_table(out, crows, nc);
+                            if (out_path != NULL)
+                            {
+                                fclose(out);
+                            }
+                            status = 0;
                         }
-                        status = 0;
                     }
                 }
             }

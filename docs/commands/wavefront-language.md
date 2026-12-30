@@ -293,11 +293,13 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   trailing tokens (its ignored-pragmas warnings), leaving the stack unchanged; `wf_pp_pragma_object_cold` validates the
   whole `push(name)` operand and trailing whitespace before emitting a token and likewise ignores the rest. Clang maps
   `push(hidden)` and `push(internal)` to `STV_HIDDEN`, `push(protected)` to
-  `STV_PROTECTED` and `push(default)` to `STV_DEFAULT`; `pop` restores the previous visibility. At file scope, the
-  first non-default visibility a declaration gives an identifier sticks in bits 13-14 of `ident_ty_extra` (a later
-  default declaration does not clear it and a later non-default one does not replace it, as clang keeps the first
-  explicit visibility), so a later definition or reference in another scope keeps it (`wf_note_ident_vis`,
-  `wf_ident_vis_get`). `WfObjSym.type` keeps
+  `STV_PROTECTED` and `push(default)` to `STV_DEFAULT` (tracked explicitly via `BUSTER_WF_LINK_LOG_VIS_SET`); `pop`
+  restores the previous visibility. The first explicit visibility (pragma or attribute) a file-scope or block-scope
+  `extern` declaration gives an identifier sticks in `ident_link` (`wf_note_ident_vis`, `wf_note_vis_decl_cold`, #6378).
+  Deferred inline bodies (`WfDeferredInline.vis`), `always_inline` expansions and optimizer-captured bodies
+  (`WfOptFnDesc.pragma_visibility`) save the visibility active where the body begins alongside `pragma_pack`.
+  In-body visibility pragmas, one name declared under conflicting visibilities, and uncalled deferred inline bodies
+  are left out. `WfObjSym.type` keeps
   STT_* in bits 0-3 and the symbol's `STV_*` in bits 4-5; global symbols get their identifier's visibility in
   `wf_add_sym_id` and declaration updates, aliases keep their own declaration's visibility, and `wf_build_elf` writes
   `st_other`. A `_Pragma("GCC visibility ...")` inside a declaration or expression fails; a direct `#pragma` inside a
@@ -325,6 +327,9 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
   - `body.c`: the pragmas inside function bodies, with both drivers: a push and its pop in one body, in two and at file
     scope, nested ones, bodies that are never emitted or expanded twice, and names made weak before their declaration. A batch of it at five
     tile targets gives the unit's own object.
+  - `visibility_block.c`: block-scope `extern` objects, functions, TLS, dead branches, statement expressions and
+    attributes across ordinary, `static`, `static inline`, C99 `inline`, `extern inline` and `always_inline` bodies
+    (#6378) on both drivers and in batches at 5 tile targets.
   - `visibility_negative.c`: missing `)`, extra tokens, unknown visibility, and missing operands, in `#pragma` and
     `_Pragma` forms inside live visibility scopes, are ignored as clang ignores them and leave the symbols unchanged.
   - 15 refused units each fail with a diagnostic and leave no object.
