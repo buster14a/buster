@@ -534,7 +534,7 @@ static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bo
     {
         const uint32_t at = wf_find_word(st->def_names, st->def_count, name_id);
         const WfHiddenScopes hidden = at < st->def_count ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
-        *ok = at < st->def_count && !hidden.no_room;
+        *ok = at < st->def_count && !hidden.rows.no_room;
         if (*ok)
         {
             const uint16_t saved_scope = eng->local_scope_depth;

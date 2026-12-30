@@ -28,6 +28,8 @@ BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t m
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t type);
 BUSTER_WF_PRESERVE_COLD static WfType wf_declare_block_object_cold(WfEngine* eng, uint32_t id, WfType now, bool is_tls);
 BUSTER_WF_PRESERVE_COLD static void wf_declare_block_fn_cold(WfEngine* eng, uint32_t id, WfBind own, WfTypeCode code, uint32_t at);
 BUSTER_WF_PRESERVE_COLD static void wf_check_linked_cold(WfEngine* eng);
@@ -123,6 +125,9 @@ static inline bool wf_defines_first(WfEngine* eng, uint32_t p)
     eng->defs_end = first && eng->tile != eng->lazy_tile ? p + 1u : eng->defs_end;
     return first;
 }
+
+BUSTER_WF_COLD static bool wf_tag_has_body_cold(const WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_COLD static bool wf_tag_body_is_read_again(WfEngine* eng, uint32_t id, uint32_t p);
 
 // Refuses the tag id, whose value is VAL, unless it is new or of KIND: 0, BUSTER_WF_TAG_UNION_BIT or BUSTER_WF_TAG_ENUM_BIT
 // (C17 6.7.2.3p3).

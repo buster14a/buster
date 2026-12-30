@@ -96,6 +96,8 @@ no_member|no member named 'b'||struct S { int a; }; int f(struct S* s) { return 
 no_member_store|no member named 'b'||struct S { int a; }; void f(struct S* s) { s->b = 1; }
 no_member_call|no member named 'b'||struct S { int (*a)(void); }; int f(struct S* s) { return s->b(); }
 no_member_offsetof|no member named 'b'||struct S { int a; }; int f(void) { return __builtin_offsetof(struct S, b); }
+no_member_offsetof_unread|no member named 'b'||struct S { int a; }; int f(void) { return sizeof(__builtin_offsetof(struct S, b)); }
+no_member_offsetof_typeof|no member named 'b'||struct S { int a; }; int f(void) { __typeof__(__builtin_offsetof(struct S, b)) x = 1; return x; }
 compound_no_member|no member named 'b'||struct S { int a; }; int f(void) { return ((struct S){ .b = 1 }).a; }
 init_no_member|no member named 'c'||struct S { int a; }; int f(void) { struct S s = { .c = 1 }; return s.a; }
 no_member_nested|no member named 'y'||struct S { struct { int x; } a; }; int f(struct S* s) { return s->a.y; }
