@@ -537,7 +537,7 @@ static inline int wf_cc_compare(const char* left, const char* right, size_t coun
     const uint8_t* const b = (const uint8_t*)right;
     size_t at = 0u;
     uint64_t stops = 0u;
-    do
+    while (stops == 0u && at < count)
     {
         const bool near_end = ((uintptr_t)(a + at) & 4095u) > 4032u || ((uintptr_t)(b + at) & 4095u) > 4032u;
         const uint64_t keep = near_end ? 1u : ~UINT64_C(0);
@@ -546,7 +546,7 @@ static inline int wf_cc_compare(const char* left, const char* right, size_t coun
         const __mmask64 same = _mm512_mask_cmpeq_epi8_mask(_mm512_test_epi8_mask(x, x), x, y); // and no terminator
         stops = ~_cvtmask64_u64(same) & keep;
         at += stops != 0u ? _tzcnt_u64(stops) : _mm_popcnt_u64(keep);
-    } while (stops == 0u && at < count);
+    }
     return stops != 0u && at < count ? (int)a[at] - (int)b[at] : 0;
 }
 
