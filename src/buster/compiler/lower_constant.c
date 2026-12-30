@@ -430,7 +430,7 @@ static void wf_rodata_rewind(WfEngine* eng, uint32_t to)
         for (uint32_t i = 0u; i < eng->const_local_count; i += 1u)
         {
             WfConstLocal* const local = &eng->constants->const_locals[i];
-            const bool behind = local->strings_at != UINT32_MAX && local->strings_at + local->strings_size > to;
+            const bool behind = local->strings_base == 0u && local->strings_at != UINT32_MAX && local->strings_at + local->strings_size > to;
             local->strings_at = behind ? UINT32_MAX : local->strings_at;
         }
     }
@@ -995,9 +995,29 @@ BUSTER_WF_COLD
 static void wf_ce_add_reloc_cold(WfEngine* eng, uint32_t data_off, uint32_t base, int32_t addend)
 {
     const bool strings = wf_ce_base_is(base, BUSTER_WF_CE_SYM_STRINGS) && !eng->const_image_open;
-    const uint32_t at = strings ? wf_ce_place_strings_cold(eng, base & ~BUSTER_WF_CE_SYM_STRINGS) : 0u;
-    (void)wf_add_data_reloc_cold(eng, data_off, strings ? BUSTER_WF_CE_SYM_RODATA : base, addend + (int32_t)at, R_X86_64_64);
+    const uint32_t number = base & ~BUSTER_WF_CE_SYM_STRINGS;
+    const uint32_t at = strings ? wf_ce_place_strings_cold(eng, number) : 0u;
+    const uint32_t in = strings ? eng->constants->const_locals[number].strings_base : 0u;
+    (void)wf_add_data_reloc_cold(eng, data_off, in != 0u ? in : strings ? BUSTER_WF_CE_SYM_RODATA : base, addend + (int32_t)at, R_X86_64_64);
 }
+
+#if BUSTER_WF_OPT
+// The object BASE of buster-opt's gets what .rodata has from FROM on, before that is taken back. The string literals of `const` objects there are
+// in BASE from now on, so that each has one address (C17 6.4.5p6).
+BUSTER_WF_COLD
+static void wf_const_strings_move_cold(WfEngine* eng, uint32_t from, uint32_t base)
+{
+    for (uint32_t i = eng->const_local_first; i < eng->const_local_count; i += 1u)
+    {
+        WfConstLocal* const local = &eng->constants->const_locals[i];
+        if (local->strings_base == 0u && local->strings_at != UINT32_MAX && local->strings_at >= from)
+        {
+            local->strings_base = base;
+            local->strings_at -= from;
+        }
+    }
+}
+#endif
 
 // The pointer, or integer as wide, that the relocation R of the bytes at OFF in the place AT makes, of type TYPE.
 BUSTER_WF_COLD

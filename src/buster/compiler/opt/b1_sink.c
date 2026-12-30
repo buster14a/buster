@@ -6502,6 +6502,13 @@ static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint16_t ali
     {
         in.value = wf_b1_vec_from_lanes(fc, &t, in.lanes, 0u, align); // `{}`
     }
+    else if (wf_b1_ok(fc) && in.lane_count == 0u && t.size != 16u)
+    {
+        // Another vector's bits, which are in memory. The literal has its own copy: `*to = (T){ *from }` may overlap where T has a small alignment.
+        const uint32_t ptr = wf_b1_vec_open(fc, &t);
+        wf_sink_init_store(fc, ptr, wty, 0u, in.value);
+        in.value = wf_b1_vec_close(ptr, BUSTER_WF_IR_VAL_NONE, wty);
+    }
     else if (wf_b1_ok(fc) && in.value.wf_ty != wty)
     {
         in.value = wf_b1_vec_cast(fc, in.value, wty, 0u); // another vector's bits

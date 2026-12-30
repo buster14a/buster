@@ -723,6 +723,10 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                         wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's relocations");
                     }
                 }
+                if (st.own_ro != BUSTER_WF_IR_SYM_NONE)
+                {
+                    wf_const_strings_move_cold(eng, st.first_ro, BUSTER_WF_CE_SYM_IR | st.own_ro);
+                }
                 // The engine's sections end where they did, with zeros past that.
                 memset(eng->data_sec + data_used, 0, eng->data_used - data_used);
                 wf_rodata_rewind(eng, rodata_used);
