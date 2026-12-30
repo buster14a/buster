@@ -2930,6 +2930,7 @@ struct Learned
     Pairs names; // each name of an old file: FILE\nNAME
     Pairs words; // what a definition loses, by FILE\nNAME KIND
     Pairs lines; // text without a place, FILE\nLINE, with the line's number
+    Pairs later; // files of the list that came after the commit that the branch started from
 };
 
 // Whether a piece defines what a header can declare.
@@ -3156,7 +3157,17 @@ static size_t apply_names(const char* root, const Names* names, const char* list
         {
             const Section* const section = &names->sections[i];
             Text text = { 0 };
-            if (pairs_find(&tree.files, section->file) == NULL || !file_read(formatted("%s/%.*s", root, (int)section->file.length, section->file.bytes), &text))
+            const bool absent = pairs_find(&tree.files, section->file) == NULL;
+            if (absent && learned->learns)
+            {
+                pairs_add(&learned->later, section->file, section->file);
+            }
+            if (absent && (learned->learns || (learned->compares && pairs_find(&learned->later, section->file) != NULL)))
+            {
+                // The branch doesn't know this file, so all of it comes with the merge.
+                continue;
+            }
+            if (absent || !file_read(formatted("%s/%.*s", root, (int)section->file.length, section->file.bytes), &text))
             {
                 fprintf(stderr, "restructure: %.*s isn't there\n", (int)section->file.length, section->file.bytes);
                 wrong += 1u;
@@ -3217,6 +3228,7 @@ static size_t apply_names(const char* root, const Names* names, const char* list
             learned->names = seen;
             learned->words = words;
             learned->lines = dropped;
+            pairs_sort(&learned->later);
         }
         else if (learned->compares && wrong == 0u)
         {
@@ -5270,6 +5282,11 @@ static bool self_test_lists(const char* root)
     Text said = { 0 };
     git(root, "init", "--quiet", "--initial-branch=main");
     test_write(root, lists_before, sizeof(lists_before) / sizeof(lists_before[0]));
+    // One file of the second list comes after the first commit.
+    remove(formatted("%s/%s", root, BUSTER_TEST_LINK));
+    test_commit(root, "without a file that comes later");
+    git(root, "tag", "older");
+    test_write(root, lists_before, sizeof(lists_before) / sizeof(lists_before[0]));
     test_commit(root, "before");
     git(root, "tag", "before");
     const Names first = names_read(slice_of(test_first_list), "the test's first list");
@@ -5376,6 +5393,22 @@ static bool self_test_lists(const char* root)
     ok = test_says(test_merge(root, "behind", &none, &said), 0, &said, "restructure: merged behind", "a merge over the second list") && ok;
     ok = test_expect(test_tree(root, "by-hand"), "a merge over one list after the other has other files than over both") && ok;
     ok = test_says(test_merge(root, "behind", &none, &said), 2, &said, "this branch has every move of behind already: use git merge", "a third merge") && ok;
+    // A branch that is older than one of the files, which then comes as it is on the other side.
+    git(root, "checkout", "--quiet", "--detach", "behind");
+    test_edit(root, "src/buster/one.c", "return a + base_step;", "return a - base_step;");
+    test_commit(root, "one change by hand");
+    git(root, "tag", "one-by-hand");
+    git(root, "checkout", "--quiet", "--detach", "older");
+    test_edit(root, "src/buster/base.c", "return a + base_step;", "return a - base_step;");
+    test_commit(root, "a change from before a file");
+    git(root, "tag", "earliest");
+    ok = test_says(test_merge(root, "behind", &none, &said), 0, &said, "restructure: merged behind", "a merge into a branch that is older than a file") && ok;
+    ok = test_expect(test_tree(root, "one-by-hand"), "a merge into a branch that is older than a file has other files than the same change by hand") && ok;
+    // One that the branch has deleted is a problem as before.
+    git(root, "checkout", "--quiet", "--detach", "before");
+    git(root, "rm", "--quiet", BUSTER_TEST_LINK);
+    test_commit(root, "a file that moves is gone");
+    ok = test_says(test_merge(root, "behind", &none, &said), 2, &said, "restructure: " BUSTER_TEST_LINK " isn't there", "a merge into a branch that has deleted a file") && ok;
     // What the second move can't carry over stops the whole of it.
     git(root, "checkout", "--quiet", "--detach", "before");
     test_edit(root, BUSTER_TEST_LINK, "#define STANDALONE 0\n", "#define STANDALONE 2\n");
@@ -5584,7 +5617,7 @@ static bool self_test(void)
     int status = 0;
     ok = test_expect(wait(&status) > 0 && status == 0, "the test's directory stays") && ok;
     printf("restructure --self-test: %s (exact places, patterns, one without a place; paths, includes, names, words, a text that keeps them, links to commits and to other repositories, samples; wrapping; a second run; a merge without "
-           "a conflict, one with one, and some from two and three starts; definitions: the move, the account with planted faults, branches over it, refusals, stages; two lists, one after the other)\n",
+           "a conflict, one with one, and some from two and three starts; definitions: the move, the account with planted faults, branches over it, refusals, stages; two lists, one after the other, and a branch that is older than a file of theirs)\n",
            ok ? "PASS" : "FAIL");
     return ok;
 }
