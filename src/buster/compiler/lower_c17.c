@@ -16,17 +16,17 @@ BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_shuffle_type_cold(WfEngine* eng,
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_slice(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg);
 static inline __attribute__((always_inline)) WfVal wf_lower_expr_complex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
-BUSTER_WF_PRESERVE_COLD static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
-BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
+BUSTER_WF_COLD_OZ static bool wf_arg_needs_eval_cold(const WfEngine* eng, uint32_t start, uint32_t end);
+BUSTER_WF_COLD_OZ static WfVal wf_emit_assign_op(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs, uint8_t dst_reg);
 BUSTER_WF_WARM_OZ static uint32_t wf_type_byte_size(WfEngine* eng, uint32_t t);
 static inline uint32_t wf_type_align(WfEngine* eng, uint32_t t);
 static inline __attribute__((always_inline)) WfVal wf_member_lookup(WfEngine* eng, uint32_t struct_id, uint32_t field_id);
 BUSTER_WF_COLD_OZ static uint32_t wf_intern_undef_sym_cold(WfEngine* eng, uint32_t ident_id);
 BUSTER_WF_UNLIKELY_OZ static void wf_call_save_regs_cold(WfEngine* eng, uint32_t save_mask);
 BUSTER_WF_UNLIKELY_OZ static void wf_call_restore_regs_cold(WfEngine* eng, uint32_t save_mask);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
-BUSTER_WF_PRESERVE_COLD static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, WfWalk walk, WfType* out);
+BUSTER_WF_COLD_OZ static uint32_t wf_unescape_str_cold(WfEngine* eng, const uint8_t* sp, uint32_t slen, uint8_t* dp);
+BUSTER_WF_COLD_OZ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
+BUSTER_WF_COLD_OZ static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_t cp, uint32_t end, WfWalk walk, WfType* out);
 BUSTER_WF_WARM_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_atomic_read_cold(WfEngine* eng, WfVal v);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_atomic_argument_cold(WfEngine* eng, WfVal av, uint32_t pty);
@@ -35,14 +35,14 @@ BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_atomic_argument_cold(WfEngine* eng,
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_convert_cold(WfEngine* eng, WfVal v, uint32_t cty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_to_real_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_truth_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
-BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_dead_begin_cold(WfEngine* eng);
-BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares);
+BUSTER_WF_COLD_END_OZ static bool wf_dead_begin_cold(WfEngine* eng);
+BUSTER_WF_COLD_END_OZ static void wf_dead_end_cold(WfEngine* eng, bool outermost, bool declares);
 
 // ---------------------------------------------------------------------------
 // 1. Raw x86-64 Cold Emitters (movabs, rep movsb, SSE2 FP, bsr/bsf/bswap)
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_movabs_i64_cold(WfEngine* eng, uint8_t reg, uint64_t val)
 {
     const uint32_t w0 = (uint32_t)(0x48u | ((reg >> 3) & 1u)) |
@@ -134,7 +134,7 @@ static inline __attribute__((always_inline)) void wf_emit_r11_mem(WfEngine* eng,
 // rep movsb with these). On one base, the destination may not start inside the source (a forward copy would read what
 // it wrote) nor, with an overlapping remainder, end inside it. Returns false, emitting nothing, for a copy it leaves to
 // rep movsb.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static bool wf_emit_copy_gp_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_disp, uint8_t src_base, int32_t src_disp, uint32_t nbytes)
 {
     const uint32_t rem = nbytes & 7u;
@@ -163,7 +163,7 @@ static bool wf_emit_copy_gp_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_di
     return ok;
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_rep_movsb_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_disp, uint8_t src_base, int32_t src_disp, uint32_t nbytes)
 {
     if (nbytes != 0u)
@@ -957,7 +957,7 @@ static void wf_emit_ldouble_copy_cold(WfEngine* eng, uint8_t dst_base, int32_t d
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_R11, dst_base, 0u, 0u, dst_disp + 8));
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_xmm_mov_gp_cold(WfEngine* eng, bool is_to_xmm, bool is_f64, uint8_t xmm, uint8_t gp)
 {
     const uint8_t rex = (uint8_t)(0x40u | (is_f64 ? 8u : 0u) | (((xmm >> 3) & 1u) << 2) | ((gp >> 3) & 1u));
@@ -976,7 +976,7 @@ static void wf_emit_xmm_mov_gp_cold(WfEngine* eng, bool is_to_xmm, bool is_f64, 
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_xmm_mem_cold(WfEngine* eng, bool is_store, bool is_f64, uint8_t xmm, uint8_t base, int32_t disp32)
 {
     uint8_t b[12];
@@ -999,7 +999,7 @@ static void wf_emit_xmm_mem_cold(WfEngine* eng, bool is_store, bool is_f64, uint
     wf_emit_raw_cold(eng, b, n);
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_fp_arith_cold(WfEngine* eng, uint8_t tok_op, bool is_f64, uint8_t dst_gp, uint8_t lhs_gp, uint8_t rhs_gp)
 {
     wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 0u, lhs_gp);
@@ -1143,7 +1143,7 @@ static void wf_emit_fp_to_bool_cold(WfEngine* eng, bool is_f64, uint8_t dst_gp, 
 
 // A conversion from or to float or double writes no general register but dst_gp, which is its scratch register too:
 // r11 may hold the value of the assignment that asks for the conversion (#5751).
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_fp_conv_cold(WfEngine* eng, uint32_t dst_ty, uint32_t src_ty, uint8_t dst_gp, uint8_t src_gp)
 {
     const bool dst_fp = wf_ty_is_float(dst_ty);
@@ -1737,15 +1737,15 @@ static WfVal wf_emit_bitfield_store_imm_cold(WfEngine* eng, WfVal lhs, WfVal rhs
 // 2b. Native 128-bit Integer (__int128 / unsigned __int128) Cold Codegen
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
-BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_COLD_OZ static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
+BUSTER_WF_COLD_OZ static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static bool wf_cast_invalid_cold(WfEngine* eng, uint32_t src_ty, uint32_t dst_ty);
 BUSTER_WF_PRESERVE_COLD static int32_t wf_vec_alloc_slot_cold(WfEngine* eng, uint32_t sz);
-BUSTER_WF_PRESERVE_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
+BUSTER_WF_COLD_OZ static void wf_emit_zero_slot_cold(WfEngine* eng, int32_t slot_off, uint32_t zsz, uint32_t live_mask);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_vec_binop_cold(WfEngine* eng, uint8_t kind, WfVal lhs, WfVal rhs);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_ldouble_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg);
 
-BUSTER_WF_PRESERVE_COLD_OZ static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v);
+BUSTER_WF_COLD_OZ static WfVal wf_spill_vtop_cold(WfEngine* eng, WfVal v);
 
 BUSTER_WF_PRESERVE_COLD
 static int32_t wf_i128_alloc_temp_cold(WfEngine* eng)
@@ -3243,7 +3243,7 @@ static bool wf_vec_cast_ok_cold(WfEngine* eng, uint32_t from, uint32_t to)
 // A cast to or from a vector keeps the bits: between two vectors or a vector and an integer, of one size (GNU C, #6038).
 // A vector is an object in memory: an integer in a register or an immediate is stored to a slot of its own, and the other
 // way the vector's bytes are read as the integer. Anything else fails the unit, as in gcc and clang.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
@@ -3292,7 +3292,7 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
 }
 
 // General C17 value conversion (loads value into dst_reg if needed and applies exact cast semantics).
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
@@ -3398,7 +3398,7 @@ static WfVal wf_emit_signbit_cold(WfEngine* eng, uint32_t kw, WfVal arg, uint8_t
     return wf_val_pack(dst_reg, 0u, wf_ty_scalar(2u, false), 0);
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static WfVal wf_emit_scalar_cast_cold(WfEngine* eng, WfVal src_in, uint32_t dst_ty, uint8_t dst_reg)
 {
     WfVal result;
@@ -4207,7 +4207,7 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
     }
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_skip_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint32_t* out_align)
 {
     const WfTile* const tile = eng->tile;
@@ -4782,7 +4782,7 @@ static inline bool wf_array_has_room(WfEngine* eng)
 
 // The word of an array of elem_count elements of elem_sz bytes, `[0]` if NONE says so. An array of variable size has its count
 // from wf_vla_total_cold: no code is made here.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_sz, uint32_t elem_count, bool is_none)
 {
     uint32_t result;
@@ -4852,7 +4852,7 @@ static uint32_t wf_array_word_cold(WfEngine* eng, uint32_t elem_ty, uint32_t ele
 
 // The word of the array that a declarator says, of elem_count elements: 0 if it doesn't say how many, BUSTER_WF_COUNT_NONE for
 // `[0]`. Where its size is variable and the walk computes sizes, this makes the code for it.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_make_array_type_cold(WfEngine* eng, uint32_t elem_ty, uint32_t elem_count, WfWalk walk)
 {
     wf_check_object_type_cold(eng, elem_ty, "an array of elements of incomplete type");
@@ -4996,7 +4996,7 @@ static WfType wf_decl_item_type(WfEngine* eng, const WfDeclItem* item, uint32_t 
 
 // Reads the type name at *pos_io, up to end (C17 6.7.7): specifiers and an abstract declarator, `int (*(*)(int))[N]`. False if
 // no type stands there, and *pos_io stays.
-BUSTER_WF_PRESERVE_TAIL_COLD
+BUSTER_WF_TAIL_COLD
 static bool wf_read_type_name_cold(WfEngine* eng, uint32_t* pos_io, uint32_t end, WfWalk walk, WfType* out)
 {
     const uint8_t* const kinds = eng->tile->kind;
@@ -5029,7 +5029,7 @@ static inline bool wf_ret_struct_needs_full(WfEngine* eng, uint32_t ret_type)
     return need;
 }
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_register_fn_sig_cold(WfEngine* eng, const uint32_t* param_types, const uint32_t* param_words, uint32_t nparams, bool is_variadic,
                                         uint32_t ret_type, bool* out_needs_full)
 {
@@ -5182,7 +5182,7 @@ static inline __attribute__((always_inline)) bool wf_fnptr_desc_match_params(
 }
 
 // The word of a pointer to a function that returns ret_ty and takes the parameters pwords; is_open if it has no prototype.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_ty_fnptr_from_params_cold(
     WfEngine* eng, uint32_t ret_ty, const uint32_t* pwords, uint32_t nparams, bool is_variadic, bool is_open)
 {
@@ -5266,7 +5266,7 @@ static uint32_t wf_ty_fnptr_from_params_cold(
 // For signatures with at most 8 inline parameter types, ext_off is unused by the >8 overflow path and caches the
 // descriptor id with bit 15 set, so repeated designators of the same function skip descriptor hashing.
 // wf_fn_sig_set_params_cold clears it when a prototype or definition replaces the signature.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_ty_fnptr_sig_cold(WfEngine* eng, uint32_t ret_ty, uint32_t sig_idx)
 {
     uint32_t result = 0u;
@@ -5375,7 +5375,7 @@ static bool wf_fn_has_prototype_cold(const WfEngine* eng, uint32_t id)
 
 // The type of a pointer to the function ID with binding BIND. A caller may have read the function's stored prototype since it read BIND, for a check of its
 // types, so the binding that the function has now is the one that counts. A builtin of the library has none.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static uint32_t wf_ty_fnptr_fn_bind_cold(WfEngine* eng, uint32_t id, WfBind bind)
 {
     uint32_t result;
@@ -5424,7 +5424,7 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
 
 // The offset that __builtin_offsetof at p names, without the subscripts that are not constant: those go to indexes (#6109),
 // or leave *constant without a value where that is NULL.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static int64_t wf_offsetof_walk_cold(
     WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next, WfOffsetofIndex* indexes, uint32_t* count, WfConst* constant)
 {
@@ -5995,7 +5995,7 @@ static WfVal wf_emit_va_arg_cold(WfEngine* eng, WfVal ap_val, uint32_t arg_ty, u
 // 5. Full C17 SysV x86-64 Call Emitter (Direct, Indirect, >6 Args, FP, Struct, Variadic)
 // ---------------------------------------------------------------------------
 
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_vec_mem_cold(WfEngine* eng, bool is_store, uint32_t width_bytes, uint8_t reg, uint8_t base, int32_t disp32)
 {
     uint8_t b[14];
@@ -8186,7 +8186,7 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
 
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static bool wf_eval_named_builtin_cold(
     WfEngine* eng, const WfNamedBuiltinRow* row, uint32_t lparen, uint32_t rparen, uint8_t dst_reg, uint32_t outer_live, WfVal* out_val)
 {
@@ -8851,7 +8851,7 @@ static uint32_t wf_call_scan_args_brackets_cold(WfEngine* eng, uint32_t astart, 
 // One array of delimiters serves both directions of argument traversal.
 // A comma ends one argument and starts the next. Do not report overflow
 // until the entire range is known to have no comma that is an operator.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static uint32_t wf_call_cuts(WfEngine* eng, uint32_t lp, uint32_t rp, uint32_t* cuts)
 {
     const WfTile* const tile = eng->tile;
@@ -8928,7 +8928,7 @@ static void wf_call_align_ret_cold(WfEngine* eng, int32_t ret_slot, uint32_t ret
 }
 
 // Returns the slot of wf_call_align_stack_cold, or 0 when the arguments need no more than the frame's alignment.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static int32_t wf_call_emit_stack_args_cold(
     WfEngine* eng, uint32_t nargs, uint32_t stack_bytes, uint32_t stack_align,
     const uint8_t* arg_cls, const uint32_t* arg_loc, const uint32_t* arg_tys,
@@ -8969,7 +8969,7 @@ static int32_t wf_call_emit_stack_args_cold(
     return rsp_slot;
 }
 
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static WfVal wf_emit_call_full_cold(
     WfEngine* eng, uint32_t fn_id, uint32_t lparen_pos, uint32_t rparen_pos,
     uint8_t dst_reg, uint32_t outer_live, WfVal indirect_callee, bool is_indirect)
