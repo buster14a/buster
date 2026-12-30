@@ -62,9 +62,11 @@ What isn't offered is refused by name, with exit status 1.
 
 ## The system layer
 
-- **`os.h` is the only way to the system,** but for [four named exceptions](#past-osh). For the compiler it already is,
-  with 26 calls. Its functions get names of their own (`os_open`, `os_read`) in Mod 3b, because every module will include
-  it. The base and the linker follow in Mod 3c.
+- **`os.h` is the only way to the system,** but for [four named exceptions](#past-osh). The compiler has names of its own
+  for 26 of its calls. The base and the linker call 41 functions with names such as `os_open` and `os_read`, because
+  every module may include it. What the C library does with the system by itself stays with it: threads, streams such as
+  `fopen`'s, `malloc`, `glob`, and what it reads of the process or the machine (`getauxval`, `sysconf`). Host 12 looks at
+  these again.
 - **Three implementations:** Linux (today's raw calls, inline), macOS (libSystem) and Windows (Win32). Starting
   `buster-opt` from `buster-cc` is part of it. Windows has no `execve`, so there the driver starts a child, waits, and
   returns its status.
@@ -79,8 +81,8 @@ What isn't offered is refused by name, with exit status 1.
 - **Other hosts** start through their normal C runtime, take Linux headers only from `--sysroot`, and refuse
   `-march=native`. On Arm the check at the start needs AES and CRC32, which ARMv8.0 leaves optional. Without them the
   program names what is missing and exits with 1, as x86-64 does today.
-- **Memory and threads for the linker:** `lane.c` is 4,954 lines, mostly tuning for Linux, behind a small interface
-  (`arena_*`, `lane_*`). Mod 3 splits it. Host 12 adds a second, plain implementation, and proves it on Linux x86-64
+- **Memory and threads for the linker:** `arena.c`, `lane.c` and `exit_helper.c` are mostly tuning for Linux, behind a small
+  interface (`arena_*`, `lane_*`). Host 12 adds a second, plain implementation, and proves it on Linux x86-64
   first. The daemon stays on Linux. Until Host 13 and 14, LLVM's `lld` links on those hosts.
 
 ### Results and errors
@@ -88,19 +90,23 @@ What isn't offered is refused by name, with exit status 1.
 `os.h` has two forms. The *kernel's form* is an inline system call. The *C library's form* calls glibc's wrapper. It
 exists because MSan, TSan and the static analyzer can't see what the kernel writes.
 
+**The `os_*` functions are in `os_calls.c`, not in the header.** A call costs nothing next to the kernel's work. When the
+header had them, clang inlined 85 of them into one part of the linker, and each build after an edit of it took 35 ms
+longer. The engine's two inline calls stay in `os.h`, and so do the two functions that read the clock without the kernel.
+
 | | The rule |
 | --- | --- |
 | **Results** | An `os_*` function returns what the kernel returns: a value, or an error from -4,095 to -1. `os_failed()` is the one test for that. `os_mmap` returns a number too, which becomes a pointer only after the test: a refused mapping can be -22, and `MAP_FAILED` is just -1 |
 | **`errno`** | It stays as it was, in both forms. The kernel's form never touches it, so it also works before glibc has started, and `wf_gates` fails if `buster-cc` asks for it. The C library's form puts the old value back. So a caller that still reads `errno` goes wrong in every build, and not only in the one that ships |
-| **Which form** | The C library's for MSan, TSan and the static analyzer, as today. From Mod 3c on also for ASan. Its checks of buffers are in glibc's wrappers: with the kernel's form it misses a `read` past the end of a buffer |
+| **Which form** | The C library's for MSan, TSan, ASan and the static analyzer. ASan's checks of buffers are in glibc's wrappers: with the kernel's form it misses a `read` past the end of a buffer |
 | **The engine** | It keeps its raw errors, and its wrappers that return -1, in `os_names.h` in its own directory. The macros that give glibc's names to them, such as `open`, stand there too and stay the engine's own |
-| **A refused arena** | `arena_failure.error` says why, as today. From Mod 3c on `errno` doesn't |
+| **A refused arena** | `arena_failure.error` says why, and `errno` doesn't |
+| **The clock** | `os_now_ns` is the monotonic clock in nanoseconds. It takes the C library's `clock_gettime`, which reads the clock without the kernel |
 
 **The tests of `os`** run both forms in ordinary builds. A sanitizer build tests only the form that `os.h` picks for it,
 and checks the choice: under MSan, a byte that the kernel's form has read still counts as uninitialized. **The linker's
-new tests** in Mod 3c use failures of the kernel itself. A timer interrupts writes into a small pipe, a limit on the
-file's size cuts a write short, and a file of `/sys` refuses to be mapped. In front of each, `errno` gets an unrelated
-value.
+tests** use failures of the kernel itself. A timer interrupts writes into a small pipe, a limit on the file's size cuts a
+write short, and a file of `/sys` refuses to be mapped. In front of each, `errno` gets an unrelated value.
 
 ### Past `os.h`
 
@@ -111,9 +117,10 @@ value.
 | The daemon | It stays on Linux |
 | `buster-ldc` | It has calls of its own and no C library |
 
-**From Mod 3c on `modules check` refuses anything else** in the base and in the linker: a call that `os.h` has too, or a
-`syscall` instruction. The first two exceptions are single functions. What `exit_helper.c` does in the caller, such as
-reading `/proc/1/stat`, goes through `os.h`.
+**[`modules check`](modules.md#the-check) refuses anything else** in the base and in the linker: a call of one of the C
+library's 112 functions that reach the system, which `modules.txt` names in its line `calls`, or a `syscall` instruction.
+The first two exceptions are single functions. What `exit_helper.c` does in the caller, such as reading `/proc/1/stat`,
+goes through `os.h`.
 
 ## The vector layer
 
@@ -169,7 +176,7 @@ reading `/proc/1/stat`, goes through `os.h`.
 | --- | --- |
 | Its segments, mapped from the file with their permissions | The loader maps them from the section, whose place in the file has to fit their alignment |
 | Zeros in `.bss` | The loader clears the rest of the last page and maps the pages behind it |
-| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` | The loader writes the AVX2 program's. By them glibc finds the thread-local storage, and `lane.c` the segments |
+| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM`, `AT_ENTRY` | The loader writes the AVX2 program's. By them glibc finds the thread-local storage, and `exit_helper.c` the segments |
 | The other start data, such as `AT_BASE` and `AT_EXECFN` | It stays, because it is the same for any static program from this file |
 | The stack pointer and the registers at the entry | The loader restores them |
 | A program break behind its `.bss` | It stays behind the Zen 5 program's, at a random place up to 1 GiB further on (measured on Linux 6.18). So the AVX2 program is linked above that, and `malloc` has to go on with `mmap` where the break can't grow |

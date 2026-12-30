@@ -71,10 +71,12 @@
 #include <poll.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 #include <sys/sendfile.h>
 #endif
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
 #define BUSTER_EXECUTABLE_TEST_REPORTED 3
@@ -3456,6 +3458,507 @@ static void executable_test_frame_tails(ExecutableTestTally* tally)
     }
 }
 
+typedef struct ExecutableTestBigFrames ExecutableTestBigFrames;
+struct ExecutableTestBigFrames
+{
+    uint8_t* bytes;
+    uint32_t size;
+    uint32_t byte_capacity;
+    uint32_t* cie_offsets;
+    uint8_t* cie_widths;
+    uint32_t cie_count;
+    uint32_t* fde_offsets;
+    uint32_t* fde_cie_index;
+    uint32_t* fde_fixups;
+    uint32_t fde_count;
+    uint32_t* fixup_offsets;
+    uint8_t* fixup_kinds;
+    SymbolId* fixup_targets;
+    int64_t* fixup_addends;
+    uint32_t fixup_count;
+};
+
+static uint32_t executable_test_big_cie(ExecutableTestBigFrames* frames, uint8_t version, uint8_t fde_encoding, uint32_t extra_nops)
+{
+    const uint32_t start = frames->size;
+    const uint32_t zero = 0;
+    memcpy(frames->bytes + frames->size, &zero, 4);
+    frames->size += 4;
+    memcpy(frames->bytes + frames->size, &zero, 4);
+    frames->size += 4;
+    frames->bytes[frames->size++] = version;
+    frames->bytes[frames->size++] = 'z';
+    frames->bytes[frames->size++] = 'R';
+    frames->bytes[frames->size++] = 0;
+    frames->bytes[frames->size++] = 0x01;
+    frames->bytes[frames->size++] = 0x78;
+    frames->bytes[frames->size++] = 0x10;
+    frames->bytes[frames->size++] = 1;
+    frames->bytes[frames->size++] = fde_encoding;
+    static const uint8_t instructions[] = { 0x0c, 0x07, 0x08, 0x90, 0x01 };
+    memcpy(frames->bytes + frames->size, instructions, sizeof(instructions));
+    frames->size += (uint32_t)sizeof(instructions);
+    if (extra_nops != 0)
+    {
+        memset(frames->bytes + frames->size, 0, extra_nops);
+        frames->size += extra_nops;
+    }
+    while ((frames->size - start) % 4 != 0)
+    {
+        frames->bytes[frames->size++] = 0;
+    }
+    const uint32_t length = frames->size - start - 4;
+    memcpy(frames->bytes + start, &length, sizeof(length));
+    const uint32_t index = frames->cie_count;
+    frames->cie_offsets[index] = start;
+    frames->cie_widths[index] = fde_encoding == BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 ? 8 : 4;
+    frames->cie_count += 1;
+    return index;
+}
+
+static uint32_t executable_test_big_fde(ExecutableTestBigFrames* frames, uint32_t cie_index, SymbolId target, int64_t addend, uint8_t fixup_kind, uint32_t range)
+{
+    const uint32_t start = frames->size;
+    const uint32_t width = frames->cie_widths[cie_index];
+    const uint32_t pointer = start + 4 - frames->cie_offsets[cie_index];
+    const uint32_t zero = 0;
+    memcpy(frames->bytes + frames->size, &zero, 4);
+    frames->size += 4;
+    memcpy(frames->bytes + frames->size, &pointer, 4);
+    frames->size += 4;
+    const uint32_t fde = frames->fde_count;
+    frames->fde_offsets[fde] = start;
+    frames->fde_cie_index[fde] = cie_index;
+    frames->fde_fixups[fde] = frames->fixup_count;
+    frames->fde_count += 1;
+    frames->fixup_offsets[frames->fixup_count] = frames->size;
+    frames->fixup_kinds[frames->fixup_count] = fixup_kind;
+    frames->fixup_targets[frames->fixup_count] = target;
+    frames->fixup_addends[frames->fixup_count] = addend;
+    frames->fixup_count += 1;
+    memset(frames->bytes + frames->size, 0, width);
+    frames->size += width;
+    if (width == 8)
+    {
+        const uint64_t wide_range = range;
+        memcpy(frames->bytes + frames->size, &wide_range, 8);
+        frames->size += 8;
+    }
+    else
+    {
+        memcpy(frames->bytes + frames->size, &range, 4);
+        frames->size += 4;
+    }
+    frames->bytes[frames->size++] = 0;
+    while ((frames->size - start) % 4 != 0)
+    {
+        frames->bytes[frames->size++] = 0;
+    }
+    const uint32_t length = frames->size - start - 4;
+    memcpy(frames->bytes + start, &length, sizeof(length));
+    return fde;
+}
+
+static AtomId executable_test_big_atom(Link* link, Arena* arena, const ExecutableTestBigFrames* frames)
+{
+    uint8_t* bytes = arena_push(arena, frames->size, 8);
+    if (bytes != 0)
+    {
+        memcpy(bytes, frames->bytes, frames->size);
+    }
+    AtomId atom = bytes != 0 ? link_add_atom(link, BUSTER_LINK_CLASS_EH_FRAME, 3, frames->size, bytes, 0) : 0;
+    for (uint32_t i = 0; atom != 0 && i < frames->fixup_count; i += 1)
+    {
+        atom = link_add_fixup(link, atom, frames->fixup_offsets[i], frames->fixup_kinds[i], frames->fixup_targets[i], frames->fixup_addends[i]) != 0 ? atom : 0;
+    }
+    return atom;
+}
+
+static void executable_test_frame_overflow_check(ExecutableTestTally* tally, Arena* tables, Arena* names, Arena* atom_bytes, ExecutableTestBigFrames* frames, uint8_t* marks, uint8_t* again,
+                                                 int32_t* entries, int32_t* expected, ExecutableCieCache* shared, const uint32_t* references, uint32_t expected_fdes, uint32_t expected_cies,
+                                                 const char* what, uint64_t detail)
+{
+    tables->length = 0;
+    names->length = 0;
+    atom_bytes->length = 0;
+    const LinkCapacity capacity = {
+        .names = 16,
+        .atoms = 4,
+        .symbols = BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 4,
+        .fixups = frames->fixup_count + 4,
+        .wide_addends = 8,
+    };
+    Link link;
+    bool built = link_initialize(&link, tables, names, capacity);
+    for (uint32_t s = 1; built && s <= BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS; s += 1)
+    {
+        char name[16];
+        snprintf(name, sizeof(name), "function_%u", s);
+        built = executable_test_symbol(&link, name, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) == s;
+        link.symbols.reference[s] = references[s];
+    }
+    const AtomId atom = built ? executable_test_big_atom(&link, atom_bytes, frames) : 0;
+    executable_test_expect(tally, atom != 0, what, detail);
+    if (atom != 0)
+    {
+        const uint32_t mark_bytes = frames->fixup_count + 2;
+        memset(marks, 0xa5, mark_bytes);
+        memset(again, 0xa5, mark_bytes);
+        bool plain = true;
+        bool plain_again = true;
+        ExecutableCieCache fresh = { 0 };
+        const uint32_t count = executable_eh_frame(&link, atom, marks, &plain, &fresh);
+        const uint32_t count_again = executable_eh_frame(&link, atom, again, &plain_again, shared);
+        executable_test_expect(tally, count == expected_fdes && count_again == expected_fdes && !plain && !plain_again && !fresh.out_of_memory && !shared->out_of_memory, what, detail);
+        executable_test_expect(tally, memcmp(marks, again, mark_bytes) == 0, "overflow shared CIE cache matches fresh", detail);
+        if (expected_fdes != UINT32_MAX)
+        {
+            executable_test_expect(tally, fresh.walked_count == expected_cies && shared->walked_count == expected_cies, "overflow CIE count", detail);
+            bool marks_ok = marks[frames->fixup_count] == 0xa5 && marks[frames->fixup_count + 1] == 0xa5;
+            for (uint32_t j = 0; marks_ok && j < expected_fdes; j += 1)
+            {
+                const uint32_t cie_idx = frames->fde_cie_index[j];
+                const uint8_t want = (uint8_t)(cie_idx < BUSTER_EXECUTABLE_EH_FRAME_CIES ? 1 + cie_idx : 33);
+                marks_ok = marks[frames->fde_fixups[j]] == want;
+            }
+            executable_test_expect(tally, marks_ok, "overflow marks", detail);
+            const uint64_t header = BUSTER_EXECUTABLE_TEST_FRAMES_HEADER;
+            const uint64_t address = BUSTER_EXECUTABLE_TEST_FRAMES_ADDRESS;
+            for (uint32_t j = 0; j < expected_fdes; j += 1)
+            {
+                const uint32_t fixup = frames->fde_fixups[j];
+                expected[2 * j] = (int32_t)((int64_t)references[frames->fixup_targets[fixup]] + frames->fixup_addends[fixup] - (int64_t)header);
+                expected[2 * j + 1] = (int32_t)(address + frames->fde_offsets[j] - header);
+            }
+            const bool given = executable_eh_frame_entries(&link, link.atoms.fixup_begin[atom], link.atoms.fixup_count[atom], count, marks, entries, header, address);
+            executable_test_expect(tally, given && memcmp(entries, expected, 8 * (uint64_t)expected_fdes) == 0, "overflow header entries", detail);
+        }
+    }
+}
+
+// Overflow CIE index past BUSTER_EXECUTABLE_EH_FRAME_CIES (#6597): growth boundaries, 4,096 and 16,384 CIEs/FDEs,
+// back-references across vector and overflow CIEs, mixed sdata4/sdata8 and >64-byte CIEs, and malformed pointers/CIEs.
+static void executable_test_frame_overflow(ExecutableTestTally* tally)
+{
+    const uint32_t max_cies = 16384;
+    const uint32_t max_fdes = 16640;
+    const uint32_t max_bytes = 1536 * 1024;
+    const LinkCapacity max_capacity = {
+        .names = 16,
+        .atoms = 4,
+        .symbols = BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 4,
+        .fixups = max_fdes + 4,
+        .wide_addends = 8,
+    };
+    Arena work = arena_reserve(8 * 1024 * 1024);
+    Arena tables = arena_reserve(link_capacity_bytes(max_capacity));
+    Arena names = arena_reserve(BUSTER_EXECUTABLE_PAGE_BYTES);
+    Arena atom_bytes = arena_reserve(2 * max_bytes);
+    ExecutableTestBigFrames frames = {
+        .bytes = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_bytes),
+        .byte_capacity = max_bytes,
+        .cie_offsets = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_cies + 16),
+        .cie_widths = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_cies + 16),
+        .fde_offsets = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fde_cie_index = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fde_fixups = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fixup_offsets = BUSTER_ARENA_PUSH_ARRAY(&work, uint32_t, max_fdes),
+        .fixup_kinds = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_fdes),
+        .fixup_targets = BUSTER_ARENA_PUSH_ARRAY(&work, SymbolId, max_fdes),
+        .fixup_addends = BUSTER_ARENA_PUSH_ARRAY(&work, int64_t, max_fdes),
+    };
+    uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_fdes + 2);
+    uint8_t* again = BUSTER_ARENA_PUSH_ARRAY(&work, uint8_t, max_fdes + 2);
+    int32_t* entries = BUSTER_ARENA_PUSH_ARRAY(&work, int32_t, 2 * max_fdes);
+    int32_t* expected = BUSTER_ARENA_PUSH_ARRAY(&work, int32_t, 2 * max_fdes);
+    const bool ready = work.base != 0 && tables.base != 0 && names.base != 0 && atom_bytes.base != 0 && frames.bytes != 0 && frames.cie_offsets != 0 && frames.cie_widths != 0 &&
+                       frames.fde_offsets != 0 && frames.fde_cie_index != 0 && frames.fde_fixups != 0 && frames.fixup_offsets != 0 && frames.fixup_kinds != 0 &&
+                       frames.fixup_targets != 0 && frames.fixup_addends != 0 && marks != 0 && again != 0 && entries != 0 && expected != 0;
+    executable_test_expect(tally, ready, "overflow test storage", 0);
+    if (ready)
+    {
+        uint32_t references[BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 1] = { 0 };
+        for (uint32_t s = 1; s <= BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS; s += 1)
+        {
+            references[s] = 0x10000u * s;
+        }
+        ExecutableCieCache shared = { 0 };
+        // Crosses the 8-lane vector boundary, initial overflow capacity (8+64=72 -> 73), second doubling (8+128=136 -> 137),
+        // and the issue's 4,096..16,384 scaling points.
+        static const uint32_t counts[] = { 9, 10, 17, 71, 72, 73, 136, 137, 4096, 16384 };
+        for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(counts); c += 1)
+        {
+            const uint32_t n = counts[c];
+            frames.size = 0;
+            frames.cie_count = 0;
+            frames.fde_count = 0;
+            frames.fixup_count = 0;
+            for (uint32_t i = 0; i < n; i += 1)
+            {
+                const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+                executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+            }
+            // Back-references to every earlier CIE for small/medium sizes (covering every binary search span),
+            // and sampled across the full range for 4,096 and 16,384.
+            const uint32_t step = n <= 137 ? 1 : n / 64;
+            for (uint32_t back = 0; back < n; back += step)
+            {
+                executable_test_big_fde(&frames, back, 1 + back % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(32 * back), BUSTER_LINK_FIXUP_PC32, 16);
+            }
+            if (n > 137)
+            {
+                static const uint32_t fixed_backs[] = { 0, 7, 8, 9, 15, 16, 17, 71, 72, 73 };
+                for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(fixed_backs); k += 1)
+                {
+                    const uint32_t back = fixed_backs[k];
+                    executable_test_big_fde(&frames, back, 1 + k % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(48 * k), BUSTER_LINK_FIXUP_PC32, 16);
+                }
+                executable_test_big_fde(&frames, n - 2, 1, 99, BUSTER_LINK_FIXUP_PC32, 16);
+                executable_test_big_fde(&frames, n - 1, 2, 115, BUSTER_LINK_FIXUP_PC32, 16);
+            }
+            executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, frames.fde_count, n,
+                                                 "overflow CIEs and back-references", n);
+        }
+
+        // Mixed sdata4 (PC32) and sdata8 (PC64) CIEs, including >64-byte CIEs that bypass the 64-byte CIE cache.
+        frames.size = 0;
+        frames.cie_count = 0;
+        frames.fde_count = 0;
+        frames.fixup_count = 0;
+        const uint32_t mixed_n = 80;
+        for (uint32_t i = 0; i < mixed_n; i += 1)
+        {
+            const bool wide = (i % 3) == 1;
+            const uint32_t extra_nops = (i == 5 || i == 40 || i == 75) ? 56 : 0;
+            const uint32_t cie = executable_test_big_cie(&frames, 1, wide ? BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA8 : BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, extra_nops);
+            executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), wide ? BUSTER_LINK_FIXUP_PC64 : BUSTER_LINK_FIXUP_PC32, 16);
+        }
+        for (uint32_t back = 0; back < mixed_n; back += 1)
+        {
+            const uint8_t kind = frames.cie_widths[back] == 8 ? BUSTER_LINK_FIXUP_PC64 : BUSTER_LINK_FIXUP_PC32;
+            executable_test_big_fde(&frames, back, 1 + back % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(24 * back), kind, 16);
+        }
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, frames.fde_count, mixed_n,
+                                             "mixed sdata4/sdata8 and large overflow CIEs", mixed_n);
+
+        // Mutated fixup kinds and lengths on back-references to overflow sdata8 and sdata4 CIEs must fail.
+        const uint32_t back_sdata8_fde = mixed_n + 40;
+        const uint32_t back_sdata4_fde = mixed_n + 39;
+        const uint32_t back_vec8_fde = mixed_n + 4;
+        frames.fixup_kinds[frames.fde_fixups[back_sdata8_fde]] = BUSTER_LINK_FIXUP_PC32;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "overflow sdata8 CIE rejects PC32 fixup", back_sdata8_fde);
+        frames.fixup_kinds[frames.fde_fixups[back_sdata8_fde]] = BUSTER_LINK_FIXUP_PC64;
+
+        uint32_t saved_len = 0;
+        memcpy(&saved_len, frames.bytes + frames.fde_offsets[back_sdata8_fde], 4);
+        const uint32_t short_wide = 16;
+        memcpy(frames.bytes + frames.fde_offsets[back_sdata8_fde], &short_wide, 4);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "overflow sdata8 CIE rejects FDE shorter than 20 bytes", back_sdata8_fde);
+        memcpy(frames.bytes + frames.fde_offsets[back_sdata8_fde], &saved_len, 4);
+
+        frames.fixup_kinds[frames.fde_fixups[back_sdata4_fde]] = BUSTER_LINK_FIXUP_PC64;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "overflow sdata4 CIE rejects PC64 fixup", back_sdata4_fde);
+        frames.fixup_kinds[frames.fde_fixups[back_sdata4_fde]] = BUSTER_LINK_FIXUP_PC32;
+
+        frames.fixup_kinds[frames.fde_fixups[back_vec8_fde]] = BUSTER_LINK_FIXUP_PC32;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, mixed_n,
+                                             "first-8 sdata8 CIE rejects PC32 fixup past overflow", back_vec8_fde);
+        frames.fixup_kinds[frames.fde_fixups[back_vec8_fde]] = BUSTER_LINK_FIXUP_PC64;
+
+        // Malformed pointers and CIEs past the 8-CIE limit (80 CIEs, after overflow growth).
+        frames.size = 0;
+        frames.cie_count = 0;
+        frames.fde_count = 0;
+        frames.fixup_count = 0;
+        for (uint32_t i = 0; i < 80; i += 1)
+        {
+            const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+            executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+        }
+        const uint32_t probe_fde = 79;
+        const uint32_t probe_off = frames.fde_offsets[probe_fde];
+        uint32_t orig_ptr = 0;
+        memcpy(&orig_ptr, frames.bytes + probe_off + 4, 4);
+        const uint32_t bad_pointers[] = {
+            probe_off + 4 - (frames.cie_offsets[40] + 4),
+            probe_off + 4 - (frames.cie_offsets[2] + 4),
+            probe_off + 4 - frames.fde_offsets[40],
+            4,
+            2,
+            probe_off + 8,
+        };
+        for (uint32_t b = 0; b < BUSTER_ARRAY_LENGTH(bad_pointers); b += 1)
+        {
+            memcpy(frames.bytes + probe_off + 4, &bad_pointers[b], 4);
+            executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 80,
+                                                 "overflow malformed CIE pointer refused", b);
+        }
+        memcpy(frames.bytes + probe_off + 4, &orig_ptr, 4);
+
+        // Short FDE and wrong fixup kind past 8 CIEs.
+        uint32_t probe_len = 0;
+        memcpy(&probe_len, frames.bytes + probe_off, 4);
+        const uint32_t short_len = 8;
+        memcpy(frames.bytes + probe_off, &short_len, 4);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 80,
+                                             "overflow short FDE refused", 0);
+        memcpy(frames.bytes + probe_off, &probe_len, 4);
+
+        frames.fixup_kinds[frames.fde_fixups[probe_fde]] = BUSTER_LINK_FIXUP_ABS32;
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 80,
+                                             "overflow ABS32 FDE fixup refused", 0);
+        frames.fixup_kinds[frames.fde_fixups[probe_fde]] = BUSTER_LINK_FIXUP_PC32;
+
+        // Unreferenced unindexable CIE at index 8 (9th CIE), at index 80 (after growth), and large (>64 bytes) unindexable CIE.
+        const uint32_t base_size = frames.size;
+        const uint32_t base_cies = frames.cie_count;
+        executable_test_big_cie(&frames, 2, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 81,
+                                             "unreferenced unindexable CIE after overflow growth refused", 0);
+        frames.size = base_size;
+        frames.cie_count = base_cies;
+
+        executable_test_big_cie(&frames, 1, 0x00, 56);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 81,
+                                             "unreferenced large unindexable overflow CIE refused", 0);
+        frames.size = base_size;
+        frames.cie_count = base_cies;
+
+        // Unindexable CIE after a zero-length terminator past 8 CIEs must be ignored.
+        const uint32_t zero_term = 0;
+        memcpy(frames.bytes + frames.size, &zero_term, 4);
+        frames.size += 4;
+        executable_test_big_cie(&frames, 2, 0x00, 0);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, 80, 80,
+                                             "unindexable CIE after overflow terminator ignored", 0);
+
+        // Unreferenced unindexable CIE specifically at index 8 (the 9th CIE).
+        frames.size = 0;
+        frames.cie_count = 0;
+        frames.fde_count = 0;
+        frames.fixup_count = 0;
+        for (uint32_t i = 0; i < BUSTER_EXECUTABLE_EH_FRAME_CIES; i += 1)
+        {
+            const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+            executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+        }
+        executable_test_big_cie(&frames, 1, 0x00, 0);
+        executable_test_frame_overflow_check(tally, &tables, &names, &atom_bytes, &frames, marks, again, entries, expected, &shared, references, UINT32_MAX, 9,
+                                             "unreferenced unindexable ninth CIE refused", 0);
+
+        // Focused scratch-exhaustion control isolating the exact initial (64 entries = 512 B, 9th CIE) and
+        // growth (64 -> 128 entries = 1024 B, 73rd CIE) allocations in executable_cie_overflow_push.
+        Scratch probe = scratch_begin(0);
+        const bool probe_ready = probe.arena != 0 && arena_push(probe.arena, 0, sizeof(uint64_t)) != 0;
+        executable_test_expect(tally, probe_ready, "focused overflow OOM scratch probe", 0);
+        if (probe_ready)
+        {
+            const uint64_t base_length = probe.arena->length;
+            const uint64_t saved_capacity = probe.arena->capacity;
+            static const uint32_t oom_counts[] = { 9, 72, 73, 73 };
+            static const uint64_t oom_budgets[] = {
+                63 * sizeof(uint64_t),
+                127 * sizeof(uint64_t),
+                127 * sizeof(uint64_t),
+                128 * sizeof(uint64_t),
+            };
+            static const uint64_t pass_budgets[] = {
+                64 * sizeof(uint64_t),
+                127 * sizeof(uint64_t),
+                128 * sizeof(uint64_t),
+                128 * sizeof(uint64_t),
+            };
+            for (uint32_t k = 0; k < BUSTER_ARRAY_LENGTH(oom_counts); k += 1)
+            {
+                const uint32_t n = oom_counts[k];
+                const bool malformed = k == 3;
+                frames.size = 0;
+                frames.cie_count = 0;
+                frames.fde_count = 0;
+                frames.fixup_count = 0;
+                for (uint32_t i = 0; i < n; i += 1)
+                {
+                    const uint32_t cie = executable_test_big_cie(&frames, 1, BUSTER_EXECUTABLE_EH_PE_PCREL_SDATA4, 0);
+                    executable_test_big_fde(&frames, cie, 1 + i % BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS, (int64_t)(16 * i), BUSTER_LINK_FIXUP_PC32, 16);
+                }
+                if (malformed)
+                {
+                    const uint32_t bad_ptr = 4;
+                    memcpy(frames.bytes + frames.fde_offsets[n - 1] + 4, &bad_ptr, 4);
+                }
+                tables.length = 0;
+                names.length = 0;
+                atom_bytes.length = 0;
+                const LinkCapacity oom_cap = {
+                    .names = 16,
+                    .atoms = 4,
+                    .symbols = BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS + 4,
+                    .fixups = frames.fixup_count + 4,
+                    .wide_addends = 8,
+                };
+                Link link;
+                bool built = link_initialize(&link, &tables, &names, oom_cap);
+                for (uint32_t s = 1; built && s <= BUSTER_EXECUTABLE_TEST_FRAMES_SYMBOLS; s += 1)
+                {
+                    char name[16];
+                    snprintf(name, sizeof(name), "function_%u", s);
+                    built = executable_test_symbol(&link, name, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) == s;
+                    link.symbols.reference[s] = references[s];
+                }
+                const AtomId atom = built ? executable_test_big_atom(&link, &atom_bytes, &frames) : 0;
+                executable_test_expect(tally, atom != 0, "focused overflow OOM atom", k);
+                if (atom != 0)
+                {
+                    bool plain = true;
+                    ExecutableCieCache oom_cache = { 0 };
+                    probe.arena->capacity = base_length + oom_budgets[k];
+                    const uint32_t tight_count = executable_eh_frame(&link, atom, marks, &plain, &oom_cache);
+                    const uint64_t tight_after = probe.arena->length;
+                    probe.arena->capacity = saved_capacity;
+                    if (k == 0 || k == 2)
+                    {
+                        executable_test_expect(tally, tight_count == UINT32_MAX && !plain && oom_cache.out_of_memory && tight_after == base_length,
+                                               k == 0 ? "initial 64-entry overflow push OOM at 504 B" : "64->128 overflow growth push OOM at 1016 B", n);
+                    }
+                    else if (k == 1)
+                    {
+                        executable_test_expect(tally, tight_count == n && !plain && !oom_cache.out_of_memory && tight_after == base_length,
+                                               "72 CIEs succeed without growth at 1016 B", n);
+                    }
+                    else
+                    {
+                        executable_test_expect(tally, tight_count == UINT32_MAX && !plain && !oom_cache.out_of_memory && tight_after == base_length,
+                                               "malformed 73-CIE atom at exact 1024 B budget does not set out_of_memory", n);
+                    }
+                    if (k == 0 || k == 2)
+                    {
+                        plain = true;
+                        ExecutableCieCache exact_cache = { 0 };
+                        probe.arena->capacity = base_length + pass_budgets[k];
+                        const uint32_t exact_count = executable_eh_frame(&link, atom, marks, &plain, &exact_cache);
+                        const uint64_t exact_after = probe.arena->length;
+                        probe.arena->capacity = saved_capacity;
+                        executable_test_expect(tally, exact_count == n && !plain && !exact_cache.out_of_memory && exact_cache.walked_count == n && exact_after == base_length,
+                                               k == 0 ? "initial 64-entry overflow push succeeds at exact 512 B" : "64->128 overflow growth push succeeds at exact 1024 B", n);
+                    }
+                }
+            }
+            probe.arena->capacity = saved_capacity;
+        }
+        if (probe.arena != 0)
+        {
+            scratch_end(probe);
+        }
+    }
+    arena_release(&atom_bytes);
+    arena_release(&names);
+    arena_release(&tables);
+    arena_release(&work);
+}
+
 static bool executable_test_frames(uint64_t seed)
 {
     ExecutableTestTally tally = {
@@ -3482,6 +3985,7 @@ static bool executable_test_frames(uint64_t seed)
     bool ready = frames != 0 && walk_entries != 0 && vector_entries != 0 && expected != 0 && tables.base != 0 && names.base != 0 && bytes.base != 0;
     executable_test_expect(&tally, ready, "room for the atoms", 0);
     executable_test_frame_tails(&tally);
+    executable_test_frame_overflow(&tally);
     uint64_t vector_taken = 0;
     uint64_t walk_taken = 0;
     // The CIEs that the atoms read so far found indexable.
@@ -3841,6 +4345,49 @@ static bool executable_test_unwind_many_cies(ExecutableTestLink* test, SymbolId*
     return atom != 0 && link_check(link) == LINK_ERROR_NONE;
 }
 
+// A program with one .eh_frame atom holding 80 CIEs (crossing the 64-entry overflow growth boundary) and FDEs that
+// both follow their own CIE and back-reference earlier CIEs in the vector and overflow ranges.
+static bool executable_test_unwind_many_cies_backrefs(ExecutableTestLink* test, SymbolId* start, ExecutableTestFrames* frames)
+{
+    const uint32_t cie_total = 80;
+    const LinkCapacity capacity = {
+        .names = 8,
+        .atoms = 24,
+        .symbols = 8,
+        .fixups = 128,
+        .wide_addends = 4,
+    };
+    bool result = executable_test_link_begin_with(test, 8 * BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+    Link* link = &test->link;
+    *start = result ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+    const SymbolId function = result ? executable_test_symbol(link, "function", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+    result = result && *start != 0 && function != 0;
+    ExecutableTestCode code = { 0 };
+    executable_test_exit(&code, 0);
+    uint8_t body[16];
+    memset(body, BUSTER_EXECUTABLE_INT3, sizeof(body));
+    result = result && executable_test_code(test, 32, &code, 1, *start) != 0 && executable_test_data(test, BUSTER_LINK_CLASS_TEXT, 4, sizeof(body), body, function) != 0;
+    memset(frames, 0, sizeof(*frames));
+    uint32_t cie_starts[80] = { 0 };
+    uint32_t fde_index = 0;
+    for (uint32_t cie = 0; result && cie < cie_total; cie += 1)
+    {
+        cie_starts[cie] = frames->size;
+        executable_test_frames_cie(frames, EXECUTABLE_TEST_CIE_ZR, 0);
+        executable_test_frames_fde(frames, fde_index == 1 ? function : *start, fde_index < 2 ? 0 : -(int64_t)(16 * fde_index), fde_index == 0 ? 32 : 16, 2, 0);
+        fde_index += 1;
+    }
+    static const uint32_t back_targets[] = { 0, 3, 7, 8, 9, 15, 16, 23, 39, 63, 71, 72, 73, 78, 79 };
+    for (uint32_t b = 0; result && b < BUSTER_ARRAY_LENGTH(back_targets); b += 1)
+    {
+        frames->cie = cie_starts[back_targets[b]];
+        executable_test_frames_fde(frames, *start, -(int64_t)(16 * fde_index), 16, 2, 0);
+        fde_index += 1;
+    }
+    const AtomId atom = result ? executable_test_frames_atom(link, &test->bytes, frames) : 0;
+    return atom != 0 && link_check(link) == LINK_ERROR_NONE;
+}
+
 // Writes `link` with every lane count, each from zeroed fields over the last file
 // scribbled over: whether every write succeeded into the same file, which runs, and whose unwind tables keep
 // executable_test_unwind's rules (with the functions of units below `units`). *result gets the first write's.
@@ -4092,6 +4639,30 @@ static bool executable_test_unwind_links(const ExecutableTestDirectory* director
     if (built)
     {
         executable_test_expect(&tally, executable_test_unwind_writes(directory, &tally, &test.link, start, path, 0, "an atom of ten CIEs", &result), "ten CIEs indexed", 0);
+    }
+    if (frames != 0)
+    {
+        executable_test_link_end(&test);
+    }
+    // An atom crossing the overflow CIE index growth boundary with back-references to earlier CIEs: it indexes across
+    // all lane counts, and starving its scratch arena reports EXECUTABLE_ERROR_MEMORY rather than EXECUTABLE_ERROR_UNWIND.
+    built = frames != 0 && executable_test_unwind_many_cies_backrefs(&test, &start, frames);
+    executable_test_expect(&tally, built, "the 80-CIE back-reference program", 0);
+    if (built)
+    {
+        executable_test_expect(&tally, executable_test_unwind_writes(directory, &tally, &test.link, start, path, 0, "an atom of 80 CIEs with back-references", &result),
+                               "80 CIEs with back-references indexed", 0);
+        executable_test_expect(&tally, result.fdes == 95, "80 CIEs with back-references FDE count", result.fdes);
+        bool succeeded = false;
+        uint64_t wrong = UINT64_MAX;
+        for (uint64_t room = 0; !succeeded && room <= BUSTER_EXECUTABLE_TEST_MAX_ROOM; room += BUSTER_EXECUTABLE_TEST_ROOM_STEP)
+        {
+            unlink(path.pointer);
+            succeeded = executable_test_write_starved(&test.link, start, path, 1, 0, room, &result);
+            const bool clean = succeeded || (result.error == EXECUTABLE_ERROR_MEMORY && access(path.pointer, F_OK) != 0);
+            wrong = !clean && wrong == UINT64_MAX ? room : wrong;
+        }
+        executable_test_expect(&tally, wrong == UINT64_MAX && succeeded, "overflow CIE OOM reports EXECUTABLE_ERROR_MEMORY", wrong);
     }
     if (frames != 0)
     {
@@ -4967,8 +5538,8 @@ static bool executable_test_slots(const ExecutableTestDirectory* directory)
                 const uint64_t size = link->atoms.size[atom];
                 const uint64_t address = link->atoms.address[atom];
                 const uint64_t reserved = capture.atom_padded_sizes[atom];
-                const uint32_t section = executable_class_section(class, false);
                 const bool named = link->atoms.section[atom].length != 0;
+                const uint32_t section = named ? executable_named_sections[executable_named_slot(class)] : executable_class_section(class, false);
                 const uint64_t extent = slots[atom] > size ? slots[atom] : size;
                 executable_test_expect(&tally, slots[atom] == 0 || (!named && slots[atom] == 2 * size + 64), "a slot stays its atom's", atom);
                 executable_test_expect(&tally, reserved >= extent && (order == 0 || reserved == extent), "the capture has an atom's slot", atom);
@@ -5019,6 +5590,108 @@ static bool executable_test_section_span(const Link* link, String8 section, uint
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+// Checks that every SHF_ALLOC section header is disjoint and in ascending address (and file-offset) order before all
+// non-alloc sections, that SHF_TLS sections are disjoint inside PT_TLS, and that every SHF_INFO_LINK SHT_RELA section
+// targets a real section with sorted offsets in bounds and valid symtab indices.
+static bool executable_test_alloc_sections_ordered(const ExecutableTestImage* image, String8 file)
+{
+    bool ok = image->valid;
+    uint64_t prev_end = 0;
+    uint64_t prev_off = 0;
+    uint64_t prev_tls_end = 0;
+    bool seen_nonalloc = false;
+    const Elf64_Shdr* symtab = executable_test_section(image, ".symtab");
+    const uint32_t symtab_index = symtab != 0 ? (uint32_t)(symtab - image->section_headers) : 0;
+    const uint64_t sym_count = symtab != 0 ? symtab->sh_size / sizeof(Elf64_Sym) : 0;
+    for (uint32_t i = 1; ok && i < image->header->e_shnum; i += 1)
+    {
+        const Elf64_Shdr* s = &image->section_headers[i];
+        const bool alloc = (s->sh_flags & SHF_ALLOC) != 0;
+        const bool tls = (s->sh_flags & SHF_TLS) != 0;
+        const bool nobits = s->sh_type == SHT_NOBITS;
+        if (alloc)
+        {
+            ok = !seen_nonalloc;
+            if (tls)
+            {
+                ok = ok && s->sh_addr >= prev_tls_end;
+                prev_tls_end = s->sh_addr + s->sh_size;
+            }
+            if (!(tls && nobits))
+            {
+                ok = ok && s->sh_addr >= prev_end;
+                prev_end = s->sh_addr + s->sh_size;
+                if (!nobits)
+                {
+                    ok = ok && s->sh_offset >= prev_off && s->sh_offset <= file.length && s->sh_size <= file.length - s->sh_offset;
+                    prev_off = s->sh_offset + s->sh_size;
+                }
+            }
+        }
+        else
+        {
+            seen_nonalloc = true;
+            if (s->sh_type == SHT_RELA && (s->sh_flags & SHF_INFO_LINK) != 0)
+            {
+                ok = symtab != 0 && s->sh_link == symtab_index && s->sh_info != 0 && s->sh_info < image->header->e_shnum &&
+                     s->sh_offset <= file.length && s->sh_size <= file.length - s->sh_offset && s->sh_size % sizeof(Elf64_Rela) == 0;
+                const Elf64_Shdr* target = ok ? &image->section_headers[s->sh_info] : 0;
+                const uint64_t count = s->sh_size / sizeof(Elf64_Rela);
+                uint64_t previous = 0;
+                for (uint64_t r = 0; ok && r < count; r += 1)
+                {
+                    Elf64_Rela entry;
+                    memcpy(&entry, file.pointer + s->sh_offset + r * sizeof(entry), sizeof(entry));
+                    const uint64_t base = (target->sh_flags & SHF_ALLOC) != 0 ? target->sh_addr : 0;
+                    ok = (r == 0 || entry.r_offset > previous) && ELF64_R_SYM(entry.r_info) < sym_count &&
+                         ELF64_R_TYPE(entry.r_info) != R_X86_64_NONE && entry.r_offset >= base && entry.r_offset - base < target->sh_size;
+                    previous = entry.r_offset;
+                }
+            }
+        }
+    }
+    for (uint64_t i = 1; ok && symtab != 0 && i < sym_count; i += 1)
+    {
+        Elf64_Sym sym;
+        memcpy(&sym, file.pointer + symtab->sh_offset + i * sizeof(sym), sizeof(sym));
+        if (ELF64_ST_TYPE(sym.st_info) == STT_SECTION)
+        {
+            ok = sym.st_shndx != SHN_UNDEF && sym.st_shndx < image->header->e_shnum;
+            if (ok)
+            {
+                const Elf64_Shdr* target = &image->section_headers[sym.st_shndx];
+                const uint64_t expected = (target->sh_flags & SHF_ALLOC) != 0 ? target->sh_addr : 0;
+                ok = sym.st_value == expected;
+            }
+        }
+    }
+    return ok;
+}
+
+// Finds `name` in `.symtab` or `.dynsym` of `image` and stores it in `*out`.
+static bool executable_test_find_sym(const ExecutableTestImage* image, String8 file, const char* table_name, const char* name, Elf64_Sym* out)
+{
+    bool found = false;
+    const Elf64_Shdr* table = executable_test_section(image, table_name);
+    const Elf64_Shdr* strings = table != 0 && table->sh_link < image->header->e_shnum ? &image->section_headers[table->sh_link] : 0;
+    const bool ready = table != 0 && strings != 0 && table->sh_offset <= file.length && table->sh_size <= file.length - table->sh_offset &&
+                       strings->sh_offset <= file.length && strings->sh_size <= file.length - strings->sh_offset;
+    const uint64_t count = ready ? table->sh_size / sizeof(Elf64_Sym) : 0;
+    const uint64_t length = strlen(name);
+    for (uint64_t i = 1; ready && !found && i < count; i += 1)
+    {
+        Elf64_Sym sym;
+        memcpy(&sym, file.pointer + table->sh_offset + i * sizeof(sym), sizeof(sym));
+        if (sym.st_name < strings->sh_size && length < strings->sh_size - sym.st_name &&
+            memcmp(file.pointer + strings->sh_offset + sym.st_name, name, length + 1) == 0)
+        {
+            *out = sym;
+            found = true;
+        }
+    }
+    return found;
+}
+
 // #1122: a static executable of hand-made atoms, whose atoms refer to __start_ and __stop_ of named sections and to a
 // weak __start_ of a missing one. `bst_sec`'s three atoms and `bst_two`'s two share a bucket with the two plain atoms
 // between them; `bst_wide`'s two have different alignments, which the section takes the largest of. The linker's names
@@ -5114,6 +5787,9 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
         executable_test_expect(&tally, written && file.pointer != 0 && (first.pointer == 0 || (file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0)),
                                "every lane count writes the same file", lanes);
         first = first.pointer == 0 ? file : first;
+        const ExecutableTestImage bound_image = executable_test_image(file);
+        executable_test_expect(&tally, written && executable_test_alloc_sections_ordered(&bound_image, file),
+                               "bound-section headers are disjoint and in ascending address order", lanes);
         static const uint64_t spans[] = { 68, 64, 20, 5, 16 };
         static const uint64_t aligns[] = { 16, 16, 32, 8, 16 };
         for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(spans); s += 1)
@@ -5143,6 +5819,269 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
 }
 #endif
 #if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+// #6760: __start_/__stop_ sets in read-only, writable (.data and .bss), RELRO, code, and TLS classes across static,
+// PIE, shared, and --emit-relocs (both alongside plain class sections and with empty parents), across 1/2/3/8 lanes:
+// allocated section headers must stay disjoint and address-ordered, RELRO named sets must remain inside PT_GNU_RELRO,
+// symbols (and __start_/__stop_) must keep the named section's st_shndx in .symtab and .dynsym, and --emit-relocs
+// must emit per-run .rela<name> sections and matching STT_SECTION symbols deterministically across lane counts.
+static bool executable_test_named_classes(const ExecutableTestDirectory* directory)
+{
+    ExecutableTestTally tally = {
+        .check = "named section classes",
+    };
+    static const char* const set_names[] = { "nc_ro", "nc_relro", "nc_rw", "nc_bss", "nc_code", "nc_tdata", "nc_tbss" };
+    static const uint8_t set_classes[] = {
+        BUSTER_LINK_CLASS_RODATA,
+        BUSTER_LINK_CLASS_DATA_RELRO,
+        BUSTER_LINK_CLASS_DATA,
+        BUSTER_LINK_CLASS_BSS,
+        BUSTER_LINK_CLASS_TEXT,
+        BUSTER_LINK_CLASS_TDATA,
+        BUSTER_LINK_CLASS_TBSS,
+    };
+    static const char* const def_names[] = { "def_ro", "def_relro", "def_rw", "def_bss", "def_code", "def_tdata", "def_tbss" };
+    static const struct
+    {
+        const char* label;
+        bool dynamic;
+        bool shared;
+        bool emit_relocs;
+        bool with_plain;
+    } modes[] = {
+        { "static", false, false, false, true },
+        { "static_emit", false, false, true, true },
+        { "pie_emit", true, false, true, true },
+        { "shared_emit", true, true, true, true },
+        { "empty_parents_emit", true, false, true, false },
+    };
+    char path_bytes[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
+    const String8 path = executable_test_path(directory, "named-classes", path_bytes);
+    Scratch scratch = scratch_begin(0);
+    for (uint32_t m = 0; m < BUSTER_ARRAY_LENGTH(modes); m += 1)
+    {
+        const uint64_t mark = scratch.arena->length;
+        String8 first = { 0 };
+        for (uint32_t l = 0; l < BUSTER_ARRAY_LENGTH(executable_test_lane_counts); l += 1)
+        {
+            const uint32_t lanes = executable_test_lane_counts[l];
+            const LinkCapacity capacity = { .names = 64, .atoms = 64, .symbols = 64, .fixups = 64 };
+            ExecutableTestLink test;
+            bool built = executable_test_link_begin_with(&test, BUSTER_EXECUTABLE_PAGE_BYTES, capacity);
+            Link* link = &test.link;
+            const SymbolId entry = built ? executable_test_symbol(link, "_start", BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+            const SymbolId helper = built ? executable_test_symbol(link, "helper", BUSTER_LINK_SYMBOL_LOCAL | BUSTER_LINK_SYMBOL_FUNCTION) : 0;
+            const uint8_t zero8[8] = { 0 };
+            const uint8_t ret_code[1] = { 0xc3 };
+            const uint8_t call_ret[6] = { 0xe8, 0, 0, 0, 0, 0xc3 };
+            if (built && modes[m].with_plain)
+            {
+                built = executable_test_data(&test, BUSTER_LINK_CLASS_RODATA, 3, 8, zero8, 0) != 0 &&
+                        executable_test_data(&test, BUSTER_LINK_CLASS_DATA_RELRO, 3, 8, zero8, 0) != 0 &&
+                        executable_test_data(&test, BUSTER_LINK_CLASS_DATA, 3, 8, zero8, 0) != 0 &&
+                        link_add_atom(link, BUSTER_LINK_CLASS_BSS, 3, 8, 0, 0) != 0 &&
+                        executable_test_data(&test, BUSTER_LINK_CLASS_TDATA, 3, 8, zero8, 0) != 0 &&
+                        link_add_atom(link, BUSTER_LINK_CLASS_TBSS, 3, 8, 0, 0) != 0;
+            }
+            const AtomId helper_atom = built ? executable_test_data(&test, BUSTER_LINK_CLASS_TEXT, 4, sizeof(ret_code), ret_code, helper) : 0;
+            built = built && helper_atom != 0;
+            AtomId set_atoms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            SymbolId def_syms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            SymbolId start_syms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            SymbolId stop_syms[BUSTER_ARRAY_LENGTH(set_names)] = { 0 };
+            for (uint32_t s = 0; built && s < BUSTER_ARRAY_LENGTH(set_names); s += 1)
+            {
+                const uint8_t cls = set_classes[s];
+                const uint8_t sym_type = cls == BUSTER_LINK_CLASS_TEXT ? BUSTER_LINK_SYMBOL_FUNCTION
+                                       : link_class_is_tls(cls)        ? BUSTER_LINK_SYMBOL_TLS
+                                                                       : BUSTER_LINK_SYMBOL_OBJECT;
+                const uint8_t binding = s == 0 ? BUSTER_LINK_SYMBOL_LOCAL : BUSTER_LINK_SYMBOL_GLOBAL;
+                def_syms[s] = executable_test_symbol(link, def_names[s], (uint8_t)(sym_type | binding));
+                const uint8_t* bytes = cls == BUSTER_LINK_CLASS_TEXT ? call_ret : zero8;
+                const uint64_t size = cls == BUSTER_LINK_CLASS_TEXT ? sizeof(call_ret) : sizeof(zero8);
+                const String8 sec = { .pointer = (char*)set_names[s], .length = strlen(set_names[s]) };
+                if (link_class_is_zero_fill(cls))
+                {
+                    set_atoms[s] = def_syms[s] != 0 ? link_add_atom(link, cls, 4, size, 0, 0) : 0;
+                    built = set_atoms[s] != 0 && link_define_symbol(link, def_syms[s], set_atoms[s], 0, size) && link_set_atom_section(link, set_atoms[s], sec);
+                }
+                else
+                {
+                    set_atoms[s] = def_syms[s] != 0 ? executable_test_data(&test, cls, 4, size, bytes, def_syms[s]) : 0;
+                    built = set_atoms[s] != 0 && link_set_atom_section(link, set_atoms[s], sec);
+                }
+                if (built && !link_class_is_tls(cls))
+                {
+                    char start_text[32];
+                    char stop_text[32];
+                    snprintf(start_text, sizeof(start_text), "__start_%s", set_names[s]);
+                    snprintf(stop_text, sizeof(stop_text), "__stop_%s", set_names[s]);
+                    const NameId sn = link_add_name(link, (const uint8_t*)start_text, (uint32_t)strlen(start_text));
+                    const NameId en = link_add_name(link, (const uint8_t*)stop_text, (uint32_t)strlen(stop_text));
+                    start_syms[s] = sn != 0 ? link_add_symbol(link, sn, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_PROTECTED, BUSTER_LINK_SOURCE_LINKER) : 0;
+                    stop_syms[s] = en != 0 ? link_add_symbol(link, en, 0, 0, 0, BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_PROTECTED, BUSTER_LINK_SOURCE_LINKER) : 0;
+                    built = start_syms[s] != 0 && stop_syms[s] != 0;
+                }
+            }
+            // Fixups inside named runs (RELRO, RW, CODE) and from _start to a local symbol in nc_ro and nc_code.
+            const uint8_t start_bytes[] = {
+                0x48, 0x8d, 0x05, 0, 0, 0, 0, // lea def_ro(%rip), %rax
+                0xe8, 0, 0, 0, 0,             // call def_code
+                0xb8, 60, 0, 0, 0,            // mov $60, %eax
+                0x31, 0xff,                   // xor %edi, %edi
+                0x0f, 0x05,                   // syscall
+            };
+            const AtomId start_atom = built ? executable_test_data(&test, BUSTER_LINK_CLASS_TEXT, 4, sizeof(start_bytes), start_bytes, entry) : 0;
+            built = built && start_atom != 0;
+            if (built && !modes[m].with_plain)
+            {
+                // Empty .text parent: put _start inside nc_code_entry so .text itself is empty.
+                built = link_set_atom_section(link, start_atom, (String8){ .pointer = "nc_entry", .length = 8 }) &&
+                        link_set_atom_section(link, helper_atom, (String8){ .pointer = "nc_helper", .length = 9 });
+            }
+            if (built)
+            {
+                const bool f1 = link_add_fixup(link, start_atom, 3, BUSTER_LINK_FIXUP_PC32, def_syms[0], -4) != 0;
+                const bool f2 = link_add_fixup(link, start_atom, 8, BUSTER_LINK_FIXUP_CALL, def_syms[4], -4) != 0;
+                const bool f3 = link_add_fixup(link, set_atoms[4], 1, BUSTER_LINK_FIXUP_CALL, helper, -4) != 0;
+                const bool f4 = link_add_fixup(link, set_atoms[1], 0, BUSTER_LINK_FIXUP_ABS64, helper, 0) != 0;
+                const bool f5 = link_add_fixup(link, set_atoms[2], 0, BUSTER_LINK_FIXUP_ABS64, def_syms[0], 0) != 0;
+                built = f1 && f2 && f3 && f4 && f5;
+                if (built && modes[m].emit_relocs)
+                {
+                    link->fixups.elf_type = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint32_t, link->fixups.count);
+                    built = link->fixups.elf_type != 0;
+                    if (built)
+                    {
+                        memset(link->fixups.elf_type, 0, (uint64_t)link->fixups.count * sizeof(uint32_t));
+                        link->fixups.elf_type[1] = R_X86_64_PC32;
+                        link->fixups.elf_type[2] = R_X86_64_PLT32;
+                        link->fixups.elf_type[3] = R_X86_64_PLT32;
+                        link->fixups.elf_type[4] = R_X86_64_64;
+                        link->fixups.elf_type[5] = R_X86_64_64;
+                    }
+                }
+            }
+            built = built && link_check(link) == LINK_ERROR_NONE;
+            SymbolId* selected_ids = built ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, link->symbols.count) : 0;
+            uint32_t selected_count = 0;
+            SymbolId* export_ids = built && modes[m].shared ? BUSTER_ARENA_PUSH_ARRAY(scratch.arena, SymbolId, link->symbols.count) : 0;
+            uint32_t export_count = 0;
+            for (SymbolId sym = 1; built && selected_ids != 0 && sym < link->symbols.count; sym += 1)
+            {
+                if (link->symbols.name[sym] != 0)
+                {
+                    selected_ids[selected_count++] = sym;
+                    if (export_ids != 0 && (link->symbols.flags[sym] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_GLOBAL)
+                    {
+                        export_ids[export_count++] = sym;
+                    }
+                }
+            }
+            const ExecutableSymbols selected = { .ids = selected_ids, .count = selected_count };
+            const ExecutableDynamic dynamic = {
+                .shared = modes[m].shared,
+                .exports = export_ids,
+                .export_count = export_count,
+            };
+            ExecutableTestWrite write = {
+                .link = link,
+                .options = {
+                    .path = path,
+                    .entry = modes[m].shared ? 0 : entry,
+                    .dynamic = modes[m].dynamic ? &dynamic : 0,
+                    .symbols = &selected,
+                    .emit_relocs = modes[m].emit_relocs,
+                },
+            };
+            const bool written = built && selected_ids != 0 && lane_run(lanes, executable_test_lane_main, &write, 0) && write.succeeded;
+            const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
+            const uint64_t tag = m * 100 + lanes;
+            executable_test_expect(&tally, written && file.pointer != 0, "write named-classes output", tag);
+            if (l == 0)
+            {
+                first = file;
+            }
+            else
+            {
+                executable_test_expect(&tally, file.pointer != 0 && first.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0,
+                                       "named-classes output is byte-identical across lanes", tag);
+            }
+            const ExecutableTestImage image = written ? executable_test_image_of(file, modes[m].dynamic ? ET_DYN : ET_EXEC) : (ExecutableTestImage){ 0 };
+            executable_test_expect(&tally, written && executable_test_alloc_sections_ordered(&image, file),
+                                   "allocated sections and --emit-relocs tables are disjoint and ordered", tag);
+            if (written && image.valid)
+            {
+                const Elf64_Phdr* relro = executable_test_segment(&image, PT_GNU_RELRO);
+                const Elf64_Shdr* nc_relro = executable_test_section(&image, "nc_relro");
+                executable_test_expect(&tally, relro != 0 && nc_relro != 0 && nc_relro->sh_addr >= relro->p_vaddr &&
+                                                   nc_relro->sh_addr + nc_relro->sh_size <= relro->p_vaddr + relro->p_memsz,
+                                       "named RELRO section stays inside PT_GNU_RELRO", tag);
+                for (uint32_t s = 0; s < BUSTER_ARRAY_LENGTH(set_names); s += 1)
+                {
+                    const Elf64_Shdr* sec = executable_test_section(&image, set_names[s]);
+                    const uint16_t shndx = sec != 0 ? (uint16_t)(sec - image.section_headers) : 0;
+                    Elf64_Sym def_sym = { 0 };
+                    const bool def_ok = shndx != 0 && executable_test_find_sym(&image, file, ".symtab", def_names[s], &def_sym) && def_sym.st_shndx == shndx;
+                    executable_test_expect(&tally, def_ok, "defined symbol keeps its named section st_shndx in .symtab", tag * 10 + s);
+                    if (!link_class_is_tls(set_classes[s]))
+                    {
+                        char start_text[32];
+                        char stop_text[32];
+                        snprintf(start_text, sizeof(start_text), "__start_%s", set_names[s]);
+                        snprintf(stop_text, sizeof(stop_text), "__stop_%s", set_names[s]);
+                        Elf64_Sym start_sym = { 0 };
+                        Elf64_Sym stop_sym = { 0 };
+                        const bool bounds_ok = shndx != 0 &&
+                                               executable_test_find_sym(&image, file, ".symtab", start_text, &start_sym) && start_sym.st_shndx == shndx &&
+                                               start_sym.st_value == sec->sh_addr &&
+                                               executable_test_find_sym(&image, file, ".symtab", stop_text, &stop_sym) && stop_sym.st_shndx == shndx &&
+                                               stop_sym.st_value == sec->sh_addr + sec->sh_size;
+                        executable_test_expect(&tally, bounds_ok, "__start_/__stop_ keep their named section st_shndx in .symtab", tag * 10 + s);
+                        if (modes[m].shared)
+                        {
+                            Elf64_Sym d_start = { 0 };
+                            Elf64_Sym d_stop = { 0 };
+                            const bool dyn_ok = shndx != 0 &&
+                                                executable_test_find_sym(&image, file, ".dynsym", start_text, &d_start) && d_start.st_shndx == shndx &&
+                                                executable_test_find_sym(&image, file, ".dynsym", stop_text, &d_stop) && d_stop.st_shndx == shndx;
+                            executable_test_expect(&tally, dyn_ok, "__start_/__stop_ keep their named section st_shndx in .dynsym", tag * 10 + s);
+                        }
+                    }
+                }
+                if (modes[m].emit_relocs)
+                {
+                    static const char* const rela_pairs[][2] = {
+                        { ".relanc_relro", "nc_relro" },
+                        { ".relanc_rw", "nc_rw" },
+                        { ".relanc_code", "nc_code" },
+                    };
+                    for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(rela_pairs); r += 1)
+                    {
+                        const Elf64_Shdr* rela = executable_test_section(&image, rela_pairs[r][0]);
+                        const Elf64_Shdr* target = executable_test_section(&image, rela_pairs[r][1]);
+                        executable_test_expect(&tally, rela != 0 && target != 0 && rela->sh_type == SHT_RELA &&
+                                                           rela->sh_info == (uint32_t)(target - image.section_headers),
+                                               "per-run .rela<name> sh_info names its section", tag * 10 + r);
+                    }
+                }
+                if (!modes[m].dynamic && l == 0)
+                {
+                    executable_test_expect(&tally, executable_test_runs_fixture(directory, path.pointer, (const uint8_t*)"", 0),
+                                           "named-classes static executable runs", tag);
+                }
+            }
+            executable_test_link_end(&test);
+        }
+        arena_pop_to(scratch.arena, mark);
+    }
+    scratch_end(scratch);
+    if (!directory->keep)
+    {
+        unlink(path.pointer);
+    }
+    return executable_test_report(&tally);
+}
+
 // #1122: a thread-local atom and an ordinary one can't be one section's run in one output section, so a __start_/__stop_
 // bound of their name's is refused EXECUTABLE_ERROR_UNSUPPORTED with the bound symbol, not written wrong and not
 // mistaken for an allocation failure.
@@ -5283,6 +6222,115 @@ static bool executable_test_unnamed_refusal(void)
 // sanitizer build's executables leave tools/dev/write_benchmark.c out (docs/commands/build.md, "Develop"): their
 // stand-in exits with 1 having written nothing to standard output (its refusal goes to standard error), which passes,
 // as test-preprocessor takes benchmark-preprocessor's.
+// Failures of the kernel itself in executable_write_all. In front of each, errno has a number that isn't the call's: the error is the call's value (os.h),
+// so a caller that still read errno would go wrong here.
+#define BUSTER_EXECUTABLE_TEST_ERRNO ENOTTY
+#define BUSTER_EXECUTABLE_TEST_PIPE_BYTES 300000
+#define BUSTER_EXECUTABLE_TEST_FILE_LIMIT 10000
+// Linux's F_SETPIPE_SZ, which fcntl.h has only with _GNU_SOURCE.
+#define BUSTER_EXECUTABLE_TEST_SETPIPE_SZ 1031
+
+static volatile sig_atomic_t executable_test_alarms;
+
+static void executable_test_alarm(int number)
+{
+    BUSTER_UNUSED(number);
+    executable_test_alarms += 1;
+}
+
+static bool executable_test_system_failures(const ExecutableTestDirectory* directory, uint64_t seed)
+{
+    ExecutableTestTally tally = {
+        .check = "failures of the system",
+    };
+    Scratch scratch = scratch_begin(0);
+    uint8_t* bytes = arena_push(scratch.arena, BUSTER_EXECUTABLE_TEST_PIPE_BYTES, 64);
+    uint64_t state = seed;
+    for (uint32_t i = 0; bytes != 0 && i < BUSTER_EXECUTABLE_TEST_PIPE_BYTES; i += 1)
+    {
+        bytes[i] = (uint8_t)executable_test_random(&state);
+    }
+    const struct iovec pieces[] = {
+        { .iov_base = bytes, .iov_len = 100001 },
+        { .iov_base = bytes != 0 ? bytes + 100001 : 0, .iov_len = 1 },
+        { .iov_base = bytes != 0 ? bytes + 100002 : 0, .iov_len = BUSTER_EXECUTABLE_TEST_PIPE_BYTES - 100002 },
+    };
+
+    // A pipe with room for a page, whose reader takes its time, and a timer: most writes are cut short, and those that wait for room are interrupted.
+    int ends[2] = { -1, -1 };
+    const bool ready = bytes != 0 && pipe(ends) == 0 && fcntl(ends[1], BUSTER_EXECUTABLE_TEST_SETPIPE_SZ, 4096) == 4096;
+    executable_test_expect(&tally, ready, "a small pipe", 0);
+    fflush(0);
+    const pid_t reader = ready ? fork() : -1;
+    if (reader == 0)
+    {
+        close(ends[1]);
+        uint8_t block[1000];
+        uint64_t read_bytes = 0;
+        bool same = true;
+        for (ssize_t got = 1; got > 0;)
+        {
+            usleep(300);
+            got = read(ends[0], block, sizeof(block));
+            same = same && got >= 0 && read_bytes + (uint64_t)got <= BUSTER_EXECUTABLE_TEST_PIPE_BYTES && memcmp(block, bytes + read_bytes, (uint64_t)got) == 0;
+            read_bytes += got > 0 ? (uint64_t)got : 0;
+        }
+        _exit(same && read_bytes == BUSTER_EXECUTABLE_TEST_PIPE_BYTES ? 0 : 1);
+    }
+    if (reader > 0)
+    {
+        // Without SA_RESTART a write that has moved nothing yet returns with EINTR.
+        const struct sigaction action = { .sa_handler = executable_test_alarm };
+        struct sigaction previous;
+        const struct itimerval every = { .it_interval = { .tv_usec = 100 }, .it_value = { .tv_usec = 100 } };
+        executable_test_alarms = 0;
+        const bool timed = sigaction(SIGALRM, &action, &previous) == 0 && setitimer(ITIMER_REAL, &every, 0) == 0;
+        errno = BUSTER_EXECUTABLE_TEST_ERRNO;
+        const int error = executable_write_all(ends[1], pieces, BUSTER_ARRAY_LENGTH(pieces), 0, true);
+        const bool kept = errno == BUSTER_EXECUTABLE_TEST_ERRNO;
+        const uint64_t alarms = (uint64_t)executable_test_alarms;
+        const struct itimerval never = { 0 };
+        setitimer(ITIMER_REAL, &never, 0);
+        sigaction(SIGALRM, &previous, 0);
+        close(ends[1]);
+        int status = 0;
+        executable_test_expect(&tally, timed && alarms >= 10, "the timer interrupts", alarms);
+        executable_test_expect(&tally, error == 0, "writes that a signal interrupts go on", (uint64_t)error);
+        executable_test_expect(&tally, kept, "errno isn't touched", 0);
+        executable_test_expect(&tally, waitpid(reader, &status, 0) == reader && WIFEXITED(status) && WEXITSTATUS(status) == 0, "the reader gets all bytes in their order", (uint64_t)status);
+    }
+    if (ends[0] >= 0)
+    {
+        close(ends[0]);
+    }
+
+    // A file that may not grow past a limit: the write that reaches it is short, and the next one fails.
+    char path_bytes[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
+    const String8 path = executable_test_path(directory, "failures", path_bytes);
+    for (uint32_t count = 1; bytes != 0 && count <= BUSTER_ARRAY_LENGTH(pieces); count += 2)
+    {
+        unlink(path.pointer);
+        fflush(0);
+        const pid_t writer = fork();
+        if (writer == 0)
+        {
+            const struct rlimit limit = { .rlim_cur = BUSTER_EXECUTABLE_TEST_FILE_LIMIT, .rlim_max = BUSTER_EXECUTABLE_TEST_FILE_LIMIT };
+            const int file = open(path.pointer, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+            const bool limited = file >= 0 && signal(SIGXFSZ, SIG_IGN) != SIG_ERR && setrlimit(RLIMIT_FSIZE, &limit) == 0;
+            errno = BUSTER_EXECUTABLE_TEST_ERRNO;
+            const int error = limited ? executable_write_all(file, pieces, count, 0, false) : -1;
+            _exit(error == EFBIG && errno == BUSTER_EXECUTABLE_TEST_ERRNO ? 0 : 1);
+        }
+        int status = 0;
+        struct stat written;
+        executable_test_expect(&tally, writer > 0 && waitpid(writer, &status, 0) == writer && WIFEXITED(status) && WEXITSTATUS(status) == 0, "a write past the limit says so", count);
+        executable_test_expect(&tally, stat(path.pointer, &written) == 0 && written.st_size == BUSTER_EXECUTABLE_TEST_FILE_LIMIT, "what fits is written", count);
+    }
+    unlink(path.pointer);
+    scratch_end(scratch);
+    return executable_test_report(&tally);
+}
+
 static bool executable_test_benchmark_ramp(void)
 {
     static const char ramp[] = "Before the rows, the core ran for ";
@@ -5370,6 +6418,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_hash(seed) && passed;
         passed = executable_test_programs(&directory, seed, id_order, (uint32_t)functions) && passed;
         passed = executable_test_bound_sections(&directory) && passed;
+        passed = executable_test_named_classes(&directory) && passed;
         passed = executable_test_slots(&directory) && passed;
         passed = executable_test_bound_conflict(&directory) && passed;
         passed = executable_test_bound_priorities() && passed;
@@ -5384,6 +6433,7 @@ static int run_executable_tests(int argc, char** argv)
         passed = executable_test_blocks(&directory, seed) && passed;
         passed = executable_test_kernel(seed) && passed;
         passed = executable_test_symbols(&directory) && passed;
+        passed = executable_test_system_failures(&directory, seed) && passed;
         passed = executable_test_benchmark_ramp() && passed;
         result = passed ? 0 : 1;
         if (keep)

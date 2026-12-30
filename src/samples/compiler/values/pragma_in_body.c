@@ -221,6 +221,21 @@ int pb_dead(void)
     }
 }
 PAIR(AfterDead);
+int pb_value(int x)
+{
+    // Behind the last `;`, and as a statement expression's first token.
+    const int packed = ({
+#pragma pack(push, 1)
+        PAIR(A);
+#pragma pack(pop)
+        SIZE(A) + x;
+    });
+    const int plain = ({
+#pragma pack()
+        x * 2;
+    });
+    return packed * 10 + plain;
+}
 
 const int pb_after[13] = {
     SIZE(Start), SIZE(Opened), SIZE(Owned), SIZE(Shut), SIZE(AfterUnused), SIZE(AfterParameters), SIZE(AfterExpanded),

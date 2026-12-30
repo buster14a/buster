@@ -1,44 +1,13 @@
-/* Original RFC 8259 parser: flat token/subtree arrays, exact numeric source
- * slices and decoded UTF-8 strings. Duplicate keys and malformed Unicode fail.
- * Input-dependent nesting never consumes the C call stack.
- * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
- */
-typedef enum PerfJsonKind PerfJsonKind;
-enum PerfJsonKind
-{
-    PERF_JSON_NULL,
-    PERF_JSON_BOOLEAN,
-    PERF_JSON_NUMBER,
-    PERF_JSON_STRING,
-    PERF_JSON_ARRAY,
-    PERF_JSON_OBJECT
-};
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// The parser keeps its own stack, so nesting that the input chooses never uses the C stack.
 
-typedef struct PerfJsonNode PerfJsonNode;
-struct PerfJsonNode
-{
-    PerfJsonKind kind;
-    uint32_t next;
-    uint32_t children;
-    uint32_t text_offset;
-    uint32_t text_size;
-    uint32_t raw_offset;
-    uint32_t raw_size;
-    bool boolean;
-};
+#include "json.h"
+#include <stdlib.h>
+#include <string.h>
 
-typedef struct PerfJson PerfJson;
-struct PerfJson
-{
-    PerfBuffer source;
-    PerfBuffer strings;
-    PerfJsonNode *nodes;
-    size_t node_count;
-    size_t node_capacity;
-    size_t error_offset;
-};
-
-static PerfBytes perf_json_text(const PerfJson *json, uint32_t index)
+PerfBytes perf_json_text(const PerfJson *json, uint32_t index)
 {
     PerfBytes result = {0};
     if (index < json->node_count)
@@ -58,13 +27,13 @@ static PerfBytes perf_json_text(const PerfJson *json, uint32_t index)
     return result;
 }
 
-static bool perf_json_is(const PerfJson *json, uint32_t index, const char *text)
+bool perf_json_is(const PerfJson *json, uint32_t index, const char *text)
 {
     bool result = index < json->node_count && perf_bytes_equal(perf_json_text(json, index), perf_literal(text));
     return result;
 }
 
-static uint32_t perf_json_find_bytes(const PerfJson *json, uint32_t object, PerfBytes name)
+uint32_t perf_json_find_bytes(const PerfJson *json, uint32_t object, PerfBytes name)
 {
     uint32_t result = UINT32_MAX;
     if (object < json->node_count && json->nodes[object].kind == PERF_JSON_OBJECT)
@@ -82,13 +51,13 @@ static uint32_t perf_json_find_bytes(const PerfJson *json, uint32_t object, Perf
     return result;
 }
 
-static uint32_t perf_json_find(const PerfJson *json, uint32_t object, const char *name)
+uint32_t perf_json_find(const PerfJson *json, uint32_t object, const char *name)
 {
     uint32_t result = perf_json_find_bytes(json, object, perf_literal(name));
     return result;
 }
 
-static int perf_json_key_compare(const void *left, const void *right)
+int perf_json_key_compare(const void *left, const void *right)
 {
     const PerfBytes *a = left;
     const PerfBytes *b = right;
@@ -412,7 +381,7 @@ struct PerfJsonFrame
     unsigned int state;
 };
 
-static bool perf_json_parse(PerfJson *json, PerfBytes input)
+bool perf_json_parse(PerfJson *json, PerfBytes input)
 {
     bool result = perf_buffer_append(&json->source, input);
     PerfJsonFrame frames[BUSTER_PERF_DEPTH_LIMIT + 1] = {0};
@@ -531,7 +500,7 @@ static bool perf_json_parse(PerfJson *json, PerfBytes input)
     return result;
 }
 
-static void perf_json_free(PerfJson *json)
+void perf_json_free(PerfJson *json)
 {
     free(json->source.data);
     free(json->strings.data);
