@@ -957,14 +957,20 @@ only then:
 - **An old-style definition** has no prototype, but one behind it has to agree with its parameters (C17 6.7.6.3p15). So the
   function's signature keeps the words of all of them, and a binding with the number `BUSTER_WF_FUNC_NO_PARAMS_SIG` says that a
   definition's list was empty.
-- **A size that only an initializer gives** doesn't conflict with a block's: `extern int x[4];` in a block, then `int x[] = { 1, 2, 3 };`.
-  clang and gcc compare the block's declaration with the open one. `BUSTER_WF_LINK_LOG_COUNTED` marks such a name. A block
-  behind the initializer is taken, too, where both of them refuse it: a body that is read late can't tell on which side it is.
+- **A size that only an initializer gives** doesn't conflict with that of a block in front: `extern int x[4];` in a block, then
+  `int x[] = { 1, 2, 3 };`. clang and gcc compare the block's declaration with the open one. `BUSTER_WF_LINK_LOG_COUNTED` marks such a
+  name. The blocks in front have to agree with each other, and one behind the initializer with the file.
+- **On which side a late body stands:** it sees a definition behind it already. So such an array, if a body waits, and `int f() { ... }`
+  take a place in the text's order (`wf_note_place_cold`), and each queued or held-back body knows how many there were in front of it
+  (`places_known`). `wf_note_linked_cold` compares the two. The places are a list of their own, whose index by name is made
+  when somebody asks. For the optimizer the names have the meanings from each place.
 - **Looser than C17 for an empty list:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
   definition's list at the `f()`. So we do, too, by the rule for errors below. The `f()` can also stand in a block, which is
   read later. So `int f(int);` leaves a note, `BUSTER_WF_LINKED_EMPTY`, and `wf_check_linked_cold` refuses it at the unit's
-  end if no block had an `f()` and every function was read. A block's `int f(int);` in front of `int f() { ... }` is an
-  error that isn't found.
+  end if no block had an `f()` and every function was read.
+- **A block's `int f(int);` in front of `int f() { ... }`** is an error if that definition is the file's first declaration of `f`
+  (6.7.6.3p15). It comes at the unit's end. clang takes the block's prototype if another block has said `int f();` before it; gcc
+  and C17 don't.
 - **A parameter list is a scope** (6.2.1p4). `struct S { ... }`, a first `struct S *` and an enumerator in it end with it, as
   its parameters do, and the body of a definition goes on with them. They go into the undo logs of blocks, where
   `eng->undo_base` says which entries are the list's, and `wf_leave_list_cold` takes them back at the `)`. Those of a
