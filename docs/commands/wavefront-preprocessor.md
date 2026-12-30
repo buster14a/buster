@@ -429,9 +429,12 @@ the call. That one works step by step and is right in all of these cases.
   `__syscall3`): the plan's tokens are a text then, which is read again with these names as its macros (`wf_pp_plan_again`). An alias (`#define A G`, then
   `A(M)`) is called as the macro that it names. Where a parameter or a macro may supply the `(`, there is no plan, or it ends (`wf_pp_plan_may_open`).
   In an argument that is replaced, `wf_pp_expand_range_soa` asks this behind each macro (`wf_pp_call_may_go_on`): `F(G(1) T)` is a call if G leaves a
-  macro's name and T is `(1, 2)`.
+  macro's name and T is `(1, 2)`. `wf_pp_expand_xlist_soa_cold` asks it behind each row and each macro between the rows. A `(` with nothing but a vanished macro
+  between it and a name in the same text calls nothing (`BUSTER_WF_PP_APART`); a plan that has lost such a place (`BUSTER_WF_CF_BLANK`) is taken to have it at its
+  end and beside each empty argument.
 - **What is hidden:** a macro's own name in what it became has the flag `BUSTER_WF_PP_NO_EXPAND` in the plans of others (`wf_pp_plan_settle`). A name that
-  is read again may stand in what several macros became, so its plan must not have read one of the names that came before (`wf_pp_plan_meets_cold`). A `##`
+  is read again may stand in what several macros became, so its plan must not have read one of the names that came before (`wf_pp_plan_meets_cold`), nor may
+  the name be a word for one of them. A `##`
   that stays in the plan has the macros around it as a list (`BUSTER_WF_PP_PLAN_HIDES`), which follows its operands in the bytecode
   (`BUSTER_WF_BC_PASTE_HIDES`), and they stay hidden while the pasted name's macro is replaced. A plan that has read the name of the macro that uses it is
   made once more for that macro alone, without replacing the name (`wf_pp_plan_here_cold`). A call's hide set is the one that its name and its `)`
@@ -443,7 +446,7 @@ the call. That one works step by step and is right in all of these cases.
 - **An empty parameter** at the edge of a longer argument of `##` (`BUSTER_WF_PP_PARAM_EDGE`) ends the plan: the paste takes the token beside it.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
-- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
+- **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, `values/pp_called_results.c`, the end of `values/macro_nest.c`, the batches of `batch/paste`, which the
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 

@@ -3397,6 +3397,7 @@ typedef enum WfInitUse
 
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
 // walk that starts inside this one begins.
+#define BUSTER_WF_INIT_NOTHING_LEFT UINT32_MAX
 typedef struct WfInitWalk WfInitWalk;
 struct WfInitWalk
 {
@@ -3409,7 +3410,7 @@ struct WfInitWalk
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
     uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
-    uint32_t left_at; // the value for which an element without a size was opened last in an array without one (wf_init_elide_cold)
+    uint32_t left_at; // the value in this tile for which an element of an array without a size was opened last, or none (wf_init_elide_cold)
     uint8_t use; // WfInitUse
     bool fresh; // nothing has been read: the next value is the object's own
     bool open; // the object is a static array without a size, whose bytes are cleared when a value first reaches them
@@ -3820,6 +3821,18 @@ struct WfLexRun
 // The runs of text without a directive in them that the lexer's last call read (wf_pp_place_of).
 #define BUSTER_WF_MAX_LEX_RUNS 64u
 
+// Where the tile's tokens come from the unit's own file and not from a header: [from, to) for each stretch between two `#include`s. The last one
+// goes on over the headers behind it if there are more.
+#define BUSTER_WF_OWN_TEXTS 16u
+typedef struct WfOwnText WfOwnText;
+struct WfOwnText
+{
+    bool known; // or all of it counts as the unit's own
+    uint32_t count;
+    uint32_t from[BUSTER_WF_OWN_TEXTS];
+    uint32_t to[BUSTER_WF_OWN_TEXTS];
+};
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfMemoryMap WfMemoryMap;
 typedef struct WfEngine WfEngine;
@@ -4038,6 +4051,7 @@ struct WfEngine
     uint16_t raw_reloc_count;
     bool fail_untyped; // the failure is only that the typer has no type for something, which may be right (wf_fail_untyped_cold)
     bool fail_stays; // it is in a body or a prototype, which was read for an expression and isn't read again (wf_failure_take_back)
+    bool fail_limit; // it is no error in the unit, but something that the engine doesn't have (wf_fail_limit_cold)
     const char* fail_reason;
     WfTimings stats;
 
@@ -4812,6 +4826,7 @@ struct WfEngine
         uint8_t is_temp_slot;
         _Alignas(16) uint8_t c_bytes[BUSTER_WF_CONST_BYTES];
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
+    WfOwnText own_text;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -6388,6 +6403,7 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
     if (counts)
     {
         eng->failed = true;
+        eng->fail_limit = false;
         eng->fail_reason = reason;
 #if BUSTER_WF_OPT
         if (eng->b1_refused != NULL)
@@ -6398,6 +6414,15 @@ static void wf_fail_cold(WfEngine* eng, const char* reason)
         }
 #endif
     }
+}
+
+// Fails for what is right and isn't supported. In a structure's body that nothing uses it doesn't matter (wf_read_body_here_cold).
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_limit_cold(WfEngine* eng, const char* reason)
+{
+    const bool was_failed = eng->failed;
+    wf_fail_cold(eng, reason);
+    eng->fail_limit = eng->fail_limit || (eng->failed && !was_failed);
 }
 
 BUSTER_WF_COLD
@@ -6442,7 +6467,12 @@ static inline __attribute__((always_inline)) uint32_t wf_checked_size(WfEngine* 
 static inline __attribute__((always_inline)) uint32_t wf_array_dim(WfEngine* eng, int64_t dim)
 {
     uint32_t result = 0u;
-    if (dim > 0)
+    if (BUSTER_UNLIKELY(dim < 0))
+    {
+        // C17 6.7.6.2p1. GNU C has arrays of no elements.
+        wf_fail_cold(eng, "an array has a negative size");
+    }
+    else if (dim > 0)
     {
         if (BUSTER_UNLIKELY((uint64_t)dim >= BUSTER_WF_OBJ_LIMIT))
         {
@@ -6687,6 +6717,23 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
 static inline bool wf_ident_is_main(const WfEngine* eng, uint32_t id)
 {
     return eng->ident_str_len[id] == 4u && memcmp(wf_ident_ptr(eng, id), "main", 4u) == 0;
+}
+
+// Fails for the name ID, which nothing declares. If it is one of the implementation's (C17 7.1.3), the engine lacks something: `_Float16 x;` isn't
+// supported, and `Float x;` is wrong.
+BUSTER_WF_PRESERVE_COLD
+static void wf_fail_name_cold(WfEngine* eng, const char* reason, uint32_t id)
+{
+    const uint8_t* const name = wf_ident_ptr(eng, id);
+    const bool reserved = eng->ident_str_len[id] > 1u && name[0] == '_' && (name[1] == '_' || (name[1] >= 'A' && name[1] <= 'Z'));
+    if (reserved)
+    {
+        wf_fail_limit_cold(eng, reason);
+    }
+    else
+    {
+        wf_fail_cold(eng, reason);
+    }
 }
 
 // wf_fail_named_cold for identifier `id`, whose text has no terminator of its own.

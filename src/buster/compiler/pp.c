@@ -18759,20 +18759,28 @@ static inline __attribute__((always_inline)) void wf_pp_plan_add_dep(WfPpPlan* p
     }
 }
 
-// Whether the plan with the dependencies in `slot`, which is to be used where the plan is read again, has a macro that came before: such a one may be around
-// that place, and isn't replaced there then.
+// Whether `id` came before what is read again. Such a macro may be around the place that is read, and isn't replaced there then.
+BUSTER_WF_COLD
+static bool wf_pp_plan_came_before(const WfPpPlan* p, uint32_t id)
+{
+    const uint32_t before = p->before < p->dep_count ? p->before : p->dep_count;
+    bool came = false;
+    for (uint32_t k = 0u; k < before && !came; k += 1u)
+    {
+        came = p->deps[k] == id;
+    }
+    return came;
+}
+
+// Whether the plan with the dependencies in `slot`, which is to be used where the plan is read again, has a macro that came before.
 BUSTER_WF_COLD
 static __attribute__((noinline)) bool wf_pp_plan_meets_cold(const WfPpPlan* p, uint32_t slot)
 {
     const WfPlanDep* const deps = p->eng->pp_plan_deps + (slot >> 8);
-    const uint32_t before = p->before < p->dep_count ? p->before : p->dep_count;
     bool meets = false;
     for (uint32_t i = 0u; i < (slot & 0xffu) && !meets; i += 1u)
     {
-        for (uint32_t k = 0u; k < before && !meets; k += 1u)
-        {
-            meets = p->deps[k] == deps[i].id && wf_pp_id_is_macro_bit(p->eng, deps[i].id);
-        }
+        meets = wf_pp_id_is_macro_bit(p->eng, deps[i].id) && wf_pp_plan_came_before(p, deps[i].id);
     }
     return meets;
 }
@@ -19058,6 +19066,8 @@ static __attribute__((noinline)) void wf_pp_plan_settle(WfPpPlan* p, uint32_t fi
     const WfEngine* const eng = p->eng;
     const uint32_t n = slot != UINT32_MAX ? slot & 0xffu : 0u;
     const WfPlanDep* const deps = eng->pp_plan_deps + (n != 0u ? slot >> 8 : 0u);
+    bool calls = false; // a call that is complete in the argument, which is replaced before it gets there
+    bool hides = false; // and a name that isn't replaced there, or may not be
     for (uint32_t block = first; block < p->count; block += 64u)
     {
         const uint32_t left = p->count - block;
@@ -19072,15 +19082,15 @@ static __attribute__((noinline)) void wf_pp_plan_settle(WfPpPlan* p, uint32_t fi
                 {
                     other |= deps[i].id == name;
                 }
-                // A call that is complete in the argument is replaced before it gets there.
-                const bool call = argument && ((p->flags[at] & BUSTER_WF_PP_PLAN_MADE) != 0u ||
-                                                 (at + 1u < p->count && p->kind[at + 1u] == WF_TOK_LPAREN && (p->flags[at + 1u] & BUSTER_WF_PP_APART) == 0u));
-                p->ok &= !(call && (name == id || other) && (p->flags[at] & BUSTER_WF_PP_NO_EXPAND) == 0u);
+                calls |= argument && (p->flags[at] & BUSTER_WF_PP_NO_EXPAND) == 0u &&
+                         ((p->flags[at] & BUSTER_WF_PP_PLAN_MADE) != 0u || (at + 1u < p->count && p->kind[at + 1u] == WF_TOK_LPAREN));
+                hides |= (name == id || other) && (p->flags[at] & BUSTER_WF_PP_NO_EXPAND) == 0u;
                 p->flags[at] |= name == id ? BUSTER_WF_PP_NO_EXPAND : other ? BUSTER_WF_PP_PLAN_DOUBT : 0u;
                 p->painted |= name == id;
             }
         }
     }
+    p->ok = p->ok && !(calls && hides);
 }
 
 // Makes the plan of a macro in the text if it has none. False if it can't be used here.
@@ -19226,6 +19236,9 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
     const WfMacro* const mac = &eng->macros[mid];
     const uint32_t callee = mac->ident_id; // the rows can move while the arguments are read
     const bool has_own = mac->cached_own != 0u;
+    // Something in the callee's text left nothing. Where it was isn't known: a `(` that nothing stands in front of any more isn't taken for a call of a
+    // name before it then, and leaves no plan.
+    const bool blank = ((made != 0u ? made_flags : mac->cached_has_flt) & BUSTER_WF_CF_BLANK) != 0u;
     const uint32_t mode = mac->tok_count == 0u ? 4u : made != 0u ? 7u : mac->cached_mode;
     const WfPpTmpl* const tmpl = &eng->pp_tmpls[mode == 7u && p->ok ? (made != 0u ? made : mac->param_start) : 0u];
     const uint8_t flags = mode == 7u ? tmpl->flags : 0u;
@@ -19237,7 +19250,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
     const uint32_t result = p->count;
     if (p->ok && mac->tok_count != 0u)
     {
-        p->blank |= ((made != 0u ? made_flags : mac->cached_has_flt) & BUSTER_WF_CF_BLANK) != 0u;
+        p->blank |= blank;
         if (made != 0u)
         {
             p->painted |= (made_flags & BUSTER_WF_CF_BLUE_PAINT) != 0u;
@@ -19279,6 +19292,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                 from = t + 1u;
                 kept |= 1u << param;
                 const uint32_t first = p->count;
+                const bool apart = p->apart;
                 if (BUSTER_UNLIKELY((how & (BUSTER_WF_PP_PARAM_STR | BUSTER_WF_PP_PARAM_STR_EXP)) != 0u))
                 {
                     // Only a parameter is the same behind the replacement of its macros. Of an empty macro nothing is left, as in glibc's __ASMNAME.
@@ -19317,6 +19331,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                         wf_pp_plan_operand(p, first, how);
                     }
                     wf_pp_plan_placed(p, first, how);
+                    p->apart = (apart || blank) && p->count == first; // what vanished in an argument did so before it got here
                 }
                 else
                 {
@@ -19350,6 +19365,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
                         wf_pp_plan_operand(p, first, how);
                     }
                     wf_pp_plan_placed(p, first, how);
+                    p->apart = (apart || blank) && p->count == first; // what vanished in an argument did so before it got here
                 }
             }
         }
@@ -19360,6 +19376,7 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
             p->pastes = true;
             wf_pp_plan_paste(p, start);
         }
+        p->apart |= blank;
         // An argument that the callee drops after it has replaced the macros in it: their mistakes are to be reported.
         for (uint32_t left = reads & ~(seen | nothings); left != 0u && p->ok; left = _blsr_u32(left))
         {
@@ -19406,6 +19423,7 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         for (uint32_t k = 0u; BUSTER_UNLIKELY(open && mac != NULL && mac->mac_kind == WF_MAC_SINGLE) && k < 4u && !wf_pp_single_is_plain(eng, mac) && mac->single_kind != WF_TOK_MACRO_IDENT && mac->single_kind != WF_TOK_OTHER &&
                             mac->single_kind != WF_TOK_PP_EMPTY && mac->single_kind != WF_TOK_PP_PLACEMARKER; k += 1u)
         {
+            p->ok &= !(p->again && wf_pp_plan_came_before(p, mac->single_data)); // as in wf_pp_plan_meets_cold, for the one that is called itself
             wf_pp_plan_add_dep(p, mac->single_data);
             mid = wf_mid_of(eng, mac->single_data);
             mac = mid != 0u ? wf_pp_get_macro(eng, mid) : NULL;
@@ -19472,6 +19490,7 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
                 p->ok = !wf_pp_plan_add_deps(p, eng->macro_pdep[mid]) && p->ok;
                 wf_pp_plan_copy(p, text, mac->cached_need);
                 p->blank |= (mac->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
+                p->apart |= (mac->cached_has_flt & BUSTER_WF_CF_BLANK) != 0u;
                 wf_pp_plan_placed(p, first, flags);
                 if (BUSTER_UNLIKELY(mac->cached_own != 0u))
                 {
@@ -19978,6 +19997,7 @@ static __attribute__((noinline)) void wf_pp_compile_tmpl_cold(WfEngine* eng, uin
         {
             const uint32_t x = wf_mid_of(eng, eng->pp_tok_data[mac->tok_start]);
             stream = x != 0u && wf_pp_get_macro(eng, x)->mac_kind == WF_MAC_FUNC;
+            mac = &eng->macros[mid]; // x's text can have moved the rows
         }
         if (stream)
         {
@@ -21369,7 +21389,8 @@ static __attribute__((noinline)) bool wf_pp_exec_paste_bc_cold(
                 cl = rl;
                 cd = rd;
                 have_cur = true;
-                replaced = false;
+                // A name that the plan has from its own macro's text, `#define X X(1)`: beside an empty operand it stays as it is.
+                replaced = pkind != BUSTER_WF_BC_DYN && (eng->pp_tok_flags[(size_t)(bks - eng->pp_tok_kind) + (ppay & 0x3fffu)] & BUSTER_WF_PP_NO_EXPAND) != 0u;
             }
             else
             {
@@ -21888,13 +21909,7 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                     }
                 }
 
-                if (ok && BUSTER_UNLIKELY(on > on_row0 && next_i < end_i && src_k[next_i] == WF_TOK_LPAREN))
-                {
-                    if (wf_pp_tok_is_active_func(eng, out_k[on - 1u], out_d[on - 1u]))
-                    {
-                        ok = false;
-                    }
-                }
+                ok = ok && !(on > on_row0 && wf_pp_call_may_go_on(eng, out_k[on - 1u], out_d[on - 1u], src_k, src_d, next_i, end_i, true));
                 i = next_i;
                 continue;
             }
@@ -21908,9 +21923,10 @@ static __attribute__((noinline)) bool wf_pp_expand_xlist_soa_cold(
                     const uint32_t rmid = wf_mid_of(eng, rid);
                     if (rmid != 0u)
                     {
+                        const uint32_t on0 = on;
                         const uint32_t next_i = wf_pp_exec_mac_soa_to(ctx, rmid, src_k, src_d, i, end_i, true,
                                                                       out_k, out_d, &on, out_cap);
-                        if (next_i == UINT32_MAX)
+                        if (next_i == UINT32_MAX || (on > on0 && wf_pp_call_may_go_on(eng, out_k[on - 1u], out_d[on - 1u], src_k, src_d, next_i, end_i, true)))
                         {
                             ok = false;
                             break;
@@ -21954,6 +21970,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
     uint32_t* out_next_i, bool* out_need_defer)
 {
     WfEngine* const eng = ctx->eng;
+    const uint32_t own = mac->ident_id; // the row can move when the argument's macros are read
+    const uint32_t body = mac->tok_start;
+    const uint32_t bn = mac->tok_count;
     bool ret = false;
     uint32_t arg_s[16];
     uint32_t arg_e[16];
@@ -22014,7 +22033,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
                     {
                         ak0 = wf_pp_base_kind_for_eng(eng, ad0);
                     }
-                    have_single = true;
+                    // A call in the argument's macro can have left the called macro's own name, which isn't replaced again. Where that macro is a word for
+                    // another one there is no call.
+                    have_single = !wf_pp_tok_is_active_func(eng, ak0, ad0) || eng->macros[wf_mid_of(eng, rd)].mac_kind == WF_MAC_SINGLE;
                 }
                 ctx->scr_depth = saved_depth;
             }
@@ -22025,10 +22046,9 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
             uint8_t* const pk_buf = wf_soa_buffers(ctx);
             uint32_t* const pd_buf = (uint32_t*)(pk_buf + 16384u);
             ctx->scr_depth += 1u;
-            const uint32_t bn = mac->tok_count;
-            const uint8_t* const bks = eng->pp_tok_kind + mac->tok_start;
-            const uint8_t* const bfls = eng->pp_tok_flags + mac->tok_start;
-            const uint32_t* const bds = eng->pp_tok_data + mac->tok_start;
+            const uint8_t* const bks = eng->pp_tok_kind + body;
+            const uint8_t* const bfls = eng->pp_tok_flags + body;
+            const uint32_t* const bds = eng->pp_tok_data + body;
             const __m512i vpar = _mm512_set1_epi8((char)WF_TOK_PP_PARAM);
             const __m512i vstr = _mm512_set1_epi8((char)BUSTER_WF_PP_PARAM_STR);
             const __m512i vak = _mm512_set1_epi8((char)ak0);
@@ -22072,8 +22092,8 @@ static __attribute__((noinline)) bool wf_pp_exec_xlist1_cold(
                 const uint32_t on0 = *io_out_n;
                 uint32_t on = on0;
                 const uint64_t prev_bloom = ctx->active_bloom;
-                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (mac->ident_id & 63u));
+                ctx->active_ids[ctx->active_cnt++] = own;
+                ctx->active_bloom = prev_bloom | (UINT64_C(1) << (own & 63u));
                 bool xok = wf_pp_expand_xlist_soa_cold(ctx, pk_buf, pd_buf, 0u, bn, out_k, out_d, &on, out_cap);
                 ctx->active_cnt -= 1u;
                 ctx->active_bloom = prev_bloom;
@@ -22214,8 +22234,9 @@ static __attribute__((noinline)) bool wf_pp_plan_run_calls(WfSoaCtx* ctx, uint8_
         ctx->scr_depth += 1u;
         wf_soa_copy_warm(kinds, datas, out_k + from, out_d + from, count);
         uint32_t on = from;
+        // A call that left nothing can bring a name in front of a `(` that belongs to it, if the plan has them from different macros.
         ok = wf_pp_expand_range_soa(ctx, kinds, datas, 0u, count, false, out_k, out_d, &on, out_cap) &&
-             (out_k == ctx->p2->out_k || !wf_pp_toks_have_call(ctx->eng, out_k + from, out_d + from, on - from));
+             !wf_pp_toks_have_call(ctx->eng, out_k + from, out_d + from, on - from);
         *io_on = on;
         ctx->scr_depth -= 1u;
     }
@@ -22670,7 +22691,8 @@ static __attribute__((noinline)) uint32_t wf_pp_resolve_single_func_alias_cold(W
     {
         const uint32_t tid = mac->single_data;
         const uint32_t tmid = wf_mid_of(eng, tid);
-        if (tmid != 0u && tid != mac->ident_id && !wf_pp_is_active_id(ctx, tid))
+        const uint32_t own = mac->ident_id; // the row can move when tmid's text is read
+        if (tmid != 0u && tid != own && !wf_pp_is_active_id(ctx, tid))
         {
             const WfMacro* const tmac = wf_pp_get_macro(eng, tmid);
             if (tmac->mac_kind == WF_MAC_FUNC)
@@ -22679,8 +22701,8 @@ static __attribute__((noinline)) uint32_t wf_pp_resolve_single_func_alias_cold(W
                 {
                     wf_hdr_rec_use_macro_cold(eng, tmid);
                 }
-                ctx->active_ids[ctx->active_cnt++] = mac->ident_id;
-                ctx->active_bloom |= (UINT64_C(1) << (mac->ident_id & 63u));
+                ctx->active_ids[ctx->active_cnt++] = own;
+                ctx->active_bloom |= (UINT64_C(1) << (own & 63u));
                 tmid_out = tmid;
             }
         }
@@ -22756,7 +22778,7 @@ static uint32_t wf_pp_exec_mac_soa(
         }
         else if (in_i + 1u < src_end && src_k[in_i + 1u] == WF_TOK_LPAREN)
         {
-            const uint32_t tmid = wf_pp_resolve_single_func_alias_cold(ctx, mac);
+            const uint32_t tmid = wf_pp_resolve_single_func_alias_cold(ctx, &eng->macros[mid]);
             if (tmid != 0u)
             {
                 mid = tmid;

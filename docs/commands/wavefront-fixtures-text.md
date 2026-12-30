@@ -52,6 +52,8 @@ Part of [the wavefront guide](wavefront.md).
   first time and again.
 - `pp_replaced.c`: the name at the end of a pasted argument that came out of its own macro, which nothing replaces again, and `__LINE__` through an
   argument's macro in front of an `#if` that asks for its own line first.
+- `pp_called_results.c`: which names are replaced where a macro's result is called: a callee's own name behind a `##`, a `(` that another macro leaves, what left nothing in between, and empty
+  arguments.
 - `pp_read_again.c`: macros whose text becomes one that calls another macro: the name comes from an argument, from the number of the arguments or from a `##`, and may be hidden there;
   and long object-like macros in a macro's text.
 - `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,

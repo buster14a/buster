@@ -513,17 +513,29 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_room(const WfEngine*
     return protos < lists ? protos : lists;
 }
 
+// The answer of wf_fs_param_tokens for np tokens with a string, a brace or a bracket among them.
+BUSTER_WF_PRESERVE_FE_COLD
+static uint32_t wf_fs_odd_param_tokens_cold(const WfEngine* eng, const uint8_t* kinds, uint32_t ps, uint32_t np)
+{
+    const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
+    const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
+    return _bzhi_u32(odd, np) != 0u || wf_list_is_read_here_cold(eng, ps, np) ? 64u : np;
+}
+
 // The number of a function's parameter tokens from ps on, up to its `)`. 32 or more if there are too many to keep, or a
-// string or a brace among them, which wf_materialize_fn_proto_cold cannot read.
-static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfTile* tile, const uint8_t* kinds, uint32_t ps)
+// string or a brace among them, which wf_materialize_fn_proto_cold cannot read, or an array for
+// which the list is read where it stands (#6494).
+static inline __attribute__((always_inline)) uint32_t wf_fs_param_tokens(const WfEngine* eng, const WfTile* tile, const uint8_t* kinds, uint32_t ps)
 {
     const __m256i params = _mm256_loadu_si256((const __m256i*)(const void*)(kinds + ps));
     const __m256i depths = _mm256_loadu_si256((const __m256i*)(const void*)(tile->paren_depth + ps));
     const __mmask32 close = _mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8(WF_TOK_RPAREN));
     const uint32_t np = (uint32_t)_tzcnt_u32((uint32_t)_mm256_mask_cmpeq_epi8_mask(close, depths, _mm256_setzero_si256()));
     const uint32_t odd = (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACE)) |
-                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR));
-    return _bzhi_u32(odd, np) == 0u ? np : 64u;
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_STR)) |
+                         (uint32_t)_mm256_cmpeq_epi8_mask(params, _mm256_set1_epi8((char)WF_TOK_LBRACKET));
+    return BUSTER_LIKELY(_bzhi_u32(odd, np) == 0u) ? np : wf_fs_odd_param_tokens_cold(eng, kinds, ps, np);
 }
 
 // Binds id, whose phrase f ends at q, to an `extern` object of f's type or an array of it. Returns the token after the
@@ -544,7 +556,7 @@ static uint32_t wf_fs_extern_object(WfEngine* eng, const WfPhraseMemo* f, uint32
         {
             uint32_t after = 0u;
             const int64_t n = sized ? wf_eval_const_expr_cold(eng, q + 1u, count, &after) : 0;
-            const uint32_t dim = n > 0 ? wf_array_dim(eng, n) : 0u;
+            const uint32_t dim = wf_array_dim(eng, n);
             type = wf_type_array_of(eng, type, sized ? wf_count_of_dim(dim) : 0u);
         }
         wf_check_declarator(eng, q - 1u, end, count, wf_type_make(f->ty, f->code), WF_DECL_MODE_FILE, id, type);
@@ -755,7 +767,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
         else if (is_new && f->use == WF_PHRASE_FUNCTION && ((around ^ f->around) & f->around_mask) == 0u)
         {
             const uint32_t ps = q + f->params_at;
-            const uint32_t np = wf_fs_param_tokens(tile, kinds, ps);
+            const uint32_t np = wf_fs_param_tokens(eng, tile, kinds, ps);
             const uint32_t tail = ps + np + 1u;
             const uint64_t local = BUSTER_WF_FUNC_STATIC_BIT | BUSTER_WF_FUNC_INLINE_BIT;
             if (np < 32u && tail < count && wf_fs_room(eng) != 0u)
@@ -861,7 +873,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                 {
                     const uint32_t id = datas[p + plen];
                     const uint32_t ps = p + plen + 2u;
-                    const uint32_t np = wf_fs_param_tokens(tile, kinds, ps);
+                    const uint32_t np = wf_fs_param_tokens(eng, tile, kinds, ps);
                     const uint32_t tail = ps + np + 1u;
                     if (BUSTER_LIKELY(id != 0u && eng->binds[id] == 0u && eng->ident_ty_extra[id] == 0u && np < 32u &&
                                       kinds[tail] == WF_TOK_LBRACE && room != 0u && eng->inl_def_count < eng->inl_def_cap))
@@ -916,7 +928,7 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
-    const uint32_t len = wf_fs_param_tokens(tile, kinds, ps);
+    const uint32_t len = wf_fs_param_tokens(eng, tile, kinds, ps);
     const uint32_t body = ps + len + 1u;
     const WfBind before = eng->binds[id];
     const bool known = wf_bind_sym_kind(before) == WF_SYM_FUNC;
@@ -1012,7 +1024,7 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
 
 // Keeps the body of a struct or union from its `{` at open to its `}` at close, to be read when something asks for a member or the size, as
 // wf_parse_struct_spec_cold does. Returns the first kept token's place, or UINT32_MAX for a body that has to be read where it stands: one that
-// declares a tag, an enumerator or a pragma, or one that there is no room for.
+// declares a tag, an enumerator or a pragma, one that asks for a type, which a later declaration can complete (#6490), or one that there is no room for.
 static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngine* eng, uint32_t open, uint32_t close)
 {
     const uint8_t* const kinds = eng->tile->kind + open + 1u;
@@ -1038,7 +1050,9 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngin
             odd |= in & (opening | (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_ENUM)) |
                          (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK)) |
                          (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_STR)) |
-                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX)));
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_COMPLEX)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_GENERIC)) |
+                         (uint64_t)_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_KW_TYPEOF)));
             if (!in_tile)
             {
                 // They stay unless the body is odd: nothing counts them before that is known.
@@ -1062,7 +1076,8 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_keep_members(WfEngin
 }
 
 // Declares the struct or union at p, if that is `struct T;`, `struct T { ... };`, `typedef struct T N;` or `typedef struct T { ... } N;` with or
-// without the tag, for a tag without members so far and a new name. Returns the token behind it, or 0 with nothing done.
+// without the tag, for a tag without members so far and a new name. Returns the token behind it, or 0 with nothing done, as for a body in the unit's
+// own file, which is read where it stands (#6494).
 BUSTER_WF_WARM_FE
 static uint32_t wf_fs_record(WfEngine* eng, uint32_t p, uint32_t count)
 {
@@ -1087,7 +1102,7 @@ static uint32_t wf_fs_record(WfEngine* eng, uint32_t p, uint32_t count)
     uint32_t next = 0u;
     if (BUSTER_LIKELY(end < count && kinds[end] == WF_TOK_SEMI && (name != 0u) == is_typedef && eng->binds[name] == 0u && eng->ident_ty_extra[name] == 0u &&
                       (tagged || (has_body && is_typedef)) && (value == 0u) == (known == 0u) &&
-                      !(has_body && known != 0u && (eng->structs[known].complete != 0u || wf_si_is_lazy(&eng->structs[known])))))
+                      !(has_body && ((known != 0u && (eng->structs[known].complete != 0u || wf_si_is_lazy(&eng->structs[known]))) || wf_is_own_text_cold(eng, at)))))
     {
         const uint32_t kept = has_body ? wf_fs_keep_members(eng, at, close) : 0u;
         if (BUSTER_LIKELY(kept != UINT32_MAX))
@@ -1180,7 +1195,7 @@ static uint32_t wf_fs_phrase_run(WfEngine* eng, uint32_t p, uint32_t limit, uint
                     {
                         // A function's parameters and the lists behind them.
                         const uint32_t ps = at + f->params_at;
-                        const uint32_t close = wf_fs_param_tokens(tile, kinds, ps);
+                        const uint32_t close = wf_fs_param_tokens(eng, tile, kinds, ps);
                         const uint32_t tail = ps + close + 1u;
                         const uint32_t tail_len = end - tail;
                         // `noreturn` in a list behind it goes the longer way, too.

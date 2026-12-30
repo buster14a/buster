@@ -3437,7 +3437,7 @@ static uint32_t wf_req_align_check_cold(WfEngine* eng, int64_t av)
     uint32_t result = 0u;
     if (av > 4096)
     {
-        wf_fail_cold(eng, "requested alignment above 4096 is not supported");
+        wf_fail_limit_cold(eng, "requested alignment above 4096 is not supported");
     }
     else if (av != 0)
     {
@@ -4082,7 +4082,9 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
              kind == WF_ATTR_PRESERVE_NONE || kind == WF_ATTR_EXT_VECTOR_TYPE ||
              kind == WF_ATTR_ADDRESS_SPACE)
     {
+        const bool was_failed = eng->failed;
         wf_attr_refuse_cold(eng, name, len, " attribute is not supported");
+        eng->fail_limit = eng->fail_limit || (eng->failed && !was_failed);
     }
 }
 
@@ -8999,7 +9001,6 @@ static WfVal wf_emit_call_full_cold(
         };
         const uint8_t* const kinds = tile->kind;
         const uint32_t* const datas = tile->data;
-        const WfBind* const binds = eng->binds;
         const bool known_nonvar_gp = (sig == NULL && !is_indirect && wf_bind_sym_kind(fb) == WF_SYM_FUNC);
         uint32_t n_gp = use_sret ? 1u : 0u;
         uint32_t n_fp = 0u;
@@ -9040,7 +9041,7 @@ static WfVal wf_emit_call_full_cold(
             {
                 if (k0 == WF_TOK_IDENT)
                 {
-                    const WfVal lv = binds[datas[as]];
+                    const WfVal lv = eng->binds[datas[as]]; // read here: a conversion before can have made a new name, which moves the table
                     if (wf_bind_is_fast(lv))
                     {
                         const uint32_t raw_ty = wf_val_type(lv);
