@@ -831,6 +831,24 @@ static int run_configure(const char* reports)
     return result;
 }
 
+static int run_audit(const char* reports);
+
+// The audit's answer without its words, which hold `::error::` lines: 0 for no report, and 1 for any.
+static int audit_quietly(const char* reports)
+{
+    (void)fflush(stdout);
+    int raw = 0;
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int nothing = open("/dev/null", O_WRONLY);
+        const int status = nothing >= 0 && dup2(nothing, STDOUT_FILENO) >= 0 ? run_audit(reports) : 2;
+        (void)fflush(stdout);
+        _exit(status);
+    }
+    return child > 0 && waitpid(child, &raw, 0) == child ? status_code(raw) : 2;
+}
+
 static int run_probe(const char* directory)
 {
     int result = 1;
@@ -909,6 +927,11 @@ static int run_probe(const char* directory)
             {
                 result = clean_status;
             }
+            else if (audit_quietly(clean) != 0)
+            {
+                puts("::error::the report audit refuses a program that has no fault");
+                result = 1;
+            }
             else
             {
                 const char* sanitizer = getenv("BUSTER_SANITIZER");
@@ -979,10 +1002,14 @@ static int run_probe(const char* directory)
                         char reports[PATH_MAX];
                         format_text(reports, sizeof(reports), "%s/%s", directory, names[i]);
                         all_ok = sanitizer_options(reports) == 0;
+                        // What the program itself prints is no report, and the audit would refuse it as one.
+                        char output[PATH_MAX];
+                        format_text(output, sizeof(output), "%s/output-%s", directory, names[i]);
+                        all_ok = all_ok && make_directories(output);
                         char stdout_path[PATH_MAX];
                         char stderr_path[PATH_MAX];
-                        format_text(stdout_path, sizeof(stdout_path), "%s/stdout", reports);
-                        format_text(stderr_path, sizeof(stderr_path), "%s/stderr", reports);
+                        format_text(stdout_path, sizeof(stdout_path), "%s/stdout", output);
+                        format_text(stderr_path, sizeof(stderr_path), "%s/stderr", output);
                         int stdout_fd = open(stdout_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
                         int stderr_fd = open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
                         int probe_status = 1;
@@ -1023,15 +1050,21 @@ static int run_probe(const char* directory)
                             printf("::error::%s probe: expected exit %s and %s; got exit %d\n",
                                    names[i], expected[i], diagnostics[i], probe_status);
                             print_directory_files(reports);
+                            print_directory_files(output);
                             all_ok = false;
                         }
                         else if (!directory_contains_text(reports, "src/samples/tools/ci/sanitizers/probe.c:"))
                         {
                             all_ok = false;
                         }
+                        else if (audit_quietly(reports) != 1)
+                        {
+                            printf("::error::the report audit doesn't refuse the report of %s\n", names[i]);
+                            all_ok = false;
+                        }
                         else
                         {
-                            printf("Detected %s (exit %s, symbolized report)\n", names[i], expected[i]);
+                            printf("Detected %s (exit %s, symbolized report, which the audit refuses)\n", names[i], expected[i]);
                         }
                     }
                     result = all_ok ? 0 : 1;

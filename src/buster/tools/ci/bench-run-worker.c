@@ -24,7 +24,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-#include "../dev/performance/core.c"
+#include "../../string.c"
+#include "../../sha256.c"
+#include "../../file.c"
+#include "../../os_calls.c"
 
 // The Zen 5 version's flags, cmake/BusterSettings.cmake's for BUSTER_HOST_ARCH=znver5 (#5827);
 // src/buster/tools/ci/changes.c's self-test keeps them in step.

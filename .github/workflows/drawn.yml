@@ -45,6 +45,9 @@ permissions:
   contents: read
 
 env:
+  # A fetch of git's that stalls ends after 10 s, and actions/checkout fetches again (docs/ci.md, "Stalled checkouts").
+  GIT_HTTP_LOW_SPEED_LIMIT: '200000'
+  GIT_HTTP_LOW_SPEED_TIME: '10'
   BUSTER_DRAW_ROW: ${{ inputs.row }}
   BUSTER_DRAW_CONFIGURATIONS: ${{ inputs.configurations }}
 
@@ -95,7 +98,7 @@ jobs:
       - name: Probe this runner's CPU for the explicit vector target
         id: probe
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+          cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
           "$RUNNER_TEMP/vector-draw-bin" probe "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATE"
 
       # The verdict's artifact, which the draw's collector counts: an artifact's name is no claim, so the candidates
@@ -504,15 +507,15 @@ jobs:
           "$RUNNER_TEMP/wf_gates" "${gates[@]}" --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
-      # Not on a pull request: it builds the 24 AVX2 programs again, about two minutes of the item that ended last.
+      # Not on a pull request. It builds only the AVX2 programs that it uses: the three drivers, with every check of their build. The
+      # hosts job's v3-1 to v3-4 and v3-6 build and test all the others for the same candidate, but for wf_equiv, which m1 has (#6507).
       - name: Compare Zen 5 and AVX2 objects, messages and C++ output
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'wavefront' && env.BUSTER_VECTOR_ITEM == 'w1' && github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only build --arch v3 --linker clang --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only build,versions --arch v3 --linker clang --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+            --parent-cc /dev/shm/wf_gates/buster-cc --parent-opt /dev/shm/wf_gates/buster-opt \
             --tmp /dev/shm/wf_gates_v3 --keep-tmp --require-qemu 2>&1 | tee "$RUNNER_TEMP/wf_gates_v3.log"
-          clang -std=c17 -O2 -Wall -Wextra -Werror src/tests/compiler/host_diff.c -o "$RUNNER_TEMP/wf_host_diff"
-          "$RUNNER_TEMP/wf_host_diff" --zen5-dir /dev/shm/wf_gates --v3-dir /dev/shm/wf_gates_v3 --inputs "$RUNNER_TEMP/wavefront-inputs" --repo .
           rm -rf /dev/shm/wf_gates /dev/shm/wf_gates_v3
 
       # The sanitizer items (#5467), m1 and t1, on the runs that run the sanitizer rows: each runs its one gate under the
@@ -532,13 +535,15 @@ jobs:
           "$RUNNER_TEMP/sanitizers" configure "$RUNNER_TEMP/sanitizer-reports"
           "$RUNNER_TEMP/sanitizers" probe "$RUNNER_TEMP/sanitizer-probes"
 
-      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the preamble pool's fixtures. The
-      # equiv gate (#6249), the drivers' machine code against clang's, runs here because this item ends first of its row.
+      # MemorySanitizer, with origins: the san gate's sweep (--test and every corpus) and the batch fixtures. The
+      # equiv gate (#6249), the drivers' machine code against clang's, runs here because this item ends first of its row. With
+      # --other-arch it also builds the AVX2 version's two drivers, which have to write each object that is judged, byte for byte. So
+      # the verdicts are about both versions, and no AVX2 item runs equiv (#6507).
       - name: Run the wavefront gates under MemorySanitizer
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'memory'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only msan,equiv --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only msan,equiv --arch vector --other-arch v3 --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       # ThreadSanitizer on the two-thread pipeline (--wf-pipe, #5066): SQLite at four tile sizes, Lua's units and RAD's
@@ -547,12 +552,13 @@ jobs:
       # the gen gate (#5638), wf_gen's fixed cases against clang and gcc: a fix of a listed failure removes its lines from
       # src/samples/compiler/gen/known.tsv in the same pull request, or the candidate fails here. And so does the number
       # gate (#6274): the integer code for floating constants against the processor and the C library, and the corpora's
-      # objects with every constant computed by it.
+      # objects with every constant computed by it. And so does the kernels gate (#6249, #6270), which was a part of m1's equiv: the
+      # checker's own test, the vector kernels and the vector layer.
       - name: Run the wavefront gates under ThreadSanitizer on the two-thread pipeline
         if: env.BUSTER_SHARD != '' && inputs.row == 'wavefront' && env.BUSTER_DRAW_CONFIGURATION == 'thread'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/wf_gates" --only tsan,csmith,number,gen --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+          "$RUNNER_TEMP/wf_gates" --only tsan,csmith,number,gen,kernels --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
             --tmp /dev/shm/wf_gates 2>&1 | tee "$RUNNER_TEMP/wf_gates.log"
 
       - name: Reject every unexpected sanitizer diagnostic of the wavefront gates
@@ -651,7 +657,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
             "$RUNNER_TEMP/vector-draw-bin" assign "$BUSTER_DRAW_LEVEL" "$BUSTER_DRAW_CANDIDATES" "$BUSTER_DRAW_NEXT"
             cat "$RUNNER_TEMP/vector-assignment"
 
@@ -837,7 +843,7 @@ jobs:
         uses: ./.vector-draw-script/.github/actions/vector-runtime
         with:
           script: |
-            cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
+            cc -std=c17 -O0 -Wall -Wextra -Werror -fno-strict-aliasing .vector-draw-script/src/buster/tools/ci/vector-draw.c -o "$RUNNER_TEMP/vector-draw-bin"
             "$RUNNER_TEMP/vector-draw-bin" settle
 
       # Every attempt's: a rerun of the failed jobs keeps its earlier attempt's assignments.
@@ -851,6 +857,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing "$GITHUB_WORKSPACE/.vector-draw-script/src/buster/tools/ci/vector-draw.c" -o "$RUNNER_TEMP/vector-draw-bin"
           rm -rf -- "$GITHUB_WORKSPACE/.vector-draw-script"
           "$RUNNER_TEMP/vector-draw-bin" verdict "$RUNNER_TEMP/vector-records"

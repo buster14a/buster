@@ -10,5 +10,4 @@
 #
 # wf_tokfuzz replays every SPEC listed here; if a fix resolves or changes a row, the run fails so
 # the entry is removed or updated.
-6325:musl/mq_notify:0	case	message-diff	refuses:error: no member named '*'	refuses:error: no member named '*'	#6731	non-identifier after '.' reads unrelated identifier slot
-6325:values/x86_builtins:0	case	message-diff	refuses:error: unexpected 'x' after 'l'	refuses:error: unexpected 'n' after 'U32'	#6089	two-error mutant: cc reports earlier body before opt's file-scope pass
+6325:values/x86_builtins:0	case	message-diff	refuses:error: unexpected 'x' after 'l'	refuses:error: 'U32' is declared again as another kind of symbol	#6089	two-error mutant: cc reports earlier body before opt's file-scope pass

@@ -123,11 +123,15 @@ static inline __attribute__((always_inline)) int oa_before_always(void)
 {
     return (int)_Alignof(oa_late);
 }
+static inline __attribute__((always_inline)) int oa_before_nested(void)
+{
+    return oa_before_always() * 3 + (int)_Alignof(oa_late);
+}
 extern int oa_late ALIGNED(32);
 int oa_after(void)
 {
     char oa_x = 0;
-    return oa_before_always() * 100 + (int)_Alignof(oa_late) + (int)_Alignof(oa_x) - 1;
+    return oa_before_nested() * 10000 + oa_before_always() * 100 + (int)_Alignof(oa_late) + (int)_Alignof(oa_x) - 1;
 }
 static inline __attribute__((always_inline)) int oa_after_always(void)
 {

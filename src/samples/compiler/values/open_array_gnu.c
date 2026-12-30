@@ -27,6 +27,18 @@ OgFlex* og_open[] = { &(OgFlex){ 2, { &(int){ 11 }, &(int){ 12 } } }, &(OgFlex){
 _Thread_local OgFlex* og_tls[] = { &(OgFlex){ 3, { &(int){ 31 }, &(int){ 32 }, &(int){ 33 } } }, &(OgFlex){ 1, { &(int){ 34 } } } };
 int og_after = 9;
 
+// A string for a flexible array member inside a union, whose other member has room for it (gcc.c-torture's pr28865).
+typedef struct OgText
+{
+    char n;
+    char text[];
+} OgText;
+union
+{
+    OgText head;
+    char room[sizeof(OgText) + 12];
+} og_union = { { 5, "eleven more" } };
+
 static void og_print(const OgFlex* f)
 {
     for (int i = 0; i < f->n; i += 1)
@@ -46,5 +58,6 @@ int main(void)
     og_print(og_tls[0]);
     og_print(og_tls[1]);
     printf("%d %d\n", og_outer->n, og_after);
+    printf("%d %s %zu\n", og_union.head.n, og_union.head.text, sizeof(og_union));
     return 0;
 }

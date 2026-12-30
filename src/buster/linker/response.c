@@ -121,9 +121,9 @@ static bool main_response_word(MainResponseFrame* frame, char** word)
 static MainResponseText* main_response_read(MainResponseArguments* storage, MainResponseFrame* frames, uint32_t depth, const char* path)
 {
     MainResponseText* result = NULL;
-    const int descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    const int descriptor = os_open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK, 0);
     struct stat status;
-    bool valid = descriptor >= 0 && fstat(descriptor, &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= 0;
+    bool valid = descriptor >= 0 && os_fstat(descriptor, &status) == 0 && S_ISREG(status.st_mode) && status.st_size >= 0;
     const char* reason = "cannot read a regular file";
     if (valid && (storage->files == BUSTER_RESPONSE_FILES || (uint64_t)status.st_size > BUSTER_RESPONSE_BYTES - storage->bytes))
     {
@@ -152,23 +152,23 @@ static MainResponseText* main_response_read(MainResponseArguments* storage, Main
             size_t read_bytes = 0;
             while (valid && read_bytes < length)
             {
-                const ssize_t taken = read(descriptor, result->bytes + read_bytes, length - read_bytes);
+                const long taken = os_read(descriptor, result->bytes + read_bytes, length - read_bytes);
                 if (taken > 0)
                 {
                     read_bytes += (size_t)taken;
                 }
-                else if (taken == 0 || errno != EINTR)
+                else if (taken != -EINTR)
                 {
                     valid = false;
                 }
             }
             char extra;
-            ssize_t taken;
+            long taken;
             do
             {
-                taken = read(descriptor, &extra, 1);
+                taken = os_read(descriptor, &extra, 1);
             }
-            while (taken < 0 && errno == EINTR);
+            while (taken == -EINTR);
             valid = valid && taken == 0 && memchr(result->bytes, 0, length) == NULL;
             result->bytes[length] = 0;
             reason = "read failure, changed size or embedded NUL";
@@ -180,7 +180,7 @@ static MainResponseText* main_response_read(MainResponseArguments* storage, Main
     }
     if (descriptor >= 0)
     {
-        valid = close(descriptor) == 0 && valid;
+        valid = os_close(descriptor) == 0 && valid;
     }
     if (!valid)
     {

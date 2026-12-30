@@ -46,6 +46,25 @@ double c9_va(int n, ...)
     return a * 100 + b;
 }
 
+// Pragmas in the body, which leave the caller's packing alone.
+AI int packed(int x)
+{
+    int r = x;
+#pragma pack(push, 1)
+    struct A { char c; int i; } a = { 1, x };
+#pragma pack(pop)
+    for (int i = 0; i < x; i++)
+    {
+#pragma pack(2)
+        struct B { char c; int i; } b = { 2, i };
+        if (i == 3) return r + (int)sizeof b;
+        r += b.i + (int)sizeof b * 10;
+#pragma pack()
+    }
+    struct C { char c; int i; } c = { 3, r };
+    return c.i * 7 + (int)(sizeof a * 100 + sizeof c) + a.i;
+}
+
 int c9_ints(int x)
 {
     int r = early(x) + early(-x) * early(x * 60);
@@ -55,7 +74,8 @@ int c9_ints(int x)
         early_void(i);
         r = r * 3 + chain(i * 40) + (i + (int)loop(i * 5)) * spin(x + i);
     }
-    return r + byte(x) + flag(x) * 2 + text(x)[0];
+    struct D { char c; int i; };
+    return r + byte(x) + flag(x) * 2 + text(x)[0] + packed(x) * (int)sizeof(struct D);
 }
 
 double c9_values(int x)
