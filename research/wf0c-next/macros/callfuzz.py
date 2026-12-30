@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-# callfuzz.py PRINTER SEED COUNT [MAINS]: macros whose results are called. Each program has five macros with names that `##` makes, object-like and function-like, many of
+# [WIDE=1] callfuzz.py PRINTER SEED COUNT [MAINS]: macros whose results are called. Each program has five macros with names that `##` makes, object-like and function-like, many of
 # them a word for another one: their texts call parameters, each other and what a call left, and hide names in arguments. 200 programs make a file: those with a mistake for
 # clang are left out, and of the others PRINTER, a build with hook.py's patch, has to print clang's tokens (clang -E, read by the same build). With MAINS, a build of main's,
-# each program that differs is shown with main's answer. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
+# each program that differs is shown with main's answer. With WIDE
+# there are also variadic macros and texts of more than 128 tokens. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
 import collections, concurrent.futures as cf, os, random, re, subprocess, sys
 W=os.environ.get('WF0C','/root/wf0c')+'/bin/'; B=W+sys.argv[1]+'/buster-cc'; SEED=int(sys.argv[2]); COUNT=int(sys.argv[3]); M=W+sys.argv[4]+'/buster-cc' if len(sys.argv)>4 else None
-OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
+WIDE='WIDE' in os.environ; OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
 HEAD='#define CAT(a,b) a##b\n#define JOIN(a,b) CAT(a,b)\n#define ID(x) x\n#define NIL\n#define CALL(f,x) f(x)\n#define TWO(x) x x\n#define DROP(x)\n#define STR(x) #x\n#define XSTR(x) STR(x)\n'
 def program(R,i):
-    p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g')) for n in names}
+    p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g','v','v','w') if WIDE else ('o','o','f','f','g')) for n in names}; PS={'o':[],'f':['x'],'g':['x','y'],'v':['...'],'w':['x','...']}; name=lambda q: '__VA_ARGS__' if q=='...' else q
     def item(ps,d):
         k=R.random()
         if ps and k<.26: return R.choice(ps)
         if k<.44: return R.choice(names)
-        if k<.60 and d: n=R.choice(names); return n+'('+(item(ps,d-1)+(','+item(ps,d-1) if kind[n]=='g' else ''))+')'
+        if k<.60 and d: n=R.choice(names); return n+'('+','.join(item(ps,d-1) for _ in range(R.randrange(4) if kind[n]=='v' else R.randrange(1,4) if kind[n]=='w' else 2 if kind[n]=='g' else 1))+')'
         if k<.70: return 'CAT(%s,%s)'%(p,R.choice('abcde'))
         if k<.74 and d: return 'JOIN(%s,ID(%s))'%(p,R.choice('abcde'))
         if ps and k<.80 and d: return R.choice(ps)+'('+item(ps,d-1)+')'
@@ -23,12 +24,12 @@ def program(R,i):
         return R.choice(('1','2','NIL','+','k'))
     def text(ps):
         n=R.choice((1,1,1,2,2,3,4)); t=' '.join(item(ps,2) for _ in range(n))
+        if WIDE and R.random()<.12: k=R.randrange(20,70); t=' '.join('%d +'%(j%10) for j in range(k))+' '+t+' '+' '.join('%d ,'%(j%10) if R.random()<.02 else '%d -'%(j%10) for j in range(k))+R.choice((' 1',' '+R.choice(names),''))
         return t+(R.choice(('(1)',' (3)','(NIL)','')) if R.random()<.35 else '')
     L=[]
     for n in names:
         k=kind[n]
-        if R.random()<.3: ps=[] if k=='o' else ['x'] if k=='f' else ['x','y']; L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',R.choice(names+['x']) if ps else R.choice(names)))
-        else: ps=[] if k=='o' else ['x'] if k=='f' else ['x','y']; L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',text(ps)))
+        ps=PS[k]; L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',(R.choice(names+[name(q) for q in ps[-1:]]) if R.random()<.3 else text([name(q) for q in ps]))))
     uses=['"@%d.%d" %s ;'%(i,u,text([])) for u in range(3)]
     if R.random()<.3: n=R.choice(names); uses[1:1]=['#undef '+n]+(['#define %s%s'%(n,R.choice((' 5',' k','(x) x',' '+R.choice(names))))] if R.random()<.7 else [])
     return L+uses
@@ -41,11 +42,14 @@ def lex(t):
         if w.isspace(): sp=True
         else: r.append((w,sp,frozenset())); sp=False
     return r
+def commas_joined(rest,ts,k):
+    # The arguments of `...` with the commas between them, which have the text's own hidden names: of no use to anybody.
+    return [a if j==0 else [(',',False,frozenset())]+a for j,a in enumerate(rest)]
 class Prosser:
     def __init__(self): self.m={}; self.steps=0
     def line(self,l):
         m=re.match(r'#define (\w+)(\(([^)]*)\))?(.*)',l)
-        if m: self.m[m.group(1)]=([x for x in m.group(3).split(',') if x] if m.group(2) else None,lex(m.group(4))); return None
+        if m: self.m[m.group(1)]=(['__VA_ARGS__' if x=='...' else x for x in m.group(3).split(',') if x] if m.group(2) else None,lex(m.group(4))); return None
         if l.startswith('#undef '): self.m.pop(l[7:],None); return None
         return self.expand(lex(l))
     def expand(self,ts):
@@ -64,6 +68,13 @@ class Prosser:
                     else: args[-1].append(w)
                     k-=1
                 if k<0: out.append(t); continue
+                if d[0] and d[0][-1]=='__VA_ARGS__':
+                    n=len(d[0]); rest=args[n-1:]
+                    if len(args)<n-1: raise ValueError
+                    if len(args)==n-1: rest=[[]]
+                    va=[]; 
+                    for j,x in enumerate(commas_joined(rest,ts,k)): va+=x
+                    args=args[:n-1]+[va]
                 if len(args)!=max(1,len(d[0])): raise ValueError
                 hs=(t[2]&ts[k][2])|{t[0]}; del ts[k:]; r=self.subst(d[1],dict(zip(d[0],args)),hs)
             else: out.append(t); continue
