@@ -569,8 +569,48 @@ static const char* ownership_fault(const char* file, const char* text, Text sour
     return fault;
 }
 
+// Whether a command in `tests`, correctness.tests' text, compiles the entry of the program whose own file is `program`: the last file of code that this includes, which
+// has none of the program's other code.
+static bool ownership_entry_alone(const char* program, const char* tests)
+{
+    char entry[PATH_MAX] = { 0 };
+    for (const char* line = program; line != 0; line = strchr(line, '\n') != 0 ? strchr(line, '\n') + 1 : 0)
+    {
+        const char* const name = strncmp(line, "#include <", 10) == 0 ? line + 10 : 0;
+        const size_t length = name != 0 ? strcspn(name, ">\n") : 0;
+        if (length > 2 && strncmp(name + length - 2, ".c", 2) == 0)
+        {
+            snprintf(entry, sizeof(entry), "src/%.*s", (int)length, name);
+        }
+    }
+    bool alone = false;
+    for (const char* line = tests; line != 0 && !alone; line = strchr(line, '\n') != 0 ? strchr(line, '\n') + 1 : 0)
+    {
+        alone = entry[0] != 0 && line[0] != '#' && memmem(line, strcspn(line, "\n"), entry, strlen(entry)) != 0;
+    }
+    return alone;
+}
+
 static void check_ownership_faults(void)
 {
+    static const char program[] = "#include <buster/base.h>\n#include <buster/linker/link.c>\n#include <buster/app/ld.c>\n";
+    static const struct
+    {
+        const char* tests;
+        bool alone;
+    } entries[] = {
+        { "== Test\n# src/buster/app/ld.c is its entry\nclang src/buster/unity/buster-ld.c -o ld\n", false },
+        { "== Test\nclang src/buster/linker/link.c src/buster/app/ldc.c -o ldc\n", false },
+        { "== Test\nclang src/buster/app/ld.c -o ld\n", true },
+        { "== Test\nif true; then\n    clang -O2 src/buster/app/ld.c", true },
+    };
+    for (uint32_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i += 1)
+    {
+        if (ownership_entry_alone(program, entries[i].tests) != entries[i].alone)
+        {
+            fail("the ownership check is wrong about whether test %u compiles an entry alone", i);
+        }
+    }
     static const char list[] = "src/buster/app/main.c\0src/tests/linker/one.c\0src/tests/linker/two.c\0src/tests/linker/two.c\0src/tests/isa.c\0";
     const Text sources = { .data = (char*)list, .length = sizeof(list) - 1 };
     static const struct
@@ -609,6 +649,7 @@ static void check_ownership(void)
     check_ownership_faults();
     char* print[] = { "./build.sh", "print-sources", 0 };
     const Text sources = capture(print);
+    Text tests = read_file("src/buster/tools/ci/correctness.tests");
     uint32_t files = 0;
     uint32_t code = 0;
     for (uint32_t d = 0; d < sizeof(ownership_directories) / sizeof(ownership_directories[0]); d += 1)
@@ -631,6 +672,10 @@ static void check_ownership(void)
                 {
                     fail("%s: %s", path, fault);
                 }
+                if (strcmp(ownership_directories[d], "src/buster/unity") == 0 && ownership_entry_alone(text.data, tests.data))
+                {
+                    fail("correctness.tests compiles %s's entry alone, which has none of its other code", path);
+                }
                 free(text.data);
                 files += 1;
                 code += dot[1] == 'c' ? 1 : 0;
@@ -652,6 +697,7 @@ static void check_ownership(void)
             fail("%s, a file of %s, isn't there any more", ownership_others[i].file, ownership_others[i].owner);
         }
     }
+    free(tests.data);
     free(sources.data);
     if (code < 100)
     {

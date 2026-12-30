@@ -83,7 +83,7 @@ if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
     mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
     mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
     test "${#host_flags[@]}" -gt 0
-    clang -O3 "${host_flags[@]}" -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -fno-stack-protector -Wall -Werror "${sanitizer_flags[@]}" src/buster/app/ld.c -o build/test-daemon-buster-ld -lm -ldl
+    clang -O3 "${host_flags[@]}" -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -fno-stack-protector -Wall -Werror "${sanitizer_flags[@]}" src/buster/unity/buster-ld.c -o build/test-daemon-buster-ld -lm -ldl
     ld=build/test-daemon-buster-ld
 fi
 test -x "$ld"

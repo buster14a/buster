@@ -458,7 +458,9 @@ no generated C array, `#include` or `#embed` brings it back.
 **Whose each file is** (`build-regression --ownership-only`): each of these files
 has to be in the build once, or in the check's short list of files that another
 program compiles, and none may include another's code. A test file that no
-program had would be missing without a word. The check reads the sources, needs
+program had would be missing without a word. And no command of
+`correctness.tests` may compile a program's entry, such as `app/ld.c`, alone:
+the rest of the program is in its own file. The check reads the sources, needs
 no build and takes 0.3 s. The correctness inventory runs it, also on a pull
 request that doesn't start the build workflow.
 
