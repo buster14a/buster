@@ -2306,6 +2306,9 @@ enum WfMacroKind
 // macros are replaced (wf_flat_mark_arg_pastes).
 #define BUSTER_WF_PP_PASTE_OPENS 0x40u
 #define BUSTER_WF_PP_PASTE_CLOSES 0x80u
+// While a plan is made, of a WF_TOK_PP_PARAM (the bit is a `##`'s above): a collapsed standalone GNU `, ## __VA_ARGS__`
+// (or named `, ## args`) triplet that emits BUSTER_WF_BC_VA_COMMA without prescanning the variadic argument (#6980).
+#define BUSTER_WF_PP_PARAM_VA_COMMA 0x40u
 
 #define BUSTER_WF_MAX_DYN_LINE BUSTER_WF_TILE_MAX // each token can need its line (#6105)
 #define BUSTER_WF_MAX_INC_DEPTH 64u
@@ -5587,6 +5590,12 @@ struct WfPlanDep
 #define BUSTER_WF_BC_DYN 5u
 #define BUSTER_WF_BC_PASTE 6u
 #define BUSTER_WF_BC_CALL_OBJ 7u
+// Standalone GNU `, ## __VA_ARGS__` (or named `, ## args`) in a compiled plan: payload is va_pid; elides `,` when omitted
+// (respecting -std=c17 for zero-fixed variadic macros), copies raw tokens when no macro is in the variadic argument, and
+// rolls back to Prosser when the variadic argument contains any macro so rescan applies the active hide set (#6980).
+#define BUSTER_WF_BC_VA_COMMA 8u
+// Bit 16 of the arg_mac_mask returned by wf_pp_collect_args_soa: variadic argument was omitted (not explicitly empty) (#6980).
+#define BUSTER_WF_ARG_VA_OMITTED (UINT32_C(1) << 16)
 // A paste's payload is the number of its operands, which come next, and that of the names behind them (at BUSTER_WF_BC_PASTE_HIDES):
 // the macros written out around the paste, which what it makes can't call again.
 #define BUSTER_WF_BC_PASTE_HIDES 8u

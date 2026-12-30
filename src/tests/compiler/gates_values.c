@@ -170,6 +170,11 @@ struct WfVlUnit
 // later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 // taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 // either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// va_comma_raw.c checks GNU `, ## __VA_ARGS__` and named `, ## args` raw substitution and rescan hide sets (#6980):
+// omitted, explicitly empty, expands-to-empty, one, several and long (15/17/65-token) variable arguments, zero/one/two/15/16
+// fixed parameters, self and mutual recursion, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA`
+// fast plans for logging macros, `__COUNTER__` rollback, keyword macros, call-forming tail hazards, `#if`, and header
+// re-inclusion; checked at every tile target and under `-std=c17`.
 // const_fold.c does integer arithmetic on constants beside the same on values read from memory, at the edges of every width
 // and sign, and operations that a constant leaves without effect (#5829); at every tile target too.
 // local_sizeof.c takes sizeof and _Alignof of locals in constant expressions: array bounds, enumerators, case labels,
@@ -767,6 +772,8 @@ static const WfVlUnit wf_vl_units[] = {
     { "switch_i128", true },
     { "switch_table", true },
     { "syscalls", true },
+    { "sysv_deep_abi", true },
+    { "sysv_packed_abi", true },
     { "t1l_pp", true },
     { "tag_scope", true },
     { "tgmath_ctrl", true },
@@ -784,6 +791,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "unity", true },
     { "unity_grow", false },
     { "va_opt", true },
+    { "va_comma_raw", true },
     { "value_type", true },
     { "vector_arith", true },
     { "vector_cast", true },
@@ -4293,6 +4301,8 @@ static void wf_vl_differentials(WfFx* fx)
     // GNU modes still accept `asm` barriers and renames.
     wf_vl_differential(fx, "asm_ident", BUSTER_WF_VL_SOURCE(fx, "asm_ident.c"), BUSTER_WF_VL_SOURCE(fx, "asm_ident_main.c"), "-std=c17", "-pthread", NULL);
     wf_vl_differential(fx, "gnu_asm, GNU mode", BUSTER_WF_VL_SOURCE(fx, "gnu_asm.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_asm_main.c"), "-std=gnu17", "-pthread", NULL);
+    // Strict C17 vs GNU comma elision and raw `, ## __VA_ARGS__` substitution (#6980).
+    wf_vl_differential(fx, "va_comma_raw, -std=c17", BUSTER_WF_VL_SOURCE(fx, "va_comma_raw.c"), BUSTER_WF_VL_SOURCE(fx, "va_comma_raw_main.c"), "-std=c17", "-pthread", NULL);
     // A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path and
     // off it, in case labels, static initializers and #if. The unit is written here, since the byte is not UTF-8.
     wf_dr_write(fx, "char_raw.c", wf_vl_char_raw);

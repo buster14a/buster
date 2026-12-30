@@ -357,6 +357,59 @@ static inline bool wf_si_is_double1(const WfStructInfo* si)
     return si->is_vector && si->size == 8u && wf_ty_is_f64(si->vec_elem_ty);
 }
 
+typedef struct WfAbiFrame WfAbiFrame;
+struct WfAbiFrame
+{
+    uint32_t id;
+    uint32_t idx;
+    uint32_t off;
+    bool is_arr;
+};
+
+BUSTER_WF_COLD_END
+static bool wf_abi_grow_stack_cold(
+    WfEngine* eng, WfAbiFrame** stk_io, const WfAbiFrame* inline_buf, uint32_t* cap_io, uint32_t sp, size_t* bytes_io)
+{
+    const uint32_t new_cap = *cap_io < 128u ? 256u : (*cap_io * 2u);
+    const size_t new_bytes = (size_t)new_cap * sizeof(WfAbiFrame);
+    void* const m = mmap(NULL, new_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    bool ok = m != MAP_FAILED;
+    if (ok)
+    {
+        memcpy(m, *stk_io, (size_t)sp * sizeof(WfAbiFrame));
+        if (*stk_io != inline_buf)
+        {
+            (void)munmap(*stk_io, *bytes_io);
+        }
+        *stk_io = (WfAbiFrame*)m;
+        *cap_io = new_cap;
+        *bytes_io = new_bytes;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV ABI classification");
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD_END
+static uint32_t* wf_abi_alloc_seen_cold(WfEngine* eng, size_t* bytes_io)
+{
+    const size_t bytes = ((size_t)eng->struct_count + 1u) * sizeof(uint32_t);
+    void* const m = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    uint32_t* out = NULL;
+    if (m != MAP_FAILED)
+    {
+        *bytes_io = bytes;
+        out = (uint32_t*)m;
+    }
+    else
+    {
+        wf_fail_cold(eng, "no memory for SysV ABI classification");
+    }
+    return out;
+}
+
 BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
 {
@@ -374,26 +427,29 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
             }
             else
             {
+                const bool top_atomic = wf_si_is_atomic(&si0) && si0.first_field == 0u;
+                const uint32_t eff_sid = top_atomic ? ((si0.vec_elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) : sid;
+                const WfStructInfo si_eff = top_atomic && eff_sid != 0u && eff_sid <= eng->struct_count ? eng->structs[eff_sid] : si0;
                 uint8_t cls;
-                if (si0.is_vector)
+                if (si_eff.is_vector)
                 {
-                    if (si0.size == 16u)
+                    if (si_eff.size == 16u)
                     {
                         cls = WF_SYSV_VEC16;
                     }
-                    else if (si0.size == 8u)
+                    else if (si_eff.size == 8u)
                     {
-                        cls = wf_si_is_double1(&si0) ? WF_SYSV_DOUBLE1 : WF_SYSV_SSE;
+                        cls = wf_si_is_double1(&si_eff) ? WF_SYSV_DOUBLE1 : WF_SYSV_SSE;
                     }
-                    else if (si0.size == 0u)
+                    else if (si_eff.size == 0u)
                     {
                         cls = WF_SYSV_EMPTY;
                     }
-                    else if (si0.size > 16u)
+                    else if (si_eff.size > 16u)
                     {
 #if BUSTER_WF_OPT
                         bool in_array = false;
-                        cls = (uint8_t)wf_opt_wide_class_cold(eng, sid, &in_array);
+                        cls = (uint8_t)wf_opt_wide_class_cold(eng, eff_sid, &in_array);
 #else
                         cls = WF_SYSV_MEMORY;
 #endif
@@ -403,11 +459,11 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         cls = WF_SYSV_INT;
                     }
                 }
-                else if (wf_si_is_complex(&si0))
+                else if (wf_si_is_complex(&si_eff))
                 {
                     // float _Complex packs into one SSE eightbyte, double _Complex takes two; long double _Complex
                     // is COMPLEX_X87: in memory as an argument, in st(0) and st(1) as a return value (#5562).
-                    cls = si0.size == 8u ? WF_SYSV_SSE : (si0.size == 16u ? WF_SYSV_SSE_SSE : WF_SYSV_X87_PAIR);
+                    cls = si_eff.size == 8u ? WF_SYSV_SSE : (si_eff.size == 16u ? WF_SYSV_SSE_SSE : WF_SYSV_X87_PAIR);
                 }
                 else if (si0.size == 0u)
                 {
@@ -429,15 +485,14 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         0u,
                         0u,
                     };
-                    typedef struct WfAbiFrame WfAbiFrame;
-                    struct WfAbiFrame
-                    {
-                        uint32_t id;
-                        uint32_t idx;
-                        uint32_t off;
-                        bool is_arr;
-                    };
-                    WfAbiFrame stk[32];
+                    WfAbiFrame stk_buf[32];
+                    WfAbiFrame* stk = stk_buf;
+                    uint32_t stk_cap = 32u;
+                    size_t stk_bytes = 0u;
+                    uint32_t* seen = NULL;
+                    size_t seen_bytes = 0u;
+                    uint32_t seen_limit = 0u;
+                    uint32_t steps = 0u;
                     uint32_t sp = 0u;
                     if (si0.first_field != 0u)
                     {
@@ -450,6 +505,17 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                     }
                     while (sp > 0u && eb[0] != 6u)
                     {
+                        steps += 1u;
+                        if (BUSTER_UNLIKELY(steps == 64u && seen == NULL))
+                        {
+                            seen_limit = eng->struct_count;
+                            seen = wf_abi_alloc_seen_cold(eng, &seen_bytes);
+                            if (seen == NULL)
+                            {
+                                eb[0] = 6u;
+                                break;
+                            }
+                        }
                         WfAbiFrame* const fr = &stk[sp - 1u];
                         bool have_item = false;
                         uint32_t item_ty = 0u;
@@ -457,7 +523,8 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         if (fr->is_arr)
                         {
                             const WfArrayInfo ai = eng->arr_info[fr->id];
-                            if (fr->idx >= ai.elem_count)
+                            const uint32_t count = ai.elem_stride == 0u && ai.elem_count > 1u ? 1u : ai.elem_count;
+                            if (fr->idx >= count)
                             {
                                 sp -= 1u;
                             }
@@ -519,21 +586,31 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                 if (aid != 0u && aid <= eng->arr_count)
                                 {
                                     const WfArrayInfo ai = eng->arr_info[aid];
-                                    if (ai.elem_count != 0u)
+                                    if (ai.elem_count == 0u)
                                     {
-                                        if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u || sp >= 32u)
+                                        const uint32_t nat_al = wf_type_align(eng, item_ty);
+                                        if (nat_al > 1u && (item_off & (nat_al - 1u)) != 0u)
                                         {
                                             eb[0] = 6u;
                                         }
-                                        else
-                                        {
-                                            stk[sp++] = (WfAbiFrame){
-                                                .id = aid,
-                                                .idx = 0u,
-                                                .off = item_off,
-                                                .is_arr = true,
-                                            };
-                                        }
+                                    }
+                                    else if (ai.total_bytes > 16u || item_off + ai.total_bytes > 16u)
+                                    {
+                                        eb[0] = 6u;
+                                    }
+                                    else if (BUSTER_UNLIKELY(sp >= stk_cap) &&
+                                             !wf_abi_grow_stack_cold(eng, &stk, stk_buf, &stk_cap, sp, &stk_bytes))
+                                    {
+                                        eb[0] = 6u;
+                                    }
+                                    else
+                                    {
+                                        stk[sp++] = (WfAbiFrame){
+                                            .id = aid,
+                                            .idx = 0u,
+                                            .off = item_off,
+                                            .is_arr = true,
+                                        };
                                     }
                                 }
                             }
@@ -547,52 +624,82 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                                 else
                                 {
                                     wf_ensure_struct_parsed(eng, nsid);
-                                    const WfStructInfo nsi = eng->structs[nsid];
+                                    WfStructInfo nsi = eng->structs[nsid];
                                     if ((nsi.complete & 1u) == 0u || nsi.size > 16u || item_off + nsi.size > 16u)
                                     {
                                         eb[0] = 6u;
                                     }
-                                    else if (nsi.is_vector)
+                                    else
                                     {
-                                        const uint32_t nat_al = nsi.size > 0u ? nsi.size : 1u;
-                                        if ((item_off & (nat_al - 1u)) != 0u || wf_si_is_double1(&nsi))
+                                        if (wf_si_is_atomic(&nsi) && nsi.first_field == 0u)
                                         {
-                                            eb[0] = 6u;
+                                            const uint32_t usid = (nsi.vec_elem_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                                            if (usid != 0u && usid <= eng->struct_count)
+                                            {
+                                                nsi = eng->structs[usid];
+                                            }
                                         }
-                                        else if (nsi.size == 16u)
+                                        if (nsi.is_vector)
                                         {
-                                            eb[0] = wf_sysv_merge_eb(eb[0], 1u);
-                                            eb[1] = wf_sysv_merge_eb(eb[1], 2u);
+                                            const uint32_t nat_al = nsi.size > 0u ? nsi.size : 1u;
+                                            if ((item_off & (nat_al - 1u)) != 0u || wf_si_is_double1(&nsi))
+                                            {
+                                                eb[0] = 6u;
+                                            }
+                                            else if (nsi.size == 16u)
+                                            {
+                                                eb[0] = wf_sysv_merge_eb(eb[0], 1u);
+                                                eb[1] = wf_sysv_merge_eb(eb[1], 2u);
+                                            }
+                                            else if (nsi.size == 8u)
+                                            {
+                                                eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
+                                            }
+                                            else if (nsi.size > 0u)
+                                            {
+                                                eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 3u);
+                                            }
                                         }
-                                        else if (nsi.size == 8u)
+                                        else if (wf_si_is_complex(&nsi))
                                         {
-                                            eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
+                                            // Both parts are SSE; an unaligned complex field puts the struct in memory (#6955).
+                                            const uint32_t nat_al = nsi.align > 0u ? nsi.align : 1u;
+                                            if ((item_off & (nat_al - 1u)) != 0u)
+                                            {
+                                                eb[0] = 6u;
+                                            }
+                                            else
+                                            {
+                                                eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
+                                                eb[(item_off + nsi.size - 1u) >> 3] = wf_sysv_merge_eb(eb[(item_off + nsi.size - 1u) >> 3], 1u);
+                                            }
                                         }
-                                        else if (nsi.size > 0u)
+                                        else if (nsi.first_field != 0u)
                                         {
-                                            eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 3u);
-                                        }
-                                    }
-                                    else if (wf_si_is_complex(&nsi))
-                                    {
-                                        // Both parts are SSE; the eightbytes they touch take the class (#5562).
-                                        eb[item_off >> 3] = wf_sysv_merge_eb(eb[item_off >> 3], 1u);
-                                        eb[(item_off + nsi.size - 1u) >> 3] = wf_sysv_merge_eb(eb[(item_off + nsi.size - 1u) >> 3], 1u);
-                                    }
-                                    else if (nsi.size > 0u && nsi.first_field != 0u)
-                                    {
-                                        if (sp >= 32u)
-                                        {
-                                            eb[0] = 6u;
-                                        }
-                                        else
-                                        {
-                                            stk[sp++] = (WfAbiFrame){
-                                                .id = nsid,
-                                                .idx = nsi.first_field,
-                                                .off = item_off,
-                                                .is_arr = false,
-                                            };
+                                            bool visit = true;
+                                            if (BUSTER_UNLIKELY(seen != NULL) && nsid <= seen_limit && item_off <= 16u)
+                                            {
+                                                const uint32_t bit = UINT32_C(1) << item_off;
+                                                visit = (seen[nsid] & bit) == 0u;
+                                                seen[nsid] |= bit;
+                                            }
+                                            if (visit)
+                                            {
+                                                if (BUSTER_UNLIKELY(sp >= stk_cap) &&
+                                                    !wf_abi_grow_stack_cold(eng, &stk, stk_buf, &stk_cap, sp, &stk_bytes))
+                                                {
+                                                    eb[0] = 6u;
+                                                }
+                                                else
+                                                {
+                                                    stk[sp++] = (WfAbiFrame){
+                                                        .id = nsid,
+                                                        .idx = nsi.first_field,
+                                                        .off = item_off,
+                                                        .is_arr = false,
+                                                    };
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -654,6 +761,15 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         }
                     }
 
+                    if (BUSTER_UNLIKELY(stk != stk_buf))
+                    {
+                        (void)munmap(stk, stk_bytes);
+                    }
+                    if (BUSTER_UNLIKELY(seen != NULL))
+                    {
+                        (void)munmap(seen, seen_bytes);
+                    }
+
                     if (eb[0] == 6u || eb[1] == 6u)
                     {
                         cls = WF_SYSV_MEMORY;
@@ -705,8 +821,11 @@ static uint32_t wf_sysv_classify_struct_cold(WfEngine* eng, uint32_t sid)
                         cls = map[(eb[0] << 2) | eb[1]];
                     }
                 }
-                WfStructInfo* const si_out = &eng->structs[sid];
-                si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
+                if (BUSTER_LIKELY(!eng->failed)) // without memory for the walk it has no class
+                {
+                    WfStructInfo* const si_out = &eng->structs[sid];
+                    si_out->complete = (uint8_t)((si_out->complete & 7u) | (cls << 3));
+                }
                 result = cls;
             }
         }
