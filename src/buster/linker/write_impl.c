@@ -2,77 +2,42 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Private executable writer bodies. linker/write.c includes these for DYNAMIC, EXECUTABLE, fuzz DRIVER and standalone
 // users.
-#include <buster/base.h>
 
-static uint64_t executable_align(uint64_t value, uint64_t alignment)
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/os.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/script.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/types.h>
+#include <sys/uio.h>
+#include <x86intrin.h>
+
+uint64_t executable_align(uint64_t value, uint64_t alignment)
 {
     return (value + alignment - 1) & ~(alignment - 1);
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Patching
-//
-// What the patch reads: the fixup columns, the symbols' references, sizes and GOT slots, and where the GOT is. Most
-// fixups are CALL and PC32: S + A - P into 4 bytes, S being the target's reference. Vector compares of an atom's kinds,
-// 64 at a time, find its others (any other kind, or a wide addend). An atom without them goes through
-// executable_patch_pc32, a loop built for CALL and PC32 alone (0.37 ns a fixup in L1 on the 9700X, against 0.48 with a
-// branch on the kind per fixup and 0.60 with a range check of each value). An atom with them goes through
-// executable_patch_mixed, which takes each fixup by its kind, CALL and PC32 inline and the others through
-// executable_patch_other, once each (docs/object-writer-and-linker.md, "Patching and writing", has the variants it was
-// chosen over). Neither checks a CALL's or PC32's S + A - P: executable_write does that once for every fixup, from the
-// largest addend, the image's size and the farthest absolute symbols, and runs every fixup through
-// executable_patch_other when it can't rule out a value outside int32.
-
-typedef struct ExecutablePatch ExecutablePatch;
-struct ExecutablePatch
-{
-    const uint32_t* offsets;
-    const SymbolId* targets;
-    const int32_t* addends;
-    const uint8_t* kinds;
-    const int64_t* wide_addends;
-    const uint32_t* reference;
-    // Full addresses of the symbols whose image offset doesn't fit a signed 32-bit reference, for the 64-bit and
-    // GOT-mediated fixups that can reach them; null when no symbol is far.
-    const uint64_t* far_addresses;
-    const uint32_t* got_slots;
-    // The TLS pairs' slots (executable_pair_slot), by symbol and independently of initial-exec slots: a shared library's,
-    // and a dynamic executable's for the descriptors that don't relax; null without pairs.
-    const uint32_t* tlsgd_slots;
-    uint64_t tlsld_slot;
-    uint64_t tls_block;
-    const uint64_t* sizes;
-    // The image's base address (BUSTER_EXECUTABLE_BASE, or 0 for a dynamic PIE) and the GOT's image offset.
-    uint64_t base;
-    uint64_t got;
-    // With the static runtime and in a dynamic PIE, the link's __tls_get_addr, or 0: each call of it that follows a
-    // general- or local-dynamic access (executable_relaxed_call) is the access's, which its relaxation consumes
-    // (executable_relax_tls); a dynamic PIE's other calls of it are an import's.
-    SymbolId relaxed;
-    // A dynamic executable's bitset of its dynamic symbols, whose general-dynamic accesses relax to initial-exec and
-    // whose TLS descriptors take the loader's GOT slot, or 0.
-    const uint64_t* imports;
-    // A static executable's TLSDESC accesses all relax to local-exec (#5579).
-    bool tlsdesc_local;
-    // The bitset of the symbols that the GOT's loads and calls relax to (executable_relaxes), or 0 for none.
-    const uint64_t* relaxable;
-    // A position-dependent dynamic executable's bitset of its dynamic symbols, whose ABS64 fields take address 0, or 0:
-    // the loader's relocation fills such a field in an atom it writes whatever the field holds, and one elsewhere is a
-    // weak reference to nothing's (executable_is_refused refuses an import's), which GNU ld and lld leave at 0 there,
-    // where a stub's address could stand for the symbol (executable_reduce_got). The canonical PLT entries among them
-    // keep their stub's address in non-writable fields (#5555).
-    uint64_t* canonical;
-    const uint64_t* zero_abs64;
-    // Whether every fixup goes through executable_patch_other, which checks each value's range.
-    bool checked;
-};
 
 // A symbol that TLSGD and TLSDESC accesses both reach has two pairs, one after the other: the first is __tls_get_addr's,
 // the second the descriptor's. Its slot has this bit.
 #define BUSTER_EXECUTABLE_PAIR_BOTH (1u << 31)
 
 // The first slot of the pair that an access of `kind` reads, from its symbol's ExecutablePatch.tlsgd_slots.
-static uint64_t executable_pair_slot(uint32_t slot, uint8_t kind)
+uint64_t executable_pair_slot(uint32_t slot, uint8_t kind)
 {
     const bool second = (slot & BUSTER_EXECUTABLE_PAIR_BOTH) != 0 && kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC;
     return (uint64_t)(slot & ~BUSTER_EXECUTABLE_PAIR_BOTH) + (second ? 2 : 0);
@@ -80,7 +45,7 @@ static uint64_t executable_pair_slot(uint32_t slot, uint8_t kind)
 
 // S + A - P into each 4-byte field of fixups [begin, end) of an atom at image offset `address` whose bytes are `bytes`,
 // taking every fixup as CALL or PC32.
-static void executable_patch_pc32(const ExecutablePatch* patch, uint8_t* bytes, uint32_t address, FixupId begin, FixupId end)
+void executable_patch_pc32(const ExecutablePatch* patch, uint8_t* bytes, uint32_t address, FixupId begin, FixupId end)
 {
     const uint32_t* offsets = patch->offsets;
     const SymbolId* targets = patch->targets;
@@ -102,7 +67,7 @@ static void executable_patch_pc32(const ExecutablePatch* patch, uint8_t* bytes, 
 
 // The value of a symbol's reference as an address: the base plus the image offset, which can be negative (the image
 // offset of address 0, for a weak symbol defined nowhere).
-static int64_t executable_address(const ExecutablePatch* patch, SymbolId symbol)
+int64_t executable_address(const ExecutablePatch* patch, SymbolId symbol)
 {
     const uint64_t far = patch->far_addresses != 0 ? patch->far_addresses[symbol] : 0;
     return far != 0 ? (int64_t)far : (int64_t)patch->base + (int32_t)patch->reference[symbol];
@@ -121,7 +86,7 @@ static int64_t executable_address(const ExecutablePatch* patch, SymbolId symbol)
 // know, becomes initial-exec instead, as GNU ld and lld relax it: mov %fs:0, %rax; add x@gottpoff(%rip), %rax (64 48 8b
 // 04 25 00 00 00 00 48 03 05 <x@gottpoff>), reading the import's GOT slot, which a TPOFF64 relocation fills. The atom is
 // at image offset `address`.
-static bool executable_relax_tls(const ExecutablePatch* patch, uint8_t* bytes, uint32_t address, FixupId begin, FixupId end, FixupId fixup)
+bool executable_relax_tls(const ExecutablePatch* patch, uint8_t* bytes, uint32_t address, FixupId begin, FixupId end, FixupId fixup)
 {
     static const uint8_t gd_lea[4] = { 0x66, 0x48, 0x8d, 0x3d };
     static const uint8_t gd_plt[4] = { 0x66, 0x66, 0x48, 0xe8 };
@@ -177,7 +142,7 @@ static bool executable_relax_tls(const ExecutablePatch* patch, uint8_t* bytes, u
 // (glibc's _dl_relocate_static_pie), which rcrt1.o's _start reaches by a call through __libc_start_main's slot, and
 // libc.a's code before it reads others; both linkers' links without relaxation fault there. An output whose symbols can
 // be preempted (-shared) leaves those out of the bitset too (executable_mark_relaxable).
-static bool executable_relaxes(const ExecutablePatch* patch, uint8_t kind, int32_t addend, SymbolId target)
+bool executable_relaxes(const ExecutablePatch* patch, uint8_t kind, int32_t addend, SymbolId target)
 {
     const bool loads = kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT;
     const bool far = patch->far_addresses != 0 && patch->far_addresses[target] != 0;
@@ -186,7 +151,7 @@ static bool executable_relaxes(const ExecutablePatch* patch, uint8_t kind, int32
 
 // Whether a relaxing CALL_GOT, its field at `offset` of `bytes`, is a jmp: ff 25, or e9 once relaxed (the forms
 // executable_relax_got writes are taken for theirs too, so that a link written again relaxes alike).
-static bool executable_got_jump(const uint8_t* bytes, uint32_t offset, uint8_t kind)
+bool executable_got_jump(const uint8_t* bytes, uint32_t offset, uint8_t kind)
 {
     const bool call_got = (kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_CALL_GOT;
     return call_got && (bytes[offset - 2] == 0xff ? bytes[offset - 1] == 0x25 : bytes[offset - 2] == 0xe9);
@@ -197,7 +162,7 @@ static bool executable_got_jump(const uint8_t* bytes, uint32_t offset, uint8_t k
 // (ff 15) to addr32 call (67 e8), the same field; jmp [rip + slot] (ff 25) to jmp (e9) a byte earlier, its rel32 S + A
 // - P + 1, and a nop after; mov r64 or r32, [rip + slot] (REX 8b) to lea (8d). The import and link_add_code_fixups give the
 // kinds only these instructions, whose fields end them (executable_fixup_extent's bytes).
-static void executable_relax_got(uint8_t* bytes, uint32_t offset, uint8_t kind, bool jump, uint32_t field)
+void executable_relax_got(uint8_t* bytes, uint32_t offset, uint8_t kind, bool jump, uint32_t field)
 {
     if ((kind & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_LOAD_GOT)
     {
@@ -220,217 +185,10 @@ static void executable_relax_got(uint8_t* bytes, uint32_t offset, uint8_t kind, 
 
 // Whether a call of __tls_get_addr (patch->relaxed), fixup `fixup` of [begin, end), is a general- or local-dynamic
 // access's, which executable_relax_tls relaxed with it: the fixup before it is the access's, which checked the call.
-static bool executable_relaxed_call(const ExecutablePatch* patch, FixupId begin, FixupId fixup)
+bool executable_relaxed_call(const ExecutablePatch* patch, FixupId begin, FixupId fixup)
 {
     const uint8_t previous = fixup > begin ? patch->kinds[fixup - 1] & BUSTER_LINK_FIXUP_KIND : 0;
     return previous == BUSTER_LINK_FIXUP_TLSGD || previous == BUSTER_LINK_FIXUP_TLSLD;
-}
-
-// Fixup `fixup` of an atom at image offset `address`, of any kind and either addend, among the atom's fixups [begin,
-// end) that the patch takes (a TLS access's relaxation reads its call's): whether its value fits its field. The patch
-// comes by value, so that once inlined its columns stay in registers across the stores to the bytes, which could alias
-// anything.
-BUSTER_INLINE bool executable_patch_other(ExecutablePatch patch, uint8_t* bytes, uint32_t address, FixupId begin, FixupId end, FixupId fixup)
-{
-    const uint8_t kind = patch.kinds[fixup] & BUSTER_LINK_FIXUP_KIND;
-    const SymbolId target = patch.targets[fixup];
-    const int32_t addend_column = patch.addends[fixup];
-    const uint32_t offset = patch.offsets[fixup];
-    // A dynamic executable's local TLS descriptor access relaxes to local-exec (#5579) as lld and GNU ld do:
-    // `lea x@tlsdesc(%rip), %rax; call *x@tlscall(%rax)` (48 8d 05 disp32; ff 10) becomes `mov $imm32, %rax;
-    // xchg %ax, %ax` (48 c7 c0 imm32; 66 90), and a static executable's every one does. The module base's immediate
-    // is 0; a TLS symbol's is its TPOFF.
-    const bool tlsdesc_relaxing = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC &&
-                                  (patch.tlsdesc_local || (patch.imports != 0 && (patch.imports[target / 64] >> (target % 64) & 1) == 0));
-    const FixupId tlsdesc_next = fixup + 1;
-    const bool tlsdesc_paired = !tlsdesc_relaxing ||
-                                (offset >= 3 && tlsdesc_next < end && (patch.kinds[tlsdesc_next] & BUSTER_LINK_FIXUP_KIND) == BUSTER_LINK_FIXUP_TLSDESC_CALL &&
-                                 patch.targets[tlsdesc_next] == target && patch.offsets[tlsdesc_next] == offset + 4 && bytes[offset - 3] == 0x48 &&
-                                 bytes[offset - 2] == 0x8d && bytes[offset - 1] == 0x05 && bytes[offset + 4] == 0xff && bytes[offset + 5] == 0x10);
-    const bool tlsdesc_relaxed = tlsdesc_relaxing && tlsdesc_paired;
-    const int64_t addend = (patch.kinds[fixup] & BUSTER_LINK_FIXUP_WIDE) != 0 ? patch.wide_addends[(uint32_t)addend_column] : addend_column;
-    // P, S and G as addresses: P and G are in the image, below 2^31, and S is as executable_address gives it. P's sum is
-    // modulo 2^32, since a run of an .eh_frame atom can have an `address` before the image (ExecutableFrameRun).
-    const int64_t place = (int64_t)(patch.base + (uint32_t)(address + offset));
-    const int64_t symbol = executable_address(&patch, target);
-    const int64_t slot = (int64_t)(patch.base + patch.got) + 8 * (int64_t)patch.got_slots[target];
-    const bool relaxes = executable_relaxes(&patch, patch.kinds[fixup], addend_column, target);
-    const bool jump = relaxes && executable_got_jump(bytes, offset, kind);
-    // The value modulo 2^64 (#4819): a wide addend is a crafted ELF's r_addend in full int64 range and a size is a
-    // symbol's st_size, so symbol + addend can pass int64's end; every linker computes these additions modulo 2^64,
-    // and the width 4 range tests below ask the same of the wrapped value, never of a signed sum.
-    uint64_t value = 0;
-    // The value's width and range: 8 bytes, 4 that must sign-extend to it, or 4 that must zero-extend to it.
-    uint32_t width = 4;
-    bool zero_extended = false;
-    bool either_extended = false;
-    switch (kind)
-    {
-        case BUSTER_LINK_FIXUP_CALL:
-        case BUSTER_LINK_FIXUP_PC32:
-            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)place;
-            break;
-        case BUSTER_LINK_FIXUP_CALL_GOT:
-        case BUSTER_LINK_FIXUP_LOAD_GOT:
-            // A relaxing one's S + A - P, a jmp's from its end a byte nearer.
-            value = relaxes ? (uint64_t)symbol + (uint64_t)addend - (uint64_t)place + (jump ? 1 : 0) : (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
-            break;
-        case BUSTER_LINK_FIXUP_GOTPCREL:
-        case BUSTER_LINK_FIXUP_GOTTPOFF:
-        case BUSTER_LINK_FIXUP_GOTPC32:
-            value = (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
-            break;
-        case BUSTER_LINK_FIXUP_GOTPC64:
-            value = (uint64_t)slot + (uint64_t)addend - (uint64_t)place;
-            width = 8;
-            break;
-        case BUSTER_LINK_FIXUP_GOT64:
-            // The slot's offset from the GOT's base, a link-time constant (#5581).
-            value = 8 * (uint64_t)patch.got_slots[target] + (uint64_t)addend;
-            width = 8;
-            break;
-        case BUSTER_LINK_FIXUP_GOTOFF64:
-        case BUSTER_LINK_FIXUP_PLTOFF64:
-            // S (or its stub) measured from the GOT's base: patch.got is the base's offset in the image.
-            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)(patch.base + patch.got);
-            width = 8;
-            break;
-        case BUSTER_LINK_FIXUP_TPOFF32:
-            // A TLS symbol's reference is its offset from the thread pointer.
-            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend;
-            break;
-        case BUSTER_LINK_FIXUP_ABS64:
-        {
-            const bool canonical = patch.canonical != 0 && (patch.canonical[target / 64] >> (target % 64) & 1) != 0;
-            value = (uint64_t)(patch.zero_abs64 != 0 && (patch.zero_abs64[target / 64] >> (target % 64) & 1) != 0 && !canonical ? 0 : symbol) + (uint64_t)addend;
-            width = 8;
-            break;
-        }
-        case BUSTER_LINK_FIXUP_PC64:
-            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)place;
-            width = 8;
-            break;
-        case BUSTER_LINK_FIXUP_ABS32:
-            value = (uint64_t)symbol + (uint64_t)addend;
-            zero_extended = true;
-            break;
-        case BUSTER_LINK_FIXUP_ABS32S:
-            value = (uint64_t)symbol + (uint64_t)addend;
-            break;
-        case BUSTER_LINK_FIXUP_ABS8:
-            value = (uint64_t)symbol + (uint64_t)addend;
-            width = 1;
-            either_extended = true;
-            break;
-        case BUSTER_LINK_FIXUP_ABS16:
-            value = (uint64_t)symbol + (uint64_t)addend;
-            width = 2;
-            either_extended = true;
-            break;
-        case BUSTER_LINK_FIXUP_PC8:
-            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)place;
-            width = 1;
-            break;
-        case BUSTER_LINK_FIXUP_PC16:
-            value = (uint64_t)symbol + (uint64_t)addend - (uint64_t)place;
-            width = 2;
-            break;
-        case BUSTER_LINK_FIXUP_GOT32:
-            value = 8 * (uint64_t)patch.got_slots[target] + (uint64_t)addend;
-            zero_extended = true;
-            break;
-        case BUSTER_LINK_FIXUP_SIZE32:
-            value = patch.sizes[target] + (uint64_t)addend;
-            zero_extended = true;
-            break;
-        case BUSTER_LINK_FIXUP_SIZE64:
-            value = patch.sizes[target] + (uint64_t)addend;
-            width = 8;
-            break;
-        case BUSTER_LINK_FIXUP_DTPOFF32:
-            // A shared library keeps the module base; a relaxed executable uses the thread pointer.
-            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend + (uint64_t)patch.tls_block;
-            break;
-        case BUSTER_LINK_FIXUP_TPOFF64:
-            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend;
-            width = 8;
-            break;
-        case BUSTER_LINK_FIXUP_DTPOFF64:
-            value = (uint64_t)(int64_t)(int32_t)patch.reference[target] + (uint64_t)addend + (uint64_t)patch.tls_block;
-            width = 8;
-            break;
-        case BUSTER_LINK_FIXUP_TLSGD:
-        case BUSTER_LINK_FIXUP_TLSLD:
-        case BUSTER_LINK_FIXUP_GOTPC32_TLSDESC:
-            // A relaxed descriptor's immediate is its symbol's thread-pointer offset or the module base's 0.
-            value = tlsdesc_relaxing ? (uint64_t)patch.reference[target]
-                    : patch.tlsgd_slots != 0 ? patch.base + patch.got + 8 * (kind == BUSTER_LINK_FIXUP_TLSLD ? patch.tlsld_slot : executable_pair_slot(patch.tlsgd_slots[target], kind)) +
-                                                   (uint64_t)addend - (uint64_t)place
-                                             : 0;
-            break;
-        case BUSTER_LINK_FIXUP_TLSDESC_CALL:
-            // The access's call marker (#4944): no field of its own, patched nowhere.
-            value = 0;
-            break;
-        default:
-            // No other kind fits a field: link_check refuses kinds that don't exist, and TLSGD and TLSLD, relaxed with
-            // their calls below, write their sequences' bytes.
-            width = 0;
-            break;
-    }
-    // A TLS access's relaxation, and its call, which writes nothing (the access did): in every executable, whose pairs
-    // are only its descriptors'.
-    const bool tls_access = (kind == BUSTER_LINK_FIXUP_TLSGD || kind == BUSTER_LINK_FIXUP_TLSLD) && (patch.tlsgd_slots == 0 || patch.imports != 0);
-    const bool relaxed_call = !tls_access && patch.relaxed != 0 && target == patch.relaxed && executable_relaxed_call(&patch, begin, fixup);
-    width = tls_access || relaxed_call ? 0 : width;
-    const bool sequence = tls_access ? executable_relax_tls(&patch, bytes, address, begin, end, fixup) : relaxed_call;
-    // Width 4 sign-extended fits exactly when the wrapped value passes int32's ends: +2^31 wraps the negative half
-    // onto [0, 2^31), so one unsigned test covers both (#4819).
-    const uint64_t limit = width == 1 ? 0xffu : width == 2 ? 0xffffu : (uint64_t)UINT32_MAX;
-    const uint64_t half = width == 1 ? 0x80u : width == 2 ? 0x8000u : (uint64_t)0x80000000u;
-    const bool fits = tlsdesc_paired && (sequence || kind == BUSTER_LINK_FIXUP_TLSDESC_CALL || width == 8 || tlsdesc_relaxed ||
-                                         (width != 0 && ((zero_extended ? value <= limit : value + half <= limit) || (either_extended && value + half <= limit))));
-    // An unpaired TLSDESC access (a static image) has no descriptor to name: the value above is 0 for it, which
-    // must fail the link rather than patch silently (#4944).
-    const bool unpaired_tlsdesc = kind == BUSTER_LINK_FIXUP_GOTPC32_TLSDESC && patch.tlsgd_slots == 0 && !tlsdesc_relaxing;
-    // A value that doesn't fit fails the link, and its field is zeroed over what executable_patch_pc32 wrote, so that
-    // either path leaves the same bytes.
-    value = fits && !unpaired_tlsdesc ? value : 0;
-    if (sequence)
-    {
-        // The relaxation wrote the access's bytes, its call's among them.
-    }
-    else if (relaxes)
-    {
-        executable_relax_got(bytes, offset, kind, jump, (uint32_t)value);
-    }
-    else if (width == 8)
-    {
-        memcpy(bytes + offset, &value, 8);
-    }
-    else if (width == 1)
-    {
-        bytes[offset] = (uint8_t)value;
-    }
-    else if (width == 2)
-    {
-        const uint16_t narrow = (uint16_t)value;
-        memcpy(bytes + offset, &narrow, 2);
-    }
-    else if (kind != BUSTER_LINK_FIXUP_TLSDESC_CALL)
-    {
-        const uint32_t narrow = (uint32_t)value;
-        memcpy(bytes + offset, &narrow, 4);
-    }
-    if (tlsdesc_relaxed)
-    {
-        bytes[offset - 3] = 0x48;
-        bytes[offset - 2] = 0xc7;
-        bytes[offset - 1] = 0xc0;
-        bytes[offset + 4] = 0x66;
-        bytes[offset + 5] = 0x90;
-    }
-    return fits && !unpaired_tlsdesc;
 }
 
 // S + A (64-bit, image base plus signed 32-bit symbol reference) into each 8-byte field of ABS64 fixups [begin, end).
@@ -527,7 +285,7 @@ BUSTER_INLINE FixupId executable_patch_mixed(ExecutablePatch patch, uint8_t* byt
 // Patches fixups [begin, end) of an atom at image offset `address`, all within `bytes`: each 64-fixup group through
 // executable_patch_pc32 if all CALL/PC32, executable_patch_abs64 if all plain ABS64, run-split when sparse non-PC32
 // and relaxed == 0, or executable_patch_mixed. Returns the first fixup whose value doesn't fit its field, or 0.
-static FixupId executable_patch_range(const ExecutablePatch* patch, uint8_t* bytes, uint32_t address, FixupId begin, FixupId end)
+FixupId executable_patch_range(const ExecutablePatch* patch, uint8_t* bytes, uint32_t address, FixupId begin, FixupId end)
 {
     const ExecutablePatch local = *patch;
     FixupId result = 0;
@@ -644,7 +402,7 @@ static int executable_write_all_many(int file, const struct iovec* pieces, uint6
 
 // A write of the output: pieces from file offset `offset`, or with `sequential` at the file's position, all of them,
 // resumed after short writes and signals. Returns 0, or the error of the call that failed.
-static int executable_write_all(int file, const struct iovec* pieces, uint64_t piece_count, uint64_t offset, bool sequential)
+int executable_write_all(int file, const struct iovec* pieces, uint64_t piece_count, uint64_t offset, bool sequential)
 {
     int result = 0;
     if (piece_count == 1 && !sequential)
@@ -676,33 +434,7 @@ static int executable_write_all(int file, const struct iovec* pieces, uint64_t p
     return result;
 }
 
-// The output, open for writing: its descriptor, how it is being written, and for a renamed one the name it is written
-// under. Paths are copied with a NUL for the system calls.
-#define BUSTER_EXECUTABLE_PATH_BYTES 4096
-// The name of the file written beside the output, in its directory: its own, since the output's may leave no room under
-// NAME_MAX for a suffix. The prefix, the process id, a dash and 16 random hexadecimal digits: at most 46 bytes and a NUL.
-// And how many random names to try before giving up.
-#define BUSTER_EXECUTABLE_TEMPORARY_PREFIX ".buster-executable-"
-#define BUSTER_EXECUTABLE_TEMPORARY_NAME_BYTES 48
 #define BUSTER_EXECUTABLE_NAME_ATTEMPTS 16
-
-typedef struct ExecutableFile ExecutableFile;
-struct ExecutableFile
-{
-    int descriptor;
-    ExecutableWrite write;
-    // A normal shared-library output is published by rename, including its first creation.
-    bool temporary;
-    // The output's size and mode when it existed and is written in place.
-    uint64_t old_size;
-    uint32_t old_mode;
-    // A MAP_SHARED writable mapping of the whole output (a multi-lane link's, ExecutableShared.mapped_output), which
-    // executable_close unmaps: until then it holds the output open for writing, as its descriptor does.
-    uint8_t* mapped;
-    uint64_t mapped_size;
-    char path[BUSTER_EXECUTABLE_PATH_BYTES];
-    char written_path[BUSTER_EXECUTABLE_PATH_BYTES + BUSTER_EXECUTABLE_TEMPORARY_NAME_BYTES];
-};
 
 // Records a failed system call in the result.
 static void executable_fail_file(ExecutableResult* result, const char* call, int error)
@@ -727,7 +459,7 @@ static void executable_fail_file(ExecutableResult* result, const char* call, int
 // fstat then checks what was opened, in case the path changed after lstat: a file opened in place that no longer
 // qualifies, or a regular file opened as another type, is closed, and the output written beside it. Never O_TRUNC: on
 // btrfs it costs 58 µs for 16 KB and 10 ms for 4 MB (docs/object-writer-and-linker.md, "The floors").
-static bool executable_open(ExecutableFile* file, String8 path, bool replace, ExecutableResult* result)
+bool executable_open(ExecutableFile* file, String8 path, bool replace, ExecutableResult* result)
 {
     bool opened = path.length != 0 && path.length < BUSTER_EXECUTABLE_PATH_BYTES;
     file->descriptor = -1;
@@ -839,7 +571,7 @@ static bool executable_open(ExecutableFile* file, String8 path, bool replace, Ex
 // seen it exit: whoever holds the last reference to the address space tears it down, such as a reader of the
 // process's /proc/PID/stat as it exits, the exit helper (#1444) or the kernel's worker where it takes the teardown. A
 // build that runs what it has just linked, as a configure check or a test does, must find the output closed.
-static bool executable_close(ExecutableFile* file, uint64_t size, bool keep, ExecutableResult* result)
+bool executable_close(ExecutableFile* file, uint64_t size, bool keep, ExecutableResult* result)
 {
     bool kept = keep;
     if (file->mapped != 0)
@@ -1177,49 +909,6 @@ static const uint8_t executable_linker_before[EXECUTABLE_SECTION_COUNT] = {
     [EXECUTABLE_SECTION_AFTER_BSS] = BUSTER_LINK_CLASS_COUNT,
 };
 
-// Dedicated buckets for allocated identifier-named runs (#6760), one per class, laid out immediately after their
-// class's default section inside the same segment so their section headers are strictly disjoint and in address order.
-typedef enum ExecutableNamedSlot
-{
-    EXECUTABLE_NAMED_RODATA,
-    EXECUTABLE_NAMED_TEXT,
-    EXECUTABLE_NAMED_TDATA,
-    EXECUTABLE_NAMED_TBSS,
-    EXECUTABLE_NAMED_DATA_RELRO,
-    EXECUTABLE_NAMED_DATA,
-    EXECUTABLE_NAMED_BSS,
-    EXECUTABLE_NAMED_COUNT,
-} ExecutableNamedSlot;
-
-#define BUSTER_EXECUTABLE_ALIGNMENTS (BUSTER_EXECUTABLE_PAGE_LOG2 + 1)
-// One bucket per class past the ordinary alignments (#5029): atoms aligned past a page (to 2^21) go in
-// their class's bucket after its ordinary ones, padded to the largest alignment, so a bucket index stays
-// a byte (BUSTER_EXECUTABLE_BUCKETS below).
-#define BUSTER_EXECUTABLE_BUCKET_STRIDE (BUSTER_EXECUTABLE_ALIGNMENTS + 1)
-#define BUSTER_EXECUTABLE_NORMAL_BUCKETS ((BUSTER_LINK_CLASS_COUNT - 1) * BUSTER_EXECUTABLE_BUCKET_STRIDE)
-// A .bss atom large enough to carry the image past the 32-bit references' reach goes after the ordinary .bss buckets,
-// in a bucket per alignment of its own: it needs address space but no bytes, and the atoms before it (the runtime's, at
-// ordinary sizes) must stay in that reach.
-#define BUSTER_EXECUTABLE_OVERSIZED_BUCKETS BUSTER_EXECUTABLE_NORMAL_BUCKETS
-// A read-only atom whose input section is a .note one goes in a note bucket, one per alignment after the oversized .bss
-// ones (executable_bound_sections marks it), each the bytes of a note section of its own (executable_note_section).
-// Every ordinary bucket's alignment is BUSTER_EXECUTABLE_PAGE_LOG2 less its index's remainder by
-// BUSTER_EXECUTABLE_ALIGNMENTS, a class's big bucket's the largest alignment, and the last bucket's index
-// plus one fits ExecutableShared.bound's byte.
-// -dT's inserted note sections (#5033) have one bucket each, after the oversized .bss ones and before the
-// note buckets, in script order (EXECUTABLE_SECTION_INSERTED_NOTE): executable_bound_sections marks them.
-#define BUSTER_EXECUTABLE_INSERTED_BUCKETS BUSTER_EXECUTABLE_INSERTED_NOTES
-#define BUSTER_EXECUTABLE_NOTE_BUCKETS (BUSTER_EXECUTABLE_OVERSIZED_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS + BUSTER_EXECUTABLE_INSERTED_BUCKETS)
-// A non-alloc input section's run (#5199: __llvm_covfun and kin, executable_atom_is_nonalloc) goes in one bucket
-// after the note buckets, which the layout places after every loaded segment: in the file, under its run's own
-// section header, but at no address of the image and under no program header.
-#define BUSTER_EXECUTABLE_NONALLOC_BUCKET (BUSTER_EXECUTABLE_NOTE_BUCKETS + BUSTER_EXECUTABLE_ALIGNMENTS)
-// A bucket per insertion point (ExecutableInsertPoint, #5848), which the layout places at its point.
-#define BUSTER_EXECUTABLE_INSERT_BUCKETS (BUSTER_EXECUTABLE_NONALLOC_BUCKET + 1)
-// A bucket per named-run class (ExecutableNamedSlot, #6760), placed immediately after its class's section.
-#define BUSTER_EXECUTABLE_NAMED_BUCKETS (BUSTER_EXECUTABLE_INSERT_BUCKETS + EXECUTABLE_INSERT_COUNT)
-#define BUSTER_EXECUTABLE_BUCKETS (BUSTER_EXECUTABLE_NAMED_BUCKETS + EXECUTABLE_NAMED_COUNT)
-_Static_assert(BUSTER_EXECUTABLE_BUCKETS <= UINT8_MAX, "a bucket plus one fits ExecutableShared.bound's byte");
 #define BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 3
 
 // The section each class's atoms go to: in a static executable without the C runtime, EXECUTABLE_SECTION_COUNT for the
@@ -1263,7 +952,7 @@ static const uint8_t executable_crt_class_sections[BUSTER_LINK_CLASS_COUNT] = {
     [BUSTER_LINK_CLASS_PREINIT_ARRAY] = EXECUTABLE_SECTION_PREINIT_ARRAY,
 };
 
-static uint8_t executable_class_section(uint8_t class, bool crt)
+uint8_t executable_class_section(uint8_t class, bool crt)
 {
     return crt ? executable_crt_class_sections[class] : executable_class_sections[class];
 }
@@ -1277,8 +966,7 @@ static const uint8_t executable_point_sections[EXECUTABLE_INSERT_COUNT] = {
     [EXECUTABLE_INSERT_AFTER_BSS] = EXECUTABLE_SECTION_AFTER_BSS,
 };
 
-// The range of the image of each class's allocated named runs (#6760).
-static const uint8_t executable_named_sections[EXECUTABLE_NAMED_COUNT] = {
+const uint8_t executable_named_sections[EXECUTABLE_NAMED_COUNT] = {
     [EXECUTABLE_NAMED_RODATA] = EXECUTABLE_SECTION_RODATA_NAMED,
     [EXECUTABLE_NAMED_TEXT] = EXECUTABLE_SECTION_TEXT_NAMED,
     [EXECUTABLE_NAMED_TDATA] = EXECUTABLE_SECTION_TDATA_NAMED,
@@ -1289,7 +977,7 @@ static const uint8_t executable_named_sections[EXECUTABLE_NAMED_COUNT] = {
 };
 
 // The named-run slot of an atom class, or EXECUTABLE_NAMED_COUNT for classes that never form allocated named runs.
-static uint32_t executable_named_slot(uint8_t class)
+uint32_t executable_named_slot(uint8_t class)
 {
     uint32_t result = EXECUTABLE_NAMED_COUNT;
     if (class == BUSTER_LINK_CLASS_RODATA || class == BUSTER_LINK_CLASS_STRINGS || class == BUSTER_LINK_CLASS_EXCEPT_TABLE)
@@ -1414,28 +1102,13 @@ static ExecutableRelaResolution executable_rela_resolve(const Link* link, bool c
     return resolution;
 }
 
-
-// What the layout reads of a class, each a table of 16 bytes: the atoms' pass looks 16 atoms' classes up in one at once
-// (executable_atom_block), and the helpers below index the same tables. A class's flags, without the C runtime and
-// with it (`crt`): whether it has a section (executable_class_section); whether its atoms are entries of an array
-// (.init_array's and .fini_array's); whether they keep their id order without padding between them, as fragments of one
-// piece (.init's and .fini's with the C runtime, which run into each other, and .eh_frame's, whose records follow one
-// another: each must start at a multiple of its own alignment where the ones before it end, but .eh_frame's at a
-// multiple of 4, as its records' lengths are and lld writes them whatever their sections' alignment); whether they
-// have no bytes (link_class_is_zero_fill); and whether a block of them alone is summed and scanned as one run
-// (ExecutableAtomBlock.uniform): the classes whose alignment is their atoms' own, or for TEXT a function's at least.
-#define BUSTER_EXECUTABLE_CLASS_SECTIONED 0x01
-#define BUSTER_EXECUTABLE_CLASS_ARRAY 0x02
-#define BUSTER_EXECUTABLE_CLASS_ORDERED 0x04
-#define BUSTER_EXECUTABLE_CLASS_ZERO_FILL 0x08
-#define BUSTER_EXECUTABLE_CLASS_RUN 0x10
 #define BUSTER_EXECUTABLE_CLASS_PLAIN (BUSTER_EXECUTABLE_CLASS_SECTIONED | BUSTER_EXECUTABLE_CLASS_RUN)
 #define BUSTER_EXECUTABLE_CLASS_ENTRIES (BUSTER_EXECUTABLE_CLASS_SECTIONED | BUSTER_EXECUTABLE_CLASS_ARRAY)
 #define BUSTER_EXECUTABLE_CLASS_FRAGMENTS (BUSTER_EXECUTABLE_CLASS_SECTIONED | BUSTER_EXECUTABLE_CLASS_ORDERED)
 
 _Static_assert(BUSTER_LINK_CLASS_COUNT <= 16, "a class indexes a table of 16 bytes");
 
-static const uint8_t executable_class_flags[2][16] = {
+const uint8_t executable_class_flags[2][16] = {
     {
         [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_CLASS_PLAIN,
         [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_CLASS_PLAIN,
@@ -1470,17 +1143,14 @@ static const uint8_t executable_class_flags[2][16] = {
     },
 };
 
-// The least and the most alignment an atom of a class has as its bucket has it: a function's at least for TEXT, an
-// entry's and no other for the arrays, a byte's for the classes that keep id order (their atoms all go in one bucket),
-// and its own up to a page's for every other.
-static const uint8_t executable_class_least_log2[16] = {
+const uint8_t executable_class_least_log2[16] = {
     [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_FUNCTION_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_INIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_FINI_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_PREINIT_ARRAY] = BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2,
 };
 
-static const uint8_t executable_class_most_log2[16] = {
+const uint8_t executable_class_most_log2[16] = {
     [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
     [BUSTER_LINK_CLASS_TEXT] = BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2,
@@ -1498,7 +1168,7 @@ static const uint8_t executable_class_most_log2[16] = {
 // A class's bucket of a byte's alignment, its last: executable_bucket's is this less the alignment.
 #define BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(class) (((class) - 1) * BUSTER_EXECUTABLE_BUCKET_STRIDE + BUSTER_EXECUTABLE_ALIGNMENTS)
 
-static const uint8_t executable_class_last_bucket[16] = {
+const uint8_t executable_class_last_bucket[16] = {
     [BUSTER_LINK_CLASS_RODATA] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_RODATA),
     [BUSTER_LINK_CLASS_STRINGS] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_STRINGS),
     [BUSTER_LINK_CLASS_EH_FRAME] = BUSTER_EXECUTABLE_CLASS_LAST_BUCKET(BUSTER_LINK_CLASS_EH_FRAME),
@@ -1517,7 +1187,7 @@ static const uint8_t executable_class_last_bucket[16] = {
 };
 
 // Whether a class's atoms keep their id order (BUSTER_EXECUTABLE_CLASS_ORDERED).
-static bool executable_class_is_ordered(uint8_t class, bool crt)
+bool executable_class_is_ordered(uint8_t class, bool crt)
 {
     return (executable_class_flags[crt][class] & BUSTER_EXECUTABLE_CLASS_ORDERED) != 0;
 }
@@ -1525,7 +1195,7 @@ static bool executable_class_is_ordered(uint8_t class, bool crt)
 // An atom's alignment as its bucket has it, from its class, alignment and size, or BUSTER_EXECUTABLE_ALIGNMENTS if it
 // isn't one the layout takes: its class has no section, it is aligned past a page, or it is an array's and not
 // entries (aligned to at most an entry, a multiple of 8 bytes).
-static uint32_t executable_alignment_log2(uint8_t class, uint8_t alignment_log2, uint64_t size, bool crt)
+uint32_t executable_alignment_log2(uint8_t class, uint8_t alignment_log2, uint64_t size, bool crt)
 {
     const uint8_t flags = executable_class_flags[crt][class];
     const bool entries = alignment_log2 <= BUSTER_EXECUTABLE_ENTRY_ALIGNMENT_LOG2 && size % 8 == 0;
@@ -1539,7 +1209,7 @@ static uint32_t executable_alignment_log2(uint8_t class, uint8_t alignment_log2,
     return taken ? (result > BUSTER_EXECUTABLE_PAGE_LOG2 ? BUSTER_EXECUTABLE_MAX_ALIGNMENT_LOG2 : result) : BUSTER_EXECUTABLE_ALIGNMENTS;
 }
 
-static uint32_t executable_bucket(uint8_t class, uint32_t alignment_log2)
+uint32_t executable_bucket(uint8_t class, uint32_t alignment_log2)
 {
     return (uint32_t)(class - 1) * BUSTER_EXECUTABLE_BUCKET_STRIDE +
            (alignment_log2 <= BUSTER_EXECUTABLE_PAGE_LOG2 ? BUSTER_EXECUTABLE_PAGE_LOG2 - alignment_log2 : BUSTER_EXECUTABLE_ALIGNMENTS);
@@ -1875,89 +1545,6 @@ static uint64_t executable_last64(__m512i x)
     return (uint64_t)_mm_cvtsi128_si64(_mm512_castsi512_si128(_mm512_permutexvar_epi64(_mm512_set1_epi64(7), x)));
 }
 
-// A piece of the file: an atom's bytes, or bytes of the linker's own (atom 0), among them a producer's debug section's
-// part (`part`: its index in ExecutableDebugSections.parts plus 1, 0 for any other piece), whose bytes are only read
-// (an output written in order has the writer's copy of them: executable_debug_copies).
-typedef struct ExecutablePiece ExecutablePiece;
-struct ExecutablePiece
-{
-    uint64_t offset;
-    uint64_t size;
-    uint8_t* bytes;
-    AtomId atom;
-    uint32_t part;
-};
-
-_Static_assert(sizeof(ExecutablePiece) == 32, "four 64-bit lanes a piece, for executable_store_pieces");
-
-// A CIE of an .eh_frame atom, `length` bytes from `offset` with its length field, and the fixups in it (see "Pooling
-// CIEs"). `id` is the place of the first one like it among the link's distinct ones, `first` whether it is that one, and
-// `dropped` whether its atom loses it.
-typedef struct ExecutableCie ExecutableCie;
-struct ExecutableCie
-{
-    AtomId atom;
-    uint32_t offset;
-    uint32_t length;
-    FixupId fixup;
-    uint32_t fixup_count;
-    uint32_t hash;
-    uint32_t id;
-    bool first;
-    bool dropped;
-};
-
-// A run of an .eh_frame atom's records that a link which pools its CIEs writes, a piece of the file: the atom's bytes
-// from `from`, with their fixups and `fdes` FDEs. `address` is where the atom would start if all of it were where the run
-// is, modulo 2^32, so that a field's address is the atom's rule, `address` plus its offset in the atom. `cies` are the
-// atom's CIEs, to whose places the run's FDEs are pointed, or none for an atom that keeps them all; `marks` has a byte
-// for each fixup of the run, 1 plus the CIE's index for an FDE's pc_begin and 0 for another, and is null if every one is
-// an FDE's of the first CIE (executable_eh_frame).
-typedef struct ExecutableFrameRun ExecutableFrameRun;
-struct ExecutableFrameRun
-{
-    const uint8_t* marks;
-    const ExecutableCie* cies;
-    uint32_t cie_count;
-    uint32_t address;
-    uint32_t from;
-    FixupId fixup;
-    uint32_t fixup_count;
-    uint32_t fdes;
-};
-
-// What a lane's share of the .eh_frame atoms has for the others, which read it after a sync: the CIEs of the share that
-// are first of their like in it, in link order; how many CIEs its atoms of several have, each of which can split its
-// atom; its atoms' bytes with every CIE; and whether its range of the symbols has an .eh_frame section's own symbol.
-typedef struct ExecutableFrameShare ExecutableFrameShare;
-struct ExecutableFrameShare
-{
-    _Alignas(BUSTER_LANE_CACHE_LINE_BYTES) const ExecutableCie** distinct;
-    uint32_t distinct_count;
-    uint32_t atom_count;
-    uint32_t splits;
-    uint64_t bytes;
-    bool section_symbols;
-};
-
-// The pooled CIEs of a link that asks for it (ExecutableOptions.pool_cies): whether each atom keeps all of its own, a
-// byte each; the bitset of the symbols that are .eh_frame sections' own, each lane its range of words; the lanes' shares;
-// the first of each kind of CIE's image offset, by its id; and .eh_frame's pieces' runs, from piece `piece` of the file,
-// one each.
-typedef struct ExecutableFramePool ExecutableFramePool;
-struct ExecutableFramePool
-{
-    uint8_t* whole;
-    uint64_t* sections;
-    ExecutableFrameShare* shares;
-    uint32_t* places;
-    ExecutableFrameRun* runs;
-    uint64_t piece;
-    uint64_t piece_count;
-    // Whether a lane's arena couldn't hold its part.
-    bool failed;
-};
-
 // The run that piece `index` of the file is, or null for another section's and in a link that doesn't pool its CIEs.
 static inline const ExecutableFrameRun* executable_piece_run(const ExecutableFramePool* pool, uint64_t index)
 {
@@ -1989,208 +1576,9 @@ static void executable_store_pieces(ExecutablePiece* placed, __m512i offsets, __
     }
 }
 
-// A section of the image: its image offset, file offset and size (in memory; in the file too, but for .tbss and
-// .bss), and its alignment.
-typedef struct ExecutableSectionLayout ExecutableSectionLayout;
-struct ExecutableSectionLayout
-{
-    uint64_t address;
-    uint64_t offset;
-    uint64_t size;
-    uint64_t alignment;
-};
-
-// The segments, in program header order after PT_PHDR: R, RX, RELRO and RW.
-typedef enum ExecutableSegment
-{
-    EXECUTABLE_SEGMENT_R,
-    EXECUTABLE_SEGMENT_RX,
-    EXECUTABLE_SEGMENT_RELRO,
-    EXECUTABLE_SEGMENT_RW,
-    EXECUTABLE_SEGMENTS,
-} ExecutableSegment;
-
-typedef struct ExecutableSegmentLayout ExecutableSegmentLayout;
-struct ExecutableSegmentLayout
-{
-    uint64_t address;
-    uint64_t offset;
-    uint64_t file_size;
-    uint64_t memory_size;
-    // The largest alignment of the segment's sections (#5029): its PT_LOAD's p_align (at least a page's).
-    uint64_t alignment;
-};
-
-// Program headers: PT_PHDR, a dynamic PIE's PT_INTERP, a PT_LOAD per segment with bytes, PT_TLS with TLS, a PIE's
-// PT_DYNAMIC, PT_GNU_RELRO with a RELRO segment, PT_GNU_EH_FRAME with .eh_frame_hdr, PT_GNU_STACK, PT_GNU_PROPERTY and at
-// most a PT_NOTE per note section (ExecutableLayout.note_starts, executable_write_headers).
-#define BUSTER_EXECUTABLE_NOTE_SECTIONS (EXECUTABLE_SECTION_DYNSYM - EXECUTABLE_SECTION_ABI_NOTE)
-_Static_assert(BUSTER_EXECUTABLE_NOTE_SECTIONS <= 32, "ExecutableLayout.note_starts has a bit per note section");
-#define BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS (12 + BUSTER_EXECUTABLE_NOTE_SECTIONS)
-// Section headers: the null one, the sections with bytes or memory, .shstrtab, plus identifier-named runs
-// (#5069, #6760) and their --emit-relocs .rela sections.
-#define BUSTER_EXECUTABLE_MAX_SECTION_HEADERS (EXECUTABLE_SECTION_COUNT + 2 + 512)
-
-// What every lane computes alike from the counts: where the sections, the segments and each bucket go.
-// Groups are numbered in encounter order so the stable layout is independent of hash collisions.
-// Once the atoms have been placed, the two ids give a section's exact image bounds.
-typedef struct ExecutableSectionGroup ExecutableSectionGroup;
-struct ExecutableSectionGroup
-{
-    SymbolId symbol;
-    AtomId first;
-    AtomId last;
-    uint8_t class;
-    uint8_t alignment;
-    // The layout bucket holding this group's atoms (executable_bound_sections).
-    uint8_t bucket;
-    // An identifier-named section's run (#5069, #6760) or an allocated note section's run (#5920): gets its own
-    // disjoint section header at its container's address-ordered place.
-    bool named_run;
-    // An allocated note section's run (#5920), in its alignment's note bucket and PT_NOTE segment.
-    bool note_run;
-    // A link-order run (#5049), not a note section's: symbol is 0 for both, so this tells them apart.
-    bool ordered_run;
-    // A non-alloc section's run (#5199, executable_atom_is_nonalloc): in BUSTER_EXECUTABLE_NONALLOC_BUCKET, after the
-    // loaded segments, its header without SHF_ALLOC or an address.
-    bool nonalloc;
-    // Whether any member of this run has non-zero size (trailing 0-byte aligned members extend a non-empty run's
-    // extent, while an all-zero run emits no section header).
-    bool has_bytes;
-    // An inserted section's run (#5848), in its point's bucket: its start there and its size, from its first atom's
-    // start to its last one's end.
-    bool inserted;
-    uint8_t point;
-    uint64_t offset;
-    uint64_t extent;
-};
-
-// Per-group --emit-relocs .rela<name> layout (allocated per lane only when --emit-relocs is active with groups).
-typedef struct ExecutableNamedRela ExecutableNamedRela;
-struct ExecutableNamedRela
-{
-    uint64_t offset;
-    uint64_t size;
-    uint64_t piece;
-    uint16_t header_index;
-};
-
-typedef struct ExecutableSectionGroups ExecutableSectionGroups;
-struct ExecutableSectionGroups
-{
-    LinkSectionIndex index;
-    String8* names;
-    ExecutableSectionGroup* groups;
-    uint32_t count;
-    // The inserted sections among them, the first ones, which no name finds.
-    uint32_t inserted_count;
-    // The alignment of each -dT inserted note section (#5033), by slot from EXECUTABLE_SECTION_INSERTED_NOTE.
-    uint8_t inserted_note_log2[BUSTER_EXECUTABLE_INSERTED_NOTES];
-};
-
-// The names the linker defines (executable_linker_names).
-#define BUSTER_EXECUTABLE_LINKER_NAMES 23
-
-typedef struct ExecutableLayout ExecutableLayout;
-struct ExecutableLayout
-{
-    // Whether it has .dynamic (`dynamic`: a PIE, dynamic or static, or a position-dependent dynamic executable); whether
-    // it is position independent (`pie`: a PIE, dynamic or static, at base 0 as ET_DYN, whose own symbols' addresses the
-    // loader relocates; a position-dependent dynamic executable's are the link's, at BUSTER_EXECUTABLE_BASE as ET_EXEC);
-    // whether it links the C runtime (`crt`: a dynamic image, or a static executable with it); whether it links the
-    // static runtime (`runtime`: a static executable with the C runtime, or a static PIE, whose stubs are its IFUNCs');
-    // and the image's base address.
-    bool dynamic;
-    bool pie;
-    bool crt;
-    bool runtime;
-    bool has_notes;
-    // -z execstack: PT_GNU_STACK carries PF_X (#5031), set by the caller from its options.
-    bool executable_stack;
-    uint64_t base;
-    // -z max-page-size's value, or the usual page when unset (#5045): every PT_LOAD's alignment, and the
-    // granularity segment starts and the RELRO end align to.
-    uint64_t page_size;
-    ExecutableSectionLayout sections[EXECUTABLE_SECTION_COUNT];
-    // The range of the file whose gaps are filled with int3: .text and the insertion points around it.
-    ExecutableSectionLayout code;
-    // Whether some symbols' sections are runs apart from their classes' sections (executable_run_section).
-    bool runs_apart;
-    // Each section's index among the section headers, 0 for one without bytes or memory.
-    uint32_t section_index[EXECUTABLE_SECTION_COUNT];
-    ExecutableSegmentLayout segments[EXECUTABLE_SEGMENTS];
-    bool has_segment[EXECUTABLE_SEGMENTS];
-    uint32_t program_headers;
-    uint64_t header_bytes;
-    // The note sections, by section from EXECUTABLE_SECTION_ABI_NOTE, at which a PT_NOTE starts.
-    uint32_t note_starts;
-    // The TLS segment: its alignment, its file size (.tdata + TDATA_NAMED), its memory size, and the thread pointer's
-    // offset from its start (the end of the TLS block).
-    uint64_t tls_alignment;
-    uint64_t tls_file_size;
-    uint64_t tls_size;
-    uint64_t tls_block;
-    // Each bucket's first image offset and first piece, summed over every lane: the bucket's start.
-    uint64_t bucket_address[BUSTER_EXECUTABLE_BUCKETS];
-    uint64_t bucket_piece[BUSTER_EXECUTABLE_BUCKETS];
-    // What a file offset in the bucket's section is past its address there.
-    uint64_t bucket_delta[BUSTER_EXECUTABLE_BUCKETS];
-    const ExecutableSectionGroups* bound_sections;
-    // Per-group section header index (0 if unemitted) and per-group --emit-relocs .rela layout, both allocated on the
-    // lane's scratch arena when bound_sections->count != 0.
-    uint16_t* named_headers;
-    ExecutableNamedRela* named_relas;
-    // The non-alloc runs' bucket (#5199): its atoms' addresses, from the image's end on, none of the image's, and their
-    // extent.
-    uint64_t nonalloc_address;
-    uint64_t nonalloc_size;
-    // Each of the linker's names' image offset, by its index among them: all 20 computed once a link, after the layout
-    // (executable_linker_values), and each name's lookup takes its own (executable_linker_value).
-    uint64_t linker_values[BUSTER_EXECUTABLE_LINKER_NAMES];
-    // The note sections' names, by section from EXECUTABLE_SECTION_NOTE (ExecutableShared.note_names).
-    String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
-    // -dT's inserted note sections' names, by slot from EXECUTABLE_SECTION_INSERTED_NOTE (#5033), from the
-    // options (executable_allocate); an empty slot lays out nothing.
-    String8 inserted_names[BUSTER_EXECUTABLE_INSERTED_NOTES];
-    // Where the prioritized init and fini array atoms start, by executable_array_index: their class's start in its
-    // section, before its buckets; and their first pieces.
-    uint64_t prioritized_address[2];
-    uint64_t prioritized_piece[2];
-    // The GOT's slots, and with the static runtime the first of its stubs' (after the GOT kinds'), one per stub in stub
-    // order, which IRELATIVE relocations fill, and which the loads through the GOT of an IFUNC whose stub only calls
-    // reach read too.
-    uint64_t got_slots;
-    uint64_t stub_slot;
-    uint64_t canonical_stub_slot;
-    uint64_t tlsgd_slot;
-    uint64_t tlsld_slot;
-    // The pieces of the linker's own: the headers (piece 0), each of its sections with bytes (0 for one without), and
-    // .shstrtab and the section headers (the last two).
-    uint64_t section_piece[EXECUTABLE_SECTION_COUNT];
-    uint64_t shstrtab_offset;
-    uint64_t shstrtab_size;
-    uint64_t section_headers_offset;
-    uint32_t section_header_count;
-    uint32_t symbol_local_count;
-    // --emit-relocs: the section symbols .symtab starts with (0 without it, when .symtab holds no section symbols),
-    // and whether the rela sections are written (ExecutableOptions.emit_relocs with a .symtab).
-    uint32_t section_symbol_count;
-    bool emit_relocs;
-    // -z stack-size's value (0 for none): PT_GNU_STACK's p_memsz, set by the caller after the layout.
-    uint64_t stack_size;
-    uint64_t piece_count;
-    uint64_t image_size;
-    uint64_t file_size;
-    uint64_t chunk_count;
-    // Why executable_lay_out returned false, for EXECUTABLE_ERROR_LAYOUT without an atom.
-    ExecutableCause failure_cause;
-    uint64_t failure_value;
-    uint64_t failure_limit;
-};
-
 // A section's name in this executable: the stubs of the static runtime (a static executable's with the C runtime, or a
 // static PIE's) are its IFUNCs', .iplt, as lld names them.
-static const char* executable_section_name(const ExecutableLayout* layout, uint32_t section)
+const char* executable_section_name(const ExecutableLayout* layout, uint32_t section)
 {
     return layout->runtime && section == EXECUTABLE_SECTION_PLT_GOT ? ".iplt" : executable_section_names[section];
 }
@@ -2207,22 +1595,6 @@ static String8 executable_section_label(const ExecutableLayout* layout, uint32_t
            : note                          ? layout->note_names[section - EXECUTABLE_SECTION_NOTE]
                                            : (String8){ .pointer = (char*)name, .length = strlen(name) };
 }
-
-// The counts of one lane's atoms: per bucket, how many, their padded bytes and how many go in the file; per ordered
-// class (executable_class_is_ordered), its atoms' largest alignment; the FDEs in its .eh_frame atoms; and the bytes
-// and pieces of its prioritized init and fini array atoms (link->priorities), by executable_array_index, which no
-// bucket counts (executable_place_prioritized places them).
-typedef struct ExecutableCounts ExecutableCounts;
-struct ExecutableCounts
-{
-    uint64_t bytes[BUSTER_EXECUTABLE_BUCKETS];
-    uint64_t pieces[BUSTER_EXECUTABLE_BUCKETS];
-    uint8_t ordered_log2[BUSTER_LINK_CLASS_COUNT];
-    // The FDEs of the lane's .eh_frame atoms.
-    uint64_t fdes;
-    uint64_t prioritized_bytes[2];
-    uint64_t prioritized_pieces[2];
-};
 
 // The build ID's descriptor bytes by its style (ExecutableOptions.build_id_style), 0 for no note.
 static uint32_t executable_build_id_bytes(const ExecutableOptions* options)
@@ -2993,20 +2365,6 @@ static uint64_t executable_file_offset(const ExecutableLayout* layout, uint32_t 
     return layout->sections[section].offset + (address - layout->sections[section].address);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Headers
-
-// The bytes of the linker's own pieces: the ELF header and program headers, the build ID's note, the section headers'
-// string table and the section headers.
-typedef struct ExecutableHeaders ExecutableHeaders;
-struct ExecutableHeaders
-{
-    uint8_t headers[sizeof(Elf64_Ehdr) + BUSTER_EXECUTABLE_MAX_PROGRAM_HEADERS * sizeof(Elf64_Phdr)];
-    uint8_t note[BUSTER_EXECUTABLE_NOTE_MAX_BYTES];
-    char shstrtab[BUSTER_EXECUTABLE_SHSTRTAB_BYTES];
-    Elf64_Shdr section_headers[BUSTER_EXECUTABLE_MAX_SECTION_HEADERS];
-};
-
 static Elf64_Phdr executable_program_header(const ExecutableLayout* layout, uint32_t type, uint32_t flags, uint64_t offset, uint64_t address, uint64_t file_size, uint64_t memory_size,
                                             uint64_t alignment)
 {
@@ -3571,9 +2929,7 @@ static FixupId executable_stage_chunk(const Link* link, const ExecutableLayout* 
     return result;
 }
 
-// Fill for the gaps between pieces: int3 in .text, zeros elsewhere.
-#define BUSTER_EXECUTABLE_FILL_BYTES 4096
-static const uint8_t executable_zeros[BUSTER_EXECUTABLE_FILL_BYTES] = { 0 };
+const uint8_t executable_zeros[BUSTER_EXECUTABLE_FILL_BYTES] = { 0 };
 static const uint8_t executable_int3s[BUSTER_EXECUTABLE_FILL_BYTES] = { [0 ... BUSTER_EXECUTABLE_FILL_BYTES - 1] = BUSTER_EXECUTABLE_INT3 };
 
 // Adds a run of `size` bytes from `bytes` to runs[*count], merged with the run before it when they are adjacent in
@@ -3643,52 +2999,6 @@ static uint64_t executable_chunk_runs(const ExecutableLayout* layout, const Exec
     executable_add_gap(runs, &count, layout, cursor, end - cursor);
     return count;
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Unwind tables
-//
-// .eh_frame holds its atoms' records one after another (executable_class_is_ordered), and .eh_frame_hdr indexes their
-// FDEs, so that an unwinder looks a return address up in its table rather than walk the records: the LSB's format,
-// which lld writes with --eh-frame-hdr. An atom's records must be ones the header can index: CIEs whose augmentation is
-// 'z' and 'R', 'P', 'L' or 'S', with 'R''s FDE pointers pc-relative sdata4, as GCC and clang give every x86-64 one; and
-// FDEs that point back to one of them in the same atom, each with its pc_begin a PC32 fixup's field, which gives the
-// function's address (S + A). A zero length ends the records, as crtendS.o's terminator does. An atom with others fails
-// the link (EXECUTABLE_ERROR_UNWIND), and so does one with an FDE whose function is farther from the header than an
-// int32 reaches, which GNU ld and lld refuse too.
-//   - The count, before the layout, by lanes that share the .eh_frame atoms by cost, their runs in id order
-//     (executable_count_frames): each atom's FDEs from its fixups, 16 at a time, each a candidate 8 bytes before its
-//     field, whose length and CIE pointer are loaded for all 16 before any is compared, since no candidate's place
-//     depends on another's as a walk's next record does on its last (executable_eh_frame_fdes). An atom the candidates
-//     don't describe (its records laid out otherwise, or other fixups among them) goes to the exact walk, record by
-//     record, which leaves which of the atom's fixups are its FDEs', a byte each (executable_eh_frame_walk): it stays
-//     for the count of such atoms, measured against five vector forms of it (#3454) and seven more (#4477). Both
-//     check an atom's CIEs after their loops, each lane parsing only a CIE whose bytes differ from the last two it
-//     found indexable (executable_cie_known, #5018).
-//   - The table, once every symbol's reference is known: each lane the entries of its share's FDEs, in .eh_frame's
-//     order, every atom's from its fixups' columns alone, 16 fixups at a time, an atom the walk read by the marks it
-//     left (executable_eh_frame_entries), and an atom with an entry outside int32 failing (executable_eh_frame_table);
-//     then lane 0 checks that they are sorted by initial location, 16 at a time, as they are when the functions'
-//     addresses go in the order of their FDEs, as in a link of a compiler's objects without cold parts (a static
-//     executable's libc has them, each function's two FDEs together); only if they aren't does it sort them
-//     (executable_eh_frame_sort).
-
-// The CIEs a lane's count found indexable lately, by their bytes, whole records of at most 64 (`totals` has each one's
-// bytes, 0 for none, and `widths` its FDE pointer width, 4 or 8): a CIE the same as one of them, length and all, is
-// indexable with the same FDE width too, since executable_cie_fde_width reads only the record's bytes, and a link's
-// CIEs are a few compilers' copies, the same in every object (#5018). And the CIEs of the atom the walk read last:
-// their count, and unless they are more than BUSTER_EXECUTABLE_EH_FRAME_CIES, their offsets in it. `out_of_memory`
-// records an arena failure while growing the overflow CIE index on an atom with more than BUSTER_EXECUTABLE_EH_FRAME_CIES CIEs.
-typedef struct ExecutableCieCache ExecutableCieCache;
-struct ExecutableCieCache
-{
-    __m512i records[2];
-    _Alignas(64) uint64_t walked_cies[BUSTER_EXECUTABLE_EH_FRAME_CIES];
-    uint32_t totals[2];
-    uint32_t next;
-    uint32_t walked_count;
-    uint8_t widths[2];
-    bool out_of_memory;
-};
 
 // The FDE pointer width (4 or 8) of the CIE at `cie`, of `length` bytes past its length field and within the atom, if
 // the header can index it, or 0 otherwise: by `cache`, a register's compare an entry, or else by its parse, which
@@ -3819,7 +3129,7 @@ static __attribute__((noinline)) uint32_t executable_cie_overflow_width(const Ex
 // the marks. Each CIE is validated once when met (executable_cie_known_width, with the lane's `cache`). Out of line:
 // an atom of one CIE and its FDEs, as most are, doesn't pass here, and its count would otherwise pay for this loop's
 // registers.
-static __attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks, ExecutableCieCache* cache)
+__attribute__((noinline)) uint32_t executable_eh_frame_walk(const Link* link, AtomId atom, uint8_t* marks, ExecutableCieCache* cache)
 {
     _Static_assert(BUSTER_EXECUTABLE_EH_FRAME_CIES <= 8, "CIE offsets fit eight 64-bit lanes");
     const uint8_t* bytes = link->atoms.bytes[atom];
@@ -4052,7 +3362,7 @@ static inline __attribute__((always_inline)) bool executable_eh_frame_group_entr
 // vector path, which reads an atom of a CIE and its FDEs from its fixups (*plain); or, if the atom isn't that, by the
 // walk, which leaves the FDEs' fixups in `marks`, with room for a byte for each of the atom's fixups and one more.
 // `cache` holds the CIEs the lane found indexable (executable_cie_known).
-static uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* marks, bool* plain, ExecutableCieCache* cache)
+uint32_t executable_eh_frame(const Link* link, AtomId atom, uint8_t* marks, bool* plain, ExecutableCieCache* cache)
 {
     const uint32_t vector = executable_eh_frame_fdes(link, atom, cache);
     *plain = vector != UINT32_MAX;
@@ -4099,87 +3409,11 @@ static inline __attribute__((always_inline)) bool executable_eh_frame_entries_fr
 
 // The fixed layout's table entries of FDEs of an atom (executable_eh_frame_entries_from), by link->symbols.reference: a
 // function of its own, as it was before the scripted layout shared its body (#5201).
-static __attribute__((noinline)) bool executable_eh_frame_entries(const Link* link, FixupId first, uint32_t fixup_count, uint32_t count, const uint8_t* marks, int32_t* entries,
+__attribute__((noinline)) bool executable_eh_frame_entries(const Link* link, FixupId first, uint32_t fixup_count, uint32_t count, const uint8_t* marks, int32_t* entries,
                                                                   uint64_t header, uint64_t address)
 {
     return executable_eh_frame_entries_from(link, link->symbols.reference, first, fixup_count, count, marks, entries, header, address);
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Writing
-
-// A lane's first failure in a phase: the error, and the smallest atom, symbol or fixup it was about.
-typedef struct ExecutableLaneError ExecutableLaneError;
-struct ExecutableLaneError
-{
-    // On a line of its own, since each lane writes its own.
-    _Alignas(BUSTER_LANE_CACHE_LINE_BYTES) ExecutableError error;
-    AtomId atom;
-    SymbolId symbol;
-    FixupId fixup;
-    // The specific cause, and the value and limit it compares (ExecutableCause).
-    ExecutableCause cause;
-    uint64_t value;
-    uint64_t limit;
-    // For EXECUTABLE_ERROR_FILE: the write's error.
-    int system_error;
-};
-
-// A dynamic PIE's counts of one lane, each from its range of what it says: the GOT's words' stubs, and their slots that
-// the loader relocates, RELATIVE, SYMBOLIC and TPOFF; the symbols' undefined .dynsym entries (the SYMBOLIC ones without
-// a definition) and their names' bytes with NULs; the fixups' ABS64 ones, their ABS32 and ABS32S ones, and the others
-// to a dynamic symbol or address 0 that can't reach it (executable_check_direct); the ABS64 fixups of the atoms the
-// loader writes, and of those the ones .rela.dyn relocates, RELATIVE and otherwise; the relocations .relr.dyn holds
-// (the GOT's and the fixups') with its words, and the GOT's words among them; and once the layout is known, the RELR
-// words of its range of the pieces before the GOT's piece and after it. A static executable with the C runtime has the
-// stubs too, its IFUNCs', and its IRELATIVE relocations, the slots of its IFUNCs in the lane's range of the GOT's
-// words.
-typedef struct ExecutableDynamicCounts ExecutableDynamicCounts;
-struct ExecutableDynamicCounts
-{
-    // On a line of its own, since each lane writes its own.
-    _Alignas(BUSTER_LANE_CACHE_LINE_BYTES) uint64_t stubs;
-    uint64_t irelatives;
-    // The IFUNCs with resolvers in the lane's range of the symbols' words (executable_mark_ifuncs), and the stubs of them
-    // among its stubs, which go first in the stubs' section, each with a slot of its own after the GOT kinds'.
-    uint64_t ifuncs;
-    uint64_t ifunc_stubs;
-    // Canonical PLT entries of a -no-pie executable (#6626): each stub jumps through its own JUMP_SLOT after the
-    // regular GOT slots, so a GOT-reading fixup to the same symbol keeps its own GLOB_DAT slot at the stub's address.
-    uint64_t canonical_stubs;
-    // A static executable's and a dynamic PIE's general- and local-dynamic TLS accesses (TLSGD and TLSLD fixups), and
-    // the calls that must be theirs: all fixups to an undefined static __tls_get_addr, otherwise only those that
-    // follow an access (executable_relaxed_call's rule). A definition may also have ordinary calls and references.
-    uint64_t tls_accesses;
-    uint64_t relaxed_calls;
-    // A shared library's initial-exec accesses (GOTTPOFF fixups), with which it needs static TLS (DF_STATIC_TLS).
-    uint64_t initial_exec;
-    uint64_t tlsld_accesses;
-    uint64_t tlsgd_pairs;
-    uint64_t tlsgd_relocations;
-    uint64_t got_relative;
-    uint64_t got_symbolic;
-    // A shared library's GOT slots of its own thread-locals, which TPOFF64 relocations without a symbol fill.
-    uint64_t got_tpoff;
-    uint64_t symbols;
-    uint64_t name_bytes;
-    SymbolId unknown_version;
-    uint64_t abs64_fixups;
-    // A position-dependent executable's ABS64 fixups to dynamic symbols (executable_count's).
-    uint64_t abs64_dynamic;
-    uint64_t absolute32;
-    uint64_t refused;
-    uint64_t abs64_written;
-    uint64_t abs64_relative;
-    uint64_t abs64_symbolic;
-    // The ABS64 fixups outside the atoms the loader writes that a dynamic relocation rewrites (-z notext's DT_TEXTREL).
-    uint64_t text_relocations;
-    uint64_t relr_relocations;
-    uint64_t relr_words;
-    uint64_t got_relr_words;
-    uint64_t relr_before_got;
-    uint64_t relr_after_got;
-};
 
 // What every lane computes alike of a dynamic PIE from the lanes' counts, before the layout: the totals, the versions
 // the imports need, and the sizes of the linker's sections.
@@ -4259,201 +3493,6 @@ struct ExecutableDynamicTotals
     uint32_t linker_pieces[EXECUTABLE_SECTION_COUNT];
 };
 
-// What the lanes share, which lane 0 allocates from its scratch arena and broadcasts. Each lane writes its own row of
-// the per-lane arrays, and its own range of the others.
-typedef struct ExecutableShared ExecutableShared;
-typedef struct ExecutableSymbolCounts ExecutableSymbolCounts;
-struct ExecutableSymbolCounts
-{
-    uint64_t name_bytes;
-    uint32_t locals;
-    uint32_t tls_classes;
-    uint64_t padding[6];
-};
-
-struct ExecutableShared
-{
-    ExecutableCounts* counts;
-    // A cache line a lane, where the placement stores the piece's record of an atom with no bytes in the file: its
-    // lane loop stores every atom's, and only the place differs (executable_place).
-    ExecutablePiece* unfiled;
-    // Whether the executable links the C runtime (a PIE, or a static executable with it: ExecutableLayout.crt); whether it links the static runtime (a static
-    // executable with the C runtime, or a static PIE: ExecutableLayout.runtime); and which symbols are dynamic, its
-    // scope (BUSTER_EXECUTABLE_SCOPE_*: none, a dynamic PIE's or a shared library's). Every executable's bitset of the
-    // symbols that the GOT's loads and calls relax to (executable_relaxes), relaxable_bits, words_per_lane words: the
-    // RELATIVE ones but the IFUNCs. A PIE's (0 for a static executable): the bitsets of the symbols by relocation class
-    // (the dynamic ones, SYMBOLIC, the RELATIVE ones and a shared library's TPOFF ones), words_per_lane words, each
-    // lane writing its range of words; each lane's part of the filters; the lanes' counts; each lane's bitset of the
-    // symbols that have stubs (words_per_lane words each, reduced into row 0 as the GOT's are); each lane's bitset of
-    // the library's version indices that its imports need (version_words words of indices below version_limit each),
-    // and lane 0's numbers for them in the executable (from 2, 0 for an index no import needs); and with RELR, the RELR
-    // words of each atom the loader writes (executable_relocated_atoms; the others' are never read), with
-    // BUSTER_EXECUTABLE_RELR_DENSE and BUSTER_EXECUTABLE_RELR_RELA. With the static runtime, the filters, the counts
-    // and the stubs' bitsets too, for its IFUNCs, whose bitset (words_per_lane words) is ifunc_bits; each lane's bitset
-    // of the IFUNCs that a fixup reaches other than through the GOT or by a call (words_per_lane words each), whose
-    // stubs then stand for their addresses, as lld's canonical PLT entries do; and after the reduction, the bitset of
-    // the IFUNCs whose stubs only calls reach, whose loads through the GOT read their stubs' slots, as lld's read their
-    // .got.plt entries (executable_reduce_got): they have no slot of their own.
-    bool crt;
-    bool runtime;
-    // Whether the executable takes the IFUNCs it defines (an IFUNC with a resolver: executable_is_ifunc), with a stub
-    // that its calls reach and that stands for its address when anything else takes it, and IRELATIVE relocations: with
-    // the static runtime, a dynamic PIE (lld's .iplt beside its .plt), and a shared library (#5026).
-    bool ifuncs;
-    // --hash-style (ExecutableOptions.hash_style): which hash tables .dynamic names.
-    uint8_t hash_style;
-    bool no_eh_frame_hdr;
-    uint8_t scope;
-    // Whether the image is position independent (ExecutableLayout.pie): a dynamic image's but a position-dependent
-    // executable's (ExecutableDynamic.position_dependent), whose RELATIVE symbols, the image's, need no relocation:
-    // executable_slots_of_class and executable_abs64_class give them none, and executable_check_direct and
-    // executable_is_refused take the fields a PIE refuses for the loader's moving them. Then RELR is off too.
-    bool pie;
-    uint32_t symbolic_mode;
-    const uint64_t* dynamic_list_bits;
-    uint64_t dynamic_list_words;
-    bool relr;
-    // Whether -z notext was given: ABS64 fixups take dynamic relocations in every atom, also in one that the loader
-    // doesn't write otherwise (DT_TEXTREL).
-    bool notext;
-    // Whether the executable relaxes its general- and local-dynamic TLS accesses (with the static runtime, and a dynamic
-    // PIE), and its __tls_get_addr (ExecutableRuntime.tls_get_addr, ExecutableDynamic.tls_get_addr), or 0.
-    bool relaxes_tls;
-    SymbolId relaxed;
-    // ExecutableOptions.debug_sections, whose parts are the pieces of their sections, and for a link whose parts have
-    // relocations: each symbol's address as a debug section's reference holds it, without the addend
-    // (executable_debug_addresses).
-    const ExecutableDebugSections* debug_sections;
-    uint64_t* debug_addresses;
-    // Where the producer's debug sections are in the file, from the first's start to the last's end (executable_prepare):
-    // a chunk with bytes there is staged.
-    uint64_t debug_begin;
-    uint64_t debug_end;
-    uint64_t* ifunc_bits;
-    uint64_t* dynamic_bits;
-    uint64_t* relative_bits;
-    uint64_t* tpoff_bits;
-    uint64_t* relaxable_bits;
-    uint64_t* canonical_marks;
-    // The imported functions a position-dependent executable reaches by address (#4950, #5555), one bit per symbol:
-    // they are exported in .gnu.hash as undefined symbols with their stubs' addresses as values. Scanned from the
-    // fixups at setup (ABS64 only in non-writable atoms, which take the stub; a writable ABS64 takes R_X86_64_64).
-    uint64_t* canonical_bits;
-    uint64_t* stub_slot_marks;
-    // Each lane's part of the filters, filter_words words: a PIE's of the symbols outside the image
-    // (BUSTER_EXECUTABLE_FILTER_WORDS words), and with the static runtime, from word ifunc_filter, its IFUNCs' by two
-    // hashes (twice as many).
-    uint32_t* filters;
-    uint32_t filter_words;
-    uint32_t ifunc_filter;
-    uint32_t* relr_words;
-    ExecutableDynamicCounts* dynamic_counts;
-    uint64_t* stub_marks;
-    uint64_t* versions_used;
-    uint64_t version_words;
-    uint32_t version_limit;
-    uint16_t* version_numbers;
-    // A PIE's exports (ExecutableDynamic.exports), each lane its range of them: their GNU hashes, each lane's count of
-    // them in each of .gnu.hash's `buckets` (`buckets` words a lane) and of their names' bytes with NULs
-    // (executable_hash_exports); then each one's place among .dynsym's exports, and each bucket's first place
-    // (buckets + 1 words, the last the exports' count: executable_place_exports).
-    uint32_t buckets;
-    uint32_t* export_hashes;
-    uint32_t* bucket_counts;
-    uint64_t* export_name_bytes;
-    uint32_t* export_places;
-    uint32_t* bucket_starts;
-    // Once the layout is known, the bytes of the linker's sections (its pieces'): the note's and the GOT's, and a
-    // dynamic PIE's others.
-    uint8_t* section_bytes[EXECUTABLE_SECTION_COUNT];
-    // The lanes' first failures, a row per phase: lane i's in phase p at [p * lanes + i]. A phase writes only its own
-    // row, so a lane that has started the next phase never changes what another still reads of the last one.
-    ExecutableLaneError* errors;
-    // Each lane's bitset of the symbols that a GOT kind targets, words_per_lane words each; after the reduction, row 0
-    // holds them all. Then each lane's count of them in its range of words, and its largest addend magnitude. The
-    // targets of the loads and calls that may relax are each lane's bitset of candidates (relax_marks), which the
-    // reduction marks but for the relaxable ones.
-    uint64_t* got_marks;
-    // Each lane marks a shared library's TLSGD targets, then the word reduction merges row 0. The layout
-    // expands these marks and the next ones into tlsgd_slots (symbols.count uint32_t values, zero for unmarked symbols).
-    // Pairs follow ordinary GOT slots in symbol order; a single TLSLD pair follows them. No fixup or symbol is reordered,
-    // each lane owns complete words, and the arrays live until executable_write returns. Masked tails use logical counts.
-    uint64_t* tlsgd_marks;
-    // The targets of the GOTPC32_TLSDESC fixups that don't relax (#4944), a dynamic executable's too: their pairs take
-    // one R_X86_64_TLSDESC relocation each, where a TLSGD pair takes its DTPMOD64 (and DTPOFF64 for a dynamic symbol). A
-    // symbol in both has two pairs (BUSTER_EXECUTABLE_PAIR_BOTH).
-    uint64_t* tlsdesc_marks;
-    uint32_t* tlsgd_slots;
-    // Each atom's new id, by its old one, where executable_bound_sections reordered the atoms, or null.
-    const AtomId* moved_atoms;
-    // The linker's _GLOBAL_OFFSET_TABLE_, or 0, which the lane whose symbols have it sets before the count.
-    SymbolId got_base;
-    // Whether a fixup is a TLSDESC access's, which the lanes look for before the count, and set atomically.
-    bool tlsdesc;
-    // A position-dependent dynamic executable's: each lane's bitset of the weak references to nothing (dynamic symbols
-    // that aren't imports) that a fixup reaches other than through the GOT, by a call or by an ABS64 (words_per_lane
-    // words each, reduced into row 0 as the GOT's are), which such a fixup takes at address 0, as GNU ld and lld
-    // resolve it in an executable: a call of one reaches address 0 too, without a stub (executable_reduce_got), so that
-    // the symbol's reference is address 0's wherever it is taken (executable_check_direct). Null otherwise.
-    uint64_t* zero_marks;
-    uint64_t* relax_marks;
-    uint64_t words_per_lane;
-    uint64_t* got_counts;
-    uint64_t* addend_magnitudes;
-    // A position-dependent executable's, static or dynamic: the lowest and highest reference of an absolute symbol in
-    // each lane's range of the symbols (two per lane, INT64_MAX and INT64_MIN without one), which the patch's range proof
-    // takes in (a PIE refuses the fixups it would be about: executable_refuses_absolute).
-    int64_t* absolute_bounds;
-    ExecutablePiece* pieces;
-    // Allocated by lane 0 once the layout is known: the GOT's bytes, the chunks' boundaries (chunk_count + 1) and their
-    // hashes, the parts' boundaries, and each lane's order of the parts.
-    uint8_t* got;
-    // Full addresses of the symbols whose image offset doesn't fit a signed 32-bit reference, or null: filled before
-    // the symbols' phase and read by GOT slots, dynamic relocations and the patch.
-    uint64_t* far_addresses;
-    // Whether any absolute symbol stands farther than int32 from the base (#5021): far_addresses is
-    // allocated then, and every fixup goes through the checked patch.
-    bool far_absolutes;
-    uint64_t* boundaries;
-    uint8_t* hashes;
-    uint64_t* part_boundaries;
-    uint32_t* orders;
-    // Whether the output is written in order, which lane 0 does at the end, rather than chunk by chunk.
-    bool sequential;
-    // When non-null, a MAP_SHARED PROT_READ|PROT_WRITE mapping of the whole output file so multi-lane chunks write
-    // disjoint page-aligned regions directly without kernel i_rwsem contention from concurrent pwritev calls.
-    uint8_t* mapped_output;
-    uint64_t mapped_existing;
-    // For each atom of a bound section's run or a note section's, its bucket + 1 (0 for every other atom, and for the
-    // whole link without a note atom or a bound run of more than one atom): the count and the placement place a marked
-    // atom where its own alignment puts it inside the run, and not in the bucket its class's alone would give it
-    // (executable_bound_sections).
-    const uint8_t* bound;
-    // For each marked atom, the alignment gap before it inside its run (0 for the run's first member): precomputed
-    // where the run's order is known, since the bucket's own atoms keep its offset a multiple of its alignment's —
-    // the run's largest member's — so the gaps are the same in the count's byte totals and the placement's addresses.
-    const uint32_t* bound_pad;
-    // For a bucket's last marked atom, the padding after it that the bucket's extent needs to stay a multiple of its
-    // alignment's, as every other atom's padded size keeps it: layout accounting only — __stop is the member's end.
-    const uint32_t* bound_tail;
-    ExecutableSectionGroups bound_sections;
-    // Each note section's name, by section from EXECUTABLE_SECTION_NOTE: the input section of its first note group
-    // (executable_bound_sections), or none.
-    String8 note_names[BUSTER_EXECUTABLE_ALIGNMENTS];
-    // Each inserted note section's name, by slot from EXECUTABLE_SECTION_INSERTED_NOTE (#5033), from the
-    // options (ExecutableShared.inserted_names); an empty slot is no section.
-    String8 inserted_names[BUSTER_EXECUTABLE_INSERTED_NOTES];
-    ExecutableSymbolCounts* symbol_counts;
-    ExecutableHeaders headers;
-    // --emit-relocs: per-group .rela<name> byte buffers (allocated on lane 0 in executable_prepare when active).
-    uint8_t** named_rela_bytes;
-    // ExecutableOptions.slot_sizes and atom_places, which executable_bound_sections reorders and fills.
-    uint64_t* slot_sizes;
-    AtomId* atom_places;
-    // With ExecutableOptions.pool_cies, .eh_frame's pooled CIEs, whose atoms the frames' lanes count and place; or null.
-    ExecutableFramePool* frame_pool;
-};
-
 static void executable_lane_fail(ExecutableLaneError* error, ExecutableError kind, AtomId atom, SymbolId symbol, FixupId fixup)
 {
     if (error->error == EXECUTABLE_ERROR_NONE)
@@ -4521,7 +3560,7 @@ static bool executable_any_failed(const ExecutableShared* shared, ExecutablePhas
 }
 
 // Whether a symbol's name is `text`: what the tests look symbols up by.
-static BUSTER_MAYBE_UNUSED bool executable_named(const Link* link, SymbolId symbol, const char* text)
+bool executable_named(const Link* link, SymbolId symbol, const char* text)
 {
     const NameId name = link->symbols.name[symbol];
     const uint64_t length = strlen(text);
@@ -4536,18 +3575,7 @@ static bool executable_is_tls(const Link* link, SymbolId symbol)
     return atom != 0 ? link_class_is_tls(link->atoms.class[atom]) : (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_TLS;
 }
 
-// The names the linker defines (BUSTER_LINK_SOURCE_LINKER), each one's image offset in the layout's linker_values (by
-// its index here), as GNU ld defines them: the init and fini arrays' bounds and the GOT's _GLOBAL_OFFSET_TABLE_ (step
-// 4's executables have them, and a dynamic PIE); .dynamic's address (_DYNAMIC), which binding gives the PIEs; and,
-// which binding gives every executable with the C runtime (runtime_linker_names), including a dynamic PIE, the ELF
-// header's address and the image's start, the preinit array's bounds (where .init_array starts, the empty
-// .preinit_array coinciding with it as GNU ld defines them), the text's end (the RX segment's), the end of the sections with bytes in the file (lld's _edata) and
-// .bss's start, and the image's end; and a static executable alone, .rela.iplt's IRELATIVE relocations' bounds; and
-// __dso_handle, the image's start, as lld defines it. Each name is a row of 32 bytes, zeros after it, which a symbol's
-// name is compared with whole (executable_linker_index), two rows at once: a last one without a name fills the pair.
-#define BUSTER_EXECUTABLE_LINKER_NAME_BYTES 32
-#define BUSTER_EXECUTABLE_LINKER_NAME_PAIRS ((BUSTER_EXECUTABLE_LINKER_NAMES + 1) / 2)
-static const char executable_linker_names[2 * BUSTER_EXECUTABLE_LINKER_NAME_PAIRS][BUSTER_EXECUTABLE_LINKER_NAME_BYTES] = {
+const char executable_linker_names[2 * BUSTER_EXECUTABLE_LINKER_NAME_PAIRS][BUSTER_EXECUTABLE_LINKER_NAME_BYTES] = {
     "_GLOBAL_OFFSET_TABLE_",
     "__init_array_start",
     "__init_array_end",
@@ -4574,7 +3602,7 @@ static const char executable_linker_names[2 * BUSTER_EXECUTABLE_LINKER_NAME_PAIR
 };
 
 // The linker's names' values, in the layout's linker_values: once a link, after its layout, all together.
-static void executable_linker_values(ExecutableLayout* layout)
+void executable_linker_values(ExecutableLayout* layout)
 {
     const ExecutableSectionLayout* preinit = &layout->sections[EXECUTABLE_SECTION_PREINIT_ARRAY];
     const ExecutableSectionLayout* init = &layout->sections[EXECUTABLE_SECTION_INIT_ARRAY];
@@ -4622,7 +3650,7 @@ static void executable_linker_values(ExecutableLayout* layout)
 // The index of `symbol` among executable_linker_names, or their count: a linker-defined symbol's name. The name's
 // first 32 bytes, zeros after them as a row has after its name, against the rows two a vector: the name is that of a
 // row whose four 64-bit lanes are its own, if the row's name is as long.
-static uint32_t executable_linker_index(const Link* link, SymbolId symbol)
+uint32_t executable_linker_index(const Link* link, SymbolId symbol)
 {
     _Static_assert(BUSTER_ARRAY_LENGTH(executable_linker_names) <= 32, "a bit a row");
     const NameId name = link->symbols.name[symbol];
@@ -4704,7 +3732,7 @@ static uint32_t executable_section_group(ExecutableSectionGroups* groups, String
 // Count potential bounds before allocating. On the second pass intern the suffixes in symbol order.
 // An absent section has no first atom and is diagnosed in resolution. A link without bounds only scans
 // source bytes and the few names actually supplied by the linker.
-static uint32_t executable_bound_symbols(const Link* link, ExecutableSectionGroups* groups)
+uint32_t executable_bound_symbols(const Link* link, ExecutableSectionGroups* groups)
 {
     uint32_t count = 0;
     for (uint64_t first = 1; first < link->symbols.count; first += 64)
@@ -4857,8 +3885,6 @@ static void executable_remap_priorities(LinkPriorities* priorities, const AtomId
     }
 }
 
-static void executable_sort_ranks(uint64_t* keys, uint32_t* values, uint64_t* spare_keys, uint32_t* spare_values, uint32_t count);
-
 // The atoms from 1 in a placement's order: those with a rank by it, then the others, each set in id order where ranks
 // agree. The ranked ones are found 8 at a time and radix-sorted. Null without scratch room.
 static __attribute__((noinline)) uint32_t* executable_rank_order(const ExecutablePlacement* placement, uint32_t count, Arena* arena)
@@ -4907,7 +3933,7 @@ static uint32_t executable_ordered_atoms(const AtomId* links, uint32_t count)
 
 // A stable LSD radix sort of `count` keys with their values, 8 bits a pass, which skips the bytes in which no two keys
 // differ (the keys' OR against their AND, 8 a vector): the sorted records end in keys and values.
-static void executable_sort_ranks(uint64_t* keys, uint32_t* values, uint64_t* spare_keys, uint32_t* spare_values, uint32_t count)
+void executable_sort_ranks(uint64_t* keys, uint32_t* values, uint64_t* spare_keys, uint32_t* spare_values, uint32_t count)
 {
     __m512i any = _mm512_setzero_si512();
     __m512i all = _mm512_set1_epi64(-1);
@@ -5085,7 +4111,7 @@ static AtomId executable_next_named(const LinkAtoms* atoms, AtomId atom)
 // atoms or bound sections of more than one atom keeps its order and no marks. False without scratch room.
 // An ExecutablePlacement (#5848) adds runs, one per inserted section in its point's bucket, and an order: the sorts below
 // start from the atoms in rank order rather than in id order, so that every run and bucket has its ranked atoms first.
-static bool executable_bound_sections(Link* link, bool crt, Arena* arena, ExecutableShared* shared, ExecutableResult* result, bool link_order,
+bool executable_bound_sections(Link* link, bool crt, Arena* arena, ExecutableShared* shared, ExecutableResult* result, bool link_order,
                                       const ExecutablePlacement* placement)
 {
     LinkAtoms* atoms = &link->atoms;
@@ -5578,16 +4604,6 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
     return found;
 }
 
-// Which of a PIE's symbols are dynamic, its scope (ExecutableShared.scope): none in a static PIE (nor in a static
-// executable); in a dynamic PIE, its imports and its weak references to nothing of default visibility, which a library
-// may define; in a shared library, those, its strong references to nothing of default visibility, which -shared leaves
-// to the loader (lld's -z undefs), and its global and weak definitions of default visibility, in an atom or absolute,
-// which an object before it in the loader's order may preempt, as lld's computeIsPreemptible takes them without
-// -Bsymbolic: the preemptible ones.
-#define BUSTER_EXECUTABLE_SCOPE_STATIC 0
-#define BUSTER_EXECUTABLE_SCOPE_IMPORTS 1
-#define BUSTER_EXECUTABLE_SCOPE_SHARED 2
-
 // A PIE's relocation class of a symbol: what its address needs when the program loads. Nothing for a TLS symbol (its
 // offset from the thread pointer is the executable's to know), a weak reference to nothing that isn't dynamic (address
 // 0) or an absolute symbol (its value wherever the image loads, as GNU ld and lld leave it); RELATIVE for a symbol of
@@ -5600,11 +4616,11 @@ static bool executable_linker_value(const Link* link, const ExecutableLayout* la
 // there; and a symbol of a shared library, which binding against the static runtime never makes, has no class
 // (executable_resolve_mixed refuses it).
 #define BUSTER_EXECUTABLE_RELOCATION_NONE 0
-#define BUSTER_EXECUTABLE_RELOCATION_RELATIVE 1
+
 #define BUSTER_EXECUTABLE_RELOCATION_SYMBOLIC 2
 #define BUSTER_EXECUTABLE_RELOCATION_TPOFF 3
 
-static uint8_t executable_relocation_class(const Link* link, SymbolId symbol, uint8_t scope, uint32_t symbolic_mode,
+uint8_t executable_relocation_class(const Link* link, SymbolId symbol, uint8_t scope, uint32_t symbolic_mode,
                                            const uint64_t* dynamic_list_bits, uint64_t dynamic_list_words)
 {
     const LinkSymbols* symbols = &link->symbols;
@@ -5692,7 +4708,7 @@ static bool executable_class_is_written(uint8_t class)
 }
 
 // Whether a fixup's kind reads its target's GOT slot.
-static bool executable_kind_reads_got(uint8_t kind)
+bool executable_kind_reads_got(uint8_t kind)
 {
     return kind == BUSTER_LINK_FIXUP_CALL_GOT || kind == BUSTER_LINK_FIXUP_LOAD_GOT || kind == BUSTER_LINK_FIXUP_GOTPCREL || kind == BUSTER_LINK_FIXUP_GOTTPOFF ||
            kind == BUSTER_LINK_FIXUP_GOTPC32 || kind == BUSTER_LINK_FIXUP_GOT64 || kind == BUSTER_LINK_FIXUP_GOTPC64 || kind == BUSTER_LINK_FIXUP_GOT32 ||
@@ -5701,7 +4717,7 @@ static bool executable_kind_reads_got(uint8_t kind)
 
 // Whether `target` is the linker's _GLOBAL_OFFSET_TABLE_: its value is the GOT's base, so a GOT form against it
 // names the base itself (slot offset 0) and takes no slot of its own (#4948's GOTPC32 and GOTPC64).
-static bool executable_is_got_base(const Link* link, SymbolId target)
+bool executable_is_got_base(const Link* link, SymbolId target)
 {
     static const char name[] = "_GLOBAL_OFFSET_TABLE_";
     const NameId symbol_name = link->symbols.name[target];
@@ -6061,7 +5077,7 @@ static void executable_check_direct(const Link* link, ExecutableShared* shared, 
 // Whether an executable's symbol is an IFUNC with a resolver, the code at it: of the type and defined in an atom.
 // A weak IFUNC defined nowhere has none, and is address 0, as any weak symbol defined nowhere is (cc -static's links
 // leave its GOT slot 0). The bitsets' definition (executable_mark_all); benchmark-executable's relaxation uses it.
-static BUSTER_MAYBE_UNUSED bool executable_is_ifunc(const Link* link, SymbolId symbol)
+bool executable_is_ifunc(const Link* link, SymbolId symbol)
 {
     return (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_IFUNC && link->symbols.atom[symbol] != 0;
 }
@@ -6091,13 +5107,6 @@ static uint64_t executable_ifunc_slots(const Link* link, const ExecutableShared*
     result = marks & shared->ifunc_bits[word];
     return result & ~shared->stub_marks[word];
 }
-
-// A lane's share of the .eh_frame atoms (executable_count_frames): in id order, each atom and its FDEs' count, with
-// BUSTER_EXECUTABLE_FRAMES_WALKED for one that the exact walk read, whose FDEs' fixups are then in `marks`, a byte for
-// each of the atom's fixups and one more, the walked atoms' bytes one after another. In a link that pools its CIEs, also
-// `cies`, the share's, atom after atom, `cie_counts` of each atom's (0 for one whose CIEs aren't pooled), `pieces`, how
-// many pieces each atom is.
-#define BUSTER_EXECUTABLE_FRAMES_WALKED 0x80000000u
 
 typedef struct ExecutableFrames ExecutableFrames;
 struct ExecutableFrames
@@ -7502,7 +6511,7 @@ static bool executable_shared_refuses(uint8_t kind)
 // position-dependent executable (ExecutableShared.pie false) refuses only the fixups to an import there (its direct
 // fixups' rule, executable_check_direct's): a weak reference to nothing is address 0 in a field the loader doesn't
 // relocate (ExecutablePatch.zero_abs64).
-static bool executable_is_refused(const Link* link, const ExecutableShared* shared, uint8_t kind, SymbolId target, uint8_t atom_class, ExecutableCause* cause)
+bool executable_is_refused(const Link* link, const ExecutableShared* shared, uint8_t kind, SymbolId target, uint8_t atom_class, ExecutableCause* cause)
 {
     const uint8_t scope = shared->scope;
     const bool relaxes_tls = shared->relaxes_tls;
@@ -7561,7 +6570,7 @@ static bool executable_is_refused(const Link* link, const ExecutableShared* shar
 // finds, the exact path for what is rare: the smallest goes to `error`. A PIE's walk is wanted when an ABS64 is outside
 // the atoms the loader writes, or an ABS32 or ABS32S is anywhere; a position-dependent executable's when an ABS64 to a
 // dynamic symbol is outside them. Either's when a direct fixup was refused.
-static void executable_check_relocations(const Link* link, const ExecutableShared* shared, uint32_t lanes, ExecutableLaneError* error)
+void executable_check_relocations(const Link* link, const ExecutableShared* shared, uint32_t lanes, ExecutableLaneError* error)
 {
     uint64_t abs64 = 0;
     uint64_t written = 0;
@@ -8866,7 +7875,7 @@ static inline __attribute__((always_inline)) void executable_resolve_mixed(Link*
 // expected: the plain block's instructions are the same wherever this loop is, but with it in executable_resolve's
 // body, or without the mark, the symbols' phase of a shared library of 180,000 workers read 6 to 10% above the
 // one-at-a-time loop's on the 9700X (and reads 0.98 of it so).
-static __attribute__((noinline)) void executable_resolve_symbols(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, SymbolId first, SymbolId symbol_end, int64_t* absolute_bounds, ExecutableLaneError* error)
+__attribute__((noinline)) void executable_resolve_symbols(Link* link, ExecutableShared* shared, const ExecutableLayout* layout, SymbolId first, SymbolId symbol_end, int64_t* absolute_bounds, ExecutableLaneError* error)
 {
     LinkSymbols* symbols = &link->symbols;
     const AtomId* atom_of = symbols->atom;
@@ -10236,7 +9245,7 @@ static void executable_capture_write(const Link* link, const ExecutableOptions* 
 static bool executable_symbol_is_local(uint8_t flags);
 static bool executable_has_section_symbol(const ExecutableLayout* layout, uint32_t section);
 static uint64_t executable_debug_tombstone(uint32_t section, uint8_t kind);
-static bool executable_debug_string_place(const ExecutableDebugStrings* strings, uint64_t at, uint64_t* place);
+
 static bool executable_debug_symbol_value(const Link* link, const ExecutableLayout* layout, SymbolId symbol, uint8_t kind, uint32_t section, int64_t addend,
                                           uint64_t* value);
 
@@ -10812,7 +9821,7 @@ static bool executable_debug_sections_valid(const ExecutableOptions* options)
 // Where the output has place `at` of an input section of merged strings (ExecutableDebugStrings): its string's place
 // there plus its distance from that string's start, the last start at or before it, the section's end being its last
 // string's (where lld has a symbol there); false for a place past the section.
-static bool executable_debug_string_place(const ExecutableDebugStrings* strings, uint64_t at, uint64_t* place)
+bool executable_debug_string_place(const ExecutableDebugStrings* strings, uint64_t at, uint64_t* place)
 {
     bool result = strings->size != 0 && at <= strings->size;
     if (result)
@@ -10950,21 +9959,10 @@ static void executable_debug_addresses(const Link* link, ExecutableShared* share
     }
 }
 
-// What applying the parts' relocations reads: the link and its layout, the producer's sections, and every symbol's
-// address (ExecutableShared.debug_addresses), which the batches gather.
-typedef struct ExecutableDebugPatch ExecutableDebugPatch;
-struct ExecutableDebugPatch
-{
-    const Link* link;
-    const ExecutableLayout* layout;
-    const ExecutableDebugSections* debug;
-    const uint64_t* addresses;
-};
-
 // Records a debug relocation's failure in a lane's error: the one whose field is first in the file, which doesn't
 // depend on the order the lanes take the chunks in, with its symbol (0 for a relocation that names none of the link's).
 // A fixup's failure stays.
-static void executable_lane_fail_debug(ExecutableLaneError* error, uint64_t file_offset, SymbolId symbol)
+void executable_lane_fail_debug(ExecutableLaneError* error, uint64_t file_offset, SymbolId symbol)
 {
     const bool held = error->error == EXECUTABLE_ERROR_UNSUPPORTED && error->cause == EXECUTABLE_CAUSE_UNSUPPORTED_DEBUG_SYMBOL;
     if (error->error == EXECUTABLE_ERROR_NONE || (held && file_offset < error->value))
@@ -10982,7 +9980,7 @@ static void executable_lane_fail_debug(ExecutableLaneError* error, uint64_t file
 // [lo, hi) of the part are written at `bytes` plus their offsets in the part. Returns false, with the link's symbol it
 // names if any, for one that can't be applied: a type debug sections don't take, a field outside the part, a symbol
 // index past the part's meanings, a value that doesn't fit its 4 bytes, or a symbol without one.
-static bool executable_debug_exact(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, Elf64_Rela relocation, uint8_t* bytes, uint64_t lo,
+bool executable_debug_exact(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, Elf64_Rela relocation, uint8_t* bytes, uint64_t lo,
                                    uint64_t hi, SymbolId* symbol)
 {
     const uint32_t type = ELF64_R_TYPE(relocation.r_info);
@@ -11548,7 +10546,7 @@ static uint64_t executable_debug_apply_compact_str_run(const ExecutableDebugPatc
 // in [lo, hi) of it, to `bytes`, where the part's byte at offset o is bytes[o]: only the bytes in the range are written.
 // When `reloc_cursor` is non-null, reuses *reloc_cursor on entry (when != UINT64_MAX) and updates it for the next
 // monotonically increasing tile, rewinding across any relocation overlapping `hi`.
-static void executable_debug_apply_cursor(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset, uint8_t* bytes,
+void executable_debug_apply_cursor(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset, uint8_t* bytes,
                                           uint64_t lo, uint64_t hi, uint64_t* reloc_cursor, ExecutableLaneError* error)
 {
     const uint8_t* entries = part->relocations;
@@ -11649,7 +10647,7 @@ static void executable_debug_apply_cursor(const ExecutableDebugPatch* patch, con
     }
 }
 
-static BUSTER_MAYBE_UNUSED void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
+void executable_debug_apply(const ExecutableDebugPatch* patch, const ExecutableDebugPart* part, uint32_t section, uint64_t file_offset,
                                                            uint8_t* bytes, uint64_t lo, uint64_t hi, ExecutableLaneError* error)
 {
     executable_debug_apply_cursor(patch, part, section, file_offset, bytes, lo, hi, 0, error);
@@ -12258,7 +11256,7 @@ static void executable_eh_frame_table(const Link* link, ExecutableShared* shared
 // 16 at a time, the even words of two vectors; if they aren't, sorts them, stably, by initial location
 // (an LSD radix sort, 8 bits a pass). Their order is .eh_frame's, so equal initial locations stay in address order
 // either way. Returns false if the arena has no room for the sort.
-static bool executable_eh_frame_sort(uint8_t* bytes, uint64_t fdes, Arena* arena, bool* in_order)
+bool executable_eh_frame_sort(uint8_t* bytes, uint64_t fdes, Arena* arena, bool* in_order)
 {
     uint8_t* table = bytes + BUSTER_EXECUTABLE_EH_FRAME_HDR_BYTES;
     const __m512i evens = _mm512_set_epi32(30, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0);
@@ -12393,7 +11391,7 @@ static ExecutableSymbols executable_symbol_list(const ExecutableOptions* options
 
 // The vector path checks IDs sixteen at a time before dereferencing any column. Every load stays within this
 // descriptor's logical length; a lane's first ID also compares with the preceding lane's final ID.
-static bool executable_symbol_ids_valid(const ExecutableSymbols* symbols, uint32_t limit, Range64 range, bool ordered)
+bool executable_symbol_ids_valid(const ExecutableSymbols* symbols, uint32_t limit, Range64 range, bool ordered)
 {
     bool valid = true;
     for (uint64_t first = range.begin; valid && first < range.end; first += 16)
@@ -20789,7 +19787,7 @@ static bool executable_write_scripted(Link* link, const ExecutableOptions* optio
     return ok;
 }
 
-BUSTER_LINKER_ENTRY bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
+bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result)
 {
     bool ok = false;
     if (options->script != NULL)

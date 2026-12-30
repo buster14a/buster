@@ -20,6 +20,14 @@
 // a reserved block type, a reserved header bit, a dictionary id, a content size that lies, a checksum that differs, a truncated skippable
 // frame.
 
+#include <tests/linker/zstd.h>
+#include <buster/base.h>
+#include <buster/linker/zstd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <x86intrin.h>
+
 typedef struct ZstdTestTally ZstdTestTally;
 struct ZstdTestTally
 {
@@ -1367,7 +1375,7 @@ static void zstd_test_errors(ZstdTestTally* tally)
     }
 }
 
-static int run_zstd_tests(int argc, char** argv)
+int run_zstd_tests(int argc, char** argv)
 {
     BUSTER_UNUSED(argc);
     BUSTER_UNUSED(argv);

@@ -1,83 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// The runner's tests, for the test-parallel command:
-//
-//   build/compiler test-parallel
-//
-// main.c includes this file after parallel.c and calls run_parallel_tests for the command. Every report must be exactly
-// the expected one, with each time and CPU time written as `*`:
-//   - lists: headings, scripts, blank lines and comments before the first heading, a heading without its space, a last
-//     line without a newline, `==` inside a line, and titles' `[N CPUs]` (after blanks they lose, from a title alone,
-//     with leading zeros, at the largest --jobs, and not at a title's end, nor without "CPUs]" there); then each error,
-//     at its line: a line before the first heading, a heading without a title, a command without a script (before
-//     another heading and at the end), a title that repeats, a title ending in "CPUs]" without a count from 2 (1, 0,
-//     past the largest --jobs, letters, no blank before "CPUs]", no '[' or a blank after it, and "CPUs]" alone), a NUL
-//     byte, and no commands (an empty list, and one of a comment alone);
-//   - order: commands that end out of order, printed in the list's order, with what each wrote to its standard output
-//     and errors in the order it wrote it, output that doesn't end in a newline and none at all, an exit status and a
-//     signal; then --github's groups and annotations, with a title GitHub must read escaped; and a command's
-//     descriptors, without /proc: standard input reads nothing though this process's is a file with a line in it, and
-//     no other descriptor than the three is open, though this process has one open without FD_CLOEXEC; a command that
-//     prints its reason and exits 77 is skipped, counted apart, and doesn't fail the run;
-//   - at once: three commands that each wait for the other two (files in the test's directory) pass with 3 jobs; with
-//     one job, four commands write their starts and ends into a log in turn; and eight with 3 jobs are never more than
-//     3 at once, by the times the runner took;
-//   - CPUs: with 4 jobs, commands of 2, 2, 3, 1, 1, 8, 1 and 1 CPUs start in the list's order and never hold more than
-//     4 CPUs at once, each waiting for the room it needs, and the one of 8 runs alone, holding the 4; a command that
-//     doesn't fit holds back the next, which would; each command's BUSTER_PARALLEL_CPUS, once in its environment, is
-//     its own CPUs (all 4 jobs for the one of 8), though the runner's environment has another value, and its
-//     BUSTER_COMPILER, once, the runner's executable, though the environment names another; and the CPU time
-//     of a shell's loop and of a process it waits for counts, a sleep's comes to next to none, and the summary's is
-//     their sum;
-//   - output: 1 MB from one command, past a pipe's 64 KB, all of it;
-//   - processes: a command past its timeout killed, with the process it started; what a command left running killed
-//     when its shell ends; and a shell that can't start;
-//   - signals: SIGTERM from a command stops the run, sent on to the command's group, and what didn't start doesn't; a
-//     run stopped while its command passes fails; SIGINT then SIGTERM, from a command that ignores both, kill it;
-//     SIGHUP while ignored (as under nohup) doesn't stop it, and SIGCHLD ignored doesn't keep the runner from its
-//     commands; each run leaves the signal mask and the dispositions as they were;
-//   - a slow reader: a report whose pipe its reader leaves full for 1 s while a command passes its timeout, which must
-//     be killed at its deadline and fail, and while a command sends SIGTERM, which must go on to it at once; SIGTERM
-//     once every command has ended, which must drop the rest of the report rather than wait for the reader; and 61
-//     commands with room for 32 descriptors, 60 of them ending before the first, whose output must be read and their
-//     captures closed as they end (#276's review);
-//   - shards: a list of six commands dealt to 2, 3 and 1 shards by costs, two of them without a line (each its CPUs
-//     times 10 s) and a line for a command the list doesn't have, each shard's commands in the list's order and every
-//     command in exactly one; 2 shards without costs; a shard without commands, which passes; the most shards
-//     (4294967295), the first with the costliest command and the last with none, dealt without room for each shard;
-//     costs that name their runner's CPUs (`#: runner-cpus N`), dealt by each shard's schedule, against the same costs
-//     without them; and each error of the options (with the usage), of the costs and of the runner's CPUs (at its
-//     line), and costs that can't be read;
-//   - the command: build/compiler parallel's report and exit status, for lists on standard input and in a file that
-//     pass and fail, a report with no reader (its failed write stops the run, and the runner ends at once), with SIGPIPE
-//     at its default and ignored, a reader that leaves after the first line, which fails a run whose command passes, a
-//     command that ends past its deadline while the runner is stopped (SIGSTOP), which must fail, a list's error, a list
-//     that can't be read, and invalid options;
-//   - the cores: --jobs' default, the cores of the CPUs this process may use, against the distinct physical and core
-//     ids /proc/cpuinfo gives those CPUs.
-//
-// Its files go in a new directory under $TMPDIR (or /tmp), removed unless a check fails. The exit status is 1 if a
-// check fails.
-
+#include <tests/tools/dev/parallel.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/tools/dev/parallel_internal.h>
+#include <tests/cores.h>
 #include <tests/paths.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <errno.h>
-
-// OS-dependent includes
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
-#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 // The reports and lists the tests build, each in a buffer of this many bytes.
 #define BUSTER_PARALLEL_TEST_TEXT_BYTES 4096
@@ -1955,7 +1901,7 @@ static void parallel_test_cores(ParallelTest* test)
     test->arena.length = 0;
 }
 
-static int run_parallel_tests(int argc, char** argv)
+int run_parallel_tests(int argc, char** argv)
 {
     BUSTER_UNUSED(argv);
     int result = 1;

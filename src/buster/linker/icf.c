@@ -7,52 +7,31 @@
 // by looking up the preceding pass's classes at the corresponding relocation targets. This works even for cycles.
 // A class is named by its first input atom. Hashes choose where to compare, never whether to fold.
 
-typedef struct ForeignIcfOptions ForeignIcfOptions;
-struct ForeignIcfOptions
-{
-    uint32_t lanes;
-    bool keep_all;
-    bool print;
-};
+#include <buster/linker/icf.h>
+#include <buster/linker/icf_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/unwind.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <buster/linker/gc.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+#include <x86intrin.h>
 
-#define BUSTER_FOREIGN_ICF_BUCKETS 256
 #define BUSTER_FOREIGN_ICF_VERSION_BLOCK 1024
-
-typedef struct ForeignIcfLane ForeignIcfLane;
-struct ForeignIcfLane
-{
-    uint32_t offsets[BUSTER_FOREIGN_ICF_BUCKETS];
-    bool changed;
-};
-
-typedef struct ForeignIcfBucket ForeignIcfBucket;
-struct ForeignIcfBucket
-{
-    uint32_t begin;
-    uint32_t count;
-};
-
-typedef struct ForeignIcf ForeignIcf;
-struct ForeignIcf
-{
-    const ForeignGcLinkState* gc;
-    const ForeignLink* input;
-    ForeignIcfLane* lanes;
-    ForeignIcfBucket buckets[BUSTER_FOREIGN_ICF_BUCKETS];
-    // Zero for an ineligible atom. While grouping, only the previous group is visible to a relocation.
-    AtomId* group;
-    AtomId* next;
-    AtomId* targets;
-    String8** versions;
-    uint64_t* hashes;
-    AtomId* order;
-    AtomId* slots;
-    uint8_t* multiple;
-};
 
 // Without --gc-sections every original section, symbol and fixup survives. The EH placeholders stand for the
 // records individually, as in the marked graph. Dropping the last FDE can still drop its frame.
-static ForeignLinkResult foreign_icf_keep_all(ForeignGcLinkState* state, Arena* arena)
+ForeignLinkResult foreign_icf_keep_all(ForeignGcLinkState* state, Arena* arena)
 {
     const Link* graph = &state->graph;
     ForeignGc* marked = &state->marked;
@@ -388,7 +367,7 @@ static bool foreign_icf_equal(const ForeignIcf* icf, AtomId a, AtomId b, bool fi
 
 // In each bucket the input order is stable. A slot contains the first atom with that exact key. Even
 // identical full hashes may occupy different slots. All writes here belong to the bucket's one lane.
-static bool foreign_icf_split(ForeignIcf* icf, ForeignIcfBucket bucket, bool first)
+bool foreign_icf_split(ForeignIcf* icf, ForeignIcfBucket bucket, bool first)
 {
     AtomId* slots = icf->slots + 2ull * bucket.begin;
     const uint64_t capacity = 2ull * bucket.count;
@@ -442,7 +421,7 @@ static void foreign_icf_bodies(ForeignIcf* icf, Range64 range)
     }
 }
 
-static void foreign_icf_lane(void* argument)
+void foreign_icf_lane(void* argument)
 {
     ForeignIcf* icf = argument;
     const Link* link = &icf->input->link;
@@ -549,9 +528,6 @@ static void foreign_icf_lane(void* argument)
         first = false;
     }
 }
-
-// Reuse the driver's spelling for archive members as well as direct inputs.
-static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_t id);
 
 static void foreign_icf_print(ForeignIcf* icf, const Foreign* foreign)
 {
@@ -665,7 +641,7 @@ static void foreign_icf_redirect(ForeignIcf* icf, ForeignGcLinkState* state, For
     }
 }
 
-static ForeignLinkResult foreign_icf_fold(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, ForeignLink* moved, ForeignIcfOptions options, Arena* arena)
+ForeignLinkResult foreign_icf_fold(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, ForeignLink* moved, ForeignIcfOptions options, Arena* arena)
 {
     const uint32_t count = input->link.atoms.count;
     const uint32_t blocks = 1 + input->link.fixups.count / BUSTER_FOREIGN_ICF_VERSION_BLOCK;
@@ -705,4 +681,112 @@ static ForeignLinkResult foreign_icf_fold(ForeignGcLinkState* state, const Forei
         foreign_icf_redirect(&icf, state, moved);
     }
     return result;
+}
+
+ForeignLinkResult foreign_gc_link_compact(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
+                                                const ForeignGcRoots* roots, Arena* arena, Arena* name_arena, ForeignIcfOptions icf)
+{
+    const bool arguments = output != 0 && foreign != 0 && input != 0 && roots != 0 && arena != 0 && name_arena != 0 && output != input;
+    const uint64_t saved = arena != 0 ? arena->length : 0;
+    const uint64_t saved_names = name_arena != 0 ? name_arena->length : 0;
+    ForeignLinkResult result = { .error = arguments ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_INPUT };
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (!foreign->started || foreign->failure.error != FOREIGN_ERROR_NONE || input->names == 0 || input->objects == 0 ||
+                                                  input->link.error != LINK_ERROR_NONE || input->link.atoms.count == 0 || input->link.symbols.count == 0))
+    {
+        result.error = FOREIGN_LINK_ERROR_INPUT;
+    }
+    Scratch scratch = result.error == FOREIGN_LINK_ERROR_NONE ? scratch_begin(arena) : (Scratch){ 0 };
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (scratch.arena == name_arena || scratch.arena->base == 0))
+    {
+        result.error = FOREIGN_LINK_ERROR_MEMORY;
+    }
+    ForeignGcLinkState state = { 0 };
+    ForeignLink built = { 0 };
+    if (result.error == FOREIGN_LINK_ERROR_NONE && !icf.keep_all)
+    {
+        result = foreign_gc_link_roots(&state, foreign, input, roots, scratch.arena);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_gc_link_frames(&state, foreign, input, scratch.arena);
+    }
+    // An SHF_LINK_ORDER section is no root: it is live exactly when its linked section is, as lld keeps it (GNU ld also
+    // keeps every one that a __start_ or __stop_ reference names), and keeps that section live in turn.
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_link_orders(foreign, input->objects, scratch.arena, &state.orders);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && !icf.keep_all)
+    {
+        result = foreign_gc_link_holds(&state.holds, foreign, input, scratch.arena);
+    }
+    const ForeignGcEdges* edges = 0;
+    if (result.error == FOREIGN_LINK_ERROR_NONE && (state.needs_unwind_graph || state.orders.count != 0 || state.holds.count != 0 || foreign_gc_link_has_group_edges(foreign, input)))
+    {
+        result = foreign_gc_link_graph(&state, foreign, input, scratch.arena);
+        edges = &state.edges;
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && icf.keep_all)
+    {
+        result = foreign_icf_keep_all(&state, scratch.arena);
+    }
+    else if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        const ForeignGcError marked = foreign_gc_mark_edges(&state.graph, &state.roots, edges, scratch.arena, &state.marked);
+        result.error = marked == FOREIGN_GC_ERROR_NONE ? FOREIGN_LINK_ERROR_NONE : marked == FOREIGN_GC_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_INPUT;
+    }
+    ForeignLink moved;
+    const ForeignLink* live = input;
+    if (result.error == FOREIGN_LINK_ERROR_NONE && icf.lanes != 0)
+    {
+        moved = *input;
+        result = foreign_icf_fold(&state, foreign, input, &moved, icf, scratch.arena);
+        live = &moved;
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_gc_link_plans(&state, input, arena, scratch.arena);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_gc_link_maps(&state, foreign, live, scratch.arena);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_gc_link_copy(&built, &state, live, arena, name_arena);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        result = foreign_gc_link_external(&built, &state, foreign, input, arena, icf.lanes != 0);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE && input->defer_copies)
+    {
+        result = foreign_gc_link_finish_copies(&built, foreign, arena);
+    }
+    if (scratch.arena != 0)
+    {
+        scratch_end(scratch);
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        *output = built;
+    }
+    else
+    {
+        if (arena != 0)
+        {
+            arena_pop_to(arena, saved);
+        }
+        if (name_arena != 0 && name_arena != arena)
+        {
+            arena_pop_to(name_arena, saved_names);
+        }
+    }
+    return result;
+}
+
+ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
+                                         const ForeignGcRoots* roots, Arena* arena, Arena* name_arena)
+{
+    return foreign_gc_link_compact(output, foreign, input, roots, arena, name_arena, (ForeignIcfOptions){ 0 });
 }

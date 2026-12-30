@@ -34,15 +34,25 @@
 // this pass doesn't run.
 //
 // Include after linker/convert.c, linker/debug.c and linker/write.c.
-#include <buster/base.h>
-#include <buster/linker/literals_constants.c>
 
-// The pools: one for each kind of entry and each alignment to a page's. The kinds are strings of characters of 1, 2 and 4
-// bytes, and constants of 2 to 64.
-#define BUSTER_FOREIGN_LITERAL_ALIGNMENTS 13
+#include <buster/linker/literals.h>
+#include <buster/linker/literals_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/debug.h>
+#include <elf.h>
+#include <string.h>
+#include <x86intrin.h>
+
 #define BUSTER_FOREIGN_LITERAL_STRING_KINDS 3
-#define BUSTER_FOREIGN_LITERAL_KINDS 9
-#define BUSTER_FOREIGN_LITERAL_POOLS (BUSTER_FOREIGN_LITERAL_KINDS * BUSTER_FOREIGN_LITERAL_ALIGNMENTS)
+
 // A pool's bytes are reached by 32-bit signed addends.
 #define BUSTER_FOREIGN_LITERAL_LIMIT ((uint64_t)INT32_MAX - (1ull << BUSTER_FOREIGN_LITERAL_ALIGNMENTS))
 
@@ -64,72 +74,9 @@ static inline bool foreign_literals_constants(uint32_t pool)
     return pool >= BUSTER_FOREIGN_LITERAL_STRING_KINDS * BUSTER_FOREIGN_LITERAL_ALIGNMENTS;
 }
 
-static inline bool foreign_literals_bytes(uint32_t pool)
-{
-    return pool < BUSTER_FOREIGN_LITERAL_ALIGNMENTS;
-}
-
-// A section to merge: its atom, its pool, and its strings or constants.
-typedef struct ForeignLiteralPick ForeignLiteralPick;
-struct ForeignLiteralPick
-{
-    AtomId atom;
-    uint32_t pool;
-    uint32_t entries;
-};
-
-typedef struct ForeignLiteralLane ForeignLiteralLane;
-struct ForeignLiteralLane
-{
-    // The lane's part of the sections, of the sections' own symbols, and of the symbols and references that a map can't say:
-    // each a list in the lane's own arena.
-    ForeignLiteralPick* picks;
-    SymbolId* sections;
-    SymbolId* odd_symbols;
-    FixupId* odd_fixups;
-    uint32_t pick_count;
-    uint32_t section_count;
-    uint32_t odd_symbol_count;
-    uint32_t odd_fixup_count;
-    bool failed;
-};
-
-typedef struct ForeignLiterals ForeignLiterals;
-struct ForeignLiterals
-{
-    ForeignLink* converted;
-    const Foreign* foreign;
-    // Lane 0's between syncs.
-    Arena* arena;
-    ForeignLiteralLane* lanes;
-    // Each atom's section among `sections`, plus 1: the sections by pool, and in a pool in link order.
-    uint32_t* sections_of;
-    ForeignDebugStringSection* sections;
-    ExecutableDebugStrings* maps;
-    // Each section's atom, its pool's (its first section's), its first string's place in the pool, and its pool.
-    AtomId* atoms;
-    AtomId* homes;
-    uint32_t* firsts;
-    uint8_t* pool_of;
-    uint32_t section_count;
-    ForeignDebugStringPool* pools[BUSTER_FOREIGN_LITERAL_POOLS];
-    uint32_t pool_begin[BUSTER_FOREIGN_LITERAL_POOLS + 1];
-    // A bit for each symbol: a merged section's own.
-    uint64_t* own_symbols;
-    // By object, its debug relocations' symbols' meanings, or null; and where the sections' maps start among the debug
-    // strings'.
-    uint64_t** meanings;
-    uint32_t first_map;
-    // What the merge did, for a test: the sections' bytes, the pools', and the sections whose bytes are copied after a pool.
-    uint64_t input_bytes;
-    uint64_t merged_bytes;
-    uint32_t whole_count;
-    ForeignLinkError error;
-};
-
 // The state of a merge of `converted`'s literals by `lanes` lanes, before their round (foreign_literals_lane). Returns
 // false if the arena can't hold it.
-static bool foreign_literals_begin(ForeignLiterals* literals, ForeignLink* converted, const Foreign* foreign, uint32_t lanes, Arena* arena)
+bool foreign_literals_begin(ForeignLiterals* literals, ForeignLink* converted, const Foreign* foreign, uint32_t lanes, Arena* arena)
 {
     const Link* link = &converted->link;
     *literals = (ForeignLiterals){ .converted = converted, .foreign = foreign, .arena = arena };
@@ -537,29 +484,10 @@ static inline bool foreign_literals_starts(const uint8_t* bytes, uint64_t at, ui
     return result;
 }
 
-// Where the pool has the string that starts at `at` of a section, below its size, by a compare of the first 16 strings of the
-// place's bucket: `*place`, or false if it isn't one of those.
-BUSTER_INLINE bool foreign_literals_find(const ExecutableDebugStrings* map, uint32_t at, uint32_t* place)
-{
-    bool result = map->compact_strings != 0;
-    if (result)
-    {
-        const uint32_t bucket = at / BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET;
-        const uint32_t first = map->index[bucket];
-        const uint32_t count = map->index[bucket + 1] - first;
-        const __m512i strings = _mm512_loadu_si512(map->compact_strings + first);
-        const __mmask16 same = _mm512_mask_cmpeq_epi32_mask((__mmask16)_bzhi_u32(0xffff, count < 16 ? count : 16), _mm512_srli_epi32(strings, 25),
-                                                            _mm512_set1_epi32((int)(at % BUSTER_EXECUTABLE_DEBUG_STRING_BUCKET)));
-        result = same != 0;
-        *place = result ? map->compact_strings[first + (uint32_t)__builtin_ctz(same)] & BUSTER_EXECUTABLE_DEBUG_STRING_COMPACT_MASK : 0;
-    }
-    return result;
-}
-
 // Where the pool has place `at` of section `s`, whose bytes are `bytes`, below its size: a compiler's reference is to a
 // string's start (foreign_literals_find), or to a constant's, whose number says where its entry of the map is. `started`
 // says whether it is a start.
-static uint32_t foreign_literals_place(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint32_t at, bool* started)
+uint32_t foreign_literals_place(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint32_t at, bool* started)
 {
     const ExecutableDebugStrings* map = &literals->maps[s];
     const uint32_t pool = literals->pool_of[s];
@@ -653,7 +581,7 @@ static void foreign_literals_symbols(ForeignLiterals* literals, ForeignLiteralLa
 
 // Whether a reference's value is its symbol's address and its addend, less what doesn't depend on either: then the
 // addend can say which string. Another, through the GOT or of a size, is the symbol's alone.
-static bool foreign_literals_linear(uint8_t kind)
+bool foreign_literals_linear(uint8_t kind)
 {
     const uint32_t linear = 1u << BUSTER_LINK_FIXUP_CALL | 1u << BUSTER_LINK_FIXUP_PC32 | 1u << BUSTER_LINK_FIXUP_ABS64 | 1u << BUSTER_LINK_FIXUP_PC64 |
                             1u << BUSTER_LINK_FIXUP_ABS32 | 1u << BUSTER_LINK_FIXUP_ABS32S | 1u << BUSTER_LINK_FIXUP_GOTOFF64 | 1u << BUSTER_LINK_FIXUP_ABS8 |
@@ -671,7 +599,7 @@ static bool foreign_literals_relative(uint8_t kind)
 
 // foreign_literals_addend for what isn't the start of an unaligned one-byte string: out of the loop over the references, whose
 // constants a call would drop.
-__attribute__((noinline)) static bool foreign_literals_addend_other(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint8_t kind, uint64_t at, int32_t* addend)
+__attribute__((noinline)) bool foreign_literals_addend_other(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint8_t kind, uint64_t at, int32_t* addend)
 {
     const uint64_t size = literals->sections[s].size;
     const uint32_t pool = literals->pool_of[s];
@@ -693,24 +621,6 @@ __attribute__((noinline)) static bool foreign_literals_addend_other(const Foreig
     if (result)
     {
         *addend = (int32_t)(place - literals->firsts[s]);
-    }
-    return result;
-}
-
-// The addend of a reference of kind `kind` through the own symbol of merged section `s`, whose bytes are `bytes`, once the
-// symbol is at the section's first string: `at`, its place in the section before, becomes its string's distance from that
-// one, which fits a field that a place in the section does. False, and nothing in `addend`, for a place that a map can't say.
-BUSTER_INLINE bool foreign_literals_addend(const ForeignLiterals* literals, uint32_t s, const uint8_t* bytes, uint8_t kind, uint64_t at, int32_t* addend)
-{
-    uint32_t place = 0;
-    bool result = literals->pool_of[s] == 0 && at < literals->sections[s].size && foreign_literals_find(&literals->maps[s], (uint32_t)at, &place);
-    if (result)
-    {
-        *addend = (int32_t)(place - literals->firsts[s]);
-    }
-    else
-    {
-        result = foreign_literals_addend_other(literals, s, bytes, kind, at, addend);
     }
     return result;
 }
@@ -919,7 +829,7 @@ static void foreign_literals_commit(ForeignLiterals* literals)
 
 // A lane's part of the merge (see the file's comment). On a failure, which lane 0 reads in literals->error after the
 // round, the link can't be written.
-static void foreign_literals_lane(ForeignLiterals* literals)
+void foreign_literals_lane(ForeignLiterals* literals)
 {
     const uint32_t lane = lane_index();
     ForeignLiteralLane* mine = &literals->lanes[lane];
@@ -984,7 +894,7 @@ static void foreign_literals_lane(ForeignLiterals* literals)
 
 // After a write that moved the link's atoms (ExecutableOptions.atom_places): the merged sections by their atoms' new ids,
 // for the daemon, which keeps the merge with the link (#5900).
-static void foreign_literals_follow(ForeignLiterals* literals, const AtomId* places)
+void foreign_literals_follow(ForeignLiterals* literals, const AtomId* places)
 {
     for (uint32_t s = 0; s < literals->section_count; s += 1)
     {

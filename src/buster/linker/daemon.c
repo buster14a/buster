@@ -4,14 +4,47 @@
 // Persistent in-memory linker daemon and client helpers for buster-ld.
 // Included inside app/ld.c after linker/driver.c and linker/response.c.
 
+#include <buster/linker/daemon.h>
+#include <buster/linker/daemon_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/os.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/response.h>
+#include <buster/linker/write.h>
+#include <buster/linker/options.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/unwind.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/debug.h>
+#include <buster/linker/convert.h>
+#include <buster/linker/literals.h>
+#include <buster/linker/icf.h>
+#include <buster/linker/driver.h>
+#include <buster/linker/wire.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <sys/un.h>
-
-#include <buster/linker/wire.h>
+#include <time.h>
+#include <unistd.h>
+#include <x86intrin.h>
 
 #define BUSTER_LD_MAX_ARGC 131072u
 #define BUSTER_LD_FILE_CACHE_BYTES (2ull << 30)
@@ -25,13 +58,15 @@
 // 64 GiB for each of its lanes and 80 GiB for the link's; with a 1 TiB resolution arena, the 9700X's 149th entry's
 // reservations failed. The link just made or patched always stays.
 #define BUSTER_LD_LINK_LRU_CAPACITY 256u
-#define BUSTER_LD_LINK_LRU_MAX 4096u
+
 #ifndef BUSTER_LD_LINK_LRU_BYTES
 #define BUSTER_LD_LINK_LRU_BYTES (512ull << 20)
 #endif
+
 #ifndef BUSTER_LD_LINK_LRU_ADDRESS
 #define BUSTER_LD_LINK_LRU_ADDRESS (96ull << 40)
 #endif
+
 #define BUSTER_LD_MAX_PATCH_OBJECTS 16u
 #define BUSTER_LD_MAX_LANES 64u
 #define BUSTER_LD_POOL_SLOTS 16u
@@ -168,7 +203,7 @@ static bool daemon_wire_take(uint8_t* payload, size_t bytes, size_t* cursor, Str
     return result;
 }
 
-static bool buster_ld_client_request(const char* socket_path, DaemonRequestKind kind, int argc, char** argv, int* out_exit)
+bool buster_ld_client_request(const char* socket_path, DaemonRequestKind kind, int argc, char** argv, int* out_exit)
 {
     bool handled = false;
     *out_exit = 1;
@@ -1053,7 +1088,7 @@ static DaemonFileEntry* daemon_file_cache_acquire(DaemonFileCache* cache, const 
     return result_entry;
 }
 
-static String8 daemon_cache_map(void* cache_ptr, const char* path, int* error, ForeignFileIdentity* identity, ForeignFileTimes* times)
+String8 daemon_cache_map(void* cache_ptr, const char* path, int* error, ForeignFileIdentity* identity, ForeignFileTimes* times)
 {
     String8 result = { 0 };
     DaemonFileCache* cache = cache_ptr;
@@ -7280,7 +7315,7 @@ static void daemon_session_entry(void* argument)
     }
 }
 
-static int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lanes, uint32_t entry_count)
+int buster_ld_daemon_run(const char* socket_path, uint32_t requested_lanes, uint32_t entry_count)
 {
     int result = 1;
     if (socket_path != 0 && socket_path[0] != 0)

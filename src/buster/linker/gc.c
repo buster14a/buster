@@ -29,60 +29,18 @@
 // whole .eh_frame section roots otherwise dead functions, while dropping it loses unwind information. Integration
 // uses linker/gc_link.c's FDE/CIE graph and filters their records before producing a compact foreign link.
 
-#include <stdint.h>
-#include <stdbool.h>
+#include <buster/linker/gc.h>
+#include <buster/linker/gc_internal.h>
+#include <buster/base.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
 #include <string.h>
-#include "../isa.h"
 
 #define BUSTER_FOREIGN_GC_VECTOR_WORDS 8
 #define BUSTER_FOREIGN_GC_VECTOR_BITS 512
 #define BUSTER_FOREIGN_GC_VECTOR_IDS 16
 #define BUSTER_FOREIGN_GC_VECTOR_BYTES 64
-
-typedef enum ForeignGcError
-{
-    FOREIGN_GC_ERROR_NONE,
-    FOREIGN_GC_ERROR_INPUT,
-    FOREIGN_GC_ERROR_MEMORY,
-    FOREIGN_GC_ERROR_UNWIND,
-} ForeignGcError;
-
-typedef struct ForeignGcRoots ForeignGcRoots;
-struct ForeignGcRoots
-{
-    // Zero is allowed when the link has no entry (for example a shared library).
-    SymbolId entry;
-    // The caller's export policy and -u/--undefined roots, not every global definition automatically.
-    const SymbolId* exports;
-    uint32_t export_count;
-    const AtomId* retained;
-    uint32_t retained_count;
-};
-
-typedef struct ForeignGc ForeignGc;
-struct ForeignGc
-{
-    AtomId* atoms;
-    SymbolId* symbols;
-    FixupId* fixups;
-    LinkCapacity kept;
-    uint32_t rounds;
-};
-
-// Optional non-relocation dependencies, such as code -> FDE -> CIE. offsets has atoms.count + 1 entries, starts at
-// zero and ends at count; targets has count entries. These borrowed columns are immutable and need no padding.
-// They contribute atom liveness without manufacturing fixups or symbols. Null means no extra dependencies.
-typedef struct ForeignGcEdges ForeignGcEdges;
-struct ForeignGcEdges
-{
-    const uint32_t* offsets;
-    const AtomId* targets;
-    uint32_t count;
-};
-
-static BUSTER_MAYBE_UNUSED ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, Arena* arena, ForeignGc* output);
-static BUSTER_MAYBE_UNUSED ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges,
-                                                                  Arena* arena, ForeignGc* output);
 
 static uint64_t foreign_gc_words(uint32_t count)
 {
@@ -94,7 +52,7 @@ static bool foreign_gc_bit(const uint64_t* bits, uint32_t id)
     return (bits[id / 64] & (1ull << (id % 64))) != 0;
 }
 
-static void foreign_gc_set(uint64_t* bits, uint32_t id)
+void foreign_gc_set(uint64_t* bits, uint32_t id)
 {
     bits[id / 64] |= 1ull << (id % 64);
 }
@@ -192,7 +150,7 @@ static void foreign_gc_root_symbol(const Link* link, SymbolId symbol, uint64_t* 
     }
 }
 
-static void foreign_gc_root_classes(const Link* link, uint64_t* live)
+void foreign_gc_root_classes(const Link* link, uint64_t* live)
 {
     const uint32_t count = link->atoms.count;
     uint32_t atom = 0;
@@ -214,7 +172,7 @@ static void foreign_gc_root_classes(const Link* link, uint64_t* live)
 // Compact the initial roots once. live has zero padding beyond count; queue needs popcount(live) writable u32 slots,
 // without padding. The mask on each packed store writes only the popcount of its source mask. The caller reserves
 // count slots for the walk's entire queue, but this kernel also permits an exactly sized output at a page edge.
-static uint32_t foreign_gc_queue(const uint64_t* live, uint32_t count, AtomId* queue)
+uint32_t foreign_gc_queue(const uint64_t* live, uint32_t count, AtomId* queue)
 {
     uint32_t next = 0;
     const __m512i ordinals = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
@@ -235,7 +193,7 @@ static uint32_t foreign_gc_queue(const uint64_t* live, uint32_t count, AtomId* q
     return next;
 }
 
-static uint32_t foreign_gc_map(const uint64_t* live, uint32_t count, uint32_t* map)
+uint32_t foreign_gc_map(const uint64_t* live, uint32_t count, uint32_t* map)
 {
     uint32_t next = 0;
     const __m512i ordinals = _mm512_setr_epi32(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
@@ -296,7 +254,7 @@ static void foreign_gc_walk(const Link* link, const ForeignGcEdges* edges, uint3
     }
 }
 
-static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges, Arena* arena, ForeignGc* output)
+ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoots* roots, const ForeignGcEdges* edges, Arena* arena, ForeignGc* output)
 {
     const uint64_t saved_length = arena->length;
     const bool tables = link->error == LINK_ERROR_NONE && link->names.count != 0 && link->atoms.count != 0 && link->symbols.count != 0 &&
@@ -380,7 +338,7 @@ static ForeignGcError foreign_gc_mark_edges(const Link* link, const ForeignGcRoo
     return error;
 }
 
-static ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, Arena* arena, ForeignGc* output)
+ForeignGcError foreign_gc_mark(const Link* link, const ForeignGcRoots* roots, Arena* arena, ForeignGc* output)
 {
     return foreign_gc_mark_edges(link, roots, 0, arena, output);
 }

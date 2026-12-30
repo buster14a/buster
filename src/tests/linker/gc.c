@@ -7,6 +7,14 @@
 // storage, wide addends and priorities. Page-edge map stores and class loads exercise every vector tail. There is no
 // generated executable or performance claim: production integration still needs the unwind rewrite and map consumer.
 
+#include <tests/linker/gc.h>
+#include <buster/base.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/link_internal.h>
+#include <buster/linker/gc.h>
+#include <buster/linker/gc_internal.h>
+#include <tests/linker/resolve.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -513,7 +521,7 @@ static void foreign_gc_test_edges(ForeignTestTally* tally)
     foreign_gc_test_release(&test);
 }
 
-static bool foreign_gc_test(void)
+bool foreign_gc_test(void)
 {
     ForeignTestTally tally = {
         .check = "foreign gc marking",

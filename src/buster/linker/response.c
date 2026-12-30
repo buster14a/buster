@@ -6,22 +6,21 @@
 // main_response_files walks nested files on an explicit bounded stack. The terminal source command runs once per
 // process: its successful argv storage stays rooted here until exit, like the original argv, for any late borrowers.
 // Failure releases private storage before dispatch. No shell, environment expansion or exit-handler registration.
+
+#include <buster/linker/response.h>
+#include <buster/base.h>
+#include <buster/os.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
 
 #define BUSTER_RESPONSE_DEPTH 32
 #define BUSTER_RESPONSE_FILES 4096
 #define BUSTER_RESPONSE_ARGUMENTS 65536
 #define BUSTER_RESPONSE_BYTES (16 * 1024 * 1024)
-
-typedef struct MainResponseText MainResponseText;
-struct MainResponseText
-{
-    MainResponseText* next;
-    dev_t device;
-    ino_t inode;
-    size_t length;
-    char bytes[];
-};
 
 typedef struct MainResponseFrame MainResponseFrame;
 struct MainResponseFrame
@@ -31,19 +30,9 @@ struct MainResponseFrame
     size_t cursor;
 };
 
-typedef struct MainResponseArguments MainResponseArguments;
-struct MainResponseArguments
-{
-    char** arguments;
-    MainResponseText* texts;
-    uint32_t count;
-    uint32_t files;
-    size_t bytes;
-};
+MainResponseArguments main_response_arguments;
 
-static MainResponseArguments main_response_arguments;
-
-static void main_response_release(MainResponseArguments* storage)
+void main_response_release(MainResponseArguments* storage)
 {
     MainResponseText* text = storage->texts;
     while (text != NULL)
@@ -299,7 +288,7 @@ static __attribute__((noinline)) bool main_response_files(int* count, char*** ar
 }
 
 // Keep normal compiler starts allocation-free, including their no-@ argv storage. A bare @ remains a literal.
-static bool main_response_expand(int* count, char*** arguments)
+bool main_response_expand(int* count, char*** arguments)
 {
     bool expand = false;
     for (int i = 1; !expand && i < *count; i += 1)

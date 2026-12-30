@@ -7,6 +7,20 @@
 // option state executes; an independent ELF walk checks both transformations, then complete bytes must agree
 // across exact/vector and 1/2/3/8 lanes. A pass that silently falls back or does nothing cannot satisfy the oracle.
 
+#include <tests/linker/driver_pipeline.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/driver_symbols.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 static const ForeignDriverTestSource foreign_driver_pipeline_sources[] = {
     {
         .name = "fpipeline_first",
@@ -282,7 +296,7 @@ static ForeignDriverPipelineImage foreign_driver_pipeline_image(ForeignTestTally
     return result;
 }
 
-static bool foreign_driver_pipeline_test(const char* directory, Arena* arena)
+bool foreign_driver_pipeline_test(const char* directory, Arena* arena)
 {
     const uint64_t saved = arena->length;
     ForeignTestTally tally = { .check = "foreign command combined pooling pipeline" };

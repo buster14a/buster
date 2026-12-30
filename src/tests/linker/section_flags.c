@@ -5,6 +5,29 @@
 // without losing their archive-selection position or binding. The same objects go through both resolver
 // paths, every test lane count, static/shared conversion and the conversion used before section GC.
 
+#include <tests/linker/section_flags.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
 static const char* const foreign_section_flags_test_sources[] = {
     "fsec_start",
     "fsec_provider",
@@ -302,7 +325,7 @@ static void foreign_section_flags_test_case(ForeignTestTally* tally, const char*
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_section_flags_test(const char* directory, Arena* arena, bool cross_check)
+bool foreign_section_flags_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = { .check = "foreign section flags" };
     const uint64_t saved = arena->length;

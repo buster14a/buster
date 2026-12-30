@@ -8,6 +8,18 @@
 // What each case expects is what GNU ld 2.42 does. lld 23 agrees, but refuses a reference to the default version's name@VERSION
 // where only name@@VERSION is defined. mold 3.0 does too, and imports a name's version that nothing defines as the bare name.
 
+#include <tests/linker/driver_versions.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 // The programs and libraries have no libc: the reference's object has use(), and another starts with it, whose result is the
 // status.
 static const char foreign_versions_start_text[] =
@@ -642,7 +654,7 @@ static void foreign_driver_test_version_partial_places(ForeignTestTally* tally, 
     }
 }
 
-static void foreign_driver_test_versions(ForeignTestTally* tally, const char* directory, String8 interpreter, Arena* arena)
+void foreign_driver_test_versions(ForeignTestTally* tally, const char* directory, String8 interpreter, Arena* arena)
 {
     static ForeignVersionsFiles files;
     if (foreign_versions_make(tally, directory, &files, arena))
