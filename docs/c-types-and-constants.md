@@ -1102,7 +1102,7 @@ The capture needed the tokens of every declaration, so buster-opt went without t
 | --- | --- |
 | A header's declarations by their phrase (`by_phrase`) | on. `wf_fs_bind_new` keeps the old meaning of a name that a stored function has |
 | In a batch, a header's declarations on demand (`dm_items`, `demand.c`) | on |
-| Plain local declarations by the quick reader: off with `-fstrict-aliasing`, and so from `-O2` on | on at every level, by a pull request of its own, because it changes code |
+| Plain local declarations by the quick reader: off with `-fstrict-aliasing`, and so from `-O2` on | on at every level, which changes code |
 
 Two others stay off. Inline functions go through the general reader, which stores them. And no function's tokens stay in the tile
 (`in_tile_lazy`), because the stored functions outlive it.
