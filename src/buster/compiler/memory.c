@@ -394,6 +394,37 @@ static void* wf_grow_rare_cold(WfEngine* eng, void* table, uint32_t* cap, uint32
     return result;
 }
 
+// The lanes of the first sixteen of COUNT rows. (_bzhi_u32 would take COUNT modulo 256.)
+static inline __mmask16 wf_first_rows(uint32_t count)
+{
+    return (__mmask16)(count < 16u ? (1u << count) - 1u : 0xffffu);
+}
+
+// The place of the first of COUNT words that is WORD, or COUNT.
+static inline uint32_t wf_find_word(const uint32_t* words, uint32_t count, uint32_t word)
+{
+    const __m512i want = _mm512_set1_epi32((int)word);
+    uint32_t at = 0u;
+    bool here = false; // among the 64 words from at on
+    while (!here && count - at >= 64u)
+    {
+        __mmask16 other = _mm512_cmpneq_epi32_mask(_mm512_loadu_si512((const void*)(words + at)), want);
+        other = _mm512_mask_cmpneq_epi32_mask(other, _mm512_loadu_si512((const void*)(words + at + 16u)), want);
+        other = _mm512_mask_cmpneq_epi32_mask(other, _mm512_loadu_si512((const void*)(words + at + 32u)), want);
+        other = _mm512_mask_cmpneq_epi32_mask(other, _mm512_loadu_si512((const void*)(words + at + 48u)), want);
+        here = other != 0xffffu;
+        at += here ? 0u : 64u;
+    }
+    uint32_t found = count;
+    for (; found == count && at < count; at += 16u)
+    {
+        const __mmask16 some = wf_first_rows(count - at);
+        const uint32_t same = _mm512_mask_cmpeq_epi32_mask(some, _mm512_maskz_loadu_epi32(some, words + at), want);
+        found = same != 0u ? at + (uint32_t)__builtin_ctz(same) : count;
+    }
+    return found;
+}
+
 // What nobody may write behind a column (BUSTER_WF_CHECK_TABLES).
 #define BUSTER_WF_TABLE_ZONE (BUSTER_WF_CHECK_TABLES ? 64u : 0u)
 #define BUSTER_WF_TABLE_MARK 0xdb

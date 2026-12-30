@@ -698,6 +698,33 @@ static void wf_dr_waiting_macros(WfFx* fx)
     }
 }
 
+// A long table is read tile by tile, and the numbers of its tokens start again in each. A row without braces that is as long as a tile starts at the
+// same number as the one before it. That isn't the same value, for which a second row would be refused.
+static void wf_dr_long_rows(WfFx* fx)
+{
+    static const uint32_t ranges[2][2] = { { 7650u, 7780u }, { 24040u, 24110u } }; // with the smallest tiles, and with the usual ones
+    for (uint32_t r = 0u; r < 2u; r += 1u)
+    {
+        const char* const driver = r == 0u ? fx->extra : fx->cc;
+        for (uint32_t width = ranges[r][0]; width < ranges[r][1]; width += 1u)
+        {
+            FILE* const file = fopen(wf_dr_at(fx, "rows.c"), "w");
+            wf_fx_need(fx, file != NULL ? 0 : 1, "a table with long rows");
+            if (file != NULL)
+            {
+                fprintf(file, "enum { A = 1 };\nint table[][%u] = { A", width);
+                for (uint32_t i = 1u; i < 5u * width; i += 1u)
+                {
+                    fputs(", A", file);
+                }
+                fprintf(file, " };\n_Static_assert(sizeof(table) == 5 * %u * sizeof(int), \"5 rows\");\n", width);
+                fclose(file);
+                wf_dr_need(fx, "a table with long rows", driver, "", "%s-c rows.c -o rows.o", r == 0u ? "--tile-target 64 " : "");
+            }
+        }
+    }
+}
+
 // A later input that is a link to the output of a unit before it (#6541). Without a link before it and without reading ahead, the
 // drivers ask who their inputs are once a file is there that isn't as long as what they are about to write over it.
 static void wf_dr_own_source_later(WfFx* fx)
@@ -1187,6 +1214,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_mapped(fx);
         wf_dr_own_source_batches(fx);
         wf_dr_waiting_macros(fx);
+        wf_dr_long_rows(fx);
         wf_dr_own_source_later(fx);
         wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
@@ -1339,6 +1367,18 @@ static void wf_dr_looks_after_a_mistake(WfFx* fx)
                 wf_fx_print_file(fx->log);
             }
         }
+    }
+}
+
+// An array that isn't of plain numbers, though it starts like one, leaves nothing behind the end of .data: the next unit of a batch has a gap there.
+static void wf_dr_gaps(WfFx* fx)
+{
+    wf_dr_fresh(fx, "gaps");
+    wf_dr_write(fx, "gaps/a.c", "int a[] = { 5, 12, 4 };\nint b[] = { 9 * 0 };\n");
+    wf_dr_write(fx, "gaps/b.c", "int z[] = { 5 };\nint y[] = { 1 + 1, 2, 3, 4 };\n");
+    if (wf_dr_need(fx, "a gap in .data, alone", fx->cc, "gaps", "-c b.c -o alone.o") && wf_dr_need(fx, "a gap in .data, in a batch", fx->cc, "gaps", "-c a.c b.c"))
+    {
+        (void)wf_dr_same(fx, fx->cc, "a gap in .data", "gaps/alone.o", "gaps/b.o");
     }
 }
 
@@ -4564,6 +4604,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_dead_conditions(fx);
         wf_dr_named_tags(fx);
         wf_dr_looks_after_a_mistake(fx);
+        wf_dr_gaps(fx);
         wf_dr_depfile_names(fx);
         wf_dr_depfile_inplace(fx);
         wf_dr_depfile_probes(fx);
