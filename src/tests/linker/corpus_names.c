@@ -161,7 +161,10 @@ static void foreign_corpus_planted_names(ForeignCorpus* corpus, String8 file, co
     {
         const bool defined = c == 0;
         char* copy = malloc(file.length);
-        memcpy(copy, file.pointer, copy != 0 ? file.length : 0);
+        if (copy != 0)
+        {
+            memcpy(copy, file.pointer, file.length);
+        }
         const DynamicTestImage changed = foreign_corpus_image((String8){ .pointer = copy, .length = copy != 0 ? file.length : 0 });
         const ForeignCorpusTable table = foreign_corpus_table(&changed, tables[c]);
         bool renamed = false;

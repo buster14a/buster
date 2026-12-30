@@ -1414,7 +1414,10 @@ static void foreign_corpus_planted_packed(ForeignCorpus* corpus, String8 file, c
     {
         const uint64_t copy_mark = arena->length;
         char* copy = arena_push(arena, good.length, 64);
-        memcpy(copy, good.pointer, copy != 0 ? good.length : 0);
+        if (copy != 0)
+        {
+            memcpy(copy, good.pointer, good.length);
+        }
         const ForeignCorpusObject object = foreign_corpus_object((String8){ .pointer = copy, .length = copy != 0 ? good.length : 0 });
         const uint64_t info = foreign_corpus_section_of_name(&object, ".debug_info", 0);
         ForeignCorpusSection* section = (ForeignCorpusSection*)(uintptr_t)&object.sections[info];
