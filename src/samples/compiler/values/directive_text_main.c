@@ -13,6 +13,7 @@ int dt_line(void);
 const char* dt_file(void);
 int dt_long_line(void);
 const char* dt_long_file(void);
+int dt_has_redef(void);
 
 int main(void)
 {
@@ -21,5 +22,6 @@ int main(void)
     printf("macro %d\n", dt_has_macro());
     printf("line %d %s\n", dt_line(), dt_file());
     printf("line %d %s\n", dt_long_line(), dt_long_file());
+    printf("redef %d\n", dt_has_redef());
     return 0;
 }

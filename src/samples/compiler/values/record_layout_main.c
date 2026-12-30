@@ -20,6 +20,7 @@ extern struct RlQualified rl_qualified;
 extern struct RlPack2 rl_pack2;
 extern struct RlMember rl_member;
 extern struct RlTagged rl_tagged;
+extern struct RlDeclarator rl_declarator;
 
 struct RlNest rl_make_nest(int x, char c);
 long rl_take_nest(struct RlNest n, int k);
@@ -60,6 +61,7 @@ int main(void)
     rl_show("pack2", &rl_pack2, sizeof rl_pack2);
     rl_show("member", &rl_member, sizeof rl_member);
     rl_show("tagged", &rl_tagged, sizeof rl_tagged);
+    rl_show("declarator", &rl_declarator, sizeof rl_declarator);
 
     const struct RlNest nest = rl_make_nest(7, 'c');
     const struct RlAnon anon = rl_make_anon(7);

@@ -15,7 +15,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
-#include <assert.h>
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
@@ -23,8 +22,13 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 
+#include <buster/base.h>
 #include <buster/isa.h>
-#include <buster/cpu.h>
+#include <cpuid.h>
+// cpu's functions stay inside the program, as `static` ones do (docs/modules.md, "Programs that are still one file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
+#include <buster/cpu.c>
+#pragma clang attribute pop
 #include <buster/string.h>
 
 #define BUSTER_COMPILE_TIME_STRING_LENGTH(literal) (sizeof(literal) - 1)
@@ -38,7 +42,7 @@
 #endif
 
 
-#include <buster/lane.c>
+#include <buster/base_unity.c>
 #include <buster/linker/link.c>
 #include <buster/linker/import.c>
 #include <buster/linker/runtime.c>

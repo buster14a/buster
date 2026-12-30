@@ -65,6 +65,37 @@ int pp_dyn_paste(void)
     return sum + base;
 }
 
+// A string of a parameter whose macros an outer call has replaced, and the same parameter as it is behind the string.
+// Once the second was copied from an unset place of the stack, so further down it came out right by chance.
+#define PP_SPELLED(a, b, c, d) sizeof(#d) * 100 + d, sizeof(#b) * 100 + b, sizeof(#a) * 100 + (a), sizeof(#c) + c + c
+#define PP_SPELLED_BY(a, b, c, d) PP_SPELLED(a, b, c, d)
+#define PP_SPELLED_BY_BOTH(a, b, c, d) PP_SPELLED_BY(a, b, c, d)
+
+// An argument's own `##` makes a macro's name, which is replaced before an outer `##` takes it.
+#define PP_JOIN2(a, b) a##b
+#define PP_JOIN(a, b) PP_JOIN2(a, b)
+#define PP_NUMBER(s) PP_JOIN(pp_number_, PP_NAME_##s)
+#define PP_NAME_two three
+// The plan for PP_DROPS is made ahead for PP_DROPPED's, with an invalid paste in it that nothing ever makes: the argument is dropped.
+#define PP_STRAY(b) @##b
+#define PP_DROPS(x, y) PP_DROPPED
+#define PP_DROPPED PP_DROPS(PP_STRAY(_) "", )
+// Arguments are counted where the text has them first.
+#define PP_MINUS(a, b) b - a
+
+enum
+{
+    pp_number_three = 3,
+    PP_DROPPED = 4,
+};
+
+const int pp_spelled[] = {
+    PP_SPELLED_BY_BOTH(1 + 2 * 3, 1234, (5 - 6), 78),
+    PP_NUMBER(two),
+    PP_MINUS(__COUNTER__, __COUNTER__),
+};
+const unsigned pp_spelled_count = sizeof(pp_spelled) / sizeof(pp_spelled[0]);
+
 // 4. Tag-8 1-param and 2-param fast patcher: plain args, Tag-2/3 macro args, comma guard, float arg.
 #define PP_FIVE 5
 #define PP_SIX_A PP_FIVE
@@ -743,6 +774,17 @@ enum
 #define PP_H_PART_AGAIN(x) (PP_H_PART(x) + 5)
 // An empty parameter beside other tokens leaves them to the paste.
 #define PP_H_PREFIXED(p) PP_H_CAT(pp_h_, p value)
+// A name behind that of a function-like macro, on the next line, leads to a __LINE__ for the first time.
+#define PP_H_NO_CALL(x) x
+#define PP_H_PLACED = PP_H_PLACE
+#define PP_H_PLACE __LINE__
+
+enum
+{
+    PP_H_NO_CALL
+    PP_H_PLACED,
+    PP_H_PLACE_BEHIND = __LINE__,
+};
 
 const int pp_handed[] = {
     PP_H_HAS_COMMA(int),
@@ -788,6 +830,7 @@ const int pp_handed[] = {
     PP_H_HAS_COMMA(later),
 #undef PP_H_COMMA_int
     PP_H_HAS_COMMA(int),
+    PP_H_PLACE_BEHIND - PP_H_NO_CALL,
 };
 const unsigned pp_handed_count = sizeof(pp_handed) / sizeof(pp_handed[0]);
 
@@ -892,4 +935,41 @@ int pp_hidden_paste(int v)
 int pp_name_before_paste(int v)
 {
     return PP_R_ID(PP_R_BEFORE(PP_H_SUB, int)) * v;
+}
+
+// `##` beside `#x` stringization (#6213): wide/UTF string prefixes, chained `u ## 8 ## #x`,
+// indirect paste, empty argument, variadic `#__VA_ARGS__`, concatenation, and compound literal.
+#define PP_W_STR(x) L ## #x
+#define PP_U8_STR(x) u8 ## #x
+#define PP_U16_STR(x) u ## #x
+#define PP_U32_STR(x) U ## #x
+#define PP_U8_CHAIN(x) u ## 8 ## #x
+#define PP_STR1(x) #x
+#define PP_PASTE1(a, b) a ## b
+#define PP_PASTE2(a, b) PP_PASTE1(a, b)
+#define PP_W_VAR(...) L ## #__VA_ARGS__
+
+int pp_paste_str_prefix(void)
+{
+    const __WCHAR_TYPE__ w[] = PP_W_STR(abc);
+    const char u8s[] = PP_U8_STR(hi);
+    const unsigned short u16s[] = PP_U16_STR(xy);
+    const unsigned int u32s[] = PP_U32_STR(z);
+    const char u8c[] = PP_U8_CHAIN(ok);
+    const __WCHAR_TYPE__ ind[] = PP_PASTE2(L, PP_STR1(ind));
+    const __WCHAR_TYPE__ emp[] = PP_W_STR();
+    const __WCHAR_TYPE__ cat[] = PP_W_STR(ab) PP_W_STR(cd);
+    const __WCHAR_TYPE__ var[] = PP_W_VAR(1, 2);
+    const __WCHAR_TYPE__* cl = (const __WCHAR_TYPE__[]){ PP_W_STR(cl) };
+    int sum = (int)(sizeof(w) / sizeof(w[0])) * 1000 + (int)w[0] + (int)w[1] + (int)w[2];
+    sum += (int)sizeof(u8s) * 10 + (int)u8s[0] + (int)u8s[1];
+    sum += (int)(sizeof(u16s) / sizeof(u16s[0])) * 10 + (int)u16s[0] + (int)u16s[1];
+    sum += (int)(sizeof(u32s) / sizeof(u32s[0])) * 10 + (int)u32s[0];
+    sum += (int)sizeof(u8c) * 10 + (int)u8c[0] + (int)u8c[1];
+    sum += (int)(sizeof(ind) / sizeof(ind[0])) * 10 + (int)ind[0];
+    sum += (int)(sizeof(emp) / sizeof(emp[0])) * 10 + (int)emp[0];
+    sum += (int)(sizeof(cat) / sizeof(cat[0])) * 10 + (int)cat[0] + (int)cat[2];
+    sum += (int)(sizeof(var) / sizeof(var[0])) * 10 + (int)var[0];
+    sum += (int)cl[0] + (int)cl[1];
+    return sum;
 }
