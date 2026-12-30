@@ -28,19 +28,12 @@
 // 32 bits of xxHash64) is verified when present. Consecutive frames in one stream are decoded in turn, a skippable
 // frame skipped.
 
-typedef enum ZstdError
-{
-    ZSTD_ERROR_NONE,
-    // The frame header: a bad magic, a reserved block type, a dictionary, or a table description that doesn't close.
-    ZSTD_ERROR_FORMAT,
-    // A block's data: an FSE or Huffman code the counts don't have, a match before the output's start, or a block
-    // past the 128 KB regenerated limit.
-    ZSTD_ERROR_DATA,
-    // The data needs bits or bytes past the input's end.
-    ZSTD_ERROR_TRUNCATED,
-    // The frames decode into more or fewer bytes than the output has, or a content checksum that differs.
-    ZSTD_ERROR_SIZE,
-} ZstdError;
+#include <buster/linker/zstd.h>
+#include <buster/base.h>
+#include <buster/isa.h>
+#include <stdlib.h>
+#include <string.h>
+#include <x86intrin.h>
 
 #define BUSTER_ZSTD_BLOCK_MAX 131072u
 #define BUSTER_ZSTD_MAX_ACCURACY 9u
@@ -1494,7 +1487,7 @@ static ZstdError zstd_decompress_frame(const uint8_t* source, size_t size, ZstdF
 
 // All the frames of one stream (a compressed section's bytes), decompressed into `destination_size` bytes: regular
 // frames in turn, skippable frames skipped. The stream must decode into exactly the destination's size.
-static ZstdError zstd_decompress(const uint8_t* source, size_t source_size, uint8_t* destination, size_t destination_size)
+ZstdError zstd_decompress(const uint8_t* source, size_t source_size, uint8_t* destination, size_t destination_size)
 {
     ZstdError result = ZSTD_ERROR_NONE;
     ZstdFrameState state; // a frame sets what it reads: the tables are large

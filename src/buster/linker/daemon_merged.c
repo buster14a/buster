@@ -15,20 +15,19 @@
 //     the unit goes through the kept map.
 //
 // Include after linker/literals.c and linker/write.c.
-#include <buster/base.h>
 
-// An atom's fixups, by their offsets, as the link has them or an edited object: `count` of them, from `begin`.
-typedef struct DaemonFixups DaemonFixups;
-struct DaemonFixups
-{
-    const uint32_t* offsets;
-    const SymbolId* targets;
-    const int32_t* addends;
-    const uint8_t* kinds;
-    const int64_t* wide_addends;
-    uint32_t begin;
-    uint32_t count;
-};
+#include <buster/linker/daemon.h>
+#include <buster/linker/daemon_internal.h>
+#include <buster/base.h>
+#include <buster/isa.h>
+#include <buster/linker/link.h>
+#include <buster/linker/write.h>
+#include <buster/linker/debug.h>
+#include <buster/linker/literals.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <x86intrin.h>
 
 static int64_t daemon_fixup_addend(const DaemonFixups* fixups, uint32_t at)
 {
@@ -71,7 +70,7 @@ static bool daemon_fixups_equal(const DaemonFixups* old, const DaemonFixups* new
 }
 
 // Whether none of an atom's fixups is to a place in .eh_frame: such an atom keeps its CIEs for them (executable_frame_references).
-static bool daemon_references_no_frame(const Link* link, const DaemonFixups* fixups)
+bool daemon_references_no_frame(const Link* link, const DaemonFixups* fixups)
 {
     bool result = true;
     for (uint32_t f = fixups->begin; result && f < fixups->begin + fixups->count; f += 1)
@@ -83,7 +82,7 @@ static bool daemon_references_no_frame(const Link* link, const DaemonFixups* fix
 
 // Whether an edit of an .eh_frame atom, of the same records before and after (daemon_eh_frame_records_match), leaves its
 // CIEs alone: their bytes and their fixups.
-static bool daemon_frame_keeps_cies(const uint8_t* old_bytes, const uint8_t* new_bytes, uint64_t size, const DaemonFixups* old, const DaemonFixups* new)
+bool daemon_frame_keeps_cies(const uint8_t* old_bytes, const uint8_t* new_bytes, uint64_t size, const DaemonFixups* old, const DaemonFixups* new)
 {
     bool result = true;
     uint32_t one = old->begin;
@@ -102,18 +101,10 @@ static bool daemon_frame_keeps_cies(const uint8_t* old_bytes, const uint8_t* new
     return result;
 }
 
-// Records of an .eh_frame atom that the output has one after another: `size` bytes of the atom from `from`.
-typedef struct DaemonFrameRun DaemonFrameRun;
-struct DaemonFrameRun
-{
-    uint32_t from;
-    uint32_t size;
-};
-
 // The runs of an .eh_frame atom that lost some of its `cie_count` CIEs to the pool, which the output has from `address` in
 // the image, into `runs`, which has room for one more than its CIEs; and each FDE's CIE pointer in `bytes`, the atom's, to
 // the place of its CIE, as executable_point_fdes writes it. Returns how many runs, or 0 if the records aren't the ones that the link had.
-static uint32_t daemon_frame_runs(const ExecutableCaptureCie* cies, uint32_t cie_count, uint32_t address, uint8_t* bytes, uint64_t size, DaemonFrameRun* runs)
+uint32_t daemon_frame_runs(const ExecutableCaptureCie* cies, uint32_t cie_count, uint32_t address, uint8_t* bytes, uint64_t size, DaemonFrameRun* runs)
 {
     uint32_t count = 0;
     uint32_t next = 0;
@@ -166,24 +157,9 @@ static uint32_t daemon_frame_runs(const ExecutableCaptureCie* cies, uint32_t cie
     return valid && next == cie_count ? count : 0;
 }
 
-// The most strings that a patch changes: each costs two scans of its pool's.
-#define BUSTER_LD_MAX_PATCH_STRINGS 64u
-
-// A string that an edit changes: merged section `section`'s, `length` bytes and a NUL, at `place` of the pool, where `bytes`
-// go, whose first other letter is `changed`.
-typedef struct DaemonString DaemonString;
-struct DaemonString
-{
-    uint32_t section;
-    uint32_t place;
-    uint32_t length;
-    uint32_t changed;
-    const uint8_t* bytes;
-};
-
 // Adds the strings that merged section `s` has otherwise in `new_bytes` than in `old_bytes`, 64 bytes a compare, to
 // `strings`, `*count` of them. False if a string's start or end moves, or they are more than a patch takes.
-static bool daemon_changed_strings(const ForeignLiterals* literals, uint32_t s, const uint8_t* old_bytes, const uint8_t* new_bytes, DaemonString* strings, uint32_t* count)
+bool daemon_changed_strings(const ForeignLiterals* literals, uint32_t s, const uint8_t* old_bytes, const uint8_t* new_bytes, DaemonString* strings, uint32_t* count)
 {
     const uint64_t size = literals->sections[s].size;
     // Of the other pools, an edit is linked in full.
@@ -291,7 +267,7 @@ static bool daemon_pool_has(const uint8_t* pool, uint64_t size, const DaemonStri
 
 // Whether the strings that an edit changes, `count` of them, take their old ones' places in a fresh link (see the file's
 // comment). A pool followed by whole sections (foreign_literals_whole) has a string's bytes twice, and is linked in full.
-static bool daemon_strings_stay(const ForeignLiterals* literals, const DaemonString* strings, uint32_t count)
+bool daemon_strings_stay(const ForeignLiterals* literals, const DaemonString* strings, uint32_t count)
 {
     bool result = count == 0 || literals->whole_count == 0;
     for (uint32_t i = 0; result && i < count; i += 1)
@@ -322,7 +298,7 @@ static uint64_t daemon_drop_pages(void* from, uint64_t size)
 
 // Gives back the memory of a kept link's merge that no patch reads, the tables that several lanes found equal strings by,
 // which are in the link's arena: 12 bytes a slot, more than the pools and the maps. Returns its bytes.
-static uint64_t daemon_drop_tables(ForeignLiterals* literals)
+uint64_t daemon_drop_tables(ForeignLiterals* literals)
 {
     uint64_t result = 0;
     for (uint32_t p = 0; p < BUSTER_FOREIGN_LITERAL_POOLS; p += 1)

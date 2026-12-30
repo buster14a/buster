@@ -6,6 +6,18 @@
 // Both paths must preserve the inputs, produce the expected compact bytes and every offset mapping, and leave
 // output and the caller's arena unchanged on refusal. Include after tests/linker/resolve.c's tally helpers.
 
+#include <tests/linker/unwind.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/unwind.h>
+#include <tests/linker/resolve.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 #define BUSTER_FOREIGN_UNWIND_TEST_BYTES 4096
 #define BUSTER_FOREIGN_UNWIND_TEST_RECORDS 128
 #define BUSTER_FOREIGN_UNWIND_TEST_RELOCATIONS 256
@@ -620,7 +632,7 @@ static void foreign_unwind_test_failures(ForeignTestTally* tally, Arena* arena)
     arena_release(&exhausted);
 }
 
-static bool foreign_unwind_test(void)
+bool foreign_unwind_test(void)
 {
     ForeignTestTally tally = {
         .check = "foreign unwind pruning",

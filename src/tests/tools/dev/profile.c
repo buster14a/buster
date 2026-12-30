@@ -1,58 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// The profiling tools' tests, for the test-profile command:
-//
-//   build/compiler test-profile
-//
-// main.c includes this file after profile.c and calls run_profile_tests for the command. Each tool runs on texts in
-// objdump's, clang's and perf script's formats, and its report must be exactly the expected one, with the expected
-// success:
-//   - hot-loops: a function with a loop nested in another, an indirect jump and samples of another function, of a
-//     symbol whose name only starts with the function's, and of none; the loops' ranking, the smallest loop with half
-//     the samples and its instructions; tied ranks at the cutoff, zero samples and counts from zero past the number of
-//     loops; a function that isn't there; and a disassembly out of order;
-//   - label-spills: spills and reloads inside the function (whose label has clang's comment), folded ones among them,
-//     labeled in order, and none of another function's, one whose name starts with the function's among them; source
-//     paths and another comment that hold the words, which aren't spills; the static function renamed everywhere, and
-//     a global one not; a function that isn't there;
-//   - spill-report: label-spills' output with samples at labels, after them, at a label it doesn't have, in another
-//     function and in other copies of the static function, before its labels too (#236's review): the slots, their widths and the source locations of their hottest spills and reloads; labels that aren't
-//     numbered in order;
-//   - start-order: local functions of main.c's units by their FILE symbols (two parts of one), a unit's global and the C
-//     library's functions by name, a split's alias, a benchmark's function whose name a unit's static shares (left out),
-//     two sample files that repeat functions, the second's new one after the first's, and symbols without functions; a
-//     file of three traces, its functions by how many of them ran each (one that a trace ran twice counted once), alone
-//     and after a file that ran one of them first;
-//   - start-trace: this executable's own test-zstd traced twice into one file, each trace the same addresses, every
-//     one once, main's among them, with the command's status; a path that isn't there; symbols read from bytes that
-//     are no executable, one with a function outside its instructions, and one with an alias; and the mismatch report
-//     that names functions reached by only one trace and the first differing index (a build without a sanitizer:
-//     LeakSanitizer stops its own process with ptrace, which a traced one refuses);
-//   - branch-misses: records with M, P and neither, a field that isn't one and one of a branch at 0, with the load bias
-//     and the disassembly's instructions, and an address the disassembly doesn't have; then 10,000 branches, which grow
-//     the table, without a disassembly;
-//   - a program: clang's assembly of a program that prints __func__ of a static function with spills, labeled,
-//     assembled and run, must print what the original prints (clang on PATH);
-//   - ab: the order of a Williams design for 1 to 17 trees (#1311), then runs of programs that succeed, fail and don't
-//     exist, with two argument lists, and through a lock (env) pinned to an allowed CPU, with every heading and
-//     failure in the output;
-//   - time-runs: shell commands that log their order, statuses kept and changed, and an executable that can't start;
-//     copies of scripts (two builds of two placements) that log their tags and paths, in the slots' order, removed
-//     afterwards, and a copy that fails; the builds' comparison on values made by hand, with placements and
-//     copies, without either, and with more placements than the reference's; and two builds compared with
-//     --uncounted, which open no counters, print and keep 0 cycles and instructions, and note none left uncounted.
-//
-// The exit status is 1 if a case fails.
-
+#include <tests/tools/dev/profile.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/tools/dev/profile_internal.h>
+#include <buster/tools/dev/profile_order.h>
 #include <tests/paths.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <string.h>
+#include <elf.h>
+#include <fcntl.h>
 #include <stdio.h>
-
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 // objdump -p's lines for a file /t/bin whose LOAD segment maps the file at its own addresses, as GNU ld's do.
 #define BUSTER_PROFILE_TEST_IMAGE                                                                          \
@@ -1832,7 +1798,7 @@ static void profile_test_start_trace(ProfileTest* test)
                        "start-trace: /proc/self/buster-test-profile-not-there isn't an ELF64 executable with a symbol table of functions\n");
 }
 
-static int run_profile_tests(int argc, char** argv)
+int run_profile_tests(int argc, char** argv)
 {
     BUSTER_UNUSED(argv);
     int result = 1;

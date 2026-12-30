@@ -7,6 +7,27 @@
 // same link without the option: foreign_driver_dedup_compare walks both files and asks that each FDE be the same one,
 // by where its fields point rather than by their bytes. Include after tests/linker/driver.c.
 
+#include <tests/linker/driver_dedup.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+
 static const ForeignLinkTestSource foreign_driver_dedup_sources[] = {
     {
         .name = "fwd_first",
@@ -237,7 +258,7 @@ static void foreign_driver_dedup_compare(ForeignTestTally* tally, String8 plain_
 }
 
 // Compiles a source by `compiler` into the test's directory as fdedup_<name>.o, its path.
-static char* foreign_driver_dedup_compile(ForeignTestTally* tally, const char* directory, const char* name, const char* prelude, const char* text, const char* extension, const char* compiler, Arena* arena)
+char* foreign_driver_dedup_compile(ForeignTestTally* tally, const char* directory, const char* name, const char* prelude, const char* text, const char* extension, const char* compiler, Arena* arena)
 {
     ForeignTestPath source;
     ForeignTestPath output;
@@ -871,7 +892,7 @@ static void foreign_driver_dedup_test_reach(ForeignTestTally* tally, const char*
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_driver_dedup_test(const char* directory, Arena* arena, ForeignTestSystem* system)
+bool foreign_driver_dedup_test(const char* directory, Arena* arena, ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
     ForeignTestTally tally = { .check = "foreign command unwind deduplication" };

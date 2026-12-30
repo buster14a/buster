@@ -7,6 +7,21 @@
 // is in .rodata says whether the strings were merged, and whether a section that can't be kept its own. Include after
 // tests/linker/driver_dedup.c.
 
+#include <tests/linker/literals.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/driver_dedup.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 // The fixtures' macros. `is` compares the string at %rdi; the entry's object has what it calls.
 static const char foreign_literals_test_macros[] =
     ".macro begin name\n.text\n.globl \\name\n.type \\name,@function\n\\name:\n.endm\n.macro is text\n.pushsection .data.wanted,\"aw\",@progbits\n"
@@ -1008,7 +1023,7 @@ static void foreign_literals_test_shared(ForeignTestTally* tally, const char* di
     }
 }
 
-static bool foreign_literals_test(const char* directory, Arena* arena)
+bool foreign_literals_test(const char* directory, Arena* arena)
 {
     const uint64_t saved = arena->length;
     ForeignTestTally tally = { .check = "foreign command string literals" };

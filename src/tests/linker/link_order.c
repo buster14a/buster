@@ -3,6 +3,11 @@
 // Test-only permutation of opaque NameIds. Atom, symbol and fixup arrays remain in canonical input order: their
 // indices are the link representation's placed ranges, not intern IDs. Remap every name reference with its spelling.
 
+#include <tests/linker/link_order.h>
+#include <buster/base.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+
 typedef struct LinkOrderName LinkOrderName;
 struct LinkOrderName
 {
@@ -10,8 +15,7 @@ struct LinkOrderName
     uint64_t hash;
     uint32_t length;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static bool link_test_permute_names(Link* link, uint64_t seed, Arena* arena)
+bool link_test_permute_names(Link* link, uint64_t seed, Arena* arena)
 {
     const uint64_t before = arena->length;
     const uint32_t count = link->names.count;
@@ -45,4 +49,3 @@ static bool link_test_permute_names(Link* link, uint64_t seed, Arena* arena)
     arena_pop_to(arena, before);
     return result;
 }
-#endif

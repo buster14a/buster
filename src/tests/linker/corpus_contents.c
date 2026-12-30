@@ -1,131 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// A look at an output's contents for test-foreign-corpus (tests/linker/corpus.c includes this file): whether the relocated
-// fields hold what they should, for a part of them. It is a sample that catches wrong fields, not a second linker.
-//
-// It reads the input files that the link loaded, with a reader of its own (foreign_corpus_object), and takes the sections
-// whose place in the output is sure: those that define a strong global function or object, outside COMDAT groups, whose name
-// is once in the output's symbol table. There it checks:
-//   - that every byte outside the relocated fields, and the instructions that a linker may rewrite with them, is the
-//     input's;
-//   - direct fields: a relative or an absolute one reaches its symbol, or the symbol's PLT stub;
-//   - addresses of 64 bits: in place, or by the dynamic relocation there, whose type has to write that address;
-//   - loads and calls through the GOT: the slot is the symbol's, or the instruction was rewritten to reach the symbol, in
-//     one of the ways that keep its meaning (foreign_corpus_rewrite).
-// It skips, and counts by reason, thread-local fields, those to sections whose place isn't sure (merged strings and
-// constants among them), and those to names that are more than once in the output or have no definition there.
+#include <tests/linker/corpus_contents.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <tests/linker/corpus.h>
+#include <tests/linker/corpus_compare.h>
+#include <tests/linker/corpus_debug.h>
+#include <tests/linker/corpus_names.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/resolve.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <x86intrin.h>
 
-typedef enum ForeignCorpusField
-{
-    FOREIGN_CORPUS_FIELD_DIRECT,
-    FOREIGN_CORPUS_FIELD_ADDRESS,
-    FOREIGN_CORPUS_FIELD_SLOT,
-    FOREIGN_CORPUS_FIELD_REWRITTEN,
-    // In debug sections (tests/linker/corpus_debug.c): addresses, offsets into other debug sections, and into strings.
-    FOREIGN_CORPUS_FIELD_DEBUG_ADDRESS,
-    FOREIGN_CORPUS_FIELD_DEBUG_PLACE,
-    FOREIGN_CORPUS_FIELD_DEBUG_STRING,
-    FOREIGN_CORPUS_FIELDS,
-    FOREIGN_CORPUS_FIELD_THREAD = FOREIGN_CORPUS_FIELDS,
-    FOREIGN_CORPUS_FIELD_PLACELESS,
-    FOREIGN_CORPUS_FIELD_NAME,
-    FOREIGN_CORPUS_FIELD_OTHER,
-    FOREIGN_CORPUS_FIELD_DEBUG_SKIPPED,
-    FOREIGN_CORPUS_FIELD_KINDS,
-} ForeignCorpusField;
-
-static const char* const foreign_corpus_field_names[FOREIGN_CORPUS_FIELD_KINDS] = {
+const char* const foreign_corpus_field_names[FOREIGN_CORPUS_FIELD_KINDS] = {
     "direct", "64-bit addresses", "GOT slots", "GOT loads and calls rewritten", "debug addresses", "debug offsets", "debug strings", "thread-local", "to sections without a sure place", "to names without one sure definition", "others", "debug fields",
-};
-
-enum
-{
-    FOREIGN_CORPUS_SKIPPED = 64,
-};
-
-// What a linker made of an instruction that uses a GOT slot, by the bytes before its field: nothing, or one that does the same
-// without the slot.
-typedef enum ForeignCorpusRewrite
-{
-    FOREIGN_CORPUS_REWRITE_NONE,
-    // lea of the target, a call of it, or a jump there: the field is relative.
-    FOREIGN_CORPUS_REWRITE_LEA,
-    FOREIGN_CORPUS_REWRITE_CALL,
-    FOREIGN_CORPUS_REWRITE_JUMP,
-    // The target's address as the instruction's constant of 32 bits, extended with its sign or with zeros.
-    FOREIGN_CORPUS_REWRITE_SIGNED,
-    FOREIGN_CORPUS_REWRITE_UNSIGNED,
-    // Another instruction: another register, operation or width.
-    FOREIGN_CORPUS_REWRITE_WRONG,
-    FOREIGN_CORPUS_REWRITES,
-} ForeignCorpusRewrite;
-
-typedef struct ForeignCorpusCoverage ForeignCorpusCoverage;
-struct ForeignCorpusCoverage
-{
-    uint64_t sections;
-    uint64_t checked_sections;
-    // The fields of all loaded sections, and by kind those of the checked ones: checked for the first kinds, skipped for
-    // the others.
-    uint64_t fields;
-    uint64_t kinds[FOREIGN_CORPUS_FIELD_KINDS];
-    uint64_t wrong;
-    uint64_t debug_parts;
-    uint64_t debug_fields;
-    // The debug sections among those that the inputs have compressed, and the ones that can't be decompressed, which are wrong.
-    uint64_t unpacked_parts;
-    uint64_t packed;
-    // Where the file has the value of the first field checked of each kind, for the planted faults, 0 for none.
-    uint64_t first[FOREIGN_CORPUS_FIELDS];
-    // And that of the first one of each kind in a debug section that an input has compressed.
-    uint64_t unpacked_first[FOREIGN_CORPUS_FIELDS];
-    // Where the file has the first fields of each skipped kind, whose faults the programs themselves have to notice.
-    uint64_t skipped[FOREIGN_CORPUS_FIELD_KINDS][FOREIGN_CORPUS_SKIPPED];
-    // Where the file has the first line table that stands alone, of an object without a .debug_info, 0 for none.
-    uint64_t table;
-    // And the first field behind an instruction rewritten in each way, and r_info of the first dynamic relocation that a checked
-    // address or slot needs, without a symbol and with one.
-    uint64_t rewritten[FOREIGN_CORPUS_REWRITES];
-    uint64_t typed[2];
-};
-
-// A dynamic relocation of an output, by the place that it writes: its type and symbol, its addend, and where the file has
-// that and r_info, 0 for one of .relr.dyn, which has none.
-typedef struct ForeignCorpusPlaced ForeignCorpusPlaced;
-struct ForeignCorpusPlaced
-{
-    uint64_t place;
-    uint64_t addend;
-    uint64_t file;
-    uint64_t info;
-    uint32_t type;
-    uint32_t symbol;
-};
-
-// What the checks need of an output: its symbols by their names' hashes, with the first key of each value of the hashes'
-// top bits, and its dynamic relocations by place.
-struct ForeignCorpusOutput
-{
-    const DynamicTestImage* image;
-    ForeignCorpusTable symbols;
-    ForeignCorpusTable dynamic;
-    ForeignCorpusKey* keys;
-    uint64_t key_count;
-    uint64_t* starts;
-    uint32_t shift;
-    ForeignCorpusPlaced* placed;
-    uint64_t placed_count;
-    // The names that the link wraps, and whether the linker redirects an object's references to its own definitions too, as
-    // lld does and GNU ld, mold and link-foreign don't.
-    char* const* wraps;
-    uint32_t wrap_count;
-    bool wraps_defined;
-    // What of the debug sections the link leaves out (ForeignCorpusLoaded).
-    bool drops_debug;
-    bool indexes_debug;
-    bool ready;
 };
 
 // The bytes of an output at an address, or 0 where the file doesn't have `size` of them.
@@ -149,7 +46,7 @@ static int64_t foreign_corpus_signed(const uint8_t* bytes, uint32_t size)
     return size == 8 ? wide : narrow;
 }
 
-static ForeignCorpusOutput foreign_corpus_output(const DynamicTestImage* image, Arena* arena)
+ForeignCorpusOutput foreign_corpus_output(const DynamicTestImage* image, Arena* arena)
 {
     ForeignCorpusOutput result = {
         .image = image,
@@ -258,7 +155,7 @@ static uint64_t foreign_corpus_named(const ForeignCorpusOutput* output, const ch
     return count;
 }
 
-static uint64_t foreign_corpus_count(const ForeignCorpusOutput* output, const char* name)
+uint64_t foreign_corpus_count(const ForeignCorpusOutput* output, const char* name)
 {
     const Elf64_Sym* first = 0;
     return foreign_corpus_named(output, name, &first);
@@ -283,27 +180,14 @@ static const Elf64_Sym* foreign_corpus_only(const ForeignCorpusOutput* output, c
     return foreign_corpus_named(output, name, &first) == 1 ? first : 0;
 }
 
-static const ForeignCorpusPlaced* foreign_corpus_placed_at(const ForeignCorpusOutput* output, uint64_t place)
+const ForeignCorpusPlaced* foreign_corpus_placed_at(const ForeignCorpusOutput* output, uint64_t place)
 {
     return output->placed_count != 0 ? bsearch(&place, output->placed, output->placed_count, sizeof(ForeignCorpusPlaced), foreign_corpus_compare_addresses) : 0;
 }
 
-// What a field's symbol is in the output: its name for one that the loader binds by it, and its address if that is sure.
-typedef struct ForeignCorpusTarget ForeignCorpusTarget;
-struct ForeignCorpusTarget
-{
-    const char* name;
-    uint64_t address;
-    bool known;
-    // Whether its address is a number, which doesn't move with the output.
-    bool fixed;
-    // Why a field to it is skipped, or FOREIGN_CORPUS_FIELDS for one that is checked.
-    ForeignCorpusField skipped;
-};
-
 // What an object's reference to `name` refers to where the link wraps names: __wrap_NAME for one that is wrapped, NAME for
 // its __real_NAME, and itself for every other.
-static const char* foreign_corpus_reference(const ForeignCorpusOutput* output, const char* name, Arena* arena)
+const char* foreign_corpus_reference(const ForeignCorpusOutput* output, const char* name, Arena* arena)
 {
     const char* result = name;
     for (uint32_t w = 0; w < output->wrap_count; w += 1)
@@ -590,7 +474,7 @@ static bool foreign_corpus_field_bytes(const ForeignCorpusChecked* field, uint64
 }
 
 // An output's symbols and dynamic relocations, for foreign_corpus_has_reference, or 0 if they can't be read.
-static const ForeignCorpusOutput* foreign_corpus_indexed(const DynamicTestImage* image, Arena* arena)
+const ForeignCorpusOutput* foreign_corpus_indexed(const DynamicTestImage* image, Arena* arena)
 {
     ForeignCorpusOutput* result = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignCorpusOutput, 1);
     if (result != 0)
@@ -615,7 +499,7 @@ static uint64_t foreign_corpus_section_base(const ForeignCorpusOutput* output, c
 }
 
 // Whether the output has two names of one section of a loaded file as far from each other as the file has them.
-static bool foreign_corpus_has_second_name(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, uint64_t first, uint64_t second)
+bool foreign_corpus_has_second_name(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, uint64_t first, uint64_t second)
 {
     const Elf64_Sym* one = foreign_corpus_only(output, foreign_corpus_object_name(object, first));
     const Elf64_Sym* other = foreign_corpus_only(output, foreign_corpus_object_name(object, second));
@@ -627,7 +511,7 @@ static bool foreign_corpus_has_second_name(const ForeignCorpusOutput* output, co
 // relocated field may change, no instruction that the input's can't become, and no field that reaches another symbol, where its
 // name says which one. The output needn't have the rest of the section, so the definition is checked as a section of its own, and
 // a field that goes over its end is wrong.
-static bool foreign_corpus_has_bytes(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t symbol)
+bool foreign_corpus_has_bytes(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t symbol)
 {
     const uint64_t place = foreign_corpus_object_section(object, symbol);
     const char* name = foreign_corpus_object_name(object, symbol);
@@ -694,7 +578,7 @@ static bool foreign_corpus_has_bytes(const ForeignCorpusOutput* output, const Fo
 // that places it, and the field there reaches one of the places with the definition's name. `defined` is the definition's symbol in
 // the file, which the relocation's own symbol shares its section with, or that symbol itself for one of another file. A
 // reference that can't be seen doesn't count: one of a section without such a name, or of a type that isn't checked.
-static bool foreign_corpus_has_reference(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t section, const ForeignCorpusRela* entry, uint64_t defined)
+bool foreign_corpus_has_reference(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t section, const ForeignCorpusRela* entry, uint64_t defined)
 {
     const ForeignCorpusSection* header = &object->sections[section];
     const ForeignCorpusSymbol* symbol = &object->symbols[ELF64_R_SYM(entry->r_info)];
@@ -723,8 +607,6 @@ static bool foreign_corpus_has_reference(const ForeignCorpusOutput* output, cons
     }
     return result;
 }
-
-#include <tests/linker/corpus_debug.c>
 
 // Checks the sections of one loaded file against the output.
 static void foreign_corpus_check_object(const ForeignCorpusOutput* output, ForeignCorpusDebug* debug, String8 file, const char* path, ForeignCorpusCoverage* coverage, bool quiet, Arena* arena)
@@ -979,11 +861,9 @@ static Elf64_Shdr* foreign_corpus_changed_section(const DynamicTestImage* image,
     return result;
 }
 
-#include <tests/linker/corpus_names.c>
-
 // The contents of one linker's output: nothing wrong, and a field checked where the files have any, as a check without one
 // proves nothing.
-static ForeignCorpusCoverage foreign_corpus_expect_contents(ForeignCorpus* corpus, const DynamicTestImage* image, const ForeignCorpusLoaded* loaded, const char* linker, const char* detail)
+ForeignCorpusCoverage foreign_corpus_expect_contents(ForeignCorpus* corpus, const DynamicTestImage* image, const ForeignCorpusLoaded* loaded, const char* linker, const char* detail)
 {
     const ForeignCorpusCoverage result = foreign_corpus_contents(image, loaded, false, corpus->arena);
     char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
@@ -996,7 +876,7 @@ static ForeignCorpusCoverage foreign_corpus_expect_contents(ForeignCorpus* corpu
 
 // The bytes that linkers make of each instruction with a GOT slot, and what a wrong linker could: each output is a linker's own
 // where the check says so, for t@GOTPCREL(%rip), and the same with one part changed elsewhere.
-static void foreign_corpus_rewrite_test(ForeignCorpus* corpus)
+void foreign_corpus_rewrite_test(ForeignCorpus* corpus)
 {
     static const struct
     {
@@ -1061,7 +941,7 @@ static void foreign_corpus_rewrite_test(ForeignCorpus* corpus)
 // A wrong value in the first field checked of each kind, planted into a copy of an output: the check has to see it. So it does in
 // the first of each kind that a compressed section of an input has. `needed` has the kinds that have to be there, a bit each, and
 // `needed_unpacked` those that have to be in such a section.
-static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const ForeignCorpusCoverage* coverage, uint32_t needed,
+void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const ForeignCorpusCoverage* coverage, uint32_t needed,
                                             uint32_t needed_unpacked, const char* detail)
 {
     Arena* arena = corpus->arena;
@@ -1141,11 +1021,9 @@ static void foreign_corpus_planted_contents(ForeignCorpus* corpus, String8 file,
     arena_pop_to(arena, mark);
 }
 
-#define BUSTER_FOREIGN_CORPUS_DEBUG_CASES 6
-
 // Cuts .debug_aranges after each of its sets in turn, with that one 32 bytes shorter and the section's end the file's: its object's
 // part would go over that. The copies are allocations of their exact size, so that ASan sees a read behind them.
-static void foreign_corpus_planted_sets(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
+void foreign_corpus_planted_sets(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
 {
     const uint32_t cut = 32;
     const DynamicTestImage whole = foreign_corpus_image(file);
@@ -1181,7 +1059,7 @@ static void foreign_corpus_planted_sets(ForeignCorpus* corpus, String8 file, con
 
 // Two objects that have no .debug_info: one with a .debug_frame, which has to be there, and one with a .debug_ranges, which nothing
 // refers to. Where that is can't be said, which is no less wrong than a missing one.
-static void foreign_corpus_lone_sections(ForeignCorpus* corpus)
+void foreign_corpus_lone_sections(ForeignCorpus* corpus)
 {
     static const struct
     {
@@ -1231,7 +1109,7 @@ static void foreign_corpus_lone_sections(ForeignCorpus* corpus)
 
 // Leaves whole debug sections out of an output with debug information, one alone by its name and all of them, and adds one that no
 // input has. The contents check has to see each.
-static void foreign_corpus_planted_debug(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
+void foreign_corpus_planted_debug(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
 {
     static const struct
     {
@@ -1367,7 +1245,7 @@ static void foreign_corpus_unpacked_file(void* context, String8 file, const char
 
 // A program whose inputs have compressed debug sections: they are decompressed right, and an input whose .debug_info is damaged,
 // in place of the one that was linked, is wrong.
-static void foreign_corpus_planted_packed(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* base, const char* detail)
+void foreign_corpus_planted_packed(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* base, const char* detail)
 {
     enum
     {

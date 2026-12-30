@@ -6,6 +6,33 @@
 // partition_records or adding an unused archive member must change IDs without changing any output byte. Include
 // after the foreign conversion/dynamic helpers; no C-driver or deferred-reader ID-order fixtures are involved.
 
+#include <tests/linker/order.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/order.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert_internal.h>
+#include <buster/linker/driver_internal.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/dynamic.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+
 #define BUSTER_FOREIGN_ORDER_TEST_SYMBOLS 301
 #define BUSTER_FOREIGN_ORDER_TEST_UNUSED 4096
 
@@ -485,7 +512,7 @@ static void foreign_order_test_program(const char* directory, Arena* arena, Fore
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_order_test(const char* directory, Arena* arena)
+bool foreign_order_test(const char* directory, Arena* arena)
 {
     ForeignTestTally tally = { .check = "foreign canonical name order" };
     foreign_order_test_kernel(&tally, arena);
