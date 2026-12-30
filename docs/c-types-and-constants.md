@@ -935,7 +935,8 @@ only then:
   whether that is read at once, later or in a caller. An old-style definition's declarations are handled alike, as in gcc.
   Parentheses inside a list are no scope of their own: `eng->list_scope` is the list's.
 - **A list with a size that isn't constant** is read twice, in place and at the function's entry, which computes the size
-  (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. The first one
+  (`wf_enter_vm_params_cold`). The body gets the names of the second reading, whose types its parameters have. Each one gets its
+  type where it has been read (`wf_type_vm_param_cold`), so that `__typeof__(*a) *b` behind `int (*a)[n]` has a size. The first one
   stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_cold` still declares what stands
   behind it, for the parameters that follow.
 - **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):

@@ -31714,6 +31714,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     return (uint64_t)eng->mop_count;
 }
 
+BUSTER_WF_PRESERVE_RARE static void wf_type_vm_param_cold(WfEngine* eng, uint32_t ident, uint32_t type, uint32_t was);
 BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
 BUSTER_WF_HOT_BE_HEAD
@@ -35270,6 +35271,10 @@ static uint32_t wf_parse_fn_param_slow_cold(
     else if (nparams < BUSTER_WF_MAX_PARAMS)
     {
         dst_pids[nparams] = wf_param_pack(pid, pex);
+        if (list->walk.mode == WF_WALK_SIZES)
+        {
+            wf_type_vm_param_cold(eng, dst_pids[nparams], pty, dst_ptys[nparams]);
+        }
         dst_ptys[nparams] = pty;
         if (BUSTER_UNLIKELY(param_req != 0u && list->dst_palign != NULL))
         {
@@ -35577,6 +35582,31 @@ static uint32_t wf_vm_list_length_cold(const WfEngine* eng, uint32_t list)
     return len;
 }
 
+// Gives the parameter with this identifier word, which is bound, the type that the entry's reading of the list has for it, with the sizes
+// that it computes, if the first reading's WAS another. The parameters behind it can ask for that: `int (*a)[n], __typeof__(*a) *b`.
+BUSTER_WF_PRESERVE_RARE
+static void wf_type_vm_param_cold(WfEngine* eng, uint32_t ident, uint32_t type, uint32_t was)
+{
+    const uint32_t id = ident & BUSTER_WF_PARAM_ID_MASK;
+    if (id != 0u && type != was)
+    {
+        const WfBind b = eng->binds[id];
+        const bool aligned = wf_bind_sym_kind(b) == WF_SYM_LOCAL_ALIGNED;
+        if (wf_bind_is_fast(b))
+        {
+            eng->binds[id] = wf_val_pack(wf_val_reg(b), (uint32_t)b & 0xf0u, type, wf_val_disp(b));
+        }
+        else if (aligned)
+        {
+            eng->binds[id] = wf_bind_sym(WF_SYM_LOCAL_ALIGNED, type) | (b & (UINT64_C(0xffffffff) << 32));
+        }
+        if (aligned || wf_bind_is_fast(b))
+        {
+            wf_set_ty_extra(eng, id, (WfTypeCode)(ident >> BUSTER_WF_PARAM_CODE_SHIFT));
+        }
+    }
+}
+
 // The entry of the function fn, whose parameter list, at list in the lazy token store, has sizes to compute: the list is read
 // again with its parameters bound, which evaluates the sizes (C17 6.9.1p10), and gives the parameters their types. The tags and
 // enumerators that this reading declares are the body's: the first one ends a size at what isn't constant, `f() + sizeof(enum { K })`.
@@ -35584,7 +35614,7 @@ BUSTER_WF_COLD
 static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type)
 {
     uint32_t ids[BUSTER_WF_MAX_PARAMS];
-    uint32_t tys[BUSTER_WF_MAX_PARAMS];
+    uint32_t tys[BUSTER_WF_MAX_PARAMS] = { 0 }; // the first reading's types, which the readers replace
     WfTile* const caller = eng->tile;
     WfTile* const lt = eng->lazy_tile;
     const uint32_t saved_used = eng->lazy_tile_used;
@@ -35609,6 +35639,7 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
             .walk = wf_walk_sizes(0u),
         };
         const uint16_t body_depth = eng->local_scope_depth;
+        memcpy(tys, eng->cur_param_types, (size_t)nparams * sizeof(uint32_t));
         eng->local_scope_depth = 0u; // the list is a definition's (wf_leave_list_cold)
         eng->list_declares = false;
         wf_hide_list_tags_cold(eng, fn);
@@ -35618,7 +35649,6 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
             bool record = false;
             bool computes = false;
             memcpy(ids, eng->cur_param_ids, (size_t)nparams * sizeof(uint32_t));
-            memcpy(tys, eng->cur_param_types, (size_t)nparams * sizeof(uint32_t));
             pr.nparams = nparams;
             (void)wf_parse_kr_params_cold(eng, base, rp + 1u, nparams, pr.walk, ids, tys, NULL, NULL, &special, &record, &computes);
         }
@@ -35626,32 +35656,15 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
         {
             (void)wf_parse_fn_params_cold(eng, base, rp + 2u, ret_type, &pr);
         }
+        if (pr.nparams != nparams)
+        {
+            wf_fail_cold(eng, "a function's parameter list has another length on its entry");
+        }
         eng->local_scope_depth = body_depth;
         if (eng->list_declares)
         {
             wf_keep_list_names_cold(eng, fn);
             wf_renew_fn_params_cold(eng, fn, tys, pr.nparams < nparams ? pr.nparams : nparams);
-        }
-        for (uint32_t a = 0u; a < pr.nparams && a < nparams; a += 1u)
-        {
-            const uint32_t id = ids[a] & BUSTER_WF_PARAM_ID_MASK;
-            if (id != 0u && tys[a] != eng->cur_param_types[a])
-            {
-                const WfBind b = eng->binds[id];
-                const bool aligned = wf_bind_sym_kind(b) == WF_SYM_LOCAL_ALIGNED;
-                if (wf_bind_is_fast(b))
-                {
-                    eng->binds[id] = wf_val_pack(wf_val_reg(b), (uint32_t)b & 0xf0u, tys[a], wf_val_disp(b));
-                }
-                else if (aligned)
-                {
-                    eng->binds[id] = wf_bind_sym(WF_SYM_LOCAL_ALIGNED, tys[a]) | (b & (UINT64_C(0xffffffff) << 32));
-                }
-                if (aligned || wf_bind_is_fast(b))
-                {
-                    wf_set_ty_extra(eng, id, (WfTypeCode)(ids[a] >> BUSTER_WF_PARAM_CODE_SHIFT));
-                }
-            }
         }
         eng->tile = caller;
         eng->tok_kind = caller->kind;
@@ -36750,6 +36763,10 @@ static uint32_t wf_parse_kr_params_cold(
                             declared_params.word[a / 64u] |= UINT64_C(1) << (a % 64u);
                             in_list = true;
                             pids[a] = wf_param_pack(item.name_id, dex);
+                            if (walk.mode == WF_WALK_SIZES)
+                            {
+                                wf_type_vm_param_cold(eng, pids[a], dty, ptys[a]);
+                            }
                             ptys[a] = dty;
                             if (BUSTER_UNLIKELY(param_req != 0u && dst_palign != NULL && has_palign_io != NULL))
                             {
