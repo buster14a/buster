@@ -4,8 +4,8 @@
 #include "os.h"
 #include <time.h>
 
-// With their values here. The engine names a section for both (compiler/unit.c), so that buster-cc has them in front of its large arrays, on a page that
-// it writes in any case. In other programs clang sees that nobody writes them, and drops what asks for them.
+// With their values here. buster-cc names a section for both (app/cc.c), so that they are in front of its large arrays, on a page that it writes in any
+// case. In a program that never writes them clang drops what asks for them.
 #if defined(BUSTER_WF_LATE_SECTION)
 bool wf_libc_late __attribute__((used, section(BUSTER_WF_LATE_SECTION))) = false;
 char** wf_libc_late_environment __attribute__((section(BUSTER_WF_LATE_SECTION))) = NULL;

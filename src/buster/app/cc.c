@@ -5,6 +5,7 @@
 #ifndef BUSTER_WF_ENABLE_TRACE
 #define BUSTER_WF_ENABLE_TRACE 0
 #endif
+#define BUSTER_WF_LATE_SECTION ".bss.wf_libc_late" // in front of the large arrays (os.c)
 #include <buster/compiler/unit.c>
 #define BUSTER_WF_CC_TOOL "buster-cc"
 #define BUSTER_WF_USE_STATIC_FRONT 1

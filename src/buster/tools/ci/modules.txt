@@ -36,7 +36,7 @@ program wf_opt_b1_test       src/tests/compiler/opt/b1.c     @zen5
 program wf_opt_b2_test       src/tests/compiler/opt/b2.c     @zen5
 program wf_opt_enc_test      src/tests/compiler/opt/x86_64/enc.c    @zen5
 
-switch BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
+switch BUSTER_WF_LATE_SECTION BUSTER_WF_ENABLE_TRACE BUSTER_WF_OPT BUSTER_WF_IR_SINK BUSTER_WF_OPT_CODEGEN BUSTER_WF_CXX BUSTER_WF_NO_BAKED_PREDEFS BUSTER_WF_CC_TOOL
 switch BUSTER_LINKER_ENTRY BUSTER_LD_DAEMON BUSTER_FOREIGN_ARENA_BYTES
 switch _GNU_SOURCE
 
