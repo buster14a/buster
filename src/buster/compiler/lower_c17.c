@@ -4309,7 +4309,7 @@ static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
 // of a vector_size. That one makes another type of what is declared, so only who reads a type takes it: without OUT, or with
 // BUSTER_WF_NO_VECTOR in it, it is refused. The headers' attributes come here, so all that is rare stays behind that one pointer.
 BUSTER_WF_COLD_OZ
-static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+static void wf_read_attr_ex_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out, bool allow_alignas)
 {
     uint32_t* const out_align = out != NULL ? &out->align : NULL;
     const WfTile* const tile = eng->tile;
@@ -4327,8 +4327,12 @@ static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
             p += 1u;
             continue;
         }
-        if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+        if (k == WF_TOK_KW_ATTRIBUTE || (allow_alignas && k == WF_TOK_KW_ALIGNAS))
         {
+            if (k == WF_TOK_KW_ALIGNAS)
+            {
+                eng->decl_has_alignas = true;
+            }
             p += 1u;
             if (p < limit && kinds[p] == WF_TOK_LPAREN)
             {
@@ -4376,35 +4380,55 @@ static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
                         }
                     }
                 }
-                if (k == WF_TOK_KW_ALIGNAS && inner_s < p)
+                if (k == WF_TOK_KW_ALIGNAS)
                 {
-                    // `_Alignas(type)` asks for the type's alignment, an aligned typedef's included; `_Alignas(N)`
-                    // for N, where 0 asks for nothing (C17 6.7.5).
-                    uint32_t ap = inner_s;
-                    WfType named;
-                    uint32_t want = 0u;
-                    if (wf_read_type_name_cold(eng, &ap, p, wf_walk_type(), &named))
+                    if (inner_s >= p)
                     {
-                        wf_expect(eng, ap == p, ap);
-                        want = wf_type_alignment(eng, named);
+                        wf_expect(eng, false, p);
                     }
                     else
                     {
-                        want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
-                    }
-                    if (want > eng->decl_req_align)
-                    {
-                        eng->decl_req_align = want;
-                    }
-                    if (out_align != NULL && want > *out_align)
-                    {
-                        *out_align = want;
+                        // `_Alignas(type)` asks for the type's alignment, an aligned typedef's included; `_Alignas(N)`
+                        // for N, where 0 asks for nothing (C17 6.7.5).
+                        uint32_t ap = inner_s;
+                        WfType named;
+                        uint32_t want = 0u;
+                        if (wf_read_type_name_cold(eng, &ap, p, wf_walk_type(), &named))
+                        {
+                            wf_expect(eng, ap == p, ap);
+                            if (BUSTER_UNLIKELY(named.word == wf_ty_void() || wf_ty_is_fn_type(named.word) || !wf_type_complete(eng, named)) &&
+                                wf_checks_on(eng))
+                            {
+                                wf_fail_cold(eng, "_Alignas of an incomplete or function type");
+                            }
+                            want = wf_type_alignment(eng, named);
+                        }
+                        else
+                        {
+                            want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
+                        }
+                        if (want > eng->decl_alignas)
+                        {
+                            eng->decl_alignas = want;
+                        }
+                        if (want > eng->decl_req_align)
+                        {
+                            eng->decl_req_align = want;
+                        }
+                        if (out_align != NULL && want > *out_align)
+                        {
+                            *out_align = want;
+                        }
                     }
                 }
                 if (p < limit && kinds[p] == WF_TOK_RPAREN)
                 {
                     p += 1u;
                 }
+            }
+            else if (k == WF_TOK_KW_ALIGNAS)
+            {
+                wf_expect(eng, false, p);
             }
             continue;
         }
@@ -4414,6 +4438,18 @@ static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
     wf_census_skip(eng, WF_CSKIP_ATTR_TOK, p - skip_s);
 #endif
     *pos_io = p;
+}
+
+BUSTER_WF_COLD_OZ
+static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+{
+    wf_read_attr_ex_cold(eng, pos_io, limit, out, false);
+}
+
+BUSTER_WF_COLD_OZ
+static void wf_read_spec_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+{
+    wf_read_attr_ex_cold(eng, pos_io, limit, out, true);
 }
 
 // Reads the attributes at *pos_io, which stand behind the type T or the declarator that made it, and returns what they make of T.
@@ -4818,6 +4854,8 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
     {
         // The expression may hold declarations of its own, in a statement expression.
         const uint32_t saved_req = eng->decl_req_align;
+        const uint32_t saved_alignas = eng->decl_alignas;
+        const bool saved_has_alignas = eng->decl_has_alignas;
         const uint32_t saved_cleanup = eng->decl_cleanup_fn;
         const uint16_t saved_link = eng->decl_link_attrs;
         const uint8_t saved_target = eng->decl_target_bits;
@@ -4839,6 +4877,8 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
             result = wf_count_of_slot(slot);
         }
         eng->decl_req_align = saved_req;
+        eng->decl_alignas = saved_alignas;
+        eng->decl_has_alignas = saved_has_alignas;
         eng->decl_cleanup_fn = saved_cleanup;
         eng->decl_link_attrs = saved_link;
         eng->decl_target_bits = saved_target;
