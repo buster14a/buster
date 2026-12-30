@@ -6,8 +6,12 @@ import os,sys,random,subprocess,hashlib,shutil,collections,concurrent.futures as
 W=os.environ['WF0C']; B,N=[f'{W}/bin/{x}/buster-cc' for x in sys.argv[1:3]]; COUNT,SEED=int(sys.argv[3]),int(sys.argv[4]); JOBS=int(sys.argv[5]) if len(sys.argv)>5 else 4
 D='/dev/shm/structfuzz'; os.makedirs(D+'/diff',exist_ok=True)
 class G:
-    def __init__(g,r,pre): g.r=r; g.p=pre; g.n=0; g.tags=[]; g.fwd=[]; g.tds=[]; g.open=[]; g.enums=[]; g.fns=[]
+    def __init__(g,r,pre): g.r=r; g.p=pre; g.n=0; g.tags=[]; g.fwd=[]; g.tds=[]; g.open=[]; g.enums=[]; g.fns=[]; g.late=[]
     def new(g,k): g.n+=1; return f'{g.p}{k}{g.n}'
+    def later(g):
+        # a tag that nothing has declared yet, and maybe a later item does, as the same kind or not
+        if g.late and g.r.random()<.5: return g.r.choice(g.late)
+        g.late.append(g.r.choice(['struct ','struct ','union '])+g.new('Later')); return g.late[-1]
     def scalar(g): return g.r.choice(['int','char','short','long','unsigned','double','float','signed char','unsigned char','_Bool','long long','unsigned short','const char *','void *','unsigned long']+[x for x,_ in g.tds[-6:]])
     def member(g,depth,names):
         r=g.r; m=g.new('m') if r.random()<.997 or not names else r.choice(names); k=r.random()
@@ -19,7 +23,7 @@ class G:
         if k<.50: return f'{r.choice(["int","unsigned","unsigned char","long"])} {m if r.random()<.8 else ""}:{r.choice([1,1,3,7])};' if r.random()<.98 else r.choice(['int :0;',f'_Bool {m}:1;',f'int {m}:33;',f'int {m}:0;'])
         if k<.58: return f'{g.scalar()} {m}[{g.size()}];'
         if k<.64 and g.tags: s,_=r.choice(g.tags); return f'{s} {m};'
-        if k<.72: return f'{r.choice([x for x,_ in g.tags]+g.fwd+["struct "+g.new("Later")])} *{m};'
+        if k<.72: return f'{r.choice([x for x,_ in g.tags]+g.fwd+[g.later()])} *{m};'
         if k<.77: return f'{g.scalar()} (*{m})({g.scalar()}, {r.choice([x for x,_ in g.tags] or ["int"])}{r.choice([""," *"])});'
         if k<.85 and depth<3:
             b,_,inner=g.body(depth+1)
@@ -44,6 +48,11 @@ class G:
         return (f'{kw} {a}{tag+" " if tag else ""}{{ {" ".join(M)} }}',kw,names)
     def item(g,header):
         r=g.r; k=r.random()
+        if g.late and r.random()<.12:
+            t=g.late.pop(r.randrange(len(g.late))); kw,t=t.split(); kw=kw if r.random()<.97 else 'enum'
+            if kw=='enum': return f'enum {t} {{ {g.new("E")} }};'
+            b,_,ns=g.body(0,t); b=kw+b[b.index(' '):]; g.tags.append((f'{kw} {t}',ns)); return b+';'
+        if g.late and r.random()<.05: t=r.choice(g.late); return r.choice([f'int {g.new("p")}({t} *a, int);',f'extern {t} {g.new("x")};',f'typedef {t} {g.new("U")};',f'int {g.new("p")}({t} {{ int in; }} *a);',f'int {g.new("f")}({t} *a) {{ return a == 0; }}',f'int {g.new("f")}(void) {{ {t} {{ int in; }}; return (int)sizeof({t}); }}',f'int {g.new("f")}(void) {{ {t}; return sizeof({t} *); }}'])
         if k<.38:
             t=g.new('S'); b,kw,ns=g.body(0,t)
             if r.random()<.15: g.fwd.append(f'{kw} {t}')
@@ -86,7 +95,7 @@ def files(i):
     for h in range(r.choice([1,2,4,8,24])):
         F[f'h{h}.h']='\n'.join(([f'#pragma once'] if r.random()<.5 else [f'#ifndef H{h}',f'#define H{h}'])+[g0.item(True) for _ in range(r.randrange(1,6))]); F[f'h{h}.h']+='\n#endif\n' if '#ifndef' in F[f'h{h}.h'] else '\n'; H.append((h,len(g0.tags),len(g0.tds),len(g0.open),len(g0.enums)))
     for u in range(3):
-        g=G(r,'abc'[u]); L=[]; at=0
+        g=G(r,'abc'[u]); g.late=g0.late[:]; L=[]; at=0
         while at<len(H) or r.random()<.5:
             for _ in range(r.choice([0,1,1,2,4])): L.append(g.item(False))
             if at<len(H):

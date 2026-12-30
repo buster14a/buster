@@ -132,3 +132,63 @@ four, and 12,000 programs of `declfuzz.py` with 14,000 others; `everyrow.py` onc
 - **A hang, main's as well, fixed** (565805d1): an array whose bytes don't fit has the size 0 behind the error, so a structure with 2^31 elements
   looked small enough for registers, and the walk for its class visited each: 21 seconds for one line.
 - Left alone, in both: what the step of a `for` declares isn't seen in its body, since the step is lowered behind it. gcc and clang agree that it is.
+
+# The last run, and all numbers
+
+On ec985ffb, whose sources are those of 61917f93, with main ba2f255b (`vector_size` in every place, and which tag a late reading means). `structfuzz.py`
+now also mentions tags that the file declares only later, as the same kind or another. With each build 18,000 files of `structfuzz.py`, 25,000
+programs and 1,000 batches of `declfuzz.py`, 10,000 of `sigfuzz.py`, 6,000 each of `scopefuzz.py` and `latetags.py`, 2,500 broken samples and 1,000
+batches of real files. Then `everyrow.py` over all samples (907 by now), the corpora and 9,100 generated files: nothing.
+All 16 groups of gates pass on it, and objects are main's on all eight corpora.
+
+- One valid program has another object: main's fault B, a frame aligned to 38.
+- What only we refuse, clang refuses at the same line.
+- Four invalid sets of files compile here and not in main, all case D. That case is wider than it says above: a structure of the file's own waits, too, if
+  something in it isn't supported, such as `_Float16`, and then only main's look at an inner tag of the same name finds its other mistakes.
+
+What rounds two and three and this one ran, taken from their logs. The first round has its own table at the top. The runs with `everyrow.py` aren't
+in it. `differ` counts sets for `structfuzz` and batches for `roomfuzz`.
+
+| generator | shipped | valid | differ | with checks | valid | differ |
+|---|---|---|---|---|---|---|
+| declfuzz | 192,000 | 32,767 | 110 | 212,000 | 36,750 | 117 |
+| conditions, condfuzz2, condfuzz3 | 78,000 | 68,645 | 0 | 78,000 | 68,715 | 0 |
+| roomfuzz | 52,676 | 37,771 | 197 | 97,460 | 68,285 | 233 |
+| breakfuzz | 65,920 | 6,681 | 83 | 79,260 | 8,160 | 93 |
+| sigfuzz | 66,000 | 66,000 | 0 | 76,000 | 76,000 | 0 |
+| initfuzz | 56,000 | 22,169 | 0 | 66,000 | 26,036 | 0 |
+| structfuzz | 61,500 | 11,606 | 61 | 49,500 | 9,691 | 39 |
+| constfuzz | 35,000 | 13,813 | 0 | 35,000 | 13,827 | 0 |
+| latefuzz | 23,000 | 11,235 | 0 | 35,000 | 17,193 | 0 |
+| ovfuzz | 21,000 | 3,126 | 0 | 36,000 | 5,232 | 0 |
+| callfuzz | 14,000 | 11,576 | 0 | 34,000 | 27,891 | 0 |
+| exprfuzz | 14,000 | 4,678 | 37 | 29,000 | 9,350 | 46 |
+| scopefuzz | 23,000 | 14,519 | 3 | 20,000 | 12,723 | 0 |
+| elidefuzz | 16,000 | 4,972 | 544 | 16,000 | 5,004 | 513 |
+| iffuzz | 15,000 | 7,064 | 0 | 15,000 | 7,082 | 1 |
+| redefbatch | 12,636 | not counted | 0 | 12,426 | not counted | 0 |
+| deffuzz | 10,000 | 7,685 | 0 | 10,000 | 7,701 | 0 |
+| mistakes | 10,000 | not counted | 0 | 10,000 | not counted | 0 |
+| declfuzz, batches of 8 files | 6,500 | 1,560 | 5 | 10,600 | 2,606 | 9 |
+| replayfuzz | 6,800 | not counted | 0 | 9,300 | not counted | 0 |
+| batchfuzz | 6,000 | 6,000 | 0 | 9,500 | 9,500 | 0 |
+| statefuzz | 6,500 | not counted | 0 | 6,500 | not counted | 0 |
+| keptcalls | 5,966 | not counted | 0 | 6,153 | not counted | 0 |
+| latetags | 6,000 | 4,711 | 0 | 6,000 | 4,717 | 0 |
+| itemfuzz | 4,500 | not counted | 0 | 4,500 | not counted | 0 |
+| palignfuzz | 4,000 | 3,900 | 0 | 4,000 | 3,899 | 0 |
+| errbatch | 3,000 | not counted | 0 | 3,000 | not counted | 0 |
+| tablefuzz | 2,000 | not counted | 0 | 2,000 | not counted | 0 |
+| cutfuzz | 2,000 | 1,049 | 0 | 2,000 | 1,039 | 0 |
+| zerofuzz | 2,000 | 2,000 | 0 | 2,000 | 2,000 | 0 |
+
+Conditions and batches aside, that is 700,000 programs with the shipped build and 848,000 with the checks, of which at least 260,000
+and 336,000 are valid. The kinds of the differences:
+
+- **Our faults**: two programs of `declfuzz.py` and one batch of `roomfuzz.py` (faults 2 and 3 of the second round), one of `declfuzz.py` that led to
+  main's fault G, and one of `structfuzz.py` that lost a message. The other faults came from the new generators, the harness and reading.
+- **Main is wrong, and we aren't**: nearly all of `elidefuzz` (main hangs, or runs out of room, for structures without elements), of `roomfuzz` ("hide-set pool
+  exhausted", `## 009`), the objects of five samples of #6635 and of the frames aligned to 38, and the programs that crash main.
+- **Another message, and right**: most of `breakfuzz`, `declfuzz`, `exprfuzz` and `structfuzz`. We say "expected an expression after ..." for a type's
+  name, at clang's line, where main says something else, or takes it.
+- **Case D, and calls that are never closed**: the rest.
