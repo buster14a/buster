@@ -266,7 +266,6 @@ struct WfFnDeclared
     bool is_static;           // here
     bool old_style;           // a definition with an identifier list
     bool defines;             // a definition with a list of its own, which may be empty
-    bool own_tag;             // the list was read and declares a tag or an enumerator, so its types are its own
 };
 
 // What the function's binding says of its type afterwards.
