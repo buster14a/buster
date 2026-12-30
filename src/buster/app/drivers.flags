@@ -18,9 +18,10 @@
 #   options from -gline-tables-only to -fs-profile-file change the order of the blocks and nothing else; -g0 behind them
 #   turns it off.
 #   cc.order: the order of the functions and constants, for lld. -DBUSTER_WF_ORDERED drops the sections that the engine puts
-#   functions in by hand. cc.ld, norelro, and the segments on 64 KiB save faults in every process. norelro alone is 1 to 3% of
-#   a small process, and an ordinary compile loses nothing by it: only glibc's start makes that region read-only, and cc_start.c
-#   doesn't start it. Constants and code in one segment (--no-rosegment) would save 0.3% more and make the constants executable.
+#   functions in by hand. cc.ld and the segments on 64 KiB save faults in every process. norelro is there because lld gives the
+#   region of `-z relro` a segment of its own, which costs a small process 1 to 3%: cc.ld has that region in the data's segment
+#   instead, and cc_start.c makes it read-only where glibc's start would. Constants and code in one segment (--no-rosegment)
+#   would save 0.3% more and make the constants executable.
 # The -mllvm options are hidden LLVM options: re-time them when the pinned clang changes (docs/commands/wavefront.md).
 buster-wf compile -O3 -fno-strict-aliasing -fsigned-char -ffp-contract=off -Wall -Wextra -Werror -mllvm -enable-ipra -mllvm -phi-node-folding-threshold=8 -mllvm -two-entry-phi-node-folding-threshold=16 -mllvm -enable-ext-tsp-block-placement -mllvm -inline-threshold=100 -fno-pie
 buster-wf link -no-pie -lm

@@ -379,6 +379,7 @@ use, then what only larger inputs use, hottest first. A process maps its image i
 file of c-testsuite needs about 130 functions, which used to lie in all twenty parts of the code. `BUSTER_WF_ORDERED` leaves
 every function in a section of its own for that; the drivers that aren't ordered keep the sections that
 `src/buster/compiler/engine.h` names. `src/buster/app/cc.ld` and the other link options save the faults of the data segments.
+What `-z relro` protects lies on pages of its own among the data, and `wf_cc_protect` makes them read-only once glibc has started.
 
 ```sh
 clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/layout.c -o build/wf_layout

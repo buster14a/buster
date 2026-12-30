@@ -251,12 +251,29 @@ BUSTER_HOST_BASELINE __attribute__((noinline)) static int wf_cc_main_checked(int
     return result;
 }
 
+// The pages that app/cc.ld has around what glibc's start writes and nothing changes afterwards. Other links have none.
+__attribute__((weak)) extern char wf_cc_protected[];
+__attribute__((weak)) extern char wf_cc_protected_end[];
+
+// Makes them read-only, as glibc's start does in a program that is linked with `-z relro`. lld gives those pages a segment of their own then, for
+// which every process pays, also one that never starts glibc.
+BUSTER_HOST_BASELINE __attribute__((noinline)) static void wf_cc_protect(void)
+{
+    const uintptr_t start = (uintptr_t)wf_cc_protected;
+    const uintptr_t end = (uintptr_t)wf_cc_protected_end;
+    if (start != end)
+    {
+        (void)wf_sys_call3(SYS_mprotect, (long)start, (long)(end - start), PROT_READ);
+    }
+}
+
 // Entered by glibc: at its late start, to return into the compile that started it, or as any program's main when the
 // link has no -Wl,-e,wf_cc_start. Baseline code as the rest of the start is, but in .text, at the size it had before
 // the check: the memory functions below keep their addresses.
 BUSTER_HOST_BASELINE_CODE int main(int argc, char** argv)
 {
     int result = 0;
+    wf_cc_protect();
     if (wf_cc_resume_sp != 0u)
     {
         wf_cc_resume();
