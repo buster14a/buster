@@ -257,6 +257,9 @@
 6.7p4|block_array_other_size|'x' is declared again with another type|int f(void) { extern int x[3]; extern int x[4]; return 0; }|int f(void) { extern int x[3]; extern int x[]; return sizeof x; }
 6.7p4|block_function_other_type|'g' is declared again with another type|int f(void) { int g(int); int g(long); return 0; }|int f(void) { int g(int); int g(const int a); return 0; }
 6.7p3|block_function_and_object|'x' is declared again as another kind of symbol|int f(void) { extern int x; int x(void); return 0; }|int f(void) { extern int x; int y(void); return x; }
+6.7p4|prototype_with_a_tag_of_later|'p' is declared again with another type|int p(struct T *a); struct T; int p(struct T *a);|struct T; int p(struct T *a); struct T { int b; }; int p(struct T *a);
+6.7p4|definition_with_a_tag_of_later|'p' is declared again with another type|int p(struct T *a); struct T { int b; }; int p(struct T *a) { return a->b; }|struct T; int p(struct T *a); struct T { int b; }; int p(struct T *a) { return a->b; }
+6.7p4|prototype_with_a_tag_of_a_member|'p' is declared again with another type|int p(struct T *a); struct Q { struct T *b; }; int p(struct T *a);|struct Q { struct T *b; }; int p(struct T *a); int p(struct T *a);
 6.7p4|function_other_result|'f' is declared again with another type|int f(void); long f(void);|int f(void); int f(void);
 6.7p4|function_other_parameter|'f' is declared again with another type|int f(int a); int f(long a) { return 0; }|int f(int a); int f(const int b) { return b; }
 6.7p4|function_after_a_call|'f' is declared again with another type|int f(int a, char *b); int g(void) { return f(1, 0); } int f(int a, int b) { return a; }|int f(int a, char *b); int g(void) { return f(1, 0); } int f(int c, char *d) { return c; }
@@ -273,6 +276,9 @@
 6.7.1p3|thread_local_in_a_block|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int f(void) { extern int x; return x; }|extern _Thread_local int x; int f(void) { extern _Thread_local int x; return x; }
 6.7.1p3|thread_local_once|'x' is thread-local in one declaration and not in another|extern _Thread_local int x; int x;|extern _Thread_local int x; _Thread_local int x;
 6.7.1p7|static_function_in_a_block|a function declared in a block cannot be static|int f(void) { static int g(void); return 0; }|static int g(void) { return 0; } int f(void) { int g(void); return g(); }
+6.2.1p7|later_struct_in_held_back|an object of incomplete type|static inline int f(void) { struct S s; return sizeof s; } int g(void) { return f(); } struct S { int a; };|struct S { int a; }; static inline int f(void) { struct S s; return sizeof s; } int g(void) { return f(); }
+6.2.1p7|later_struct_size|sizeof or _Alignof of an incomplete struct or union type|int f(void) { return sizeof(struct S); } struct S { int a; };|int f(struct S *p) { struct S { int b; }; return sizeof(struct S) + (p == 0); } struct S { int a; };
+6.2.1p7|later_struct_member|a member of an incomplete struct or union|static inline int f(struct S *p) { return p->a; } int g(void) { return f(0); } struct S { int a; };|struct S; static inline int f(struct S *p) { return p == 0; } int g(void) { return f(0); } struct S { int a; };
 6.7.2.3p1|struct_twice|'S' is defined twice|struct S { int a; }; struct S { int a; };|struct S; struct S { int a; }; struct S;
 6.7.2.3p1|struct_in_a_struct_twice|'S' is defined twice|struct S { int a; }; struct R { struct S { int a; } s; };|struct S { int a; }; struct R { struct S s; };
 6.7.2.3p1|struct_in_a_list_and_its_body|'S' is defined twice|int f(struct S { int a; } *p) { struct S { int a; } s = { 1 }; return s.a; }|int f(struct S *p) { struct S { int a; } s = { 1 }; p = &s; return p->a; }

@@ -24,7 +24,7 @@ struct_copy_later|*|cc accepts, #6172 and #5564|struct S;\nextern struct S x, y;
 struct_step_later|*|cc accepts, #6172 and #5564|struct S;\nextern struct S* p;\nvoid* f(int i) { return p + i; }\nstruct S { int a; };
 struct_size_later|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #6172|struct S;\nint f(void) { return sizeof(struct S); }\nstruct S { int a; };
 struct_object_later|a variable has an incomplete struct or union type|cc accepts, #6172|struct S;\nint f(void) { struct S s; return 0; }\nstruct S { int a; };
-struct_tag_later|sizeof or _Alignof of an incomplete struct or union type|cc accepts, #6172|int f(void) { return sizeof(struct S); }\nstruct S { int a; };
+struct_tag_later|sizeof or _Alignof of an incomplete struct or union type||int f(void) { return sizeof(struct S); }\nstruct S { int a; };
 enum_tag_later|*|cc accepts, #6172 and #5564|int f(void) { enum E x = 1; return x; }\nenum E { A = 1 };
 enum_tag_later_attribute|*|cc accepts, #6172 and #5564|int f(void) { enum __attribute__((unused)) E x = 1; return x; }\nenum E { A = 1 };
 enum_tag_later_attribute_cast|*|cc accepts, #6172 and #5564|int f(int x) { return (enum __attribute__((unused)) E)x; }\nenum E { A = 1 };
