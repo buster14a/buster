@@ -1132,6 +1132,7 @@ static uint32_t wf_fs_record(WfEngine* eng, uint32_t p, uint32_t count)
             }
             if (is_typedef)
             {
+                wf_check_waiting_protos(eng);
                 wf_fs_bind_new(eng, name, wf_bind_sym(WF_SYM_TYPEDEF, BUSTER_WF_TY_STRUCT | ((sid & 0x1fffu) << BUSTER_WF_TY_ID_SHIFT)), 0u, STV_DEFAULT);
             }
             next = end + 1u;
