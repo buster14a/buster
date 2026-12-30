@@ -1424,7 +1424,7 @@ int main(void)
     snprintf(clang_script, sizeof(clang_script), "#!/bin/sh\necho invoked >> '%s'\nexit 99\n", clang_marker);
     if (run("mkdir -p '%s/src/buster/tools/ci' '%s' '%s'", bootstrap_source, bootstrap_tools, bootstrap_bin) != 0 ||
         run("cp '%s' '%s/src/buster/tools/ci/hosted-tools.lock' && cp 'src/buster/tools/ci/hosted-release.c' '%s/src/buster/tools/ci/hosted-release.c' && "
-            "cp src/buster/string.[ch] src/buster/sha256.[ch] src/buster/file.[ch] '%s/src/buster/' && "
+            "cp src/buster/string.[ch] src/buster/sha256.[ch] src/buster/file.[ch] src/buster/base.h src/buster/os*.[ch] '%s/src/buster/' && "
             "cp 'src/buster/tools/ci/setup-build-tools.c' '%s/src/buster/tools/ci/setup-build-tools.c' && "
             "cp 'src/buster/tools/ci/install-hosted-tools.c' '%s/src/buster/tools/ci/install-hosted-tools.c'",
             lock_path, bootstrap_source, bootstrap_source, bootstrap_source, bootstrap_source, bootstrap_source) != 0 ||

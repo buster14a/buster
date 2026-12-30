@@ -1156,7 +1156,7 @@ static const OwnershipException ownership_exceptions[] = {
     { "src/buster/lane_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
     { "src/buster/exit_helper.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
     { "src/buster/exit_helper_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/tests/app/main.c", ownership_main_units, "where each unit finds the state that they share", UINT64_C(0xe33086640a582b03) },
+    { "src/tests/app/main.c", ownership_main_units, "where each unit finds the state that they share", UINT64_C(0x7082da1f6f1405d7) },
     { "src/tests/cores.h", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0xe555f39b565e9985) },
     { "src/tests/linker/link.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x397944e2f02e9bbd) },
     { "src/tests/linker/link_program.c", ownership_main_units, "the generated programs that the linker's tests and benchmarks link, which clang assembles", UINT64_C(0xec2f81eca31e8236) },
@@ -1428,6 +1428,22 @@ static bool has_symbol(const char* executable, const char* symbol)
     const bool found = strstr(symbols.data, pattern) != 0;
     free(symbols.data);
     return found;
+}
+
+// How many symbols of `executable`, by nm, have the name `name`: one for each copy that its units have of a variable.
+static uint32_t count_symbols(const char* executable, const char* name)
+{
+    char* argv[] = { "nm", (char*)executable, 0 };
+    Text symbols = capture(argv);
+    char pattern[256];
+    snprintf(pattern, sizeof(pattern), " %s\n", name);
+    uint32_t count = 0;
+    for (const char* cursor = symbols.data; (cursor = strstr(cursor, pattern)) != 0; cursor += 1)
+    {
+        count += 1;
+    }
+    free(symbols.data);
+    return count;
 }
 
 static bool same_bytes(const char* a, const char* b)
@@ -1811,6 +1827,16 @@ static void check_configurations(void)
     if (access(debug, X_OK) != 0 || !same_file("build/compiler", debug) || !compile_commands_of("Debug"))
     {
         fail("the Debug build didn't publish its executable and compile commands");
+    }
+    // A unit with a copy of its own would start the C library again, or never. Only Debug shows one: Release drops what nothing writes.
+    static const char* const startup[] = { "wf_libc_late", "wf_libc_late_init" };
+    for (uint32_t i = 0; i < sizeof(startup) / sizeof(startup[0]); i += 1)
+    {
+        const uint32_t count = count_symbols(debug, startup[i]);
+        if (count != 1)
+        {
+            fail("the units of the Debug build have %u copies of %s, not one", count, startup[i]);
+        }
     }
     if (!same_time(status_of(release), release_status))
     {

@@ -21,11 +21,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,7 +45,11 @@
 // After every system header. What os.h declares stays inside the program, as if it were `static` (docs/modules.md, "Programs that are still one
 // file").
 #pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+// The engine has names of its own for the system's calls (os_names.h) and leaves the base's unused.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
 #include <buster/os.h>
+#pragma clang diagnostic pop
 #pragma clang attribute pop
 // Its macros carry glibc's names.
 #include <buster/compiler/os_names.h>
