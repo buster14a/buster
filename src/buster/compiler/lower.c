@@ -11540,6 +11540,12 @@ static inline WfVal wf_val_no_constant(WfVal v)
     return wf_val_with_mark(v, BUSTER_WF_NOT_NULL_CONSTANT);
 }
 
+// V, to which the immediates LV and RV were folded: no constant expression if one of them is none.
+static inline __attribute__((always_inline)) WfVal wf_val_folded_from(WfVal v, WfVal lv, WfVal rv)
+{
+    return BUSTER_UNLIKELY(((lv | rv) & BUSTER_WF_NOT_NULL_CONSTANT) != 0u) ? wf_val_no_constant(v) : v;
+}
+
 // The mark of the operand V of an operator that is folded.
 static inline uint8_t wf_val_mark(WfVal v)
 {
@@ -13100,7 +13106,8 @@ struct WfFolded
 };
 
 // LV op RV for two immediates of the types LTY and RTY, plain integers or `_Bool`, and TOK from `||` to `%`. There is no value for a zero
-// divisor, the smallest number divided by -1 and a shift by the width or more. One that doesn't fit an immediate goes to DST.
+// divisor, the smallest number divided by -1 and a shift by the width or more. One that doesn't fit an immediate goes to DST. The callers keep the
+// operands' marks (wf_val_folded_from).
 BUSTER_WF_WARM_OZ
 static WfFolded wf_fold_int_binop(WfEngine* eng, uint32_t tok, WfVal lv, WfVal rv, uint32_t lty, uint32_t rty, uint8_t dst)
 {
@@ -13174,12 +13181,11 @@ static WfFolded wf_fold_int_binop(WfEngine* eng, uint32_t tok, WfVal lv, WfVal r
             break;
         default: result.ok = 0u; break;
     }
-    const uint8_t mark = (wf_val_reg(lv) | wf_val_reg(rv)) & BUSTER_WF_NOT_NULL_CONSTANT; // Both are immediates.
-    result.v = wf_val_pack(mark, BUSTER_WF_VAL_IMM, type, (int32_t)(uint32_t)value);
+    result.v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, type, (int32_t)(uint32_t)value);
     // Not where there is no value: this writes code.
     if (BUSTER_UNLIKELY((type & 1u) != 0u && !wf_disp_fits32(value)) && result.ok != 0u)
     {
-        result.v = wf_val_with_mark(wf_pack_or_emit_i64(eng, type, value, dst), mark);
+        result.v = wf_pack_or_emit_i64(eng, type, value, dst);
     }
     return result;
 }
@@ -13194,7 +13200,7 @@ static bool wf_fold_const_binop_cold(
     if (l_int && r_int)
     {
         const WfFolded folded = wf_fold_int_binop(eng, kind, lhs, rhs, lty, rty, dst_reg);
-        *out_v = folded.ok != 0u ? folded.v : *out_v;
+        *out_v = folded.ok != 0u ? wf_val_folded_from(folded.v, lhs, rhs) : *out_v;
         result = folded.ok != 0u;
     }
     return result;
@@ -17984,7 +17990,7 @@ static WfVal wf_expr_binop_io_cold(WfEngine* eng)
     else if ((lv & rv & BUSTER_WF_VAL_IMM) != 0u && l_plain_int && r_plain_int)
     {
         const WfFolded folded = wf_fold_int_binop(eng, tok, lv, rv, lv_ty, rv_ty, dst);
-        result = folded.v;
+        result = wf_val_folded_from(folded.v, lv, rv);
         done = folded.ok != 0u;
     }
     else if (wf_val_is_imm(lv) && wf_val_is_imm(rv) && (l_plain_int || l_any_ptr) && (r_plain_int || r_any_ptr) &&
@@ -18725,62 +18731,83 @@ typedef enum WfCondLook
     WF_COND_NO_CONSTANT,
 } WfCondLook;
 
+// Whether an object's or a function's name is among the tokens LEFT of the 64 in front of OP and RIGHT of those from OP on, and nothing that leaves open what a name means.
+BUSTER_WF_COLD
+static bool wf_cond_names_object_cold(const WfEngine* eng, uint32_t op, uint64_t left, uint64_t right)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const __mmask64 used[2] = { left, right };
+    uint64_t names[2];
+    uint64_t sizes[2];
+    uint64_t others = 0u;
+    for (uint32_t side = 0u; side < 2u; side += 1u)
+    {
+        const __m512i k = _mm512_maskz_loadu_epi8(used[side], kinds + (int64_t)op - 64 + 64 * (int64_t)side);
+        const __m512i marks = _mm512_maskz_permutex2var_epi8(~_mm512_movepi8_mask(k), _mm512_load_si512(wf_plain_kinds), k, _mm512_load_si512(wf_plain_kinds + 64));
+        others |= _mm512_mask_testn_epi8_mask(used[side], marks, _mm512_set1_epi8(BUSTER_WF_PLAIN | BUSTER_WF_KNOWN));
+        names[side] = _mm512_mask_cmpeq_epi8_mask(used[side], k, _mm512_set1_epi8(WF_TOK_IDENT));
+        sizes[side] = _mm512_mask_cmpeq_epi8_mask(used[side], k, _mm512_set1_epi8(WF_TOK_KW_SIZEOF)) | _mm512_mask_cmpeq_epi8_mask(used[side], k, _mm512_set1_epi8(WF_TOK_KW_ALIGNOF));
+    }
+    return others == 0u && ((op >= 64u && wf_names_no_constant_cold(eng, op - 64u, names[0], sizes[0])) || wf_names_no_constant_cold(eng, op, names[1], sizes[1]));
+}
+
+// What 64 tokens beside an operator say of the condition that it is in, a bit for each.
+typedef struct WfCondSide WfCondSide;
+struct WfCondSide
+{
+    uint64_t plain;     // BUSTER_WF_PLAIN
+    uint64_t stops;     // at the operator's depth, or outside of its parentheses
+    uint64_t questions; // at its depth
+    uint64_t colons;
+};
+
+// The tokens at KINDS and DEPTHS, of which those of LIVE are the expression's and those of ASKED may end it: STOP is BUSTER_WF_BEGINS or _ENDS.
+static inline __attribute__((always_inline)) WfCondSide wf_cond_side(const uint8_t* kinds, const uint8_t* depths, __mmask64 live, __mmask64 asked, __m512i depth, uint8_t stop)
+{
+    const __m512i k = _mm512_maskz_loadu_epi8(live, kinds);
+    const __m512i levels = _mm512_maskz_loadu_epi8(live, depths);
+    const __m512i marks = _mm512_maskz_permutex2var_epi8(~_mm512_movepi8_mask(k), _mm512_load_si512(wf_plain_kinds), k, _mm512_load_si512(wf_plain_kinds + 64));
+    const __mmask64 here = _mm512_mask_cmpeq_epi8_mask(asked, levels, depth);
+    return (WfCondSide){
+        .plain = _mm512_test_epi8_mask(marks, _mm512_set1_epi8(BUSTER_WF_PLAIN)),
+        .stops = ~live | _mm512_cmplt_epu8_mask(levels, depth) | _mm512_mask_test_epi8_mask(here, marks, _mm512_set1_epi8((char)stop)),
+        .questions = _mm512_mask_cmpeq_epi8_mask(here, k, _mm512_set1_epi8(WF_TOK_QUESTION)),
+        .colons = _mm512_mask_cmpeq_epi8_mask(here, k, _mm512_set1_epi8(WF_TOK_COLON)),
+    };
+}
+
 // What up to 64 tokens on each side of OP, a `&&`, a `||` or a `?`, say of whether the condition is an integer constant expression. It is one if only numbers, casts between
 // integers and operators stand there and nothing is divided, and none if an object's name does. Of a `?` in another one's arms this leaves it open.
-BUSTER_WF_COLD
+BUSTER_WF_UNLIKELY
 static WfCondLook wf_cond_look_cold(const WfEngine* eng, uint32_t op)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint8_t* const depths = eng->tile->paren_depth;
     const __m512i depth = _mm512_set1_epi8((char)depths[op]);
-    const __m512i low = _mm512_load_si512(wf_plain_kinds);
-    const __m512i high = _mm512_load_si512(wf_plain_kinds + 64);
     const __mmask64 before = op >= 64u ? ~UINT64_C(0) : ~(~UINT64_C(0) >> op);
-    const __mmask64 behind = _bzhi_u64(~UINT64_C(0), eng->expr_end - op < 64u ? eng->expr_end - op : 64u);
-    const __m512i tokens[2] = { _mm512_maskz_loadu_epi8(before, kinds + (int64_t)op - 64), _mm512_maskz_loadu_epi8(behind, kinds + op) };
-    const __m512i levels[2] = { _mm512_maskz_loadu_epi8(before, depths + (int64_t)op - 64), _mm512_maskz_loadu_epi8(behind, depths + op) };
+    const __mmask64 behind = _bzhi_u64(~UINT64_C(0), eng->expr_end - op < 64u ? eng->expr_end - op : 64u); // bzhi takes the count's lowest eight bits
+    const WfCondSide l = wf_cond_side(kinds + (int64_t)op - 64, depths + (int64_t)op - 64, before, before, depth, BUSTER_WF_BEGINS);
+    const WfCondSide r = wf_cond_side(kinds + op, depths + op, behind, behind & ~UINT64_C(1), depth, BUSTER_WF_ENDS);
     const bool choice = kinds[op] == WF_TOK_QUESTION;
-    uint64_t plain[2];
-    uint64_t neutral[2];
-    uint64_t names[2];
-    uint64_t sizes[2];
-    uint64_t stops[2];     // at the operator's depth, or outside of its parentheses
-    uint64_t questions[2]; // at its depth
-    uint64_t colons[2];
-    for (uint32_t side = 0u; side < 2u; side += 1u)
-    {
-        const __m512i k = tokens[side];
-        const __m512i marks = _mm512_maskz_permutex2var_epi8(~_mm512_movepi8_mask(k), low, k, high);
-        const uint64_t here = _mm512_cmpeq_epi8_mask(levels[side], depth) & (side != 0u ? ~UINT64_C(1) : ~UINT64_C(0));
-        plain[side] = _mm512_test_epi8_mask(marks, _mm512_set1_epi8(BUSTER_WF_PLAIN));
-        neutral[side] = _mm512_test_epi8_mask(marks, _mm512_set1_epi8(BUSTER_WF_PLAIN | BUSTER_WF_KNOWN));
-        names[side] = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT));
-        sizes[side] = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_SIZEOF)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_ALIGNOF));
-        questions[side] = here & _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_QUESTION));
-        colons[side] = here & _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COLON));
-        stops[side] = ~(side != 0u ? behind : before) | _mm512_cmplt_epu8_mask(levels[side], depth) |
-                      _mm512_mask_test_epi8_mask(here, marks, _mm512_set1_epi8(side != 0u ? BUSTER_WF_ENDS : BUSTER_WF_BEGINS));
-    }
-    const uint64_t begins = stops[0] | questions[0] | colons[0];
-    const uint64_t colon = choice ? _blsi_u64(colons[1]) : 0u; // its own, if no other `?` stands in front
-    const uint64_t arm = colon - (choice ? 1u : 0u);           // the tokens in front of that: the condition's `?` and the first arm
-    const uint64_t ends = (stops[1] | questions[1] | colons[1]) & ~(arm | colon);
+    const uint64_t begins = l.stops | l.questions | l.colons;
+    const uint64_t colon = choice ? _blsi_u64(r.colons) : 0u; // its own, if no other `?` stands in front
+    const uint64_t arm = colon - (choice ? 1u : 0u);          // the tokens in front of that: the condition's `?` and the first arm
+    const uint64_t ends = (r.stops | r.questions | r.colons) & ~(arm | colon);
     WfCondLook result = WF_COND_ASK;
-    if (choice && (colon == 0u || ((questions[1] | stops[1]) & arm) != 0u))
+    if (choice && (colon == 0u || ((r.questions | r.stops) & arm) != 0u))
     {
         // Another one stands in its first arm, or the arm is long. A `,` there has its place if the arm isn't evaluated.
     }
-    else if (begins != 0u && ends != 0u && (!choice || (questions[1] & _blsi_u64(ends)) == 0u)) // `a ? b : c ? d : e` goes on behind the second `?`, `a || b ? c : d` doesn't.
+    else if (begins != 0u && ends != 0u && (!choice || (r.questions & _blsi_u64(ends)) == 0u)) // `a ? b : c ? d : e` goes on behind the second `?`, `a || b ? c : d` doesn't.
     {
-        const uint32_t start = 64u - (uint32_t)__builtin_clzll(begins); // the first token behind the last that it can't begin in front of
+        const uint32_t start = 64u - (uint32_t)_lzcnt_u64(begins); // the first token behind the last that it can't begin in front of
         const uint64_t left = start < 64u ? ~UINT64_C(0) << start : 0u;
         const uint64_t right = _blsi_u64(ends) - 1u;
-        if (((left & ~plain[0]) | (right & ~plain[1])) == 0u)
+        if (BUSTER_LIKELY(((left & ~l.plain) | (right & ~r.plain)) == 0u))
         {
             result = WF_COND_CONSTANT;
         }
-        else if (((left & ~neutral[0]) | (right & ~neutral[1])) == 0u && ((op >= 64u && wf_names_no_constant_cold(eng, op - 64u, names[0] & left, sizes[0] & left)) ||
-                                                                          wf_names_no_constant_cold(eng, op, names[1] & right, sizes[1] & right)))
+        else if (wf_cond_names_object_cold(eng, op, left, right))
         {
             result = WF_COND_NO_CONSTANT;
         }
@@ -19576,6 +19603,7 @@ static WfApplied wf_apply_binary_warm(WfEngine* eng, WfVal lv, WfVal rv, uint32_
     if ((lv & rv & BUSTER_WF_VAL_IMM) != 0u && ((wf_val_type(lv) | wf_val_type(rv)) & ~7u) == 0u)
     {
         folded = wf_fold_int_binop(eng, tok, lv, rv, wf_val_type(lv), wf_val_type(rv), (uint8_t)target);
+        folded.v = wf_val_folded_from(folded.v, lv, rv);
     }
     result.v = folded.v;
     result.cc = 0u;
