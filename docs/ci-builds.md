@@ -79,8 +79,8 @@ native CPU and OS state, then run each binary once on CPU 2.
 The installed binaries and resources have a separate digest
 for the native campaign to verify when blocks start and finish. The requested
 worker installs once and shares that exact head/base pair across its blocks.
-The producer checks unity fixture ownership against each revision's live
-Ninja graph with a generic tool and seals the passing records. The nightly
+The producer runs each revision's own check of whose each source file is
+(`build-regression --ownership-only`) and seals the passing records. The nightly
 campaign reads the head's record for that inventory item and runs the
 remaining full inventory or vector smoke against the measured binary.
 Missing or changed inputs fail the selected bundle path. Restoring a saved

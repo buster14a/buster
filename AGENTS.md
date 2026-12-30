@@ -195,9 +195,9 @@ readable single-line statements, declarations and function headers, and one
 aggregate field or initializer entry per line. Do not import buster-legacy's
 portability or infrastructure to match its style.
 
-Keep private test and benchmark fixtures in their owning unity unit, and
-regression programs under `src/samples/` as runtime data; follow the [build
-ownership rules](docs/commands/build.md#unity-test-dependencies).
+Each `.c` file compiles alone, its header says what others may use, and a new
+one goes in a program ([how](docs/commands/build.md#files-and-programs)).
+Regression programs are runtime data in `src/samples/`.
 
 ## Data-parallel first
 
@@ -327,13 +327,13 @@ minipc is up (`tailscale status`). Other subagents still need the owner's ask.
 
 ## Build
 
-Use `./build.sh` (CI tools, Develop in parts at `-O3`). It publishes
-`build/compiler` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
+Use `./build.sh` (CI tools, Develop at `-O1`). It publishes `build/compiler` and
+`build/buster-ld` from `build/cmake/VARIANT`. Lock and `cores` rules apply.
 `--target wf-edit` runs a quick Wavefront fixture. Use `--config Release`
 for **all timings and benchmarks** (`BUSTER_DEBUG_INFO=0` omits `-g`),
 `--config Debug` to debug. Read [build details](docs/commands/build.md) before
 changing translation units, flags or code-placement experiments.
-`build/` is disposable; never commit generated binaries or captures.
+`build/` is disposable; never commit binaries or captures.
 
 ## Smoke commands
 

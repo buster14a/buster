@@ -33,13 +33,9 @@ executable writer remain. The document records the measurements on the Ryzen 7
 in, as [the encoder's
 document](https://github.com/buster14a/buster/blob/e89523b587648a83e3fba8e75b093a8c36809900/docs/x86-64-encoder.md) did for the encoder.
 
-`linker/write.c` retains the shared writer interface, hash helpers and
-unwind/debug readers. `linker/write_impl.c` contains its private layout, patching
-and output code. DYNAMIC keeps the externally emitted writer and EXECUTABLE
-keeps access to the private bodies for its tests; standalone consumers and a
-configured fuzz DRIVER retain the full module. The
-[build guide](commands/build.md#production-parsing-and-implementation-dependencies)
-records the dependency boundary.
+`linker/write.h` has the writer's interface, `linker/write.c` its hash helpers and
+unwind/debug readers, and `linker/write_impl.c` its layout, patching and output.
+[Modules](modules.md#linker) lists the others.
 
 The premise is that most of what mold and wild do on every link is work this
 compiler can avoid altogether. What remains is memory traffic, and the design
