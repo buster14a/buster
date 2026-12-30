@@ -15,6 +15,8 @@
 #define BUSTER_WF_ENABLE_TRACE 0
 #define BUSTER_WF_OPT 1
 #define BUSTER_WF_IR_SINK 1
+// For b1_run_statement_ends. The engine's code is otherwise the same.
+#define BUSTER_WF_OPT_TEST_METRICS 1
 
 #include <dirent.h>
 #include <limits.h>
@@ -5841,6 +5843,69 @@ static bool b1_run_single_unit(const char* label, const char* path, char* const*
     return ok;
 }
 
+// The end of a statement with many values that no constant expression has is searched once, whichever they are and however they lie in one another. A search from
+// each of them would take 32,000 looks for 4,096 of them.
+static bool b1_run_statement_ends(void)
+{
+    static const struct
+    {
+        const char* name;
+        const char* open;
+        const char* part; // so many times
+        const char* close;
+        uint32_t tokens;  // of a part
+        uint32_t ends;    // the statements in it
+    } forms[] = {
+        { "commas", "int f(int i) { return (i, ", "0, ", "0); }\n", 2u, 0u },
+        { "conditions", "int f(int i) { return (", "i && 0, ", "0); }\n", 4u, 0u },
+        { "commas of commas", "int f(int i) { return (i, ", "(i, 0), ", "0); }\n", 6u, 0u },
+        { "statement expressions", "int f(int i) { return (i, 0, ", "({ i, 0; }), ", "0); }\n", 9u, 1u },
+        { "statement expressions in front", "int f(int i) { return (", "({ i, 0; }), ", "i, 0); }\n", 9u, 1u },
+        { "lists", "struct S { int a, b; }; int f(int i) { return (i, 0, ", "(struct S){ (i, 0), 1 }.a, ", "0); }\n", 16u, 0u },
+        { "loops", "int f(int i) { int* p = 0; ", "for (; i; i = (i, 0)) if (i) i = 1; else i = 2; ", "return p == 0; }\n", 28u, 4u },
+    };
+    const size_t room = 1u << 20;
+    char* const text = (char*)malloc(room);
+    bool ok = text != NULL;
+    for (uint32_t i = 0u; i < sizeof(forms) / sizeof(forms[0]) && ok; i += 1u)
+    {
+        for (uint32_t n = 512u; n <= 4096u && n * forms[i].tokens < 100000u && ok; n *= 2u) // B1 refuses larger functions
+        {
+            size_t at = strlen(forms[i].open);
+            const size_t part = strlen(forms[i].part);
+            memcpy(text, forms[i].open, at);
+            ok = at + part * n + strlen(forms[i].close) < room;
+            for (uint32_t k = 0u; k < n && ok; k += 1u, at += part)
+            {
+                memcpy(text + at, forms[i].part, part);
+            }
+            memcpy(text + (ok ? at : 0u), forms[i].close, strlen(forms[i].close) + 1u);
+            WfOptModule mod;
+            WfOptSsaBuilder ssa;
+            WfB1Stats st;
+            memset(&st, 0, sizeof(st));
+            wf_opt_test_metrics.statement_looks = 0u;
+            const bool made = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+            const bool compiled = made && wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) && b1_compile_and_build_mem(forms[i].name, text, &mod, &ssa, &st);
+            if (made)
+            {
+                wf_opt_ssa_destroy(&ssa);
+                wf_opt_mod_destroy(&mod);
+            }
+            const uint64_t looks = wf_opt_test_metrics.statement_looks;
+            const uint64_t most = 2u * ((uint64_t)n * forms[i].tokens / 64u + (uint64_t)n * forms[i].ends + 8u); // twice: a function is read again with more room for its rows
+            ok = compiled && looks != 0u && looks <= most;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL: %u %s: %s, %llu looks for the statement's end, %llu at most\n", n, forms[i].name, compiled ? "compiled" : "refused", (unsigned long long)looks,
+                        (unsigned long long)most);
+            }
+        }
+    }
+    free(text);
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 0;
@@ -5994,6 +6059,10 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_refusals())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_statement_ends())
         {
             all_ok = false;
         }

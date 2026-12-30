@@ -217,6 +217,8 @@ struct WfB1SinkCtx
     uint32_t i128_case_used;
     uint32_t expr_next_p;
     uint32_t no_constant_to; // the end of the statement in which an immediate came from an operator that no constant expression has, as in `(i, 0)`, or 0 (wf_b1_no_constant)
+    uint32_t no_constant_braces; // how many braces are around that value
+    uint32_t body_end;           // the token of the function's last `}`
     uint32_t loops; // those around the statement that is being lowered
     bool failed;
     WfB1LiveFrame* live_head;

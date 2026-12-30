@@ -2103,21 +2103,32 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
 static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty, uint32_t oty, uint32_t p, uint32_t limit);
 static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint16_t align, uint32_t* p_io, uint32_t limit);
 
-// A value of the statement around token P that no constant expression has was folded. Notes where the statement ends: at the next `;` that isn't in braces of its own.
+// A value of the statement around token P that no constant expression has was folded. Notes where the statement ends: at the next `;` that isn't in braces of its own, but behind
+// what has been read, since the step of a `for` stands in front of the loop's body, which is read first. The end that is noted already is good for a P in front of it, in as many
+// braces or more, and for one in fewer the search goes on there: so a statement's tokens are looked at once, however many such values it has.
 BUSTER_WF_COLD_END
 static void wf_sink_no_constant_cold(WfB1SinkCtx* sink, uint32_t p)
 {
     const WfTile* const tile = wf_sink_fc(sink)->eng->tile;
-    const __m512i depth = _mm512_set1_epi8((char)tile->brace_depth[p]);
-    uint32_t at = p;
-    uint64_t ends = 0u;
-    while (ends == 0u && at < sink->body_limit)
+    const uint32_t from = p > sink->expr_next_p ? p : sink->expr_next_p;
+    const uint8_t braces = tile->brace_depth[p];
+    if (from > sink->no_constant_to || braces < sink->no_constant_braces)
     {
-        const __mmask64 semis = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(tile->kind + at), _mm512_set1_epi8(WF_TOK_SEMI));
-        ends = _mm512_mask_cmple_epu8_mask(semis, _mm512_loadu_si512(tile->brace_depth + at), depth);
-        at += 64u;
+        const __m512i depth = _mm512_set1_epi8((char)braces);
+        const uint32_t limit = sink->body_end; // not body_limit, which is an operand's end while that is read
+        uint32_t at = from > sink->no_constant_to ? from : sink->no_constant_to;
+        uint64_t ends = 0u;
+        while (ends == 0u && at < limit)
+        {
+            const __mmask64 semis = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512(tile->kind + at), _mm512_set1_epi8(WF_TOK_SEMI));
+            ends = _mm512_mask_cmple_epu8_mask(semis, _mm512_loadu_si512(tile->brace_depth + at), depth);
+            at += 64u;
+            BUSTER_WF_OPT_METRIC_ADD(statement_looks, 1u);
+        }
+        const uint32_t end = ends != 0u ? at - 64u + (uint32_t)_tzcnt_u64(ends) : limit;
+        sink->no_constant_to = end < limit ? end : limit;
+        sink->no_constant_braces = braces;
     }
-    sink->no_constant_to = ends != 0u ? at - 64u + (uint32_t)_tzcnt_u64(ends) : sink->body_limit;
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -8460,6 +8471,8 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         sink_ctx.stmt_depth = 0u;
         sink_ctx.expr_next_p = 1u;
         sink_ctx.no_constant_to = 0u;
+        sink_ctx.no_constant_braces = 0u;
+        sink_ctx.body_end = sink_ctx.body_limit;
         sink_ctx.loops = 0u;
         sink_ctx.cast_top = 0u;
         sink_ctx.sc_top = 0u;

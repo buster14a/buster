@@ -2051,6 +2051,14 @@ zero_folded_right_16|ok||int g; int o(); int (*fp)(int, int); struct S { int a; 
 zero_folded_inside_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return a + m[a * ((p = (0 && a)) != 0)]; }
 zero_folded_inside_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return a - o(*m, m[2] * ((p = (1 ? 0 : (a, 0))) != 0) + ((p = (a, 0)) != 0)); }
 zero_folded_inside_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return g + (*fp)(m[1] + ((p = (1 ? a : 0)) != 0), *m); }
+zero_statement_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { for (; i; q = (i, 0)) if (i) y = 1; else y = 2; }
+zero_statement_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { for (; i; q = i && 0) if (i) y = 1; else { y = 2; y = 3; } }
+zero_statement_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { int* r[2] = { ({ (i, 0); y = 1; q; }), (i, 0) }; }
+zero_statement_4|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { q = _Generic(0, int: (i, 0)); }
+zero_statement_5|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { (i, 0), ({ y = 1; }), q = (i, 0); }
+zero_statement_right_1|ok||int* q; int y; void f(int i) { y = 1; for (; i; (i, 0)) if (i) y = 1; else y = 2; q = 0; }
+zero_statement_right_2|ok||int* q; int y; void f(int i) { (i, 0); q = 0; q = 1 ? 0 : 1; }
+zero_statement_right_3|ok||int* q; int y; void f(int i) { q = ({ (i, 0); q; }) ? 0 : q; }
 
 # `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
 types_compatible_1|__builtin_types_compatible_p takes two type names||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }
