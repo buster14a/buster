@@ -369,7 +369,9 @@ static void check_standalone_preprocessing(void)
         const char* source;
         const char* entry;
     } files[] = {
-        { "src/tests/lane.c", "run_lane_tests(" },
+        { "src/tests/arena.c", "test_arena_pushes(" },
+        { "src/tests/exit_helper.c", "test_exit_helper_pages(" },
+        { "src/tests/lane.c", "test_lane_groups(" },
         { "src/tests/linker/import.c", "run_import_tests(" },
         { "src/tests/linker/link.c", "run_link_tests(" },
         { "src/tests/linker/link_order.c", "link_test_permute_names(" },
@@ -1148,7 +1150,14 @@ static const char ownership_main_units[] =
 
 static const OwnershipException ownership_exceptions[] = {
     { "src/buster/base.h", ownership_main_units, "shared base header included by all main.c units and the shared fixture headers", 0 },
-    { "src/tests/lane.c", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0xc806085fba463eae) },
+    { "src/buster/arena.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
+    { "src/buster/arena_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
+    { "src/buster/lane.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
+    { "src/buster/lane_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
+    { "src/buster/exit_helper.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
+    { "src/buster/exit_helper_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
+    { "src/tests/app/main.c", ownership_main_units, "where each unit finds the state that they share", UINT64_C(0x7082da1f6f1405d7) },
+    { "src/tests/cores.h", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0xe555f39b565e9985) },
     { "src/tests/linker/link.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x397944e2f02e9bbd) },
     { "src/tests/linker/link_program.c", ownership_main_units, "the generated programs that the linker's tests and benchmarks link, which clang assembles", UINT64_C(0xec2f81eca31e8236) },
     { "src/tests/process.c", "main_unit_link.c main_unit_executable.c", "the shared program runner with how a run ended (TestRun, #5055), the file reader and writer, and the shared-library harness", UINT64_C(0xf432d58bc9d5859e) },
@@ -1419,6 +1428,22 @@ static bool has_symbol(const char* executable, const char* symbol)
     const bool found = strstr(symbols.data, pattern) != 0;
     free(symbols.data);
     return found;
+}
+
+// How many symbols of `executable`, by nm, have the name `name`: one for each copy that its units have of a variable.
+static uint32_t count_symbols(const char* executable, const char* name)
+{
+    char* argv[] = { "nm", (char*)executable, 0 };
+    Text symbols = capture(argv);
+    char pattern[256];
+    snprintf(pattern, sizeof(pattern), " %s\n", name);
+    uint32_t count = 0;
+    for (const char* cursor = symbols.data; (cursor = strstr(cursor, pattern)) != 0; cursor += 1)
+    {
+        count += 1;
+    }
+    free(symbols.data);
+    return count;
 }
 
 static bool same_bytes(const char* a, const char* b)
@@ -1722,13 +1747,20 @@ static void check_incremental(void)
         { "src/tests/linker/resolve.c", "main_unit_executable.c " },
         { "src/tests/linker/unwind_runtime.c", "main_unit_executable.c " },
         { "src/tests/linker/driver_symbols.c", "main_unit_executable.c " },
+        { "src/tests/linker/driver_versions.c", "main_unit_executable.c " },
         { "src/buster/linker/literals.c", "main_unit_executable.c " },
         { "src/tests/linker/literals.c", "main_unit_executable.c " },
         { "src/tests/linker/write_symbols.c", "main_unit_executable.c " },
         { "src/buster/linker/write_impl.c", "main_unit_dynamic.c main_unit_executable.c " },
         { "src/buster/linker/convert.c", shared_main_units },
         { "src/buster/linker/unwind.c", shared_main_units },
-        { "src/tests/lane.c", "main.c main_unit_executable.c " },
+        { "src/buster/arena.c", 0 },
+        { "src/buster/arena.h", 0 },
+        { "src/tests/app/main.c", shared_main_units },
+        { "src/tests/arena.c", "main.c " },
+        { "src/tests/cores.h", "main.c main_unit_executable.c " },
+        { "src/tests/exit_helper.c", "main.c " },
+        { "src/tests/lane.c", "main.c " },
         { "src/tests/linker/link.c", "main_unit_executable.c main_unit_link.c " },
         { "src/tests/linker/write.c", "main_unit_executable.c " },
         { "src/tests/process.c", "main_unit_executable.c main_unit_link.c " },
@@ -1795,6 +1827,16 @@ static void check_configurations(void)
     if (access(debug, X_OK) != 0 || !same_file("build/compiler", debug) || !compile_commands_of("Debug"))
     {
         fail("the Debug build didn't publish its executable and compile commands");
+    }
+    // A unit with a copy of its own would start the C library again, or never. Only Debug shows one: Release drops what nothing writes.
+    static const char* const startup[] = { "wf_libc_late", "wf_libc_late_init" };
+    for (uint32_t i = 0; i < sizeof(startup) / sizeof(startup[0]); i += 1)
+    {
+        const uint32_t count = count_symbols(debug, startup[i]);
+        if (count != 1)
+        {
+            fail("the units of the Debug build have %u copies of %s, not one", count, startup[i]);
+        }
     }
     if (!same_time(status_of(release), release_status))
     {

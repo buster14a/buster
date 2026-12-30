@@ -1,8 +1,22 @@
 name: Prepare pinned hosted tools
-# Its own daily run on main seeds the caches every branch's preparation restores (the release inputs, this image's apt
-# closures, whose keys change with each runner image, and the wavefront corpora): main's pushes run nothing (#1430), and
-# a merge-queue candidate's caches would be its branch's alone.
+# Its own runs on main seed the caches every branch's preparation restores (the release inputs, this image's apt
+# closures, whose keys change with each runner image, and the wavefront corpora): a merge-queue candidate's caches would
+# be its branch's alone. It runs daily, and when a push to main changes a file that decides a key, since every job of
+# every branch would otherwise miss the renamed entry until the next daily run. Main's pushes still run no checks
+# (#1430): this one tests nothing and gates nothing, and the owner approved it on December 28, 2026.
+# src/tests/tools/ci/hosted-offline.c compares its paths with the files that decide the keys.
 on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/prepare-hosted-tools.yml
+      - src/buster/tools/ci/hosted-tools.lock
+      - src/buster/tools/ci/hosted-release.c
+      - src/buster/tools/ci/hosted-offline.c
+      - src/buster/tools/ci/fetch-pinned.c
+      - src/buster/tools/ci/cached-download.c
+      - src/buster/tools/ci/gcc_torture_pin.h
+      - src/buster/tools/ci/suite_hash.h
   schedule:
     - cron: '41 5 * * *'
   workflow_dispatch:
@@ -29,6 +43,11 @@ on:
       wavefront-artifact-name:
         description: The wavefront gates' offline bundle (its apt closure and corpora), when the wavefront input asked for it; otherwise empty.
         value: ${{ jobs.prepare-wavefront.outputs.artifact-name }}
+env:
+  # A fetch of git's that stalls ends after 10 s, and actions/checkout fetches again (docs/ci.md, "Stalled checkouts").
+  GIT_HTTP_LOW_SPEED_LIMIT: '200000'
+  GIT_HTTP_LOW_SPEED_TIME: '10'
+
 # Inherit the caller's read permissions. The merge queue and pull requests grant actions:read for the optional parent lookup.
 jobs:
   prepare:
@@ -74,7 +93,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           if "$RUNNER_TEMP/hosted-release" verify "$RUNNER_TEMP/hosted-release-inputs" 2> /dev/null; then
               echo 'usable=true' >> "$GITHUB_OUTPUT"
           else
@@ -87,7 +106,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true' || steps.cached.outputs.usable != 'true'
         shell: bash
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           "$RUNNER_TEMP/hosted-release" prepare "$RUNNER_TEMP/hosted-release-inputs"
       # The jobs' other external inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"): the apt closure of
       # setup-hosted.c's packages, which is this runner image's, keyed by the image and the package list.
@@ -95,7 +114,7 @@ jobs:
         id: offline
         shell: bash
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
           "$RUNNER_TEMP/hosted-offline-bin" keys >> "$GITHUB_OUTPUT"
       - name: Restore the apt closure resolved on this runner image
         id: apt-cache
@@ -109,7 +128,6 @@ jobs:
       - name: Acquire missing offline inputs once and check each as the jobs read it
         shell: bash
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
           "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/hosted-offline"
       # Only when the cache didn't verify: the consumers read the cache first, and on a verified hit the 1.27 GB every
       # run used to upload, uncompressed, was never read (#2372). Kept a day: the run and its reruns read it, and #2276's
@@ -129,7 +147,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/parent-objects.c -o "$RUNNER_TEMP/parent-objects"
           "$RUNNER_TEMP/parent-objects" prepare "$RUNNER_TEMP/hosted-offline/parent-objects"
 
       - name: Publish this attempt's offline inputs beside it
@@ -140,10 +158,10 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
-      # Main's own runs alone save the caches every branch reads: a push, a dispatch or a scheduled run on main. Once
-      # main's pushes run nothing (#1430), this workflow's own daily schedule keeps them fresh; the apt closure's key
-      # changes with each runner image. A merge-queue candidate's caches would be its branch's alone, and a nightly
-      # dispatch runs on a nightly/ branch.
+      # Main's own runs alone save the caches every branch reads: a push that changes a key's files, a dispatch or a
+      # scheduled run on main. The daily schedule keeps them fresh, since the apt closure's key changes with each runner
+      # image. A merge-queue candidate's caches would be its branch's alone, and a nightly dispatch runs on a nightly/
+      # branch.
       - name: Seed reusable caches from the trusted default branch only
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -177,7 +195,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-release.c -o "$RUNNER_TEMP/hosted-release"
           "$RUNNER_TEMP/hosted-release" reduce "$RUNNER_TEMP/hosted-release-inputs" "$RUNNER_TEMP/hosted-release-tools"
       - name: Seed the reduced release inputs' cache from the trusted default branch only
         if: steps.reduce.outcome == 'success'
@@ -191,9 +209,9 @@ jobs:
   # apt closure of setup-hosted.c's packages and the RAD Debugger's build packages, and
   # src/buster/tools/ci/fetch-pinned.c's corpora (the frozen corpus, c-testsuite, Lua and the RAD Debugger), each
   # through its pin. A bundle of its own, beside the main job's,
-  # so that no other job downloads or installs it; about 25 MB of corpora. Main's daily run seeds its caches too.
+  # so that no other job downloads or installs it; about 25 MB of corpora. Main's own runs seed its caches too.
   prepare-wavefront:
-    if: inputs.wavefront || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.workflow == 'Prepare pinned hosted tools')
+    if: inputs.wavefront || github.event_name == 'schedule' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.workflow == 'Prepare pinned hosted tools')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     outputs:
@@ -214,7 +232,7 @@ jobs:
         id: offline
         shell: bash
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
+          cc -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
           "$RUNNER_TEMP/hosted-offline-bin" keys >> "$GITHUB_OUTPUT"
       - name: Restore the wavefront apt closure resolved on this runner image
         id: apt-cache
@@ -235,7 +253,6 @@ jobs:
       - name: Acquire missing wavefront inputs once and check each as the item reads it
         shell: bash
         run: |
-          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/hosted-offline.c -o "$RUNNER_TEMP/hosted-offline-bin"
           "$RUNNER_TEMP/hosted-offline-bin" prepare "$RUNNER_TEMP/wavefront-offline"
       - name: Publish this attempt's wavefront bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

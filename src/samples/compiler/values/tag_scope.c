@@ -198,3 +198,128 @@ long ts_nested_definition(void)
     }
     return result;
 }
+
+// The braces of a type or of an initializer are no block: a tag defined inside them is the function's, until its block ends (#6202).
+long ts_defined_in_braces(void)
+{
+    enum
+    {
+        COUNT = sizeof(struct tag {
+            char big[5];
+        }),
+    };
+    struct TsWidths
+    {
+        int before;
+        int width : sizeof(union un {
+            char big[7];
+        });
+        struct __attribute__((packed))
+        {
+            char first;
+            int width : sizeof(struct TsDeep {
+                char big[9];
+            });
+        } inner;
+    };
+    int list[2][2] = { { 1 }, { 2, sizeof(struct TsLazy { char big[11]; }) } };
+    const int literal = (int){ sizeof(enum TsE { TS_E_C = 1000 }) };
+    long result = 0;
+    {
+        int block = 1;
+        result = block + COUNT + literal;
+    }
+    if (list[1][0] == 2)
+    {
+        struct tag
+        {
+            char big[100];
+        };
+        result = result * 1000 + (long)sizeof(struct tag);
+    }
+    result = result * 100 + (long)sizeof(struct tag) + TS_E_C;
+    return result * 10000 + (long)sizeof(union un) * 1000 + (long)sizeof(struct TsDeep) * 100 + (long)sizeof(struct TsLazy) + list[1][1];
+}
+
+// A constant is tried by a first reader, and by a second one where that gives up, as it does for a floating constant. What the trial has declared
+// is taken back, so the second one finds the names as they were in front of it, and what follows finds them declared once (#6202).
+long ts_read_again(long x)
+{
+    enum
+    {
+        FIRST = (int)(1.5 * 2) + sizeof(struct tag) + sizeof(struct tag {
+            char big[5];
+        }) + sizeof(struct tag),
+    };
+    struct tag t;
+    long result = FIRST * 100 + (long)sizeof t;
+    {
+        struct tag
+        {
+            char big[9];
+        } inner;
+        result = result * 100 + (long)sizeof inner;
+    }
+    if (x)
+    {
+        enum
+        {
+            SECOND = (int)(1.5 * 2) + sizeof(union un {
+                char big[7];
+            }),
+        };
+        {
+            x = (long)sizeof(union un);
+        }
+        result = result * 100 + SECOND + x;
+    }
+    return result * 100 + (long)sizeof(union un) + (long)sizeof t;
+}
+
+// Two functions whose tokens lie in the same buffer, one behind the other, with braces of other kinds at the same places. What is known about the
+// first one's braces says nothing about those of the second (#6202).
+long ts_braces_of_the_function_before(long x)
+{
+    if (x)
+    {
+        enum
+        {
+            BEFORE = (int)(1.5 * 2) + sizeof(struct tag {
+                char big[5];
+            }),
+        };
+        {
+            x = (long)sizeof(struct tag);
+        }
+        x += BEFORE * (long)sizeof(struct tag);
+    }
+    return x * 100 + (long)sizeof(struct tag);
+}
+
+long ts_braces_of_the_function_behind(long x)
+{
+    long list[2][2] = { { sizeof(struct tag {
+                            char big[5];
+                        }) },
+                        { sizeof(struct tag), x } };
+    {
+        long inner[] = { sizeof(struct tag {
+            char big[11];
+        }) };
+        x = (long)sizeof(struct tag) + inner[0];
+    }
+    return (list[1][0] * 100 + x) * 100 + (long)sizeof(struct tag);
+}
+
+// The size of a member is looked at while nothing reads the struct that it is in.
+long ts_member_of_a_cast(long x)
+{
+    const long cast = (__typeof__(_Alignof(struct {
+        char first;
+        char member[sizeof(struct TsMember {
+            char big[6];
+        })];
+        int last;
+    })))(3 + x);
+    return cast * 100 + (long)sizeof(struct TsMember);
+}

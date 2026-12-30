@@ -30,13 +30,13 @@ int main(void)
         printf("size %d %ld\n", i, sizes[i]);
     }
     long longs[5];
-    double doubles[2];
+    double doubles[4];
     et_behavior(longs, doubles);
     for (int i = 0; i < 5; i += 1)
     {
         printf("long %d %ld\n", i, longs[i]);
     }
-    for (int i = 0; i < 2; i += 1)
+    for (int i = 0; i < 4; i += 1)
     {
         printf("double %d %a\n", i, doubles[i]);
     }

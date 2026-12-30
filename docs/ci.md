@@ -5,7 +5,7 @@ candidate for it runs the complete hosted contract on its exact commit before
 it merges: the vector pool (plain and three sanitizer configurations, which
 replaced the `native` sanitizer rows, #2032, and the `x86-64` rows, which went
 with the scalar host, #2924; its plain configuration replaced the `native` plain
-row, #5464), the Wavefront gates' items (`w1` and `w2` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1` and `v3-2`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
+row, #5464), the Wavefront gates' items (`w1` to `w3` on pull requests and plain scopes, with `m1` and `t1` on candidates and full runs, #5466, #5467, #5966), the same gates for the AVX2 version (`v3-1`, `v3-2` and `v3-6`, with `v3-3`, `v3-4` and the fuzzer's `v3-5` on candidates and full runs, #6270; none of them on pull requests), the performance readers' one job, the two fuzz items `fl1` and `fw1`, the Clang Static Analyzer job and each auxiliary workflow its change touches (see "The
 merge queue"). Documentation-only changes run it too. Main's ruleset requires
 the queue, with no bypass, and main is fast-forwarded to the commit the queue
 tested. A push to `main` runs no checks (the owner's decision on 2026-11-10);
@@ -115,7 +115,7 @@ on dispatched runs. Hosted and full native runs read one
 suite inventory, `src/buster/tools/ci/correctness.tests`, with the same counts, seeds and
 external cross-checks. There is no vector emulation.
 Hosted runners are virtual machines, so the compiler runs there with
-transparent huge pages off (#1109, `arena_page_policy` in `lane.c`), and the
+transparent huge pages off (#1109, `arena_page_policy` in `arena.c`), and the
 9700X with them as its system has them.
 Baseline memory boundary tests also run with undefined-behavior checks.
 The hosted matrix additionally builds the entire compiler with each of
@@ -152,7 +152,9 @@ an admitted snapshot run are in the *plain* scope, as a pull request is: plain
 rows only, and no fuzzing (see "Nightly main measurements"). The hardware job checks out the same `github.sha`, verifies the Ryzen
 7 9700X identity and vector eligibility, and retains the existing host lock,
 CPU placements and benchmark selection. Native tests use eight CPUs under the
-lock, and separate `benchmark-blocks` jobs reuse that tested executable.
+lock, and separate `benchmark-blocks` jobs reuse that tested executable
+(a backlog's block with nothing to measure has a hosted `idle-blocks` job instead,
+[campaigns](ci-campaigns.md#jobs-and-bounds)).
 Each block releases the runner-hook lock when its job ends. A native test
 failure prevents the measurement matrix from starting. The hosted `benchmarks`
 collector requires every declared block's complete evidence. `benchmark-prepare`
@@ -249,7 +251,16 @@ changes keep their explicit no-code path. A nightly dispatch reports through
 its coverage record and has no such context, and neither does a scheduled run
 the nightly mode retired.
 
-A push to main runs nothing (#1430): its candidate's run qualified it before
+Every run waits for it after its last gate, and for the drawn rows' verdict jobs
+before it. So the tools that these jobs build and run once (`vector-draw.c`,
+`nightly-worker.c`, `nightly.c`, `receipt.c`) are built by `cc -O0`: `nightly.c`
+takes 0.7 s instead of 3.6, and the first start of `clang` on a new runner takes
+3 s more than that of `cc`. Their fixtures build them with `-O2 -Werror`, for the
+warnings that need it. A pull request's job checks out `qualification.c` alone;
+a candidate's checks out everything, since `receipt.c` reads and includes files
+of other directories.
+
+A push to main runs no checks (#1430): its candidate's run qualified it before
 it landed, and its state's nightly run qualifies it on the 9700X, recorded in
 the ledger. Before the queue, a push reused no pull request's native
 qualification (that run has none, and the `host-identity` job is gone); before
@@ -282,10 +293,13 @@ skipped where the selector left it out.
 
 A pull request's run stops at its first failure. Its test row and Wavefront
 gates fail fast, and its tests wait for the policy job (`Measurement storage policy`: the
-measurement storage, agent-guide size and DCO/hook checks in one job, #2334), which
-uses a blobless checkout (`filter: blob:none`) on pull requests and runs its Git-hook
-and tailnet-hook fixtures in parallel while scheduled and dispatched runs
-also keep `build-scenarios.c qualify` there, and tests don't start when it fails. A
+measurement storage, agent-guide size, style, inventory and DCO checks in one job, #2334), which
+uses a blobless checkout (`filter: blob:none`) on pull requests, and tests don't start
+when it fails. It only checks the tree. What tests a tool or a hook (the Git hook's,
+the tailnet hook's and the Antigravity hooks' fixtures and `restructure --self-test`)
+is a CI glue fixture, since the tests, the fuzz items and the gates of every run wait for the policy job
+and none for the glue; scheduled and dispatched runs
+keep `build-scenarios.c qualify` in the policy job. A
 merge-queue candidate's run does the same, and its fuzz items fail fast too
 (see "The merge queue"). Pushes
 to main, the daily run and dispatched runs keep `fail-fast: false` and test
@@ -343,6 +357,14 @@ pull request, once the policy checks gate the tests, nothing would remain for it
 to stop; and on the other runs it would cut the coverage above. A merge-queue
 candidate has none of those reasons, and its run is cancelled at its first
 failure (#2703; see "The merge queue").
+
+### Stalled checkouts
+
+Now and then a `git fetch` of a checkout hangs: 21 of 20,578 took over 30 s in 228 runs of December 2026, up to 508 s, where the median is
+1 s. It is that one connection. The same machines read hundreds of megabytes at full speed right after it. So the workflows whose
+jobs a pull request or a candidate waits for set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME`: git ends a fetch that gets less than
+200 kB/s for 10 s, and `actions/checkout` waits 10 to 20 s and fetches again. It gives up after the third time. A machine that is
+always so slow couldn't load the 400 MB of the toolchain and the corpora either. `changes --self-test` pins both in each of these workflows.
 
 To check CI edits locally, run the selector's self-test and validate the shell
 and workflow syntax; keep Zen 5 performance measurements on
@@ -541,7 +563,7 @@ compiler; three items, `r1` to `r3`, each running its shard of
 compiler tree, and `fw1`, the Wavefront C17 fuzzer built and run with clang for
 the explicit vector target; both have planted crash-replay proofs; see
 "In-process coverage-guided fuzzing"), and `wavefront` (`9700x.yml`'s Wavefront
-gate items, #5466, #5467: `w1` and `w2`, which share `wf_gates`' fourteen gates
+gate items, #5466, #5467: `w1` to `w3`, which share `wf_gates`' fifteen gates
 (#5966), and `m1` and
 `t1`, its MemorySanitizer and ThreadSanitizer gates where the caller's
 `configurations` adds them; see "Wavefront gates on hosted runners").
@@ -552,7 +574,7 @@ configuration and items; its artifacts, REST ledgers and job names are the
 row's (`fuzz-ATTEMPT-...`, `Vector draw 1, candidate 2 (fuzz)`), so they never
 meet a hosted row's or another job's. The draws are the rows': 3 candidates per
 item first (the regressions' 9 for its three items, the fuzz row's 6 for its
-two, the wavefront row's 12 for its four on sanitizer runs or 6 for `w1` and `w2`
+two, the wavefront row's 15 for its five on sanitizer runs or 9 for `w1` to `w3`
 on a pull request or the plain scope),
 then 4, 5 and 5 per item while one is missing, a collector each, and a verdict,
 `Vector row verdict (ROW)`, which is the job's credit. Each job's own settings
@@ -563,7 +585,7 @@ probe's CPU and its steps' pass, with no product or kernels' run. A job without
 a qualifying CPU after the last draw fails as incomplete, where before #2924
 the self-host bootstrap skipped itself on such a runner and passed. The fuzz
 items never run on a pull request, so their draws first run in a merge-queue
-candidate or the nightly; the wavefront row runs `w1` and `w2` on a pull request and the
+candidate or the nightly; the wavefront row runs `w1` to `w3` on a pull request and the
 whole row on a merge-queue candidate and the full scope; the build regressions
 run on the pull requests whose paths their workflow lists, which include
 `drawn.yml`, the draw's script and its probe.
@@ -765,15 +787,15 @@ native row (#2924), which ran outside pull requests, had no product consumers:
 its four collectors and two quota samples make at most 10. A drawn AVX-512 job
 (`drawn.yml`) has none either: at most 10 for a job with one item a
 configuration, 12 for two, the fuzz row's `fl1` and `fw1` (#5468; one item was
-10, #4616) and the wavefront row's `w1` and `w2` (#5966), and 14 for three, the build
+10, #4616), and 14 for three, the wavefront row's `w1` to `w3` (#5966) and the build
 regressions' three shards (#4618). So a pull request that runs the wavefront row
-and the build regressions beside its vector row adds at most 26 (12 + 14), and
-a merge-queue candidate runs at most 10 for the vector pool, 12 for the
-wavefront row, 12 for the fuzz row and 14 for the build regressions: 48
-requests for the draws (72 with the sixteen-item pool's 34 as an upper bound:
-34 + 12 + 12 + 14).
+and the build regressions beside its vector row adds at most 28 (14 + 14), and
+a merge-queue candidate runs at most 10 for the vector pool, 14 for the
+wavefront row, 12 for the fuzz row and 14 for the build regressions: 50
+requests for the draws (74 with the sixteen-item pool's 34 as an upper bound:
+34 + 14 + 12 + 14).
 The optional first-parent object handoff adds at most nine on the first attempt, bringing the candidate total
-to 57 (81 with that pool bound). Preparation looks up one completed queue run and up to four named row artifacts. Each eligible
+to 59 (83 with that pool bound). Preparation looks up one completed queue run and up to four named row artifacts. Each eligible
 builder (the four vector configurations and the `fl1` fuzz item) downloads one archive at most. A pull request's adds three: one queue run, the plain row's
 artifact and its builder's download. A miss takes the cold build path without polling. Job lists larger than their allowance remain unknown; they do not
 extend the budget or permit a partial list to establish that a job is absent.
@@ -1139,9 +1161,9 @@ on 2026-11-10). It works like this:
   - the vector pool's 4 items, one per configuration (16 until #5464, beside
     the `native` plain row, which #5464 dropped; the `x86-64` rows are gone,
     #2924);
-  - the Wavefront gates' items `w1`, `w2`, `m1` and `t1` in the drawn `wavefront` row
+  - the Wavefront gates' items `w1` to `w3`, `m1` and `t1` in the drawn `wavefront` row
     (#5466, #5467);
-  - the same gates for the AVX2 version, `v3-1` to `v3-4`, and its fuzzer, `v3-5`
+  - the same gates for the AVX2 version, `v3-1` to `v3-4` and `v3-6`, and its fuzzer, `v3-5`
     (`hosts.yml`, #6270);
   - the performance readers' one job (#5464; before, each row's item 1);
   - the CI glue fixtures;
@@ -1151,8 +1173,9 @@ on 2026-11-10). It works like this:
 
   A documentation-only candidate runs all of it too. SQLite's full Tcl suite
   and the frozen SQLite object guard went with the C compile path (#5156).
-- **What was measured is what merges.** A pull request that changes the
-  restructuring's map, `restructure.map` in `src/buster/tools/ci/`, has its evidence for one
+- **What was measured is what merges.** A pull request that moves code, by the
+  restructuring's map or by one of its lists of names
+  ([which ones](commands/receipt.md#when-its-needed)), has its evidence for one
   commit of main and one tree
   ([the design](structure.md)). Its last commit names both, in the lines
   `Measured-Base:` and `Measured-Tree:`. The job `changes` refuses a candidate
@@ -1163,7 +1186,7 @@ on 2026-11-10). It works like this:
   line. That the reports are genuine is for the pull request's review.
 - **A job that succeeded can have skipped a step.** `Integration qualification`
   compares the steps of a candidate's run with the inventory (`receipt queue`). It
-  refuses a candidate that changes the restructuring's map and lacks one. Any other
+  refuses a candidate that moves code and lacks one. Any other
   candidate only gets the list.
 - **Selector.** `changes --event merge_group` sets `code`, every plain
   benchmark and the performance readers' gate, whatever the candidate changes.
@@ -1223,6 +1246,9 @@ on 2026-11-10). It works like this:
   merges that changed a CMake file from 3 November to 8 December, two changed
   comments alone (#4160, #4503). A pull request's own triggers still run
   them: GitHub's path filters can't read comments.
+- **Who is admitted, and in which order,** the queue's manager decides with a planner
+  that only reads ([guide](commands/ci.md#which-pull-request-goes-next)). It
+  asks for the pull request's evidence and changes none of the gates here.
 - **Invalidated candidates.** GitHub never cancels a candidate's run, as the
   drill showed. When it drops a candidate, or rebuilds the entries behind a
   failed one, it deletes the candidate's branch, or points the branch at the
@@ -1299,11 +1325,17 @@ on 2026-11-10). It works like this:
 
 Main's own runs alone save the hosted input caches every branch reads: a
 push, a dispatch or a scheduled run on main. A candidate's caches would belong
-to its branch alone, and a nightly dispatch runs on a `nightly/` branch. Once
-pushes run nothing, `prepare-hosted-tools.yml`'s own daily schedule (05:41
-UTC) keeps the caches fresh, which `selfhost.yml`'s did before #5156 deleted
-it. The apt closure's key changes with
-each runner image.
+to its branch alone, and a nightly dispatch runs on a `nightly/` branch.
+`prepare-hosted-tools.yml`'s daily schedule (05:41 UTC, often hours late) keeps
+them fresh, since the apt closure's key changes with each runner image. The
+other keys hash files of the repository, and a push to main that changes one
+starts the workflow at once: every job of every branch would miss the renamed
+caches until the next daily run. After the files' move on December 27, 2026 each
+gate job read 1.27 GB instead of 235 MB for a day. The owner approved this
+exception to "a push to main runs nothing" on December 28; it takes about a
+minute on a hosted runner, tests nothing and gates nothing. The `hosted-offline`
+glue fixture fails when the push trigger's paths aren't the files that decide the
+keys. A job without the reduced inputs says so in a notice.
 
 **Hotfix entry.** The `hotfix` label lets a pull request enter the queue without waiting for its own rows, to land
 a fix as fast as possible. The queue admits a pull request only once the ruleset's contexts pass on the pull
@@ -2142,6 +2174,13 @@ instrumented.
 TSan also kills a child that starts a thread after a fork from a process of
 several threads, so under it `test-lanes`' child forked from a session's lane 0
 (#905) runs a group of one.
+TSan doesn't see an access wider than 16 bytes, which its pass leaves without a
+call, and the rows build at `-O3`, where a loop's loads are often 32 or 64. So a
+passing row doesn't show that vectorized code has no race: it passed for as long
+as #6628's was there, which an `-O1` build reports on every link with two lanes
+or more. For a change to what the lanes share, also run its tests in a build with
+`BUSTER_SANITIZER=thread BUSTER_SANITIZER_OPTIMIZATION=1`; explicit AVX-512
+accesses stay unseen at any level.
 
 Every command runs in every row. The TSan and MSan rows' exception, the
 checking comparison of the compiler's own `main.c` and its `-c` compiles, which
@@ -2272,54 +2311,70 @@ qualification can start.
 
 ## Wavefront gates on hosted runners
 
-The wavefront compiler's fourteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
+The wavefront compiler's fifteen default gates (`src/tests/compiler/gates.c`, [guide](commands/wavefront.md#wf_gates)) run on
 every pull request and merge-queue candidate that changes code, and on every other run whose hosted rows run (#5466):
-9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`
-and `w2` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws three
-items, `n1`, `w1` and `w2`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
+9700x.yml's `wavefront` job, `Wavefront gates`, beside the rows, is drawn.yml's `wavefront` row, whose items `w1`,
+`w2` and `w3` draw an AVX-512 runner each as the rows' items do ([the vector row](#the-vector-row)); a pull request therefore draws four
+items, `n1` and `w1` to `w3`, 3 candidates each. Where the test job runs the sanitizer configurations (merge-queue candidates
 and the full scope), `drawn.yml`'s `configurations` input switches the `wavefront` row to `wavefront memory thread`
-(#5467): `w1` and `w2` (the fourteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv`:
-MemorySanitizer with origins over `--test`, every corpus and the preamble pool's fixtures; and the plain drivers'
+(#5467): `w1` to `w3` (the fifteen gates, now with LeakSanitizer enabled in `san`), `m1` (`wf_gates --only msan,equiv --other-arch v3`:
+MemorySanitizer with origins over `--test`, every corpus and the `batch` fixtures; and the plain drivers'
 [machine code against clang's](commands/wavefront-equiv.md), here because `m1`
-ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen`:
+ended first of its row, at 150 s, about 120 s before the last one, on 24 December 2026) and `t1` (`wf_gates --only tsan,csmith,number,gen,kernels`:
 ThreadSanitizer on `--wf-pipe` across SQLite at four tile sizes, Lua's units and `raddbg_main.c`, checking every object
 against `buster-cc`; and [Csmith's programs for fixed
 seeds](commands/wavefront-optimizer.md#differential-runs-wf_opt_diff-5524) through the plain drivers, here because `t1` ended 130 s
 before the queue's last job on 22 December 2026; [the integer code for floating
 constants](commands/wavefront-checks.md#floating-constants-wf_number_test-6274), #6274; and [generated expressions and
-initializers](commands/wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638) against clang and gcc, #5638). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 8 items
-(24 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
+initializers](commands/wavefront-checks.md#generated-expressions-and-initializers-wf_gen-5638) against clang and gcc, #5638; and the checker's own
+test, [the vector kernels and the vector layer](commands/wavefront-kernels.md), #6507). Together with the linker pool's `n1`, `a1`, `t1`, `m1`, a merge-queue candidate runs 9 items
+(27 draw-1 candidates) in two drawn rows, each with its own verdict. Each `m1` and `t1` item runs
 `src/buster/tools/ci/sanitizers.c host`, `configure`, `probe` and `audit` so fatal symbolized proofs and child-report
 auditing
-apply as on the linker sanitizer items. The `w1` and `w2` items build `wf_gates` with the pinned Clang and share its gates:
+apply as on the linker sanitizer items. The `w1`, `w2` and `w3` items build `wf_gates` with the pinned Clang and share its gates:
 
 ```sh
 "$RUNNER_TEMP/fetch-pinned" wavefront "$RUNNER_TEMP/wavefront-inputs"
-# w1 keeps the three drivers for the comparison. w2 uses --only build,opt,san without --keep-tmp.
-"$RUNNER_TEMP/wf_gates" --except opt,san --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
+# w1 keeps the three drivers for the comparison. Without --keep-tmp, w2 uses --only build,san, and w3 uses
+# --only build,self,calls, and --only build,self on a pull request.
+"$RUNNER_TEMP/wf_gates" --except self,san,calls --keep-tmp --arch vector --inputs "$RUNNER_TEMP/wavefront-inputs" --clang "$(command -v clang)" \
   --tmp /dev/shm/wf_gates --require-qemu
 ```
 
-On the same AVX-512 runner, w1 also runs `--only build --arch v3 --linker clang` in
-`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`. It compares the drivers in both
-directories. The [offline comparison of w1 and the AVX2 shards](ci-wavefront-builds.md)
-records which compiles repeat and what each item must still prove (#6507).
+On the same AVX-512 runner, w1 also runs `--only build,versions --arch v3 --linker clang` in
+`/dev/shm/wf_gates_v3`, with `--keep-tmp --require-qemu`, except on a pull request. `versions` compares the drivers in both
+directories with `wf_host_diff`: a sample of their objects, `-march`'s levels, their messages and their C++ output. `m1` compares the objects of every unit
+that `equiv` judges. [What w1 builds, who builds the rest, and why `equiv` runs once](ci-wavefront-builds.md) (#6507).
 
-**Two items (#5966).** One item ran every gate until 22 December 2026, when it was the job that a pull request waited
-for: compiling took more than half of its CPU time. `w2` runs `opt`, the optimizing compiler's `wf_opt_*` suites, and
-`san`. For their vector builds, `wf_gates` compiles only what the selected gates use. Both items build just one
-program in common, `wf_opt_corpus_test`, for `sqlite` on w1 and `opt` on w2. `w1` names what it leaves out, so a
-new default gate runs there unless it is given to `w2`. `src/buster/tools/ci/changes.c` checks the two lists.
-In a 4-CPU container the two took 115 s and 69 s, and the whole
-run 193 s.
+<a id="queue-only-checks"></a>**What a pull request leaves to the queue.** Three checks run on merge-queue candidates and on every other run, and
+not on pull requests: the AVX2 jobs (`hosts.yml`), `w1`'s comparison of the Zen 5 and AVX2 output, and `w3`'s `calls`.
+Between December 22 and 28, 2026 they and other new gates took a pull request's median run from 5.2 to 10.4 minutes, and
+a pull request ran CI 3.2 to 3.7 times. Of the 16 pull request runs that failed from December 26 to 28, these checks
+alone found the fault in one. A missing AVX2 form of an intrinsic still fails on a pull request: `w1` checks the vector
+layer and every use of it before its gates. `qualification.c` requires that a pull request skipped the AVX2 jobs and that
+a candidate passed them. [The wavefront guide](commands/wavefront.md#wf_gates) has the commands that run them before the
+queue does.
 
+**Three items (#5966).** The gates take all four CPUs of a runner almost all the time, so an item only ends earlier with fewer of them. On
+December 28, 2026 `w1` with `self` and the C++ checks took 215 s of a pull request's gates, and `w2` with `opt` and `san` 207 s, and these two
+ended last. On four CPUs of a container the two took 285 and 230 s, and the three that replaced them 181, 182 and 170 s (241 s with `calls`):
+
+| Item | AVX2 | Gates | Why together |
+| --- | --- | --- | --- |
+| `w1` | `v3-1` | all but the others' | Every driver is built here, which the comparison needs |
+| `w2` | `v3-2` | `san` | Its sanitized builds are nobody else's |
+| `w3` | `v3-6` | `self`, and `calls` except on a pull request | Both use the C drivers |
+
+On a candidate `v3-3` has the AVX2 `calls`, beside `msan`. In the `plain` scope, which has no `v3-3`, they are `v3-6`'s.
+On a merge-queue candidate `w1` takes longest, with the comparison, and then `w3`, so they are the first to get a runner. `w1` and `v3-1` name what they leave out, so a new default gate
+runs on both until assigned elsewhere. `src/buster/tools/ci/changes.c` checks both splits and rejects a missing or repeated gate.
 
 `--arch vector` builds the drivers, the ASan+UBSan driver with the label check and `buster-ld` for build.sh's
 `print-host-flags` target, which every drawn runner runs; the gates' executables link with that `buster-ld`. The `skip`
 gate compares the trace skip census of SQLite, Lua, musl and c-testsuite with the reviewed lists under
 `src/samples/compiler/skip_census/`; RAD is excluded because its system/GUI headers are not pinned. The `objcheck` gate (#5837) runs in `w1`. The RAD
 Debugger compiles against the runner's Ubuntu headers (`--rad-system-headers`, taken because the checkout has no frozen
-`headers/`). The `self` gate's `buster-wf --test` is `w1`'s vector kernel evidence ([hosted
+`headers/`). The `self` gate's `buster-wf --test` is `w3`'s vector kernel evidence ([hosted
 coverage](hosted-coverage.md)). The items install no LLVM static libraries (`BUSTER_HOSTED_LLVM_LIBRARIES=0`): they build
 with clang alone, never the compiler's CMake tree. `--require-qemu` fails the gate if `qemu-x86_64` is absent, so a
 runner image without `qemu-user` can't pass with the CPU-start check skipped.
@@ -2330,9 +2385,9 @@ main one, when its caller passes `wavefront: true`; `src/buster/tools/ci/hosted-
 the apt closure of setup-hosted.c's packages and the RAD Debugger's build packages (pkg-config, FreeType, X11, Xext,
 Xfixes, Xrandr, GL, EGL), `qemu-user`'s `qemu-x86_64` for the start check on CPUs without AVX-512, Csmith for the `csmith` gate, and in its `ci`
 directory the corpora `fetch-pinned wavefront` reads through their pins (the
-frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the RAD Debugger's commit), about 22 MB.
+frozen SQLite and musl archive, c-testsuite's commit, Lua 5.4.8's archive and the commits of the RAD Debugger, zlib, libpng and PCRE2), about 32 MB.
 It is an artifact of its own, `wavefront-inputs-RUN-ATTEMPT`, so that no other job downloads or installs it; main's
-daily run of the preparation seeds its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
+own runs of the preparation seed its two caches. The item reads it with `BUSTER_CI_OFFLINE=1`: a missing or altered
 input fails, and nothing is fetched. `hosted-inputs-drill.yml` sets the item up and reads its corpora with Ubuntu's
 mirrors, Lua's host and GitHub's sources down, and prepares the bundle warm with every source down.
 
@@ -2455,6 +2510,17 @@ claim binds one worker to the receipt. The native jobs have read-only repository
 permissions; only hosted jobs can post comments or cancel superseded optional
 workers. `bench-report.yml` is a distinct completion workflow, avoiding a
 workflow-trigger loop and reporting cancellations as well as successes.
+
+**A comment that asks for nothing starts no reader** (#6529). Its command run
+is skipped, so its worker is too, and the worker's definition on `main` then
+ends the run's title with `no-request-v1`. `bench-report.yml` leaves its job out
+only for a first attempt of a worker that was skipped and has that marker. The
+marker needs the *first* attempt of the command to have been skipped, and the
+reader accepts a request only from a first attempt that succeeded, so there was
+nothing for it to find. A skipped worker alone doesn't prove that: running an
+accepted command again starts a worker that skips, and its reader can still end
+the request that the first attempt accepted. Every other title, one from
+before the marker too, and every other result keeps the reader.
 
 The worker extracts the existing scripts from the **pinned trusted**
 `.github/workflows/9700x.yml`, using a deliberately limited parser that rejects

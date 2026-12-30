@@ -73,6 +73,10 @@ static inline uint32_t wf_b2_frame_add(uint32_t off, uint32_t size, uint32_t ali
 // (wf_eh_frame_measure), so the prologue is -O0's byte for byte and pushes every one up to the last it needs.
 static const uint8_t wf_b2_saved_gprs[5] = { BUSTER_WF_B2_GPR_RBX, BUSTER_WF_B2_GPR_R13, BUSTER_WF_B2_GPR_R14, BUSTER_WF_B2_GPR_R15, BUSTER_WF_B2_GPR_R12 };
 
+// The most bytes between rbp and B2's frame: those five, to a multiple of 16. K-Emit takes them from every place in the frame.
+#define BUSTER_WF_B2_PUSHED_MOST 48
+_Static_assert(((sizeof(wf_b2_saved_gprs) * 8u + 15u) & ~(size_t)15u) == BUSTER_WF_B2_PUSHED_MOST, "the saved registers' bytes");
+
 static inline uint32_t wf_b2_pushes(uint32_t callee_mask)
 {
     uint32_t count = 0u;
@@ -228,8 +232,8 @@ enum WfOptMopOp
     WF_MOP2_XOR_RM = 33,
 
     // Zen 5 BMI1 / BMI2 / unary / shifts / div-rem
-    WF_MOP2_SHLX = 34,   // 3-op BMI2: dst = src0 << src1 (no rcx!)
-    WF_MOP2_SHRX = 35,   // 3-op BMI2: dst = src0 >>u src1
+    WF_MOP2_SHLX = 34,   // 3-op BMI2: dst = src0 << src1 (no rcx!); cc_scale BUSTER_WF_B2_ROT_TW = rol (2-addr, imm or reg)
+    WF_MOP2_SHRX = 35,   // 3-op BMI2: dst = src0 >>u src1; cc_scale BUSTER_WF_B2_ROT_TW = ror, _RORX = BMI2 rorx imm
     WF_MOP2_SARX = 36,   // 3-op BMI2: dst = src0 >>s src1
     WF_MOP2_SHL_RI = 37, // dst = src0 << imm
     WF_MOP2_SHR_RI = 38, // dst = src0 >>u imm
@@ -387,6 +391,8 @@ enum WfOptMopOp
 #define BUSTER_WF_B2_CALL_KERNEL UINT8_C(0x20) // cc_scale of CALL_REL: its ARG_MOVs go to the kernel's registers, and it clobbers what a call does
 #define BUSTER_WF_B2_RESULT_X87 UINT8_C(0x40)  // cc_scale of a call and RET: long double
 #define BUSTER_WF_B2_RESULT_PAIR UINT8_C(0x80) // __int128
+#define BUSTER_WF_B2_ROT_TW UINT8_C(1)         // cc_scale of SHLX/SHRX: two-address rol/ror (imm with HAS_IMM, else reg)
+#define BUSTER_WF_B2_ROT_RORX UINT8_C(2)       // cc_scale of SHRX with HAS_IMM (width 4 or 8): BMI2 non-destructive rorx
 
 // Conditions no single x86 condition has: after ucomis, equal and ordered, or not equal or unordered (e and np, ne or p).
 // They take the numbers of o and no, which nothing here tests.
@@ -542,13 +548,16 @@ struct WfOptB2FuncOut
     uint32_t live_in_xbb_count;
     uint32_t live_in_stride_u64;
     bool live_in_use_bitset;
+    bool has_unpacked_param;
 
     // K-Match outputs (AoS view for uniform verification; Arm B also populates SoA columns internally)
     uint8_t* folded_away;      // 1 iff live IR inst i was legally folded into a consumer MOP
+    uint32_t* alloca_off;      // depth below rbp for each live static alloca row i, or NULL when no alloca exists
     uint32_t* bb_vmop_off;     // block b's virtual MOP slice
     uint32_t* bb_vmop_cnt;
     WfOptMop* vmops;
     uint32_t vmop_count;
+    bool has_overaligned_local; // a fixed alloca aligned to more than 16 bytes, even if dead
 
     // K-RA outputs (16 B WfOptPhysMop per block + per CFG edge)
     uint32_t* bb_pmop_off;     // block b's allocated physical MOP slice

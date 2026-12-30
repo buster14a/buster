@@ -209,6 +209,28 @@ lld make of them, where the corpus test below compares it:
   imported function reached by address takes a canonical PLT stub, exported
   as an undefined symbol with the stub's value and size 0 and a `JUMP_SLOT`
   slot (#5553, #5555).
+- **Names with versions in the objects** (`.symver`, #6408): `f@V1`, a hidden
+  version, is a name of its own, in the resolution, in the archives and in
+  the output. Only a reference to `f@V1` binds to it or loads its member.
+  `f@@V2`, the default version, is the definition of `f` and of `f@V2`. A
+  strong reference to a version that no object or library on the line has is
+  refused, in a shared library too, as the loader couldn't be asked for it
+  without the library's name. So is a weak one in a dynamic output, and in a
+  static program it is 0, as with GNU ld. A library's export at a version is
+  imported once, whether objects refer to it as `f`, `f@V2` or both.
+  Where objects define both `f@V1` and `f@@V1`, a shared library has one name, as
+  with GNU ld and lld: the strong definition wins, and the default one of two weak
+  ones. Two strong ones are refused, a plain `f` included. A program keeps the two
+  apart, as with lld and mold.
+- **Exports of `.symver` definitions:** each at its version, once. A version
+  script's patterns decide about them by the definition's own node, as with
+  GNU ld: `local: *` in another node doesn't hide them. The plain `f` that
+  `.symver f,f@V1` leaves beside the hidden version isn't exported besides it,
+  and a script can't give `V1` to another plain `f`. A weak default version
+  gives way to a strong one at another version, and stands at the place of a
+  strong plain `f`, which the library's own calls reach. A script may name a
+  symbol in two versions, global in one and local in the other: the first one
+  counts, as with lld and mold. GNU ld refuses such a script.
 - **Thread-locals' general- and local-dynamic accesses** (`-fPIC`'s objects',
   #2101) relax as GNU ld and lld relax them in an executable: the conversion
   names the link's `__tls_get_addr` (`ExecutableDynamic.tls_get_addr`), as
@@ -236,6 +258,7 @@ lld make of them, where the corpus test below compares it:
   for in `-rpath`'s directories, `LD_RUN_PATH`'s without them,
   `LD_LIBRARY_PATH`'s, the naming library's `DT_RUNPATH` or `DT_RPATH` (with
   `$ORIGIN`), `/etc/ld.so.conf`'s and GNU ld's own directories, never `-L`'s,
+  all but the environment's below `--sysroot` where they are absolute (#6365),
   and the libraries found are checked alike (#4325); a library the search
   loads names files too, and an on-line library only it names is loaded
   beside the program, so its exports answer the searched libraries'
@@ -501,7 +524,9 @@ compiler's own fixups) are not written back, and a linker script refuses
 the option for now. With `-r` (partial linking) the inputs merge into one
 relocatable object instead: sections merged by name in first-appearance
 order (commons allocated into `.bss`, compressed debug sections
-decompressed), defined globals and undefined symbols kept by name,
+decompressed), defined globals and undefined symbols kept by name, a version
+in it (`name@VERSION`, `name@@VERSION`) included, `__start_` and `__stop_`
+names left undefined, since the final link may have more of the section,
 locals kept in their inputs' symbol order under every FILE symbol an input
 carries (an `-r` output's input has one per file it merged, as GNU ld keeps
 them, #5200), locals folded to merged section symbols in the relocations
@@ -509,7 +534,9 @@ them, #5200), locals folded to merged section symbols in the relocations
 `.LC0 - 4`, whose section-symbol form it refuses), every relocation kept
 (a PC-relative one folded into its own output section too: `-r` leaves the
 field unresolved, so only `--emit-relocs` may drop it), COMDAT groups
-preserved (`.group` sections rewritten, member sections flagged), a linker
+preserved (`.group` sections rewritten, member sections and their relocations'
+flagged, and none merged with another section, whose name two groups may share),
+hidden symbols still global, as GNU ld and lld keep them, a linker
 script placing sections, and no entry point required; `--build-id` (any
 style) writes a `.note.gnu.build-id` after `.note.gnu.property`, or first,
 appended after an input's own build-id notes, its digest over the written
@@ -517,6 +544,22 @@ file with the descriptor read as zeros. `-r` is not taken with
 `--gc-sections`, `--dedup-unwind`, `--merge-strings`, stripping or an
 incremental link. Global symbol order is the link's id order, not GNU
 ld's hash order.
+
+An unwinder has to find the same functions after `-r` and a final link as after
+a final link of the inputs ([#6598](https://github.com/buster14a/buster/issues/6598)).
+Four zero bytes in `.eh_frame` are its terminator, where every reader stops, and
+an input's records often end 4 bytes short of the next one's 8-byte alignment.
+So `-r` makes that padding part of the record before it, by its length, where it
+reads as `DW_CFA_nop`s; GNU ld does the same. An input that doesn't end with a
+record, as `crtend.o`, whose `.eh_frame` is a terminator, ends its output
+section: the next input's frames start another `.eh_frame`, so that a terminator
+ends only the records it ended in its own object. An empty `.eh_frame` starts
+another one too, with the frames after it, whose place its symbol names
+(`crtbeginT.o`'s `__EH_FRAME_BEGIN__`): no padding can then come between them,
+whatever those frames' alignment is. Otherwise all frames keep the inputs' order
+in one section, of the first one's type, whether theirs is GNU as's `PROGBITS` or
+clang's and ours, `X86_64_UNWIND`. `ld.lld -r` 23 leaves padding as a terminator,
+and the records after it in that input stay lost, as they are without `-r`.
 
 The conversion's part is a plan and two passes. The plan, on the calling thread
 or lane 0, places each section in its output section, lists the parts by kind
@@ -790,6 +833,17 @@ and a `-l` name no directory has. Its section GC case collects a link
 after the merge: a
 retained section whose bounds only dead code refers to must keep its bytes,
 and a hook in a merged code section its FDE, while the dead code goes.
+
+`tests/linker/relink_frames.c` walks the stack through three functions whose
+objects went through `-r`, in seventeen ways for one input's frames to end where the
+next one's don't start: padding of 3 to 12 bytes, empty sections with a symbol,
+terminators in each place, both section types, a script that gives another
+section the frames' name, a discarded COMDAT function, groups whose members share
+a name, and an `-r` of an `-r`. On 1, 2, 3 and 8 lanes the merged objects and the programs
+must be the same bytes; the merged object's records, each function's entry in
+`.eh_frame_hdr` and its instructions are read back; and with `--cross-check` GNU
+ld and lld link the merged objects too, and those programs must find the same
+functions. C++ exceptions cross such an object as well.
 
 `test-foreign-corpus` is the differential test against lld and mold: [the
 foreign-corpus guide](commands/foreign-corpus.md#foreign-corpus-test) has its rules. Each program of the corpus, compiled by

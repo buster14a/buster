@@ -112,6 +112,7 @@ double nested(int c, int e, S s, U u, double d, float f);
 double waiting(int c, long a, long b, double d, S s, U u);
 long waiting_whole(int c, long a, long b, double d, S s);
 double loop(int n, S s, double d);
+int void_arms(int c, long double x, S w, long double* y);
 
 int main(void)
 {
@@ -158,6 +159,9 @@ int main(void)
         printf("nested %a %a\n", nested(c, 0, s, u, 1.25, 7.5f), nested(c, 1, s, u, 1.25, 7.5f));
         printf("waiting %a %ld\n", waiting(c, 12, 34, 6.5, 77, 88), waiting_whole(c, 12, 34, 6.5, 77));
         printf("loop %a\n", loop(6 + c, s, 0.125));
+        long double y = 0;
+        const int steps = void_arms(c, 1.5L, 3, &y);
+        printf("void %d %Lg\n", steps, y);
     }
     return 0;
 }

@@ -440,6 +440,44 @@ endif()
 target_link_libraries(buster-ld PRIVATE ${buster_fuzz_libraries} -Wl,--push-state,--as-needed -lm -Wl,--pop-state -ldl)
 buster_compile_commands(compiler buster-ld)
 
+# Local Wavefront fixtures. Keep these out of all, the published compile database and the
+# Release gate's directory. Ninja follows the unity includes and rebuilds just the edited side.
+if(buster_sanitizer STREQUAL "none" AND NOT buster_fuzz)
+    set(wf_flags_file "${CMAKE_SOURCE_DIR}/src/buster/app/drivers.flags")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${wf_flags_file}")
+    function(wf_edit_driver name source)
+        foreach(phase IN ITEMS compile link)
+            file(STRINGS "${wf_flags_file}" line REGEX "^buster-${name} ${phase} ")
+            list(LENGTH line count)
+            if(NOT count EQUAL 1)
+                message(FATAL_ERROR "Expected one buster-${name} ${phase} line in ${wf_flags_file}")
+            endif()
+            string(REGEX REPLACE "^buster-${name} ${phase} " "" line "${line}")
+            # The files that a line names are below the root, and this build runs elsewhere.
+            string(REPLACE "src/buster/app/" "${CMAKE_SOURCE_DIR}/src/buster/app/" line "${line}")
+            separate_arguments(${phase} UNIX_COMMAND "${line}")
+        endforeach()
+        # Preserve repeated -mllvm options and override the optimization level last.
+        buster_shell_group(options ${compile} -O0)
+        add_executable(wf-edit-${name} EXCLUDE_FROM_ALL "${source}")
+        set_target_properties(wf-edit-${name} PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+        target_include_directories(wf-edit-${name} PRIVATE "${CMAKE_SOURCE_DIR}/src")
+        target_compile_options(wf-edit-${name} PRIVATE ${buster_host_flags} "${options}" ${buster_defines})
+        target_link_libraries(wf-edit-${name} PRIVATE ${link})
+    endfunction()
+    wf_edit_driver(cc src/buster/app/cc.c)
+    wf_edit_driver(opt src/buster/app/opt.c)
+    wf_edit_driver(wf src/tests/compiler/driver.c)
+    wf_edit_driver(cxx src/buster/app/cxx.c)
+    add_executable(wf-edit-gates EXCLUDE_FROM_ALL src/tests/compiler/gates.c)
+    set_target_properties(wf-edit-gates PROPERTIES EXPORT_COMPILE_COMMANDS OFF)
+    target_compile_options(wf-edit-gates PRIVATE -O0 -Wall -Wextra -Werror)
+    add_custom_target(wf-edit
+        COMMAND wf-edit-gates --fixture cond "$<TARGET_FILE:wf-edit-cc>" "${CMAKE_C_COMPILER}"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        VERBATIM)
+endif()
+
 add_executable(buster-ldc EXCLUDE_FROM_ALL src/buster/app/ldc.c)
 target_include_directories(buster-ldc PRIVATE "${CMAKE_SOURCE_DIR}/src")
 set_target_properties(buster-ldc PROPERTIES

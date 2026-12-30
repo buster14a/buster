@@ -68,7 +68,7 @@
 // Each tool's work is a function of its input texts that writes its report into a ProfileReport (profile_hot_loops,
 // profile_label_spills, profile_spill_report, profile_branch_misses, profile_start_order, profile_start_trace, and
 // time-runs' profile_time_compare), which
-// tests/tools/dev/profile.c checks, and ab's order is profile_ab_tree. main.c includes this file after lane.c, for its arenas, and
+// tests/tools/dev/profile.c checks, and ab's order is profile_ab_tree. main.c includes this file after the base, for its arenas, and
 // tests/tools/dev/profile.c after it.
 //
 // Layout, in this order: the report (ProfileReport, profile_print), reading text (profile_line and the others), the

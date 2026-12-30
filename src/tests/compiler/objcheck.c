@@ -4,7 +4,7 @@
 // no table and no code with the compiler. llvm-objdump decodes the instructions, through tests/compiler/opt/objsem.c
 // (#5525).
 //
-//   wf_objcheck [--record F] [--producer P] [--mode M] [--jobs N] [--expect F] [--objdump P] FILE.o ... [@LIST]
+//   wf_objcheck [--record F] [--producer P] [--mode M] [--jobs N] [--expect F] [--objdump P] [--allow-epilogue-below-rsp] FILE.o ... [@LIST]
 //                                        --expect: what doesn't pass must be F's lines for the mode M, no more and no less
 //   wf_objcheck --faults FILE.o ...      seeds each rule's faults in the objects' bytes; every one must be rejected by
 //                                        its rule (tests/compiler/objcheck_faults.c)
@@ -19,8 +19,8 @@
 //   - the flow: oc_flow follows every path from a function's entry with what each general register and each saved stack
 //     slot holds, as a distance from the stack pointer at entry (OcVal). From that come balance at joins and returns,
 //     alignment at calls, frame bounds, the return address and the callee-saved registers;
-//   - unwinding: one .eh_frame entry for each function, whose rows say at each call where the flow found the caller's
-//     frame and registers.
+//   - unwinding: one .eh_frame entry for each function, whose rows prove at every reachable instruction (with no fallback)
+//     where the caller's frame, return address and callee-saved registers live, never reading a saved slot below rsp.
 //
 // It can't see a wrong value, or a wrong register that is well formed. It assumes that a store through a pointer it
 // doesn't know stays in its object, and that an indexed one does. A function whose flow it can't follow is a fallback,
@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <time.h>
 
-#define BUSTER_OC_RULES_VERSION "1"
+#define BUSTER_OC_RULES_VERSION "2"
 #define BUSTER_OC_BATCH BUSTER_OBJ_BATCH
 #define BUSTER_OC_MAX_JOBS 64u
 #define BUSTER_OC_SLOTS 32u
@@ -113,6 +113,7 @@ struct Oc
     enum OcRule rule;
     bool out_of_memory;
     bool undecoded; // its image is to be decoded
+    bool allow_epilogue_below_rsp; // only for clang -O0, which omits .cfi_restore on ret
     WfRecord record;
 };
 
@@ -997,6 +998,7 @@ struct OcOptions
     const char* record;
     uint32_t jobs;
     bool faults;
+    bool allow_epilogue_below_rsp;
     const char* expect;
     const char* mode;
     WfCorpusVec paths; // char*
@@ -1062,6 +1064,7 @@ static void oc_work(const OcOptions* opt, uint32_t job, WfRecord* records)
             uint8_t* const file = wf_corpus_read_file(paths[first + i], &bytes);
             cs[i] = &objects[i];
             oc_begin(cs[i], file, bytes);
+            cs[i]->allow_epilogue_below_rsp = opt->allow_epilogue_below_rsp;
         }
         oc_decode(cs, n, opt->objdump);
         for (uint32_t i = 0u; i < n; i += 1u)
@@ -1267,6 +1270,10 @@ int main(int argc, char** argv)
         {
             opt.faults = true;
         }
+        else if (strcmp(argv[i], "--allow-epilogue-below-rsp") == 0)
+        {
+            opt.allow_epilogue_below_rsp = true;
+        }
         else if (strcmp(argv[i], "--expect") == 0 && more)
         {
             opt.expect = argv[++i];
@@ -1306,7 +1313,7 @@ int main(int argc, char** argv)
     int result;
     if (usage || opt.paths.count == 0u || opt.paths.failed || opt.lists.failed)
     {
-        fprintf(stderr, "usage: wf_objcheck [--record F] [--producer PATH] [--mode MODE] [--jobs N] [--expect F] [--objdump PATH] FILE.o ... [@LIST]\n"
+        fprintf(stderr, "usage: wf_objcheck [--record F] [--producer PATH] [--mode MODE] [--jobs N] [--expect F] [--objdump PATH] [--allow-epilogue-below-rsp] FILE.o ... [@LIST]\n"
                         "       wf_objcheck --faults [--objdump PATH] FILE.o ...\n");
         result = 2;
     }

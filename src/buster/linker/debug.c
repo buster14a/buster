@@ -18,7 +18,9 @@
 //   - one to a section that COMDAT selection discarded, or to a symbol the link has none of, gets lld's tombstone
 //     (executable_debug_tombstone: all ones in .debug_names, 1 in .debug_ranges and .debug_loc, 0 elsewhere); one
 //     without a symbol is its addend.
-// A debug section of a discarded group goes with its group, and an excluded one (SHF_EXCLUDE) is left out, as GNU ld and
+// A debug section of a discarded group goes with its group (a debug reference into it is redirected to the matching
+// member of the kept group if that has the same name and uncompressed size, as GNU ld does for -g3's .debug_macro
+// groups, #6447; otherwise it gets the tombstone), and an excluded one (SHF_EXCLUDE) is left out, as GNU ld and
 // lld leave it out of a final link: a reference into either gets the tombstone. An empty one keeps its place, which a
 // reference into it takes, and is no part. Each output section has its contributions' largest alignment, which the
 // writer gives it in the file and as its sh_addralign (ExecutableDebugSections.alignments). A compressed one
@@ -279,7 +281,8 @@ static inline uint64_t foreign_debug_resolve_one(const ForeignObject* input, con
     const Elf64_Sym symbol = import_symbol(&input->symbols, index);
     uint32_t section = SHN_UNDEF;
     const bool indexed = import_symbol_section(&input->symbols, index, &symbol, &section);
-    const bool in_bounds = indexed && section >= sec_begin && section < sec_end;
+    const bool real_section = indexed && (section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+    const bool in_bounds = real_section && section >= sec_begin && section < sec_end;
     const uint32_t slot = in_bounds ? section - sec_begin : 0;
     const bool sectioned = in_bounds && bases[slot] != UINT64_MAX;
     const bool stringed = sectioned && strings != 0 && strings[slot] != BUSTER_FOREIGN_DEBUG_STRINGS_NONE;
@@ -433,7 +436,8 @@ static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section,
         else
         {
             const bool module_offset = relocation_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF32 || relocation_kind == BUSTER_EXECUTABLE_DEBUG_DTPOFF64;
-            const bool in_bounds = index != 0 && target_section >= sec_begin && target_section < sec_end;
+            const bool real_section = index != 0 && (target_section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+            const bool in_bounds = real_section && target_section >= sec_begin && target_section < sec_end;
             const uint32_t target_slot = in_bounds ? target_section - sec_begin : 0;
             const bool sectioned = in_bounds && section->bases[target_slot] != UINT64_MAX;
             // A place in a section of merged strings is in the section or at its end, where a place in another debug
@@ -1161,6 +1165,151 @@ static uint32_t foreign_debug_reloc_slices(uint64_t entries, bool for_lanes, boo
 // The plan of the selected objects' debug sections (ForeignDebugPlan), in the order of `order` (input order), from
 // `arena`: the sizing pass, then the parts, the sections of strings to merge (with `merge`; without it they are parts
 // as the others), the streams and the relocation sections. Returns the first failure.
+// Global group id of the winning COMDAT group for `(hash, signature, length)` from resolution's tables, or UINT32_MAX.
+static uint32_t foreign_debug_kept_group(const Foreign* foreign, uint64_t hash, const uint8_t* signature, uint32_t length)
+{
+    uint32_t result = UINT32_MAX;
+    if (foreign->tables != 0)
+    {
+        const uint32_t partition = foreign->partition_bits == 0 ? 0 : (uint32_t)(hash >> (64 - foreign->partition_bits));
+        const ForeignTable* table = &foreign->tables[partition];
+        if (table->group_slots != 0)
+        {
+            uint32_t slot = (uint32_t)hash & table->group_slot_mask;
+            bool searching = true;
+            while (searching && table->group_slots[slot] != 0)
+            {
+                const uint32_t e = table->group_slots[slot] - 1;
+                const ForeignGroupEntry* entry = &table->groups[e];
+                if (entry->hash == hash && entry->length == length && import_same_bytes(entry->signature, signature, length))
+                {
+                    result = entry->group;
+                    searching = false;
+                }
+                else
+                {
+                    slot = (slot + 1) & table->group_slot_mask;
+                }
+            }
+        }
+    }
+    return result;
+}
+
+// Redirects discarded COMDAT group debug-section slots in `plan->bases` to the matching member of the kept group
+// when that member has the same section name and uncompressed size, matching GNU ld for -g3's .debug_macro (#6447).
+static void foreign_debug_redirect_groups(ForeignDebugPlan* plan, const Foreign* foreign)
+{
+    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    {
+        const ForeignObject* input = &foreign->objects[id];
+        if (plan->bases[id] == 0 || input->discarded == 0 || input->group_count == 0)
+        {
+            continue;
+        }
+        const uint32_t sec_begin = foreign_debug_section_begin(input);
+        const uint32_t sec_end = foreign_debug_section_end(input);
+        const ForeignRound* round = foreign_group_round(foreign, input->group_begin);
+        const uint32_t first_at = input->group_begin - round->first_group;
+        for (uint32_t g = 0; g < input->group_count; g += 1)
+        {
+            const uint32_t at = first_at + g;
+            if (round->groups.kept[at] != 0)
+            {
+                continue;
+            }
+            const ImportGroup* group = &input->group_list[g];
+            bool has_debug_member = false;
+            for (uint32_t k = 0; !has_debug_member && k < group->count; k += 1)
+            {
+                const uint32_t sec = input->group_sections[group->first + k];
+                has_debug_member = sec >= sec_begin && sec < sec_end && plan->bases[id][sec - sec_begin] == UINT64_MAX;
+            }
+            if (!has_debug_member)
+            {
+                continue;
+            }
+            const uint64_t hash = round->groups.hash[at] ^ BUSTER_FOREIGN_GROUP_SALT;
+            const uint32_t win_global = foreign_debug_kept_group(foreign, hash, round->groups.signature[at], round->groups.length[at]);
+            if (win_global == UINT32_MAX)
+            {
+                continue;
+            }
+            const ForeignRound* win_round = foreign_group_round(foreign, win_global);
+            const uint32_t win_id = win_round->groups.object[win_global - win_round->first_group];
+            const ForeignObject* win_input = &foreign->objects[win_id];
+            if (plan->bases[win_id] == 0 || win_global < win_input->group_begin || win_global - win_input->group_begin >= win_input->group_count)
+            {
+                continue;
+            }
+            const ImportGroup* win_group = &win_input->group_list[win_global - win_input->group_begin];
+            const uint32_t win_begin = foreign_debug_section_begin(win_input);
+            const uint32_t win_end = foreign_debug_section_end(win_input);
+            for (uint32_t k = 0; k < group->count; k += 1)
+            {
+                const uint32_t sec = input->group_sections[group->first + k];
+                if (sec < sec_begin || sec >= sec_end || plan->bases[id][sec - sec_begin] != UINT64_MAX)
+                {
+                    continue;
+                }
+                const Elf64_Shdr header = import_section_header(&input->elf, sec);
+                if ((header.sh_flags & (SHF_ALLOC | SHF_EXCLUDE)) != 0 || header.sh_type != SHT_PROGBITS ||
+                    foreign_debug_kind(&input->elf, &header) >= BUSTER_EXECUTABLE_DEBUG_KINDS)
+                {
+                    continue;
+                }
+                uint64_t size = 0;
+                uint64_t align = 0;
+                String8 stream = { 0 };
+                String8 name = { 0 };
+                if (foreign_debug_extent(input, &header, &size, &align, &stream) != IMPORT_ERROR_NONE ||
+                    !import_section_name(&input->elf, &header, &name))
+                {
+                    continue;
+                }
+                uint32_t ordinal = 0;
+                for (uint32_t p = 0; p < k; p += 1)
+                {
+                    const Elf64_Shdr prev_header = import_section_header(&input->elf, input->group_sections[group->first + p]);
+                    String8 prev_name = { 0 };
+                    if (import_section_name(&input->elf, &prev_header, &prev_name) && prev_name.length == name.length &&
+                        import_same_bytes((const uint8_t*)prev_name.pointer, (const uint8_t*)name.pointer, name.length))
+                    {
+                        ordinal += 1;
+                    }
+                }
+                uint32_t seen = 0;
+                for (uint32_t m = 0; m < win_group->count; m += 1)
+                {
+                    const uint32_t win_sec = win_input->group_sections[win_group->first + m];
+                    const Elf64_Shdr win_header = import_section_header(&win_input->elf, win_sec);
+                    String8 win_name = { 0 };
+                    if (!import_section_name(&win_input->elf, &win_header, &win_name) || win_name.length != name.length ||
+                        !import_same_bytes((const uint8_t*)win_name.pointer, (const uint8_t*)name.pointer, name.length))
+                    {
+                        continue;
+                    }
+                    if (seen == ordinal)
+                    {
+                        uint64_t win_size = 0;
+                        uint64_t win_align = 0;
+                        String8 win_stream = { 0 };
+                        if (win_sec >= win_begin && win_sec < win_end && plan->bases[win_id][win_sec - win_begin] != UINT64_MAX &&
+                            foreign_debug_extent(win_input, &win_header, &win_size, &win_align, &win_stream) == IMPORT_ERROR_NONE &&
+                            win_size == size)
+                        {
+                            plan->bases[id][sec - sec_begin] = plan->bases[win_id][win_sec - win_begin];
+                            plan->string_maps[id][sec - sec_begin] = plan->string_maps[win_id][win_sec - win_begin];
+                        }
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+        }
+    }
+}
+
 static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool for_lanes, bool merge, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
@@ -1452,9 +1601,20 @@ static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const Foreig
                 }
             }
         }
-        if (!for_lanes && plan->meanings[id] != 0 && result.error == FOREIGN_LINK_ERROR_NONE)
+    }
+    if (result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        foreign_debug_redirect_groups(plan, foreign);
+    }
+    if (!for_lanes && result.error == FOREIGN_LINK_ERROR_NONE)
+    {
+        for (uint32_t at = 0; at < foreign->object_count; at += 1)
         {
-            foreign_debug_resolve(input, &output->objects[id], plan->bases[id], merge ? plan->string_maps[id] : 0, plan->meanings[id]);
+            const uint32_t id = order[at];
+            if (plan->meanings[id] != 0)
+            {
+                foreign_debug_resolve(&foreign->objects[id], &output->objects[id], plan->bases[id], merge ? plan->string_maps[id] : 0, plan->meanings[id]);
+            }
         }
     }
     // Each kind's pool: its sections, and its block's place after the kind's other contributions, which are within
