@@ -28,9 +28,13 @@ static int wf_cc_main(int argc, char** argv);
 
 // The kernel's stack pointer at entry (argc, then argv, envp and the auxiliary vector), and the compile's while glibc
 // starts.
+#ifndef BUSTER_WF_USE_STATIC_FRONT // a driver with a front defines it before that
 __attribute__((used)) static uintptr_t* wf_cc_entry_sp;
+#endif
 __attribute__((used)) static uintptr_t wf_cc_resume_sp;
 
+// __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), the last of them on the stack. glibc finds the
+// environment and the auxiliary vector behind argv.
 __attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
 {
     __asm__("pushq %rbx\n"
@@ -40,9 +44,19 @@ __attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
             "pushq %r14\n"
             "pushq %r15\n"
             "movq %rsp, wf_cc_resume_sp(%rip)\n"
-            "movq wf_cc_entry_sp(%rip), %rsp\n"
-            "xorl %edx, %edx\n"
-            "jmp _start\n");
+            "movq wf_cc_entry_sp(%rip), %rax\n"
+            "leaq main(%rip), %rdi\n"
+            "movl (%rax), %esi\n"
+            "leaq 8(%rax), %rdx\n"
+            "xorl %ecx, %ecx\n"
+            "xorl %r8d, %r8d\n"
+            "xorl %r9d, %r9d\n"
+            "xorl %ebp, %ebp\n"
+            "andq $-16, %rsp\n"
+            "pushq %rax\n"
+            "pushq %rax\n"
+            "call __libc_start_main\n"
+            "hlt\n");
 }
 
 __attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
@@ -56,6 +70,20 @@ __attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
             "popq %rbx\n"
             "ret\n");
 }
+
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+// Runs a function on another stack, which starts below TOP, and returns what it returns.
+__attribute__((naked, noinline)) static int wf_cc_call_on(const void* argument, int (*function)(const void*), void* top)
+{
+    __asm__("pushq %rbx\n"
+            "movq %rsp, %rbx\n"
+            "movq %rdx, %rsp\n"
+            "callq *%rsi\n"
+            "movq %rbx, %rsp\n"
+            "popq %rbx\n"
+            "ret\n");
+}
+#endif
 
 // Returns once main has come back here with glibc initialised.
 BUSTER_WF_COLD static void wf_cc_start_glibc(void)
@@ -174,13 +202,11 @@ BUSTER_HOST_BASELINE __attribute__((used)) static uintptr_t* wf_cc_start_c(uintp
     return entry_sp;
 }
 
-// glibc's start-up, entered later at the kernel's stack pointer, runs in the 256 KiB this leaves above the compile.
 __attribute__((naked, noreturn, used)) void wf_cc_start(void);
 void wf_cc_start(void)
 {
     __asm__("xorl %ebp, %ebp\n"
             "movq %rsp, %rdi\n"
-            "subq $262144, %rsp\n"
             "andq $-64, %rsp\n"
             "call wf_cc_start_c\n"
             "movq %rax, %rdi\n"
