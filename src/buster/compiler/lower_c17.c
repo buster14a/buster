@@ -5796,9 +5796,31 @@ static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 // expression's type.
 #define BUSTER_WF_GENERIC_COMPARED 128u
 
+// The tokens [p, end) are read ahead of what stands in front of them, whose tags and enumerators are in scope there (C17 6.2.1p7):
+// `{ sizeof(enum { K = 3 }), [K] = 1 }`, whose elements are counted first. Declares those from token *FROM on, which goes on to p. The caller
+// takes them back (wf_names_take_back), and whoever reads the text in its order declares them then. At file scope nothing is taken back, so
+// they are declared early only for a name that nothing has declared yet.
+BUSTER_WF_COLD
+static void wf_declare_ahead_cold(WfEngine* eng, uint32_t* from, uint32_t p, uint32_t end)
+{
+    bool needed = eng->local_scope_depth != 0u;
+    for (uint32_t t = p; t < end && !needed; t += 1u)
+    {
+        const uint32_t id = eng->tile->data[t];
+        needed = eng->tile->kind[t] == WF_TOK_IDENT && eng->binds[id] == 0u && eng->tag_struct_id[id] == 0u;
+    }
+    if (needed)
+    {
+        wf_declare_operand(eng, *from, p);
+        *from = p;
+    }
+}
+
 // The association of `_Generic` that the converted controlling type picks from [q, end): the one whose type is compatible with
 // it, else `default`, else the first, which only BUSTER_WF_GENERIC_FIRST tells from a valid selection. An association names a
 // complete object type that isn't variably modified, and no two name compatible ones (C17 6.5.1.1p2).
+// This reads the types only. One can have a name that an association in front of it declares, as in
+// `_Generic(x, char: sizeof(enum { K = 3 }), int (*)[K]: 2)`. The caller declares them all in order, with the one that is picked.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType control, uint32_t* out_s, uint32_t* out_e)
 {
@@ -5809,6 +5831,8 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
     WfType named[BUSTER_WF_GENERIC_COMPARED];
     uint32_t named_count = 0u;
     const uint32_t start = q;
+    const WfNames names = wf_names_now(eng);
+    uint32_t declared = q;
     wf_check_half_float(eng, control.word);
     while (q < end)
     {
@@ -5832,6 +5856,10 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
         {
             uint32_t tp = ts;
             WfType association;
+            if (te > ts + 1u)
+            {
+                wf_declare_ahead_cold(eng, &declared, ts, te);
+            }
             if (wf_read_type_name_cold(eng, &tp, te, wf_walk_type(), &association))
             {
                 wf_expect(eng, tp == te, tp);
@@ -5864,6 +5892,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
             first_e = ee;
         }
     }
+    wf_names_take_back(eng, names);
     // Nothing reads the associations that aren't chosen.
     wf_check_strs_cold(eng, start, end);
     const uint32_t pick_s = match_e > match_s ? match_s : (def_e > def_s ? def_s : first_s);

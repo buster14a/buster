@@ -3401,7 +3401,11 @@ struct WfInitWalk
     uint32_t most; // the elements of an array that its values have reached, up to its last designator and at its end: those can have no bytes
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
-    uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
+    union
+    {
+        uint32_t relocs;   // data_reloc_from for a static object's value, while a compound literal in it is initialized
+        uint32_t declared; // of a count: the first token whose tags and enumerators it hasn't declared (wf_declare_ahead_cold)
+    };
     uint8_t use; // WfInitUse
     bool fresh; // nothing has been read: the next value is the object's own
     bool open; // the object is a static array without a size, whose bytes are cleared when a value first reaches them

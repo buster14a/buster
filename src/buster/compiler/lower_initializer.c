@@ -208,7 +208,7 @@ static bool wf_init_open_member_cold(WfEngine* eng, const WfInitWalk* w, uint32_
 // range its last element, with the others in its rep. A union that changes its member is taken back. Brace elision opens each member that
 // a later designator selects inside, so that the values after this one go on there (C17 6.7.9p17).
 BUSTER_WF_COLD
-static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
+static void wf_init_designators_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io, uint32_t limit, WfInitItem* item)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
@@ -254,6 +254,10 @@ static void wf_init_designators_cold(WfEngine* eng, const WfInitWalk* w, uint32_
         }
         else
         {
+            if (w->use == WF_INIT_COUNT)
+            {
+                wf_declare_ahead_cold(eng, &w->declared, p, wf_group_end(kinds, p, limit));
+            }
             const int64_t first = wf_const_count_cold(eng, p + 1u, limit, WF_CONTEXT_DESIGNATOR, &p);
             int64_t last = first;
             if (p + 2u < limit && kinds[p] == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_DOT && kinds[p + 2u] == WF_TOK_DOT)
@@ -1032,10 +1036,12 @@ BUSTER_WF_PRESERVE_COLD
 static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t lbrace_pos, uint32_t limit)
 {
     uint32_t result = 0u;
+    const WfNames names = wf_names_now(eng);
     if (!wf_braced_str_elems_cold(eng, elem_ty, lbrace_pos, limit, &result))
     {
         WfInitWalk w = wf_init_begin_cold(eng, WF_INIT_COUNT, 0, elem_ty);
         uint32_t p = lbrace_pos + 1u;
+        w.declared = p;
         w.fresh = false;
         if (!eng->failed)
         {
@@ -1053,6 +1059,7 @@ static uint32_t wf_count_unsized_elems_cold(WfEngine* eng, uint32_t elem_ty, uin
         wf_init_end(eng, &w);
         result = w.most;
     }
+    wf_names_take_back(eng, names);
     return result;
 }
 

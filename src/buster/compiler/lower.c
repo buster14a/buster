@@ -3818,6 +3818,7 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
     uint32_t outer_end = p;
     bool outer = true;
     bool keep_going = true;
+    const WfNames names = wf_names_now(eng);
 
     while (keep_going && cur_s < cur_e && !eng->failed)
     {
@@ -3903,6 +3904,12 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
         {
             keep_going = false;
         }
+    }
+    // What is around the literal declares its names in the text's order, once it is known that nothing else reads it.
+    wf_names_take_back(eng, names);
+    if (res.ok)
+    {
+        wf_declare_operand(eng, p, res.end);
     }
     *out = res;
     return res.ok;
@@ -4685,6 +4692,32 @@ static inline void wf_declare_step(WfEngine* eng, uint32_t p, uint32_t end)
     if (BUSTER_UNLIKELY(end - p >= 7u))
     {
         wf_declare_step_cold(eng, p, end);
+    }
+}
+
+// Forgets that again behind the body, where the step is read and declares it in its order: `i += K, n += sizeof(enum { K })` has the outer K
+// in front. Its entries of the logs are those with a token of the step, and the body's have been taken back.
+BUSTER_WF_PRESERVE_RARE
+static void wf_forget_step_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    uint32_t mark = eng->undo_count;
+    uint32_t tag_mark = eng->tag_undo_count;
+    while (mark > eng->undo_base && ((eng->undo_at[mark - 1u] - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR) - p < end - p)
+    {
+        mark -= 1u;
+    }
+    while (tag_mark > 0u && eng->tag_undo[tag_mark - 1u].at - 1u - p < end - p)
+    {
+        tag_mark -= 1u;
+    }
+    wf_forget_names_cold(eng, mark, tag_mark);
+}
+
+static inline void wf_forget_step(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    if (BUSTER_UNLIKELY(end - p >= 7u))
+    {
+        wf_forget_step_cold(eng, p, end);
     }
 }
 
@@ -28105,6 +28138,7 @@ static uint64_t wf_close_single_stmt_ctrl_cold(WfEngine* eng, uint32_t p, uint32
             const uint32_t step_start = wf_ctrl_step_start(&fr);
             if (step_start < fr.step_end)
             {
+                wf_forget_step(eng, step_start, fr.step_end);
                 wf_lower_expr_unused(eng, step_start, fr.step_end);
             }
             if (fr.undo_mark < eng->undo_count)
@@ -28246,6 +28280,7 @@ static uint64_t wf_close_brace_slow_cold(WfEngine* eng, uint32_t p, uint32_t bod
             {
                 const uint32_t ss = wf_ctrl_step_start(&fr);
                 const uint32_t se = fr.step_end;
+                wf_forget_step(eng, ss, se);
                 if (se == ss + 3u && kinds[ss] == WF_TOK_IDENT && kinds[ss + 2u] == WF_TOK_INT &&
                     (kinds[ss + 1u] == WF_TOK_ADD_ASSIGN || kinds[ss + 1u] == WF_TOK_SUB_ASSIGN))
                 {
@@ -29158,6 +29193,7 @@ static uint64_t wf_close_brace_for_warm(WfEngine* eng, uint32_t p, uint32_t body
         const uint32_t step_start = wf_ctrl_step_start(&fr);
         if (step_start < fr.step_end)
         {
+            wf_forget_step(eng, step_start, fr.step_end);
             wf_lower_expr_unused(eng, step_start, fr.step_end);
         }
         if (fr.undo_mark < eng->undo_count)

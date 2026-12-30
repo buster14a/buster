@@ -4217,6 +4217,7 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
         {
             wf_b1_switch_bb(fc, sc.bb_step);
             uint32_t sp = sc.step_start;
+            wf_forget_step(eng, sp, sc.step_end);
             const WfB1Val v = wf_sink_eval_expr_val(sink, sp, 0x40u, &sp);
             wf_sink_discard(sink, v, sc.step_start, sp);
             wf_expect(eng, sp == sc.step_end, sp);

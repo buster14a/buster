@@ -92,6 +92,49 @@ static int uo_order(long *out, int n)
     return n;
 }
 
+// Readers that look ahead: the elements of a list are counted, the types of all associations are compared, a string in a `_Generic` gives an
+// array its size, and the step of a `for` is read behind the body. Each of them meets a use behind the declaration that it has skipped, and
+// one in front of it, which has the file's UO_COUNT.
+static int uo_ahead(long *out, int n)
+{
+    {
+        int list[] = { sizeof(enum { UO_COUNT = 3 }), [UO_COUNT] = 5 };
+        PUT(sizeof list * 100 + list[UO_COUNT]);
+    }
+    {
+        int list[] = { [UO_COUNT] = sizeof(enum { UO_COUNT = 3 }), 7 };
+        PUT(sizeof list * 100 + UO_COUNT);
+    }
+    {
+        PUT(sizeof((short[]){ 1, sizeof(struct uo_tag { char bytes[4]; }), [sizeof(struct uo_tag)] = 5 }) * 100 + sizeof(struct uo_tag));
+    }
+    {
+        const int value = _Generic((int (*)[3])0, char: sizeof(enum { UO_COUNT = 3 }), int (*)[UO_COUNT]: 11, default: 12);
+        PUT(value * 100 + UO_COUNT);
+    }
+    {
+        const int value = _Generic((int (*)[UO_COUNT])0, int (*)[UO_COUNT]: UO_COUNT, char (*)[sizeof(enum { UO_COUNT = 3 })]: 1, int (*)[UO_COUNT]: 2);
+        PUT(value * 100 + UO_COUNT);
+    }
+    {
+        char text[] = _Generic(1, int: "four", default: sizeof(enum { UO_COUNT = 3 }));
+        PUT(sizeof text * 1000 + text[3] * 10 + UO_COUNT);
+    }
+    {
+        static const char text[] = __builtin_choose_expr(0, sizeof(struct uo_tag { char bytes[6]; }), (_Generic(1, char: 1, int: "seventh")));
+        PUT(sizeof text * 1000 + text[6] * 10 + sizeof(struct uo_tag));
+    }
+    {
+        long sum = 0;
+        for (int i = 0; i < 20; i += UO_COUNT, sum += sizeof(enum { UO_COUNT = 3 }))
+        {
+            sum = sum * 10 + UO_COUNT;
+        }
+        PUT(sum * 100 + UO_COUNT);
+    }
+    return n;
+}
+
 // The list of a definition, whose names are the body's: a tag in the operand of a parameter's type, and an enumerator in a size.
 static int uo_list(int *a, unsigned long b);
 static int uo_list(int a[sizeof((int[]){ sizeof(enum { UO_LIST = 2 }) })], __typeof__(sizeof(struct uo_own { char bytes[15]; })) b)
@@ -103,6 +146,9 @@ static int uo_list(int a[sizeof((int[]){ sizeof(enum { UO_LIST = 2 }) })], __typ
 static const unsigned long uo_size = sizeof(((int[]){ 1, sizeof(struct uo_file { char bytes[13]; }) + sizeof(enum { UO_FILE = 14 }) })[1]);
 static const unsigned long uo_file_size = sizeof(struct uo_file) * 100 + UO_FILE;
 
+static const int uo_file_list[] = { sizeof(enum { UO_FILE_COUNT = 16 }), [UO_FILE_COUNT] = 1 };
+static const char uo_file_text[] = _Generic((int (*)[17])0, char: sizeof(enum { UO_FILE_SIZE = 17 }), int (*)[UO_FILE_SIZE]: "seventeen", default: "x");
+
 int unread_operands_values(long *out);
 
 int unread_operands_values(long *out)
@@ -111,7 +157,9 @@ int unread_operands_values(long *out)
     n = uo_sizes(out, n);
     n = uo_choices(out, n);
     n = uo_order(out, n);
+    n = uo_ahead(out, n);
     PUT(uo_size * 10000 + uo_file_size);
+    PUT(sizeof uo_file_list * 10000 + sizeof uo_file_text * 100 + UO_FILE_SIZE + uo_file_list[UO_FILE_COUNT]);
     int three[3] = { 1, 2, n / 9 };
     PUT(uo_list(three, 4));
     return n;
