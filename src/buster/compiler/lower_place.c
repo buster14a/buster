@@ -835,8 +835,8 @@ static uint32_t wf_place_prefix_end_cold(WfEngine* eng, bool step, uint32_t* fro
         *to_io = step ? *from_io : wf_place_start_cold(eng, end, true, &binary);
         while (!step && wf_place_is_step(kinds[*from_io - 1u]))
         {
-            // `&++x`
-            *from_io = wf_place_is_step(kinds[*from_io - 1u]) && kinds[*from_io - 2u] == WF_TOK_AMP ? *from_io - 2u : *from_io - 1u;
+            // `&++x`, `&(T)++x`
+            *from_io = wf_place_front_cold(eng, *from_io - 1u, &binary);
         }
         for (uint32_t t = *from_io; t < *to_io; t += 1u)
         {

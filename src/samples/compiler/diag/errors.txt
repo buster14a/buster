@@ -2544,6 +2544,9 @@ place_void_element|an assignment to an expression of type 'void'||void f(void* v
 address_of_comma_with_address|the operand of '&' is no lvalue and no function||int ga[9]; int gx; int* f(int i) { return &(gx, *&ga[i]); }
 address_of_comma_with_address_group|the operand of '&' is no lvalue and no function||int ga[9]; int* f(int i) { return &(((1 * i)), *&ga[i]); }
 address_of_comma_with_address_in_groups|the operand of '&' is no lvalue and no function||struct S { int x; }* gp; int* f(int i) { return &((i, (*(&gp->x)))); }
+address_of_cast_of_step|the operand of '&' is no lvalue and no function||void f(long* p) { *&(long*)++p += 1; }
+address_of_cast_of_step_value|the operand of '&' is no lvalue and no function||long** f(long* p) { return &(long*)--p; }
+address_of_signs_of_step|the operand of '&' is no lvalue and no function||int* f(int x) { return &-(int)++x; }
 address_of_comma_with_address_right|ok||int ga[9]; int gx; int* f(int i) { return (gx, &ga[i]); }
 address_of_group_with_address_right|ok||int ga[9]; int* f(int i) { return &(*&ga[i]); }
 address_in_groups_right|ok||struct S { int x; }* gp; int* f(int i) { return ((&gp->x)) + ((((&gp->x)) - ((&(gp)->x)))) + i; }
