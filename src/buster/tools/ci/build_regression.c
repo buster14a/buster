@@ -13,7 +13,7 @@
 //
 // It removes every tree under build/cmake (clean --all) and checks that
 //   - each .c file of the base, the linker, their tests and build/compiler's tools is compiled once or belongs to another program that the check names, and
-//     no file includes another's code but the programs' own files in src/buster/unity/;
+//     no file includes another's code but the programs' own files in src/buster/unity/, and none a file of src/samples/;
 //   - driver helpers preserve version thresholds, description failures and publication without redundant copies;
 //   - BUSTER_TOOLCHAIN refuses unknown values, takes PATH's release clang as it is and otherwise a staged toolchain only
 //     once its marker is written, and never downloads in the check;
@@ -506,11 +506,18 @@ static uint32_t ownership_count(Text list, const char* name)
     return count;
 }
 
-// The first line of `text` that includes a .c file, or null.
-static const char* ownership_includes_code(const char* text)
+// What the lines of `text` include that no file but a program's own may: another file's code, or data that the tests read when they run.
+typedef enum OwnershipIncludes
 {
-    const char* found = 0;
-    for (const char* line = text; found == 0 && line != 0 && line[0] != 0;)
+    OWNERSHIP_INCLUDES_NONE,
+    OWNERSHIP_INCLUDES_CODE,
+    OWNERSHIP_INCLUDES_DATA,
+} OwnershipIncludes;
+
+static OwnershipIncludes ownership_includes(const char* text)
+{
+    OwnershipIncludes found = OWNERSHIP_INCLUDES_NONE;
+    for (const char* line = text; found == OWNERSHIP_INCLUDES_NONE && line != 0 && line[0] != 0;)
     {
         const char* const end = strchr(line, '\n');
         const size_t length = end != 0 ? (size_t)(end - line) : strlen(line);
@@ -518,10 +525,14 @@ static const char* ownership_includes_code(const char* text)
         if (at < line + length && *at == '#')
         {
             at += 1 + strspn(at + 1, " \t");
-            const size_t word = strncmp(at, "include", 7) == 0 ? 7 : 0;
+            const size_t word = strncmp(at, "include", 7) == 0 ? 7 : strncmp(at, "embed", 5) == 0 ? 5 : 0;
             const char* const name = at + word + strspn(at + word, " \t");
             const char* const close = word != 0 && (name[0] == '<' || name[0] == '"') ? strchr(name + 1, name[0] == '<' ? '>' : '"') : 0;
-            found = close != 0 && close < line + length && close - name > 3 && strncmp(close - 2, ".c", 2) == 0 ? line : 0;
+            const bool whole = close != 0 && close < line + length && close - name > 3;
+            found = !whole                                                                    ? OWNERSHIP_INCLUDES_NONE
+                    : memmem(name, (size_t)(close - name), "samples/", strlen("samples/")) != 0 ? OWNERSHIP_INCLUDES_DATA
+                    : strncmp(close - 2, ".c", 2) == 0                                        ? OWNERSHIP_INCLUDES_CODE
+                                                                                              : OWNERSHIP_INCLUDES_NONE;
         }
         line = end != 0 ? end + 1 : 0;
     }
@@ -545,7 +556,12 @@ static const char* ownership_fault(const char* file, const char* text, Text sour
                 : own > 1 ? "the build compiles it twice"
                 : own + others > 1 ? "the build compiles it, and it is another program's too" : 0;
     }
-    if (fault == 0 && strncmp(file, "src/buster/unity/", strlen("src/buster/unity/")) != 0 && ownership_includes_code(text) != 0)
+    const OwnershipIncludes includes = ownership_includes(text);
+    if (fault == 0 && includes == OWNERSHIP_INCLUDES_DATA)
+    {
+        fault = "it includes a file of src/samples/, which the tests read when they run";
+    }
+    if (fault == 0 && includes == OWNERSHIP_INCLUDES_CODE && strncmp(file, "src/buster/unity/", strlen("src/buster/unity/")) != 0)
     {
         fault = "it includes another file's code, which only the programs' files in src/buster/unity/ do";
     }
@@ -571,6 +587,9 @@ static void check_ownership_faults(void)
         { "src/tests/linker/one.c", "#include <buster/linker/link.c>\n", "another file's code" },
         { "src/tests/linker/one.c", "int a;\n  #  include\t\"link.c\"\n", "another file's code" },
         { "src/tests/linker/three.h", "#include \"link.c\"", "another file's code" },
+        { "src/tests/linker/one.c", "#include <samples/linker/0001.c>\n", "src/samples/" },
+        { "src/tests/linker/three.h", "static const char text[] = {\n#embed \"../../samples/linker/0001.txt\"\n};\n", "src/samples/" },
+        { "src/tests/linker/one.c", "const char* path = \"src/samples/linker/0001.c\";\n", 0 },
         { "src/buster/unity/program.h", "#include <buster/linker/link.c>\n", 0 },
         { "src/tests/linker/one.c", "#include \"link.c.h\"\n#define LINK \"link.c\"\n", 0 },
     };
