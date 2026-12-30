@@ -346,7 +346,8 @@ Part of [the wavefront guide](wavefront.md).
   - `later_tags.c`: 14 of functions that name or complete a tag which the file declares behind them, and of tags that only a struct's unread
     body had named in front of them.
   - `read_again.c`: 27 of text that is read more than once and declares something: constants, operands, and the statements around them.
-  - `unread_operands.c`: 43 of operands that declare something in a part which nobody evaluates or needs for their type.
+  - `unread_operands.c`: 59 of operands that declare something in a part which nobody evaluates or needs for their type, or that are read more
+    than once.
 - `half_float_fn_type.c` ([#6028](https://github.com/buster14a/buster/issues/6028)): the type of a function that has only a prototype, taken by
   `__typeof__`, `&`, `*`, `?:`, `,`, `_Generic` and the calls through each, in a unit with a typedef of a half float.
 - `prototypes.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): functions that are declared more than once, with a

@@ -970,9 +970,20 @@ only then:
   type where it has been read (`wf_type_vm_param_cold`), so that `__typeof__(*a) *b` behind `int (*a)[n]` has a size. The first one
   stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_cold` still declares what stands
   behind it, for the parameters that follow.
-- **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):
-  `sizeof(struct S) + sizeof(struct S { int a; }) + 1.5` has two different `struct S`. Two readers of constants take turns,
-  and the static initializers of buster-opt are read with other bindings.
+- **Text is read more than once**: for its type, as a constant, and for its code. Two rules make that harmless:
+  - **A reader never sees a name that is declared at its own first token or behind it.** In `K + sizeof(enum { K = 3 })` the first `K`
+    is the outer one, each time. The undo logs know where a name was declared, so whoever begins at a token puts the rows from
+    there on aside (`wf_hide_names`) and binds them again when it is done (`wf_show_names`). Its own declarations go
+    then. If nothing had been read before, no row is aside, and its declarations stay. The question about a type, a constant
+    expression, the code of a range of tokens and the specifiers of a further declarator all begin so. The operands of an
+    `asm`, which are evaluated in an order of their own, are declared at once and need no more than that.
+    `wf_hide_scopes`, for a declaration that is read from inside of a function, and the initializer of a `const` object that a
+    constant needs put their rows aside with the same code (`wf_hide_rows_cold`).
+  - **A body is one type, however often it is read.** `__auto_type s = (struct { int a; }){ 1 };` takes its type from the first
+    reading and its value from the second. The function's bodies are noted by the token of their `{` (`wf_body_known_cold`), and
+    one that is read again starts its members anew under the same number.
+
+  Two readers of constants that take turns, and a trial that failed, take their names back (`wf_names_take_back`).
 - **An operand that isn't evaluated** declares what stands in it (6.2.1p4), also in a part that has no say in its type:
   the list of a compound literal behind `sizeof`, the associations of a `_Generic` that its control doesn't pick, the operand
   that `__builtin_choose_expr` leaves out, those of `__builtin_constant_p` and `__builtin_assume`. Whoever steps over such a
@@ -982,11 +993,9 @@ only then:
   - The count of a list's elements for `{ sizeof(enum { K = 3 }), [K] = 1 }`, and the comparison of a `_Generic`'s types for
     `int (*)[K]` behind such an association (`wf_declare_ahead_cold`).
   - The type of an expression that is evaluated later (`wf_peek_expr_type_cold`), as a cast to a union, `__auto_type` and a structure
-    in a list ask for it. An enum's body that is read again gives the same type, as a structure's does.
+    in a list ask for it. The arguments that choose an overloaded function are asked for alike.
   - The unwrapping of a string literal, which declares all that is around the literal once it has one.
   - The step of a `for`, which is declared in front of the body and forgotten behind it (`wf_forget_step`), where it is read.
-  - **Not** the operands of an `asm` statement, whose types are inferred at once and which are evaluated in some forty places, in orders
-    of their own. A use in front of a declaration that hides the name is refused as unsupported (`wf_asm_hides_name_cold`).
 - **A body or list that is read late** can meet a tag that the file declares behind it, of the same kind or another. That one
   isn't in scope (6.2.1p7), so a mention declares the function's own. `wf_tag_is_later` tells it from one in front, and
   `wf_tag_seen_sid` does so for the four fast readers of `struct S`. A function that is queued or held

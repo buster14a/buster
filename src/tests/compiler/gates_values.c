@@ -3518,9 +3518,6 @@ static const WfVlRow wf_vl_asm_multi_refused[] = {
     { "unsigned f(unsigned a, unsigned b) { unsigned r; __asm__(\"movl %1, %0; subl %%ebx, %0\" : \"=&r\"(r) : \"r\"(a), \"r\"(b) : \"cc\"); return r; }", "movl %1, %0; subl %%ebx, %0", false },
     { "unsigned f(_Atomic unsigned *ap) { unsigned r; __asm__(\"movl %1, %0; addl $1, %0\" : \"=&r\"(r) : \"m\"(*ap) : \"cc\"); return r; }", "movl %1, %0; addl $1, %0", false },
     { "void f(_Atomic unsigned *ap, unsigned a) { __asm__(\"movl %1, %0; addl $1, %0\" : \"=m\"(*ap) : \"r\"(a) : \"cc\"); }", "movl %1, %0; addl $1, %0", false },
-    // A name that is used in front of a declaration which hides it: the operands are evaluated in an order of their own (#6202).
-    { "enum { K = 6 }; long f(void) { long r; __asm__(\"leaq (%1,%2), %0\" : \"=r\"(r) : \"r\"((long)K), \"r\"((long)sizeof(enum { K = 3 }))); return r; }", "leaq (%1,%2), %0", false },
-    { "struct T { int a; }; long f(void) { long r; __asm__(\"\" : \"=r\"(r) : \"0\"(sizeof(struct T) + sizeof(struct T { char c[3]; }))); return r; }", "", false },
 };
 
 // A register that the whole unit gives a variable (#5901), and labels of file-scope objects without `register`.

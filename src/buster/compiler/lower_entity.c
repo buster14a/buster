@@ -169,13 +169,14 @@ static uint32_t wf_body_known_cold(WfEngine* eng, uint32_t p)
 {
     const WfBodies* const bodies = &eng->constants->bodies;
     const __m512i key = _mm512_set1_epi64((int64_t)((uint64_t)wf_type_slice(eng) << 32 | p));
-    uint64_t found = 0u;
-    for (uint32_t i = 0u; i < BUSTER_WF_BODIES; i += 8u)
+    const uint32_t count = eng->cur_fn_name_id == 0u ? 0u : bodies->count < BUSTER_WF_BODIES ? bodies->count : BUSTER_WF_BODIES;
+    uint32_t known = 0u;
+    for (uint32_t i = 0u; i < count && known == 0u; i += 8u)
     {
-        found |= (uint64_t)_mm512_cmpeq_epi64_mask(_mm512_load_si512((const void*)(bodies->keys + i)), key) << i;
+        const uint32_t same = _bzhi_u32(_mm512_cmpeq_epi64_mask(_mm512_load_si512((const void*)(bodies->keys + i)), key), count - i < 8u ? count - i : 8u);
+        known = same != 0u ? bodies->types[i + (uint32_t)__builtin_ctz(same)] : 0u;
     }
-    found = eng->cur_fn_name_id != 0u ? _bzhi_u64(found, bodies->count) : 0u;
-    return found != 0u ? bodies->types[__builtin_ctzll(found)] : 0u;
+    return known;
 }
 
 // Notes that the function has read the body at token P, which is that of TYPE.

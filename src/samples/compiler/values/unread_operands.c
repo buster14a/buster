@@ -202,6 +202,118 @@ struct uo_both
 static const int uo_spaces = _Generic((int (*)[sizeof(int)])0, char: sizeof(struct uo_space { int a; }), int (*)[sizeof(struct uo_space)]: 2, default: 3);
 static const int uo_both_list[] = { sizeof(enum { uo_both = 6 }), [uo_both] = 1 };
 
+enum
+{
+    UO_AGAIN = 0,
+};
+
+__attribute__((overloadable)) static int uo_picked(int x)
+{
+    return x;
+}
+__attribute__((overloadable)) static int uo_picked(double x)
+{
+    return x > 0 ? -1 : -2;
+}
+
+struct uo_grid
+{
+    int m[9][9];
+};
+
+// Text that is read for its type, as a constant and for its code begins with the outer name each time, and the one that it defines stays.
+static int uo_again(long *out, int n, int one)
+{
+    int a[2] = { 0, 1 };
+    int *p = a;
+    int x = 0;
+    {
+        // As a null pointer constant, typed and evaluated.
+        const long type = _Generic((1 ? (void *)(UO_AGAIN + sizeof(enum { UO_AGAIN = 3 }) - 4) : (int *)0), int *: 1, void *: 2, default: 3);
+        PUT(type * 10 + UO_AGAIN);
+    }
+    {
+        const long step = (char *)((one ? p : (void *)(UO_AGAIN + sizeof(enum { UO_AGAIN = 3 }) - 4)) + 1) - (char *)p;
+        PUT(step * 10 + UO_AGAIN);
+    }
+    {
+        const long size = (long)sizeof(*(one ? p : (void *)(long)(0 * (__builtin_add_overflow(one, 5, &x) + x))));
+        PUT(size);
+    }
+    {
+        const long value = uo_picked((int)(UO_AGAIN + sizeof(enum { UO_AGAIN = 3 }))) * 10 + UO_AGAIN;
+        const long size = sizeof(uo_picked(sizeof(enum { UO_PICKED = 5 }) * 0.5));
+        PUT(value * 100 + size * 10 + UO_PICKED);
+    }
+    {
+        int rows[20];
+        __typeof__((int (*)[one + UO_AGAIN + sizeof(enum { UO_AGAIN = 3 })])0) first = (void *)rows, second = (void *)rows;
+        PUT((sizeof *first + sizeof *second) * 10 + UO_AGAIN);
+    }
+    {
+        __auto_type s = (struct uo_pair { int a, b; }){ UO_AGAIN + sizeof(enum { UO_AGAIN = 3 }) - 4, UO_AGAIN };
+        struct uo_pair same = s;
+        PUT(same.a * 10 + same.b);
+    }
+    {
+        const unsigned long size = sizeof(__atomic_fetch_add(&x, (sizeof(enum { UO_ORDER = 3 }), 0), 0));
+        const unsigned long free = sizeof(__atomic_is_lock_free(sizeof(enum { UO_FREE = 4 }), (void *)0));
+        PUT(size * 1000 + free * 100 + UO_ORDER * 10 + UO_FREE);
+    }
+    {
+        const unsigned long size = sizeof(({ int b = sizeof(enum { UO_INSIDE = 3 }); (void)b; (void)sizeof(struct uo_inside { char bytes[7]; }); (char (*)[UO_INSIDE + sizeof(struct uo_inside)])0; })[0]);
+        PUT(size);
+    }
+    {
+        const long offset = __builtin_offsetof(struct uo_grid, m[one + UO_AGAIN][sizeof(enum { UO_AGAIN = 3 })]);
+        PUT(offset * 10 + UO_AGAIN);
+    }
+    {
+        const long offset = __builtin_offsetof(struct uo_grid, m[one + sizeof(enum { UO_ROW = 2 })][UO_ROW * one]);
+        PUT(offset);
+    }
+    {
+        // The operands of an asm statement are typed at once and evaluated in an order of their own.
+        long r;
+        __asm__("" : "=r"(r) : "0"((long)UO_AGAIN + 2), "r"((long)sizeof(enum { UO_AGAIN = 3 })), "r"((long)UO_AGAIN));
+        PUT(r * 10 + UO_AGAIN);
+    }
+    {
+        long r;
+        __asm__("leaq (%1,%2), %0" : "=r"(r) : "r"((long)UO_AGAIN + one), "r"((long)sizeof(enum { UO_AGAIN = 3 }) * 10));
+        PUT(r * 10 + UO_AGAIN);
+    }
+    {
+        // The specifiers are evaluated for each declarator, and a declarator's name isn't in scope in them.
+        int m = 4;
+        {
+            __typeof__(int[m + one]) m, k;
+            PUT((sizeof m + sizeof k) / sizeof(int));
+        }
+    }
+    return n;
+}
+
+// A body that is read again is the same type.
+static int uo_bodies(long *out, int n, int one)
+{
+    __auto_type plain = (struct { int a; }){ 1 };
+    __auto_type other = &(union { int a; char c[8]; }){ 2 };
+    __auto_type inner = ({ struct uo_outer { struct uo_inner { int a; } in[2]; } o = { { { 3 }, { 4 } } }; o.in[one]; });
+    __auto_type nested = (struct { struct { int a; } in; union { int u; char c[4]; }; enum { UO_NESTED = 5 } e; }){ { 6 }, { 7 }, UO_NESTED };
+    PUT(plain.a * 1000 + other->a * 100 + (long)sizeof *other * 10 + inner.a);
+    PUT(nested.in.a * 100 + nested.u * 10 + (long)nested.e);
+    long sum = 0;
+    for (int i = 0; i < 2; i += 1)
+    {
+        __auto_type each = (struct uo_each { long a; }){ i + 1 };
+        const struct uo_each same = each;
+        sum = sum * 10 + same.a + (long)sizeof each;
+    }
+    PUT(sum);
+    return n;
+}
+
 int unread_operands_values(long *out);
 
 int unread_operands_values(long *out)
@@ -212,6 +324,8 @@ int unread_operands_values(long *out)
     n = uo_order(out, n);
     n = uo_ahead(out, n);
     n = uo_inferred(out, n);
+    n = uo_again(out, n, n / n);
+    n = uo_bodies(out, n, n / n);
     PUT(uo_size * 10000 + uo_file_size);
     PUT(sizeof uo_file_list * 10000 + sizeof uo_file_text * 100 + UO_FILE_SIZE + uo_file_list[UO_FILE_COUNT]);
     int three[3] = { 1, 2, n / 9 };

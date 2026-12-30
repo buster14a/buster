@@ -2312,13 +2312,13 @@ struct WfTypeLog
 
 // What constant expressions read: one allocation, of which most units use no page.
 // The records and enums whose bodies the function has read, the last ones: each by its text and the token of its `{` (wf_body_known_cold).
-#define BUSTER_WF_BODIES 64u
+#define BUSTER_WF_BODIES 1024u
 typedef struct WfBodies WfBodies;
 struct WfBodies
 {
     _Alignas(64) uint64_t keys[BUSTER_WF_BODIES];
     uint32_t types[BUSTER_WF_BODIES]; // a record's or an enum's number
-    uint32_t count;                   // of those that were noted, which can be more
+    uint32_t count;                   // of those that the function has read, which can be more
 };
 
 typedef struct WfConstTables WfConstTables;

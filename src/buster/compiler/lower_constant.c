@@ -3862,16 +3862,14 @@ static int64_t wf_const_count_cold(WfEngine* eng, uint32_t p, uint32_t limit, Wf
     return wf_const_is_integer(&c) ? (int64_t)c.integer : 0;
 }
 
-// Whether [S, E), which is cast to `void *`, makes a null pointer constant: an integer constant expression with the value 0 (C17 6.3.2.3p3).
+// Whether [S, E), which is cast to `void *`, makes a null pointer constant: an integer constant expression with the value 0 (C17 6.3.2.3p3). It
+// has been read before, so what is wrong with it, or isn't declared, has been refused.
 BUSTER_WF_COLD
 static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
+    const WfFailure was = wf_failure_now(eng);
     const WfConst c = wf_const_expr_cold(eng, s, e);
-    const uint32_t name = !wf_const_known(&c) && c.reason == WF_REASON_NAME ? c.name : 0u;
-    if (name != 0u && eng->binds[name] == 0u)
-    {
-        wf_const_refuse_cold(eng, &c); // not declared, which is an error in what isn't evaluated too
-    }
+    wf_failure_take_back(eng, was);
     return wf_const_is_integer(&c) && c.integer == 0 && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
 }
 
