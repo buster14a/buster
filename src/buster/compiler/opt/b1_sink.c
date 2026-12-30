@@ -3105,7 +3105,6 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
     const bool t_term = e.true_term != 0u;
     const uint32_t false_exit = ssa->cur_bb;
     const WfB1Val side = fv;
-    const bool t_vec = wf_ty_is_vector(eng, tw);
     if (BUSTER_UNLIKELY(wf_b1_is_atomic_memory(eng, tw) || wf_b1_is_atomic_memory(eng, fw)))
     {
         (void)(wf_b1_refuse_type(fc, tw) || wf_b1_refuse_type(fc, fw));
@@ -3113,10 +3112,6 @@ static WfB1Val wf_sink_sc_reduce_ternary_cold(WfB1SinkCtx* sink, WfB1SinkScEntry
     else if (BUSTER_UNLIKELY(t_void != f_void))
     {
         // GNU C has one of type void beside any other, and no value.
-    }
-    else if (BUSTER_UNLIKELY(t_vec != wf_ty_is_vector(eng, fw)) && wf_b1_vec_cast_invalid(fc, tw, fw))
-    {
-        wf_b1_invalid(eng, BUSTER_WF_ARMS_ERROR);
     }
     else if (BUSTER_UNLIKELY(wf_arms_are_odd(tw, fw)))
     {
@@ -5348,10 +5343,8 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         if (wf_b1_ok(fc))
         {
             uint32_t sw_wty = wf_ty_strip_bitfield(sv.wf_ty);
-            if (BUSTER_UNLIKELY(wf_b1_is_void(sw_wty)))
-            {
-                (void)wf_cast_invalid_cold(eng, sw_wty, wf_ty_scalar(2u, false));
-            }
+            (void)wf_operand_invalid_cold(eng, wf_b1_v_kind(sv) == WF_B1_V_FN_SYM ? BUSTER_WF_TY_VOID_POINTER : sw_wty, WF_OPERAND_INTEGER,
+                                          BUSTER_WF_SWITCH_KEY_ERROR);
             if ((sw_wty & BUSTER_WF_TY_PTR_MASK) == 0u && wf_ty_size_log2(sw_wty) < 2u)
             {
                 sw_wty = wf_ty_scalar(2u, false);

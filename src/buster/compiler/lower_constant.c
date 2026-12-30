@@ -1233,6 +1233,21 @@ static WfConst wf_ce_vector_op_cold(WfEngine* eng, uint8_t op, bool unary, const
     return r;
 }
 
+// Refuses `A OP B` with a vector on one side or both where the emitters do: for the operands' types, and for a number that a lane doesn't hold.
+BUSTER_WF_COLD_END
+static void wf_ce_check_lanes_cold(WfEngine* eng, uint8_t op, const WfConst* a, const WfConst* b)
+{
+    const bool left = wf_ty_is_vector(eng, a->type.word);
+    const WfConst* const scalar = left ? b : a;
+    const uint32_t lane = wf_vec_elem_ty(eng, left ? a->type.word : b->type.word);
+    if (!wf_vector_operands_invalid_cold(eng, op, a->type.word, b->type.word) && op != WF_TOK_SHL && op != WF_TOK_SHR && !wf_ty_is_vector(eng, scalar->type.word) &&
+        (scalar->kind == WF_CONST_INT || scalar->kind == WF_CONST_FLOAT) && wf_lane_fit_cold(eng, scalar->type.word, lane) == WF_LANE_CONSTANT &&
+        !wf_lane_holds_cold(eng, scalar, lane) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, BUSTER_WF_LANE_ERROR);
+    }
+}
+
 // The cast of C to TY where one of the two types is a vector: the bits of a vector or an integer of its size.
 BUSTER_WF_COLD
 static WfConst wf_ce_vector_cast_cold(WfEngine* eng, const WfConst* c, uint32_t ty)
@@ -1982,6 +1997,10 @@ static void wf_ce_reduce_cold(WfEngine* eng, WfCe* c, WfCeStacks* s)
         if (!vector)
         {
             wf_ce_check_types_cold(eng, (uint8_t)op.kind, &a.c, &b.c);
+        }
+        else if (op.kind != WF_TOK_LAND && op.kind != WF_TOK_LOR)
+        {
+            wf_ce_check_lanes_cold(eng, (uint8_t)op.kind, &a.c, &b.c);
         }
         r = wf_ce_value(vector ? wf_ce_vector_op_cold(eng, (uint8_t)op.kind, false, &a.c, &b.c) : wf_const_binary(eng, (uint8_t)op.kind, a.c, b.c));
         r.is_fn = op.kind == WF_TOK_COMMA ? b.is_fn : wf_type_is_pointer(r.c.type) && (a.is_fn || b.is_fn);
@@ -3613,6 +3632,11 @@ static bool wf_eval_global_scalar_cold(
             if (wf_ty_is_bool(target_ty))
             {
                 wf_ce_not_null_cold(eng, &c, &r);
+            }
+            if (wf_ty_is_uncastable_record(eng, wf_ty_unatomic(eng, target_ty)))
+            {
+                // `V v = 5;` has no conversion.
+                wf_check_record_value_cold(eng, r.c.type.word, target_ty);
             }
             const uint32_t stored = eng->data_reloc_count;
             const uint32_t notes_stored = eng->init_note_count;

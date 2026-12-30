@@ -1072,10 +1072,15 @@ static void wf_init_store_local(WfEngine* eng, const WfInitItem* item, int32_t o
     if ((record && wf_ty_is_complex(eng, ty)) || (BUSTER_UNLIKELY((from & BUSTER_WF_TY_PTR_MASK) == 0u && (from & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID)) != 0u) && from != ty))
     {
         // Another vector's bits, or an error: neither a struct, a vector nor void is a scalar's value.
+        if (!record && wf_ty_is_vector(eng, from) && wf_checks_on(eng))
+        {
+            wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR); // the cast below makes an integer of one of its size
+        }
         iv = wf_emit_cast_cold(eng, iv, wf_ty_strip_bitfield(ty), WF_REG_RAX);
     }
     if (record)
     {
+        wf_check_record_value_cold(eng, wf_val_type(iv), ty);
         wf_maybe_flush_mops(eng);
         wf_emit_init_record_cold(eng, off, ty, iv);
     }
