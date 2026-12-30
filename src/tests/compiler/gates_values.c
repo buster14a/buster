@@ -710,6 +710,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "pp_made_names", true },
     { "pp_cut_call", true },
     { "pp_moved_ends", true },
+    { "pp_nested_change", true },
     { "pp_open_call", true },
     { "pp_order", true },
     { "pp_read_again", true },

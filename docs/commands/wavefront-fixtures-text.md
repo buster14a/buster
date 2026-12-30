@@ -55,6 +55,8 @@ Part of [the wavefront guide](wavefront.md).
 - `pp_called_results.c`: which names are replaced where a macro's result is called: a callee's own name behind a `##`, a `(` that another macro leaves, what left nothing in between, and empty
   arguments.
 - `pp_cut_call.c`: a directive inside a call that a macro's text opens, with the macro's own name in it.
+- `pp_nested_change.c`: the same uses again and again while names two, three and four levels below them get a definition, another one, and none, by
+  `push_macro` too, with a definition in between that none of them needs. A text that is kept past such a change gives other values.
 - `pp_moved_ends.c`: macros that become a `)`, a `(` or a `,` in or behind a call that is only made of what another one left.
 - `pp_unused_counter.c`: a `__COUNTER__` in an argument that the text doesn't use.
 - `pp_waiting_operand.c`, `pp_empty_operand.c`: what a `##` takes from an argument that has a call or a made name left in it, and a hidden name beside an empty one. `pp_hidden_time.c`: how long
