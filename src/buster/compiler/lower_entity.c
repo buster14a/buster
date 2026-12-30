@@ -1484,8 +1484,118 @@ static inline __attribute__((always_inline)) bool wf_proto_lacks_type(const WfEn
     return lacks;
 }
 
-// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3), or a parameter without
-// a type. Once a tile, and before the file declares a type's name, which none of them sees (wf_check_waiting_protos):
+// Cold precise check for deferred parameter lists that contain `restrict`, a trailing qualifier, or more than 32 tokens (#6619).
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_proto_has_bad_spec_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    bool bad = false;
+    uint32_t paren_depth = 0u;
+    bool at_param_start = true;
+    for (uint32_t i = 0u; i < count && !bad; i += 1u)
+    {
+        const uint8_t k = kinds[i];
+        if (k == WF_TOK_LPAREN)
+        {
+            paren_depth += 1u;
+            at_param_start = true;
+        }
+        else if (k == WF_TOK_RPAREN)
+        {
+            paren_depth -= paren_depth != 0u ? 1u : 0u;
+            at_param_start = false;
+        }
+        else if (k == WF_TOK_COMMA)
+        {
+            at_param_start = true;
+        }
+        else if (k == WF_TOK_KW_TYPEDEF || k == WF_TOK_KW_STATIC || k == WF_TOK_KW_EXTERN || k == WF_TOK_KW_INLINE ||
+                 k == WF_TOK_KW_NORETURN || k == WF_TOK_KW_THREAD_LOCAL || k == WF_TOK_KW_ALIGNAS)
+        {
+            bad = true;
+        }
+        else if (k == WF_TOK_KW_AUTO)
+        {
+            at_param_start = false;
+            if (!wf_tok_is_atomic_kw(k, datas[i]))
+            {
+                bad = true;
+            }
+            else
+            {
+                const uint8_t nk = i + 1u < count ? kinds[i + 1u] : WF_TOK_COMMA;
+                if (nk == WF_TOK_LPAREN || nk == WF_TOK_KW_VOID)
+                {
+                    bad = true;
+                }
+                else if (nk == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[datas[i + 1u]]) == WF_SYM_TYPEDEF)
+                {
+                    const uint32_t tw = wf_val_type(eng->binds[datas[i + 1u]]);
+                    bad = (tw & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(tw);
+                }
+            }
+        }
+        else if (k == WF_TOK_KW_RESTRICT)
+        {
+            at_param_start = false;
+            uint32_t prev = i;
+            while (prev > 0u && (kinds[prev - 1u] == WF_TOK_KW_CONST || kinds[prev - 1u] == WF_TOK_KW_VOLATILE ||
+                                 kinds[prev - 1u] == WF_TOK_KW_RESTRICT))
+            {
+                prev -= 1u;
+            }
+            if (paren_depth != 0u || prev == 0u || (kinds[prev - 1u] != WF_TOK_STAR && kinds[prev - 1u] != WF_TOK_LBRACKET))
+            {
+                bad = true;
+            }
+            else if (kinds[prev - 1u] == WF_TOK_STAR)
+            {
+                if (prev == 1u || kinds[prev - 2u] == WF_TOK_COMMA || kinds[prev - 2u] == WF_TOK_LPAREN)
+                {
+                    bad = true;
+                }
+                else
+                {
+                    uint32_t base = prev - 2u;
+                    while (base > 0u && (kinds[base] == WF_TOK_KW_CONST || kinds[base] == WF_TOK_KW_VOLATILE))
+                    {
+                        base -= 1u;
+                    }
+                    if (kinds[base] == WF_TOK_RPAREN ||
+                        (kinds[base] == WF_TOK_IDENT && wf_ty_is_fn_type(wf_val_type(eng->binds[datas[base]]))))
+                    {
+                        bad = true;
+                    }
+                }
+            }
+        }
+        else if (k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_REGISTER)
+        {
+            if (at_param_start)
+            {
+                const uint8_t nk = i + 1u < count ? kinds[i + 1u] : WF_TOK_COMMA;
+                const uint8_t nnk = i + 2u < count ? kinds[i + 2u] : WF_TOK_COMMA;
+                if (nk == WF_TOK_COMMA || nk == WF_TOK_RPAREN || nk == WF_TOK_STAR || nk == WF_TOK_LPAREN || nk == WF_TOK_LBRACKET)
+                {
+                    bad = true;
+                }
+                else if (nk == WF_TOK_IDENT && (nnk == WF_TOK_COMMA || nnk == WF_TOK_RPAREN || nnk == WF_TOK_LBRACKET) &&
+                         wf_bind_sym_kind(eng->binds[datas[i + 1u]]) != WF_SYM_TYPEDEF)
+                {
+                    bad = true;
+                }
+            }
+        }
+        else
+        {
+            at_param_start = false;
+        }
+    }
+    return bad;
+}
+
+// Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3),
+// a forbidden parameter specifier (#6619), or a parameter without a type. Once a tile, and before the file declares a type's name,
+// which none of them sees (wf_check_waiting_protos):
 // the readers that store them are the hottest that a file's declarations have.
 BUSTER_WF_WARM_FE
 static void wf_check_stored_protos(WfEngine* eng)
@@ -1498,7 +1608,8 @@ static void wf_check_stored_protos(WfEngine* eng)
         const uint32_t off = proto.tok_off & ~BUSTER_WF_LAZY_IN_TILE_BIT;
         const uint8_t* const kinds = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
         const uint32_t* const datas = in_tile ? eng->main_tile->base_data + off : eng->lazy_tok_d + off;
-        if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len)))
+        if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len) ||
+                            wf_proto_has_bad_spec(eng, kinds, datas, proto.tok_len)))
         {
             wf_read_stored_proto_cold(eng, i);
         }

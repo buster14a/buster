@@ -211,6 +211,94 @@ static inline __attribute__((always_inline)) bool wf_proto_names_repeat(const ui
     return count > 32u || (BUSTER_UNLIKELY(many || _mm512_test_epi32_mask(before, before) != 0u) && wf_proto_names_repeat_warm(kinds, datas, count));
 }
 
+// Whether a deferred parameter list [0, count) has a forbidden parameter specifier (C17 6.7.6.3p2, 6.7.5p2),
+// a `restrict` that isn't a plain `* restrict` / `[restrict` on an object type (6.7.3p2), or a qualifier without a type (6.7.2p2).
+BUSTER_WF_PRESERVE_END_COLD_OZ static bool wf_proto_has_bad_spec_cold(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count);
+
+static inline __attribute__((always_inline)) bool wf_proto_has_bad_spec(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    static const uint8_t wf_proto_spec_lut[64] __attribute__((aligned(64))) = {
+        [WF_TOK_KW_TYPEDEF - 64u] = 1u,
+        [WF_TOK_KW_STATIC - 64u] = 1u,
+        [WF_TOK_KW_EXTERN - 64u] = 1u,
+        [WF_TOK_KW_INLINE - 64u] = 1u,
+        [WF_TOK_KW_NORETURN - 64u] = 1u,
+        [WF_TOK_KW_THREAD_LOCAL - 64u] = 1u,
+        [WF_TOK_KW_ALIGNAS - 64u] = 1u,
+        [WF_TOK_KW_AUTO - 64u] = 2u,
+        [WF_TOK_KW_RESTRICT - 64u] = 4u,
+        [WF_TOK_KW_CONST - 64u] = 8u,
+        [WF_TOK_KW_VOLATILE - 64u] = 8u,
+        [WF_TOK_KW_REGISTER - 64u] = 8u,
+    };
+    bool bad = false;
+    if (count != 0u)
+    {
+        if (BUSTER_UNLIKELY(count > 32u))
+        {
+            bad = wf_proto_has_bad_spec_cold(eng, kinds, datas, count);
+        }
+        else
+        {
+            const uint32_t in = _bzhi_u32(~UINT32_C(0), count);
+            const __m256i k = _mm256_maskz_loadu_epi8(in, kinds);
+            const __mmask32 kw = _mm256_mask_cmpeq_epi8_mask(in, _mm256_and_si256(k, _mm256_set1_epi8((char)0xc0)), _mm256_set1_epi8(0x40));
+            const __m256i fl = _mm512_castsi512_si256(
+                _mm512_maskz_permutexvar_epi8((__mmask64)kw, _mm512_castsi256_si512(k), _mm512_load_si512(wf_proto_spec_lut)));
+            if (BUSTER_UNLIKELY(_mm256_cmpneq_epi8_mask(fl, _mm256_setzero_si256()) != 0u))
+            {
+                const uint32_t m_bad = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(1));
+                const uint32_t m_auto = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(2));
+                const uint32_t m_res = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(4));
+                const uint32_t m_cvr = _mm256_cmpeq_epi8_mask(fl, _mm256_set1_epi8(8));
+                bad = m_bad != 0u;
+                if (BUSTER_LIKELY(!bad))
+                {
+                    uint32_t susp = m_auto;
+                    if (BUSTER_UNLIKELY((m_res | m_cvr) != 0u))
+                    {
+                        const uint32_t m_ident = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_IDENT));
+                        const uint32_t m_star = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_STAR));
+                        const uint32_t m_lparen = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_LPAREN));
+                        const uint32_t m_comma = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_COMMA));
+                        const uint32_t m_pstart = (((m_comma | m_lparen) << 1) | 1u) & in;
+                        if (m_res != 0u)
+                        {
+                            // `<keyword> * restrict` or `<type> ** restrict` with no parens and `*` not at parameter start
+                            // is always a valid object-pointer restrict.
+                            const uint32_t m_rparen = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_RPAREN));
+                            const uint32_t safe_res = (m_lparen | m_rparen) == 0u
+                                                          ? (m_res & ((m_star & ~m_pstart) << 1) & ~(m_ident << 2) & ~(m_cvr << 2))
+                                                          : 0u;
+                            susp |= m_res & ~safe_res;
+                        }
+                        if (m_cvr != 0u && susp == 0u)
+                        {
+                            // Carry-propagate across arbitrarily long leading const/volatile/register chains: bit j of m_after
+                            // is the token immediately behind each leading chain, so (m_after >> 1) is its last qualifier.
+                            const uint64_t m_after = ((uint64_t)m_cvr + (uint64_t)(m_cvr & m_pstart)) & ~(uint64_t)m_cvr;
+                            const uint32_t tail_lead = (uint32_t)(m_after >> 1) & ~((uint32_t)kw >> 1);
+                            if (BUSTER_UNLIKELY(tail_lead != 0u))
+                            {
+                                const uint32_t m_rparen = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_RPAREN));
+                                const uint32_t m_lbrack = _mm256_mask_cmpeq_epi8_mask(in, k, _mm256_set1_epi8((char)WF_TOK_LBRACKET));
+                                const uint32_t m_ends = ((m_comma | m_rparen) >> 1) | (UINT32_C(1) << (count - 1u));
+                                susp |= (tail_lead & m_ends) | (((tail_lead << 1) & (m_star | m_lparen | m_lbrack)) >> 1) |
+                                        (((tail_lead << 1) & m_ident & (m_ends | (m_lbrack >> 1))) >> 1);
+                            }
+                        }
+                    }
+                    if (BUSTER_UNLIKELY(susp != 0u))
+                    {
+                        bad = wf_proto_has_bad_spec_cold(eng, kinds, datas, count);
+                    }
+                }
+            }
+        }
+    }
+    return bad;
+}
+
 // One explicit `aligned(...)` attribute recorded on a parameter of a function definition (#6624).
 typedef struct WfParamAlign WfParamAlign;
 struct WfParamAlign

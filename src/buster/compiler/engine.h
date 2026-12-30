@@ -3453,6 +3453,8 @@ struct WfStreamInit
     WfType spec; // base type from the declaration's specifiers, kept across declarators (#6458)
     uint32_t decl_flags;
     uint32_t spec_req_align;
+    uint32_t spec_alignas;
+    uint32_t spec_words;
     uint32_t spec_attr_align;
     uint32_t spec_alias;
     uint32_t spec_section_id;
@@ -4547,6 +4549,10 @@ struct WfEngine
     // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
     uint32_t decl_req_align;
     uint32_t decl_spec_req; // what the specifiers at file scope ask for, where decl_req_align isn't 0: for each of their declarators
+    uint32_t decl_alignas;  // largest nonzero `_Alignas(...)` on the current declaration (C17 6.7.5p4)
+    uint32_t decl_spec_alignas;
+    uint32_t decl_spec_words; // WfSpecWord bits of the current file-scope declaration's specifiers
+    bool decl_has_alignas;  // whether the current attribute run contained `_Alignas(...)` (including `_Alignas(0)`)
     uint32_t fn_local_align;
     // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
     // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).
