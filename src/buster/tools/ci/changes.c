@@ -87,7 +87,7 @@
 // (changes_vector_policy).
 #define BUSTER_CHANGES_HOST_ISA "src/buster/isa.h"
 // Where the benchmarks that are units of their own are.
-#define BUSTER_CHANGES_UNITS "src/buster/tools/dev/"
+#define BUSTER_CHANGES_UNITS "src/buster/unity/"
 #define BUSTER_CHANGES_SETTINGS "cmake/BusterSettings.cmake"
 #define BUSTER_CHANGES_PROBE "src/buster/tools/ci/vector-probe.c"
 #define BUSTER_CHANGES_DRAW_SCRIPT "src/buster/tools/ci/vector-draw.c"
@@ -335,8 +335,7 @@ typedef struct ChangesBenchmark ChangesBenchmark;
 struct ChangesBenchmark
 {
     const char* name;
-    // A translation unit of its own in src/buster/tools/dev/ (the build's *_benchmark.c, cmake/BusterSettings.cmake),
-    // whose includes it measures; or, for the compiler, `sources`.
+    // The benchmark's one file in src/buster/unity/, whose includes it measures; or, for the compiler, `sources`.
     const char* unit;
     // ERE alternatives of the files under src/buster/compiler/ that define the functions it calls, transitively.
     const char* sources;
@@ -355,24 +354,24 @@ struct ChangesBenchmark
 static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "executable",
-        .unit = "write_benchmark.c",
+        .unit = "benchmark-executable.c",
     },
     {
         .name = "foreign",
-        .unit = "resolve_benchmark.c",
+        .unit = "benchmark-foreign.c",
     },
     {
         .name = "import",
-        .unit = "import_benchmark.c",
+        .unit = "benchmark-import.c",
     },
     {
         .name = "lanes",
-        .unit = "lane_benchmark.c",
+        .unit = "benchmark-lanes.c",
     },
     {
         .name = "link",
-        .unit = "link_benchmark.c",
-        // It runs link-foreign, whose conversion and debug sections its unit doesn't include.
+        .unit = "benchmark-link.c",
+        // It runs buster-ld, whose conversion and debug sections its own file doesn't include.
         .paths = "src/buster/linker/[a-z0-9_]*\\.c",
     },
     {
@@ -976,7 +975,7 @@ static ChangesResult changes_decide(const ChangesInput* input)
         }
         regfree(&documentation);
         result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "tools/dev/((link|floors)_benchmark|floors_input)\\.c|linker/runtime_paths\\.h", "", files);
-        result.fixed[CHANGES_FOREIGN] = changes_files_match(BUSTER_CHANGES_UNITS, "resolve_benchmark", "\\.c", files);
+        result.fixed[CHANGES_FOREIGN] = changes_files_match("src/buster/", "tools/dev/resolve_benchmark|unity/benchmark-foreign", "\\.c", files);
         result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
         // The qualification's inputs: the readers and tools with the base's modules in them, the schema, and the pages the publisher reads at the
         // pull request's commit (src/buster/tools/dev/performance/publish.c); and its steps and harnesses' pin, which
@@ -1352,7 +1351,7 @@ static bool changes_trigger_paths(Text workflow, TextList* patterns)
 
 // --- Comment-only CMake changes ---
 
-// A file in CMake's language: CMakeLists.txt or *.cmake, in any directory. Others under cmake/ (BusterStartOrder.txt)
+// A file in CMake's language: CMakeLists.txt or *.cmake, in any directory. Others under cmake/ (BusterLdStartOrder.txt)
 // are data that build steps read whole, comments included.
 static bool changes_cmake_file(Text path)
 {
@@ -2162,7 +2161,6 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         { "src/buster/linker/convert*.c", "src/buster/linker/convert_lanes.c", true },
         { "src/buster/linker/convert*.c", "src/buster/linker/convert/x.c", false },
         { "src/buster/linker/convert*.c", "src/buster/linker/convert.h", false },
-        { "src/buster/tools/ci/build_ownership*.h", "src/buster/tools/ci/build_ownership_units.h", true },
         { "a?c", "abc", true },
         { "a?c", "a/c", false },
         { "**", "any/path/at/all", true },
@@ -2286,7 +2284,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
         { "CMakeLists.txt", true },
         { "src/samples/tools/codegen/CMakeLists.txt", true },
         { "cmake/BusterSettings.cmake", true },
-        { "cmake/BusterStartOrder.txt", false },
+        { "cmake/BusterLdStartOrder.txt", false },
         { "CMakePresets.json", false },
         { "build.sh", false },
         { "cmake/notes.cmake.in", false },
@@ -2389,7 +2387,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
         { "CMakeLists.txt src/samples/tools/codegen/CMakeLists.txt", ".", "," },
         { "cmake/BusterSettings.cmake docs/ci.md", ".", "," },
         { "cmake/BusterSettings.cmake build.sh", ".", ",build," },
-        { "cmake/BusterStartOrder.txt", ".", ",build," },
+        { "cmake/BusterLdStartOrder.txt", ".", ",build," },
         { "cmake/BusterSettings.cmake", "/nonexistent", ",build," },
     };
     for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)

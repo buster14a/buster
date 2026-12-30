@@ -2436,7 +2436,8 @@ static void snapshot_revision(const char* source, const char* side, const char* 
     char regression_source[4096];
     char ownership_binary[4096];
     char ownership_log[4096];
-    format_text(regression_source, sizeof(regression_source), "%s/src/buster/tools/ci/build_regression.c", root);
+    // Each side's own check, since the base can have another layout than the head (#6269).
+    format_text(regression_source, sizeof(regression_source), "%s/src/buster/tools/ci/build_regression.c", source);
     format_text(ownership_binary, sizeof(ownership_binary), "%s/ownership-%s", work, side);
     format_text(ownership_log, sizeof(ownership_log), "%s.log", ownership_binary);
     char* compile_arguments[] = {
