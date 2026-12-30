@@ -4397,11 +4397,6 @@ static inline const WfB1StructSplit* wf_b1_split_from_key(const WfB1ModuleCtx* m
     return key < 16u ? &mc->split_slots[key] : &mc->split_pool[key - 16u];
 }
 
-static inline uint32_t wf_b1_split_sid_from_key(const WfB1ModuleCtx* mc, uint32_t key)
-{
-    return key < 16u ? mc->split_sids[key] : mc->split_pool_sids[key - 16u];
-}
-
 static inline const WfB1StructSplit* wf_b1_split_for_sid(const WfB1ModuleCtx* mc, uint32_t sid,
                                                          const WfB1StructSplit* fallback_sp)
 {
