@@ -178,7 +178,8 @@ static void foreign_corpus_planted_names(ForeignCorpus* corpus, String8 file, co
         const uint64_t foreign = renamed ? foreign_corpus_foreign_names(&changed, loaded, true, corpus->arena) : 0;
         char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
         snprintf(what, sizeof(what), "%s, renamed in %s: %" PRIu64 " names", detail, tables[c], foreign);
-        foreign_test_expect(&corpus->tally, !renamed || foreign == 1, defined ? "a definition that no file has is seen" : "an import that no file refers to is seen", what);
+        foreign_test_expect(&corpus->tally, copy != 0 && changed.valid && (!renamed || foreign == 1),
+                            defined ? "a definition that no file has is seen" : "an import that no file refers to is seen", what);
         corpus->names[c] += renamed ? 1 : 0;
         free(copy);
     }
