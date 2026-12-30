@@ -296,6 +296,85 @@ void cv_order(void)
     printf("%g %g %g\n", values[0], values[1], values[2]);
 }
 
+// A `const` object waits to be evaluated until something needs it, or a tag is defined. One in its own initializer is no reason (#6202).
+static void cv_waiting(int n)
+{
+    const int chosen = __builtin_choose_expr(1, sizeof(struct CvFirst { char m[3]; }), 9);
+    const int typed = (__typeof__(sizeof(struct CvSecond { char m[4]; short s; })))5;
+    struct CvThird
+    {
+        char m[typed];
+    } third;
+    enum
+    {
+        CV_CHOSEN = chosen * 10 + typed,
+        CV_ASKED = sizeof(({ struct { char m[chosen + typed]; } s; s; })),
+    };
+    // A size that varies, with builtins in it that only the reader of other constants knows.
+    char counted[n + __builtin_popcount(n)];
+    char compared[sizeof(char[n]) + __builtin_types_compatible_p(int, int)];
+    char measured[sizeof(char[__builtin_choose_expr(1, n, 2) + __builtin_ctz(8)])];
+    printf("%d %d %d %d\n", chosen, typed, CV_CHOSEN, CV_ASKED);
+    printf("%d %d %d %d\n", (int)sizeof third, (int)sizeof counted, (int)sizeof compared, (int)sizeof measured);
+}
+
+// The operand that __builtin_choose_expr doesn't take defines its tag, too, and all of it is read twice for the floating constant.
+enum
+{
+    CV_TAKEN = 1.5 > 1 && __builtin_choose_expr(3, sizeof(struct CvTaken { char m[3]; }), sizeof(struct CvOther { char m[6]; })),
+    CV_BOTH = sizeof(struct CvTaken) * 10 + sizeof(struct CvOther),
+};
+
+// A `const` object's value goes with its scope. The parameters of the lists here have the name and the place of one from before, and no value.
+static inline int cv_first_in_function(void)
+{
+    const int k = 5;
+    static int s = k;
+    return s;
+}
+
+static inline int cv_list_of_next(const int k, int (*a)[__builtin_constant_p(k) ? 1 : 2])
+{
+    return (int)sizeof *a + k;
+}
+
+static int cv_list_of_block(int x)
+{
+    {
+        const int k = 5;
+        static int s = k;
+        x += s;
+    }
+    int (*reads)(const int k, int (*a)[__builtin_constant_p(k) ? 1 : 2]) = cv_list_of_next;
+    static int rows[2][2];
+    return x + reads(6, rows);
+}
+
+static __attribute__((always_inline)) inline int cv_first_of_inlined(int x)
+{
+    const int k = 6;
+    static int s = k;
+    return s + x;
+}
+
+// The scopes of a statement expression, and of a function that is expanded in place, end in other ways than a block's.
+static int cv_list_of_expression(int x)
+{
+    static int rows[2][2];
+    x += ({
+        const int k = 5;
+        static int s = k;
+        s;
+    });
+    {
+        int (*reads)(const int k, int (*a)[__builtin_constant_p(k) ? 1 : 2]) = cv_list_of_next;
+        x += reads(6, rows);
+    }
+    x += cv_first_of_inlined(x);
+    int (*again)(const int k, int (*a)[__builtin_constant_p(k) ? 1 : 2]) = cv_list_of_next;
+    return x + again(7, rows);
+}
+
 int const_values_run(void)
 {
     printf("%d %d %d %lu %d %g %Lg %d\n", cv_a, cv_b, cv_c, cv_d, cv_e, cv_f, cv_g, (int)cv_h);
@@ -336,5 +415,9 @@ int const_values_run(void)
     cv_shared_copy_first();
     cv_shared_taken_back();
     cv_order();
+    cv_waiting(7);
+    printf("%d %d\n", CV_TAKEN, CV_BOTH);
+    static int rows[2][2];
+    printf("%d %d %d %d\n", cv_first_in_function(), cv_list_of_next(7, rows), cv_list_of_block(1), cv_list_of_expression(1));
     return 0;
 }

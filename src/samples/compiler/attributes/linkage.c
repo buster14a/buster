@@ -161,3 +161,143 @@ __attribute__((weak)) int at_body_weak(void)
     extern int at_b13(void);
     return at_b13();
 }
+
+// Declarations that share an assembler name (#6659) collapse to one symbol, keeping weak binding and visibility
+// across file scope, blocks, macros, compound literals, sizeof/typeof, late inlines, static targets and builtins.
+#define AT_ASM_LABEL(x) __asm__(#x)
+extern int at_sh1(void);
+extern int at_sh1_alias(void) __asm__("at_sh1");
+extern int at_sh2(void) __attribute__((weak));
+extern int at_sh2_alias(void) __asm__("at_sh2");
+extern int at_sh3(void) __attribute__((weak));
+extern unsigned long strlen(const char*);
+extern int at_sh_strlen_obj __asm__("strlen");
+extern int at_sh_hid __attribute__((visibility("hidden")));
+extern int at_sh_hid_alias __asm__("at_sh_hid");
+
+int at_sh_def_fn(int x)
+{
+    return x + 10;
+}
+
+extern int at_sh_def_fn_alias(int) __asm__("at_sh_def_fn");
+int at_sh_def_obj = 15;
+extern int at_sh_def_obj_alias __asm__("at_sh_def_obj");
+
+static int at_sh_static_fn(int x)
+{
+    return x + 20;
+}
+
+extern int at_sh_static_fn_alias(int) __asm__("at_sh_static_fn");
+
+static inline int at_sh_late_inline(int x)
+{
+    extern int at_sh_def_fn_blk(int) __asm__("at_sh_def_fn");
+    return at_sh_def_fn_blk(x);
+}
+
+static inline int at_sh_uncalled_inline(void)
+{
+    extern int at_sh_never_used __asm__("at_sh_def_obj") __attribute__((weak, visibility("hidden")));
+    return at_sh_never_used;
+}
+
+static inline int at_sh_hinl_asm(void) __asm__("at_sh_hh");
+static inline int at_sh_hinl_asm(void)
+{
+    return 29;
+}
+
+extern int at_sh_hh(void);
+
+static inline int at_sh_hplain(void)
+{
+    return 31;
+}
+
+extern int at_sh_hplain_call(void) __asm__("at_sh_hplain");
+
+// Same-identifier tentative vs zero-initialized object + late asm label (#6659, #6827).
+int at_sh_tent_late;
+extern int at_sh_tent_late __asm__("at_sh_tent_ren");
+int at_sh_zero_late = 0;
+extern int at_sh_zero_late __asm__("at_sh_zero_ignored");
+
+// Two-name tentative + zero-init / initialized / tentative joining in both orders (#6659, #6827).
+int at_sh_tz;
+int at_sh_tz_b __asm__("at_sh_tz") = 0;
+int at_sh_zt_b __asm__("at_sh_zt") = 0;
+int at_sh_zt;
+int at_sh_ti;
+int at_sh_ti_b __asm__("at_sh_ti") = 9;
+int at_sh_it = 11;
+int at_sh_it_b __asm__("at_sh_it");
+int at_sh_tt;
+int at_sh_tt_b __asm__("at_sh_tt");
+static int at_sh_st = 13;
+extern int at_sh_st_b __asm__("at_sh_st");
+extern int at_sh_st_rev_b __asm__("at_sh_st_rev");
+static int at_sh_st_rev = 14;
+
+// Definition keeps its own binding and visibility regardless of declaration order.
+int at_sh_vis_def = 17;
+extern int at_sh_vis_def_b __asm__("at_sh_vis_def") __attribute__((weak, visibility("hidden")));
+extern int at_sh_vis_rev_b __asm__("at_sh_vis_rev") __attribute__((weak, visibility("hidden")));
+int at_sh_vis_rev = 19;
+int at_sh_vis_hid __attribute__((visibility("hidden"))) = 21;
+extern int at_sh_vis_hid_b __asm__("at_sh_vis_hid");
+int at_sh_wk_def __attribute__((weak)) = 22;
+extern int at_sh_wk_def_b __asm__("at_sh_wk_def");
+
+// Aliases with asm-renamed targets and ignored late asm labels.
+int at_sh_al_tgt __asm__("at_sh_al_tx") = 23;
+extern int at_sh_al_obj __attribute__((alias("at_sh_al_tx")));
+extern int at_sh_al_obj __asm__("at_sh_al_ignored");
+int at_sh_alfn_tgt(void) __asm__("at_sh_alfn_tx");
+int at_sh_alfn_tgt(void)
+{
+    return 25;
+}
+int at_sh_alfn(void) __attribute__((alias("at_sh_alfn_tx")));
+extern int at_sh_alfn_b(void) __asm__("at_sh_alfn") __attribute__((weak, visibility("hidden")));
+
+int at_sh_block_static(void)
+{
+    static int local_asm __asm__("at_sh_blk_lbl") = 7;
+    static int at_sh1 = 5;
+    local_asm += 1;
+    return local_asm + at_sh1;
+}
+
+extern int at_sh_blk_ext __asm__("at_sh_blk_lbl");
+
+int at_shared_asm(const char* text)
+{
+    int sum = at_sh1() + at_sh1_alias();
+    int (*const *fp)(void) = (int (*[])(void)){ at_sh1, at_sh1_alias };
+    sum += fp[0]() + fp[1]();
+    sum += (at_sh2 ? at_sh2() : 41) + (at_sh2_alias ? at_sh2_alias() : 42);
+    {
+        extern int at_sh3_alias(void) AT_ASM_LABEL(at_sh3) __attribute__((weak));
+        sum += (at_sh3 ? at_sh3() : 1) + (at_sh3_alias ? at_sh3_alias() : 2);
+    }
+    sum += (int)strlen(text) + (int)__builtin_strlen(text) + (&at_sh_strlen_obj != 0 ? 3 : 0);
+    sum += at_sh_hid + at_sh_hid_alias;
+    at_sh_def_obj_alias += 4;
+    sum += at_sh_def_fn(1) + at_sh_def_fn_alias(2) + at_sh_late_inline(3) + at_sh_def_obj + at_sh_def_obj_alias;
+    sum += at_sh_static_fn_alias(6) + at_sh_block_static() + at_sh_blk_ext;
+    at_sh_tent_late = 3;
+    at_sh_zero_late = 4;
+    at_sh_tz = 5;
+    at_sh_zt_b = 6;
+    at_sh_tt = 7;
+    sum += at_sh_tent_late + at_sh_zero_late + at_sh_tz_b + at_sh_zt + at_sh_ti + at_sh_ti_b + at_sh_it + at_sh_it_b + at_sh_tt_b + at_sh_st + at_sh_st_b + at_sh_st_rev + at_sh_st_rev_b;
+    sum += at_sh_vis_def + at_sh_vis_def_b + at_sh_vis_rev + at_sh_vis_rev_b + at_sh_vis_hid + at_sh_vis_hid_b + at_sh_wk_def + at_sh_wk_def_b;
+    sum += at_sh_al_obj + at_sh_alfn() + at_sh_alfn_b() + at_sh_hh() + at_sh_hplain_call();
+    {
+        __typeof__(at_sh1) at_sh1_ty __asm__("at_sh1");
+        sum += (int)(sizeof(at_sh1_ty()) + sizeof(at_sh1()));
+    }
+    return sum;
+}

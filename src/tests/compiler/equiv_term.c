@@ -97,6 +97,7 @@ enum EqWordKind
     EQ_W_BYTE,      // a byte of memory
     EQ_W_READ,      // what a read of clang's found that C lets come at several times (eq_take_read)
     EQ_W_TEST,      // any value, for the CPU test
+    EQ_W_FENV,      // MXCSR / FP invalid-operation status at entry or after a call (#6796)
 };
 
 typedef struct EqNode EqNode;
@@ -1107,8 +1108,8 @@ static EqTerm eq_join_parts(Eq* q, EqTerm* v, uint32_t per)
     return v[0];
 }
 
-// X and, or, or else not both, Y.
-static EqTerm eq_logic_of(Eq* q, uint8_t op, EqTerm x, EqTerm y)
+// X and, or, or else not both, Y. eq_logic_of has a case before these.
+static EqTerm eq_logic_plain(Eq* q, uint8_t op, EqTerm x, EqTerm y)
 {
     const EqTerm a = eq_is_const(q, x) ? y : x; // a constant, if there is one, is y
     const EqTerm b = eq_is_const(q, x) ? x : y;
@@ -1145,9 +1146,31 @@ static EqTerm eq_logic_of(Eq* q, uint8_t op, EqTerm x, EqTerm y)
     }
     else
     {
-        result = eq_term(q, op, width, a < b ? a : b, a < b ? b : a, 0u, 0u, na.flags | nb.flags);
+        const bool a_shl = op == EQ_OR && na.op == EQ_LIN && eq_is_const(q, na.b) && eq_at(q, na.b)->imm == 0u && na.imm > 1u && (na.imm & (na.imm - 1u)) == 0u && nb.op == EQ_ZEXT;
+        const bool b_shl = op == EQ_OR && nb.op == EQ_LIN && eq_is_const(q, nb.b) && eq_at(q, nb.b)->imm == 0u && nb.imm > 1u && (nb.imm & (nb.imm - 1u)) == 0u && na.op == EQ_ZEXT;
+        const EqTermNode* const hi = a_shl ? &na : b_shl ? &nb : NULL;
+        const EqTermNode* const lo = a_shl ? &nb : b_shl ? &na : NULL;
+        const uint32_t shift = hi != NULL ? (uint32_t)__builtin_ctzll(hi->imm) : 0u;
+        if (hi != NULL && shift < width && eq_at(q, lo->a)->width <= shift)
+        {
+            result = eq_cat(q, eq_ext(q, hi->a, 0u, width - shift), eq_zext(q, lo->a, shift));
+        }
+        else
+        {
+            result = eq_term(q, op, width, a < b ? a : b, a < b ? b : a, 0u, 0u, na.flags | nb.flags);
+        }
     }
     return result;
+}
+
+// The same. Two numbers with zeros above the same width take it there, and have the zeros behind it. What is in them has
+// no such zeros again, since eq_zext joins two extensions.
+static EqTerm eq_logic_of(Eq* q, uint8_t op, EqTerm x, EqTerm y)
+{
+    const EqTermNode nx = *eq_at(q, x);
+    const EqTermNode ny = *eq_at(q, y);
+    const bool both = nx.op == EQ_ZEXT && ny.op == EQ_ZEXT && eq_at(q, nx.a)->width == eq_at(q, ny.a)->width;
+    return both ? eq_zext(q, eq_logic_plain(q, op, nx.a, ny.a), nx.width) : eq_logic_plain(q, op, x, y);
 }
 
 // The same, with one form for a small constant's low bits of X whatever the width of the instruction is.

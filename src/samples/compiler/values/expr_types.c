@@ -5,7 +5,7 @@
 // as a product, and dropped the operands of a chain of more than 16 operators. Each expression here is reported with its
 // size, its alignment and the association its type picks. et_auto gives such types to variables, which then hold a value
 // that int cannot. The statement expressions' declarations hide the function's own, and are gone after them.
-// expr_types_main.c prints each line.
+// Overloaded names (#6927) are clang's. expr_types_main.c prints each line.
 
 void et_report(const char* text, long size, long align, long type);
 
@@ -183,7 +183,6 @@ void et_scopes(int i, char c)
     et_report("after", 0, 0, TYPE(v36) + 100 * TYPE(({ MANY ({ char* v36 = 0; v36; }); })) + 10000 * TYPE(p));
 }
 
-// What a function designator's size and alignment are differs between clang and gcc; its type does not.
 // The middle operand of `?:` is an expression, with its own `,`, `=` and `?:` (#6230).
 void et_conditional(int i, char c)
 {
@@ -196,6 +195,62 @@ void et_conditional(int i, char c)
     P((i ? fp = fr0 : fr0)(1)); P(((i ? 1, da : da2))[1]); P(*(i ? pc = "a" : pc)); P((i ? st = lst : lst).h[i ? i = 1, 2 : 3]);
 }
 
+// Operands inside one another. Each is read once, so that 40 levels take no time (#6967), and no kind has a limit of its own below them.
+#define N4(M, x) M(M(M(M(x))))
+#define N12(M, x) N4(M, N4(M, N4(M, x)))
+#define N16(M, x) N4(M, N12(M, x))
+#define N40(M, x) N4(M, N4(M, N16(M, N16(M, x))))
+#define EXTENT(x) sizeof(char[(x) % 7 + 1])
+#define CONSTEXPR(x) (sizeof(int) == sizeof(*(8 ? ((void*)((long)(x) * 0l)) : (int*)8)))
+#define TYPEOF(x) (__typeof__(x))1
+#define GENERIC(x) _Generic((x), unsigned long: 1ul, default: 2l)
+#define CHOOSE(x) __builtin_choose_expr(1, x, 2.0)
+#define CONDITION(x) (1 ? x : 2)
+#define BLOCK(x) ({ x; })
+#define CALL(x) fr0(x)
+#define SUBSCRIPT(x) sa[x]
+#define LITERAL(x) (int[2]){ [1] = x }[0]
+#define SAME(x) __builtin_types_compatible_p(char[(x) + 1], char[2])
+enum
+{
+    ET_CHOSEN = N12(CHOOSE, 3),
+    ET_SAME = N16(SAME, 1),
+};
+
+void et_nesting(int i, char c)
+{
+    char* cp = &c;
+    P(EXTENT(EXTENT(i))); P(TYPEOF(EXTENT(c))); P((void*)((int[]){1, i})); P(*(1 ? (void*)LITERAL(0) : cp)); P(*(1 ? (void*)0 : cp));
+    P(- - - - - - - - - - - - c); P(! ! ! ! ! ! ! ! ! ! ! ! cp); P(*&*&*&*&*&*&*&*&*&*&c); P(sizeof sizeof sizeof sizeof c);
+    P((char)(short)(int)(long)(char)(short)(int)(long)(char)(short)(double)c); P(1[sa][cp]);
+    et_report("extent", (long)N40(EXTENT, 3), (long)sizeof(N40(EXTENT, i)), TYPE(N40(EXTENT, i)));
+    et_report("constexpr", (long)N40(CONSTEXPR, 3), (long)sizeof(N40(CONSTEXPR, i)), TYPE(N40(CONSTEXPR, 3)));
+    et_report("typeof", (long)N16(TYPEOF, 3l), (long)sizeof(N16(TYPEOF, 3l)), TYPE(N16(TYPEOF, 3l)));
+    et_report("generic", (long)N16(GENERIC, 3), (long)sizeof(N16(GENERIC, 3)), TYPE(N16(GENERIC, 3)));
+    et_report("choose", ET_CHOSEN, (long)sizeof(N12(CHOOSE, c)), TYPE(N12(CHOOSE, c))); // clang's time doubles with each
+    et_report("condition", (long)N16(CONDITION, 3), (long)sizeof(N40(CONDITION, da[0])), TYPE(N40(CONDITION, da[0])));
+    et_report("block", 0, (long)sizeof(N16(BLOCK, da[0])), TYPE(N16(BLOCK, da[0])));
+    et_report("call", 0, (long)sizeof(N40(CALL, 1)), TYPE(N40(CALL, 1)));
+    et_report("subscript", 0, (long)sizeof(N40(SUBSCRIPT, 1)), TYPE(N40(SUBSCRIPT, 1)));
+    et_report("literal", 0, (long)sizeof(N16(LITERAL, i)), TYPE(N16(LITERAL, i)));
+    et_report("same", ET_SAME, (long)sizeof(N16(SAME, 1)), TYPE(N16(SAME, 1)));
+}
+
+// Which of an overloaded name's functions is meant: by the arguments, also of `(xo)(...)` and `(&xo)(...)`, or by what the name goes to.
+double xo(double) __attribute__((overloadable));
+unsigned short xo(int) __attribute__((overloadable));
+S* xo(const char*) __attribute__((overloadable));
+S xo(S*) __attribute__((overloadable));
+long xt(double (*)(double), int);
+void et_overloads(int i)
+{
+    double (*to)(double);
+    P(xo(i)); P(xo(1.0)); P(xo(pc)); P((xo)(pc)); P((&xo)(1.0)); P((&(xo))(i)); P(xo(pc)->h); P((xo)(pc)->d); P(xo(&st).d); P(xo(&st).h[xo(1)]);
+    P(xo(xo(xo(1.0)))); P(xo(xo(xo(i)))); P(xo(xo(pc))); P((to = xo)); P((to = &xo)(1)); P(((double (*)(double))xo)(1)); P(xt(xo, 1));
+    P((i ? xo(1.0) : xo(i))); P((xo(1.0), xo(i))); P(*xo(pc)); P(({ xo(pc); })); P(_Generic(xo(i), unsigned short: xo(pc), default: xo(i)));
+}
+
+// What a function designator's size and alignment are differs between clang and gcc; its type does not.
 void et_functions(int i)
 {
     et_report("function", 0, 0, TYPE(fr0) + 100 * TYPE(*fr0) + 10000 * TYPE(*fp) + 1000000 * TYPE((i, fr0)));
@@ -224,6 +279,8 @@ void et_run(void)
     et_builtins(1, 2);
     et_scopes(1, 2);
     et_conditional(1, 2);
+    et_nesting(1, 2);
+    et_overloads(1);
     et_functions(1);
     et_auto(1, 2);
 }
