@@ -346,7 +346,7 @@ Arena arena_pool_take(ArenaPool* pool, uint32_t slot, uint64_t capacity, uint64_
 
 int arena_reservation_flags(uint64_t capacity, uint64_t small, uint64_t mapping_bytes);
 
-uint8_t* arena_reservation_map(uint64_t bytes, int flags, ArenaPool* pool, bool* huge);
+long arena_reservation_map(uint64_t bytes, int flags, ArenaPool* pool, bool* huge);
 
 uint32_t arena_slot_claim(void);
 
@@ -356,7 +356,7 @@ Arena arena_reserve_growing(uint64_t capacity, uint64_t requested, uint64_t smal
 
 void arena_medium_split(uint8_t* mapping, uint64_t from, uint64_t to);
 
-bool arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t to);
+long arena_extend(Arena* arena, uint8_t* mapping, uint64_t from, uint64_t to);
 
 bool arena_grow(Arena* arena, uint64_t end);
 

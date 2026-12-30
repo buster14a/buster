@@ -285,6 +285,11 @@
 6.7.1p7|static_function_in_a_block|a function declared in a block cannot be static|int f(void) { static int g(void); return 0; }|static int g(void) { return 0; } int f(void) { int g(void); return g(); }
 6.2.1p4|unread_literal_tag_again|'S' is defined twice|int f(void) { int a = sizeof(((int[]){ 1, sizeof(struct S { int b; }) })[1]); struct S { int c; }; return a; }|int f(void) { int a = sizeof(((int[]){ 1, sizeof(struct S { int b; }) })[1]); struct S s = { a }; return s.b; }
 6.2.1p4|unread_association_enumerator_again|'K' is declared twice in one scope|int f(void) { int a = _Generic(1, int: 2, default: sizeof(enum { K = 1 })); enum { K = 2 }; return a; }|int f(void) { int a = _Generic(1, int: 2, default: sizeof(enum { K = 1 })); { enum { K = 2 }; a += K; } return a + K; }
+6.2.1p7|subscript_in_front_of_its_enumerator|use of undeclared identifier 'K'|struct S { int a[9][9]; }; long f(int n) { return __builtin_offsetof(struct S, a[n + K][sizeof(enum { K = 3 })]); }|struct S { int a[9][9]; }; long f(int n) { return __builtin_offsetof(struct S, a[n + sizeof(enum { K = 3 })][K]); }
+6.2.1p7|null_pointer_constant_in_front_of_its_enumerator|use of undeclared identifier 'K'|int f(int *p, int c) { return (c ? p : (void *)(K + sizeof(enum { K = 3 }))) == 0; }|int f(int *p, int c) { return (c ? p : (void *)(sizeof(enum { K = 3 }) * 0 + K)) == 0; }
+6.5.16.1p1|deduced_types_of_two_bodies|a struct or union takes only a value of its own type|int f(void) { __extension__ __auto_type a = (struct { int a; }){ 1 }; __extension__ __auto_type b = (struct { int a; }){ 1 }; a = b; return a.a; }|int f(void) { __extension__ __auto_type a = (struct { int a; }){ 1 }; __extension__ __auto_type b = a; a = b; return a.a; }
+6.7.2.3p1|deduced_type_defined_again|'S' is defined twice|int f(void) { __extension__ __auto_type s = (struct S { int a; }){ 1 }; struct S { int a; } t; return s.a; }|int f(void) { __extension__ __auto_type s = (struct S { int a; }){ 1 }; struct S t = s; return t.a; }
+6.7p3|enumerator_of_evaluated_specifiers_again|'K' is declared twice in one scope|int f(int n) { __typeof__(int[n + sizeof(enum { K = 3 })]) a, b; enum { K = 3 }; return sizeof a + sizeof b; }|int f(int n) { __typeof__(int[n + sizeof(enum { K = 3 })]) a, b; enum { L = K }; return sizeof a + sizeof b + L; }
 6.2.1p7|later_struct_in_held_back|an object of incomplete type|static inline int f(void) { struct S s; return sizeof s; } int g(void) { return f(); } struct S { int a; };|struct S { int a; }; static inline int f(void) { struct S s; return sizeof s; } int g(void) { return f(); }
 6.2.1p7|later_struct_size|sizeof or _Alignof of an incomplete struct or union type|int f(void) { return sizeof(struct S); } struct S { int a; };|int f(struct S *p) { struct S { int b; }; return sizeof(struct S) + (p == 0); } struct S { int a; };
 6.2.1p7|later_struct_member|a member of an incomplete struct or union|static inline int f(struct S *p) { return p->a; } int g(void) { return f(0); } struct S { int a; };|struct S; static inline int f(struct S *p) { return p == 0; } int g(void) { return f(0); } struct S { int a; };
@@ -309,6 +314,9 @@
 6.7.2.3p3|struct_of_a_list_then_union|'S' is the tag of another kind of type|int f(struct S { int a; } *p) { union S *q = 0; return q == 0; }|void f(struct S { int a; } *p); union S { int b; }; int g(void) { union S *q = 0; return q == 0; }
 6.7.2.3p3|local_struct_then_union|'S' is the tag of another kind of type|int f(void) { struct S { int a; }; union S { int a; }; return 0; }|int f(void) { struct S { int a; }; { union S { int a; }; } return 0; }
 6.7.2.3p3|union_used_as_struct|'U' is the tag of another kind of type|union U { int a; }; int f(void) { struct U *p = 0; return p == 0; }|union U { int a; }; int f(void) { struct U; struct U *p = 0; return p == 0; }
+6.7.3p2|restrict_function_param|restrict on a type that isn't a pointer to an object|typedef int F(int);\nvoid g(int a, F *restrict p) { }|typedef int F(int);\nvoid g(int a, F *const p, void *restrict q) { }
+6.7.3p2|restrict_function_pointer|restrict on a type that isn't a pointer to an object|int h(int a, int (*restrict p)(int)) { return a; }|int h(int a, int (*restrict p)[3], int (**restrict q)(int)) { return a; }
+6.7.3p2|restrict_function_member|restrict on a type that isn't a pointer to an object|struct s { int a; int (*restrict p)(int); } x;|struct s { int a; int *restrict (*p)(int); } x;
 6.7.6p1|declarator_number|unexpected '3' after 'int'|int 3;|int a;
 6.7.6p1|pointer_no_name|unexpected ';' after '*'|int *;|int *a;
 6.7.6p1|parameter_comma|unexpected ')' after ','|int f(int a, );|int f(int a, int b);
@@ -477,6 +485,10 @@
 6.10.3p2|macro_redefined_kind|macro redefined|#define A(x) x\n#define A x\nint a;|#define A(x) x\n#undef A\n#define A x\nint a;
 6.10.3p4|macro_too_few|too few arguments provided to function-like macro invocation|#define A(x, y) x + y\nint a = A(1);|#define A(x, y) x + y\nint a = A(1, 2);
 6.10.3p4|macro_too_many|too many arguments provided to function-like macro invocation|#define A(x) x\nint a = A(1, 2);|#define A(x) x\nint a = A((1 + 2));
+6.10.3p4|macro_too_many_dropped|too many arguments provided to function-like macro invocation|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1, 2));|#define G(x) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G((1, 2)));
+6.10.3p4|macro_too_few_dropped|too few arguments provided to function-like macro invocation|#define G(x, y) x\n#define D(x) 7\n#define A(x) D(x)\nint a = A(G(1));|#define G(x, y) x\n#define D(x) 7\nint a = D(G(1));
+6.4p2|macro_text_read_ahead|missing terminating ' character|#define Q '\n#define A Q\n#define C A(\n#define B )C\nint a = (1 B 2);|#define Q +\n#define A Q\n#define C A(\n#define B )C\nint a = (1 B 2);
+6.10.1p1|macro_query_dropped|a query in a preprocessor expression needs its operand in parentheses|#define H(x, y) x\n#define F(x) H(1, x)\n#if F(2) && F(__has_builtin())\nint a;\n#endif|#define H(x, y) x\n#define F(x) H(1, x)\n#if F(2) && F(__has_builtin(__builtin_memcpy))\nint a;\n#endif
 6.10.3p4|macro_open|a '(' is never closed (expected ')')|#define A(x) x\nint a = A(1;|#define A(x) x\nint a = A(1);
 6.10.3p5|va_args_non_variadic|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A(x) __VA_ARGS__\nint a;|#define A(...) __VA_ARGS__\nint a;
 6.10.3p5|va_args_object|__VA_ARGS__ can only appear in the expansion of a C99 variadic macro|#define A __VA_ARGS__\nint a;|#define A(x) "__VA_ARGS__"\nint a;
@@ -524,3 +536,33 @@
 6.7.9p6|designator_negative|an array designator is negative|int a[2] = { [-1] = 1 };|int a[2] = { [0] = 1 };
 6.7.9p6|designator_struct|an array designator cannot initialize a type that is not an array|struct S { int x; }; struct S a = { [0] = 4 };|struct S { int x; }; struct S a = { .x = 4 };
 6.7.9p6|designator_scalar|an array designator cannot initialize a type that is not an array|struct S { int x; }; struct S a = { .x[0] = 4 };|struct S { int x[1]; }; struct S a = { .x[0] = 4 };
+# 6.7 Declaration specifiers (#6619)
+6.7.1p2|storage_static_extern|storage classes or function specifiers that don't go together|static extern int x;|static int x;
+6.7.1p2|storage_typedef_static|storage classes or function specifiers that don't go together|typedef static int T;|typedef int T;
+6.7.1p2|storage_register_auto|storage classes or function specifiers that don't go together|int f(void) { register auto int x = 0; return x; }|int f(void) { register int x = 0; return x; }
+6.7.1p4|thread_local_function|_Thread_local on a function|_Thread_local int f(void);|int f(void);
+6.9p2|auto_at_file|a storage class or function specifier where C allows none|auto int x;|static int x;
+6.9p2|register_at_file|a storage class or function specifier where C allows none|register int x;|static int x;
+6.9p2|register_function|a storage class or function specifier where C allows none|register int f(void) { return 1; }|static int f(void) { return 1; }
+6.7.6.3p2|parameter_static|a storage class or function specifier where C allows none|int f(static int a);|int f(register int a);
+6.7.6.3p2|parameter_extern|a storage class or function specifier where C allows none|int f(extern int a) { return a; }|int f(register int a) { return a; }
+6.7.2p2|type_specifier_missing|type specifier missing (implicit int is not supported in C99 and later)|const x;|const int x;
+6.7.2.4p3|atomic_array|_Atomic() of an array, a function or a qualified type|_Atomic(int[2]) x;|_Atomic(int) x[2];
+6.7.2.4p3|atomic_function|_Atomic() of an array, a function or a qualified type|typedef int F(void); _Atomic(F) *x;|typedef int F(void); _Atomic(F *) x;
+6.7.2.4p3|atomic_atomic|_Atomic() of an array, a function or a qualified type|_Atomic(_Atomic int) x;|_Atomic(int) x;
+6.7.2.4p3|atomic_qualified|_Atomic() of an array, a function or a qualified type|_Atomic(const int) x;|const _Atomic(int) x;
+6.7.3p2|restrict_int|restrict on a type that isn't a pointer to an object|int restrict x;|int *restrict x;
+6.7.3p2|restrict_function_pointer_object|restrict on a type that isn't a pointer to an object|void (*restrict x)(void);|void (**restrict x)(void);
+6.7.3p3|atomic_qual_array|_Atomic cannot be applied to an array or function type|typedef int A[2]; _Atomic A x;|_Atomic int x[2];
+6.7.3p3|atomic_qual_function|_Atomic cannot be applied to an array or function type|typedef int F(void); _Atomic F *x;|typedef int F(void); F *x;
+6.7.4p2|inline_object|inline or _Noreturn on something that isn't a function|inline int x;|inline int f(void);
+6.7.4p2|noreturn_object|inline or _Noreturn on something that isn't a function|_Noreturn int x;|_Noreturn void f(void);
+6.7.5p2|alignas_typedef|_Alignas cannot be applied to a typedef|_Alignas(16) typedef int T;|typedef int T;
+6.7.5p2|alignas_function|_Alignas cannot be applied to a function|_Alignas(16) int f(void);|int f(void);
+6.7.5p2|alignas_parameter|_Alignas cannot be applied to a function parameter|int f(_Alignas(16) int a);|int f(int a);
+6.7.5p2|alignas_bitfield|_Alignas cannot be applied to a bit-field|struct s { _Alignas(16) int a : 3; };|struct s { _Alignas(16) int a; };
+6.7.5p2|alignas_register|_Alignas cannot be applied to a register variable|int f(void) { register _Alignas(16) int x = 0; return x; }|int f(void) { _Alignas(16) int x = 0; return x; }
+6.7.5p2|alignas_type_name|_Alignas cannot be used in a type name|int x = sizeof(_Alignas(16) int);|int x = sizeof(int);
+6.7.5p3|alignas_incomplete_type|_Alignas of an incomplete or function type|_Alignas(void) int x;|_Alignas(int) int x;
+6.7.5p4|alignas_less_strict|requested alignment is less than minimum alignment of the type|_Alignas(1) int x;|_Alignas(4) int x;
+6.8.5p3|for_static|a declaration in a for statement that declares no automatic object|int f(void) { for (static int i = 0; i < 1; i++) { } return 0; }|int f(void) { for (int i = 0; i < 1; i++) { } return 0; }

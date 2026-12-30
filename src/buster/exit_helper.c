@@ -6,9 +6,9 @@
 #define _GNU_SOURCE
 #endif
 #include "exit_helper_internal.h"
+#include "os.h"
 #include <errno.h>
 #include <fcntl.h>
-#include <linux/futex.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,7 +20,6 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
-#include <unistd.h>
 
 _Alignas(64) uint8_t lane_exit_stack[4096];
 BUSTER_START_DATA pid_t lane_exit_caller;
@@ -100,7 +99,7 @@ bool lane_exit_mapped(const char* page)
 {
     const void* pages[1] = { page };
     int node = -1;
-    return syscall(SYS_move_pages, 0, sizeof(pages) / sizeof(pages[0]), pages, (const int*)0, &node, 0) == 0 && node >= 0;
+    return os_page_nodes(pages, sizeof(pages) / sizeof(pages[0]), &node) == 0 && node >= 0;
 }
 
 // Whether process `process` is one that looks whatever its probe says, one in 2^BUSTER_LANE_EXIT_SAMPLE_BITS: by a hash
@@ -411,11 +410,11 @@ long lane_exit_clone(const LaneExitCloneArguments* arguments, void (*entry)(void
 bool lane_exit_reaped(void)
 {
     char text[1024];
-    const int fd = open("/proc/1/stat", O_RDONLY | O_CLOEXEC);
-    const ssize_t length = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
+    const int fd = os_open("/proc/1/stat", O_RDONLY | O_CLOEXEC, 0);
+    const long length = fd >= 0 ? os_read(fd, text, sizeof(text) - 1) : -1;
     if (fd >= 0)
     {
-        close(fd);
+        os_close(fd);
     }
     text[length > 0 ? length : 0] = 0;
     const char* parenthesis = length > 0 ? strrchr(text, ')') : 0;
@@ -448,8 +447,8 @@ void lane_exit_helper_start(void)
         fflush(0);
         // The helper shares the address space, in which a warm arena's mapping would hold its file's lock.
         arena_warm_unlock();
-        const bool closed = syscall(BUSTER_LANE_EXIT_SYS_CLOSE_RANGE, 0u, ~0u, 0u) == 0;
-        lane_exit_caller = getpid();
+        const bool closed = os_close_range(0u, ~0u) == 0;
+        lane_exit_caller = os_getpid();
         // What the helper looks at of the executable once this process has gone: nothing, where a huge page maps its code.
         lane_exit_probe(&lane_exit_executable, lane_exit_caller);
         const LaneExitCloneArguments arguments = {
@@ -468,7 +467,7 @@ void lane_exit_helper_start(void)
                 .tv_sec = milliseconds / 1000,
                 .tv_nsec = (milliseconds % 1000) * 1000000,
             };
-            nanosleep(&wait, 0);
+            os_sleep(&wait);
         }
     }
 }

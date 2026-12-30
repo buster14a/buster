@@ -5,9 +5,10 @@
 // one base and one tree, and with a good result (docs/commands/receipt.md):
 //
 //   receipt check DIR --base-commit COMMIT --base-tree TREE --tree TREE [--root DIR]
-//   receipt queue STEPS.tsv [--files LIST] [--root DIR]
+//   receipt queue STEPS.tsv [--files LIST --base-commit COMMIT] [--root DIR]
+//   receipt need COMMIT [--root DIR]
 //   receipt run REPORT KIND ITEM COMMAND...
-//   receipt make DIR BASE RENAMED PATCH HEAD
+//   receipt make DIR BASE [RENAMED PATCH] HEAD
 //   receipt --self-test
 //
 // DIR is a record of buster-performance. Its receipt.txt names the revisions and each report with its SHA-256. The reports are
@@ -17,16 +18,20 @@
 // missing or differs between two reports, and a result that isn't good.
 //
 // The pairs are fixed. Only machine code is compared with the renamed parent, which is the base with the patch that gives the
-// programs' names their new form, and `check` makes that tree itself. All else is compared with the unchanged base.
+// programs' names their new form, and `check` makes that tree itself. All else is compared with the unchanged base. A change that
+// renames no program says so (`renamed nothing`), and then its machine code is compared with the unchanged base as well.
 //
 // Each entry of the inventory has one category (Category): shown in the queue by its steps, shown before by a report, or run only
 // under a condition, which `ways` names. An entry without one is refused. `queue` holds the steps of a candidate's run to that:
 // a job that succeeded says nothing of a step that it skipped. STEPS.tsv has a line `step`, job, its conclusion, step and its
-// conclusion for each step, tab-separated. LIST has the candidate's changed files: without the map among them it only informs.
+// conclusion for each step, tab-separated. LIST has the candidate's changed files, and COMMIT is what it starts from: if it moves
+// nothing, by its map and its lists of names (moves.h), `queue` only informs.
 //
 // What it can't show is that the reports are genuine. Whoever reviews the pull request looks at that.
 //
-// Exit status: 0 good, 1 refused with a line for each reason, 2 a wrong use or an input that can't be read.
+// `need` says whether the tree in DIR needs a receipt against the commit that it starts from (moves.h).
+//
+// Exit status: 0 good, or none needed, 1 needed, or refused with a line for each reason, 2 a wrong use or an input that can't be read.
 //
 // Layout: Lines and Problems; Evidence, which reads the reports; the list of what has to be there; the receipt's own file and
 // `check`; the inventory's categories and `queue`; `run` and `make`; the self-test; main. It is CI tooling outside the compile
@@ -35,9 +40,9 @@
 #define _GNU_SOURCE
 #include "../dev/corpora.h"
 #include "../dev/hot_functions.h"
+#include "moves.h"
 
 #define BUSTER_RECEIPT_WORDS 12u
-#define BUSTER_RECEIPT_MAP "restructure.map"
 
 typedef struct Problems Problems;
 struct Problems
@@ -336,6 +341,15 @@ static void evidence_inputs(const Evidence* evidence, Problems* problems, const 
     }
 }
 
+// What a receipt has in place of a renamed parent if no program has another name.
+#define BUSTER_RECEIPT_UNNAMED "nothing"
+
+// What a kind of result has to be compared with, given the renamed parent.
+static Against against_wanted(const Kind* kind, const Revision* renamed)
+{
+    return kind->against == AGAINST_RENAMED && strcmp(renamed->commit, BUSTER_RECEIPT_UNNAMED) == 0 ? AGAINST_UNCHANGED : kind->against;
+}
+
 // Reads one report. PARENTS are the unchanged and the renamed parent, and TREE is the candidate's.
 static void evidence_read(Evidence* evidence, Problems* problems, const Lines* lines, const char* report, const Revision parents[2], const char* tree)
 {
@@ -427,9 +441,10 @@ static void evidence_read(Evidence* evidence, Problems* problems, const Lines* l
                     .first = count > 4u + kind->words ? words[4u + kind->words] : "",
                     .report = report,
                 };
-                if (kind->against != against)
+                const Against wanted = against_wanted(kind, &parents[1]);
+                if (wanted != against)
                 {
-                    problem(problems, "%s compares with %s in %s, and has to compare with %s", result.item, against_names[against], report, against_names[kind->against]);
+                    problem(problems, "%s compares with %s in %s, and has to compare with %s", result.item, against_names[against], report, against_names[wanted]);
                 }
                 for (uint32_t k = 0u; k < evidence->result_count; k += 1u)
                 {
@@ -516,7 +531,7 @@ static const ShippedProgram shipped[] = {
 
 #define BUSTER_RECEIPT_PROGRAMS (sizeof(shipped) / sizeof(shipped[0]))
 
-static const char* const build_scenarios[] = { "release", "develop", "base", "arena", "import", "lower" };
+static const char* const build_scenarios[] = { "release", "develop", "base", "system", "arena", "import", "lower" };
 
 // Where the files are that the candidate's tree has, before the move and behind it.
 // Before and after Mod 2. The first ones are in two parts, so that the move leaves them as they are.
@@ -817,6 +832,10 @@ static Receipt receipt_read(Problems* problems, const char* directory)
         {
             receipt.parents[1] = (Revision){ .commit = words[1], .tree = words[2] };
             receipt.patch = receipt_file(problems, directory, words[3], words[4]) ? words[3] : NULL;
+        }
+        else if (count == 2u && strcmp(words[0], "renamed") == 0 && strcmp(words[1], BUSTER_RECEIPT_UNNAMED) == 0 && receipt.parents[1].commit == NULL)
+        {
+            receipt.parents[1] = (Revision){ .commit = BUSTER_RECEIPT_UNNAMED, .tree = BUSTER_RECEIPT_UNNAMED };
         }
         else if (count == 2u && strcmp(words[0], "tree") == 0 && receipt.tree == NULL)
         {
@@ -1181,6 +1200,7 @@ static Lines receipt_list(const char* root, const Inventory* inventory, const Ev
 // The good results are printed by kind, and what is an exception by itself.
 static void receipt_print(const Evidence* evidence, const Receipt* receipt, const Inventory* inventory)
 {
+    // Without a renamed parent it is `nothing`.
     printf("receipt: base %.12s, renamed parent %.12s, candidate's tree %.12s, %u reports\n", receipt->parents[0].commit, receipt->parents[1].commit, receipt->tree, receipt->reports.count);
     for (uint32_t k = 0u; k < BUSTER_RECEIPT_KINDS; k += 1u)
     {
@@ -1202,7 +1222,7 @@ static void receipt_print(const Evidence* evidence, const Receipt* receipt, cons
         {
             printf(", %u %s", second, kinds[k].verdicts[1]);
         }
-        printf(", %u other, against %s\n", other, against_names[kinds[k].against]);
+        printf(", %u other, against %s\n", other, against_names[against_wanted(&kinds[k], &receipt->parents[1])]);
     }
     uint32_t categories[CATEGORY_CONDITION + 1] = { 0u };
     for (uint32_t e = 0u; e < inventory->count; e += 1u)
@@ -1540,7 +1560,8 @@ static int receipt_run(const char* report, const char* kind, const char* item, i
     return status;
 }
 
-// Writes receipt.txt for all files *.report of a directory.
+// Writes receipt.txt for all files *.report of a directory. REVISIONS are the base, the renamed parent and its patch, both NULL if no program has another name,
+// and the candidate.
 static int receipt_make(const char* directory, char* const revisions[4])
 {
     Lines names = { 0 };
@@ -1567,7 +1588,7 @@ static int receipt_make(const char* directory, char* const revisions[4])
     bool good = names.count != 0u;
     for (uint32_t i = 0u; i < 3u && good; i += 1u)
     {
-        const char* const revision = revisions[from[i]];
+        const char* const revision = revisions[from[i]] != NULL ? revisions[from[i]] : revisions[0];
         good = strspn(revision, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/~^-") == strlen(revision) && revision[0] != '-';
         commits[i] = good ? asked(text_of("git rev-parse '%s^{commit}'", revision)) : "";
         trees[i] = good ? asked(text_of("git rev-parse '%s^{tree}'", revision)) : "";
@@ -1576,7 +1597,8 @@ static int receipt_make(const char* directory, char* const revisions[4])
     FILE* const file = good ? fopen(text_of("%s/receipt.txt", directory), "w") : NULL;
     if (file != NULL)
     {
-        fprintf(file, "receipt 1\nbase %s %s\nrenamed %s %s %s %s\ntree %s\n", commits[0], trees[0], commits[1], trees[1], revisions[2], sha256_of(directory, revisions[2]), trees[2]);
+        const char* const renamed = revisions[1] != NULL ? text_of("%s %s %s %s", commits[1], trees[1], revisions[2], sha256_of(directory, revisions[2])) : BUSTER_RECEIPT_UNNAMED;
+        fprintf(file, "receipt 1\nbase %s %s\nrenamed %s\ntree %s\n", commits[0], trees[0], renamed, trees[2]);
         for (uint32_t i = 0u; i < names.count; i += 1u)
         {
             fprintf(file, "report %s %s\n", names.items[i], sha256_of(directory, names.items[i]));
@@ -1800,7 +1822,7 @@ static bool test_record(const char* directory, const Revision revisions[3])
     lines_add(&cxx, "evidence result cxx names declarations same");
     lines_add(&cxx, "evidence result cxx refused-names tokens same");
     lines_add(&cxx, "evidence result cxx refused-names declarations same");
-    for (uint32_t i = 0u; i < 6u; i += 1u)
+    for (uint32_t i = 0u; i < sizeof(build_scenarios) / sizeof(build_scenarios[0]); i += 1u)
     {
         lines_add(&times, text_of("evidence result times %s within", build_scenarios[i]));
     }
@@ -1817,7 +1839,7 @@ static bool test_record(const char* directory, const Revision revisions[3])
     lines_add(&move, "evidence result move left pass");
     lines_add(&move, "evidence result move again pass");
     lines_add(&hand, "evidence result test a/hand pass");
-    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 37u && times.count == 7u && hot.count >= 5u;
+    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 37u && times.count == 8u && hot.count >= 5u;
     return counted && test_report(directory, "cc", &revisions[0], &revisions[2], "buster-cc", true, &spare) && rename(text_of("%s/cc.report", directory), text_of("%s/cc.spare", directory)) == 0 &&
            test_report(directory, "code", &revisions[1], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &code) &&
            test_report(directory, "hot", &revisions[0], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &hot) &&
@@ -1860,6 +1882,14 @@ static bool test_own_inventory(void)
         }
     }
     return good || access(inventory_path("."), F_OK) != 0;
+}
+
+// Whether a candidate's run has to show everything: it does if the candidate moves code, or if nobody says what it changes. NEED gets why.
+static bool queue_asked(const char* files, const char* base, const char* root, const char** need)
+{
+    const char* const list = files != NULL ? moves_file(files) : NULL;
+    *need = files == NULL ? "nobody has said what it changes" : list == NULL ? text_of("%s can't be read", files) : moves_need(root, base, NULL, list);
+    return *need != NULL;
 }
 
 static int self_test(void)
@@ -1951,6 +1981,30 @@ static int self_test(void)
         ok = made && test_judged(&more[f], &problems);
         judged += 1u;
     }
+    // No program has another name: the machine code is compared with the unchanged base too.
+    static const Fault unnamed[] = {
+        { "no program with another name", "true", NULL, true },
+        { "code against another parent all the same", "cp good code.report", "compares with", true },
+        { "a renamed parent besides", "sed -n 's/^base /renamed /p' receipt.txt | sed 's/$/ names.patch 0/' >> receipt.txt", "is there twice", false },
+        { "a word that isn't the one", "sed -i 's/^renamed nothing/renamed something/' receipt.txt", "the receipt has a line that can't be read", false },
+    };
+    for (uint32_t f = 0u; f < sizeof(unnamed) / sizeof(unnamed[0]) && ok; f += 1u)
+    {
+        Problems problems = { .quiet = true };
+        static char* const with[4] = { "base", NULL, NULL, "candidate" };
+        bool made = system(text_of("rm -rf '%s' && cp -r '%s' '%s' && cd '%s' && cp code.report good && sed -i \"s/^evidence base .*/$(grep '^evidence base' hot.report)/\" code.report && "
+                                   "{ grep -v '^evidence program base' code.report | sed '/^evidence end/d'; grep '^evidence program base' hot.report; echo 'evidence end'; } > code.new && mv code.new code.report",
+                                   record, good_record, record, record)) == 0;
+        made = made && (!unnamed[f].before || test_command(record, root, unnamed[f].command));
+        (void)dup2(nothing, 1);
+        made = made && receipt_make(record, with) == 0;
+        fflush(stdout);
+        (void)dup2(out, 1);
+        made = made && (unnamed[f].before || test_command(record, root, unnamed[f].command));
+        receipt_check(&problems, record, &(Asked){ .base_commit = revisions[0].commit, .base_tree = revisions[0].tree, .tree = revisions[2].tree, .root = root });
+        ok = made && test_judged(&unnamed[f], &problems);
+        judged += 1u;
+    }
     // A Git that fails, without a word or after a part of its answer. The good record needs all of it.
     static const Fault broken[] = {
         { "a difference that Git can't make", "*' diff-tree '*) exit 1", "what names.patch changes can't be read", false },
@@ -1976,6 +2030,22 @@ static int self_test(void)
         ok = setenv("PATH", path, 1) == 0 && ok;
         judged += 1u;
     }
+    // Which candidates the queue holds to that. The same cases as for `changes`.
+    const char* const repository = ok ? moves_test_repository() : NULL;
+    ok = ok && repository != NULL && moves_test_staged();
+    for (uint32_t i = 0u; i < BUSTER_MOVES_CASES && ok; i += 1u)
+    {
+        const char* const files = moves_test_files(repository, &moves_cases[i]);
+        const char* const list = text_of("%s/files", work);
+        const char* need = "its files can't be made";
+        bool one = false;
+        ok = files != NULL && test_write(list, files) && queue_asked(list, "base", repository, &need) == (moves_cases[i].need != NULL) && moves_test_answer(&moves_cases[i], need);
+        ok = ok && moves_test_answer(&moves_cases[i], moves_test_need(repository, files, &one)) && one;
+        judged += 1u;
+    }
+    const char* need = NULL;
+    ok = ok && queue_asked(NULL, NULL, repository, &need) && queue_asked(text_of("%s/none", work), "base", repository, &need) && need != NULL;
+    ok = repository != NULL && system(text_of("rm -rf '%s'", repository)) == 0 && ok;
     // A base that isn't in the repository.
     static const Fault nowhere = { "a base that isn't there", "", "the base's inventory can't be read", false };
     if (ok)
@@ -1998,7 +2068,7 @@ static int self_test(void)
     (void)dup2(errors, 2);
     ok = ok && chdir("/") == 0;
     ok = system(text_of("rm -rf '%s'", work)) == 0 && ok && known;
-    printf("receipt --self-test: %s (%u records and runs of a queue, all but seven with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
+    printf("receipt --self-test: %s (%u records and runs of a queue, all but a few with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
     return ok ? 0 : 1;
 }
 
@@ -2010,7 +2080,8 @@ int main(int argc, char** argv)
     const char* words[2] = { NULL, NULL };
     uint32_t count = 0u;
     const char* const command = argc > 1 ? argv[1] : "";
-    const bool reads = strcmp(command, "check") == 0 || strcmp(command, "queue") == 0;
+    const bool needs = strcmp(command, "need") == 0;
+    const bool reads = strcmp(command, "check") == 0 || strcmp(command, "queue") == 0 || needs;
     bool known = true;
     for (int i = 2; i < argc && reads; i += 1)
     {
@@ -2041,27 +2112,30 @@ int main(int argc, char** argv)
         receipt_check(&problems, words[0], &wants);
         result = problems.count == 0u ? 0 : 1;
     }
-    else if (strcmp(command, "queue") == 0 && known && count == 1u)
+    else if (strcmp(command, "queue") == 0 && known && count == 1u && (files == NULL) == (wants.base_commit == NULL) && wants.base_tree == NULL && wants.tree == NULL)
     {
         Problems problems = { 0 };
-        Lines changed = { 0 };
-        bool measured = files == NULL;
-        if (files != NULL && !lines_read(files, &changed))
-        {
-            problem(&problems, "%s can't be read", files);
-            measured = true;
-        }
-        for (uint32_t i = 0u; i < changed.count; i += 1u)
-        {
-            measured = measured || strcmp(wf_corpora_name(changed.items[i]), BUSTER_RECEIPT_MAP) == 0;
-        }
+        const char* need = NULL;
+        const bool measured = queue_asked(files, wants.base_commit, wants.root, &need);
         queue_check(&problems, words[0], wants.root);
-        printf("receipt: %s\n", problems.count == 0u ? "the queue's part is shown" : measured ? "REFUSED" : "not shown, which this candidate doesn't need: it leaves the restructuring's map alone");
+        printf("receipt: %s%s\n", problems.count == 0u ? "the queue's part is shown" : measured ? "REFUSED, and this candidate needs it: " : "not shown, which this candidate doesn't need: it moves nothing",
+               problems.count != 0u && measured ? need : "");
         result = problems.count != 0u && measured ? 1 : 0;
+    }
+    else if (needs && known && count == 1u && files == NULL && wants.base_commit == NULL && wants.base_tree == NULL && wants.tree == NULL)
+    {
+        const char* const paths = moves_git(wants.root, 0, text_of("diff --no-renames --name-only '%s'", words[0]));
+        const char* const need = paths != NULL ? moves_need(wants.root, words[0], NULL, paths) : text_of("git can't compare it with %s", words[0]);
+        printf("receipt: %s%s\n", need != NULL ? "needed, because " : "not needed: it moves nothing", need != NULL ? need : "");
+        result = need != NULL ? 1 : 0;
     }
     else if (strcmp(command, "run") == 0 && argc >= 6)
     {
         result = receipt_run(argv[2], argv[3], argv[4], argc - 5, argv + 5);
+    }
+    else if (strcmp(command, "make") == 0 && argc == 5)
+    {
+        result = receipt_make(argv[2], (char*[4]){ argv[3], NULL, NULL, argv[4] });
     }
     else if (strcmp(command, "make") == 0 && argc == 7)
     {
@@ -2073,8 +2147,8 @@ int main(int argc, char** argv)
     }
     else
     {
-        fputs("usage: receipt check DIR --base-commit COMMIT --base-tree TREE --tree TREE [--root DIR] | queue STEPS.tsv [--files LIST] [--root DIR]\n"
-              "       | run REPORT KIND ITEM COMMAND... | make DIR BASE RENAMED PATCH HEAD | --self-test\n",
+        fputs("usage: receipt check DIR --base-commit COMMIT --base-tree TREE --tree TREE [--root DIR] | queue STEPS.tsv [--files LIST --base-commit COMMIT] [--root DIR]\n"
+              "       | need COMMIT [--root DIR] | run REPORT KIND ITEM COMMAND... | make DIR BASE [RENAMED PATCH] HEAD | --self-test\n",
               stderr);
     }
     return result;

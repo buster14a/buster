@@ -8,7 +8,7 @@ int unread_operands_values(long *out);
 
 int main(void)
 {
-    long values[64];
+    long values[96];
     const int n = unread_operands_values(values);
     for (int i = 0; i < n; i += 1)
     {

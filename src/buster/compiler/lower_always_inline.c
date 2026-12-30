@@ -13,7 +13,7 @@
 
 // These functions run once an expansion, hundreds of times in a unit that has any, and never in most units: away from the
 // hot text, but optimized for speed, which `cold` isn't.
-#define BUSTER_WF_AI_TEXT __attribute__((noinline, section(".text.unlikely.")))
+#define BUSTER_WF_AI_TEXT __attribute__((noinline BUSTER_WF_PLACED(".text.unlikely.")))
 
 #define BUSTER_WF_AI_MAX_FNS 4095u
 #define BUSTER_WF_AI_MAX_PARAMS 16384u
@@ -140,20 +140,6 @@ static inline const WfDeferredInline* wf_ai_def(const WfEngine* eng, const WfDef
     BUSTER_UNUSED(room);
     return defs + i;
 #endif
-}
-
-// The place of name_id among the first count of names, or count. names is aligned and has 16 more after its last.
-static inline uint32_t wf_ai_find(const uint32_t* names, uint32_t count, uint32_t name_id)
-{
-    const __m512i want = _mm512_set1_epi32((int)name_id);
-    uint32_t result = count;
-    for (uint32_t i = 0u; i < count && result == count; i += 16u)
-    {
-        const uint32_t same = _mm512_cmpeq_epi32_mask(_mm512_load_si512((const void*)(names + i)), want);
-        const uint32_t at = i + _tzcnt_u32(same);
-        result = same != 0u && at < count ? at : result;
-    }
-    return result;
 }
 
 // Brings def_names up to the definitions kept back so far. False when they are too many.
@@ -541,14 +527,14 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
 static uint32_t wf_ai_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t name_id, bool* ok)
 {
     const uint32_t count = st->fn_count;
-    uint32_t result = wf_ai_find(st->fn_names, count, name_id);
+    uint32_t result = wf_find_word(st->fn_names, count, name_id);
     *ok = result < count;
     if (!*ok && wf_ai_def_count(eng) != 0u && count < BUSTER_WF_AI_MAX_FNS &&
         (st->listed == wf_ai_def_count(eng) || wf_ai_list_defs_cold(eng, st)))
     {
-        const uint32_t at = wf_ai_find(st->def_names, st->def_count, name_id);
+        const uint32_t at = wf_find_word(st->def_names, st->def_count, name_id);
         const WfHiddenScopes hidden = at < st->def_count ? wf_hide_scopes(eng) : (WfHiddenScopes){ 0 };
-        *ok = at < st->def_count && !hidden.no_room;
+        *ok = at < st->def_count && !hidden.rows.no_room;
         if (*ok)
         {
             const uint16_t saved_scope = eng->local_scope_depth;
@@ -1085,12 +1071,13 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
 
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
-    const uint64_t saved_bloom = eng->fn_at_bloom;
     const uint8_t saved_nat = (uint8_t)eng->fn_nat;
     const uint32_t saved_used = eng->lazy_tile_used;
     const uint32_t saved_end = eng->expr_end;
     const uint32_t saved_body_end = eng->fn_body_end;
     const uint32_t saved_req = eng->decl_req_align;
+    const uint32_t saved_alignas = eng->decl_alignas;
+    const bool saved_has_alignas = eng->decl_has_alignas;
     const uint32_t saved_cleanup = eng->decl_cleanup_fn;
     const uint32_t saved_scopes = eng->cleanup_base;
     const uint32_t saved_count = eng->cleanup_count;
@@ -1179,7 +1166,6 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->stmt_expr = NULL;
     eng->ctrl_floor = eng->ctrl_sp;
     // Its variables stay in the frame: the caller's registers were given out by the caller's own text.
-    eng->fn_at_bloom = ~UINT64_C(0);
     eng->fn_nat = 65u;
 
     // Every register that isn't pushed may be scratch, but r11 is the lowering's own.
@@ -1242,13 +1228,14 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     {
         wf_ov_invalidate_cache_cold(eng);
     }
-    eng->fn_at_bloom = saved_bloom;
     eng->fn_nat = saved_nat;
     wf_slice_cursor(eng, saved_used);
     eng->expr_end = saved_end;
     eng->fn_body_end = saved_body_end;
     eng->jumps.end = saved_jump_end;
     eng->decl_req_align = saved_req;
+    eng->decl_alignas = saved_alignas;
+    eng->decl_has_alignas = saved_has_alignas;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;
     eng->push_bytes = saved_push_bytes;

@@ -989,6 +989,8 @@ static int qc_self_test(void)
     return qc_failures != 0;
 }
 
+// queue-facts.c includes this file and has a main of its own.
+#ifndef BUSTER_QUEUE_FACTS
 int main(int argc, char** argv)
 {
     int status = QC_USAGE;
@@ -1020,3 +1022,4 @@ int main(int argc, char** argv)
     }
     return status;
 }
+#endif

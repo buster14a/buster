@@ -37,6 +37,18 @@ static char* qt_join(const char* a, const char* b)
     return qp_text("%s%s", a, b);
 }
 
+// TEXT with the first OLD as NEW. It has to be there.
+static char* qt_instead(const char* text, const char* old, const char* new)
+{
+    const char* const at = strstr(text, old);
+    if (at == NULL)
+    {
+        printf("queue-plan --self-test: nothing to replace: %s\n", old);
+        qt_failures += 1u;
+    }
+    return at != NULL ? qp_text("%.*s%s%s", (int)(at - text), text, new, at + strlen(old)) : qp_text("%s", text);
+}
+
 static char* qt_observed(void)
 {
     return qp_text("observed\t1\t%s\t" BUSTER_QP_REPOSITORY "\t%s\tcomplete\n", qt_ago(1), qt_commit(0, 1));
@@ -469,7 +481,8 @@ static void qt_evidence(void)
     for (uint32_t i = 0; i < BUSTER_QP_COUNT(others); i += 1)
     {
         qt_case(qp_text("%s is no test", what[i]), qp_text("%s%s%s%s", base, clear, qt_ci(10, 1, 40, "failure"), others[i]), none, "refused 10 ci");
-        qt_case(qp_text("%s doesn't hide a real one", what[i]), qp_text("%s%s%s%s", base, clear, green, others[i]), none, "admit 10 ordinary");
+        // One of the tests themselves that tested something else is the last word, though, and an earlier success doesn't stand in for it.
+        qt_case(qp_text("a real one before %s", what[i]), qp_text("%s%s%s%s", base, clear, green, others[i]), none, i < 2u ? "admit 10 ordinary" : "refused 10 ci");
     }
     char* const checked = qt_join(base, green);
     qt_case("a green check of the head before", qp_text("%s%s%s", base, clear, qt_ci(10, 2, 40, "success")), none, "refused 10 ci; refused 10 ci");
@@ -685,6 +698,9 @@ static void qt_stacks(void)
     memcpy(strstr(slow, "arena-cpu\twithin\t1.0040") + strlen("arena-cpu\twithin\t"), "1.0140", 6u);
     qt_case("a measured base and a slower build", qt_join(start, slow), none, "refused 10 9700x");
     qt_case("no measured base", qt_join(start, moved), none, "refused 10 measured-base");
+    // Whether it moves code is a question about main and what merging gives. One with a conflict has no answer yet, and that alone is what it's refused for.
+    qt_case("no word about whether it moves code", qt_join(start, qt_instead(shown, "\topen\tmap\t", "\topen\tunknown\t")), none, "refused 10 measured-base");
+    qt_case("none, and a conflict", qt_join(start, qt_instead(qt_instead(moved, "\topen\tmap\t", "\topen\tunknown\t"), "\tclean\n", "\tconflict\n")), none, "refused 10 main");
     qt_case("a measured base, alone", qt_join(start, shown), none, "admit 10 ordinary");
     qt_case("another base", qp_text("%s%smeasured\t10\t%s\t%s\t%s\t%s\n", start, moved, qt_commit(10, 1), qt_commit(0, 2), qt_commit(9, 9), qt_commit(9, 9)), none, "refused 10 measured-base");
     qt_case("another tree", qp_text("%s%smeasured\t10\t%s\t%s\t%s\t%s\n", start, moved, qt_commit(10, 1), qt_commit(0, 1), qt_commit(9, 9), qt_commit(9, 8)), none, "refused 10 measured-base");
@@ -1028,11 +1044,11 @@ static void qt_build_times(void)
         qt_case(qp_text("the build row %s has no result", row), qt_join(only, less), none, "refused 10 9700x");
         rows += 1u;
     }
-    qt_check(rows == 12u, "six builds by wall and CPU time", qp_text("%u", rows));
+    qt_check(rows == 14u, "seven builds by wall and CPU time", qp_text("%u", rows));
     qt_case("an open wall time before the last round", qt_join(only, qt_builds(1, heads, "unfinished\t1\t2\t0/0", "release-wall", "open 1.0210")), none, "refused 10 9700x");
     qt_case("a corpus that is open", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc default"), qt_compared(1, "buster-cc", heads, BUSTER_QT_WHOLE, "sqlite3 open 1.0,shell within 1.0")), none, "refused 10 9700x");
-    qt_case("four of the six builds", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,release-cpu within 1.0,develop-wall within 1.0,develop-cpu within 1.0,base-wall within 1.0,base-cpu within 1.0,arena-wall within 1.0,arena-cpu within 1.0")), none, "refused 10 9700x");
-    qt_case("wall times alone", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,develop-wall within 1.0,base-wall within 1.0,arena-wall within 1.0,import-wall within 1.0,lower-wall within 1.0")), none, "refused 10 9700x");
+    qt_case("four of the seven builds", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,release-cpu within 1.0,develop-wall within 1.0,develop-cpu within 1.0,base-wall within 1.0,base-cpu within 1.0,arena-wall within 1.0,arena-cpu within 1.0")), none, "refused 10 9700x");
+    qt_case("wall times alone", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,develop-wall within 1.0,base-wall within 1.0,system-wall within 1.0,arena-wall within 1.0,import-wall within 1.0,lower-wall within 1.0")), none, "refused 10 9700x");
     qt_case("the build times of the head before", qt_join(only, qt_builds(1, qt_heads(10, 2), BUSTER_QT_BUILT, "", "")), none, "refused 10 9700x");
     qt_case("equal programs don't carry build times over", qp_text("%s%ssame\t10\t%s\tbuilds\t%016x\t%064x\t%064x\t%064x\t%064x\n", only, qt_builds(1, qt_heads(10, 2), BUSTER_QT_BUILT, "", ""), qt_commit(10, 1), 1, 1, 2, 1, 2), none, "void");
     // As #6939 was: all 35 rows of the linker are within their limits, and one edit's build isn't.
@@ -1208,7 +1224,7 @@ static void qt_repository(const char* example)
             qt_check(qp_listed(BUSTER_QP_CLEAN, qp_text("%.*s-wall", length, name)) == clean, "only a clean build's wall time may stay open", qp_text("%.40s", name));
         }
     }
-    qt_check(scenarios == 6u, "there are six builds", qp_text("%u", scenarios));
+    qt_check(scenarios == 7u, "there are seven builds", qp_text("%u", scenarios));
     qt_check(strstr(times, "#define BUSTER_TIMES_LIMIT 1.01\n") != NULL && BUSTER_QP_LIMIT == 1010000u, "the limit of a build is this one's", "BUSTER_TIMES_LIMIT");
     // Lua's scripts are those of the optimizer's own benchmark.
     const char* const scripts = strstr(qt_file("src/buster/tools/dev/opt_bench.c"), "static const char* const scripts[5] = {");
