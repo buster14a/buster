@@ -464,7 +464,7 @@ static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
     uint32_t off = start;
     const uint8_t* found = NULL;
     bool searching = true;
-    for (uint32_t q = p; searching && q > low; q -= 1u)
+    for (uint32_t q = p; searching && q > 0u; q -= 1u)
     {
         const uint8_t k = tile->kind[q - 1u];
         const uint32_t d = tile->data[q - 1u];

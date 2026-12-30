@@ -6625,6 +6625,7 @@ struct WfDeferredInline
     uint32_t tok_off;
     uint32_t data_off;
     uint32_t tok_count;
+    uint32_t body_src_off; // source byte offset of the body's opening '{'
     uint8_t inl_flags;
     bool emitted;
     uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)

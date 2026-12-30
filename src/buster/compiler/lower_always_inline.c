@@ -117,6 +117,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .tok_off = fn->tok_off,
         .data_off = fn->data_off,
         .tok_count = fn->tok_count,
+        .body_src_off = 0u,
         .inl_flags = inl,
         .fenv_access = fn->fenv_access,
         .vis = fn->pragma_visibility,
@@ -226,6 +227,10 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     {
         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
                                 lt->data + base, d->tok_count);
+        if (d->tok_count > 0u)
+        {
+            lt->data[base] = d->body_src_off;
+        }
     }
     else
     {

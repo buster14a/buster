@@ -34043,6 +34043,7 @@ static bool wf_defer_static_inline_store_cold(
                     .tok_off = toff,
                     .data_off = doff,
                     .tok_count = tok_count,
+                    .body_src_off = eng->tile->data[body_start],
                     .inl_flags = inl_flags,
                     .emitted = false,
                     .fenv_access = body_fenv,
@@ -34314,6 +34315,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .tok_off = toff,
                         .data_off = doff,
                         .tok_count = tok_count,
+                        .body_src_off = tile->data[body_start],
                         .inl_flags = inl_flags,
                         .emitted = false,
                         .fenv_access = body_fenv,
@@ -38481,6 +38483,10 @@ static void wf_emit_one_deferred_inline_cold(
                 // `own_kind`/`own_data` so `wf_structure_tile` gets 64B-aligned kinds and lowering stays cache-hot.
                 wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
                                         own_kind, own_data, d->tok_count);
+                if (d->tok_count > 0u)
+                {
+                    own_data[0] = d->body_src_off;
+                }
                 memset(own_kind + d->tok_count, 0, BUSTER_WF_TILE_PAD);
                 tile->kind = own_kind;
                 tile->data = own_data;
