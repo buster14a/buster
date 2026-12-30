@@ -2431,6 +2431,24 @@ struct WfMacro
     uint8_t cached_pad;
 };
 
+// How a condition evaluates the call of a function-like macro, kept for the macro's next call (wf_pp_if_learn_call_cold).
+#define BUSTER_WF_IF_CALLS 8u
+typedef struct WfIfCall WfIfCall;
+struct WfIfCall
+{
+    uint32_t mid;       // the macro, 0 for none, and where its text is: another definition has another place
+    uint32_t text;
+    uint32_t bytes;     // of the text, in tokens
+    uint8_t how;        // WfIfCallKind
+    uint8_t params;
+    uint8_t query;      // of a text that asks a query with its parameter: which one (wf_if_query_names)
+    uint8_t count;      // of a text of numbers: its operators
+    uint64_t order;     // the places of their two operands and
+    uint64_t operators; // their tokens, eight bits each, in the order in which they are computed
+    uint32_t data[8];   // the operands from left to right: a number, a parameter's place or a name
+    uint8_t kinds[8];
+};
+
 #define BUSTER_WF_CF_FLT 1u
 #define BUSTER_WF_CF_DYN 2u
 #define BUSTER_WF_CF_PASTE 4u
@@ -3959,6 +3977,7 @@ struct WfEngine
     uint32_t intern_block; // how many tokens the interner takes at a time
     uint8_t pp_if_stack[64];
     uint32_t pp_if_depth;
+    WfIfCall pp_if_calls[BUSTER_WF_IF_CALLS];
 
     // Emitted ELF sections in slab (text lives IN-PLACE at elf_out + 64 -> zero memcpy!)
     uint8_t* text;
