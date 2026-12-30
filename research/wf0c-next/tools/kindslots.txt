@@ -124,3 +124,56 @@ int f(int a) { int x = a $; return a + x; }
 === global_declarators|4|, * b c = 1 ( ) [ ] int ; { } : &
 | int g;
 static int x = 1 $; int use(void) { return x; }
+=== types_expression|4|a 1 T int * ( ) [ ] , + sizeof { } const S struct
+| typedef int T; struct S { int m; };
+int f(int a) { a = $; return a; }
+=== types_sizeof|5|a T * ( ) [ ] , +
+| typedef int T; struct S { int m; };
+int f(int a) { return (int)sizeof($); }
+=== types_sizeof_int|5|a int * ( ) [ 1 ] , &
+int f(int a) { return (int)sizeof($); }
+=== types_generic|5|a T * ( ) [ ] , +
+| typedef int T; struct S { int m; };
+int f(int a) { return _Generic($, int: 1, default: 2); }
+=== types_generic_list|4|int T struct S : 1 , default a * ( ) [ ] ; const
+| typedef int T; struct S { int m; };
+int f(int a) { return _Generic(a, $); }
+=== types_arguments|4|a 1 T int * ( ) [ ] , + sizeof { } const & }
+| typedef int T; struct S { int m; }; int h(int, int);
+int f(int a) { return h($); }
+=== types_argument_values|5|a T * ( ) [ ] , &
+| typedef int T; int h(int, int); int g(int*);
+int f(int a) { return h(1, $); }
+=== types_statement|4|a 1 T int * ( ) [ ] , = ; { } const S struct :
+| typedef int T; struct S { int m; };
+int f(int a) { $; return a; }
+=== types_initializer|4|1 T int * ( ) [ ] , { } sizeof . a = & g
+| typedef int T; int g;
+struct V { int a; int b; } v[2] = { $ };
+=== types_members|5|T a , ; * ( ) [ 1 ]
+| typedef int T;
+struct R { int z; $ int y; }; int use(struct R* r) { return r->y; }
+=== types_parameters|5|T a , * ( ) [ 1 ] const
+| typedef int T;
+int f(int z, $); int use(void) { return f(1, 0); }
+=== types_declarators|5|T a , * ( ) [ 1 ] = ;
+| typedef int T;
+$; int after(void) { return 1; }
+=== types_condition|4|a 1 T int * ( ) [ ] , + ! && ; { } ? :
+| typedef int T; struct S { int m; };
+int f(int a) { while ($) { a = 0; } return a; }
+=== types_size|4|1 T int * ( ) [ ] , + sizeof e ; = {
+| typedef int T; enum { e = 2 };
+int v[$]; int use(void) { return (int)sizeof v; }
+=== long_arguments|5|a 1 , ) ( ] [ }
+| int h(int, int, int);
+void f(int a) { h($); }
+=== long_values|5|a 1 , { } ] [
+| enum { a = 1 };
+int v[2][3] = { $ }; int after = 1;
+=== long_enumerators|5|A B = 1 , } ;
+enum E { $ }; int after = 1;
+=== long_expression_words|5|a + * ( ) ] [ ,
+int f(int a, int* p) { a = p[$]; return a; }
+=== long_statements|5|a = 1 ; { } if ( )
+int f(int a) { $ return a; }
