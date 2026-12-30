@@ -541,7 +541,7 @@
 6.7.2.4p3|atomic_atomic|_Atomic() of an array, a function or a qualified type|_Atomic(_Atomic int) x;|_Atomic(int) x;
 6.7.2.4p3|atomic_qualified|_Atomic() of an array, a function or a qualified type|_Atomic(const int) x;|const _Atomic(int) x;
 6.7.3p2|restrict_int|restrict on a type that isn't a pointer to an object|int restrict x;|int *restrict x;
-6.7.3p2|restrict_function_pointer|restrict on a type that isn't a pointer to an object|void (*restrict x)(void);|void (**restrict x)(void);
+6.7.3p2|restrict_function_pointer_object|restrict on a type that isn't a pointer to an object|void (*restrict x)(void);|void (**restrict x)(void);
 6.7.3p3|atomic_qual_array|_Atomic cannot be applied to an array or function type|typedef int A[2]; _Atomic A x;|_Atomic int x[2];
 6.7.3p3|atomic_qual_function|_Atomic cannot be applied to an array or function type|typedef int F(void); _Atomic F *x;|typedef int F(void); F *x;
 6.7.4p2|inline_object|inline or _Noreturn on something that isn't a function|inline int x;|inline int f(void);
