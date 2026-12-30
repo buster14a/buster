@@ -8495,6 +8495,13 @@ static __attribute__((noinline)) uint32_t wf_pp_body_event(WfEngine* eng, WfPpBo
         {
             end += 1u;
         }
+        // A splice can put the next digit beside the quote. Read the joined spelling
+        // before deciding whether the quote starts a character constant.
+        if (r->in_place && end + 1u < n && text[end] == '\'' && wf_pp_digit_seps_enabled(eng) &&
+            wf_spl_len(text, end + 1u, n) != 0u)
+        {
+            r->splice = true;
+        }
         const WfPpTok number = wf_pp_parse_num_tok_cold(eng, text + p, end - p, spelled, fl);
         kind = number.kind;
         data = number.data;
