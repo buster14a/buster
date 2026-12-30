@@ -181,11 +181,11 @@ struct WfOptEncWork
     uint64_t* batch_jm;    // the JCCs among them
     uint64_t* batch_rm;    // its relocated ops
     uint64_t* batch_vm;    // its vector ops (>= BUSTER_WF_VI_OP), one bit an op
-    uint32_t* br_op;       // the branches' op indices, ascending
+    uint32_t* br_op;       // branch op indices (aligned path) or precomputed lane tail byte offsets (unaligned path)
     int32_t* br_dist;      // each branch's distance with every branch short and no alignment padding
     int32_t* br_final;     // its final distance
     uint32_t* br_rank;     // branches before its target
-    uint32_t* br_grow;     // bytes its long form adds; 0 for LEA_LABEL, which has one form
+    uint8_t* br_grow;      // bytes its long form adds (0 for LEA_LABEL, 3 for JMP, 4 for JCC)
     uint32_t* br_cum;      // bytes the long branches before it add
     uint64_t* br_long;     // the long branches, one bit each
     uint32_t* br_align_at; // alignment directives with op_idx <= br_op[k] (lazy)
