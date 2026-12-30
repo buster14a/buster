@@ -4603,6 +4603,7 @@ struct WfEngine
     bool init_keeps_notes;     // the object being initialized is one whose value can be read, so its notes stay
     WfTypeCode code_before; // the code that wf_declare_ty_extra replaced
     uint32_t defs_end;      // behind the last of this tile's tokens that defined a tag or an enumerator (wf_defines_first)
+    uint32_t defs_refused;  // behind the one that defined what has a definition already, 0 for none: refused again if it is read again
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
     // The last '#' that wf_hash_starts_line_cold lexed up to: a place outside comments and literals, from which its next
     // look goes on (#5912). A source arena offset, 0 for none; reset with each unit. At the tail so no hot field moves.

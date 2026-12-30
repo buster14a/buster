@@ -340,7 +340,7 @@ Part of [the wavefront guide](wavefront.md).
 - Entities and scopes ([#6202](https://github.com/buster14a/buster/issues/6202), T4). Each value depends on which declaration a name
   means, and the comment at the top of each file says how. The units that have to be refused are in `diag/clauses.txt` under 6.2.1p4,
   6.5.1p2, 6.7, 6.7p3, 6.8.4p3, 6.8.5p5 and 6.9, and in `wf_fx_diagnostics` as `again_*`, `linked_*` and `statement_*`.
-  - `redeclare.c`: 43 values of names that are declared more than once at file scope. `redeclare_main.c`, which clang builds, reads the
+  - `redeclare.c`: 47 values of names that are declared more than once at file scope. `redeclare_main.c`, which clang builds, reads the
     arrays that a declaration with a size completes to their end.
   - `list_names.c`: 39 of tags and enumerators that a parameter list declares, in functions that are read at once, held back or expanded.
   - `scopes.c`: 27 of blocks, statements, lists, statement expressions, expanded functions and parameters.

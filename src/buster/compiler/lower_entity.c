@@ -141,12 +141,13 @@ static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid)
     return behind && (sid == 0u || wf_tag_entry(eng, id) == NULL) ? 0u : sid;
 }
 
-// Notes that the block which declares the tag id has its body behind token p.
+// Notes that the block which declares the tag id has its body behind token p. A second one, which wf_meet_tag has refused, isn't noted: a
+// constant's text is read again without what was wrong with it, and has to be refused then, too.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
 {
     WfTagUndo* const entry = wf_tag_entry(eng, id);
-    if (entry != NULL)
+    if (entry != NULL && entry->defined == 0u)
     {
         entry->at = p + 1u;
         entry->defined = 1u;
@@ -178,6 +179,7 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
                                             : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
             const bool first = wf_defines_first(eng, p);
             twice = first && has_body;
+            eng->defs_refused = twice && !eng->failed ? p + 1u : eng->defs_refused;
         }
         if (twice)
         {
@@ -186,11 +188,12 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
     }
 }
 
-// The enumerator id, whose name has a meaning already.
+// The enumerator id, whose name has a meaning already, in the list from token p on.
 BUSTER_WF_PRESERVE_COLD
-static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id)
+static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id, uint32_t p)
 {
     const WfBind known = eng->binds[id];
+    eng->defs_refused = !eng->failed ? p + 1u : eng->defs_refused;
     wf_refuse_again_cold(eng, id, wf_bind_is_imm(known) || wf_bind_is_enum_const(known) ? BUSTER_WF_AGAIN_TWICE : BUSTER_WF_AGAIN_KIND);
 }
 
@@ -679,7 +682,6 @@ BUSTER_WF_PRESERVE_COLD
 static WfFnAgain wf_compare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFnDeclared* d, WfType before, WfType now)
 {
     WfFnAgain again = WF_FN_SAME;
-    const bool own_tag = d->own_tag || (d->read == NULL && wf_params_declare_tag(eng, eng->tile->kind + d->at, eng->tile->data + d->at, d->count, 0u));
     wf_materialize_fn_proto_cold(eng, id);
     WfFnParams a;
     WfFnParams b;
@@ -705,7 +707,7 @@ static WfFnAgain wf_compare_fn_again_cold(WfEngine* eng, uint32_t id, const WfFn
     {
         a.listed = wf_empty_list_counts_cold(eng, id, now);
     }
-    if ((own_tag && !a.open) || !(one_result || wf_type_compatible(eng, before, now)) || !wf_fn_params_match_cold(eng, &a, &b, d->old_style, &both))
+    if (!(one_result || wf_type_compatible(eng, before, now)) || !wf_fn_params_match_cold(eng, &a, &b, d->old_style, &both))
     {
         wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TYPE);
     }
@@ -896,11 +898,10 @@ static WfFnAgain wf_declare_read_fn_cold(
     WfEngine* eng, uint32_t id, uint32_t result, uint32_t flags, bool old_style, const WfFnParamRes* read)
 {
     WfFnAgain again = WF_FN_KEPT;
-    const bool own_tag = eng->list_declares && !old_style;
     const WfBind known = eng->binds[id];
     uint32_t count;
     const uint32_t* const words = wf_fn_few_words(eng, known, &count);
-    bool same = words != NULL && !own_tag && !old_style && !read->is_variadic && read->nparams == count && wf_fn_result_is_same(eng, id, known, result, flags);
+    bool same = words != NULL && !old_style && !read->is_variadic && read->nparams == count && wf_fn_result_is_same(eng, id, known, result, flags);
     if (same)
     {
         uint32_t own[16];
@@ -911,7 +912,6 @@ static WfFnAgain wf_declare_read_fn_cold(
     if (!same)
     {
         WfFnDeclared d = wf_fn_declared_at(eng, id, result, eng->fn_again_at, flags);
-        d.own_tag = own_tag;
         d.old_style = old_style;
         d.read = read;
         again = wf_declare_fn_again_cold(eng, id, &d);

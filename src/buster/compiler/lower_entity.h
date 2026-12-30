@@ -114,10 +114,11 @@ static inline bool wf_is_known_object(const WfEngine* eng, uint32_t id)
 }
 
 // Some file-scope text is read twice, such as `sizeof(struct S { int a; })` in a constant: what the tokens before eng->defs_end
-// define isn't defined again. Token p, which defines something, is read now. Returns whether it is for the first time.
+// define isn't defined again. Token p, which defines something, is read now. Returns whether it is for the first time, or was refused before:
+// a constant that fails is read again without what was wrong with it.
 static inline bool wf_defines_first(WfEngine* eng, uint32_t p)
 {
-    const bool first = eng->tile == eng->lazy_tile || p >= eng->defs_end;
+    const bool first = eng->tile == eng->lazy_tile || p >= eng->defs_end || p + 1u == eng->defs_refused;
     eng->defs_end = first && eng->tile != eng->lazy_tile ? p + 1u : eng->defs_end;
     return first;
 }
@@ -264,7 +265,6 @@ struct WfFnDeclared
     bool is_static;           // here
     bool old_style;           // a definition with an identifier list
     bool defines;             // a definition with a list of its own, which may be empty
-    bool own_tag;             // the list was read and declares a tag or an enumerator, so its types are its own
 };
 
 // What the function's binding says of its type afterwards.
@@ -286,7 +286,7 @@ BUSTER_WF_PRESERVE_COLD static bool wf_counted_before_cold(const WfEngine* eng, 
 BUSTER_WF_PRESERVE_COLD static WfType wf_declare_object_again_cold(WfEngine* eng, uint32_t id, WfType now, uint32_t flags, bool has_value);
 BUSTER_WF_PRESERVE_COLD static void wf_declare_local_again_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeCode code, uint32_t at);
 BUSTER_WF_PRESERVE_COLD static void wf_declare_typedef_again_cold(WfEngine* eng, uint32_t id, WfType now);
-BUSTER_WF_PRESERVE_COLD static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id);
+BUSTER_WF_PRESERVE_COLD static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id, uint32_t p);
 
 // Whether a definition behind this one may be the second of two that no symbol shows, as the first waits until something names it
 // (wf_check_defined_once_cold): the function has the binding before. A plain declaration between the two takes `inline` alone out of the
