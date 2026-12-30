@@ -8368,7 +8368,8 @@ static __attribute__((noinline)) void wf_pp_read_body(WfEngine* eng, WfPpBody* r
     const __m512i iota = _mm512_load_si512((const void*)wf_iota64);
     const __m512i one8 = _mm512_set1_epi8(1);
     const uint64_t typeof_key = wf_load_key8_src((const uint8_t*)"typeof\0", 8u);
-    const bool special_names = eng->pp_has_line_macros;
+    // A keyword can be shadowed while the body is stored, then exposed again by #undef.
+    const bool special_names = eng->pp_has_line_macros || wf_c23_keywords_enabled(eng);
     const uint32_t first = r->tw;
     const uint32_t cap = eng->pp_tok_cap; // the pool's arrays have 64 more places
     uint32_t p = 0u;

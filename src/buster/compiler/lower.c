@@ -18689,6 +18689,10 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
                     (void)wf_struct_cast_invalid_cold(eng, rty, cty);
                 }
                 result = wf_emit_explicit_cast_cold(eng, vtop, cty, dst);
+                if ((entry & BUSTER_WF_CAST_TO_VOID_POINTER) != 0u && wf_ty_is_bool(wf_ty_strip_atomic(rty)))
+                {
+                    result = wf_integer_to_void_pointer_cold(eng, result, entry);
+                }
             }
         }
     }
