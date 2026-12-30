@@ -14725,6 +14725,7 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
             "  .got.plt : { *(.got.plt) }\n"
             "  .data : { *(.data*) }\n"
             "  .dynamic : { *(.dynamic) }\n"
+            "  /DISCARD/ : { *(.note.*) }\n" // the build-id note's own section comes first and keeps it
             "}\n";
         static const char ver_only_text[] =
             "SECTIONS {\n"

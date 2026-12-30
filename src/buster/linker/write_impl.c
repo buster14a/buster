@@ -15230,6 +15230,13 @@ static String8 executable_script_atom_output_name(const LinkerScript* script, St
     return result;
 }
 
+// Whether the script discards the build-id note: the first pattern that matches it decides, as for an input section.
+static bool executable_script_build_id_discarded(const LinkerScript* script)
+{
+    const String8 name = { .pointer = (char*)".note.gnu.build-id", .length = 18 };
+    return linker_script_name_is(executable_script_atom_output_name(script, name), "/DISCARD/");
+}
+
 // One section command laid out into its pre-registered slot `index`: inputs collected first (for the section's
 // alignment), then contents walked at the location counter. A /DISCARD/ command only marks its inputs.
 // A shared image's generated section's size by name (0 where the name is none of them), as
@@ -15975,8 +15982,7 @@ static bool executable_script_place_section(ExecutableScriptLayout* layout, uint
         }
         const uint64_t bid_note_bytes = executable_script_build_id_note_bytes(layout->options);
         const bool bid_discarded = bid_note_bytes != 0 &&
-                                   executable_script_section_discarded(layout->options->script,
-                                                                       (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 });
+                                   executable_script_build_id_discarded(layout->options->script);
         const bool explicit_build_id = !layout->build_id_noted && bid_note_bytes != 0 && !bid_discarded &&
                                        linker_script_name_is(out->name, ".note.gnu.build-id") &&
                                        (layout->options->build_id_given || executable_script_note_phdr(layout) != NULL);
@@ -17066,7 +17072,7 @@ static bool executable_script_walk(ExecutableScriptLayout* layout)
     const uint64_t walk_bid_bytes = executable_script_build_id_note_bytes(layout->options);
     const bool orphan_build_id = script->phdr_count == 0 && layout->options->build_id_given && walk_bid_bytes != 0 && !bid_named &&
                                  bid_anchor_item != UINT32_MAX &&
-                                 !executable_script_section_discarded(script, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 });
+                                 !executable_script_build_id_discarded(script);
     if (layout->options->dynamic != NULL && layout->options->dynamic->shared)
     {
         bool ro_dyn_named[7] = { false };
@@ -18804,7 +18810,7 @@ static bool executable_script_tables(ExecutableScriptLayout* layout)
     const uint64_t bid_note_bytes = executable_script_build_id_note_bytes(layout->options);
     if (!layout->build_id_noted && bid_note_bytes != 0 &&
         (layout->options->build_id_given || executable_script_note_phdr(layout) != NULL) &&
-        !executable_script_section_discarded(script, (String8){ .pointer = (char*)".note.gnu.build-id", .length = 18 }))
+        !executable_script_build_id_discarded(script))
     {
         uint32_t index = 0;
         result = result && executable_script_append_section(layout, (String8){ .pointer = (char*)".note.gnu.build-id", .length = strlen(".note.gnu.build-id") }, NULL, &index);
