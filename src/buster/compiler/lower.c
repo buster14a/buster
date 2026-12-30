@@ -6042,22 +6042,14 @@ static void wf_record_param_aligns_cold(WfEngine* eng, uint32_t fn_id, const uin
     {
         if (codes != NULL && codes[a] != 0u)
         {
-            if (eng->param_align_count == eng->param_align_cap)
+            WfParamAlign* const rows = (WfParamAlign*)wf_grow_rare_cold(eng, eng->param_aligns, &eng->param_align_cap, eng->param_align_count + 1u, 64u,
+                                                                        (uint32_t)sizeof(WfParamAlign));
+            if (rows == NULL)
             {
-                const uint32_t ncap = eng->param_align_cap != 0u ? eng->param_align_cap * 2u : 64u;
-                WfParamAlign* const np = (WfParamAlign*)wf_grow_alloc_cold(eng, (uint64_t)ncap * sizeof(WfParamAlign));
-                if (np == NULL)
-                {
-                    wf_fail_cold(eng, "out of memory recording parameter alignments");
-                    break;
-                }
-                if (eng->param_align_count != 0u)
-                {
-                    memcpy(np, eng->param_aligns, (size_t)eng->param_align_count * sizeof(WfParamAlign));
-                }
-                eng->param_aligns = np;
-                eng->param_align_cap = ncap;
+                wf_fail_cold(eng, "out of memory recording parameter alignments");
+                break;
             }
+            eng->param_aligns = rows;
             eng->param_aligns[eng->param_align_count++] = (WfParamAlign){
                 .fn_id = fn_id,
                 .param_idx = (uint16_t)a,
