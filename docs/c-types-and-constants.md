@@ -1400,5 +1400,6 @@ and 113 of those are "the type of the first name", so at most 353 would miss the
 | C5 | 32 | 0 | 10 | 3 |
 | none (#5564's other groups, #6172) | 4 | 168 | 0 | 0 |
 
-buster-opt at `-O2` differs from this in 21 lines of `known-opt.tsv`: 12 hold cells that it gets right, and 9 its
-own failures, for O1, O2, T1 (#6169) and #6172.
+buster-opt at `-O2` differed from this in 21 lines of `known-opt.tsv`: 12 hold cells that it gets right, and 9 its
+own failures, for O1, O2, T1 (#6169) and #6172. Since O2 it has 14 lines, all [#6172](https://github.com/buster14a/buster/issues/6172)'s
+and all cells that buster-opt gets right, since it reads a function when the file has ended.
