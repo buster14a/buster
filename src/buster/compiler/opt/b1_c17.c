@@ -666,32 +666,27 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     }
 }
 
-// Whether a string literal, all its adjacent pieces, bare or behind parentheses, `__extension__`, `_Generic`, or
-// `__builtin_choose_expr` (#5940, #6722), is the whole value at P of a braced list rather than part of an expression.
-static bool wf_b1d_str_is_whole(WfEngine* eng, uint32_t p, uint32_t limit)
-{
-    WfInitStr ws;
-    return wf_init_str_may_start(eng, p, limit) && wf_init_str_unwrap_cold(eng, p, limit, &ws);
-}
-
-// The elements of type ETY that the initializer at P gives an array without a size.
+// The type of the array DECLARED, which has no size, with as many elements as its initializer, at P, gives it.
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1d_unsized_count(WfB1FnCtx* fc, const uint8_t* kinds, uint32_t ety, uint32_t p, uint32_t limit)
+static WfType wf_b1d_sized_array(WfB1FnCtx* fc, WfType declared, uint32_t p, uint32_t limit)
 {
-    const bool braced = p < limit && kinds[p] == WF_TOK_LBRACE;
-    const uint32_t end = braced ? wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LBRACE, WF_TOK_RBRACE) : limit;
-    const WfInitStr ws = !braced ? wf_init_str_pos(fc->eng, p, limit, ety, true) : (WfInitStr){ 0 };
-    uint32_t count = 1u;
+    WfEngine* const eng = fc->eng;
+    const WfType element = wf_type_element(eng, declared);
+    const bool braced = p < limit && eng->tok_kind[p] == WF_TOK_LBRACE;
+    const WfInitStr text = !braced ? wf_init_str_pos(eng, p, limit, element.word, true) : (WfInitStr){ 0 };
     if (braced)
     {
-        // A value may be a whole element or its first member's, which its type tells.
-        count = wf_count_of_dim(wf_count_unsized_elems_cold(fc->eng, ety, p, end));
+        declared = wf_literal_type_cold(eng, declared, p, limit);
     }
-    else if (ws.ok)
+    else if (text.ok)
     {
-        count = wf_adj_str_len_cold(fc->eng, ws.str_s, ws.str_e) / wf_str_adj_width(fc->eng, ws.str_s, ws.str_e) + 1u;
+        declared = wf_type_array_of(eng, element, wf_adj_str_len_cold(eng, text.str_s, text.str_e) / wf_str_adj_width(eng, text.str_s, text.str_e) + 1u);
     }
-    return count;
+    else
+    {
+        (void)wf_array_literal_init_cold(eng, p, limit, &declared);
+    }
+    return declared;
 }
 
 BUSTER_WF_COLD
@@ -746,18 +741,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
         uint32_t sz = wf_type_byte_size(eng, wty);
         if ((wty & BUSTER_WF_TY_ARRAY) != 0u && !wf_type_array_is_counted(eng, wf_type_make(wty, 0u)))
         {
-            const uint32_t aid = wf_ty_arr_id(wty);
-            const uint32_t ety = (aid != 0u && aid <= eng->arr_count) ? eng->arr_info[aid].elem_type : wf_ty_scalar(2u, false);
-            const bool listed = kinds[init_s] == WF_TOK_LBRACE || wf_init_str_pos(eng, init_s, init_e, ety, true).ok;
-            WfType declared = wf_type_make(wty, *io_code);
-            if (listed)
-            {
-                declared = wf_type_array_of(eng, wf_type_element(eng, declared), wf_b1d_unsized_count(fc, kinds, ety, init_s, init_e));
-            }
-            else
-            {
-                (void)wf_array_literal_init_cold(eng, init_s, init_e, &declared); // a compound literal's size (#6664)
-            }
+            const WfType declared = wf_b1d_sized_array(fc, wf_type_make(wty, *io_code), init_s, init_e);
             wty = declared.word;
             *io_wty = wty;
             *io_code = declared.code;

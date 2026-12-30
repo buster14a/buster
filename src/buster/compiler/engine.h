@@ -3392,6 +3392,7 @@ typedef enum WfInitUse
     WF_INIT_COUNT, // to know how many elements they give an array without a size
     WF_INIT_STATIC, // bytes and relocations in the image of .data or .tdata
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
+    WF_INIT_IR, // the same in buster-opt's IR (WfB1Init)
 } WfInitUse;
 
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a

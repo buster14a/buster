@@ -273,5 +273,6 @@ struct WfOptCtx
     void (*fell_back)(const char* name, uint32_t length, const char* why);
 #if defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
     void* b1_sink;
+    void* b1_init; // the automatic object whose initializer B1 reads now (WfB1Init)
 #endif
 };

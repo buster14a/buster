@@ -88,6 +88,9 @@ BUSTER_WF_PRESERVE_COLD static void wf_meet_tag_cold(WfEngine* eng, uint32_t id,
 
 #if BUSTER_WF_OPT && defined(BUSTER_WF_IR_SINK) && BUSTER_WF_IR_SINK
 static void wf_b1_declare_enumerator_cold(WfEngine* eng, uint32_t id);
+static void wf_b1_init_zero_cold(WfEngine* eng, int32_t off, uint32_t size);
+static void wf_b1_init_take_back_cold(WfEngine* eng, int32_t off, uint32_t ty);
+static void wf_b1_init_copy_cold(WfEngine* eng, int32_t off, uint32_t size, const WfInitRep* rep);
 #endif
 
 // Whether the tag id was last declared in the scope of token p, whose wf_tag_scope_at is SCOPE.
