@@ -45,7 +45,7 @@ alone engine -fno-strict-aliasing -fsigned-char -ffp-contract=off
 
 outside src/buster/base_unity.c
 outside src/buster/app/cc_start.c
-outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
+outside src/buster/tools/ci/dco.c src/tests/compiler/driver.c src/tests/compiler/mops.c src/tests/compiler/specs.c src/tests/compiler/type_work.c src/tests/compiler/opt/corpus.h src/tests/compiler/opt/b1.c \
         src/tests/compiler/opt/b2.c src/tests/compiler/opt/b2_exec.c src/tests/compiler/opt/b2_exec_cases.c \
         src/tests/compiler/opt/b2_exec_loops.c src/tests/compiler/opt/b2_exec_wide.c src/tests/compiler/opt/b2_exec_vec.c \
         src/tests/compiler/opt/b2_exec_mask.c src/tests/compiler/opt/b2_exec_mem.c src/tests/compiler/opt/b2_native_as.c src/tests/compiler/opt/b2_exec_homes.c src/tests/compiler/opt/b2_faults.c src/tests/compiler/opt/b2_graphs.c \
@@ -148,8 +148,9 @@ module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c
                    src/buster/compiler/lower_constant.c src/buster/compiler/lower_always_inline.c src/buster/compiler/lower_items.c \
                    src/buster/compiler/lower_decl_phrase.c src/buster/compiler/lower_specifiers.c \
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
-                   src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_pragma.c \
-                   src/buster/compiler/lower_entity.h src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c \
+                   src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_walk_types.c src/buster/compiler/lower_pragma.c \
+                   src/buster/compiler/lower_type_answers.c src/buster/compiler/lower_entity.h \
+                   src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c \
                    src/buster/compiler/lower_overload.c
 module unit        src/buster/compiler/unit.c src/buster/compiler/tables.c
 module trace

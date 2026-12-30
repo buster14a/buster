@@ -501,6 +501,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->slab.persistent_end = eng->slab.used;
         eng->vfs_floor = (uint32_t)shared.used;
         eng->vfs_used = eng->vfs_floor;
+        wf_type_log_start(eng);
         // The shared huge page needs no mapping ahead: a medium unit's 4 KiB pages start after it or after the engine at its end, a batch's
         // after the ELF scratch.
         eng->vfs_populated = is_batch || front ? eng->vfs_hole_end : (uint32_t)(shared_huge != 0u ? shared_huge : (shared.used + 4095u) & ~UINT64_C(4095));
@@ -689,6 +690,7 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         wf_overload_destroy_cold(eng);
     }
+    wf_type_log_destroy_cold(eng);
     if (eng->init_notes != NULL)
     {
         (void)munmap(eng->init_notes, sizeof(*eng->init_notes));

@@ -233,6 +233,7 @@
 6.7p3|object_then_enumerator|'x' is declared again as another kind of symbol|int x; enum { x };|int x; enum { y };
 6.7p3|enumerator_twice|'A' is defined twice|enum { A, B, A };|enum { A, B, C };
 6.7p3|enumerator_in_two_enums|'A' is defined twice|enum E { A }; enum F { A };|enum E { A }; enum F { B };
+6.7p3|enumerator_in_a_size_twice|'A' is defined twice|enum { A }; int a[sizeof(enum { A })];|enum { A }; int a[sizeof(enum { B })];
 6.7p3|local_twice|'a' is declared twice in one scope|int f(void) { int a = 1; int a = 2; return a; }|int f(void) { int a = 1; { int a = 2; return a; } }
 6.7p3|local_twice_in_a_list|'a' is declared twice in one scope|int f(void) { int a, *a; return 0; }|int f(void) { int a, *b; return 0; }
 6.7p3|local_and_parameter|'a' is declared twice in one scope|int f(int a) { int a = 1; return a; }|int f(int a) { { int a = 1; return a; } }
@@ -259,6 +260,11 @@
 6.7p3|block_function_and_object|'x' is declared again as another kind of symbol|int f(void) { extern int x; int x(void); return 0; }|int f(void) { extern int x; int y(void); return x; }
 6.7p4|prototype_with_a_tag_of_later|'p' is declared again with another type|int p(struct T *a); struct T; int p(struct T *a);|struct T; int p(struct T *a); struct T { int b; }; int p(struct T *a);
 6.7p4|definition_with_a_tag_of_later|'p' is declared again with another type|int p(struct T *a); struct T { int b; }; int p(struct T *a) { return a->b; }|struct T; int p(struct T *a); struct T { int b; }; int p(struct T *a) { return a->b; }
+6.7p4|tag_only_in_a_size|'f' is declared again with another type|int f(char *b); int f(int b[sizeof(struct S *)]);|int f(int *b); int f(int b[sizeof(struct S *)]);
+6.7p4|tags_only_in_sizes|'f' is declared again with another type|int f(int b[sizeof(struct S *)]); int f(int (*b)[sizeof(struct S *)]);|int f(int b[sizeof(struct S *)]); int f(int b[sizeof(struct S *)]);
+6.7p4|definition_with_a_tag_in_a_size|'f' is declared again with another type|int f(int *b); int f(int b[sizeof(struct S { int a; })][2]) { return 0; }|int f(int (*b)[2]); int f(int b[sizeof(struct S { int a; })][2]) { return 0; }
+6.7p4|enumerator_in_a_size_and_a_row|'f' is declared again with another type|int f(int (*b)[4]); int f(int b[sizeof(enum { K = 5 })][K]);|int f(int (*b)[5]); int f(int b[sizeof(enum { K = 5 })][K]);
+6.7p4|enum_of_the_list_in_a_type|'f' is declared again with another type|int f(enum E { A } e); int f(enum E { A } e);|int f(unsigned e); int f(enum E { A } e);
 6.7p4|prototype_with_a_tag_of_a_member|'p' is declared again with another type|int p(struct T *a); struct Q { struct T *b; }; int p(struct T *a);|struct Q { struct T *b; }; int p(struct T *a); int p(struct T *a);
 6.7p4|function_other_result|'f' is declared again with another type|int f(void); long f(void);|int f(void); int f(void);
 6.7p4|function_other_parameter|'f' is declared again with another type|int f(int a); int f(long a) { return 0; }|int f(int a); int f(const int b) { return b; }
@@ -285,6 +291,13 @@
 6.7.2.3p1|enum_twice|'E' is defined twice|enum E { A }; enum E { B };|enum E { A }; enum F { B };
 6.7.2.3p1|local_struct_twice|'S' is defined twice|int f(void) { struct S { int a; }; struct S { int a; }; return 0; }|int f(void) { struct S { int a; }; { struct S { int a; }; } return 0; }
 6.7.2.3p1|local_enum_twice|'E' is defined twice|int f(void) { enum E { A }; enum E { B }; return 0; }|int f(void) { enum E { A }; { enum E { B }; } return 0; }
+6.7.2.3p1|struct_in_an_assertion_twice|'S' is defined twice|_Static_assert(sizeof(struct S { int a; }) + sizeof(struct S { int a; }), "");|_Static_assert(sizeof(struct S { int a; }) + sizeof(struct S), "");
+6.7.2.3p1|struct_in_sizes_twice|'S' is defined twice|int a[sizeof(struct S { int a; })], b[sizeof(struct S { int a; })];|int a[sizeof(struct S { int a; })], b[sizeof(struct S)];
+6.7.2.3p1|union_in_an_enumerator_twice|'U' is defined twice|union U { int a; }; enum { K = sizeof(union U { int a; }) };|union U { int a; }; enum { K = sizeof(union U) };
+6.7.2.3p1|enum_in_a_bit_field_twice|'E' is defined twice|enum E { A }; struct S { int b : sizeof(enum E { B }); };|enum E { A }; struct S { int b : sizeof(enum E); };
+6.7.2.3p1|local_struct_in_a_size_twice|'S' is defined twice|void f(void) { struct S { int a; }; int a[sizeof(struct S { int a; })]; }|void f(void) { struct S { int a; }; { int a[sizeof(struct S { int a; })]; } }
+6.7.2.3p1|struct_in_a_float_constant_twice|'S' is defined twice|struct S { int a; }; double x = 1.5 + sizeof(struct S { int a; });|struct S { int a; }; double x = 1.5 + sizeof(struct S);
+6.7.2.3p1|local_struct_in_a_static_constant_twice|'S' is defined twice|void f(void) { struct S { int a; }; static double x = 1.5 + sizeof(struct S { int a; }); }|void f(void) { struct S { int a; }; static double x = 1.5 + sizeof(struct S); }
 6.7.2.3p3|struct_then_union|'S' is the tag of another kind of type|struct S { int a; }; union S *p;|struct S { int a; }; struct S *p;
 6.7.2.3p3|struct_then_enum|'S' is the tag of another kind of type|struct S; enum S { A };|struct S; enum E { A };
 6.7.2.3p3|struct_of_a_list_then_union|'S' is the tag of another kind of type|int f(struct S { int a; } *p) { union S *q = 0; return q == 0; }|void f(struct S { int a; } *p); union S { int b; }; int g(void) { union S *q = 0; return q == 0; }

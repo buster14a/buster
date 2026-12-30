@@ -77,7 +77,7 @@ table lets hooks lead: [the rules](#uses-against-the-order).
   neither finds the mistake.
 - **Switches come from the build,** such as `BUSTER_WF_OPT`, since a file that compiles alone doesn't see the entry file
   that defines them today.
-- **A text that is included twice belongs to the module that includes it.** `lower_walk_expr.c` and `lower_walk_body.c`
+- **A text that is included more than once belongs to the module that includes it.** `lower_walk_expr.c` and `lower_walk_body.c`
   are `lower`'s. In `buster-opt` they also make functions of B1, and each name of B1's that they use is on the list.
 - **Base modules compile for plain x86-64.** All of them do in the trial, and CI checks it from Mod 3 on. `isa.h` stands
   there for the modules with vectors, and no base module includes it. `inflate` needs AVX-512, so it stands in `linker/`

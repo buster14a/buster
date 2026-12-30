@@ -1488,8 +1488,6 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
 #define BUSTER_WF_VAL_NULL (BUSTER_WF_VAL_IMM | (UINT64_C(2) << 8)) // the constant 0 of type int
 
-#define BUSTER_WF_SIZEOF_DEPTH 255u // operands of `sizeof` in one another, as for parentheses. `sizeof sizeof x` has none.
-
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
     return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
@@ -2307,10 +2305,64 @@ struct WfInitNote
     uint32_t prev; // the number from 1 on of the one before it in the list, or 0
 };
 
+// Whether and how the unit has failed, for one who reads an expression that another reader may take (wf_failure_now).
+typedef struct WfFailure WfFailure;
+struct WfFailure
+{
+    const char* reason;
+    bool failed;
+    bool untyped;
+    bool limit;
+    uint8_t refused; // B1's
+    uint8_t error;
+};
+
+// What a question about the tokens from AT on answered (compiler/lower_type_answers.c). HOW says what kind it is.
+#define BUSTER_WF_TYPE_ANSWERS 2048u
+#define BUSTER_WF_TYPE_BUCKET_BITS 9u
+#define BUSTER_WF_TYPE_REASON_BYTES 4096u
+#define BUSTER_WF_TYPE_NO_ANSWER UINT32_MAX
+typedef struct WfTypeAnswer WfTypeAnswer;
+struct WfTypeAnswer
+{
+    uint32_t at;
+    uint32_t how;
+    uint32_t slice; // of the buffer for bodies that wait, or 0 for the tokens of the file
+    uint32_t limit; // it could not end behind this token
+    uint32_t next;  // the token behind what was read
+    uint32_t tag;   // the entry of tag_undo that the last tag declared in it has, plus one, with that tag's token, or 0
+    uint32_t tag_at;
+    uint32_t name; // the same for names, of the undo log
+    uint32_t name_at;
+    uint32_t record[4]; // a WfExprInfo, or a type name's WfType
+    uint32_t before;    // the answer before it with the same hash
+    WfFailure failure;  // what failed while it was read
+    uint8_t from;       // BUSTER_WF_TYPE_*: how it was when it was asked
+    uint8_t to;         // and behind it
+};
+
+// Where the answers are: in WfConstTables, and once that is full, in a mapping of their own (WfTypeLogPages).
+typedef struct WfTypeLog WfTypeLog;
+struct WfTypeLog
+{
+    uint32_t* last; // the last answer with each hash
+    WfTypeAnswer* answers;
+    char* reasons; // the messages that name something
+    uint32_t bucket_bits;
+    uint32_t answer_cap;
+    uint32_t reason_cap;
+};
+#define BUSTER_WF_TYPE_UNDECIDED 0x01u // const_undecided
+#define BUSTER_WF_TYPE_FAILED 0x02u
+
 // What constant expressions read: one allocation, of which most units use no page.
 typedef struct WfConstTables WfConstTables;
 struct WfConstTables
 {
+    // The first room of WfTypeLog. Few units need more than a page.
+    _Alignas(4096) uint32_t type_last[UINT32_C(1) << BUSTER_WF_TYPE_BUCKET_BITS];
+    WfTypeAnswer type_answers[BUSTER_WF_TYPE_ANSWERS];
+    char type_reasons[BUSTER_WF_TYPE_REASON_BYTES];
     _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
     _Alignas(4096) WfConstLeaf const_leaves[BUSTER_WF_MAX_CONST_LEAVES];
     _Alignas(4096) WfConstLocal const_locals[BUSTER_WF_MAX_CONST_LOCALS]; // of the function that is being lowered
@@ -3328,7 +3380,7 @@ static inline int32_t wf_count_slot(uint32_t count)
 // for their type alone, with a variable size left at BUSTER_WF_VLA_UNKNOWN, or where the program reaches them, with the code
 // that computes their sizes. It keeps the registers in live. In a parameter list any size may be variable, and may have a name that
 // isn't declared, as the parameters before it are not bound until the function's entry. An object that has to have a fixed size
-// takes one that is no constant expression's (C3). C4 adds evaluated code.
+// takes one that is no constant expression's (C3). Evaluated code is the business of the walk's other emitters (C4).
 typedef enum WfWalkMode
 {
     WF_WALK_TYPE,
@@ -4260,7 +4312,6 @@ struct WfEngine
     uint32_t const_scope_gen;
     uint8_t const_val_count; // of const_vals
     bool has_overloads;
-    uint8_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading
     bool ov_named; // wf_ov_is_named's answer as long as there are ov_named_at names
     uint32_t ov_named_at;
     uint32_t ov_visible_limit;
@@ -4919,6 +4970,20 @@ struct WfEngine
         uint8_t is_temp_slot;
         _Alignas(16) uint8_t c_bytes[BUSTER_WF_CONST_BYTES];
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
+    // Questions about types that are being answered, one inside the other (wf_type_asked).
+    struct WfTypeWalk* type_walk; // the stacks of the outermost, which those inside it use, too
+    uint32_t type_depth;
+    WfTypeLog type_log;
+    void* type_log_pages; // its mapping, or NULL
+    uint32_t type_answer_count;
+    uint32_t type_reason_bytes;
+    uint32_t type_questions; // begun so far. These and the next four are for wf_test_type_work, too
+    uint32_t type_walks;     // of wf_type_walk_expr: the operands of these, a call's arguments and subscripts
+    uint32_t type_lookups;   // for answers
+    uint32_t type_probes;    // answers that these looked at
+    uint32_t type_kept;      // answers
+    uint32_t type_slices;    // how often the buffer for bodies that wait has got other tokens
+    uint32_t const_depth;    // readings of constant expressions inside one another, by wf_ce_expr_cold
     // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
     // it, with what its pushes keep.
 #define BUSTER_WF_PP_ALLOWED_DEPTH 64u

@@ -6,6 +6,7 @@
 #include <buster/compiler/cli.c>
 #include "mops.c"
 #include "specs.c"
+#include "type_work.c"
 #include <stdarg.h>
 #include <limits.h>
 #include <linux/perf_event.h>
@@ -2038,6 +2039,32 @@ static bool wf_test_jump_text(char* dst, uint64_t cap, uint64_t* pos, WfJumpTest
     return ok && wf_test_medium_emit(dst, cap, pos, "%sreturn x; }\n", test == WF_JUMP_TEST_RANGE ? "} out: " : "");
 }
 
+static bool wf_test_type_work_made;
+
+static void wf_test_type_work_end(void)
+{
+    if (wf_test_type_work_made)
+    {
+        wf_engine_destroy(&eng);
+        wf_test_type_work_made = false;
+    }
+}
+
+static bool wf_test_type_work_compile(const char* text, size_t length, const WfEngine** used)
+{
+    wf_test_type_work_end();
+    wf_test_type_work_made = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    *used = &eng;
+    return wf_test_type_work_made && wf_load_source_buf_into_slab(&eng, "type_work.c", (const uint8_t*)text, length) && wf_compile_memory(&eng, false);
+}
+
+static bool wf_test_type_work_run(void)
+{
+    const bool ok = wf_test_type_work(wf_test_type_work_compile);
+    wf_test_type_work_end();
+    return ok;
+}
+
 static bool wf_test_jump_work(void)
 {
     static const struct
@@ -3997,7 +4024,8 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work())
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() ||
+                                                !wf_test_type_work_run())
                                             {
                                                 result = 1;
                                                 done = true;

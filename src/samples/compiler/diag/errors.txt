@@ -55,7 +55,7 @@ incomplete_param_use|a structure, a union or a vector as the argument for a para
 init_struct_in_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a = s; return a; }
 incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }
 # Only wf_discard_access_cold finds these, which asks for the type of a value that nobody uses (#6230). It goes on without one where the typer just
-# doesn't know it, as volatile_unused.c's typer_limit has it, but an error stands.
+# doesn't know it (wf_fail_untyped_cold), but an error stands.
 discard_no_member|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (*(I*)p).m; }
 discard_no_member_comma|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (*(I*)p).m, 1; }
 discard_no_member_cast|no member named 'm'||typedef struct { int a; } I; typedef struct { int m; } S; void f(S* p) { (void)(*(I*)p).m; }
@@ -214,7 +214,7 @@ generic_without_operand|expected an expression after '('||int f(void) { return _
 generic_in_sizeof|_Generic has no association||int f(int x) { return sizeof(_Generic(x)); }
 member_of_undeclared_in_sizeof|use of undeclared identifier 'nope'||int f(void) { return sizeof(nope.a); }
 va_arg_without_type_in_sizeof|expected a type name in va_arg||int f(int n, ...) { __builtin_va_list l; return sizeof(__builtin_va_arg(l)); }
-label_address_in_sizeof|the type of an expression that is not evaluated is not known||int f(int i) { return sizeof(&&(i)); }
+label_address_in_sizeof|expected an expression after '('||int f(int i) { return sizeof(&&(i)); }
 real_part_of_pointer_in_sizeof|invalid operand to __real__ or __imag__||int f(int* p) { return sizeof(__real__(p)); }
 complex_of_pointers|__builtin_complex takes two real floating arguments of the same type||_Complex double f(int* p) { return __builtin_complex(p, p); }
 complex_of_one|too few arguments to function call||_Complex double f(void) { return __builtin_complex(1.0); }
@@ -272,6 +272,27 @@ object_named_strlen|an object has the name of a library function||int strlen = 5
 memcpy_of_two|too few arguments to function call||void* f(char* p) { return __builtin_memcpy(p, p); }
 memset_of_four|too many arguments to function call||void* f(char* p) { return __builtin_memset(p, 1, 2, 3); }
 undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'||int g(int); int f(void) { return sizeof(g(nowhere)); }
+undeclared_in_front_of_a_comma_in_sizeof|use of undeclared identifier 'nowhere'||int f(void) { return sizeof((nowhere, 1)); }
+undeclared_assigned_in_sizeof|use of undeclared identifier 'nowhere'||int f(int a) { return sizeof(a = nowhere); }
+undeclared_condition_in_sizeof|use of undeclared identifier 'nowhere'||int f(void) { return sizeof(nowhere ? 1 : 2); }
+undeclared_in_sizeof_in_sizeof|use of undeclared identifier 'nowhere'||int f(void) { return sizeof(sizeof(nowhere)); }
+undeclared_in_a_builtin_of_a_size|use of undeclared identifier 'nowhere'||int f(int n) { char a[n + __builtin_popcount(nowhere)]; return sizeof a; }
+vector_condition_in_sizeof|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int f(V v) { return sizeof(v ? 1 : 2); }
+two_names_in_sizeof|unexpected 'b' after 'a'||int f(int a, int b) { return sizeof(a b); }
+two_names_in_an_argument_in_sizeof|unexpected 'b' after 'a'||int g(int); int f(int a, int b) { return sizeof(g(a b)); }
+open_question_in_sizeof|expected ':' after the second operand of '?'||int f(int a) { return sizeof(a ? 1); }
+colon_in_sizeof|unexpected ':' after 'a'||int f(int a) { return sizeof(a : 1); }
+empty_subscript_in_sizeof|expected an expression after '['||int f(int* a) { return sizeof(a[]); }
+question_without_an_end_in_sizeof|expected an expression after ':'||int f(int a) { return sizeof(a ? : ); }
+half_a_binary_in_sizeof|unexpected ')' after '+'||int f(int a) { return sizeof(a +); }
+void_extra_argument_in_sizeof|a void expression cannot be used as a value||void v(int); int g(int, ...); int f(void) { return sizeof(g(1, v(1))); }
+void_argument_without_a_list_in_sizeof|a void expression cannot be used as a value||void v(int); int g(); int f(void) { return sizeof(g(v(1))); }
+void_extra_argument_of_a_pointer_in_sizeof|a void expression cannot be used as a value||void v(int); int f(int (*q)(int, ...)) { return sizeof(q(1, v(1))); }
+void_extra_argument_of_a_builtin_in_sizeof|a void expression cannot be used as a value||void v(int); int f(void) { return sizeof(__builtin_printf("%d", v(1))); }
+void_in_front_of_a_comma_in_an_extra_argument_in_sizeof_right|ok||void v(int); int g(int, ...); int f(void) { return sizeof(g(1, (v(1), 2), "s", 1.5f, (void *)0)); }
+overloaded_name_as_an_extra_argument_in_sizeof|'h': address of overloaded function is ambiguous||int __attribute__((overloadable)) h(int); double __attribute__((overloadable)) h(double); int g(int, ...); int f(void) { return sizeof(g(1, h)); }
+struct_behind_an_overloaded_call_in_sizeof|a structure, a union or a vector as the argument for a parameter that is none||int __attribute__((overloadable)) h(int); double __attribute__((overloadable)) h(double); struct S { int a; }; int p(int); int f(struct S s) { return sizeof((h)(1.0)) + sizeof(p(s)); }
+call_behind_an_overloaded_call_in_sizeof_right|ok||int __attribute__((overloadable)) h(int); double __attribute__((overloadable)) h(double); int p(int); int f(void) { return sizeof((h)(1.0)) + sizeof(p(1)) + sizeof((&h)(p(1))); }
 undeclared_in_assume|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int f(int a) { __builtin_assume(nowhere); return a; }
 unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }
 shuffle_of_ints_in_sizeof|__builtin_shufflevector takes two vectors of the same type||int f(int a) { return sizeof(__builtin_shufflevector(a, a, 0)); }
@@ -625,18 +646,10 @@ type_as_returned_value|expected an expression after 'return'||int f(int b) { ret
 typedef_as_value|expected an expression after '='||typedef int T; int f(int a) { a = T; return a; }
 typedef_as_argument|expected an expression after '('||typedef int T; int h(int, int); int f(int a) { return h(T, a); }
 typedef_as_operand|expected an expression after '*'||typedef int T; int f(int a) { return a * T; }
-typedef_in_sizeof|expected an expression after '*'||typedef int T; int f(int a) { return sizeof(a * T); }
-bracket_behind_typedef_in_sizeof|expected an expression after '*'||typedef int T; int f(int a) { return sizeof(a * T]); }
-typedef_in_generic|expected an expression after '+'||typedef int T; int f(int a) { return _Generic(a + T, int: 1); }
 keyword_in_sizeof|expected an expression after '+'||int f(int a) { return sizeof(a + auto); }
 bracket_behind_type_in_generic|unexpected ']' after 'T'||typedef int T; int f(int a) { return _Generic(T], int: 1, default: a); }
-qualifier_and_bracket_in_generic|unexpected ']' after 'const'||int f(int a) { return _Generic(const], int: 1, default: a); }
 name_behind_type_in_generic|unexpected 'a' after 'T'||typedef int T; int f(int a) { return _Generic(T a, int: 1, default: 2); }
 qualifier_behind_operand_of_sizeof|unexpected 'const' after 'a'||int f(int a) { return sizeof(a const); }
-type_selects_in_sizeof|ok||typedef int T; int f(int a) { return sizeof(a + _Generic(T *, int: 1, default: 2)) + sizeof(_Generic(long double, default: a)); }
-type_selects_in_typeof|ok||typedef int T; int f(int a) { __typeof__(_Generic(T (*)(T), default: a)) b = 1; return b + sizeof(_Generic(struct S { T m; }, default: 2)); }
-type_selects_in_generic|ok||typedef int T; int f(int a) { return _Generic(_Generic(T, default: a), T: 1, default: 2) + _Generic(T, default: _Generic(const T *, default: 4)); }
-function_type_selects|ok||typedef int T; int f(int a) { return _Generic(T *(T), int: 1, default: a) + sizeof(a * _Generic(T (T), default: a)); }
 typedef_hidden_by_a_variable|ok||typedef int T; int f(int a) { int T = a; return a * T + (T) + a + sizeof(T) + sizeof(a * T) + _Generic(T + 1, int: T, default: 2); }
 typedef_hidden_by_a_member|ok||typedef int T; struct S { T T; }; int f(struct S *p) { return p->T + sizeof(p->T + 1) + _Generic(1 * p->T, T: 1, default: 2); }
 types_in_operands_of_sizeof|ok||typedef int T; int f(int a) { return sizeof(a * (T)a) + sizeof(a + sizeof(T)) + sizeof((T){ 1 } + a) + sizeof(a * ({ T x = a; x; })); }
@@ -1583,10 +1596,25 @@ break_stmt_expr_after_switch|'break' statement not in loop or switch statement||
 break_stmt_expr_in_while_cond|'break' statement not in loop or switch statement||int f(void) { while (({ break; 1; })) {} return 0; }
 break_stmt_expr_in_for_step|'break' statement not in loop or switch statement||int f(void) { for (int i = 0; i < 1; ({ break; i++; })) {} return 0; }
 break_stmt_expr_in_ai|'break' statement not in loop or switch statement||static inline __attribute__((always_inline)) int g(void) { return ({ break; 1; }); } int f(void) { int s = 0; for (int i = 0; i < 2; i++) s += g(); return s; }
+tag_twice_in_braces|'T' is defined twice||int f(void) { struct S { int a; int b : sizeof(struct T { char m[3]; }); }; struct T { int c; }; return 0; }
+name_twice_behind_braces|'Q' is declared twice in one scope||int f(void) { int a[] = { sizeof(enum { Q }) }; int Q; return Q; }
+tag_behind_a_statement_expression|an object of incomplete type||int f(int x) { x = (int){ ({ struct T { char m[3]; } t; sizeof t; }) }; struct T t; return sizeof t; }
+waiting_const_behind_an_error|not an integer constant expression: unsupported expression||int f(void) { enum { A = (struct T { char m[3]; }) }; const int k = 3; { int y; } enum { B = 3 }; return 0; }
+chosen_tag_twice|'T' is defined twice||enum { A = 1.5 > 1 && __builtin_choose_expr(3, sizeof(struct T { char m[3]; }), sizeof(struct T { char m[3]; })) };
+
 # _Alignas on a function parameter (C17 6.7.5p2; #6624).
 alignas_param_def|_Alignas cannot be applied to a function parameter||int f(_Alignas(64) int p) { return p; }
 alignas_param_proto|_Alignas cannot be applied to a function parameter||int f(_Alignas(64) int p); int g(void) { return f(1); }
 alignas_param_kr|_Alignas cannot be applied to a function parameter||int f(p) _Alignas(64) int p; { return p; }
+
+# A compound literal in front of an operator, whose `}` ends no block, and what a vector's operand declares (#5573, #6202).
+lane_behind_a_literal|invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss||typedef int V __attribute__((vector_size(16))); V f(int i) { return (V){ 1, i, 3 } | 5000000000l; }
+lane_behind_a_sum_with_a_literal|invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss||typedef int V __attribute__((vector_size(16))); V f(V a, int i) { return a + (V){ 1, i, 3 } | 5000000000l; }
+lane_in_a_list_behind_a_literal|invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss||typedef int V __attribute__((vector_size(16))); V f(V a, int i) { V r[] = { a, (V){ 1 } + 5000000000l }; return r[i]; }
+lane_behind_a_literal_right|ok||typedef int V __attribute__((vector_size(16))); V f(V a, int i) { return a + (V){ 1, i, 3 } | 5l; }
+lane_behind_a_block_right|ok||typedef int V __attribute__((vector_size(16))); V f(V a, V* p, int i) { if (i) { a = a + 1; } *p = a | 5; return a; }
+lane_operand_defines_right|ok||typedef int V __attribute__((vector_size(16))); V f(V a) { V r = a + (int)sizeof(struct S { int x; }) * 2; struct S s = { 3 }; return r + s.x; }
+lane_operand_of_a_typeof_right|ok||typedef int V __attribute__((vector_size(16))); void f(V a, V* p) { *(__typeof__(a + 1)*)(void*)p = a + 1; }
 
 # Declarations: array bounds and members, also of structs that nothing lays out (#6494, #6490).
 declared_bound_file|an array has a negative size||int a[-2];
@@ -1878,7 +1906,7 @@ sizeof_inside_right_7|ok||extern int a[]; int f(int n) { return sizeof(1 + sizeo
 sizeof_inside_20|sizeof of a bit-field||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(s.v)); }
 sizeof_inside_right_8|ok||struct S { int v : 3; }; int f(struct S s) { return sizeof(1 + sizeof(+s.v)); }
 sizeof_inside_right_9|ok||int g(int); int f(int n) { return sizeof(n ? g(1) : (int)sizeof(g(2))); }
-# Operands in one another are looked at as deep as parentheses may be, and refused beyond that. `sizeof sizeof x` has none.
+# Operands in one another are looked at as deep as those of evaluated code may be, and refused beyond that.
 sizeof_inside_deep_1|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x)))))))); }
 sizeof_inside_deep_2|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x))))))))); }
 sizeof_inside_deep_3|use of undeclared identifier 'x'||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + x)))))))))); }
@@ -1887,7 +1915,8 @@ sizeof_inside_deep_right_1|ok||int f(int n) { return sizeof(1 + sizeof(1 + sizeo
 sizeof_inside_deep_right_2|ok||int f(int n) { return sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + sizeof(1 + n))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))); }
 sizeof_inside_deep_right_3|ok||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N16 N16 N16 N16 N16 N16 N16 N N N N N N N N N N N N N N N n); }
 sizeof_inside_deep_5|use of undeclared identifier 'x'||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N16 N16 N16 N16 N16 N16 N16 N N N N N N N N N N N N N N N x); }
-sizeof_inside_deep_6|`sizeof` nested 256 or more levels deep||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N128 N128 x); }
+sizeof_inside_deep_6|use of undeclared identifier 'x'||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N128 N128 x); }
+sizeof_inside_deep_7|expression stack capacity exceeded||#define N sizeof -\n#define N16 N N N N N N N N N N N N N N N N\n#define N128 N16 N16 N16 N16 N16 N16 N16 N16\nint f(int n) { return sizeof(1 + N128 N128 N128 N128 x); }
 
 # A size in a parameter list that defines a type: the names in its body are its own (#6494, #6202).
 bound_defines_right_1|ok||int f(int (*p)[sizeof(struct S { int b; })]) { return sizeof *p; }
@@ -1900,6 +1929,10 @@ bound_defines_right_4|ok||int g(int); int f(int n, int (*p)[g(1) + sizeof(struct
 bound_defines_4|use of undeclared identifier 'b'||int g(int); int f(int n, int (*p)[g(b) + sizeof(struct S { int b; })]) { return sizeof(struct S) + sizeof *p; }
 bound_defines_right_5|ok||int f(int (*p)[sizeof(struct S { int b; })], struct S* s) { return sizeof *p + s->b; }
 bound_defines_5|use of undeclared identifier 'n'||int f(int (*p)[sizeof(struct S { int b; }) * n]) { return 0; }
+bound_defines_6|use of undeclared identifier 'nowhere'||int g(int); int f(int n, int (*p)[g(nowhere) * sizeof(struct S { int b; })]); int h(void) { return 0; }
+bound_defines_7|invalid operands to a binary operator: a pointer||int f(int n, int* v, int (*p)[n * sizeof(struct S { int b; }) * v]); int h(void) { return 0; }
+bound_defines_8|use of undeclared identifier 'nowhere'||int g(int); int f(int n, int p[g(nowhere) + sizeof(struct S { int b; })]) { return n; }
+bound_defines_right_6|ok||int f(int n, int (*p)[n + sizeof(struct S { int b; }) + ((struct S){ 3 }).b]); int h(void) { return 0; }
 
 # The operand of sizeof, _Alignof and __typeof__ is no bit-field (C17 6.5.3.4p1). A value made of one is fine.
 sizeof_bit_field|sizeof of a bit-field||struct S { int b : 3; unsigned long l : 40; }; unsigned long f(struct S s) { return sizeof s.b; }

@@ -132,7 +132,7 @@ and the rest.
   endless loop.
 
 **The type of an operand that isn't evaluated,** in `sizeof`, `__typeof__` and `_Generic`, already comes from one reader
-for both, `wf_infer_expr_type_cold`. B1's shortcuts beside it (`wf_b1d_expr_type_sizeof`) go.
+for both, the walk's third emitter (`wf_type_walk_expr`). B1's shortcuts beside it (`wf_b1d_expr_type_sizeof`) go.
 
 **The limits on code size stay.** `-O0`'s hot sections don't grow ([slices](#slices)). `.text.wf_opt_b1` stays within
 24 KiB and without `vzeroupper`, as [#5601](https://github.com/buster14a/buster/issues/5601) asks. It has 22.8 KiB

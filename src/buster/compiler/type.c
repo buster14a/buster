@@ -1214,6 +1214,7 @@ typedef enum WfCategory
 #define BUSTER_WF_EXPR_THREAD 0x02u
 #define BUSTER_WF_EXPR_NULL_POINTER 0x04u // a null pointer constant (C17 6.3.2.3p3)
 #define BUSTER_WF_EXPR_BIT_FIELD 0x08u    // a bit-field, and not only a value that keeps the width of one
+#define BUSTER_WF_EXPR_STRING 0x10u       // a string literal, in parentheses or not
 
 typedef struct WfExprInfo WfExprInfo;
 struct WfExprInfo
