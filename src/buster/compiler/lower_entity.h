@@ -54,6 +54,8 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
     }
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD static bool wf_brace_is_no_scope_cold(const WfTile* tile, uint32_t u);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_block_depth_cold(const WfTile* tile, uint32_t at, uint32_t* outside);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid);
 
 // The number of the struct or union that the tag id means in the text that is read now, or 0 for wf_parse_struct_spec_cold to find out: nothing
@@ -114,7 +116,7 @@ static inline bool wf_is_known_object(const WfEngine* eng, uint32_t id)
 }
 
 // Some file-scope text is read twice, such as `sizeof(struct S { int a; })` in a constant: what the tokens before eng->defs_end
-// define isn't defined again. Token p, which defines something, is read now. Returns whether it is for the first time.
+// define isn't defined again, so that never goes back. Token p, which defines something, is read now. Returns whether it is for the first time.
 static inline bool wf_defines_first(WfEngine* eng, uint32_t p)
 {
     const bool first = eng->tile == eng->lazy_tile || p >= eng->defs_end;
@@ -141,7 +143,7 @@ static inline __attribute__((always_inline)) void wf_meet_tag(WfEngine* eng, uin
     if (val == 0u)
     {
         // wf_defines_first's note of the first one, which is for the file's.
-        eng->defs_end = defines && eng->local_scope_depth == 0u && eng->tile != eng->lazy_tile ? p + 1u : eng->defs_end;
+        eng->defs_end = defines && eng->local_scope_depth == 0u && eng->tile != eng->lazy_tile && p >= eng->defs_end ? p + 1u : eng->defs_end;
     }
     else if (BUSTER_UNLIKELY(defines || (val & BUSTER_WF_TAG_KIND_MASK) != kind))
     {

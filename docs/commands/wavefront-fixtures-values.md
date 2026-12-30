@@ -321,12 +321,9 @@ Part of [the wavefront guide](wavefront.md).
   locals, initializers, array elements, by-value arguments in registers and on the stack, returns, `__int128`,
   `long double`) and zeroing of 8 to 520 bytes (both sides of the 512-byte `rep stosq` crossover), with guard bytes around each destination.
 - `expr_types.c` ([#6003](https://github.com/buster14a/buster/issues/6003)): the type of an expression that is not
-  evaluated, for `sizeof`, `_Alignof`, `_Generic`, `__typeof__` and `__auto_type`. `wf_infer_expr_type_cold` keeps
-  what is still to apply in an explicit stack of frames (`WfTypeFrame`): postfix and prefix operators, a binary
-  operator's right side, `_Generic`'s associations (`wf_generic_pick_cold`, which the lowering and B1 use too), and
-  the declarations of a statement expression, which it binds until the last statement's type is known. An expression
-  that it cannot type, or one with too many operators for the stack, fails the compile; it is no longer an `int`.
-  The middle operand of `?:` is an expression of its own, so a `,` or `=` there isn't where the typer splits (#6230).
+  evaluated, for `sizeof`, `_Alignof`, `_Generic`, `__typeof__` and `__auto_type`. The walk over evaluated code reads it, too,
+  and makes no code ([one walk](../c-types-and-constants.md#one-walk)). `et_nesting` has operands inside one another, 12 to 40 deep: each
+  is read once ([#6967](https://github.com/buster14a/buster/issues/6967)). The middle operand of `?:` is an expression of its own (#6230).
 - `types.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 222 values that depend on a type which has a row or on a
   rule about two types: enums that a pointer, a member, a parameter or a typedef names before their bodies, in functions that
   stand before, between and after two of those and are read at once, when something names them or in their caller; typedefs' alignments of one byte and more, in structs, arrays and `_Alignof`; vectors past the
@@ -357,8 +354,7 @@ Part of [the wavefront guide](wavefront.md).
 - `prototypes_gnu.c` (#6202): GNU C's prototypes that pass `char`, `short`, `_Bool` or `float` to an old-style definition as such.
 - `str_address.c` ([#6167](https://github.com/buster14a/buster/issues/6167)): `&` of a string literal, a pointer to its array
   (C17 6.4.5p6), with each prefix, joined, in parentheses and for `__func__`: its type, `sizeof *&"abc"`, steps, reads, arguments and
-  static initializers. The typer keeps a literal as a pointer with its size beside it and makes the array's type for `&` alone
-  (`wf_str_array_type_cold`), so other literals make no type. At run time `wf_str_operand_type_cold` does the same in
+  static initializers. What isn't evaluated has the array itself (`wf_type_string_cold`). At run time `wf_str_operand_type_cold` does the same in
   `buster-cc`, and `buster-opt`'s sink where a `&` is in front of the literal.
 - `block_extern.c` ([#6154](https://github.com/buster14a/buster/issues/6154)): objects that a block declares `extern` before the
   file does. The block's declaration makes the symbol, and the file's binds the name all the same. It didn't, and then
@@ -484,7 +480,7 @@ Part of [the wavefront guide](wavefront.md).
   literal, with partial final elements, nested braces, designators, 2-D and 3-D scalar arrays and a struct declared
   in the type name. Their element count is a declared unsized array's:
   `wf_expr_compound_lit_cold` (a literal's storage in a function), `wf_eval_global_scalar_cold` (at file scope) and
-  `wf_infer_expr_type_cold` (`sizeof`) call `wf_count_unsized_elems_cold`, so
+  `wf_type_literal_cold` (`sizeof`) call `wf_count_unsized_elems_cold`, so
   designators that move the index back and forward size the literal as clang does. Verified at every tile target
   from 16 to 80 and under ASan+UBSan in `san`.
 - `scalar_excess.c` ([#5422](https://github.com/buster14a/buster/issues/5422)): braced scalars holding two and three

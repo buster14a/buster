@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// The walk over the tokens of an expression, one text for both emitters (#6089). compiler/lower.c includes this file with BUSTER_WF_WALK_IR 0
-// for -O0's micro-ops (wf_eval_expr), and in the optimizing driver with 1 for its IR (wf_sink_walk_expr). With BUSTER_WF_WALK_REST 1 it is -O0's
-// again, for an expression whose first operand has been read (wf_eval_rest_cold).
+// The walk over the tokens of an expression, one text for all emitters (#6089). It is included once for each:
+//   - for -O0's micro-ops, wf_eval_expr (compiler/lower.c)
+//   - with BUSTER_WF_WALK_REST 1 for -O0 again, an expression whose first operand has been read, wf_eval_rest_cold (compiler/lower.c)
+//   - with BUSTER_WF_WALK_IR 1 for the optimizing driver's IR, wf_sink_walk_expr (compiler/lower.c)
+//   - with BUSTER_WF_WALK_TYPES 1 for the types of what isn't evaluated, wf_type_walk_expr (compiler/lower_walk_types.c)
 //
-// What stands outside `#if BUSTER_WF_WALK_IR` is the same for both: which token may stand where, precedence, and the limits. Inside is
-// what an emitter does with it, and where it keeps a value that waits.
+// What stands outside `#if` is the same for all: which token may stand where, precedence, and the limits. Inside is what an emitter does with it,
+// and where it keeps a value that waits.
 //
 // Op-cache-locked, sentinel-terminated, zero-end-param single-pass Pratt expression evaluator (#5098).
 // d_osp packs: osp[5:0] | comma_ok[6] | has_ol[7] | dst_reg[11:8] | vtop_cc[15:12] | reg_base[19:16] | cast_sp[23:20] | rel_p[31:24].
 // tile->kind[expr_end] is guaranteed WF_TOK_RBRACE or WF_TOK_EOF -> ZERO `end` param, ZERO bounds branches!
 // Where comma_ok, has_ol and reg_base's top bit, which a condition sets, are just BUSTER_WF_EXPR_UNUSED, nobody uses the value (#5741).
 
+#define BUSTER_WF_WALK_MOPS (!BUSTER_WF_WALK_IR && !BUSTER_WF_WALK_TYPES)
+#if !BUSTER_WF_WALK_TYPES
+#define BUSTER_WF_WALK_BEHIND(p) kinds[p]
+#endif
+
 #if BUSTER_WF_WALK_IR
+#define BUSTER_WF_WALK_OPS eng->expr_ostk
 // Around a call that reads tokens itself: what waits here is where that call's own walk doesn't write.
 #define BUSTER_WF_WALK_LEAVE()                                     \
     do                                                             \
@@ -31,13 +39,35 @@
 // Whether the emitter refused something, or an error was found.
 #define BUSTER_WF_WALK_STOPPED() BUSTER_UNLIKELY(*sink->refused_ptr != 0u)
 #define BUSTER_WF_WALK_FULL() wf_sink_refuse_cap(sink, "expression stack capacity exceeded")
+#elif BUSTER_WF_WALK_TYPES
+#define BUSTER_WF_WALK_OPS tw->ops
+#define BUSTER_WF_WALK_LEAVE()                                 \
+    do                                                         \
+    {                                                          \
+        const uint32_t osp_c = d_osp & 0x3fu;                  \
+        tw->top = sb + (vsp > osp_c ? vsp : osp_c) + 1u;       \
+        tw->cast_top = cast_base + ((d_osp >> 20) & 15u);      \
+    } while (0)
+#define BUSTER_WF_WALK_RETURN()     \
+    do                              \
+    {                               \
+        tw->top = sb;               \
+        tw->cast_top = cast_base;   \
+    } while (0)
+#define BUSTER_WF_WALK_FULL() wf_fail_untyped_cold(eng, "expression stack capacity exceeded")
+// What stands behind an operand. A question can be about a part of an expression, which ends where nothing in the tokens says so.
+#define BUSTER_WF_WALK_BEHIND(p) ((p) < tw->limit ? kinds[p] : (uint8_t)WF_TOK_SEMI)
 #else
+#define BUSTER_WF_WALK_OPS eng->expr_ostk
 #define BUSTER_WF_WALK_FULL() wf_fail_cold(eng, "expression stack capacity exceeded")
 #endif
 
 #if BUSTER_WF_WALK_IR
 __attribute__((noinline, section(".text.wf_opt_b1")))
 static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+#elif BUSTER_WF_WALK_TYPES
+BUSTER_WF_COLD
+static WfExprInfo wf_type_walk_expr(WfEngine* eng, WfTypeWalk* tw, uint32_t p, uint32_t d_osp)
 #elif BUSTER_WF_WALK_REST
 BUSTER_WF_COLD_OZ
 static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t from, uint32_t d_osp)
@@ -46,7 +76,11 @@ BUSTER_WF_HOT_BE_PM
 static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #endif
 {
+#if BUSTER_WF_WALK_TYPES
+    const uint8_t* const restrict kinds = eng->tile->kind;
+#else
     const uint8_t* const restrict kinds = eng->tok_kind;
+#endif
 #if BUSTER_WF_WALK_IR
     const uint32_t* const restrict datas = eng->tok_data;
     WfB1SinkCtx* const sink = (WfB1SinkCtx*)eng->opt->b1_sink;
@@ -68,6 +102,20 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
         sink->vstk_sb[ed] = (uint16_t)sb;
         sink->vstk_vsp[ed] = 0u;
         sink->expr_depth = ed + 1u;
+#elif BUSTER_WF_WALK_TYPES
+    eng->type_walks += 1u;
+    const uint32_t* const restrict datas = eng->tile->data;
+    const uint32_t sb = tw->top;
+    const uint32_t cast_base = tw->cast_top;
+    WfExprInfo vtop = wf_type_int_value();
+
+    if (BUSTER_UNLIKELY(sb >= BUSTER_WF_TYPE_STACK - 32u))
+    {
+        BUSTER_WF_WALK_FULL();
+        tw->next = p;
+    }
+    else
+    {
 #else
     // The walk's three indexes, p, vsp and mc, have 64 bits. With 32 the compiler keeps some twice, and extends them for most of their uses as an
     // address: 1% of the instructions that compiling sqlite3.c takes.
@@ -83,7 +131,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
     {
 #endif
         uint32_t otop = 0u;
-#if BUSTER_WF_WALK_IR
+#if !BUSTER_WF_WALK_MOPS
         uint32_t vsp = 0u;
 #else
         uint64_t vsp = 0u;
@@ -109,7 +157,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 
         for (;;)
         {
-#if !BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_MOPS
             if (BUSTER_UNLIKELY(mc >= BUSTER_WF_MOP_MID_FLUSH_AT))
             {
                 eng->mop_count = mc;
@@ -161,6 +209,29 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     vtop = (WfB1Val){ (uint64_t)(int64_t)(int32_t)datas[p++], wf_ty_scalar(2u, false), (uint32_t)WF_B1_V_IMM_I };
                     break;
                 }
+#elif BUSTER_WF_WALK_TYPES
+                if (BUSTER_LIKELY(k == WF_TOK_IDENT))
+                {
+                    if (kinds[p + 1u] == WF_TOK_LPAREN)
+                    {
+                        BUSTER_WF_WALK_LEAVE();
+                        vtop = wf_type_call_cold(eng, tw, &p);
+                        BUSTER_WF_WALK_RETURN();
+                    }
+                    else
+                    {
+                        vtop = wf_type_name(eng, tw, p);
+                        p += 1u;
+                    }
+                    break;
+                }
+                if (k == WF_TOK_INT)
+                {
+                    vtop = wf_type_int_value();
+                    vtop.flags = datas[p] == 0u ? BUSTER_WF_EXPR_NULL_POINTER : 0u;
+                    p += 1u;
+                    break;
+                }
 #else
                 if (BUSTER_LIKELY((uint32_t)(k - WF_TOK_IDENT) <= 1u))
                 {
@@ -208,7 +279,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         }
                         else
                         {
-                            eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
+                            BUSTER_WF_WALK_OPS[sb + (d_osp & 0x3fu)] = otop;
                             d_osp += 1u;
                         }
                     }
@@ -225,6 +296,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                                            ((wf_role_lut[kinds[p + 2u]] & BUSTER_WF_ROLE_AFTER_TDEF) != 0u ||
                                             kinds[p + 2u] == WF_TOK_LPAREN) &&
                                            wf_sink_is_decl_ident(sink, datas[p + 1u]));
+#elif BUSTER_WF_WALK_TYPES
+                    const bool is_lp_ty = k1 == WF_TOK_LBRACE || wf_can_start_type(eng, k1, datas[p + 1u]);
 #else
                     const bool is_lp_ty = (wf_role_lut[k1] & BUSTER_WF_ROLE_TYPE_START) != 0u || k1 == WF_TOK_LBRACE ||
                                           (k1 == WF_TOK_IDENT && (wf_role_lut[kinds[p + 2u]] & BUSTER_WF_ROLE_AFTER_TDEF) != 0u &&
@@ -252,6 +325,18 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                                 continue;
                             }
                             vtop = lp_val;
+                            break;
+                        }
+#elif BUSTER_WF_WALK_TYPES
+                        BUSTER_WF_WALK_LEAVE();
+                        const uint32_t lrc = wf_type_lparen_cold(eng, tw, &p, &d_osp, &otop, sb, cast_base, &vtop);
+                        BUSTER_WF_WALK_RETURN();
+                        if (lrc == 1u)
+                        {
+                            continue;
+                        }
+                        if (lrc != 0u)
+                        {
                             break;
                         }
 #else
@@ -304,6 +389,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                 {
                     done = true;
                 }
+#elif BUSTER_WF_WALK_TYPES
+                BUSTER_WF_WALK_LEAVE();
+                vtop = wf_type_rare_atom_cold(eng, tw, &p);
+                BUSTER_WF_WALK_RETURN();
 #else
                 eng->expr_io[0] = (uint64_t)p;
                 eng->expr_io[2] = (uint64_t)d_osp;
@@ -360,6 +449,14 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         break;
                     }
                 }
+#elif BUSTER_WF_WALK_TYPES
+                while ((wf_role_lut[BUSTER_WF_WALK_BEHIND(p)] & BUSTER_WF_ROLE_POSTFIX) != 0u)
+                {
+                    BUSTER_WF_WALK_LEAVE();
+                    vtop = wf_type_postfix_cold(eng, tw, vtop, &p);
+                    BUSTER_WF_WALK_RETURN();
+                }
+                uint8_t ik = BUSTER_WF_WALK_BEHIND(p);
 #else
 #pragma clang loop vectorize(disable) unroll(disable)
                 while ((wf_role_lut[kinds[p]] & BUSTER_WF_ROLE_POSTFIX) != 0u)
@@ -410,7 +507,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     {
                         d_osp -= 0x01000000u;
                         p += 1u;
-                        ik = kinds[p];
+                        ik = BUSTER_WF_WALK_BEHIND(p);
                         if ((wf_role_lut[ik] & BUSTER_WF_ROLE_POSTFIX) != 0u)
                         {
                             break;
@@ -420,6 +517,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                 }
 
                 uint32_t push_op = wf_op_lut32[ik];
+#if BUSTER_WF_WALK_TYPES
+                // The operand of `sizeof` ends in front of a binary operator.
+                push_op = (d_osp & BUSTER_WF_TYPE_UNARY) != 0u && d_osp < 0x01000000u && push_op != 0x1f0000u ? 0u : push_op;
+#endif
                 if (BUSTER_UNLIKELY((push_op | otop) == 0u))
                 {
                     done = true;
@@ -457,6 +558,16 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     uint32_t mo = 0u - has_o;
                     __asm__("" : "+r"(mo));
                     otop = popped & mo;
+#elif BUSTER_WF_WALK_TYPES
+                    if ((d_osp & 0x3fu) != 0u)
+                    {
+                        d_osp -= 1u;
+                        otop = tw->ops[sb + (d_osp & 0x3fu)];
+                    }
+                    else
+                    {
+                        otop = 0u;
+                    }
 #else
                     if ((d_osp & 0x3fu) != 0u)
                     {
@@ -482,6 +593,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         vtop = tok == WF_TOK_ASSIGN                 ? wf_b1_store_to_lval(fc, lv, vtop)
                                : BUSTER_UNLIKELY(tok < WF_TOK_LOR) ? wf_b1_emit_assign(fc, tok, lv, vtop)
                                                                     : wf_b1_emit_binop(fc, tok, lv, vtop);
+#elif BUSTER_WF_WALK_TYPES
+                        vtop = wf_type_binary_cold(eng, tw, (uint8_t)((op_packed >> 9) & 0x3fu), sb + vsp, vtop);
 #else
                         const WfVal lv = eng->expr_vstk[sb + vsp];
                         const WfVal rv = vtop;
@@ -591,6 +704,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                             coty = sink->cast_oty[cidx];
                         }
                         vtop = wf_sink_eval_unary_or_cast(sink, uop, vtop, cty, coty);
+#elif BUSTER_WF_WALK_TYPES
+                        const uint8_t uop = (uint8_t)(op_packed & 0xffu);
+                        BUSTER_WF_WALK_LEAVE();
+                        d_osp -= uop == 0xfeu ? 0x100000u : 0u;
+                        vtop = wf_type_unary_cold(eng, tw, uop, vtop, uop == 0xfeu ? &tw->casts[cast_base + ((d_osp >> 20) & 15u)] : NULL);
+                        BUSTER_WF_WALK_RETURN();
 #else
                         const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
                         const uint8_t uop = (uint8_t)(op_packed & 0xffu);
@@ -636,6 +755,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #if BUSTER_WF_WALK_IR
                         const bool test = (d_osp & 0x80000u) != 0u && (push_op | otop) == 0u;
                         vtop = wf_sink_sc_reduce(sink, op_packed, vtop, &vsp, test);
+#elif BUSTER_WF_WALK_TYPES
+                        vtop = wf_type_sc_reduce_cold(eng, tw, op_packed, sb, vtop, &vsp);
 #else
                         const uint32_t next_vsp = vsp > 0u ? (vsp - 1u) : 0u;
                         const uint32_t treg = ((push_op | otop) == 0u) ? ((d_osp >> 8) & 15u) : (uint32_t)wf_sreg[((d_osp >> 16) & 7u) + next_vsp];
@@ -674,6 +795,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         done = true;
                         break;
                     }
+#elif BUSTER_WF_WALK_TYPES
+                    if (!wf_type_sc_push_cold(eng, tw, &p, &vsp, &d_osp, &otop, sb, vtop, push_op))
+                    {
+                        done = true;
+                        break;
+                    }
 #else
                     eng->expr_io[0] = (uint64_t)p;
                     eng->expr_io[1] = (uint64_t)vsp;
@@ -706,7 +833,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     }
                     continue;
                 }
-#if !BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_MOPS
                 const uint32_t rslot = ((d_osp >> 16) & 7u) + vsp;
                 // A left operand waits in its slot's register: not in rax, rcx or rdx, and not in r11, which is the scratch
                 // register of the right operand's code (#5751).
@@ -729,6 +856,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                 if (BUSTER_UNLIKELY(sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP ||
                                     (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT ||
                                     sb + (d_osp & 0x3fu) >= BUSTER_WF_EXPR_STACK_CAP))
+#elif BUSTER_WF_WALK_TYPES
+                if (BUSTER_UNLIKELY(!wf_type_push_room(sb, vsp, d_osp)))
 #else
                 if (BUSTER_UNLIKELY(sb + vsp + 1u >= BUSTER_WF_EXPR_STACK_CAP || (d_osp & 0x3fu) >= BUSTER_WF_EXPR_OSP_LIMIT))
 #endif
@@ -741,6 +870,14 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                 sink->vstk[sb + vsp++] = vtop;
                 eng->expr_ostk[sb + (d_osp & 0x3fu)] = otop;
                 d_osp += (uint32_t)(otop != 0u);
+#elif BUSTER_WF_WALK_TYPES
+                tw->behind[sb + vsp] = p;
+                tw->vals[sb + vsp++] = vtop;
+                if (otop != 0u)
+                {
+                    tw->ops[sb + (d_osp & 0x3fu)] = otop;
+                    d_osp += 1u;
+                }
 #else
                 eng->expr_vstk[sb + vsp++] = vtop;
                 if (otop != 0u)
@@ -750,7 +887,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                 }
 #endif
                 otop = push_op & ~UINT32_C(0x8000);
-#if !BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_MOPS
                 d_osp &= ~UINT32_C(0xf000);
 #endif
                 break;
@@ -768,6 +905,12 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
     }
     return vtop;
 }
+#elif BUSTER_WF_WALK_TYPES
+        wf_expect(eng, d_osp < 0x01000000u, p); // a `(` that is still open: whoever asks sees only where the operand ends
+        tw->next = p;
+    }
+    return vtop;
+}
 #else
         eng->mop_count = mc;
         if (BUSTER_UNLIKELY(eng->lane_checks != 0u))
@@ -781,8 +924,13 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #endif
 
 #undef BUSTER_WF_WALK_FULL
+#undef BUSTER_WF_WALK_OPS
+#undef BUSTER_WF_WALK_MOPS
+#undef BUSTER_WF_WALK_BEHIND
 #if BUSTER_WF_WALK_IR
+#undef BUSTER_WF_WALK_STOPPED
+#endif
+#if BUSTER_WF_WALK_IR || BUSTER_WF_WALK_TYPES
 #undef BUSTER_WF_WALK_LEAVE
 #undef BUSTER_WF_WALK_RETURN
-#undef BUSTER_WF_WALK_STOPPED
 #endif

@@ -182,7 +182,7 @@ struct WfVlUnit
 // enum_scope.c checks block-scoped enumeration constants (#5595) and for_scope.c checks that each loop body opens its
 // own scope, so a body declaration can shadow the loop variable (#5596), and that the condition of a `do` stands outside
 // it (#6202). tag_scope.c checks scoped struct, union and enum tags, including lazy file-scope layouts and pointers
-// declared before a shadowing local definition (#5597).
+// declared before a shadowing local definition (#5597), and tags defined in the braces of another type or of an initializer (#6202).
 // late_type.c has objects at file scope whose type is complete only after them, and arrays that a second declaration gives a
 // size or that never get one (#6154).
 // enum_type.c checks GCC/clang enumeration type selection and enumerator values outside int, 64-bit values included
@@ -350,7 +350,8 @@ struct WfVlUnit
 // is a character and not the whole string (#5939), at file scope, `static`, thread-local and automatic; at every tile
 // target too.
 // expr_types.c reports the size, alignment and _Generic association of expressions that are not evaluated: `++*p`,
-// `_Generic(...)`, statement expressions, builtins and long chains (#6003); at every tile target too.
+// `_Generic(...)`, statement expressions, builtins, long chains (#6003) and operands 12 to 40 deep in one another (#6967); at every
+// tile target too.
 // offsetof_index.c has __builtin_offsetof with subscripts that vary (#6109), at every tile target too.
 // vla_scope.c has arrays of variable length (#5560): their storage, left in every way 20,000 times, and vla_types.c variably
 // modified types: sizes at run time, steps over arrays of such sizes, typedefs, casts and parameters. vla_align.c asks for more
@@ -1262,6 +1263,14 @@ static const WfVlRow wf_vl_deep_constant[] = {
     { "enum { V = !NOT_256(NOT_256(NOT_256(NOT_256(5)))) };", NULL, false },
     { "enum { V = (int)NOT_256(NOT_256(NOT_256(NOT_256(5)))) };", NULL, false },
     { "int f(int i) { switch (i) { case 0 ?: OR_256(OR_256(5)): return 1; } return 0; }", NULL, false },
+};
+
+// Constants in the sizes of types in constants, each with a reader of its own on the thread's stack (#6967): the last that fits, one more, and
+// many more. 100 of them were a crash.
+static const WfVlRow wf_vl_deep_types[] = {
+    { "int a = SAME_16(SAME_16(SAME_16(1)));", NULL, true },
+    { "int a = SAME(SAME_16(SAME_16(SAME_16(1))));", NULL, false },
+    { "int f(void) { return sizeof(char[SAME_16(SAME_16(SAME_16(SAME_16(SAME_16(SAME_16(SAME_16(1))))))) + 1]); }", NULL, false },
 };
 
 static const WfVlRow wf_vl_deep_initializer[] = {
@@ -4094,6 +4103,7 @@ static const WfVlGroup wf_vl_groups[] = {
     // An integer constant with more waiting operands or operators than the evaluator keeps (#6079): the last that fits, and one more.
     { "deep constant", BUSTER_WF_VL_ROWS(wf_vl_deep_constant), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expression nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define NOT_4(x) !!!!x\n#define NOT_16(x) NOT_4(NOT_4(NOT_4(NOT_4(x))))\n#define NOT_64(x) NOT_16(NOT_16(NOT_16(NOT_16(x))))\n"
                 "#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\n#define NOT_256(x) NOT_64(NOT_64(NOT_64(NOT_64(x))))\nint f(int);\n" },
+    { "deep types", BUSTER_WF_VL_ROWS(wf_vl_deep_types), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "constant expressions nested too deeply", .prefix = "#define SAME(x) __builtin_types_compatible_p(char[(x) + 1], char[2])\n#define SAME_4(x) SAME(SAME(SAME(SAME(x))))\n#define SAME_16(x) SAME_4(SAME_4(SAME_4(SAME_4(x))))\n" },
     // An initializer with more waiting operands than the reader keeps (#6101): the last that fits, and more. The address was a null
     // pointer.
     { "deep initializer", BUSTER_WF_VL_ROWS(wf_vl_deep_initializer), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "initializer element nested too deeply", .prefix = "#define OR_4(x) 0 ?: 0 ?: 0 ?: 0 ?: x\n#define OR_16(x) OR_4(OR_4(OR_4(OR_4(x))))\n#define OR_64(x) OR_16(OR_16(OR_16(OR_16(x))))\n#define OR_256(x) OR_64(OR_64(OR_64(OR_64(x))))\nint a[2] = {1, 2};\n", .defines = "a:D p:D" },
