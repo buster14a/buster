@@ -462,8 +462,13 @@ declarators level by level, without recursion (#6041).
 
 Not yet diagnosed: the types of a direct call's arguments ([#6492](https://github.com/buster14a/buster/issues/6492)),
 assignment to a `const` object or to an rvalue, and what is in an `inline` function that nothing calls
-([#6501](https://github.com/buster14a/buster/issues/6501)). The pedantic options diagnose `sizeof(void)` and `sizeof` on void expressions. Comparisons such as `p == 1` still have no message
-([#6493](https://github.com/buster14a/buster/issues/6493)).
+([#6501](https://github.com/buster14a/buster/issues/6501)). Comparisons such as `p == 1` still have no message.
+
+<a id="pedantic"></a>
+For `sizeof(void)` and `sizeof` on void expressions, `-pedantic` warns and keeps the object and dependency files.
+`-pedantic-errors` rejects the unit and removes stale outputs ([#6493](https://github.com/buster14a/buster/issues/6493)).
+System headers and `__extension__` suppress these diagnostics. Warnings appear in source order within each file, starting
+with the main file and then each included header. A full buffer or failed allocation stops compilation.
 
 - **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
   after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
