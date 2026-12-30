@@ -617,6 +617,13 @@ bracket_behind_type_in_generic|unexpected ']' after 'T'||typedef int T; int f(in
 qualifier_and_bracket_in_generic|unexpected ']' after 'const'||int f(int a) { return _Generic(const], int: 1, default: a); }
 name_behind_type_in_generic|unexpected 'a' after 'T'||typedef int T; int f(int a) { return _Generic(T a, int: 1, default: 2); }
 qualifier_behind_operand_of_sizeof|unexpected 'const' after 'a'||int f(int a) { return sizeof(a const); }
+type_selects_in_sizeof|ok||typedef int T; int f(int a) { return sizeof(a + _Generic(T *, int: 1, default: 2)) + sizeof(_Generic(long double, default: a)); }
+type_selects_in_typeof|ok||typedef int T; int f(int a) { __typeof__(_Generic(T (*)(T), default: a)) b = 1; return b + sizeof(_Generic(struct S { T m; }, default: 2)); }
+type_selects_in_generic|ok||typedef int T; int f(int a) { return _Generic(_Generic(T, default: a), T: 1, default: 2) + _Generic(T, default: _Generic(const T *, default: 4)); }
+function_type_selects|ok||typedef int T; int f(int a) { return _Generic(T *(T), int: 1, default: a) + sizeof(a * _Generic(T (T), default: a)); }
+typedef_hidden_by_a_variable|ok||typedef int T; int f(int a) { int T = a; return a * T + (T) + a + sizeof(T) + sizeof(a * T) + _Generic(T + 1, int: T, default: 2); }
+typedef_hidden_by_a_member|ok||typedef int T; struct S { T T; }; int f(struct S *p) { return p->T + sizeof(p->T + 1) + _Generic(1 * p->T, T: 1, default: 2); }
+types_in_operands_of_sizeof|ok||typedef int T; int f(int a) { return sizeof(a * (T)a) + sizeof(a + sizeof(T)) + sizeof((T){ 1 } + a) + sizeof(a * ({ T x = a; x; })); }
 bracket_in_typeof|unexpected ']' after 'a'||int f(int *a) { __typeof(a]) b = a; return *b; }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }
 va_arg_not_closed_at_the_end|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); return __builtin_va_arg(ap, int }
