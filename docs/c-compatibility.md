@@ -63,7 +63,7 @@ for later revisions. These runs permit optimizer fallback.
 | Unexpected semantic refusals | 888 | 887 | Separate language gaps from support limits. |
 | Missing semantic refusals | 5,687 | 5,662 | 5,152 in T4 in each driver. Check the declaration visible at each use. |
 | Abnormal ends | 3 | 0 | Separate from ordinary diagnostics. |
-| C17 pairs passing | 272 | 272 | Six record locations and output files. The [other 266](../src/samples/compiler/diag/clauses.txt) check a message, the absence of an object and a valid control. |
+| C17 pairs passing | 272 | 272 | Six record locations and output files. The [other 266](https://github.com/buster14a/buster/blob/ddd68523f1/src/samples/compiler/diag/clauses.txt) check a message, the absence of an object and a valid control. |
 | Preprocessing failures | 46 | 46 | Resolve separately from the 263 vendor splits. |
 
 Neither driver added a failure to the frozen lists over 23,176 semantic

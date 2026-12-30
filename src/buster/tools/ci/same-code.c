@@ -853,7 +853,12 @@ static void rules_learn(Rules* rules, const Comparison* c)
     for (size_t i = 0; i < c->base.piece_count; i += 1)
     {
         const Piece* piece = c->base.pieces + i;
-        const Symbol* symbol = piece->function ? c->base.symbols + listing_find(&c->base, piece->name) : NULL;
+        const uint32_t at = piece->function ? listing_find(&c->base, piece->name) : BUSTER_SAME_NONE;
+        if (piece->function && at == BUSTER_SAME_NONE)
+        {
+            same_die("%s's text has the function %.*s and no symbol for it. Texts are made with -S -fno-verbose-asm", c->program, (int)piece->name.length, piece->name.bytes);
+        }
+        const Symbol* symbol = at != BUSTER_SAME_NONE ? c->base.symbols + at : NULL;
         const Symbol* partner = symbol != NULL && symbol->partner != BUSTER_SAME_NONE ? c->head.symbols + symbol->partner : NULL;
         if (partner != NULL && !slice_same(symbol->name, partner->name))
         {
@@ -1577,7 +1582,8 @@ static int same_revisions(const char* directory, const char* base, const char* h
                 {
                     same_die("cannot resolve %s flags from %s", program->name, flags_path);
                 }
-                commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; clang $(cat ../%s.out/host) %s -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
+                // -g0 leaves the layout out (app/cc.layout), which goes by lines: a comment more would order the blocks otherwise.
+                commands[count] = same_text("set -e; cd '%s/%s'; " BUSTER_REVISION_PLACES "; clang $(cat ../%s.out/host) %s -g0 -Wno-backend-plugin -Isrc -fno-verbose-asm -S %s -o %s.s; clang $(cat ../%s.out/host) -c %s.s -o %s.o; "
                                             "clang %s.o -o %s %s",
                                             directory, arms[arm], arms[arm], compile_flags, program->unit, o, arms[arm], o, o, o, o, link_flags);
                 logs[count] = same_text("%s/%s.out/%s.log", directory, arms[arm], program->name);

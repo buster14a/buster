@@ -4,7 +4,7 @@
 // Every source is checked against the lock's SHA-256 before use. Only prepare recovers an absent or corrupt
 // handoff; get never falls back when BUSTER_HOSTED_RELEASES is set, even empty.
 // A reduced directory (reduce) holds the same inputs, but for the LLVM archive: in its place is a smaller one of the
-// members an install without LLVM's static libraries extracts, made from the verified official archive (#5967).
+// members an install without LLVM's static libraries extracts, with libclang, made from the verified official archive (#5967).
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -29,7 +29,10 @@
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
-#include "../dev/performance/core.c"
+#include "../../string.c"
+#include "../../sha256.c"
+#include "../../file.c"
+#include "../../os_calls.c"
 #pragma GCC diagnostic pop
 
 #define BUSTER_RELEASE_MAX_COMPONENTS 32
@@ -54,8 +57,9 @@ struct ReleaseText
     size_t capacity;
 };
 
-// The LLVM release's installed members, below its top directory. The first group is every install's and the reduced
-// archive's; the second, LLVM's static libraries, is only in the official archive.
+// The LLVM release's installed members, below its top directory. The first group is every install's. The second, clang's C library for the tools that
+// parse with it (modules.c), is in the reduced archive too, but only an install that asks for it has it. The third, LLVM's static libraries, is only
+// in the official archive.
 static const char* const llvm_members[] = {
     "bin/clang",
     "bin/clang-23",
@@ -73,11 +77,15 @@ static const char* const llvm_members[] = {
     "include/*",
     "lib/clang/23/*",
 };
+static const char* const llvm_libclang_members[] = {
+    "lib/libclang.so*",
+};
 static const char* const llvm_library_members[] = {
     "lib/libLLVM*.a",
     "lib/libPolly*.a",
 };
 #define BUSTER_RELEASE_MEMBER_COUNT (sizeof(llvm_members) / sizeof(llvm_members[0]))
+#define BUSTER_RELEASE_LIBCLANG_MEMBER_COUNT (sizeof(llvm_libclang_members) / sizeof(llvm_libclang_members[0]))
 #define BUSTER_RELEASE_LIBRARY_MEMBER_COUNT (sizeof(llvm_library_members) / sizeof(llvm_library_members[0]))
 #define BUSTER_RELEASE_REDUCED_ARCHIVE "llvm-tools"
 #define BUSTER_RELEASE_REDUCED_RECORD "llvm-tools.record"
@@ -862,10 +870,10 @@ static bool format_reduced_record(const char* archive, char* out, size_t capacit
     if (ok)
     {
         PerfSha256 hash = perf_sha256_start();
-        for (size_t i = 0; i < BUSTER_RELEASE_MEMBER_COUNT; i += 1)
+        for (size_t i = 0; i < BUSTER_RELEASE_MEMBER_COUNT + BUSTER_RELEASE_LIBCLANG_MEMBER_COUNT; i += 1)
         {
-            size_t length = strlen(llvm_members[i]) + 1;
-            (void)perf_sha256_add(&hash, (PerfBytes){ .data = (const unsigned char*)llvm_members[i], .size = length });
+            const char* member = i < BUSTER_RELEASE_MEMBER_COUNT ? llvm_members[i] : llvm_libclang_members[i - BUSTER_RELEASE_MEMBER_COUNT];
+            (void)perf_sha256_add(&hash, (PerfBytes){ .data = (const unsigned char*)member, .size = strlen(member) + 1 });
         }
         char members_digest[65];
         perf_sha256_finish(&hash, members_digest);
@@ -1892,9 +1900,9 @@ static void publish_command(const char* directory)
 // Extract the installed members of ARCHIVE, the official or the reduced one, into OUTPUT. With STANDARD_OUTPUT, for a
 // reduced archive, keep the official layout and modes and print each extracted member there; otherwise strip the top
 // directory, as an install does.
-static bool extract_members(const char* archive, const char* output, bool libraries, int standard_output)
+static bool extract_members(const char* archive, const char* output, bool libraries, bool libclang, int standard_output)
 {
-    char members[BUSTER_RELEASE_MEMBER_COUNT + BUSTER_RELEASE_LIBRARY_MEMBER_COUNT][256];
+    char members[BUSTER_RELEASE_MEMBER_COUNT + BUSTER_RELEASE_LIBCLANG_MEMBER_COUNT + BUSTER_RELEASE_LIBRARY_MEMBER_COUNT][256];
     char* arguments[16 + sizeof(members) / sizeof(members[0])];
     size_t count = 0;
     arguments[count++] = "tar";
@@ -1917,21 +1925,32 @@ static bool extract_members(const char* archive, const char* output, bool librar
         arguments[count++] = "--strip-components=1";
     }
     arguments[count++] = "--wildcards";
-    size_t member_count = BUSTER_RELEASE_MEMBER_COUNT + (libraries ? BUSTER_RELEASE_LIBRARY_MEMBER_COUNT : 0);
-    const char* version = components[component_index("llvm")].version;
-    for (size_t i = 0; i < member_count; i += 1)
+    const struct
     {
-        const char* member = i < BUSTER_RELEASE_MEMBER_COUNT ? llvm_members[i]
-                                                             : llvm_library_members[i - BUSTER_RELEASE_MEMBER_COUNT];
-        format_text(members[i], sizeof(members[i]), "LLVM-%s-Linux-X64/%s", version, member);
-        arguments[count++] = members[i];
+        const char* const* members;
+        size_t count;
+    } groups[] = {
+        { llvm_members, BUSTER_RELEASE_MEMBER_COUNT },
+        { llvm_libclang_members, libclang ? BUSTER_RELEASE_LIBCLANG_MEMBER_COUNT : 0 },
+        { llvm_library_members, libraries ? BUSTER_RELEASE_LIBRARY_MEMBER_COUNT : 0 },
+    };
+    const char* version = components[component_index("llvm")].version;
+    size_t member = 0;
+    for (size_t group = 0; group < sizeof(groups) / sizeof(groups[0]); group += 1)
+    {
+        for (size_t i = 0; i < groups[group].count; i += 1)
+        {
+            format_text(members[member], sizeof(members[member]), "LLVM-%s-Linux-X64/%s", version, groups[group].members[i]);
+            arguments[count++] = members[member];
+            member += 1;
+        }
     }
     arguments[count] = NULL;
     return run_command(arguments, -1, standard_output, -1) == 0;
 }
 
 // The caller has verified DIRECTORY (verify-once).
-static void extract_llvm_command(const char* directory, const char* output, bool libraries)
+static void extract_llvm_command(const char* directory, const char* output, bool libraries, bool libclang)
 {
     bool reduced = reduced_directory(directory);
     if (reduced && libraries)
@@ -1940,7 +1959,7 @@ static void extract_llvm_command(const char* directory, const char* output, bool
     }
     char archive[PATH_MAX];
     format_text(archive, sizeof(archive), "%s/%s", directory, reduced ? BUSTER_RELEASE_REDUCED_ARCHIVE : "llvm");
-    if (!extract_members(archive, output, libraries, -1))
+    if (!extract_members(archive, output, libraries, libclang, -1))
     {
         die("LLVM extraction failed");
     }
@@ -1976,7 +1995,7 @@ static void reduce_command(const char* directory, const char* output)
     format_text(archive, sizeof(archive), "%s/" BUSTER_RELEASE_REDUCED_ARCHIVE, temporary_path);
     format_text(record_path, sizeof(record_path), "%s/" BUSTER_RELEASE_REDUCED_RECORD, temporary_path);
     int list_file = open(list, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    bool ok = list_file >= 0 && mkdir(tree, 0777) == 0 && extract_members(official, tree, false, list_file);
+    bool ok = list_file >= 0 && mkdir(tree, 0777) == 0 && extract_members(official, tree, false, true, list_file);
     if (list_file >= 0)
     {
         ok = close(list_file) == 0 && ok;
@@ -2073,11 +2092,16 @@ int main(int argc, char** argv)
     }
     else if (strcmp(command, "extract-llvm") == 0)
     {
-        if (argc != 5 || (strcmp(argv[4], "0") != 0 && strcmp(argv[4], "1") != 0))
+        bool good = argc == 6;
+        for (int i = 4; good && i < 6; i += 1)
         {
-            die("usage: extract-llvm DIRECTORY OUTPUT LIBRARIES(0|1)");
+            good = strcmp(argv[i], "0") == 0 || strcmp(argv[i], "1") == 0;
         }
-        extract_llvm_command(argv[2], argv[3], strcmp(argv[4], "1") == 0);
+        if (!good)
+        {
+            die("usage: extract-llvm DIRECTORY OUTPUT LIBRARIES(0|1) LIBCLANG(0|1)");
+        }
+        extract_llvm_command(argv[2], argv[3], strcmp(argv[4], "1") == 0, strcmp(argv[5], "1") == 0);
     }
     else if (strcmp(command, "reduce") == 0)
     {
@@ -2098,7 +2122,7 @@ int main(int argc, char** argv)
     else
     {
         die("usage: hosted-release version|digest COMPONENT | verify|verify-once|prepare|publish DIRECTORY | get COMPONENT OUTPUT | "
-            "reduce DIRECTORY OUTPUT | extract-llvm DIRECTORY OUTPUT LIBRARIES");
+            "reduce DIRECTORY OUTPUT | extract-llvm DIRECTORY OUTPUT LIBRARIES LIBCLANG");
     }
     return 0;
 }

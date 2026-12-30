@@ -621,10 +621,14 @@ static char* recipe(const char* controller)
     return value;
 }
 
+// What bench-run is built from: its unit and all that this includes.
+static const char* const recipe_reader_paths[] = { "src/buster/tools/ci/bench-run.c", "src/buster/tools/ci/changes.c", "src/buster/tools/ci/moves.h", "src/buster/tools/dev/profile_order.h" };
+#define BUSTER_RECIPE_READER_PATHS (sizeof(recipe_reader_paths) / sizeof(recipe_reader_paths[0]))
+
 static void recipe_reader(const char* controller)
 {
-    const char* paths[] = { "src/buster/tools/ci/bench-run.c", "src/buster/tools/ci/changes.c", "src/buster/tools/dev/profile_order.h" };
-    for (size_t i = 0; i < 3; i += 1)
+    const char* const* const paths = recipe_reader_paths;
+    for (size_t i = 0; i < BUSTER_RECIPE_READER_PATHS; i += 1)
     {
         char destination[4096];
         char directory[4096];
@@ -665,22 +669,19 @@ static void recipe_reader(const char* controller)
     char cache_path[4096] = { 0 };
     if (cache_enabled)
     {
-        char first[4096];
-        char second[4096];
-        char third[4096];
-        format_text(first, sizeof(first), "%s/reader/src/buster/tools/ci/bench-run.c", worker.work);
-        format_text(second, sizeof(second), "%s/reader/src/buster/tools/ci/changes.c", worker.work);
-        format_text(third, sizeof(third), "%s/reader/src/buster/tools/dev/profile_order.h", worker.work);
-        char* first_quoted = shell_quote(first);
-        char* second_quoted = shell_quote(second);
-        char* third_quoted = shell_quote(third);
+        // The files in their order, each as recipe_reader wrote it.
+        char list[2048] = { 0 };
+        for (size_t i = 0; i < BUSTER_RECIPE_READER_PATHS; i += 1)
+        {
+            const size_t used = strlen(list);
+            format_text(list + used, sizeof(list) - used, " %s", paths[i]);
+        }
+        char reader[4096];
+        format_text(reader, sizeof(reader), "%s/reader", worker.work);
+        char* reader_quoted = shell_quote(reader);
         int key_status = 1;
-        char* key = shell_value(&key_status,
-            "set -euo pipefail; cat %s %s %s | sha256sum | cut -d' ' -f1",
-            first_quoted, second_quoted, third_quoted);
-        free(first_quoted);
-        free(second_quoted);
-        free(third_quoted);
+        char* key = shell_value(&key_status, "set -euo pipefail; cd %s; cat%s | sha256sum | cut -d' ' -f1", reader_quoted, list);
+        free(reader_quoted);
         if (key_status != 0 || key == NULL || strlen(key) < 64)
         {
             free(key);
