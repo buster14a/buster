@@ -3042,95 +3042,6 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
     return result;
 }
 
-static inline void wf_hdr_store_u32_ramp(uint32_t* restrict dst, uint32_t start, uint32_t len)
-{
-    const __m512i v_ramp = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
-    __m512i v_cur = _mm512_add_epi32(_mm512_set1_epi32((int)start), v_ramp);
-    if (BUSTER_LIKELY(len <= 16u))
-    {
-        const __mmask16 km = (__mmask16)((1u << len) - 1u);
-        _mm512_mask_storeu_epi32((void*)dst, km, v_cur);
-    }
-    else
-    {
-        const __m512i v_step = _mm512_set1_epi32(16);
-        uint32_t j = 0u;
-        for (; j + 16u <= len; j += 16u)
-        {
-            _mm512_storeu_si512((void*)(dst + j), v_cur);
-            v_cur = _mm512_add_epi32(v_cur, v_step);
-        }
-        if (j < len)
-        {
-            const __mmask16 km = (__mmask16)((1u << (len - j)) - 1u);
-            _mm512_mask_storeu_epi32((void*)(dst + j), km, v_cur);
-        }
-    }
-}
-
-static inline void wf_hdr_store_mac_run(
-    uint16_t* restrict dst_moi, WfMacFast* restrict dst_mf, const WfMacFast* restrict src_mf,
-    uint32_t mid_base, uint32_t len)
-{
-    const __m512i v_ramp = _mm512_set_epi16(
-        31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
-        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
-    __m512i v_mid = _mm512_add_epi16(_mm512_set1_epi16((short)(uint16_t)mid_base), v_ramp);
-    if (BUSTER_LIKELY(len <= 32u))
-    {
-        const __mmask32 km = (__mmask32)((UINT64_C(1) << len) - 1u);
-        _mm512_mask_storeu_epi16((void*)dst_moi, km, v_mid);
-    }
-    else
-    {
-        const __m512i v_step = _mm512_set1_epi16(32);
-        uint32_t j = 0u;
-        for (; j + 32u <= len; j += 32u)
-        {
-            _mm512_storeu_si512((void*)(dst_moi + j), v_mid);
-            v_mid = _mm512_add_epi16(v_mid, v_step);
-        }
-        if (j < len)
-        {
-            const __mmask32 km = (__mmask32)((UINT64_C(1) << (len - j)) - 1u);
-            _mm512_mask_storeu_epi16((void*)(dst_moi + j), km, v_mid);
-        }
-    }
-    if (BUSTER_LIKELY(len <= 8u))
-    {
-        const __mmask8 km = (__mmask8)((1u << len) - 1u);
-        _mm512_mask_storeu_epi64((void*)dst_mf, km, _mm512_maskz_loadu_epi64(km, (const void*)src_mf));
-    }
-    else if (len <= 16u)
-    {
-        const __m512i v0 = _mm512_loadu_si512((const void*)src_mf);
-        const __m512i v1 = _mm512_loadu_si512((const void*)(src_mf + len - 8u));
-        _mm512_storeu_si512((void*)dst_mf, v0);
-        _mm512_storeu_si512((void*)(dst_mf + len - 8u), v1);
-    }
-    else
-    {
-        memcpy(dst_mf, src_mf, (size_t)len * sizeof(WfMacFast));
-    }
-}
-
-static inline void wf_hdr_bump_imv_run(uint32_t* restrict dst_imv, uint32_t len)
-{
-    const __m512i v_one = _mm512_set1_epi32(1);
-    uint32_t j = 0u;
-    for (; j + 16u <= len; j += 16u)
-    {
-        const __m512i cur = _mm512_loadu_si512((const void*)(dst_imv + j));
-        _mm512_storeu_si512((void*)(dst_imv + j), _mm512_add_epi32(cur, v_one));
-    }
-    if (j < len)
-    {
-        const __mmask16 km = (__mmask16)((1u << (len - j)) - 1u);
-        const __m512i cur = _mm512_maskz_loadu_epi32(km, (const void*)(dst_imv + j));
-        _mm512_mask_storeu_epi32((void*)(dst_imv + j), km, _mm512_add_epi32(cur, v_one));
-    }
-}
-
 // Replays a variant's hdr_cache registrations, its guards and #pragma once.
 BUSTER_WF_WARM_FE
 static void wf_hdr_replay_guards_cold(WfEngine* eng, const WfHdrVariant* v)
@@ -17691,33 +17602,6 @@ static inline bool wf_pp_single_is_plain(const WfEngine* eng, const WfMacro* mac
         {
             result = sk != WF_TOK_MACRO_IDENT && sk != WF_TOK_OTHER && sk != WF_TOK_PP_EMPTY && sk != WF_TOK_PP_PLACEMARKER;
         }
-    }
-    return result;
-}
-
-static inline uint32_t wf_pp_find_next_macro(const uint8_t* kinds, uint32_t i, uint32_t count)
-{
-    uint32_t result;
-    bool done = false;
-    const __m512i vmac = _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT);
-    while (i + 64u <= count)
-    {
-        const uint64_t m = (uint64_t)_mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + i)), vmac);
-        if (m != 0u)
-        {
-            result = i + (uint32_t)__builtin_ctzll(m);
-            done = true;
-            break;
-        }
-        i += 64u;
-    }
-    if (!done)
-    {
-        while (i < count && kinds[i] != WF_TOK_MACRO_IDENT)
-        {
-            i += 1u;
-        }
-        result = i;
     }
     return result;
 }
