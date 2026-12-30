@@ -313,6 +313,45 @@ c-testsuite 0.984, one of Lua 0.994, batches and musl level. Taking, reading and
 `macros/chains.py` makes headers of such macros and files that define them again and call them. Without the check of the names on the way it finds 243 of 8,000
 programs, and `values/pp_order.c` fails.
 
+### 26. The second reading: when a macro has no plan
+
+`wf_pp_plan_make_in` writes out what a macro's text becomes. If macros are left in that, which are only complete now, the result is read again as if it were the text (`wf_pp_plan_again`), up
+to eight times. Two kinds are left: a name that a `##` made, and a function-like macro's name that has a `(` behind it now, as `NAME_X` in `CALL(I, NAME_X)(3)`.
+
+**Why it is dangerous.** C finds the arguments of a call first and replaces the macros in them after that. A call that is only found in the second reading has its arguments replaced
+already. It is the same only if nothing that was replaced between its parentheses, or behind it, can end the call or divide its arguments, and if each name still knows what hides it.
+The last silent faults of the planner were of this kind. So the rule is: *if it can't be shown in two sentences, there is no plan*, and the general expander reads the use token
+by token. That costs time and is never wrong for this reason.
+
+The macros of the examples: `CAT(a,b) a##b`, `CALL(f,x) f(x)`, `I(x) x`, `D(x)` empty, `NAME_X(x) [x]`, `R )`, `P , 5`.
+
+| no plan, if | example | where |
+|---|---|---|
+| **what is written in the first reading** | | |
+| a macro leaves a comma, or a parenthesis without its partner, and something in the text may be called later: a parameter, a name that a `##` makes, a macro's name or a call that a call leaves (`WfPpPlan.calls`) | `CAT(NAME_,X)(4 P)`, `I(NAME_X)(4 R` | end of `wf_pp_plan_range` |
+| a call leaves a parameter in front of a `(` | `I(v)(3)` | `wf_pp_plan_range` |
+| an argument has something that is still to be called, and also a name that is hidden or in doubt there | `I(CAT(I,)(1))` | `wf_pp_plan_settle` |
+| an operand of `##` has something that is still to be called | `CAT2(I(H)(1),2)` with `CAT2(a,b) CAT(a,b)`, `H(x) h` | `wf_pp_plan_waits` |
+| **in the second reading** | | |
+| whatever replaces a macro has a comma or a single parenthesis, also outside of a call: `calls` is always set there | `NAME_2(x) x, x` in `CAT(NAME_,2)(3)` | end of `wf_pp_plan_range` |
+| the name went through a macro that itself depends on that name, so nobody knows whether it is hidden | `H` in `F(H)(2)` with `F(x) H(1) x` | `BUSTER_WF_PP_PLAN_DOUBT`, `wf_pp_plan_again` |
+| the macro's plan, or the macro that it is a word for, needs one that came before: it may be around this place, and then it isn't replaced here | `I(J)(3)` with `J(x) I(x)` | `wf_pp_plan_meets_cold`, `wf_pp_plan_came_before` |
+| the called macro has `#` or `##`: they take the argument as it was written, and that is gone | `CAT(NAME_,S)(q)` with `NAME_S(x) #x` | `wf_pp_plan_call` |
+| there is a `##`, a `__LINE__` or `__COUNTER__`, or a **called parameter** between the parentheses | `CAT(NAME_,X)(v(1))` | `wf_pp_plan_call` |
+| the call **drops an argument that has a macro**: what that leaves could have ended the call | `CALL(D, CAT(R,))` | end of `wf_pp_plan_call` |
+| an object-like macro's plan has more than 128 tokens: it would be run with the plan, and that can't be done where something is called | `CAT(LON,G)` | `wf_pp_plan_range` |
+| **after the last reading** | | |
+| a function-like macro's name is left at the end, or in front of a `(`, a parameter, a `##` or a `__LINE__`: what is behind the use can call it | `CAT(NAME_,X)` | `wf_pp_plan_leaves_call` |
+
+The limits of the first reading hold as well: 1,024 tokens, 254 dependencies, calls of up to 64 tokens and 16 parameters, 12 macros in one another.
+
+**What keeps its plan**, and is worth it (without the second reading the lead measured musl's batch at +3.4%, radbin +1.3%, lnk +0.8% modelled): `CAT(NAME_,X)(3)`, `I(NAME_X)(3)`, a call with macros
+that leave no comma and whole pairs of parentheses, and a dropped argument without a macro.
+
+`macros/planrules.py PRINTER COUNTER` checks this table: 32 macros, each with or without a plan as it says and with clang's tokens. Whoever changes a rule should run it, and then the lists that
+aren't random: `allcalls.py`, `separators.py` and `tools/macall.py`. Of the last four faults random programs met three, once each in 86,000 to 480,000 programs, and one not at all. The lists have
+48 to 288 programs that show them.
+
 ## Where the output differs from B's on purpose
 
 clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.
