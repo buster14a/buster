@@ -898,7 +898,7 @@ static bool wf_ce_hides_member_cold(WfEngine* eng, const WfAddress* a, uint32_t 
         {
             wf_init_note(eng, at.notes[i].base, at.notes[i].sid, at.notes[i].fi);
         }
-        hides = wf_init_union_switch_cold(eng, &whole, fi, 1u, &off, &size);
+        hides = wf_init_union_switch_cold(eng, &whole, fi, &off, &size);
         wf_init_note_rewind(eng, count);
         eng->init_note_from = from;
     }
@@ -1034,7 +1034,7 @@ static WfConst wf_ce_reloc_value_cold(WfEngine* eng, const WfCePlace* at, const 
         c.address.elements = end;
         c.address.index = end;
     }
-    else if (designates && named && wf_ce_find_value_cold(eng, &c.address, &to))
+    else if (designates && (named || wf_ce_base_is(r->sym_idx, BUSTER_WF_CE_SYM_IR)) && wf_ce_find_value_cold(eng, &c.address, &to))
     {
         c.address.designates = wf_ce_designate_cold(eng, &c.address, to.word, target);
     }

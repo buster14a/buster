@@ -4540,9 +4540,6 @@ struct WfEngine
     WfInitNotes* init_notes;
     uint32_t init_note_count;
     uint32_t init_note_from; // the first note of the initializer being read
-    bool init_note_inner; // B1's: an anonymous member had braces of its own, whose notes are gone
-    uint32_t init_whole_lo; // B1's: the bytes, from the list's object on, of the aggregates that got their value whole
-    uint32_t init_whole_hi;
     uint32_t init_self_id;
     uint32_t init_self_ty;
     uint32_t init_self_off;

@@ -436,6 +436,32 @@ static WfB1Val wf_sink_eval_part(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
     return v;
 }
 
+// Whether [S, E) is a variable that has a value here which B1 knows: `int k = 4; if (__builtin_constant_p(k))` (#6123).
+BUSTER_WF_OPT_B1_COLD_OZ
+static bool wf_sink_knows_variable(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
+{
+    WfB1FnCtx* const fc = wf_sink_fc(sink);
+    WfOptSsaBuilder* const ssa = fc->ssa;
+    const uint8_t* const kinds = fc->eng->tok_kind;
+    bool known = false;
+    while (e > s + 2u && kinds[s] == WF_TOK_LPAREN && wf_group_end(kinds, s, e) == e)
+    {
+        s += 1u;
+        e -= 1u;
+    }
+    if (s + 1u == e && kinds[s] == WF_TOK_IDENT && wf_b1d_is_local_ident(fc->mc, fc->eng->tok_data[s]))
+    {
+        const WfB1Val v = wf_b1d_eval_ident_fast(fc, fc->eng->tok_data[s]);
+        if (wf_b1_v_kind(v) == WF_B1_V_VAR && ssa->vars[wf_b1_v_id(v)].is_stack_homed == 0u && wf_b1_v_access(v) == 0u)
+        {
+            const uint32_t id = wf_b1_materialize_rval(fc, v);
+            const uint8_t op = id < ssa->draft_count ? ssa->draft_inst[id].op : (uint8_t)WF_IR_OP_INVALID;
+            known = op == WF_IR_OP_ICONST || op == WF_IR_OP_FCONST;
+        }
+    }
+    return known;
+}
+
 // The value of a call that the engine answers or divides, WHICH, between LPAREN and RPAREN.
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_answered_builtin(WfB1SinkCtx* sink, WfNamedBuiltin which, uint32_t lparen, uint32_t rparen)
@@ -448,7 +474,9 @@ static WfB1Val wf_sink_answered_builtin(WfB1SinkCtx* sink, WfNamedBuiltin which,
     uint32_t other_e = 0u;
     if (which != WF_BUILTIN_CHOOSE_EXPR)
     {
-        out = wf_b1_make_imm_i(wf_builtin_answer_cold(eng, which, lparen, rparen), wf_ty_scalar(2u, false));
+        int32_t answer = wf_builtin_answer_cold(eng, which, lparen, rparen);
+        answer = which == WF_BUILTIN_CONSTANT_P && answer == 0 && wf_sink_knows_variable(sink, lparen + 1u, rparen) ? 1 : answer;
+        out = wf_b1_make_imm_i(answer, wf_ty_scalar(2u, false));
     }
     else if (wf_choose_split_cold(eng, lparen, rparen, &s, &e, &other_s, &other_e))
     {
@@ -2220,8 +2248,13 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
                 const uint32_t sz = wf_type_byte_size(eng, tw);
                 const uint16_t al = (uint16_t)wf_b1_pow2_align(wf_type_alignment(eng, wf_type_make(tw, tc)));
                 const uint8_t ir_ty = wf_b1_ir_ty_from_wfty(eng, tw);
-                // A 16-byte vector literal is a value; wider ones live in a stack slot aligned to `al` (#6056).
-                const bool vector = wf_ty_is_vector(eng, tw);
+                // A 16-byte vector literal is a value, where its address isn't taken; wider ones live in a stack slot aligned to `al` (#6056).
+                uint32_t before = p;
+                while (before > 0u && kinds[before - 1u] == WF_TOK_LPAREN)
+                {
+                    before -= 1u;
+                }
+                const bool vector = wf_ty_is_vector(eng, tw) && !(before > 0u && kinds[before - 1u] == WF_TOK_AMP);
                 const uint32_t vid = vector ? 0u : wf_opt_ssa_decl_local(fc->ssa, ir_ty, true, true, sz == 0u ? 1u : sz, al);
                 if (vector)
                 {

@@ -200,7 +200,7 @@ static void wf_init_union_member_cold(WfEngine* eng, const WfInitWalk* w, const 
         uint32_t off = 0u;
         uint32_t size = 0u;
         at.base_off = fr->base_off - (int32_t)wf_init_rep_back(rep, k - 1u);
-        if (fr->seen_hi != 0u && wf_init_union_switch_cold(eng, &at, fi, 1u, &off, &size))
+        if (fr->seen_hi != 0u && wf_init_union_switch_cold(eng, &at, fi, &off, &size))
         {
             taken += 1u;
             wf_init_zero_cold(eng, w->use, at.base_off + (int32_t)off, size);

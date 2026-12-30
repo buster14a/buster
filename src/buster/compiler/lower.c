@@ -22939,11 +22939,10 @@ static bool wf_init_union_before_cold(const WfEngine* eng, uint32_t sid, uint32_
 // union had (C17 6.7.9p19, as gcc and clang read it). Whether field fi of the struct frame fr, about to get a value, does so
 // for a union that holds it, the frame's own or an anonymous one: *off and *size are that union, from the frame's base.
 // The outermost such union counts. Its member until now is the last one that a designator named, or else the first, the
-// only one that values without a designator go to. A caller that doesn't note all of them gives 0 for it as `unnoted`,
-// and every member is another one then.
+// only one that values without a designator go to.
 // An anonymous member with braces of its own has the notes of what they named, under its own struct.
 BUSTER_WF_COLD
-static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint32_t fi, uint32_t unnoted, uint32_t* off, uint32_t* size)
+static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint32_t fi, uint32_t* off, uint32_t* size)
 {
     // The structs from the frame's own to the one looked at, each inside the one before it.
     struct
@@ -22978,7 +22977,7 @@ static bool wf_init_union_switch_cold(WfEngine* eng, const WfInitFrame* fr, uint
                 latest = number != 0u ? note : latest;
             }
         }
-        if (mine.of_union && mine.number != (before != 0u ? before : unnoted))
+        if (mine.of_union && mine.number != (before != 0u ? before : 1u))
         {
             *off = base;
             *size = eng->structs[sid].size;

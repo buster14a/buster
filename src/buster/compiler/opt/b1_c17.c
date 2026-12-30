@@ -31,31 +31,6 @@ static uint32_t wf_b1d_skip_balanced(const uint8_t* kinds, uint32_t p, uint32_t 
     return p;
 }
 
-static uint32_t wf_b1d_skip_attrs(const uint8_t* kinds, uint32_t p, uint32_t limit)
-{
-    while (p < limit)
-    {
-        const uint8_t k = kinds[p];
-        if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
-        {
-            p += 1u;
-            if (p < limit && kinds[p] == WF_TOK_LPAREN)
-            {
-                p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
-            }
-        }
-        else if (k == WF_TOK_KW_EXTENSION)
-        {
-            p += 1u;
-        }
-        else
-        {
-            break;
-        }
-    }
-    return p;
-}
-
 // What the attributes of the declaration that was read ask for, which the engine's readers leave in its fields. B1 makes the code for
 // an alignment alone: -O0's is taken for what gives the object another type, name or section, or a function to run at its end, and for
 // a function whose calls return twice, which its symbol may be too old to say.
@@ -80,14 +55,6 @@ static inline bool wf_b1d_is_typedef_name(const WfB1FnCtx* fc, uint32_t id)
 {
     return id != 0u && id <= fc->eng->ident_count && !wf_b1d_is_local_ident(fc->mc, id) &&
            wf_bind_sym_kind(fc->eng->binds[id]) == WF_SYM_TYPEDEF;
-}
-
-static inline bool wf_b1d_is_type_kw(uint8_t k)
-{
-    return (k >= WF_TOK_KW_VOID && k <= WF_TOK_KW_ENUM) ||
-           k == WF_TOK_KW_CONST || k == WF_TOK_KW_VOLATILE || k == WF_TOK_KW_RESTRICT ||
-           (k >= WF_TOK_KW_BOOL && k <= WF_TOK_KW_DOUBLE) ||
-           k == WF_TOK_KW_INT128 || k == WF_TOK_KW_COMPLEX || k == WF_TOK_KW_TYPEOF || k == WF_TOK_KW_FLOAT128;
 }
 
 static inline bool wf_b1d_is_decl_spec_kw(uint8_t k)
