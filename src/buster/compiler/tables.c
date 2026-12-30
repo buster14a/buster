@@ -19,7 +19,7 @@
     X(MACRO, macro_cap, macro_count, macro_count, 1u, 0u, 1u, 16384u, BUSTER_WF_MAX_MACROS) \
     X(STR_POOL, str_pool_cap, str_pool_used, str_pool_used, 0u, 0u, 1u, 512u << 10, BUSTER_WF_STR_POOL_MOST) \
     X(RELOC, reloc_cap, reloc_count, reloc_count, 0u, 16u, 1u, 0u, BUSTER_WF_MAX_RELOCS) \
-    X(DATA_RELOC, data_reloc_cap, data_reloc_count, data_reloc_count, 0u, 0u, 1u, 256u, BUSTER_WF_MAX_DATA_RELOCS) \
+    X(DATA_RELOC, data_reloc_cap, data_reloc_count, data_reloc_count, 0u, 0u, 1u, 256u, BUSTER_WF_DATA_RELOC_MAX) \
     X(PATCH, patch_cap, patch_count, patch_count, 0u, 16u, 2u, 32768u, BUSTER_WF_MAX_PATCHES) \
     X(SYM, sym_cap, sym_count, sym_count, 0u, 0u, 2u, 16384u, BUSTER_WF_MAX_SYMS) \
     X(FN_SIG, fn_sig_cap, fn_sig_count, fn_sig_count, 1u, 0u, 1u, 0u, BUSTER_WF_MAX_FN_SIGS) \
@@ -33,7 +33,7 @@
     X(PP_PLAN_DEP, pp_plan_dep_cap, pp_plan_dep_used, pp_plan_dep_used, 0u, 0u, 2u, 16384u, 131072u) \
     X(LABEL_OFF, label_off_cap, label_off_cap, label_off_cap, 0u, 1u, 1u, 0u, BUSTER_WF_LABEL_OFF_CAP) \
     X(I64, i64_cap, i64_count, i64_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_I64_POOL) \
-    X(F64, f64_cap, f64_count, f64_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_F64_POOL) \
+    X(F64, f64_cap, f64_count, f64_count, 0u, 0u, 1u, 0u, BUSTER_WF_F64_POOL_MAX) \
     X(ARRAY, arr_cap, arr_count, arr_count, 1u, 0u, 1u, 0u, BUSTER_WF_MAX_ARRAYS) \
     X(SWITCH_CASE, switch_case_cap, switch_case_count, switch_case_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_SWITCH_CASES) \
     X(ENUM_CONST, enum_const_cap, enum_const_count, enum_const_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_ENUM_POOL) \
@@ -710,7 +710,7 @@ static bool wf_promote_all_for_pipe_cold(WfEngine* eng)
         }
     }
     // The binary128 literals have memory of their own (wf_f128_lit_put_cold). Each has a place among the f64 literals, too, so there are no more of them.
-    const uint32_t f128_most = BUSTER_WF_MAX_F64_POOL * 2u;
+    const uint32_t f128_most = BUSTER_WF_F64_POOL_MAX * 2u;
     if (ok && eng->f128_lit_cap < f128_most)
     {
         WfF128* const pool = (WfF128*)realloc(eng->f128_lit_pool, (size_t)f128_most * sizeof(WfF128));

@@ -327,12 +327,27 @@ static uint32_t wf_src_arena_alloc_cold(WfEngine* eng, uint32_t bytes)
 }
 
 // Memory for something that has outgrown its place: that of the headers' text in a unit that is compiled alone, which is a huge page
-// that it has anyway, or lies next to what it touches; or the engine's huge pages, where it has them.
+// that it has anyway, or lies next to what it touches; or the engine's huge pages, where it has them. A large piece is a mapping of its own.
 BUSTER_WF_COLD
 static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
 {
     void* result = NULL;
-    if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
+    const bool large = bytes >= BUSTER_WF_OWN_MEMORY_BYTES;
+    if (large)
+    {
+        // Pages that aren't written cost nothing.
+        const uint64_t whole = bytes + sizeof(WfOwnMemory);
+        void* const map = mmap(NULL, (size_t)whole, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (map != MAP_FAILED)
+        {
+            WfOwnMemory* const own = (WfOwnMemory*)map;
+            own->before = eng->own_memory;
+            own->bytes = whole;
+            eng->own_memory = own;
+            result = own + 1;
+        }
+    }
+    else if (eng->grow_in_front && bytes <= (eng->static_front ? BUSTER_WF_FRONT_BYTES / 4u : UINT32_C(16) << 20))
     {
         // One byte more, which stays 0: a text that comes behind it may start with a string, whose prefix is read from there.
         const uint32_t room = (uint32_t)bytes + 1u;
@@ -361,7 +376,7 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
             result = wf_slab_alloc(&eng->grow_slab, bytes, 64u);
         }
     }
-    if (result == NULL)
+    if (result == NULL && !large)
     {
         result = wf_slab_alloc(&eng->slab, bytes, 64u);
     }

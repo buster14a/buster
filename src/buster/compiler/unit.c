@@ -42,6 +42,13 @@ static void wf_grow_literals_cold(WfEngine* eng, WfTableId table, uint32_t need)
     (void)wf_grow_cold(eng, table, need);
 }
 
+// Room for NEED floating constants. Whoever adds one asks for it, as the most that there can be are more than some machines have memory for.
+BUSTER_WF_PRESERVE_FE_COLD
+static bool wf_grow_f64_pool_cold(WfEngine* eng, uint32_t need)
+{
+    return need <= eng->f64_cap || wf_grow_cold(eng, WF_TABLE_F64, need);
+}
+
 // One creation point for both pools of numbers. No address into the pool may be
 // retained while a number is being appended. Indices always stay valid.
 static inline uint32_t wf_literal_slot(WfEngine* eng, uint32_t* count)
@@ -742,6 +749,12 @@ static void wf_engine_destroy(WfEngine* eng)
     }
 #endif
     wf_slab_destroy(&eng->grow_slab);
+    while (eng->own_memory != NULL)
+    {
+        WfOwnMemory* const last = eng->own_memory;
+        eng->own_memory = last->before;
+        (void)munmap(last, (size_t)last->bytes);
+    }
     wf_slab_destroy(&eng->slab);
     wf_slab_destroy(&eng->hot_slab);
 }
@@ -1400,6 +1413,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->hidden_tag_count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
+    eng->statement_base = 0u;
+    eng->statement_count = 0u;
     eng->list_name_count = 0u;
     eng->local_scope_depth = 0u;
     eng->cur_fn_name_id = 0u;
@@ -3029,6 +3044,10 @@ struct WfPipeSlot
 {
     uint8_t* kind;
     uint32_t* data;
+    uint64_t* f64_pool;
+    uint64_t* f64_src;
+    uint8_t* f64_kind;
+    uint16_t* f64_ld_hi;
     uint32_t count;
     uint32_t i64_count;
     uint32_t f64_count;
@@ -3397,6 +3416,10 @@ static void* wf_pipe_fe_thread(void* arg)
         s->count = fe->failed ? 0u : lower_end;
         s->saw_float = tile->saw_float;
         s->i64_count = fe->i64_count;
+        s->f64_pool = fe->f64_pool;
+        s->f64_src = fe->f64_src;
+        s->f64_kind = fe->f64_kind;
+        s->f64_ld_hi = fe->f64_ld_hi;
         s->f64_count = fe->f64_count;
         s->f128_count = fe->f128_lit_count;
         s->ident_count = fe->ident_count;
@@ -3454,6 +3477,10 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->has_macros = fe->has_macros;
     eng->has_defines = fe->has_defines;
     eng->i64_count = fe->i64_count;
+    eng->f64_pool = fe->f64_pool;
+    eng->f64_src = fe->f64_src;
+    eng->f64_kind = fe->f64_kind;
+    eng->f64_ld_hi = fe->f64_ld_hi;
     eng->f64_count = fe->f64_count;
     eng->f128_lit_count = fe->f128_lit_count;
     eng->raw_bytes_count = fe->raw_bytes_count;
