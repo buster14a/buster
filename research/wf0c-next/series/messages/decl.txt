@@ -1,4 +1,4 @@
-Wavefront: parameters and members are read eight at a time, definitions by their phrase
+Wavefront: parameters and members are read in eights, definitions by phrase
 
 `(sqlite3 *db, const char *zName, int n)` and `u8 *aData; int nCell;` are lists
 of one phrase: a type, stars, a name and a separator. Read token by token, each
