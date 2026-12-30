@@ -3667,7 +3667,8 @@ static void changes_test_measured(ChangesTest* test)
     }
     if (repository != NULL)
     {
-        changes_expect(test, moves_need(repository, "nowhere", "") != NULL, "a base that isn't there asks for a receipt", (Text){ 0 });
+        const char* const nowhere = moves_need(repository, "nowhere", "");
+        changes_expect(test, nowhere != NULL && strstr(nowhere, "the base's lists") != NULL, "a base that isn't there asks for a receipt", (Text){ 0 });
         changes_expect(test, system(moves_text("rm -rf '%s'", repository)) == 0, "the repository of moves.h's cases goes", (Text){ 0 });
     }
 }
