@@ -16662,7 +16662,7 @@ static WfPpVal wf_ifx_parse_expr(WfIfxParse* ps, uint32_t min_prec)
 }
 
 // Records that the verdict on a condition depends on what the len bytes at name are now, a macro or not: a header that is replayed or
-// captured for another unit is read again when that differs. The walk over what doesn't count (wf_if_dead_end) calls this for every
+// captured for another unit is read again when that differs. The walk over what doesn't count calls this for every
 // name whose definition it looks at, those in macros' bodies included.
 BUSTER_WF_END_OZ
 static void wf_pp_if_note_name_cold(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t id)

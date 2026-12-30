@@ -93,6 +93,8 @@ move code too.
 
 - A difference that comes from the compiler, the linker or the C library: both revisions are built with the ones here.
 - Debug information. Both are built without it.
+- The order of `buster-cc`'s blocks ([code layout](wavefront-timing.md#code-layout-wf_layout)), which goes by the lines of the
+  source. Both are built without it, so the hot functions' places are also those of a build without it.
 - Programs of several translation units. No shipped program is one, and [the structure](../structure.md#build) keeps
   that.
 
