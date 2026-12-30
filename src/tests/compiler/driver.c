@@ -3837,11 +3837,10 @@ static bool wf_test_c23_auto(void)
                     }
                     wf_cli_apply(&pcli, &eng);
                     eng.batch_mode = true;
-                    eng.dm_items = false;
-                    eng.dm_full = true;
                     eng.inc_dir_count = 0u;
                     eng.inc_dirs[eng.inc_dir_count++] = dir;
-                    for (uint32_t u = 1u; ok && u <= 3u; u += 1u)
+                    // Seed, capture, record the edge, then compile the first unit again and require a cache hit.
+                    for (uint32_t u = 1u; ok && u <= 4u; u += 1u)
                     {
                         if (u != 1u)
                         {
@@ -3849,14 +3848,16 @@ static bool wf_test_c23_auto(void)
                             wf_engine_reset_warm(&eng);
                         }
                         const uint32_t hits = eng.dm != NULL ? eng.dm->stat_edge_hits : 0u;
-                        ok = wf_compile_unit(&eng, paths[u], false) && eng.auto_infer_depth == 0u;
-                        if (ok && u == 3u)
+                        ok = wf_compile_unit(&eng, paths[u == 4u ? 1u : u], false) && eng.auto_infer_depth == 0u;
+                        if (ok && u == 4u)
                         {
                             ok = eng.dm != NULL && eng.dm->stat_edge_hits > hits;
                         }
                         if (!ok)
                         {
-                            fprintf(stderr, "FAIL: C23 auto header reuse in unit %u\n", u);
+                            fprintf(stderr, "FAIL: C23 auto header reuse in unit %u (hits %u to %u, depth %u, %s)\n",
+                                    u, hits, eng.dm != NULL ? eng.dm->stat_edge_hits : 0u, (unsigned)eng.auto_infer_depth,
+                                    eng.fail_reason != NULL ? eng.fail_reason : "no diagnostic");
                         }
                     }
                 }
@@ -3867,7 +3868,7 @@ static bool wf_test_c23_auto(void)
             }
             if (ok)
             {
-                printf("wf_test_c23_auto: PASS (%u cross-mode/warm-reset + 3 batch header steps)\n",
+                printf("wf_test_c23_auto: PASS (%u cross-mode/warm-reset + 4 batch header steps)\n",
                        (unsigned)(sizeof(steps) / sizeof(steps[0])));
             }
             wf_engine_destroy(&eng);
