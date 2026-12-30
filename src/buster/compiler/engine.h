@@ -597,6 +597,7 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_NUMBER_MASK 0x3fffu
 #define BUSTER_WF_MAX_TYPE_ROWS 16384u // numbers from 1 on
 #define BUSTER_WF_MAX_VEC_TYPES 128u  // vector and complex types that are looked up before the others
+#define BUSTER_WF_MAX_VECTOR 4096u     // bytes of a vector_size, which is also its alignment: as many as `aligned` takes
 // ident_ty_extra has the code of an identifier's type, and in bit 15 whether link_log has an entry for it: the visibility,
 // `weak` or an object's alignment that a declaration gave it (#5303, #5572, #6063).
 #define BUSTER_WF_IDENT_LINK_BIT 0x8000u
@@ -740,9 +741,10 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
 // A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
 // depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
 // pointers all have a marker bit, and void** another depth. Its encoding is therefore exactly this constant.
+#define BUSTER_WF_TY_VOID_POINTER (3u | (1u << BUSTER_WF_TY_PTR_SHIFT))
 static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t t)
 {
-    return t == (3u | (1u << BUSTER_WF_TY_PTR_SHIFT));
+    return t == BUSTER_WF_TY_VOID_POINTER;
 }
 
 #define BUSTER_WF_TY_I128 (UINT32_C(1) << 18)
@@ -3348,7 +3350,6 @@ struct WfStreamInit
     uint32_t spec_req_align;
     uint32_t spec_attr_align;
     uint32_t spec_alias;
-    uint32_t spec_vec_size;
     uint32_t spec_section_id;
     uint32_t spec_ctor_prio;
     uint32_t spec_dtor_prio;
@@ -3776,6 +3777,7 @@ struct WfEngine
     uint64_t expr_io[6];
     uint32_t expr_end;
     uint32_t expr_cond_false_lbl;
+    uint64_t lane_checks; // tokens of operators with a scalar beside a vector that may be no constant which its lanes hold (wf_check_lanes_cold)
     const uint8_t* tok_kind;
     const uint32_t* tok_data;
     // The bits of a pointer's word with which the walks leave an assignment to it to wf_expr_binop_io_cold: BUSTER_WF_TY_ARRAY, and
@@ -3809,7 +3811,6 @@ struct WfEngine
     uint32_t label_data_end; // past every element in label_data_fixups, while there are any
     uint32_t sym_alias_count;
     uint32_t decl_alias_target_id;
-    uint32_t decl_vec_size;
     uint32_t decl_attr_align;
     bool decl_is_weak;
     bool decl_is_inline;

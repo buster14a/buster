@@ -1303,7 +1303,7 @@ static inline uint32_t wf_opt_default_tbaa(uint8_t kind, uint8_t flags, uint32_t
         [WF_OPT_TY_POINTER] = BUSTER_WF_TBAA_POINTER,
         [WF_OPT_TY_ARRAY] = BUSTER_WF_TBAA_UNIVERSAL,
         [WF_OPT_TY_FUNC] = BUSTER_WF_TBAA_UNIVERSAL,
-        [WF_OPT_TY_VECTOR] = BUSTER_WF_TBAA_VECTOR,
+        [WF_OPT_TY_VECTOR] = BUSTER_WF_TBAA_UNIVERSAL, // its lanes are also reached as objects of their own type (#5573)
     };
     uint32_t cls = BUSTER_WF_TBAA_UNIVERSAL;
     if ((flags & BUSTER_WF_OPT_TF_MAY_ALIAS) == 0u)
@@ -1691,11 +1691,17 @@ static uint32_t wf_opt_record_attr(WfOptCtx* opt, const WfOptDeclAttr* attr)
 }
 
 // Synthesize a baseline WfOptType from a legacy 24-bit WfType (fallback when a decl wasn't pre-recorded).
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_make_vector_cold(WfOptCtx* opt, WfOptTypeId lane, uint8_t quals, uint8_t flags, uint32_t bytes, uint32_t align);
+
 static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, uint32_t wf_ty)
 {
     uint32_t depth = (wf_ty & BUSTER_WF_TY_PTR_MASK) >> BUSTER_WF_TY_PTR_SHIFT;
     WfOptTypeId base = 0u;
-    if ((wf_ty & BUSTER_WF_TY_STRUCT) != 0u)
+    const uint32_t record = (wf_ty & BUSTER_WF_TY_STRUCT) != 0u ? (wf_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
+    const bool vector = record != 0u && record <= eng->struct_count && eng->structs[record].is_vector;
+    const uint32_t of = vector ? eng->structs[record].vec_elem_ty : wf_ty; // the lanes, which are no vectors themselves
+    if ((wf_ty & BUSTER_WF_TY_STRUCT) != 0u && !vector)
     {
         const uint32_t sid = (wf_ty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
         const bool is_u = (sid < opt->struct_meta_cap) && (opt->struct_meta[sid].is_union != 0u);
@@ -1712,36 +1718,36 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         };
         base = wf_opt_intern_type(opt, st);
     }
-    else if (wf_ty == BUSTER_WF_TY_VOID)
+    else if (of == BUSTER_WF_TY_VOID)
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_VOID, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_bool(wf_ty))
+    else if (wf_ty_is_bool(of))
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_BOOL, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_ldouble(wf_ty))
+    else if (wf_ty_is_ldouble(of))
     {
         base = wf_opt_make_prim(opt, WF_OPT_TY_LDOUBLE, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_float(wf_ty))
+    else if (wf_ty_is_float(of))
     {
-        base = wf_opt_make_prim(opt, wf_ty_is_f64(wf_ty) ? WF_OPT_TY_DOUBLE : WF_OPT_TY_FLOAT, 0u, 0u, 0u);
+        base = wf_opt_make_prim(opt, wf_ty_is_f64(of) ? WF_OPT_TY_DOUBLE : WF_OPT_TY_FLOAT, 0u, 0u, 0u);
     }
-    else if (wf_ty_is_i128(wf_ty))
+    else if (wf_ty_is_i128(of))
     {
-        base = wf_opt_make_prim(opt, (wf_ty & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128, 0u, 0u, 0u);
+        base = wf_opt_make_prim(opt, (of & BUSTER_WF_TY_UNSIGNED) != 0u ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128, 0u, 0u, 0u);
     }
-    else if (depth > 0u)
+    else if ((of & BUSTER_WF_TY_PTR_MASK) != 0u)
     {
-        const uint32_t plog = (wf_ty >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
-        const bool puns = (wf_ty & BUSTER_WF_TY_PUNSIGNED) != 0u;
+        const uint32_t plog = (of >> BUSTER_WF_TY_PELEM_SHIFT) & 3u;
+        const bool puns = (of & BUSTER_WF_TY_PUNSIGNED) != 0u;
         uint8_t k = WF_OPT_TY_INT;
-        if (wf_ty_is_bool_pointee(wf_ty))
+        if (wf_ty_is_bool_pointee(of))
         {
             k = WF_OPT_TY_BOOL;
         }
-        else if ((wf_ty & BUSTER_WF_TY_FLOAT) != 0u)
+        else if ((of & BUSTER_WF_TY_FLOAT) != 0u)
         {
             k = plog == 3u ? WF_OPT_TY_DOUBLE : (plog == 2u ? WF_OPT_TY_FLOAT : (plog == 1u ? WF_OPT_TY_LDOUBLE : (puns ? WF_OPT_TY_UINT128 : WF_OPT_TY_INT128)));
         }
@@ -1765,8 +1771,8 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
     }
     else
     {
-        const uint32_t slog = wf_ty & 3u;
-        const bool uns = (wf_ty & BUSTER_WF_TY_UNSIGNED) != 0u;
+        const uint32_t slog = of & 3u;
+        const bool uns = (of & BUSTER_WF_TY_UNSIGNED) != 0u;
         uint8_t k = WF_OPT_TY_INT;
         if (slog == 0u)
         {
@@ -1786,7 +1792,10 @@ static WfOptTypeId wf_opt_type_from_wftype(const WfEngine* eng, WfOptCtx* opt, u
         }
         base = wf_opt_make_prim(opt, k, 0u, 0u, 0u);
     }
-    BUSTER_UNUSED(eng);
+    if (vector)
+    {
+        base = wf_opt_make_vector_cold(opt, base, 0u, 0u, eng->structs[record].size, 0u);
+    }
     WfOptTypeId out = base;
     for (uint32_t d = 0u; d < depth; d += 1u)
     {
@@ -2955,7 +2964,7 @@ static void wf_opt_parse_attrs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
                             if (arg_s < arg_e && out_vec_bytes != NULL)
                             {
                                 const int64_t vs = wf_opt_eval_const_leaf(eng, arg_s, arg_e);
-                                if (vs > 0 && vs <= 64)
+                                if (vs > 0 && vs <= (int64_t)BUSTER_WF_MAX_VECTOR)
                                 {
                                     *out_vec_bytes = (uint32_t)vs;
                                 }
@@ -2984,6 +2993,21 @@ static void wf_opt_parse_attrs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, 
         }
     }
     *pos_io = p;
+}
+
+// The vector of BYTES bytes whose lanes are LANE.
+BUSTER_WF_COLD
+static WfOptTypeId wf_opt_make_vector_cold(WfOptCtx* opt, WfOptTypeId lane, uint8_t quals, uint8_t flags, uint32_t bytes, uint32_t align)
+{
+    const WfOptType vector = {
+        .kind = WF_OPT_TY_VECTOR,
+        .quals = quals,
+        .flags = flags,
+        .target = lane,
+        .aux = bytes,
+        .align = align,
+    };
+    return wf_opt_intern_type(opt, vector);
 }
 
 // Iterative type-specifier parser preserving exact C17 type, qualifiers (incl. _Atomic / _Atomic(T)), and attributes.
@@ -3454,17 +3478,7 @@ static WfOptSpecRes wf_opt_parse_decl_spec_slow_cold(WfEngine* eng, uint32_t* po
         }
         if (res.vec_bytes != 0u && res.base_ty != 0u)
         {
-            const WfOptType vt = {
-                .kind = WF_OPT_TY_VECTOR,
-                .quals = quals,
-                .flags = tflags,
-                .meta_flags = 0u,
-                .target = res.base_ty,
-                .aux = res.vec_bytes,
-                .tbaa_class = 0u,
-                .align = res.attr.align,
-            };
-            res.base_ty = wf_opt_intern_type(opt, vt);
+            res.base_ty = wf_opt_make_vector_cold(opt, res.base_ty, quals, tflags, res.vec_bytes, res.attr.align);
         }
     }
     *pos_io = p;
@@ -4065,6 +4079,7 @@ static void wf_opt_parse_declarator_slow_cold(
     };
     WfOptLayer layers[8];
     uint32_t nlayers = 0u;
+    uint32_t vec_bytes = 0u;
     uint32_t cur_lo = decl_lo;
     uint32_t cur_hi = limit;
 
@@ -4081,7 +4096,7 @@ static void wf_opt_parse_declarator_slow_cold(
         {
             if (kinds[q] == WF_TOK_KW_ATTRIBUTE)
             {
-                wf_opt_parse_attrs(eng, &q, cur_hi, &out->attr, NULL);
+                wf_opt_parse_attrs(eng, &q, cur_hi, &out->attr, &vec_bytes);
             }
             else if (kinds[q] == WF_TOK_STAR)
             {
@@ -4194,7 +4209,7 @@ static void wf_opt_parse_declarator_slow_cold(
         {
             if (kinds[sq] == WF_TOK_KW_ATTRIBUTE || kinds[sq] == WF_TOK_KW_ALIGNAS || kinds[sq] == WF_TOK_KW_NORETURN)
             {
-                wf_opt_parse_attrs(eng, &sq, se, &out->attr, NULL);
+                wf_opt_parse_attrs(eng, &sq, se, &out->attr, &vec_bytes);
             }
             else if (kinds[sq] == WF_TOK_KW_ASM)
             {
@@ -4210,6 +4225,11 @@ static void wf_opt_parse_declarator_slow_cold(
                 break;
             }
         }
+    }
+    if (vec_bytes != 0u && ty != 0u && ty < opt->type_count)
+    {
+        // `int v __attribute__((vector_size(16)))`: the engine refuses a declarator whose lanes these can't be.
+        ty = wf_opt_make_vector_cold(opt, ty, opt->types[ty].quals, opt->types[ty].flags, vec_bytes, 0u);
     }
     if ((out->attr.flags & (BUSTER_WF_OPT_ATTR_MAY_ALIAS | BUSTER_WF_OPT_ATTR_PACKED | BUSTER_WF_OPT_ATTR_ALIGNED)) != 0u)
     {

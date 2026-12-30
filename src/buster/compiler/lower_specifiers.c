@@ -440,6 +440,7 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
     WfSpecSet set = { 0 };
     bool written = false; // the type is in __typeof__() or _Atomic()
     bool attributes = false;
+    WfAttrOut asked = { 0 };
     WfType type = { 0 };
     bool more = p < limit;
     while (more)
@@ -502,7 +503,7 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
                 wf_fail_cold(eng, "_Alignas cannot be applied to a function parameter");
             }
             attributes = true;
-            wf_skip_attr_cold(eng, &p, limit, NULL);
+            wf_read_attr_cold(eng, &p, limit, &asked);
         }
         else if (k == WF_TOK_KW_AUTO)
         {
@@ -566,6 +567,10 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             wf_fail_cold(eng, "a variably modified type at file scope"); // 6.7.6.2p2. A type name there may have one, and a parameter
         }
         type = wf_type_qualify(eng, type, wf_spec_quals(words));
+        if (BUSTER_UNLIKELY(asked.vector != 0u))
+        {
+            type = wf_type_vector_cold(eng, type, asked.vector);
+        }
         words |= attributes ? WF_SPEC_EXTENSION : 0u;
     }
     else

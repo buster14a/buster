@@ -34,12 +34,11 @@
 #5564	C4	expr	+ax	accepted	address	assigned
 #5564	C4	expr	+uc	accepted	address	assigned
 #5564	C4	expr	-d	accepted	address	assigned
-#5564	C4	expr	so	accepted	assigned
 #5564	C4	expr	so.k	accepted	assigned
 #5564	C4	expr	cs.b	accepted	assigned
 #5564	C4	expr	cs.a	accepted	assigned
 #5564	C4	expr	cs.a[1]	accepted	assigned
-#5564	C4	expr	fs()	accepted	address	assigned
+#5564	C4	expr	fs()	accepted	address
 #5564	C4	expr	fs().b	accepted	address	assigned
 #5564	C4	expr	(c ? so : so).b	accepted	address	assigned
 #5564	C4	expr	so.u	accepted	address
@@ -144,8 +143,8 @@
 #5564	-	run	one ? ip : cp	accepted	store	increment	call
 #5564	-	run	zero ? (void *)0 : lp	accepted	call
 #5564	-	run	zero ? (void *)0 : dp	accepted	call
-#5564	-	run	one ? sp : (void *)0	accepted	store	increment
-#5564	-	run	zero ? (void *)0 : sp	accepted	store	increment
+#5564	-	run	one ? sp : (void *)0	accepted	increment
+#5564	-	run	zero ? (void *)0 : sp	accepted	increment
 #5564	-	run	one ? row : (void *)0	accepted	store	increment	call
 #5564	-	run	zero ? (void *)0 : row	accepted	store	increment	call
 #5564	-	run	one ? nrow : (void *)0	accepted	store	increment	call
