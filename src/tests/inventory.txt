@@ -719,9 +719,8 @@ rules/antigravity-hooks
   today    9700x.yml glue fixture: antigravity-hooks
 
 rules/test-ownership
-  proves   Private fixtures stay in one unit
+  proves   Each file of the base, the linker, their tests and build/compiler's tools is compiled once, and none includes another's code
   owner    ci
-  goes     Mod 4, when each test registers itself
   today    correctness.tests: Check unity fixture ownership without rebuilding
   today    hosted-correctness.yml draw-1: Check unity fixture ownership on the vector build's tree
 
