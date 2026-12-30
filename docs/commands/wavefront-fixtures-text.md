@@ -196,7 +196,8 @@ Part of [the wavefront guide](wavefront.md).
 - `dollar_names.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): names with a `$` as macros, parameters, objects
   and guards, in every directive that has a name, from one byte to more than 64, at every tile target from 16 to 80.
 - `condition_groups.c` ([#5916](https://github.com/buster14a/buster/issues/5916)): the group that a `#if` takes with a macro call
-  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens.
+  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens. Also `!`, `~` and `-` in front
+  of a comparison or a sum, and names of directives in a skipped group that begin like `#else` and go on for 34 to 38 letters (#4961).
 - `operand_blanks.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): tokens that touch, spelled by `#`: digraphs, numbers
   that start with a dot, dots, operators longer than any token, and the blanks of expansions that leave nothing, with case ranges
   and operators without blanks as code, at every tile target from 16 to 80.
