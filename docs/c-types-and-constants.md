@@ -21,6 +21,7 @@ Status, on December 28, 2026:
 - **Built:** **C3**, the contexts, which `wf_const_int_cold` has as a table, with the same reader.
 - **Built:** **C5**, one walk through an initializer at `-O0`, in `compiler/lower_initializer.c`.
 - **Built:** **T4**, one rule for a name that is declared again, in `compiler/lower_entity.c`.
+- **Designed, with a prototype:** **O2**, [buster-opt's constants and initializers](#buster-opts-constants-and-initializers).
 - **Proposed:** the other C interfaces here.
 - **Checked:** what this document says about clang 23.1.8 and gcc 13.3, what it says the engine does today (at
   `1889e56db`), and the counts in [Evidence](#evidence).
@@ -45,7 +46,7 @@ One rule has several copies today:
 | The type of `?:` | `wf_expr_tern_reduce_cold` in evaluated code, the typer elsewhere until C4, and buster-opt's |
 | An integer constant's value | `wf_eval_const_expr_named_cold` and the reader of `lower_constant.c`. `wf_opt_eval_const_leaf`, until O1 |
 | A static initializer's value | until C2: `wf_ac_*` for addresses, `wf_float_init_*` for floating values, the integer evaluator for the rest |
-| Where an initializer's values go | until C5 four walks: static objects, automatic objects, element counts, buster-opt; since then `wf_init_next` and buster-opt's |
+| Where an initializer's values go | until C5 four walks: static objects, automatic objects, element counts, buster-opt; since then `wf_init_next`, and buster-opt's until O2 |
 
 A fix goes into one copy. #6008, #6041, #6042, #5960, #5983, #6011 and #6052 each fixed one, and #6064 had to add
 `_Generic` to every evaluator and again to buster-opt. `wf_sema` puts each form in each place. Of its 22,548 cells,
@@ -880,7 +881,7 @@ own list comes first, and a long one needs it at the end of a tile. `init_places
 | Static object, `wf_init_global_run_cold` | becomes bytes and relocations | clears the bytes, relocations and waiting labels |
 | Automatic object and literal, `wf_init_local_mem_cold` | is computed and stored | stores zeros |
 | Count of elements, `wf_count_unsized_elems_cold` | is passed over, whole when it has braces | |
-| buster-opt's automatic objects, from O2 on | becomes stores in its IR | |
+| buster-opt's automatic object, from O2 on, `wf_sink_init_object_from` | becomes stores in its IR, or [a variable's value](#one-walk-four-places) | stores zeros |
 
 - **The vector lanes for tables stay,** and the walk asks them at each step of a static object. They take what they can from its
   innermost frame, and it goes on behind that. In the RAD Debugger 9,000 values of static objects are left for the walk.
@@ -1168,6 +1169,112 @@ callgrind's instruction counts, as a part of `main`'s, with x86-64-v3 builds:
 `wf_opt_b1_test`'s `[qualifiers]` rows run at `-O1` and `-O2`, and the `self` gate compares batches with a header against each unit
 compiled alone.
 
+## buster-opt's constants and initializers
+
+Slice O2, designed, with a prototype that has all of it. The numbers compare that with O1, its quick reader of declarations included, on
+2026-12-30.
+
+B1 makes the IR for what a function evaluates. Before O2 it also answered questions that C's rules alone decide:
+
+| Question | B1's own answer | Since O2 the engine's |
+| --- | --- | --- |
+| `sizeof`, `_Alignof` | `wf_b1d_expr_type_sizeof`, with paths for type names, strings, names and `*name` | `wf_eval_sizeof_size_cold` |
+| `offsetof` | `wf_b1d_eval_offsetof`, a copy from before C2 | `wf_offsetof_walk_cold`, which also returns the subscripts that aren't constant |
+| `_Generic` | `wf_b1d_select_generic_branch_cold`, and then `-O0`'s copy read the whole function again | `wf_generic_const_pick_cold` |
+| `__builtin_choose_expr`, `__builtin_types_compatible_p` | none: the function took `-O0`'s code ([#6871](https://github.com/buster14a/buster/issues/6871)) | `wf_choose_split_cold`, `wf_builtin_answer_cold` |
+| the value of a function's `const` object | none: `__builtin_constant_p(n)` was 0 for `const int n = 7;`, and a function with `static int s = n;` took `-O0`'s code | [its note](#which-objects-have-a-value) |
+| where an initializer's values go | a brace walk with levels, designators and unions; one for vectors; two for structures that are split into variables | [`wf_init_next`](#where-an-initializers-values-go) |
+
+So the engine divides the text, and B1 makes the code of the expressions in it. `wf_sink_eval_part` reads one, the arm that a
+selection chooses or a subscript of an `offsetof`, up to the end that the engine gives.
+
+### Constant objects in B1
+
+- **B1 notes a `const` object where it binds it,** by `wf_note_const_local`, as `-O0` does. When something asks, the evaluator reads the
+  initializer again. `sqlite3.c` has 164 such objects, and one of them is asked for.
+- **A static one is noted in the same way.** At `-O0` its bytes are in `.data`. buster-opt has them in the IR's module, in the module's
+  terms, so its value comes from its tokens as well.
+- **A static object's binding has its symbol,** as at `-O0`, with the tag `BUSTER_WF_CE_SYM_IR`: `&s` is an address constant
+  wherever a constant is read. Before, every name in a static initializer was bound a second time for that initializer.
+- **A variable that isn't `const`** can be known to B1 all the same: `int k = 4;` makes `__builtin_constant_p(k)` 1, as in clang and
+  gcc ([#6123](https://github.com/buster14a/buster/issues/6123)), if `k` has a constant's value there and nothing takes its address. No
+  constant expression may use that.
+
+### One walk, four places
+
+`wf_init_next` has a fourth use, `WF_INIT_IR`. `WfB1Init` says where the values go:
+
+| The object | A value |
+| --- | --- |
+| in memory | is stored at the object's address plus the offset |
+| a scalar in a variable | is the variable's |
+| a structure that is split into variables | goes to the member at the offset, and a structure to the members that it covers |
+| a vector that is only a value | is a lane |
+
+- **What the walk does by itself** each emitter has to do: take back a union's bytes or a subobject that had a value, and copy an
+  element to the rest of its range. B1's are `wf_b1_init_zero_cold`, `wf_b1_init_take_back_cold` and `wf_b1_init_copy_cold`.
+- **The walk knows types by their words.** B1 needs `volatile` as well, and the aggregates that are open say it: each one knows which
+  member or element came last (`wf_sink_init_type`). So the frames stay as they are, and static tables pay nothing.
+- **Lanes wait for each other,** also in an aggregate and without braces of their own. They become one vector, which is stored
+  whole. A load over several stores isn't forwarded their bytes ([the coding style](coding-style.md) has the measurements).
+- **Constants are gathered** and copied from `.rodata` as before ([#6600](https://github.com/buster14a/buster/issues/6600)), now also in
+  braces behind a designator.
+- **A packed run of integers** is constants or lanes, and in an object that is too large to gather a copy of its own. B1 couldn't read one,
+  so a space in the text decided whether a function was optimized ([#6593](https://github.com/buster14a/buster/issues/6593)).
+- **A structure can be split whatever its list looks like.** B1 used to scan the list first, with rules of its own, to see whether
+  it could read it.
+- **The zeros at the start** go when the values cover the object, as before.
+
+### What O2 changes in the objects
+
+`buster-cc`'s are identical. Of buster-opt's 43,302 functions, 275 differ at `-O2` and 239 at `-O1`, nearly all in `src/samples`. In the corpora
+there are 25, of which 24 are shorter, and one has taken in a function that became short enough:
+
+- **Fewer zeros.** B1 cleared each braced member behind a designator, in case it had a value. The walk knows. Most of the 25 are in the RAD
+  Debugger's linker, with `(HashMapKeyValue){ .key = { … }, .value = { … } }`.
+- **Fewer functions with `-O0`'s code:** 1,732 instead of 1,858. No automatic object's initializer is a reason any more, and a static one's only
+  with a difference or an offset of labels. What is left are types that the IR doesn't have, inline assembly and variable sizes.
+- **Fewer functions read twice:** 155 of the samples instead of 575, with 0.8% of their tokens instead of 16.3%. `_Generic` was the
+  reason for 414 of them.
+
+### What O2 costs and brings
+
+callgrind's instruction counts for a compile at `-O2`, as a part of O1's, with x86-64-v3 builds:
+
+| Unit | | Unit | |
+| --- | ---: | --- | ---: |
+| `sqlite3.c` | 0.9997 | 13 headers of the C library | 1.0000 |
+| `shell.c` | 0.9993 | `<immintrin.h>` | 1.0000 |
+| `lnk.c` | 0.9937 | musl, 1,336 units in one process | 1.0008 |
+| `raddbg_main.c` | 0.9905 | c-testsuite, 220 units | 0.9926 |
+| `radbin_main.c` | 0.9948 | Lua, 32 units | 0.9982 |
+
+`buster-cc` takes 1.0000 of what it took. The source loses about 740 lines. A structure of 16,384 fields with a designator for each
+compiles in 0.018 s instead of 0.40 s, because the walk finds a member by the table of members, and B1 looked through the fields
+([#6592](https://github.com/buster14a/buster/issues/6592)).
+
+**Checked** at `-O1` and `-O2`, with clang and gcc as references:
+
+- 62,184 random initializers of `wf_gen`, half of them at each level: every byte is clang's, but for one literal's address, which nothing fixes.
+- 24,373 random functions whose objects stay in variables: split structures, bit-fields, `volatile` members, vectors and packed runs, with
+  calls, `?:`, `&&`, statement expressions, loops and `goto` in their initializers. Each has the value that clang or gcc gives.
+- 55,495 random functions that ask for constants as a result, an extent, a `case`, an enumerator, a width, a designator or a static object's
+  value. Each has clang's value.
+- A build with sanitizers, with 5,798, 6,496 and 85 files of these and the samples, finds nothing.
+
+The two compilers differ where a later designator names a part of what an expression gave: gcc drops the rest, and clang keeps it, which the engine
+follows. clang has two faults there. After `.m = (S){ a }, .m.x = 0` `x` stays `a`, and after `.m = f(), .m.x = 5` a bit-field beside `x` is 0.
+
+### What O2 leaves out
+
+- **`__builtin_constant_p` of an inlined function's parameter** stays 0, which GCC's manual allows. The question would have to stay in the
+  IR until the body has been copied, and the function's own copy would need a second lowering, or it would keep both arms. No program
+  of the corpora asks it.
+- **`T x = (T){ … };`** makes the literal beside `x` and copies it. The walk could make it in place, as it does for arrays. Ten functions
+  would change, one of them in the corpora.
+- **Errors in an association that `_Generic` doesn't choose** belong to
+  [#6489](https://github.com/buster14a/buster/issues/6489). Since O2 its fix reaches both drivers, since the engine picks for both.
+
 ## Cost
 
 - **The rules run on cold paths.** Compiling `sqlite3.c`, 269,376 lines, makes 246 calls of the typer, 277 of the
@@ -1204,7 +1311,7 @@ column adds holds.
 | **C4** | The typer merged into the walk | `wf_infer_expr_type_cold`'s own reader of operators, with its frames | #6159, #6967 | **built.** 100,000 random operands have clang's types, and what isn't evaluated has the messages of evaluated code |
 | **C5** | One initializer walk at `-O0`, as deep as braces and types go | the static, automatic and counting walks | #5607's braces at `-O0`; #6890; what is left of #6113, #6114, #6115, #6120, #5760 and #6205 | **built.** Their tests and `wf_gen`'s initializers are right |
 | **O1** | [buster-opt's types](#buster-opts-types) on the shared table | `WfOptType`'s table, the capture's readers, B1's, and their five dimension loops, `wf_opt_eval_const_leaf`; the alias classes | #6078; what is left of #6229 | **built.** The IR is unchanged or [explained](#what-changes-in-the-objects) |
-| **O2** | buster-opt's constants and initializer walk | B1's `sizeof`, `_Alignof`, `offsetof`, `__builtin_constant_p`, selection and brace walk | #5958; #6168; #6196; the rest of #5948; #6123 and #6115 at `-O2` | B1's fixtures are right |
+| **O2** | [buster-opt's constants and initializers](#buster-opts-constants-and-initializers) | B1's `sizeof`, `_Alignof`, `offsetof`, selection and brace walks | #6592, #6593, #6871 and what B1 can know of #6123. (#5958, #6168, #6196, #5948 and #6115 were fixed in B1's copies.) | B1's fixtures are right. No function takes `-O0`'s code for an initializer |
 
 **Order.** T1 to T5, C1 to C5 and O1 are built. O2 is last. **Until a slice lands,** a fix in its area goes into the reader or evaluator that the
 slice keeps, not into a new copy.
