@@ -789,7 +789,7 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
         uint32_t lbrace = 0u;
         uint8_t outer = 0u;
         WfType literal = { 0 };
-        if (wf_match_compound_lit_cold(eng, p, limit, &lbrace, &outer, &literal))
+        if (wf_match_compound_lit_cold(eng, p, limit, wf_walk_type(), &lbrace, &outer, &literal))
         {
             // The count takes an array without a size as it is: counting inside each literal would take twice as long for each level.
             const uint32_t list_ty = wf_init_literal_ty_cold(eng, counts ? literal : wf_literal_type_cold(eng, literal, lbrace, limit), item->ty);
@@ -798,6 +798,17 @@ static bool wf_init_read_list_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_io,
             uint32_t scalar = 0u;
             const bool address = array && !item->whole && wf_init_first_scalar_cold(eng, item->ty, &scalar) && ((scalar & BUSTER_WF_TY_PTR_MASK) != 0u || wf_ty_is_bool(scalar));
             foreign = list_ty == 0u || address;
+            if (BUSTER_UNLIKELY(!foreign && !counts && wf_type_runs_cold(eng, p, lbrace, literal.word)))
+            {
+                if (w->use == WF_INIT_STATIC)
+                {
+                    wf_fail_cold(eng, "a variably modified compound literal in a static initializer is not supported");
+                }
+                else
+                {
+                    wf_eval_compound_lit_vm_cold(eng, p, lbrace, limit, literal.word);
+                }
+            }
             braced = !foreign;
             item->ty = foreign ? item->ty : list_ty;
             p = foreign ? p : lbrace;

@@ -4345,6 +4345,9 @@ struct WfEngine
     uint32_t* macro_ident_id;
     const void* snap_arenas_ptr;
     uint32_t pp_dep_capture_cnt;
+#if !BUSTER_WF_CXX
+    uint32_t typeof_mac_ids[4];
+#endif
     uint8_t pp_dep_capture_on;
     WfPpTok* pp_work_in;
     WfPpTok* pp_work_out;
@@ -6268,6 +6271,9 @@ struct WfPredefSnap
     uint32_t nz_bind_ids[64];
     WfBind nz_bind_vals[64];
     uint16_t f64_ld_hi[BUSTER_WF_PSNAP_MAX_LITS];
+#if !BUSTER_WF_CXX
+    uint32_t typeof_mac_ids[4];
+#endif
 };
 
 // What a batch keeps of the headers that it read: recordings of their tokens and macros, and what a recording needs of
@@ -7011,6 +7017,48 @@ static inline __attribute__((always_inline)) const uint8_t* wf_ident_ptr(const W
     const uint8_t* const base = (off & BUSTER_WF_IDENT_SRC_BIT) != 0u ? eng->src : eng->str_pool;
     return base + (off & ~BUSTER_WF_IDENT_SRC_BIT);
 }
+
+static inline bool wf_c23_typeof_enabled(const WfEngine* eng)
+{
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+}
+
+#if !BUSTER_WF_CXX
+// Records a non-baked typeof-family keyword id when defined as a macro so macro-body rescanning expands it (#6765).
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_typeof_mac_id_cold(WfEngine* eng, uint32_t id)
+{
+    for (uint32_t i = 0u; i < 4u; i += 1u)
+    {
+        if (eng->typeof_mac_ids[i] == id)
+        {
+            break;
+        }
+        if (eng->typeof_mac_ids[i] == 0u)
+        {
+            eng->typeof_mac_ids[i] = id;
+            break;
+        }
+    }
+}
+
+static inline bool wf_pp_typeof_kw_is_macro(const WfEngine* eng, const uint64_t* mac_bits)
+{
+    bool result = false;
+    if (BUSTER_UNLIKELY(eng->typeof_mac_ids[0] != 0u))
+    {
+        for (uint32_t i = 0u; i < 4u && eng->typeof_mac_ids[i] != 0u; i += 1u)
+        {
+            const uint32_t id = eng->typeof_mac_ids[i];
+            if (id < BUSTER_WF_MAX_IDENTS && (((mac_bits[id >> 6] >> (id & 63u)) & 1u) != 0u))
+            {
+                result = true;
+            }
+        }
+    }
+    return result;
+}
+#endif
 
 static inline bool wf_ident_is_main(const WfEngine* eng, uint32_t id)
 {

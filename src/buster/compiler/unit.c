@@ -873,6 +873,7 @@ static void wf_predef_snap_capture_cold(WfEngine* eng, uint64_t cfg_hash)
                 snap->base_file_ident_id = eng->base_file_ident_id;
 #if !BUSTER_WF_CXX
                 memcpy(snap->c23_kw_ids, eng->c23_kw_ids, sizeof(eng->c23_kw_ids));
+                memcpy(snap->typeof_mac_ids, eng->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
 #endif
                 snap->has_macros = eng->has_macros;
                 snap->has_defines = eng->has_defines;
@@ -1717,6 +1718,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->base_file_ident_id = snap->base_file_ident_id;
 #if !BUSTER_WF_CXX
         memcpy(eng->c23_kw_ids, snap->c23_kw_ids, sizeof(eng->c23_kw_ids));
+        memcpy(eng->typeof_mac_ids, snap->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
 #endif
         eng->has_macros = snap->has_macros;
         eng->has_defines = snap->has_defines;
@@ -1736,6 +1738,9 @@ static void wf_engine_reset_warm(WfEngine* eng)
         eng->snap_arenas_ptr = NULL;
         eng->snap_mac_hwm = 0u;
         eng->snap_id_hwm = 0u;
+#if !BUSTER_WF_CXX
+        memset(eng->typeof_mac_ids, 0, sizeof(eng->typeof_mac_ids));
+#endif
         eng->snap_mac_dirty = true;
         eng->snap_dirty_id_cnt = 0u;
         eng->snap_dirty_mid_cnt = 0u;
@@ -3573,6 +3578,9 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->cur_src_end = fe->cur_src_end;
     eng->cur_cr_end = eng->inc_stack[eng->inc_depth].cr_end;
     memcpy(eng->is_macro_bits, fe->is_macro_bits, sizeof(eng->is_macro_bits));
+#if !BUSTER_WF_CXX
+    memcpy(eng->typeof_mac_ids, fe->typeof_mac_ids, sizeof(eng->typeof_mac_ids));
+#endif
     memcpy(eng->is_defined_bits, fe->is_defined_bits, sizeof(eng->is_defined_bits));
     memcpy(eng->defined_bloom, fe->defined_bloom, sizeof(eng->defined_bloom));
     eng->stats.l1_hits = fe->stats.l1_hits;

@@ -2701,6 +2701,7 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "typeof_cast", "int @(int* p) { return *(__typeof__(vi)*)p; }", "load i32 volatile", NULL },
     { "typeof_qualified", "int @(int* p) { const __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
     { "typeof_plain", "int @(int* p) { __typeof__(pi)* q = p; return *q; }", "load i32", NULL },
+    { "typeof_volatile_llong", "long long @(long long* p) { __typeof__(volatile long long)* q = p; return *q; }", "load i64 volatile", NULL },
     // #6229: volatile qualifiers through members, arrays, compound literals, copies, atomics and __typeof__.
     { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
     { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
@@ -2866,6 +2867,25 @@ static bool b1_run_qualifiers(void)
             {
                 fprintf(stderr, "FAIL [qualifiers]: %s: `%s`, not `%s`%s\n    %s\n", c->name, built ? accesses : "refused", want,
                         built && strcmp(accesses, c->accesses) == 0 ? ": that is right now, so delete what its row says of today" : "", c->function);
+                ok = false;
+            }
+        }
+        if (ok)
+        {
+            bool saw_vll = false;
+            for (uint32_t ti = 1u; ti < b1_opt.type_count; ti += 1u)
+            {
+                const WfOptType* const ot = &b1_opt.types[ti];
+                if (ot->kind == WF_OPT_TY_LLONG && (ot->quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u &&
+                    (ot->flags & BUSTER_WF_OPT_TF_MAY_ALIAS) != 0u)
+                {
+                    saw_vll = true;
+                    break;
+                }
+            }
+            if (!saw_vll)
+            {
+                fprintf(stderr, "FAIL [qualifiers]: typeof(volatile long long) did not record WF_OPT_TY_LLONG\n");
                 ok = false;
             }
         }

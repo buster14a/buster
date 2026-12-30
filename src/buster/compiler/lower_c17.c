@@ -5361,8 +5361,21 @@ static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
 {
     bool result = false;
     bool more = true;
-    while (more && !result)
+    uint32_t steps = 0u;
+    while (more && !result && steps < 32u)
     {
+        steps += 1u;
+        if ((t & BUSTER_WF_TY_STRUCT) != 0u && (t & BUSTER_WF_TY_VOID) == 0u && eng->stand_in_count != 0u)
+        {
+            const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (sid != 0u && sid <= eng->struct_count &&
+                (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) != 0u &&
+                eng->structs[sid].vec_elem_ty != t)
+            {
+                t = eng->structs[sid].vec_elem_ty;
+                continue;
+            }
+        }
         // What a pointer to an atomic pointer points to counts, too.
         const uint32_t last = (t & ~BUSTER_WF_TY_PTR_MASK) | (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
         t = (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_is_atomic_pointer(last) ? wf_ty_unatomic(eng, last) : t;
@@ -10385,8 +10398,8 @@ static WfVal wf_emit_call_full_cold(
     return result;
 }
 
-// The type that the `__typeof__` at *pos_io names, with its qualifiers. GNU C evaluates an expression whose type has a variable
-// size, as sizeof does (#6227): in clang and gcc once for each declarator that follows, but a size in a type name only once.
+// The type that `typeof`/`typeof_unqual` (or GNU `__typeof*`) at *pos_io names, with its qualifiers (#6765).
+// Evaluates an expression operand whose type is variably modified (#6227): once per declarator in a list, while a size in a type name runs once.
 BUSTER_WF_PRESERVE_COLD
 static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfWalk walk)
 {
@@ -10394,38 +10407,154 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
     const uint8_t* const pdepths = tile->paren_depth;
+    const uint8_t* const bdepths = tile->brace_depth;
+    const bool is_unqual = wf_tok_is_typeof_unqual(eng, datas[*pos_io]);
     uint32_t p = *pos_io + 1u;
     WfType result = wf_type_int(WF_RANK_INT, false);
-    if (p < limit && kinds[p] == WF_TOK_LPAREN)
+    if (p >= limit || kinds[p] != WF_TOK_LPAREN)
+    {
+        wf_fail_cold(eng, "expected '(' after typeof");
+    }
+    else
     {
         const uint8_t pd = pdepths[p];
+        const uint8_t bd = bdepths[p];
         const uint32_t inner_s = p + 1u;
         const uint32_t end_p = wf_find_rparen_depth(tile->kind, pdepths, inner_s, limit, pd);
         p = end_p < limit ? end_p + 1u : limit;
-        if (inner_s < end_p)
+        if (end_p >= limit || kinds[end_p] != WF_TOK_RPAREN)
         {
-            // `__extension__` starts a type name or an expression.
-            if (wf_can_start_type(eng, kinds[inner_s], datas[inner_s]) && wf_parse_type_name_cold(eng, inner_s, end_p + 1u, walk, &result) != 0u)
+            wf_fail_cold(eng, "expected ')' after typeof operand");
+        }
+        else if (inner_s >= end_p)
+        {
+            wf_fail_cold(eng, "expected type name or expression inside typeof");
+        }
+        else
+        {
+            bool bad_storage = false;
+            bool has_type_spec = false;
+            for (uint32_t q = inner_s; q < end_p; q += 1u)
             {
-                // A type name, which result has now.
+                if (pdepths[q] == pd && bdepths[q] == bd)
+                {
+                    const uint8_t qk = kinds[q];
+                    const uint32_t qd = datas[q];
+                    const bool is_atomic = wf_tok_is_atomic_kw(qk, qd);
+                    if (qk == WF_TOK_KW_STATIC || qk == WF_TOK_KW_EXTERN || qk == WF_TOK_KW_TYPEDEF ||
+                        qk == WF_TOK_KW_REGISTER || qk == WF_TOK_KW_THREAD_LOCAL || qk == WF_TOK_KW_INLINE ||
+                        qk == WF_TOK_KW_NORETURN || qk == WF_TOK_KW_ALIGNAS || (qk == WF_TOK_KW_AUTO && !is_atomic))
+                    {
+                        bad_storage = true;
+                    }
+                    if ((qk >= WF_TOK_KW_FLOAT128 && qk <= WF_TOK_KW_ENUM) ||
+                        qk == WF_TOK_KW_BOOL || qk == WF_TOK_KW_FLOAT || qk == WF_TOK_KW_DOUBLE ||
+                        qk == WF_TOK_KW_INT128 || qk == WF_TOK_KW_COMPLEX || qk == WF_TOK_KW_TYPEOF ||
+                        (is_atomic && q + 1u < end_p && kinds[q + 1u] == WF_TOK_LPAREN) ||
+                        (qk == WF_TOK_IDENT && wf_bind_sym_kind(eng->binds[qd]) == WF_SYM_TYPEDEF))
+                    {
+                        has_type_spec = true;
+                    }
+                }
+            }
+            if (bad_storage)
+            {
+                wf_fail_cold(eng, "invalid storage class or function specifier in typeof");
             }
             else
             {
-                uint32_t str_bytes = 0u;
-                const WfExprInfo operand = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes);
-                result = operand.type;
-                if (BUSTER_UNLIKELY((operand.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u) && wf_checks_on(eng))
+                bool parsed_type = false;
+                bool try_expr = true;
+                // `__extension__` can start either a type name or an expression.
+                if (wf_can_start_type(eng, kinds[inner_s], datas[inner_s]))
                 {
-                    wf_fail_cold(eng, "typeof of a bit-field");
+                    WfType named = result;
+                    const uint32_t next = wf_parse_type_name_cold(eng, inner_s, end_p + 1u, walk, &named);
+                    if (next == end_p + 1u)
+                    {
+                        if (!has_type_spec)
+                        {
+                            wf_fail_cold(eng, "missing type specifier in typeof");
+                        }
+                        else
+                        {
+                            result = named;
+                        }
+                        parsed_type = true;
+                        try_expr = false;
+                    }
+                    else if (kinds[inner_s] != WF_TOK_KW_EXTENSION)
+                    {
+                        if (!eng->failed)
+                        {
+                            wf_fail_cold(eng, "invalid type name in typeof");
+                        }
+                        try_expr = false;
+                    }
                 }
-                const bool runs = walk.mode != WF_WALK_TYPE && wf_type_runs_cold(eng, inner_s, end_p, result.word);
-                if (BUSTER_UNLIKELY(runs && (walk.mode == WF_WALK_SIZES || !wf_ty_varies_cold(eng, result.word, true))))
+                if (!parsed_type && try_expr)
                 {
-                    result.word = wf_val_type(wf_lower_expr_slice_ex(eng, inner_s, end_p, WF_REG_RAX, walk.live));
+                    uint32_t expr_s = inner_s;
+                    uint32_t expr_e = end_p;
+                    while (expr_s + 1u < expr_e && kinds[expr_s] == WF_TOK_LPAREN && kinds[expr_s + 1u] != WF_TOK_LBRACE &&
+                           wf_find_rparen_depth(tile->kind, pdepths, expr_s + 1u, expr_e, pdepths[expr_s]) == expr_e - 1u)
+                    {
+                        expr_s += 1u;
+                        expr_e -= 1u;
+                    }
+                    uint32_t lead = expr_s;
+                    while (lead < expr_e && kinds[lead] == WF_TOK_KW_EXTENSION)
+                    {
+                        lead += 1u;
+                    }
+                    if (expr_s >= expr_e || (expr_s > inner_s && lead < expr_e && wf_can_start_type(eng, kinds[lead], datas[lead])))
+                    {
+                        wf_fail_cold(eng, "invalid type name in typeof");
+                    }
+                    else
+                    {
+                        uint32_t str_bytes = 0u;
+                        const WfExprInfo info = wf_infer_expr_type_cold(eng, inner_s, end_p, &str_bytes);
+                        result = info.type;
+                        if (BUSTER_UNLIKELY((info.flags & BUSTER_WF_EXPR_BIT_FIELD) != 0u))
+                        {
+                            wf_fail_cold(eng, "invalid application of 'typeof' to a bit-field");
+                        }
+                        else
+                        {
+                            const bool runs = walk.mode != WF_WALK_TYPE && wf_type_runs_cold(eng, inner_s, end_p, result.word);
+                            if (BUSTER_UNLIKELY(runs && (walk.mode == WF_WALK_SIZES || !wf_ty_varies_cold(eng, result.word, true))))
+                            {
+                                const uint32_t saved_req = eng->decl_req_align;
+                                const uint32_t saved_cleanup = eng->decl_cleanup_fn;
+                                const uint16_t saved_link = eng->decl_link_attrs;
+                                const uint32_t saved_mode = eng->decl_attr_mode;
+                                const bool saved_tls = eng->decl_is_tls;
+                                const uint32_t evaluated = wf_val_type(wf_lower_expr_slice_ex(eng, inner_s, end_p, WF_REG_RAX, walk.live));
+                                if ((result.code & BUSTER_WF_TYPE_ROW) != 0u && evaluated != result.word)
+                                {
+                                    result = wf_type_reword_cold(eng, result.code, evaluated);
+                                }
+                                else
+                                {
+                                    result.word = evaluated;
+                                }
+                                eng->decl_req_align = saved_req;
+                                eng->decl_cleanup_fn = saved_cleanup;
+                                eng->decl_link_attrs = saved_link;
+                                eng->decl_attr_mode = saved_mode;
+                                eng->decl_is_tls = saved_tls;
+                            }
+                            if (str_bytes != 0u && wf_type_is_pointer(result))
+                            {
+                                result = wf_str_array_type_cold(eng, result, str_bytes);
+                            }
+                        }
+                    }
                 }
-                if (str_bytes != 0u && wf_type_is_pointer(result))
+                if (is_unqual && !eng->failed)
                 {
-                    result = wf_str_array_type_cold(eng, result, str_bytes);
+                    result = wf_type_unqual_cold(eng, result);
                 }
             }
         }

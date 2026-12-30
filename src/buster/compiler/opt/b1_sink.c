@@ -1961,6 +1961,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             {
                 wf_b1_error(eng, BUSTER_WF_VA_ARG_NO_VALUE);
             }
+            wf_b1_refuse_varying(fc, vw);
             wf_check_va_list_cold(eng, apv.wf_ty);
             wf_check_object_type(eng, vw, BUSTER_WF_INCOMPLETE_ARGUMENT);
             const uint32_t ap_ptr = wf_b1_materialize_rval(fc, apv);
@@ -2243,6 +2244,10 @@ static uint32_t wf_sink_eval_lparen_type(WfB1SinkCtx* sink, uint32_t* p_io, uint
             q < limit && kinds[q] == WF_TOK_RPAREN)
         {
             uint32_t tw = named.word;
+            if (BUSTER_UNLIKELY(wf_ty_varies_cold(eng, tw, false)))
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a variably modified cast or compound literal");
+            }
             q += 1u;
             if (q < limit && kinds[q] == WF_TOK_LBRACE)
             {
@@ -7041,6 +7046,10 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             break;
         }
         uint32_t v_wty = d.wf_ty;
+        if (BUSTER_UNLIKELY(!d.is_vla && wf_ty_varies_cold(eng, v_wty, false)))
+        {
+            wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a variably modified declaration");
+        }
         if (BUSTER_UNLIKELY(d.name_id == 0u))
         {
             wf_b1_invalid(eng, "a declarator without a name");
