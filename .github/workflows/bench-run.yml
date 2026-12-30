@@ -1,5 +1,7 @@
 name: Requested Zen 5 benchmarks
-run-name: Bench request ${{ github.event.workflow_run.id }}
+# The title's marker says that the command's first attempt was itself skipped, so no request exists (#6529). A worker's
+# own skipped conclusion doesn't: running an accepted command's run again starts a worker that skips too.
+run-name: Bench request ${{ github.event.workflow_run.id }}${{ github.event.workflow_run.conclusion == 'skipped' && github.event.workflow_run.run_attempt == 1 && ' no-request-v1' || '' }}
 
 # This optional workflow has no pull_request, merge_group, push or schedule
 # trigger. Only a successful, provenance-checked command artifact can admit a

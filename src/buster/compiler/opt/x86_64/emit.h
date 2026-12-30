@@ -57,6 +57,28 @@ struct WfOptEmitTable
     uint32_t entry_count;
 };
 
+// Per-instruction .eh_frame transitions emitted by K-Emit (#6568): returns and temporary callee-saved borrows.
+// Uses B2 physical GPR indices; opt/codegen.c maps them to target DWARF register numbers.
+enum WfOptEmitEhKind
+{
+    WF_EMIT_EH_RET = 1,
+    WF_EMIT_EH_REG_AT_RSP = 2,
+    WF_EMIT_EH_REG_IN_REG = 3,
+    WF_EMIT_EH_REG_RESTORE = 4,
+};
+
+#define BUSTER_WF_EMIT_EH_INLINE 8u
+
+typedef struct WfOptEmitEh WfOptEmitEh;
+struct WfOptEmitEh
+{
+    uint32_t op_idx;
+    uint8_t kind;
+    uint8_t reg;
+    uint8_t src_reg;
+    uint8_t pad;
+};
+
 typedef struct WfOptEmitOut WfOptEmitOut;
 struct WfOptEmitOut
 {
@@ -72,4 +94,8 @@ struct WfOptEmitOut
     uint32_t table_count;
     uint32_t entry_count;
     const char* refused; // why the function can't be emitted, or NULL
+    WfOptEmitEh* eh_events;
+    uint32_t eh_event_count;
+    bool no_end_ret;     // true when the function does not end with a trailing `leave; ret`
+    WfOptEmitEh eh_inline[BUSTER_WF_EMIT_EH_INLINE];
 };

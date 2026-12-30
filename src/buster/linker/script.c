@@ -1928,11 +1928,12 @@ static BUSTER_MAYBE_UNUSED bool linker_script_apply(uint32_t op, uint64_t left, 
     }
     else if (op == BUSTER_LINKER_SCRIPT_TOKEN_SHL)
     {
-        *out = right >= 64 ? 0 : left << right;
+        // Modulo 64, as GNU ld on x86-64 and lld take a count.
+        *out = left << (right & 63);
     }
     else if (op == BUSTER_LINKER_SCRIPT_TOKEN_SHR)
     {
-        *out = right >= 64 ? 0 : left >> right;
+        *out = left >> (right & 63);
     }
     else if (op == '&')
     {

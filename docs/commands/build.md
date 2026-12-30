@@ -328,6 +328,35 @@ copy leaves both published files intact even when a new cached database exists.
 
 ## Targets and outputs
 
+### A quick Wavefront edit
+
+From the repository root, `./build.sh --target wf-edit` builds the C driver
+and fixture runner at `-O0` and runs the conditional preprocessing fixtures.
+Ninja tracks each driver's unity includes. A fixture-only edit leaves the
+driver built, a driver-only edit leaves the runner built, and a repeat always
+runs the fixture. Use this for feedback while editing. Run the normal
+[`wf_gates`](wavefront.md#wf_gates) before pushing a PR, and use the prescribed
+optimized builds for measurements.
+
+```sh
+./build.sh --target wf-edit
+dir=$(dirname "$(./build.sh print-output)")
+"$dir/wf-edit-gates" --fixture pragma "$dir/wf-edit-cc" clang
+./build.sh --target wf-edit-opt
+"$dir/wf-edit-gates" --fixture names "$dir/wf-edit-cc" clang "$dir/wf-edit-opt"
+```
+
+Use the [same Clang](#the-toolchain) for the fixture oracle. The separate
+targets `wf-edit-cc`, `wf-edit-opt`, `wf-edit-wf`, `wf-edit-cxx` and
+`wf-edit-gates` build just their named program. They use the selected host
+flags and the drivers' own compile and link options from `drivers.flags`,
+with the driver's optimization overridden to `-O0`. The runner builds
+with plain Clang. These targets are for ordinary trees without sanitizers
+or fuzzing, stay out of the default build and compilation database, and
+publish no executables. They retain their `wf-edit-` names in every configuration.
+
+### Build products
+
 In `build/cmake/VARIANT/` (a preset's tree is the same):
 
 - `buster_UNIT`, an object library per source, defined in the compile order
@@ -1031,12 +1060,33 @@ for the shortest edit rather than Release in parts' code:
 - **DWARF 4 line tables** (`-gdwarf-4 -gline-tables-only`, whatever
   `BUSTER_DEBUG_INFO` says), which record no file's checksum, so that an edit
   of a file recompiles only the parts its edit changed.
-- **The heavy files are apart** (`--deal 90`). The hash of a file's path says
-  which part its functions begin in, so a move deals the files anew. After
+- **The heavy files are apart** (`--deal 644689`). The hash of a file's path
+  says which part its functions begin in, so a move deals the files anew. After
   #6269's, by bad luck, an edit of the linker waited 5.2 s instead of 3.9 s for
-  one large part. `--deal` is a number mixed into that hash. After a move, time
-  the edits (`wf_bench --build-times`), and if they are slower, try other
-  numbers: `presplit --report` prints each part's cost.
+  one large part, and when `lane.c` was taken apart, `arena.c` came into parts
+  that an edit of `import.c` rebuilds. `--deal` is a number mixed into that
+  hash. **After a move, look for another one,** first by calculation:
+  - **The cost of a part** is that of its functions by `presplit --report`, but
+    a test's function counts for a sixth, because it stays unoptimized. Without
+    that the calculation is wrong: it said 10% less work for 475512, and an
+    edit of `import.c` then took 7.6% more CPU time.
+  - No unit's largest part may be larger than before the move.
+  - An edit is made in each file of the base and the linker, one after another,
+    and the real `part*.bc` are compared before and after it. What counts is the
+    cost of the parts that changed, over all files, weighted by their lines. An
+    edit that `wf_bench --build-times` times costs at least 3% less than before
+    the move, on this tree and on an earlier one, so that a few merges don't
+    use it up.
+  - The lowest average wins, if the real compiles of its parts agree: their CPU
+    time, in turn with those from before the move. Several numbers that looked
+    good by calculation did not.
+  - Then time the edits once (`wf_bench --build-times`).
+
+  For the base's modules 36 of the first million numbers pass on both trees.
+  The average is 112,898, after 128,899 with the number from before, 90, and
+  for the edit of `import.c` the optimizer needs 16% less CPU time than before
+  the move. The [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/base-modules-6269-2026-12-28)
+  has the scripts.
 
 **The benchmark units are built on demand**: Develop's executable leaves out
 the 10 `*_benchmark.c` units that `BUSTER_DEVELOP_ON_DEMAND`
@@ -1345,7 +1395,7 @@ once, and the instruction TLB holds it in one entry (#2873).
   that lives long enough for `khugepaged` to reach it, which a compile
   doesn't, or when asked (`MADV_COLLAPSE`, Linux 6.1, of a kernel with
   `CONFIG_READ_ONLY_THP_FOR_FS`). So the exit helper asks (`lane_exit_look`,
-  `lane.c`), after its command has gone, which no compile waits for. The
+  `exit_helper.c`), after its command has gone, which no compile waits for. The
   huge pages stay in the page cache, for every later process, until the
   kernel reclaims them or the file is written: an executable's first runs
   ask, and the later ones find them.
@@ -1442,7 +1492,7 @@ same bytes. What the executable still takes is its data: of `-c sqlite3.c`'s
 ## Compact writable startup state
 
 The small globals a compile reads or writes belong together, away from the
-driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`lane.c`) puts
+driver's and tests' large arrays (#2886). `BUSTER_START_DATA` (`app/main.c`) puts
 the driver unit's zero-initialized arena policy, reservation and exit-helper
 state and small driver controls in `.bss.buster_start` (and the checker
 unit's, until #5156 deleted it). The static
@@ -1550,13 +1600,20 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
 ```
 
 - **It builds everything that ships,** with the 9700X's clang: clean in Develop
-  and in Release, and in Develop after one of four edits. CMake doesn't know the
+  and in Release, and in Develop after one of five edits. CMake doesn't know the
   C compiler's programs yet, so while a tree has `drivers.flags`, the harness
   builds them beside `build.sh`, with Ninja and the same flags.
 - **The edits** are a declaration in the header that compiler and linker share,
-  one beside the arena's, a changed function of the linker and one of the C
-  compiler. Each is a text that stands once in its file and what replaces it, in
-  `times_scenarios`. If the file changes there, change the edit.
+  one beside the system's headers, one beside the arena's, a changed function of
+  the linker and one of the C compiler. Each is a text that stands once in its
+  file and what replaces it, in `times_scenarios`. If the file changes there,
+  change the edit: `wf_bench --build-times edits` fails until you do, and CI's
+  policy job runs it.
+- **The system's headers** will be precompiled from Mod 4b of
+  [the restructuring](../structure.md) on, by `system.h` in `src/buster/`. A tree without
+  that file gets this edit in `base.h`. In one that has it, a build has no time
+  unless it makes both of the system's precompiled headers after the edit,
+  `Develop/system-code.pch` and `Develop/system-test.pch`. Others don't count.
 - **A round is base, head, head, base,** and every other one head, base, base,
   head, so that neither has the better places. Its ratio is the head's two times
   over the base's two.
@@ -1589,7 +1646,7 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
   environment, `WF_BENCH_HOLD`. The next hold ends the processes that have it, and
   no others, and exports both trees.
 - **`BUSTER_TIMES_ONLY`** names some of the builds for `build`: `release`,
-  `develop`, `base`, `arena`, `import` and `lower`, each once. Any other name ends
+  `develop`, `base`, `system`, `arena`, `import` and `lower`, each once. Any other name ends
   the command. **`BUSTER_TIMES_BASE`** is another base.
 
 ### Versioned build scenarios

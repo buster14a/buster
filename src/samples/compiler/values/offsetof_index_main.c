@@ -15,8 +15,35 @@ int ox_condition(int n);
 unsigned long ox_eight(int* i);
 unsigned long ox_hidden(int n);
 unsigned long ox_constant(int n);
+extern unsigned long ox_wide_init_4g;
+extern unsigned long ox_wide_init_2g;
+extern unsigned long ox_wide_init_u32;
+extern unsigned long ox_wide_init_neg1u;
+extern unsigned long ox_wide_init_szmix;
+unsigned long ox_wide_4g(void);
+unsigned long ox_wide_2g(void);
+unsigned long ox_wide_2g_plus(void);
+unsigned long ox_wide_max31(void);
+unsigned long ox_wide_u32(void);
+unsigned long ox_wide_neg1u(void);
+unsigned long ox_wide_u32_add(void);
+unsigned long ox_wide_neg1(void);
+unsigned long ox_wide_neg2(void);
+unsigned long ox_wide_neg_big(void);
+unsigned long ox_wide_bit63(void);
+unsigned long ox_wide_zlow(void);
+int ox_wide_truth(void);
+unsigned long ox_wide_mix(unsigned long base);
+unsigned long ox_wide_dyn(unsigned long n);
+unsigned long ox_wide_switch(unsigned long x);
+unsigned long ox_wide_call(void);
 
 int ox_id(int x)
+{
+    return x;
+}
+
+unsigned long ox_id64(unsigned long x)
 {
     return x;
 }
@@ -43,5 +70,10 @@ int main(void)
         }
         printf("eight: %lu\n", ox_eight(i));
     }
+    printf("wide init: %lu %lu %lu %lu %lu\n", ox_wide_init_4g, ox_wide_init_2g, ox_wide_init_u32, ox_wide_init_neg1u, ox_wide_init_szmix);
+    printf("wide fn:   %lu %lu %lu %lu %lu %lu %lu\n", ox_wide_4g(), ox_wide_2g(), ox_wide_2g_plus(), ox_wide_max31(), ox_wide_u32(), ox_wide_neg1u(), ox_wide_u32_add());
+    printf("wide neg:  %lu %lu %lu %lu %lu %d\n", ox_wide_neg1(), ox_wide_neg2(), ox_wide_neg_big(), ox_wide_bit63(), ox_wide_zlow(), ox_wide_truth());
+    printf("wide mix:  %lu %lu %lu %lu\n", ox_wide_mix(100UL), ox_wide_dyn(1073741824UL), ox_wide_dyn(3UL), ox_wide_call());
+    printf("wide sw:   %lu %lu %lu %lu\n", ox_wide_switch(4294967300UL), ox_wide_switch(2147483648UL), ox_wide_switch(4UL), ox_wide_switch(0UL));
     return 0;
 }

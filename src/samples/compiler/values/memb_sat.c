@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Member-index saturation fixture (#5487): 600 structs x 70 fields = 42,000 fields (> 32,768 eng->members slots).
-// Forces lazy indexing to saturate eng->members partway through a struct, then evicts member_l1 and re-checks
-// early, boundary-saturation, and post-saturation structs via both `.`/`->` and designated initializers.
+// Member-index growth fixture (#5487, #6592): 600 structs x 70 fields = 42,000 fields, more than the 32,768 places that eng->members
+// starts with at most. The table grows partway through a struct. Then member_l1 is evicted, and structs from before, at and behind
+// the growth are checked again via both `.`/`->` and designated initializers.
 
 #include <stddef.h>
 #include <stdint.h>
@@ -186,7 +186,8 @@ static uint64_t ms_pass0_materialize(void)
 }
 
 // Touch one field per struct across all 600 structs: structs 100..641 miss member_l1 and trigger lazy
-// indexing of all 70 fields each, saturating the 32,768-slot eng->members table near struct ~568.
+// indexing of all 70 fields each. The eng->members table grows several times, the last time near struct ~451, when
+// three quarters of 32,768 places are taken.
 #define MS_TOUCH1(id)                                                           \
     {                                                                           \
         struct MsSat##id s;                                                     \
@@ -209,7 +210,7 @@ static uint64_t ms_pass0_materialize(void)
     MS_TOUCH1(g##8)    \
     MS_TOUCH1(g##9)
 
-static uint64_t ms_pass1_saturate(void)
+static uint64_t ms_pass1_index(void)
 {
     uint64_t acc = 0u;
     MS_TOUCH10(10)
@@ -325,7 +326,7 @@ static uint64_t ms_evict_l1(void)
     return acc;
 }
 
-// Re-check early, saturation-boundary (460..474), and post-saturation structs AFTER member_l1 eviction,
+// Re-check early structs, some behind the last growth (460..474), and later ones AFTER member_l1 eviction,
 // covering both wf_member_lookup_l2 (`.`/`->`) and wf_member_lookup_l2_fi (designated initializers).
 #define MS_VERIFY1(id)                                                                                 \
     {                                                                                                  \
@@ -345,7 +346,7 @@ static uint64_t ms_evict_l1(void)
 uint64_t memb_sat_run(void)
 {
     uint64_t acc = ms_pass0_materialize();
-    acc += ms_pass1_saturate();
+    acc += ms_pass1_index();
     acc ^= ms_evict_l1();
     MS_VERIFY1(100)
     MS_VERIFY1(105)

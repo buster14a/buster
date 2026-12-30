@@ -23,6 +23,11 @@ runs:
       with:
         path: ${{ runner.temp }}/hosted-release-tools
         key: ${{ inputs.reduced-key || format('hosted-tools-v1-linux-x64-{0}', hashFiles('src/buster/tools/ci/hosted-tools.lock', 'src/buster/tools/ci/hosted-release.c')) }}
+    # Nothing fails without them, so nobody noticed for a day that every gate job read five times as much.
+    - name: Say that the reduced inputs are missing
+      if: inputs.reduced == 'true' && steps.reduced-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "::notice title=No reduced release inputs::This job reads the full 1.27 GB in their place. A run of prepare-hosted-tools.yml on main makes them."
     # verify-once leaves a receipt of the files it verified beside the directory, by which setup-hosted.c and
     # install-hosted-tools.c skip hashing the same files twice more on this runner (#4617).
     - name: Verify the reduced inputs

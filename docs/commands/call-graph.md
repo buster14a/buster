@@ -48,8 +48,8 @@ unit, and fails unless the check reports it. CMake's `check-call-graph` target
 does the same with the configuration's executable.
 The command reads each `define` and the direct `call`, `invoke` and `callbr`
 instructions in its body; a callee is its translation unit's function or alias
-of that name first (static functions are per unit: the benchmarks' copies of
-`lane.c` are separate functions), then the external symbol's strong
+of that name first (internal functions are per unit: the benchmarks' copies of
+the base's modules are separate functions), then the external symbol's strong
 definitions, or all its weak ones when it has none (the linker takes one of
 them by link order), and every definition of the name in the calling unit,
 which clang may inline into the call whatever the linker takes (an
@@ -102,7 +102,7 @@ assembly templates, section names). A variable that is a unit's own
 units' copies by the same name, is reported once, at the first command that
 splits it: `split state: unit.ll:command reaches a.ll:name from a.ll:function,
 and b.ll:name from b.ll:function`, and fails the check. A variable that units
-share (defined in one and declared in the others, as `lane.c`'s thread
+share (defined in one and declared in the others, as `lane_state.c`'s thread
 context) is never split. A home's function that splits one is one to compile
 in every unit again, or whose module's state its units must share. The summary
 line counts the split variables.

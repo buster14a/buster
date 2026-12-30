@@ -169,3 +169,64 @@ long pressed_switch(long n, long* q, int w)
     }
     return a + 3 * b + 5 * c + 7 * d + 9 * e + 11 * f + 13 * g + 15 * h + 17 * j + 19 * k + 21 * l + 23 * m + 25 * o + 27 * r + 29 * s + 31 * t;
 }
+
+unsigned long rotates(unsigned int x, unsigned long y, unsigned int n)
+{
+    const unsigned int a = (x << 7) | (x >> 25);
+    const unsigned int b = (a >> 11) ^ (a << 21);
+    const unsigned int c = __builtin_rotateleft32(b, n);
+    const unsigned long d = (y << 13) + (y >> 51);
+    return (unsigned long)c ^ __builtin_rotateright64(d, n);
+}
+
+typedef int v4si __attribute__((vector_size(16)));
+typedef unsigned long long v2du __attribute__((vector_size(16)));
+
+v4si vec_shifts(v4si a, v2du b)
+{
+    v4si l = a << 3;
+    v4si r = a >> 5;
+    v2du q = b >> 7;
+    return l + r + (v4si)q;
+}
+
+// Ranked frame with multiple live static locals (> 80 bytes), keeping two dynamically indexed
+// arrays in the frame alongside promoted aggregates (#6314, #6315).
+long ranked_frame(long x, long y)
+{
+    char cold[160];
+    long hot[4];
+    struct pair a = { (double)x, y };
+    struct pair b = { (double)y, x };
+    long h0 = x + 1;
+    long h1 = y + 2;
+    long h2 = x ^ y;
+    long h3 = x - y;
+    cold[x & 127] = (char)y;
+    hot[x & 3] = h0 + h1;
+    hot[(x + 1) & 3] = h2 ^ h3;
+    b = a;
+    int* const p = pick((int)x);
+    *p = (int)(h0 + h1 + h2 + h3 + b.high + cold[y & 127] + hot[y & 3]);
+    return h0 + h1 + h2 + h3 + a.high + b.high + (long)cold[0] + (long)cold[159] + hot[0] + hot[3];
+}
+
+// Functions returning an aggregate that can reach their end without return (#6215): both in-memory and in-register results
+// keep their ABI class on the fallthrough undef return.
+struct block fallthrough_block(int x)
+{
+    if (x)
+    {
+        return fill(x);
+    }
+    global_count += 1;
+}
+
+struct pair fallthrough_pair(int x)
+{
+    if (x)
+    {
+        return (struct pair){ (double)x, (long)x };
+    }
+    global_sum += 1;
+}
