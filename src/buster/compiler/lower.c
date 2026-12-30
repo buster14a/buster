@@ -11796,7 +11796,7 @@ static bool wf_ends_type_cold(WfEngine* eng, uint32_t first, uint32_t close)
         depth += (kinds[open] == WF_TOK_RPAREN ? 1u : 0u) - (kinds[open] == WF_TOK_LPAREN ? 1u : 0u);
     }
     const uint8_t before = kinds[open - 1u];
-    return before == WF_TOK_KW_TYPEOF || before == WF_TOK_KW_ATTRIBUTE || wf_expr_is_cast_close(eng, first, close, kinds);
+    return (depth == 0u && (before == WF_TOK_KW_TYPEOF || before == WF_TOK_KW_ATTRIBUTE)) || wf_expr_is_cast_close(eng, first, close, kinds);
 }
 
 BUSTER_WF_PRESERVE_END_COLD_OZ
