@@ -7379,7 +7379,7 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
     while (p < body_end && kinds[p] != WF_TOK_SEMI && wf_b1_ok(fc))
     {
         fc->decl_at = p;
-        const WfB1dDeclarator d = wf_b1d_parse_declarator(fc, ds->type, spec_align, &p, body_end);
+        const WfB1dDeclarator d = wf_b1d_parse_declarator(fc, ds->type, spec_align, ds->alignas_val, &p, body_end);
         const uint32_t own = BUSTER_UNLIKELY((d.code & BUSTER_WF_TYPE_ROW) != 0u) && !d.is_fn_proto ? wf_type_alignment(eng, wf_type_make(d.wf_ty, d.code)) : 0u;
         const uint32_t req_align = fc->decl_align > own ? fc->decl_align : own;
         const uint32_t own_code = wf_align_code(fc->decl_align);
@@ -7426,6 +7426,10 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
 
         if (!ds->is_typedef && !d.is_fn_proto && !wf_ty_is_fn_type(v_wty))
         {
+            if (BUSTER_UNLIKELY((ds->words & WF_SPEC_FUNCTION) != 0u) && wf_checks_on(eng))
+            {
+                wf_b1_error(eng, "inline or _Noreturn on something that isn't a function");
+            }
             if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
             {
                 (void)wf_type_byte_size(eng, v_wty);
@@ -7444,6 +7448,23 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
             {
                 wf_b1_error(eng, BUSTER_WF_BLOCK_STATIC_FN);
             }
+            else if (BUSTER_UNLIKELY(function && (ds->words & WF_SPEC_ALIGNAS) != 0u))
+            {
+                wf_b1_error(eng, "_Alignas cannot be applied to a function");
+            }
+            else if (BUSTER_UNLIKELY(function && (ds->words & WF_SPEC_THREAD_LOCAL) != 0u))
+            {
+                wf_b1_error(eng, "_Thread_local on a function");
+            }
+            else if (BUSTER_UNLIKELY(function && (ds->words & (WF_SPEC_AUTO | WF_SPEC_REGISTER)) != 0u))
+            {
+                wf_b1_error(eng, "a function that a block declares has a storage class other than extern");
+            }
+            else if (!ds->is_typedef && !function && BUSTER_UNLIKELY(fc->decl_alignas != 0u))
+            {
+                const WfType check_t = d.is_vla ? wf_type_target(eng, wf_type_make(v_wty, d.code)) : wf_type_make(v_wty, d.code);
+                wf_check_alignas_strict_cold(eng, fc->decl_alignas, fc->decl_align, check_t);
+            }
             p = wf_sink_local_decl_special_cold(sink, ds, &d, p, body_end, has_init, req_align, for_init);
         }
         else
@@ -7461,6 +7482,10 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                 {
                     wf_fail_cold(eng, BUSTER_WF_INCOMPLETE_OBJECT);
                 }
+            }
+            if (BUSTER_UNLIKELY(fc->decl_alignas != 0u))
+            {
+                wf_check_alignas_strict_cold(eng, fc->decl_alignas, fc->decl_align, wf_type_make(v_wty, v_code));
             }
             uint32_t split = 0u;
             const uint16_t mfl = wf_b1_type_mfl(eng, wf_type_make(v_wty, v_code));
@@ -7551,7 +7576,7 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
         }
         else
         {
-            if ((ds.words & (WF_SPEC_FUNCTION | WF_SPEC_STORAGE)) != 0u)
+            if ((ds.words & (WF_SPEC_FUNCTION | WF_SPEC_STORAGE | WF_SPEC_ALIGNAS)) != 0u)
             {
                 wf_spec_check_declarator_cold(eng, ds.words, p, body_end, ds.type.word, WF_SPEC_IN_BLOCK);
             }

@@ -5,13 +5,13 @@ This is a design. [#6265](https://github.com/buster14a/buster/issues/6265) track
 [the CI guide](ci.md) and [the wavefront guide](commands/wavefront.md) describe what there is today, and each step
 changes the guides about its subject.
 
-**Status.** Mod 1 and 2 are built, and of Mod 3 two parts. Mod 1 brought `same-code` ([guide](commands/same-code.md)), the inventory and its check
+**Status.** Mod 1, 2 and 3 are built. Mod 1 brought `same-code` ([guide](commands/same-code.md)), the inventory and its check
 ([guide](commands/ci.md#the-inventory)), the linker's comparison ([guide](commands/linker-comparison.md)), the check
 that the comparisons can build an old revision ([guide](commands/wavefront-timing.md)), and the comparison of build
 times ([guide](commands/build.md#comparing-build-times)). With Mod 2 the files, directories and programs have
 [their new places and names](commands/restructure.md). [Modules](modules.md) says which modules there will be, and what
-each has and may use. Those of the base are there since [Mod 3b](modules.md#mod-3-the-base), and 3c is next. [The
-steps](#the-steps) come one at a time, with one pull request each. Mod 3 has three.
+each has and may use. Those of the base are there since [Mod 3](modules.md#mod-3-the-base), and Mod 4 is next. [The
+steps](#the-steps) come one at a time, with one pull request each. Mod 3 had three.
 
 **What is measured and what is planned.** Counts of files are from `main` at `a4b4b48f`. Counts of copied helpers and
 all build times are from December 23, 2026, the times on a container with 4 CPUs ([Evidence](#evidence)). What a step

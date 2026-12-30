@@ -21,11 +21,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,7 +45,11 @@
 // After every system header. What os.h declares stays inside the program, as if it were `static` (docs/modules.md, "Programs that are still one
 // file").
 #pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+// The engine has names of its own for the system's calls (os_names.h) and leaves the base's unused.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
 #include <buster/os.h>
+#pragma clang diagnostic pop
 #pragma clang attribute pop
 // Its macros carry glibc's names.
 #include <buster/compiler/os_names.h>
@@ -3605,6 +3612,8 @@ struct WfStreamInit
     WfType spec; // base type from the declaration's specifiers, kept across declarators (#6458)
     uint32_t decl_flags;
     uint32_t spec_req_align;
+    uint32_t spec_alignas;
+    uint32_t spec_words;
     uint32_t spec_attr_align;
     uint32_t spec_alias;
     uint32_t spec_section_id;
@@ -4683,6 +4692,10 @@ struct WfEngine
     // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
     uint32_t decl_req_align;
     uint32_t decl_spec_req; // what the specifiers at file scope ask for, where decl_req_align isn't 0: for each of their declarators
+    uint32_t decl_alignas;  // largest nonzero `_Alignas(...)` on the current declaration (C17 6.7.5p4)
+    uint32_t decl_spec_alignas;
+    uint32_t decl_spec_words; // WfSpecWord bits of the current file-scope declaration's specifiers
+    bool decl_has_alignas;  // whether the current attribute run contained `_Alignas(...)` (including `_Alignas(0)`)
     uint32_t fn_local_align;
     // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
     // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).

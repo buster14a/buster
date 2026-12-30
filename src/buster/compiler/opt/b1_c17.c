@@ -69,6 +69,7 @@ static void wf_b1d_take_attributes(WfB1FnCtx* fc)
         wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local declaration's attribute");
     }
     fc->decl_align = eng->decl_req_align;
+    fc->decl_alignas = eng->decl_alignas;
 }
 
 static inline bool wf_b1d_is_local_ident(const WfB1ModuleCtx* mc, uint32_t id)
@@ -149,6 +150,7 @@ struct WfB1dDeclSpec
 {
     WfType type;
     uint32_t words; // WfSpecWord's
+    uint32_t alignas_val;
     bool is_static;
     bool is_extern;
     bool is_typedef;
@@ -196,6 +198,7 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, uint32_t* pos_io, uin
     return (WfB1dDeclSpec){
         .type = type,
         .words = words,
+        .alignas_val = fc->decl_alignas,
         .is_static = (words & WF_SPEC_STATIC) != 0u,
         .is_extern = (words & WF_SPEC_EXTERN) != 0u,
         .is_typedef = (words & WF_SPEC_TYPEDEF) != 0u,
@@ -281,9 +284,9 @@ struct WfB1dDeclarator
     bool is_fn_proto;
 };
 
-// The declarator at *POS_IO behind specifiers of type BASE that asked for ALIGN.
+// The declarator at *POS_IO behind specifiers of type BASE that asked for ALIGN, and with `_Alignas` for ALIGNAS_VAL.
 BUSTER_WF_OPT_B1_COLD_OZ
-static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, WfType base, uint32_t align, uint32_t* pos_io, uint32_t limit)
+static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, WfType base, uint32_t align, uint32_t alignas_val, uint32_t* pos_io, uint32_t limit)
 {
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
@@ -291,6 +294,7 @@ static WfB1dDeclarator wf_b1d_parse_declarator(WfB1FnCtx* fc, WfType base, uint3
     WfDeclItem item;
     memset(&item, 0, sizeof(item));
     eng->decl_req_align = align;
+    eng->decl_alignas = alignas_val;
     uint32_t p = wf_parse_decl_item_cold(eng, *pos_io, limit, base, WF_DECL_MODE_BLOCK, wf_walk_type(), &item);
     if (item.ok)
     {

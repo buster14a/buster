@@ -28,6 +28,7 @@
 #include "../../string.c"
 #include "../../sha256.c"
 #include "../../file.c"
+#include "../../os_calls.c"
 #pragma GCC diagnostic pop
 
 #define BUSTER_SETUP_VERSION "23.1.4"
