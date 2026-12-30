@@ -429,6 +429,22 @@ static long sc_waits_behind(int a)
 // The parameters of a prototype end with it, and two lists can have the same names.
 long sc_lists(int a, long (*f)(int a, int b), int b);
 
+// A parameter's type can take a size that the function's entry computes for one in front of it.
+static long sc_computed(int n, short (*rows)[n][3], __typeof__(**rows) *row, __typeof__(rows[0]) *all, char (*bytes)[sizeof *rows + n++], __typeof__(*bytes) *same)
+{
+    return ((((long)sizeof *row * 100 + (long)sizeof *all) * 100 + (long)sizeof *same) * 100 + n) * 10 + (rows == all);
+}
+
+static inline __attribute__((always_inline)) long sc_computed_expanded(double d, int n, float (*a)[n], __typeof__(*a) *b, ...)
+{
+    return (long)sizeof *b * 10 + ((char *)(b + 1) - (char *)b) + (long)d;
+}
+
+static long sc_computed_old_style(n, b, a) int n; int (*a)[n]; __typeof__(*a) *b;
+{
+    return (long)sizeof *b * 10 + (a == b);
+}
+
 // The braces of an initializer or a compound literal are no scope: what a list declares goes on to the end of the block, or of the statement.
 static long sc_braces(int a)
 {
@@ -440,7 +456,7 @@ static long sc_braces(int a)
     }
     if (((int[]){ 1, sizeof(struct sc_tag { char b[4]; }) })[1] == 4 && a)
         sum = sum * 10 + (long)sizeof(struct sc_tag);
-    for (int i = ((struct { int x; }){ sizeof(enum { sc_count = 5 }) }).x; i < sc_count; i += 1)
+    for (int i = 0; ((struct { int x; }){ sizeof(enum { sc_count = 5 }) + i }).x < sc_count; i += 1)
         sum = sum * 10 + ((struct { int x[1]; }){ { sizeof(enum { sc_count = 2 }) + sc_count } }).x[0];
     return (sum * 10 + sc_count) * 10 + (long)sizeof(struct sc_tag);
 }
@@ -493,6 +509,9 @@ int scopes_values(long *out)
     PUT(sc_selects(0));
     PUT(sc_repeats(1));
     PUT(sc_braces(1));
+    PUT(sc_computed(2, 0, 0, 0, 0, 0));
+    PUT(sc_computed_expanded(0.5, n, 0, 0, 1));
+    PUT(sc_computed_old_style(3, 0, 0));
     return n;
 }
 

@@ -31170,6 +31170,7 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     return (uint64_t)eng->mop_count;
 }
 
+BUSTER_WF_PRESERVE_RARE static void wf_type_vm_param_cold(WfEngine* eng, uint32_t number, uint32_t ident, uint32_t type);
 BUSTER_WF_COLD static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, uint32_t nparams, uint32_t ret_type);
 
 BUSTER_WF_HOT_BE_HEAD
@@ -34727,6 +34728,10 @@ static uint32_t wf_parse_fn_param_slow_cold(
     {
         dst_pids[nparams] = wf_param_pack(pid, pex);
         dst_ptys[nparams] = pty;
+        if (list->walk.mode == WF_WALK_SIZES)
+        {
+            wf_type_vm_param_cold(eng, nparams, dst_pids[nparams], pty);
+        }
         if (BUSTER_UNLIKELY(param_req != 0u && list->dst_palign != NULL))
         {
             if (!list->has_palign)
@@ -35033,6 +35038,31 @@ static uint32_t wf_vm_list_length_cold(const WfEngine* eng, uint32_t list)
     return len;
 }
 
+// Gives the parameter with this number and identifier word, which is bound, the type that the entry's reading of the list has for it, with the
+// sizes that it computes. The parameters behind it can ask for that: `int (*a)[n], __typeof__(*a) *b`.
+BUSTER_WF_PRESERVE_RARE
+static void wf_type_vm_param_cold(WfEngine* eng, uint32_t number, uint32_t ident, uint32_t type)
+{
+    const uint32_t id = ident & BUSTER_WF_PARAM_ID_MASK;
+    if (id != 0u && type != eng->cur_param_types[number])
+    {
+        const WfBind b = eng->binds[id];
+        const bool aligned = wf_bind_sym_kind(b) == WF_SYM_LOCAL_ALIGNED;
+        if (wf_bind_is_fast(b))
+        {
+            eng->binds[id] = wf_val_pack(wf_val_reg(b), (uint32_t)b & 0xf0u, type, wf_val_disp(b));
+        }
+        else if (aligned)
+        {
+            eng->binds[id] = wf_bind_sym(WF_SYM_LOCAL_ALIGNED, type) | (b & (UINT64_C(0xffffffff) << 32));
+        }
+        if (aligned || wf_bind_is_fast(b))
+        {
+            wf_set_ty_extra(eng, id, (WfTypeCode)(ident >> BUSTER_WF_PARAM_CODE_SHIFT));
+        }
+    }
+}
+
 // The entry of the function fn, whose parameter list, at list in the lazy token store, has sizes to compute: the list is read
 // again with its parameters bound, which evaluates the sizes (C17 6.9.1p10), and gives the parameters their types. The tags and
 // enumerators that this reading declares are the body's: the first one ends a size at what isn't constant, `f() + sizeof(enum { K })`.
@@ -35086,27 +35116,6 @@ static void wf_enter_vm_params_cold(WfEngine* eng, uint32_t fn, uint32_t list, u
         if (eng->list_declares)
         {
             wf_keep_list_names_cold(eng, fn);
-        }
-        for (uint32_t a = 0u; a < pr.nparams && a < nparams; a += 1u)
-        {
-            const uint32_t id = ids[a] & BUSTER_WF_PARAM_ID_MASK;
-            if (id != 0u && tys[a] != eng->cur_param_types[a])
-            {
-                const WfBind b = eng->binds[id];
-                const bool aligned = wf_bind_sym_kind(b) == WF_SYM_LOCAL_ALIGNED;
-                if (wf_bind_is_fast(b))
-                {
-                    eng->binds[id] = wf_val_pack(wf_val_reg(b), (uint32_t)b & 0xf0u, tys[a], wf_val_disp(b));
-                }
-                else if (aligned)
-                {
-                    eng->binds[id] = wf_bind_sym(WF_SYM_LOCAL_ALIGNED, tys[a]) | (b & (UINT64_C(0xffffffff) << 32));
-                }
-                if (aligned || wf_bind_is_fast(b))
-                {
-                    wf_set_ty_extra(eng, id, (WfTypeCode)(ids[a] >> BUSTER_WF_PARAM_CODE_SHIFT));
-                }
-            }
         }
         eng->tile = caller;
         eng->tok_kind = caller->kind;
@@ -36206,6 +36215,10 @@ static uint32_t wf_parse_kr_params_cold(
                             in_list = true;
                             pids[a] = wf_param_pack(item.name_id, dex);
                             ptys[a] = dty;
+                            if (walk.mode == WF_WALK_SIZES)
+                            {
+                                wf_type_vm_param_cold(eng, a, pids[a], dty);
+                            }
                             if (BUSTER_UNLIKELY(param_req != 0u && dst_palign != NULL && has_palign_io != NULL))
                             {
                                 if (!*has_palign_io)
