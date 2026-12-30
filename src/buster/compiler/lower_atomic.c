@@ -128,7 +128,7 @@ static const char* const wf_atomic_fn_names[WF_ATOMIC_FN_NONE] = {
 static uint32_t wf_atomic_symbol(WfEngine* eng, WfAtomicFn fn)
 {
     const char* const name = wf_atomic_fn_names[fn];
-    const uint32_t id = wf_intern_one(eng, (const uint8_t*)name, (uint32_t)strlen(name), NULL);
+    const uint32_t id = wf_lower_name_cold(eng, (const uint8_t*)name, (uint32_t)strlen(name));
     uint32_t sym_idx = eng->ident_sym_idx[id];
     if (sym_idx == 0u || wf_sym_is_object_cold(eng, &eng->syms[sym_idx]))
     {
@@ -289,7 +289,7 @@ static WfVal wf_emit_atomic_memory_store_cold(WfEngine* eng, WfVal lhs, WfVal rh
 // Copies the struct, union, complex or vector value IV to OFF in the frame, where it initializes an object of type TY. That is no
 // atomic access (C17 7.17.2.1p2). An atomic object has bytes behind its value where that one's size is no power of two: they
 // aren't IV's, and are 0. Writes the scratch registers.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_COLD_OZ
 static void wf_emit_init_record_cold(WfEngine* eng, int32_t off, uint32_t ty, WfVal iv)
 {
     const uint32_t ity = wf_val_type(iv);

@@ -38,6 +38,31 @@ Part of [the wavefront guide](wavefront.md).
 - `tiles.c`: literals of up to five pieces at every column, at every tile target from 16 to 80. A lexing
   round must not end inside a literal, and each object must equal the default target's. Its 64 `int loneN = 7 / 1;`
   lines hung the driver at 17 of those targets before #5312's fix (below).
+- `pp_grow.c` has 24 macros of 58 new names each, so that the first use of one of them fills the table of names while the
+  loop that replaces macros reads it.
+- `pp_late.c`: macros that are named for the first time by a condition, a text, an argument, `##`, `#`, `push_macro` or their own text, after they were defined again, removed or
+  pushed, and names of all lengths. The unit is compiled alone, so its `#define`s wait for their names ([preprocessor](wavefront-preprocessor.md)).
+- `pp_made_names.c`: names that `##` makes in a macro's text before the macro is used, which become a macro's later, and a chain of `##` in whose middle a macro's name is made.
+- `pp_open_call.c`: a macro's text opens a call that the tokens behind the macro's use close (`#define F G(` and `F 1)`), with nested
+  parentheses, several arguments, `#`, `##` and `__COUNTER__`, and with a call of what the first one leaves. Every tile target from 16 to 80
+  must give the same object, since the call's end can lie in a later tile.
+- `pp_order.c` checks what a macro call reads of its arguments, and when: a `__LINE__` in an argument, behind an alias or where its macro
+  is used first, a `__COUNTER__` in several arguments, strings beside `##` (`L ## #x`), a `)` in an argument that an inner call drops,
+  a macro that a call's own text names where its plan was made outside of that call, and macros that are the name of another one, used for the
+  first time and again.
+- `pp_replaced.c`: the name at the end of a pasted argument that came out of its own macro, which nothing replaces again, and `__LINE__` through an
+  argument's macro in front of an `#if` that asks for its own line first.
+- `pp_called_results.c`: which names are replaced where a macro's result is called: a callee's own name behind a `##`, a `(` that another macro leaves, what left nothing in between, and empty
+  arguments.
+- `pp_cut_call.c`: a directive inside a call that a macro's text opens, with the macro's own name in it.
+- `pp_nested_change.c`: the same uses again and again while names two, three and four levels below them get a definition, another one, and none, by
+  `push_macro` too, with a definition in between that none of them needs. A text that is kept past such a change gives other values.
+- `pp_moved_ends.c`: macros that become a `)`, a `(` or a `,` in or behind a call that is only made of what another one left.
+- `pp_unused_counter.c`: a `__COUNTER__` in an argument that the text doesn't use.
+- `pp_waiting_operand.c`, `pp_empty_operand.c`: what a `##` takes from an argument that has a call or a made name left in it, and a hidden name beside an empty one. `pp_hidden_time.c`: how long
+  a macro is hidden that an argument has used ([#6635](https://github.com/buster14a/buster/issues/6635)).
+- `pp_read_again.c`: macros whose text becomes one that calls another macro: the name comes from an argument, from the number of the arguments or from a `##`, and may be hidden there;
+  and long object-like macros in a macro's text.
 - `pp_runs.c` ([#5717](https://github.com/buster14a/buster/issues/5717)) checks function-like names before directives,
   at the end of a header and across ordinary whitespace, including aliases, calls and pasted names. It also checks
   nested lookups across define, undef and pop, and a pasted `__COUNTER__` that selects another expansion before
@@ -196,7 +221,9 @@ Part of [the wavefront guide](wavefront.md).
 - `dollar_names.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): names with a `$` as macros, parameters, objects
   and guards, in every directive that has a name, from one byte to more than 64, at every tile target from 16 to 80.
 - `condition_groups.c` ([#5916](https://github.com/buster14a/buster/issues/5916)): the group that a `#if` takes with a macro call
-  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens.
+  behind `0 &&` or `1 ||` whose replacement has operators outside parentheses, and with 15 to 66 tokens. Also `!`, `~` and `-` in front
+  of a comparison or a sum, and names of directives in a skipped group that begin like `#else` and go on for 34 to 38 letters (#4961),
+  and operators of every level, `?:` inside of groups, characters, queries behind a macro, comments and lines of more than 512 bytes.
 - `operand_blanks.c` ([#6198](https://github.com/buster14a/buster/issues/6198)): tokens that touch, spelled by `#`: digraphs, numbers
   that start with a dot, dots, operators longer than any token, and the blanks of expansions that leave nothing, with case ranges
   and operators without blanks as code, at every tile target from 16 to 80.

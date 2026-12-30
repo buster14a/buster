@@ -131,7 +131,6 @@ static WfOverloadTable* wf_overload_ensure_cold(WfEngine* eng)
             t = (WfOverloadTable*)mem;
             t->call_cache_gen = 1u;
             eng->overloads = t;
-            eng->ov_synth_top = BUSTER_WF_MAX_IDENTS;
         }
         else
         {
@@ -179,8 +178,6 @@ static void wf_overload_reset_cold(WfEngine* eng)
         t->anon_sid_count = 0u;
         wf_ov_invalidate_cache_cold(eng);
     }
-    eng->pipe_ident_bounds = NULL;
-    eng->ov_synth_top = t != NULL ? BUSTER_WF_MAX_IDENTS : 0u;
     eng->ov_visible_limit = 0u;
     eng->has_overloads = false;
 }
@@ -280,7 +277,7 @@ static void wf_note_unavailable_cold(WfEngine* eng, uint32_t id)
     }
 }
 
-// Allocate a fresh synthetic ident_id that cannot collide with any C source identifier, and assign its ELF name.
+// A new identifier that no source text can spell, for a candidate of an overload set, with its name for the assembler.
 BUSTER_WF_COLD
 static uint32_t wf_alloc_synth_ident_cold(WfEngine* eng, uint32_t asm_off)
 {
@@ -288,76 +285,25 @@ static uint32_t wf_alloc_synth_ident_cold(WfEngine* eng, uint32_t asm_off)
     WfOverloadTable* const t = eng->overloads;
     if (t != NULL && !eng->failed)
     {
-        if (BUSTER_UNLIKELY(eng->pipe_active))
+        uint8_t key[32] = { 0x01u, 'o', 'v' };
+        uint32_t klen = 3u;
+        t->synth_seq += 1u;
+        for (uint32_t seq = t->synth_seq; seq != 0u; seq /= 10u)
         {
-            uint32_t claimed = 0u;
-            if (eng->pipe_ident_bounds != NULL)
-            {
-                uint64_t cur = __atomic_load_n(eng->pipe_ident_bounds, __ATOMIC_ACQUIRE);
-                for (;;)
-                {
-                    const uint32_t fe_lim = (uint32_t)cur;
-                    const uint32_t syn_top = (uint32_t)(cur >> 32);
-                    if (syn_top <= fe_lim)
-                    {
-                        break;
-                    }
-                    const uint32_t next_top = syn_top - 1u;
-                    const uint64_t next = ((uint64_t)next_top << 32) | (uint64_t)fe_lim;
-                    if (__atomic_compare_exchange_n(eng->pipe_ident_bounds, &cur, next, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-                    {
-                        claimed = next_top;
-                        eng->ov_synth_top = next_top;
-                        break;
-                    }
-                }
-            }
-            else if (eng->ov_synth_top > eng->ident_count + 1u)
-            {
-                eng->ov_synth_top -= 1u;
-                claimed = eng->ov_synth_top;
-            }
-            if (claimed != 0u)
-            {
-                id = claimed;
-                eng->ident_str_off[id] = asm_off;
-                eng->ident_str_len[id] = (uint16_t)strlen((const char*)eng->str_pool + asm_off);
-                eng->binds[id] = 0u;
-                eng->ident_sym_idx[id] = 0u;
-                eng->ident_ty_extra[id] = 0u;
-                eng->fn_proto_idx[id] = 0u;
-                eng->tag_struct_id[id] = 0u;
-            }
-            else
-            {
-                wf_fail_cold(eng, "identifier table capacity exceeded");
-            }
+            key[klen] = (uint8_t)('0' + (seq % 10u));
+            klen += 1u;
         }
-        else
+        id = wf_lower_name_cold(eng, key, klen);
+        if (id != 0u)
         {
-            uint8_t key[32];
-            key[0] = 0x01u;
-            key[1] = 'o';
-            key[2] = 'v';
-            uint32_t seq = ++t->synth_seq;
-            uint32_t klen = 3u;
-            while (seq != 0u && klen < 24u)
+            eng->binds[id] = 0u;
+            eng->ident_sym_idx[id] = 0u;
+            eng->ident_ty_extra[id] = 0u;
+            eng->fn_proto_idx[id] = 0u;
+            if (asm_off != 0u)
             {
-                key[klen++] = (uint8_t)('0' + (seq % 10u));
-                seq /= 10u;
+                wf_set_asm_off(eng, id, asm_off);
             }
-            id = wf_intern_str_cold(eng, key, klen);
-            if (id != 0u)
-            {
-                eng->binds[id] = 0u;
-                eng->ident_sym_idx[id] = 0u;
-                eng->ident_ty_extra[id] = 0u;
-                eng->fn_proto_idx[id] = 0u;
-            }
-        }
-        if (id != 0u && asm_off != 0u)
-        {
-            wf_set_asm_off(eng, id, asm_off);
         }
     }
     return id;
@@ -1562,6 +1508,22 @@ static WfVal wf_ov_emit_addr_cold(WfEngine* eng, uint32_t base_id, WfType target
     return wf_ov_emit_addr_ex_cold(eng, base_id, target_ty, dst_reg, false);
 }
 // ---------------------------------------------------------------------------
+
+BUSTER_WF_COLD
+static bool wf_ov_is_named_cold(WfEngine* eng)
+{
+    static const char text[] = "__overloadable____unavailable__";
+    static const uint8_t names[4][2] = { { 0u, 16u }, { 2u, 12u }, { 16u, 15u }, { 18u, 11u } }; // where each starts, and its length
+    bool named = eng->pipe_active; // its lowering has no tables of names
+    for (uint32_t i = 0u; i < 4u && !named; i += 1u)
+    {
+        const uint8_t* const name = (const uint8_t*)text + names[i][0];
+        named = wf_lookup_ident_ro_len_hash(eng, name, names[i][1], wf_hash_24_u32(name, names[i][1])) != 0u;
+    }
+    eng->ov_named = named;
+    eng->ov_named_at = eng->ident_count;
+    return named;
+}
 
 // Whether [p, end) contains a trailing __attribute__((overloadable/unavailable)) at top paren depth.
 BUSTER_WF_COLD
