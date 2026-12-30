@@ -2,7 +2,13 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Supported ordinary builtins (#5565): every call the wavefront engine implements keeps compiling and producing
 // clang's values. unknown_builtin refusals in the values suite cover the unimplemented names.
+#include <fenv.h>
 #include <math.h>
+#include <string.h>
+
+#if !__has_builtin(__builtin_nansf) || !__has_builtin(__builtin_nans) || !__has_builtin(__builtin_nansl)
+#error "signaling NaN builtins are not available"
+#endif
 
 struct bi_pair
 {
@@ -255,3 +261,103 @@ int bi_signbit_consts(void)
     return bi_signbit_const_neg + (bi_signbit_const_pos << 1) + (bi_signbit_const_nz << 2) +
            (bi_signbit_const_ld << 3) + (bi_signbit_const_builtin << 4);
 }
+
+// Signaling NaN builtins (#6783): __builtin_nansf, __builtin_nans and __builtin_nansl, their types in unevaluated
+// contexts, their bit patterns, and FE_INVALID when one takes part in arithmetic.
+struct bi_nans_holder
+{
+    float f;
+    double d;
+    long double ld;
+};
+
+int bi_nans_types(void)
+{
+    const char* s = "";
+    const int sizes = (int)(sizeof(__builtin_nansf("")) == sizeof(float)) + (int)(sizeof(__builtin_nans("")) == sizeof(double)) * 2 +
+                      (int)(sizeof(__builtin_nansl("")) == sizeof(long double)) * 4 +
+                      (int)(_Alignof(__builtin_nansf("")) == _Alignof(float)) * 8 +
+                      (int)(_Alignof(__builtin_nans("")) == _Alignof(double)) * 16 +
+                      (int)(_Alignof(__builtin_nansl("")) == _Alignof(long double)) * 32 +
+                      (int)(sizeof(__builtin_nans(s)) == sizeof(double)) * 64 +
+                      (int)(sizeof(__builtin_nans("bad")) == sizeof(double)) * 128;
+    const int generic = _Generic(__builtin_nansf(""), float: 1, default: 0) +
+                        _Generic(__builtin_nans(""), double: 2, default: 0) +
+                        _Generic(__builtin_nansl(""), long double: 4, default: 0);
+    const int typed = (int)sizeof(__typeof__(__builtin_nansf(""))) == (int)sizeof(float) &&
+                      (int)sizeof(__typeof__(__builtin_nans(""))) == (int)sizeof(double) &&
+                      (int)sizeof(__typeof__(__builtin_nansl(""))) == (int)sizeof(long double);
+    return sizes == 255 && generic == 7 && typed;
+}
+
+float bi_nansf_return(void)
+{
+    return __builtin_nansf("0x123");
+}
+
+double bi_nans_return(void)
+{
+    return __builtin_nans("0x12345");
+}
+
+long double bi_nansl_return(void)
+{
+    return __builtin_nansl("0x123");
+}
+
+void bi_nans_bits(unsigned* f, unsigned long long* d, unsigned char* ld)
+{
+    float local_f = __builtin_nansf("0x123");
+    double local_d = __builtin_nans("0x12345");
+    long double local_ld = __builtin_nansl("0x123");
+    float ret_f = bi_nansf_return();
+    double ret_d = bi_nans_return();
+    long double ret_ld = bi_nansl_return();
+    memcpy(f, &local_f, 4u);
+    memcpy(f + 1, &ret_f, 4u);
+    memcpy(d, &local_d, 8u);
+    memcpy(d + 1, &ret_d, 8u);
+    memcpy(ld, &local_ld, 10u);
+    memcpy(ld + 10, &ret_ld, 10u);
+}
+
+void bi_nans_forms(unsigned* f, unsigned long long* d, unsigned char* ld)
+{
+    float neg_f = -__builtin_nansf("1");
+    double neg_d = -__builtin_nans("1");
+    long double neg_ld = -__builtin_nansl("1");
+    const struct bi_nans_holder h = { __builtin_nansf("0x2a"), __builtin_nans("0x2a"), __builtin_nansl("0x2a") };
+    const struct bi_nans_holder c = (struct bi_nans_holder){ __builtin_nansf("7"), __builtin_nans("7"), __builtin_nansl("7") };
+    memcpy(f, &neg_f, 4u);
+    memcpy(f + 1, &h.f, 4u);
+    memcpy(f + 2, &c.f, 4u);
+    memcpy(d, &neg_d, 8u);
+    memcpy(d + 1, &h.d, 8u);
+    memcpy(d + 2, &c.d, 8u);
+    memcpy(ld, &neg_ld, 10u);
+    memcpy(ld + 10, &h.ld, 10u);
+    memcpy(ld + 20, &c.ld, 10u);
+}
+
+#pragma STDC FENV_ACCESS ON
+int bi_nans_fenv(void)
+{
+    volatile double a = __builtin_nans("");
+    volatile float b = __builtin_nansf("");
+    volatile long double c = __builtin_nansl("");
+    int raised = 0;
+    feclearexcept(FE_ALL_EXCEPT);
+    volatile double x = a + 1.0;
+    raised += fetestexcept(FE_INVALID) != 0 ? 1 : 0;
+    feclearexcept(FE_ALL_EXCEPT);
+    volatile float y = b + 1.0f;
+    raised += fetestexcept(FE_INVALID) != 0 ? 2 : 0;
+    feclearexcept(FE_ALL_EXCEPT);
+    volatile long double z = c + 1.0L;
+    raised += fetestexcept(FE_INVALID) != 0 ? 4 : 0;
+    (void)x;
+    (void)y;
+    (void)z;
+    return raised;
+}
+#pragma STDC FENV_ACCESS DEFAULT

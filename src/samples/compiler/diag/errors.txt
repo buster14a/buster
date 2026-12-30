@@ -2248,3 +2248,29 @@ spec_ok_alignas_mixed_replay|ok||typedef int __attribute__((aligned(16))) A16; s
 spec_ok_proto_neighbours|ok||typedef int T; typedef int *IP; int f(register int a, const T, int *const b, int *restrict c, void *restrict d, void (**restrict e)(void), restrict IP g, int h[static const restrict 2]);
 spec_ok_proto_3cvr_neighbours|ok||typedef int T; int f(const volatile register int a, const volatile register int *p, const volatile register T b, const volatile register T *q, const volatile register T, int (*fp)(const volatile register int *z));
 spec_ok_inline_macro|ok||#define DECL_OK(N) _Alignas(16) int N = 1\nstatic inline __attribute__((always_inline)) int h(int *restrict p) { DECL_OK(v); for (register int i = 0; i < 1; i++) v += *p; return v; }\nstatic int s(int *restrict p) { return h(p); }\nint entry(int *restrict p) { return s(p); }
+# Signaling NaN builtins (#6783): argument count, pointer type, tag grammar, constant initializer and non-call uses.
+nans_no_args|too few arguments to function call||double f(void) { return __builtin_nans(); }
+nans_two_args|too many arguments to function call||double f(void) { return __builtin_nans("", ""); }
+nans_sizeof_no_args|too few arguments to function call||int f(void) { return sizeof(__builtin_nans()); }
+nans_sizeof_two_args|too many arguments to function call||int f(void) { return sizeof(__builtin_nans("", "")); }
+nans_wide|a pointer converts to one of an incompatible type only with a cast||double f(void) { return __builtin_nans(L""); }
+nans_sizeof_wide|a pointer converts to one of an incompatible type only with a cast||int f(void) { return sizeof(__builtin_nans(L"")); }
+nans_wide_u|a pointer converts to one of an incompatible type only with a cast||int f(void) { return sizeof(__builtin_nans(u"")); }
+nans_int_arg|the tag of __builtin_nans must be a string literal||double f(void) { return __builtin_nans(1); }
+nans_sizeof_int_arg|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int f(void) { return sizeof(__builtin_nans(1)); }
+nans_bad_tag|invalid tag in __builtin_nans|clang accepts, #6783|double f(void) { return __builtin_nans("bad"); }
+nans_bad_hex|invalid tag in __builtin_nans|clang accepts, #6783|double f(void) { return __builtin_nans("0x"); }
+nans_negative|invalid tag in __builtin_nans|clang accepts, #6783|double f(void) { return __builtin_nans("-1"); }
+nans_octal_eight|invalid tag in __builtin_nans|clang accepts, #6783|double f(void) { return __builtin_nans("08"); }
+nans_space_before|invalid tag in __builtin_nans|clang accepts, #6783|double f(void) { return __builtin_nans(" 1"); }
+nans_space_after|invalid tag in __builtin_nans|clang accepts, #6783|double f(void) { return __builtin_nans("1 "); }
+nans_hex_tail|invalid tag in __builtin_nans|clang accepts, #6783|double f(void) { return __builtin_nans("0x1g"); }
+nans_static_bad_tag|initializer element is not a compile-time constant||static double x = __builtin_nans("bad");
+nans_runtime_var|the tag of __builtin_nans must be a string literal|clang accepts, #6783|const char *s = ""; double f(void) { return __builtin_nans(s); }
+nans_static_var|initializer element is not a compile-time constant||const char *s = ""; static double x = __builtin_nans(s);
+nans_addr|builtin functions must be directly called||void *p = (void *)&__builtin_nans;
+nans_sizeof_name|builtin functions must be directly called||int f(void) { return sizeof(__builtin_nans); }
+nans_fnptr|builtin functions must be directly called||double (*p)(const char *) = __builtin_nans;
+nans_trailing_comma|unexpected ')' after ','||double f(void) { return __builtin_nans("0x1",); }
+nans_ok_sizeof_npc_expr|ok||enum { Z = 0 }; int f(void) { return (int)(sizeof(__builtin_nans(1 - 1)) + sizeof(__builtin_nans(Z)) + sizeof(__builtin_nans(+0))); }
+nans_ok_extension_tag|ok||static double g = __builtin_nans(__extension__ "0x1"); double f(void) { return __builtin_nans(__extension__ "0x1") + g; }

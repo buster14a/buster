@@ -222,9 +222,13 @@ static WfExprInfo wf_type_builtin_cold(WfEngine* eng, WfTypeWalk* tw, const WfBu
             }
             else
             {
-                const WfExprInfo arg = wf_expr_value(wf_expr_convert(eng, wf_type_walk_value(eng, tw, p, 0u)).type);
+                const WfExprInfo converted = wf_expr_convert(eng, wf_type_walk_value(eng, tw, p, 0u));
+                const WfExprInfo checked = sig->params[i < 4u ? i : 3u] == WF_BT_CSTR
+                                               ? wf_expr_null_constant_cold(eng, wf_builtin_type_cold(eng, WF_BT_CSTR).word, converted, p, tw->next)
+                                               : converted;
+                const WfExprInfo arg = wf_expr_value(checked.type);
                 first = i == 0u ? arg : first;
-                wf_builtin_check_arg_cold(eng, sig, i, arg.type, first.type.word);
+                wf_builtin_check_arg_cold(eng, sig, i, arg.type, first.type.word, (checked.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u);
                 wf_expect(eng, tw->next == (i + 1u < args ? wf_find_comma(kinds, p, end) : end), tw->next);
                 p = tw->next + 1u;
             }

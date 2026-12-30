@@ -3,6 +3,7 @@
 // Prints every function of builtins.c; the values suite builds this with clang.
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 int bi_expect(int);
 int bi_clz(unsigned);
@@ -40,6 +41,13 @@ int bi_signbit_long_double(long double);
 int bi_signbit_direct(double, float, long double);
 int bi_signbit_effects(void);
 int bi_signbit_consts(void);
+int bi_nans_types(void);
+float bi_nansf_return(void);
+double bi_nans_return(void);
+long double bi_nansl_return(void);
+void bi_nans_bits(unsigned*, unsigned long long*, unsigned char*);
+void bi_nans_forms(unsigned*, unsigned long long*, unsigned char*);
+int bi_nans_fenv(void);
 
 int main(void)
 {
@@ -67,5 +75,43 @@ int main(void)
         printf("%.17g %.17g ", bi_floor_of(kind, -70000, 0xfedcba9876543210ul, 2.75f, 5.25L, s), bi_ceil_of(kind, 7, 9, -2.75f, 5.25L, s));
     }
     printf("\n");
+    unsigned nans_f[3] = {0};
+    unsigned long long nans_d[3] = {0};
+    unsigned char nans_ld[48] = {0};
+    printf("nans %d %d\n", bi_nans_types(), bi_nans_fenv());
+    bi_nans_bits(nans_f, nans_d, nans_ld);
+    printf("nans_bits %08x %08x %016llx %016llx ", nans_f[0], nans_f[1], nans_d[0], nans_d[1]);
+    for (int i = 0; i < 20; i++)
+    {
+        printf("%02x", nans_ld[i]);
+    }
+    printf("\n");
+    memset(nans_f, 0, sizeof nans_f);
+    memset(nans_d, 0, sizeof nans_d);
+    memset(nans_ld, 0, sizeof nans_ld);
+    bi_nans_forms(nans_f, nans_d, nans_ld);
+    printf("nans_forms %08x %08x %08x %016llx %016llx %016llx ", nans_f[0], nans_f[1], nans_f[2], nans_d[0], nans_d[1], nans_d[2]);
+    for (int i = 0; i < 30; i++)
+    {
+        printf("%02x", nans_ld[i]);
+    }
+    printf("\n");
+    {
+        const float rf = bi_nansf_return();
+        const double rd = bi_nans_return();
+        const long double rld = bi_nansl_return();
+        unsigned rf_bits = 0u;
+        unsigned long long rd_bits = 0ull;
+        unsigned char rld_bits[10] = {0};
+        memcpy(&rf_bits, &rf, 4u);
+        memcpy(&rd_bits, &rd, 8u);
+        memcpy(rld_bits, &rld, 10u);
+        printf("nans_return %08x %016llx ", rf_bits, rd_bits);
+        for (int i = 0; i < 10; i++)
+        {
+            printf("%02x", rld_bits[i]);
+        }
+        printf("\n");
+    }
     return 0;
 }

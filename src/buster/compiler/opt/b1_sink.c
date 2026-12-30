@@ -488,6 +488,35 @@ static WfB1Val wf_sink_answered_builtin(WfB1SinkCtx* sink, WfNamedBuiltin which,
     return out;
 }
 
+// The value of __builtin_nansf, __builtin_nans or __builtin_nansl, whose string literal tag is the tokens [s, e).
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_b1_emit_nans_builtin_cold(WfB1FnCtx* fc, WfNamedBuiltin which, uint32_t s, uint32_t e)
+{
+    WfEngine* const eng = fc->eng;
+    uint64_t payload = 0u;
+    const WfNansTagResult tag = wf_nans_tag_parse_cold(eng, s, e, &payload);
+    WfB1Val out = wf_b1_v_none();
+    if (tag != WF_NANS_TAG_OK)
+    {
+        wf_fail_cold(eng, wf_nans_tag_error(tag));
+    }
+    else
+    {
+        const WfRealFormat format = which == WF_BUILTIN_NANSF ? WF_REAL_F32 : (which == WF_BUILTIN_NANS ? WF_REAL_F64 : WF_REAL_F80);
+        const unsigned __int128 bits = wf_nans_bits_cold(format, payload);
+        if (format == WF_REAL_F80)
+        {
+            const uint32_t id = wf_b1_emit_fconst_bytes(fc, (uint64_t)bits, (uint64_t)(bits >> 64u));
+            out = wf_b1_make_rval(id, wf_ty_ldouble(), 0u);
+        }
+        else
+        {
+            out = wf_b1_make_imm_f((uint64_t)bits, wf_ty_float(format == WF_REAL_F64));
+        }
+    }
+    return out;
+}
+
 // The call of the builtin ROW, which has no keyword, with its parenthesis at *P_IO, which goes behind it, and OUT gets its value. The
 // ones that name an instruction ask for it, whatever the target has.
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -504,6 +533,8 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
     const uint32_t cap = (uint32_t)(sizeof(picks) / sizeof(picks[0]));
     uint32_t typed = 0u; // the type of an argument that isn't evaluated
     uint32_t last = 0u;  // where the last argument that is evaluated starts
+    uint32_t cstr_s = 0u;
+    uint32_t cstr_e = 0u;
     int64_t imm = 0;
     uint32_t n = 0u;
     uint32_t n_stored = 0u;
@@ -536,6 +567,12 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 picks[n - 2u] = imm < -1 || imm > INT32_MAX ? INT32_MAX : (int32_t)imm; // one that neither vector has
             }
             p = end;
+        }
+        else if (param == WF_BT_CSTR)
+        {
+            cstr_s = p + 1u;
+            cstr_e = wf_sink_arg_end(kinds, p + 1u, limit);
+            p = cstr_e;
         }
         else
         {
@@ -633,6 +670,9 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 *out = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, wide ? WF_IR_TY_F64 : WF_IR_TY_F32, v), rty, 0u);
             }
             break;
+            case WF_BUILTIN_NANSF:
+            case WF_BUILTIN_NANS:
+            case WF_BUILTIN_NANSL: *out = wf_b1_emit_nans_builtin_cold(fc, which, cstr_s, cstr_e); break;
             case WF_BUILTIN_ALLOCA:
             {
                 const uint32_t none = BUSTER_WF_IR_VAL_NONE;
