@@ -568,7 +568,8 @@ Build workflow) builds Develop beside Release and checks that
   `-O0 -g` objects of `src/buster/tools/ci/build_regression.c`;
 - a chain of edits optimizes just the files whose code they change: a function
   behind a file's last one and one in front of its first line, one in a test, a
-  declaration in `base.h` and in `system.h`, a header's time alone, and a
+  declaration in `base.h`, in `system.h` and in front of all others in
+  `arena.h`, and a
   constant that one file uses;
 - after them, and after they are undone, `build/compiler` and `buster-ld` are
   byte for byte those of a clean build.

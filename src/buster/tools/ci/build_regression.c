@@ -108,6 +108,7 @@ static const char* const develop_edited[] = {
     "src/tests/linker/driver.c",
     "src/buster/base.h",
     "src/buster/system.h",
+    "src/buster/arena.h",
     "src/buster/linker/wire.h",
 };
 #define BUSTER_REGRESSION_DEVELOP_EDITS (sizeof(develop_edited) / sizeof(develop_edited[0]))
@@ -1709,7 +1710,7 @@ static void check_develop(void)
     pass("Release's and Develop's executables link the same shared libraries");
 
     // The edits, one after another (develop_edited): a function behind a file's last one, one in front of its first line and one in a test, then a declaration that
-    // most files read and that changes no code, one in the header that is precompiled, and a constant that one file uses.
+    // most files read and that changes no code, one in the header that is precompiled, one in front of a header's others, and a constant that one file uses.
     static const char appended[] = "\n__attribute__((used)) static const char* buster_regression_develop_appended(void)\n"
                                    "{\n    return \"develop appended\";\n}\n";
     static const char prepended[] = "__attribute__((used)) static const char* buster_regression_develop_prepended(void)\n"
@@ -1717,7 +1718,6 @@ static void check_develop(void)
     static const char tested[] = "\n__attribute__((used)) static const char* buster_regression_develop_test(void)\n"
                                  "{\n    return \"develop test\";\n}\n";
     struct stat times[BUSTER_REGRESSION_DEVELOP_EDITS];
-    const struct stat arena_status = status_of("src/buster/arena.h");
     for (uint32_t i = 0; i < BUSTER_REGRESSION_DEVELOP_EDITS; i += 1)
     {
         times[i] = status_of(develop_edited[i]);
@@ -1732,12 +1732,10 @@ static void check_develop(void)
     develop_build("a declaration in base.h", "", 80, 0);
     develop_edit(3, "\nint buster_regression_system(int value);\n", false, NULL);
     develop_build("a declaration in system.h", "", 80, 0);
-    if (utimensat(AT_FDCWD, "src/buster/arena.h", 0, 0) != 0)
-    {
-        fail("can't update arena.h's time");
-    }
-    develop_build("arena.h's time alone", "", 50, 0);
-    develop_edit(4, "(33u << 20)", false, "(32u << 20)");
+    // In front of all of the header's other declarations, whose places in the file move by it.
+    develop_edit(4, "int buster_regression_arena(int value);\n", true, NULL);
+    develop_build("a declaration in arena.h", "", 50, 0);
+    develop_edit(5, "(33u << 20)", false, "(32u << 20)");
     develop_build("a constant in linker/wire.h", "src/buster/linker/daemon.c ", 2, 2);
 
     // Nothing is stale after them: a clean build of the edited sources gives the same two files.
@@ -1772,11 +1770,6 @@ static void check_develop(void)
         {
             fail("can't restore the time of %s", develop_edited[i]);
         }
-    }
-    const struct timespec arena_times[2] = { arena_status.st_atim, arena_status.st_mtim };
-    if (utimensat(AT_FDCWD, "src/buster/arena.h", arena_times, 0) != 0)
-    {
-        fail("can't restore arena.h's time");
     }
     snapshot(&before);
     BUSTER_BUILD("build", "--config", "Release");
