@@ -23713,8 +23713,9 @@ static uint64_t wf_pp_call_plain(WfEngine* eng, uint32_t in_i, uint32_t out_n, u
     if (BUSTER_LIKELY((opens & 1u) != 0u && end != 0u && (count == params || (variadic && count + 1u >= params)) &&
                       out_n + room <= st->out_cap && st->src_k[next_i] != WF_TOK_LPAREN))
     {
-        uint8_t kinds[64] __attribute__((aligned(64)));
-        uint32_t datas[64] __attribute__((aligned(64)));
+        // 16 lanes more, since an argument's last lanes are read whole (wf_soa_copy_run).
+        uint8_t kinds[64u + 16u] __attribute__((aligned(64)));
+        uint32_t datas[64u + 16u] __attribute__((aligned(64)));
         bool ok = true;
         if (macros != 0u)
         {
