@@ -2872,6 +2872,15 @@ static const WfFxBatch wf_fx_batches[] = {
         .unit_count = 3u,
         .units = { "b_1.c", "b_2.c", "b_3.c" },
     },
+    // Batch header replay and compiled `BUSTER_WF_BC_VA_COMMA` template caching across units (#6980):
+    // u1 warms the template, u2 replays and exercises macro-argument rollback, u3/u4 change dependency macros
+    // and re-include an unguarded header.
+    {
+        .name = "va_comma",
+        .waits = true,
+        .unit_count = 4u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c" },
+    },
 };
 
 // Writes unit k of neighbours/ into TEXT: 9,000 enums, whose values in the second have another type.
@@ -3359,7 +3368,7 @@ static void wf_fx_batch_contexts(WfFx* fx)
         { { "extern int a_v[N];\n", "enum { N = 3 };\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
         { { "extern int a_v[sizeof(ctx)];\n", "extern int ctx;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
         { { "extern int a_v[__builtin_offsetof(struct b, y)];\n", "struct b { int x, y; };\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
-        { { "int a_f(int x, T t);\n", "typedef int T;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", false },
+        { { "int a_f(int x, T t);\n", "typedef int T;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n", true },
         { { "typedef struct s T;\n", "struct s { int x; };\n", "extern T c_v[2];\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n", true },
         { { "typedef struct s T;\n", "struct s { int x; };\n", "struct c { T t; };\n" }, "#include \"a.h\"\n#include \"b.h\"\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n", false },
         { { "typedef struct s T;\n", "", "extern T c_v[2];\n" }, "#include \"a.h\"\nstruct s { int x; };\n#include \"c.h\"\n", "", "#include \"a.h\"\n#include \"c.h\"\n", true },
@@ -3368,8 +3377,8 @@ static void wf_fx_batch_contexts(WfFx* fx)
         { { "enum { E = 3 };\n", "", "enum { F = E + 1 };\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "", "#include \"c.h\"\n", true },
         { { "enum { E = 8 };\n", "enum { E = 7 };\n", "extern _Alignas(E) int c_v;\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", true },
         { { "enum { E = 3 };\n", "enum { E = 70 };\n", "struct c { int x : E; };\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", false },
-        { { "int a_f(T);\n", "typedef int T;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n#include \"b.h\"\n", false },
-        { { "typedef int T;\n", "extern int T;\n", "int c_f(int, T);\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", false },
+        { { "int a_f(T);\n", "typedef int T;\n", "" }, "#include \"b.h\"\n#include \"a.h\"\n", "", "#include \"a.h\"\n#include \"b.h\"\n", true },
+        { { "typedef int T;\n", "extern int T;\n", "int c_f(int, T);\n" }, "#include \"a.h\"\n#include \"c.h\"\n", "#include \"b.h\"\n", "#include \"b.h\"\n#include \"c.h\"\n", true },
         { { "int f(void);\n", "long f(void);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
         { { "struct k { int a; };\n", "struct k { int b; };\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
         { { "struct k;\nint a_f(struct k*);\n", "union k;\nint b_f(union k*);\n", "" }, "#include \"a.h\"\n", "#include \"b.h\"\n", "#include \"a.h\"\n#include \"b.h\"\n", true },
