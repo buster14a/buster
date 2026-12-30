@@ -31,4 +31,4 @@ build/wf_bench --sweep report build/sweep-ISSUE                                 
   - Exit `0` (within 1%): include the table in the PR body.
   - Exit `1` (over 1%): already timed twice. Profile for a concrete fix; only then ask the owner for a PR-specific exception with the table and root cause.
 - **New head:** re-sweep only if new commits can change the compiler's machine code. Have a fix reviewed first.
-- **Evidence & cleanup:** commit `results/raw/`, `manifest` and the summary table to `buster14a/buster-performance` under `docs/measurements/`, push straight to `main`, and delete the directory that `send` created on `benchpress`.
+- **Evidence & cleanup:** commit `results/raw/`, `results/machine`, `manifest` and the whole report, in one directory, to `buster14a/buster-performance` under `docs/measurements/`, push straight to `main`, and delete the directory that `send` created on `benchpress`.
