@@ -7276,6 +7276,14 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                         fr->in_sp = saved_sp;
                         if (fp == 0u && allow_defer)
                         {
+                            // The rest is the call's arguments. The tile that they wait in has no hide sets, so a name that is hidden in them, which is never
+                            // replaced (#6635), waits as a plain word. As a macro's name it would be replaced then, and take the call's parentheses.
+                            for (uint32_t k = 0u; k < fr->in_sp; k += 1u)
+                            {
+                                WfPpTok* const at = &stk[k];
+                                const bool hidden = at->kind == WF_TOK_MACRO_IDENT && ((at->flags & BUSTER_WF_PP_NO_EXPAND) != 0u || wf_pp_hs_contains(eng, at, at->data));
+                                at->kind = hidden ? wf_pp_base_kind_for_eng(eng, at->data) : at->kind;
+                            }
                             if (BUSTER_WF_PP_ROOM(fr->in_sp, stk_cap))
                             {
                                 stk[fr->in_sp++] = tok;

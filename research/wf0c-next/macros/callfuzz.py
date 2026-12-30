@@ -5,11 +5,11 @@
 # each program that differs is shown with main's answer. With WIDE
 # there are also variadic macros and texts of more than 128 tokens, with COMMA these have `, ## __VA_ARGS__` or a named `...`, and STD is the mode, as -std=c17. With MARKS some
 # macros stand for a `)`, a `,` or a `(`, which end or divide a call when they are replaced early. With DYN
-# there are __LINE__ and __COUNTER__. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
+# there are __LINE__ and __COUNTER__. CUT is MARKS with a directive in the middle of each use. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
 import collections, concurrent.futures as cf, os, random, re, resource, subprocess, sys
 resource.setrlimit(resource.RLIMIT_AS,(3<<30,3<<30)) # a random program can grow without end
 W=os.environ.get('WF0C','/root/wf0c')+'/bin/'; B=W+sys.argv[1]+'/buster-cc'; SEED=int(sys.argv[2]); COUNT=int(sys.argv[3]); M=W+sys.argv[4]+'/buster-cc' if len(sys.argv)>4 else None
-COMMA='COMMA' in os.environ; MARKS='MARKS' in os.environ; DYN='DYN' in os.environ; WIDE=COMMA or 'WIDE' in os.environ; STD=os.environ.get('STD','-std=gnu17'); OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
+COMMA='COMMA' in os.environ; MARKS='MARKS' in os.environ or 'CUT' in os.environ; CUT='CUT' in os.environ; DYN='DYN' in os.environ; WIDE=COMMA or 'WIDE' in os.environ; STD=os.environ.get('STD','-std=gnu17'); OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
 HEAD='#define CAT(a,b) a##b\n#define JOIN(a,b) CAT(a,b)\n#define ID(x) x\n#define NIL\n#define CALL(f,x) f(x)\n#define TWO(x) x x\n#define DROP(x)\n#define STR(x) #x\n#define XSTR(x) STR(x)\n'
 def program(R,i):
     p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g','v','v','w') if WIDE else ('o','o','f','f','g')) for n in names}; PS={'o':[],'f':['x'],'g':['x','y'],'v':['...'],'w':['x','...']}; name=lambda q: '__VA_ARGS__' if q=='...' else q.replace('...','')
@@ -41,6 +41,13 @@ def program(R,i):
         L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',(R.choice(names+[name(q) for q in ps[-1:]]) if R.random()<.3 else text([name(q) for q in ps]))))
     uses=['"@%d.%d" %s ;'%(i,u,text([]))+(' ) ) ) ) ;' if MARKS else '') for u in range(3)] # with MARKS a call can be open, which would go on in the next program
     if R.random()<.3: n=R.choice(names); uses[1:1]=['#undef '+n]+(['#define %s%s'%(n,R.choice((' 5',' k','(x) x',' '+R.choice(names))))] if R.random()<.7 else [])
+    if CUT: # a directive between two of a use's tokens: the call that is open there waits in the tile until the lines behind it are read
+        cut=[]
+        for l in uses:
+            at=[m.start() for m in re.finditer(r'(?<=[^#"]) (?=[^"]*$)',l)]
+            if l[0]=='#' or not at or R.random()<.3: cut.append(l); continue
+            k=R.choice(at[-6:]+at[:2]); cut+=[l[:k]]+R.choice((['#if 1','#endif'],['#if 0','#endif'],['#undef no_such','#define no_such']))+[l[k:]]
+        uses=cut
     return L+uses
 # Prosser's algorithm for macros (WG14 N/D 1986), which main follows: a token keeps the names that it was hidden from when it goes from an argument into the text. clang and
 # gcc forget them there unless they left the token itself alone. C leaves none of this open but is hard to read. Token: (text, a space before it, hidden).
