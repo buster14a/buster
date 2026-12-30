@@ -352,6 +352,34 @@ that leave no comma and whole pairs of parentheses, and a dropped argument witho
 aren't random: `allcalls.py`, `separators.py` and `tools/macall.py`. Of the last four faults random programs met three, once each in 86,000 to 480,000 programs, and one not at all. The lists have
 48 to 288 programs that show them.
 
+### 27. The last checks, on `17d3f34f`
+
+Tokens against `clang -E` read by the same build. "Differ" counts programs that clang takes; main is ba2f255b without corrections (`NOFIX=1`, see `hook.py`).
+
+| list or generator | clang takes | differ | of these, gcc differs from clang too | main |
+|---|---|---|---|---|
+| `macall.py` p, n, 3, complete | 2,932,742; 5,018,745; 3,530,722 | 0 | - | not run |
+| `allcalls.py`, complete | 874,752 | 0 | - | 302 of 22,019 wrong in one part of 40 |
+| `separators.py`, complete | 4,048 | 0 | - | 135 wrong |
+| `tinymac.py`, 300,000 each: plain, variadic, commas with `-std=c17` | 256,791; 261,564; 262,649 | 0 | - | not run |
+| the same, commas | 262,991 | 3 refused | 3 refuse | refuses them |
+| the same, separators | 258,083 | 1 refused, 1 not defined by C | 0 | the same two |
+| the same, separators and commas | 262,889 | 2 refused | 1 refuses | refuses them |
+| the same, one process a file and batches, 20,000 | 17,378 | 0 | - | not run |
+| `callfuzz.py`, 600,000 each: plain, wide | 428,703; 486,422 | 0 | - | not run |
+| the same, commas; with `-std=c17`; with counters | 477,511; 476,759; 499,942 | 7, 8 and 9 refused | all refuse | not run |
+| the same, separators | 492,551 | 351 refused, 38 other tokens | 5 of the 38 | refuses 254, wrong in the other 135 |
+| `statefuzz.py`, single and in batches | 5,000 | 0 | - | not run |
+
+- **What is refused and what differs with separators:** calls that begin in a macro's text and end outside of it, as `#define F D(` with `F TWO(1) )`. The arguments of D are replaced though D drops them, and a
+  mistake in them is reported. `D(TWO(1))` as people write it is right. 22 of the 38 differ only in the spaces of a `#x`. One of the 38 is fixed behind this commit (`pp_cut_call.c`).
+- **Not compared there:** 36 of 3,000 files, about 5,500 programs, that clang refuses even when the programs with its errors are taken out.
+- Two buster-cc against each other, main and this: `mistakes.py` 6,000 and `latefuzz.py` 4,000 the same, messages as well.
+- All eight corpora in batches, and ctest220, lua33 and musl1336 in one process a file: objects and messages are main's, with buster-cc, and with buster-opt at -O0, -O1 and -O2.
+- The other front end generators, half size: the AVX2 build does what the Zen 5 build does in each. buster-opt -O2 against main's: nine invalid programs that main takes are refused now, as by clang and gcc, one on
+  which main never ends is refused, and in one valid program main leaves out tokens of a string that are there now, as in clang and gcc. The rest are other messages for programs that both refuse.
+- `wf_gates`: build, self, tile, ctest, sqlite, lua, musl, rad, libraries, skip, tokfuzz, objcheck, opt, cxx, calls, gen, san and msan pass. Not run: tsan, csmith, equiv, kernels, versions, number.
+
 ## Where the output differs from B's on purpose
 
 clang agrees with the new output in small cases of all but the last. No object of the eight corpora differs.
