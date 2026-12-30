@@ -1515,6 +1515,7 @@ struct WfDeclItem
     bool ok;
     bool has_effect; // a size of an array parameter that isn't constant has a side effect
     bool has_star;   // one of its own sizes is `[*]`, not one in a list inside it
+    uint16_t in_brackets; // the qualifiers in a parameter's own `[]`, which are the pointer's that it becomes (C17 6.7.6.3p7)
 };
 
 // Where a declarator stands. An array has a variable length in a block, in a type name there and in a parameter alone (C17
@@ -30715,7 +30716,7 @@ struct WfDeclLevel
 #define BUSTER_WF_DECL_LEVELS 64u // the name's own, and the 63 pairs of parentheses that C17 5.2.4.1 asks for
 #define BUSTER_WF_DECL_DIMS 64u   // of all levels
 
-BUSTER_WF_COLD static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool* effect_io);
+BUSTER_WF_COLD static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool* effect_io, uint32_t* quals);
 
 // Whether the `(` at p, where a prototype parameter's declarator may start, opens the parameter list of a function
 // without a name, `int (int)` or `int ()`, and not a parenthesized declarator. A typedef name after it is that list's
@@ -30757,6 +30758,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
     uint32_t max_L = 0u;
     uint32_t name_id = 0u;
     WfAttrOut attrs = { 0 }; // a vector_size of the whole declarator's
+    uint32_t in_brackets = 0u;
     bool ok = true;
     bool has_effect = false;
     bool has_star = false;
@@ -30832,7 +30834,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
                         // `static` and qualifiers belong to the parameter's own array alone (C17 6.7.6.3p7), not to one it points to.
                         const bool own = !derives && lv[L].ndims == 0u && !lv[L].has_fn;
                         ok = ok && (own || p >= limit || (kinds[p] != WF_TOK_KW_STATIC && wf_type_qual_of(kinds[p]) == 0u));
-                        d = wf_parse_param_array_extent_cold(eng, &p, limit, walk, &has_effect);
+                        d = wf_parse_param_array_extent_cold(eng, &p, limit, walk, &has_effect, &in_brackets);
                         has_star = has_star || kinds[p - 2u] == WF_TOK_STAR;
                     }
                     else
@@ -30961,6 +30963,7 @@ static uint32_t wf_parse_decl_item_cold(WfEngine* eng, uint32_t p, uint32_t limi
     out->is_function = is_function;
     out->has_effect = has_effect;
     out->has_star = has_star;
+    out->in_brackets = (uint16_t)in_brackets;
     out->ok = ok;
     return p;
 }
@@ -33747,7 +33750,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
 }
 
 BUSTER_WF_COLD
-static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool* effect_io)
+static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io, uint32_t count, WfWalk walk, bool* effect_io, uint32_t* quals)
 {
     const uint8_t* const kinds = eng->tile->kind;
     uint32_t p = *pos_io;
@@ -33755,6 +33758,7 @@ static uint32_t wf_parse_param_array_extent_cold(WfEngine* eng, uint32_t* pos_io
                          kinds[p] == WF_TOK_KW_RESTRICT || kinds[p] == WF_TOK_KW_VOLATILE ||
                          wf_tok_is_atomic_kw(kinds[p], eng->tile->data[p])))
     {
+        *quals |= wf_type_qual_of(kinds[p]);
         p += 1u;
     }
     uint32_t dim = 0u;
@@ -33882,7 +33886,7 @@ static uint32_t wf_parse_fn_param_slow_cold(
         list->has_star = list->has_star || item.has_star;
         if ((pty & BUSTER_WF_TY_ARRAY) != 0u || wf_ty_is_fn_type(pty))
         {
-            const WfType adjusted = wf_type_parameter(eng, wf_type_make(pty, pex));
+            const WfType adjusted = wf_type_qualify(eng, wf_type_parameter(eng, wf_type_make(pty, pex)), item.in_brackets);
             pty = adjusted.word;
             pex = adjusted.code;
         }
@@ -35432,7 +35436,7 @@ static uint32_t wf_parse_kr_params_cold(
                 {
                     const WfType declared = wf_decl_item_type(eng, &item, ksemi);
                     const bool adjusts = wf_type_is_array(declared) || wf_ty_is_fn_type(declared.word);
-                    const WfType param = adjusts ? wf_type_parameter(eng, declared) : declared;
+                    const WfType param = adjusts ? wf_type_qualify(eng, wf_type_parameter(eng, declared), item.in_brackets) : declared;
                     const uint32_t dty = param.word;
                     const WfTypeCode dex = param.code;
                     if (BUSTER_UNLIKELY(item.has_effect || spec_runs || wf_ty_varies_cold(eng, dty, true)))

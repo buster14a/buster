@@ -124,3 +124,17 @@ uint32_t ap_sizeof(uint8_t a, const uint8_t t[][sizeof(a) + 2], const uint16_t* 
 {
     return (uint32_t)sizeof(*t) * 1000000u + (uint32_t)sizeof(*u) * 10000u + t[1][i % 3u] * 3u + u[1][1][i % 3u] * 5u + a + p[i & 1u];
 }
+
+// The qualifiers in the brackets are the pointer's (6.7.6.3p7): what `&t` points to says so.
+#define AP_QUALIFIERS(t) _Generic(&(t), const uint8_t**: 1u, const uint8_t* const*: 2u, const uint8_t* volatile*: 3u, const uint8_t* const volatile*: 4u, default: 5u)
+uint32_t ap_qualifiers(const uint8_t a[16], const uint8_t b[const 16], const uint8_t c[volatile 16], const uint8_t d[static const volatile 16],
+                       const uint8_t e[volatile static 16], const uint8_t f[const])
+{
+    uint32_t sum = AP_QUALIFIERS(a);
+    sum = sum * 10u + AP_QUALIFIERS(b);
+    sum = sum * 10u + AP_QUALIFIERS(c);
+    sum = sum * 10u + AP_QUALIFIERS(d);
+    sum = sum * 10u + AP_QUALIFIERS(e);
+    sum = sum * 10u + AP_QUALIFIERS(f);
+    return sum * 10u + (uint32_t)(sizeof(a) + sizeof(d) - 8u);
+}
