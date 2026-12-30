@@ -530,7 +530,7 @@ candidate against it. If `main` moves first, the tool moves the definitions agai
 **Each module gets `name.h` and `name.c`,** and `name_internal.h` where its own files, its tests or a benchmark need more. No
 function changes, and 12 definitions change their module: the lines `moves` of the table.
 
-- **A script writes the list** from what clang says of the code on that day, so nobody has to choose for 3,900 definitions.
+- **A script writes the list** from what clang says of the code on that day, so nobody has to choose for 4,300 definitions.
   What another module uses stands in `name.h`, what only a file of the same module or a test uses in `name_internal.h`, and
   the rest is declared nowhere. What a declaration needs itself goes with it, but for a structure of a later module that it
   only points to: there it names the structure.
@@ -538,6 +538,8 @@ function changes, and 12 definitions change their module: the lines `moves` of t
   glibc: CI's, the 9700X's, and the one of Ubuntu 24.04.
 - **The list is made anew right before 4b's move,** because other pull requests go on changing the linker. The one that 4a
   has shows that it works, and what a review of it can look at.
+- **Three tools of `build/compiler`** come along with their tests: `call_graph`, `profile` and `parallel`. Their tests use dozens of
+  their private functions, so otherwise they would have to stay in one unit.
 - **By hand** come the entry files, the benchmarks, the files in `src/buster/unity/`, and `arena` and `lane`, which get their
   state back.
 
@@ -546,11 +548,11 @@ function changes, and 12 definitions change their module: the lines `moves` of t
 
 | | |
 | --- | --- |
-| Moved | 4,670 pieces of 69 files, into 145 files |
-| The new files | 28 of code, 21 headers and 14 internal ones for the linker. 41 of code, each with a header, for its tests |
-| Definitions, in `build/compiler` and `buster-ld` | 6,878, each there again once, where the list says, with its text byte for byte |
+| Moved | 5,200 pieces of 75 files, into 160 files |
+| The new files | 28 of code, 21 headers and 14 internal ones for the linker. 41 of code, each with a header, for its tests, and 12 for the three tools |
+| Definitions, in `build/compiler` and `buster-ld` | 7,352, each there again once, where the list says, with its text byte for byte |
 | Variables that `build/compiler`'s units share | 37, each with one owner |
-| Each file alone | All 149 compile, with `-Wmissing-prototypes`, `-Wmissing-variable-declarations`, and each of the three glibcs |
+| Each file alone | All 165 compile, with `-Wmissing-prototypes`, `-Wmissing-variable-declarations`, and each of the three glibcs |
 
 **The first trial,** of December 28, also built the programs
 ([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-modules-trial-6269-2026-12-28)).
