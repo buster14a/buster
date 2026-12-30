@@ -463,11 +463,11 @@ static String8 foreign_relink_frames_merge(ForeignTestTally* tally, char* const*
         (char*)"-o",
         output,
     };
-    memcpy(arguments + 7, objects, count * sizeof(char*));
+    memcpy(arguments + 6, objects, count * sizeof(char*));
     if (script != 0)
     {
-        arguments[7 + count] = (char*)"-T";
-        arguments[8 + count] = script;
+        arguments[6 + count] = (char*)"-T";
+        arguments[7 + count] = script;
     }
     ForeignTestPath errors;
     snprintf(errors, sizeof(errors), "%s.err", output);

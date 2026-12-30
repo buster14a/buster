@@ -557,7 +557,7 @@ static void foreign_driver_test_version_partial(ForeignTestTally* tally, const c
     {
         const uint32_t c = run / 2;
         char* arguments[12] = { foreign_linker(), (char*)lanes[run & 1], (char*)"-r", (char*)"-o", partial, objects[0] };
-        arguments[7 + foreign_versions_inputs(files, cases[c].definitions, &arguments[7])] = 0;
+        arguments[6 + foreign_versions_inputs(files, cases[c].definitions, &arguments[6])] = 0;
         const bool joined = test_run(arguments, "/dev/null", errors) == 0;
         char names[256];
         char detail[512];

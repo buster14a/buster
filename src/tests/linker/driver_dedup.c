@@ -582,7 +582,7 @@ static void foreign_driver_dedup_test_rules(ForeignTestTally* tally, const char*
             snprintf(output, sizeof(output), "%s.out", fifo);
             snprintf(errors, sizeof(errors), "%s.err", fifo);
             char* command[24] = { foreign_linker(), (char*)"--dedup-unwind", (char*)"-o", fifo };
-            memcpy(command + 5, arguments, count * sizeof(char*));
+            memcpy(command + 4, arguments, count * sizeof(char*));
             ordered = test_run(command, output, errors) == 0;
             // A link that failed before it opened the FIFO would leave its reader waiting.
             if (!ordered)

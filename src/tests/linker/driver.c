@@ -2179,7 +2179,7 @@ static String8 foreign_driver_test_link_errors(ForeignTestTally* tally, const ch
     const bool fits = count + 5 <= BUSTER_ARRAY_LENGTH(arguments);
     if (fits)
     {
-        memcpy(arguments + 4, inputs, count * sizeof(char*));
+        memcpy(arguments + 3, inputs, count * sizeof(char*));
     }
     foreign_test_expect(tally, fits && test_run(arguments, output, errors) == 0, "driver links fixture for its diagnostics", name);
     return foreign_test_read(arena, errors);
@@ -3080,7 +3080,7 @@ static void foreign_driver_test_default_lanes(ForeignTestTally* tally, const cha
         ForeignTestPath executable;
         snprintf(executable, sizeof(executable), "%s/%s_%u", directory, stem, way);
         char* arguments[16] = { foreign_linker(), (char*)"--time", way == 0 ? (char*)"--lanes=1" : (char*)"--eh-frame-hdr", (char*)"-u", (char*)"_start", (char*)"-o", executable };
-        memcpy(arguments + 8, inputs, count * sizeof(char*));
+        memcpy(arguments + 7, inputs, count * sizeof(char*));
         const int status = test_run(arguments, output, errors);
         said[way] = foreign_test_read(arena, errors);
         foreign_driver_test_expect_runs(tally, status == 0, "a link from an archive runs", executable, directory, executable, output, errors, arena);

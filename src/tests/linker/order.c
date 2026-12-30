@@ -357,7 +357,7 @@ static void foreign_order_test_driver(const char* directory, Arena* arena, Forei
             char* arguments[24] = {
                 foreign_linker(), (char*)"--lanes", lanes, (char*)"-o", executable,
             };
-            uint32_t count = 6;
+            uint32_t count = 5;
             if (dynamic)
             {
                 arguments[count++] = (char*)"-pie";

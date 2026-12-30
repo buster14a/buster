@@ -712,8 +712,8 @@ static void foreign_debug_test_emit_relocs_lanes(ForeignTestTally* tally, const 
                 const uint64_t inner = arena->length;
                 ForeignTestPath out_l;
                 snprintf(out_l, sizeof(out_l), "%s/emit_lanes_r%u_%u", directory, round, l);
-                args[4] = (char*)lane_flags[l];
-                args[6] = out_l;
+                args[3] = (char*)lane_flags[l];
+                args[5] = out_l;
                 const int status = test_run(args, "/dev/null", errors);
                 const String8 bytes = foreign_test_read(arena, out_l);
                 all_match = status == 0 && bytes.pointer != 0 && bytes.length == base_bytes.length &&
@@ -757,8 +757,8 @@ static void foreign_debug_test_emit_relocs_lanes(ForeignTestTally* tally, const 
         const int s1 = arguments != 0 ? test_run(arguments, "/dev/null", errors) : -1;
         if (arguments != 0)
         {
-            arguments[6] = (char*)"--lanes=3";
-            arguments[8] = out3;
+            arguments[5] = (char*)"--lanes=3";
+            arguments[7] = out3;
         }
         const int s3 = arguments != 0 ? test_run(arguments, "/dev/null", errors) : -1;
         const String8 b1 = foreign_test_read(arena, out1);
@@ -1684,7 +1684,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
     snprintf(merged, sizeof(merged), "%s/relinked.o", directory);
     snprintf(errors, sizeof(errors), "%s.err", merged);
     char* arguments[8] = { foreign_linker(), "-r", "-o", merged, 0, 0, 0 };
-    uint32_t count = 5;
+    uint32_t count = 4;
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(names); i += 1)
     {
         arguments[count++] = foreign_test_path(directory, names[i], arena);
@@ -1808,8 +1808,8 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(options); i += 1)
         {
             const bool refused = i < 3;
-            line[6] = (char*)options[i][0];
-            line[7] = (char*)options[i][1];
+            line[5] = (char*)options[i][0];
+            line[6] = (char*)options[i][1];
             const bool linked = test_run(line, "/dev/null", errors) == 0;
             foreign_test_expect(tally, linked == !refused && (refused || foreign_driver_test_same(reference, foreign_test_read(arena, one))),
                                 refused ? "-r refuses the option" : "-r merges and pools nothing by default", options[i][0]);
@@ -3118,8 +3118,8 @@ static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const cha
         many_args[at] = 0;
         char* one_args[] = { foreign_linker(), "--lanes", "1", "-r", "-o", one_obj, packed_obj, 0 };
         const bool ok1 = test_run(many_args, "/dev/null", errors) == 0 && test_run(one_args, "/dev/null", errors) == 0;
-        many_args[3] = "3";
-        many_args[6] = many3_obj;
+        many_args[2] = "3";
+        many_args[5] = many3_obj;
         const bool ok3 = ok1 && test_run(many_args, "/dev/null", errors) == 0;
         const String8 one_bytes = ok3 ? foreign_test_read(arena, one_obj) : (String8){ 0 };
         const String8 many1_bytes = ok3 ? foreign_test_read(arena, many1_obj) : (String8){ 0 };
