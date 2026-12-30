@@ -157,6 +157,29 @@ static void scopes(int n)
     show("outer", k == t, k);
 }
 
+// One declaration of 256 objects: the literals of each are looked for once, not again for each of the objects in front of it.
+#define NAME(n) * const d##n = "d" #n
+#define NAMES(n) NAME(n##0), NAME(n##1), NAME(n##2), NAME(n##3), NAME(n##4), NAME(n##5), NAME(n##6), NAME(n##7)
+#define NAMES_64(n) NAMES(n##0), NAMES(n##1), NAMES(n##2), NAMES(n##3), NAMES(n##4), NAMES(n##5), NAMES(n##6), NAMES(n##7)
+#define USE(n)                                                               \
+    {                                                                        \
+        static const char* k = d##n;                                         \
+        same += k == d##n && k[0] == 'd';                                    \
+    }
+#define USES(n) USE(n##0) USE(n##1) USE(n##2) USE(n##3) USE(n##4) USE(n##5) USE(n##6) USE(n##7)
+#define USES_64(n) USES(n##0) USES(n##1) USES(n##2) USES(n##3) USES(n##4) USES(n##5) USES(n##6) USES(n##7)
+
+static void one_declaration(void)
+{
+    int same = 0;
+    const char NAMES_64(0), NAMES_64(1), NAMES_64(2), NAMES_64(3);
+    USES_64(0) USES_64(1) USES_64(2) USES_64(3)
+    show("one declaration", same, d377);
+    const char* const a = ({ const char* const i = "inside", * const j = "it"; static const char* ki = i, * kj = j; same = (ki == i) + 2 * (kj == j); j; }), * const b = "behind it";
+    static const char* kb = b;
+    show("behind a statement expression", same + 4 * (kb == b) + 8 * (a[0] == 'i'), kb);
+}
+
 // 128 blocks with 20,480 pieces of literals, more than the notes about those in sight have room for. These end with their blocks.
 #define TEN(t) t "0", t "1", t "2", t "3", t "4", t "5", t "6", t "7", t "8", t "9"
 #define BLOCK(t)                                                             \
@@ -263,6 +286,7 @@ void literal_place_run(void)
     aggregates();
     wide();
     scopes(1);
+    one_declaration();
     blocks();
     show("both expansions", expanded(1) == expanded(0), "");
     show("recursive", returned(0) == returned(3), returned(1));
