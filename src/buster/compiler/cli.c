@@ -255,9 +255,21 @@ BUSTER_WF_COLD static void wf_cli_error(WfCli* cli, const char* what, const char
     cli->error_count += 1u;
 }
 
-BUSTER_WF_COLD static bool wf_cli_starts_with(const char* a, const char* prefix)
+// Whether two options can be the same by their second and third characters. A command line is compared with some hundred names an argument, and nearly all
+// of them differ there, so that the calls behind this are few. Both texts start alike and have two characters or more.
+static inline bool wf_cli_may_be(const char* a, const char* name)
 {
-    return strncmp(a, prefix, strlen(prefix)) == 0;
+    return a[0] == name[0] && a[1] == name[1] && (name[2] == '\0' || a[2] == name[2]);
+}
+
+static inline bool wf_cli_is(const char* a, const char* name)
+{
+    return wf_cli_may_be(a, name) && strcmp(a, name) == 0;
+}
+
+static inline bool wf_cli_starts_with(const char* a, const char* prefix)
+{
+    return wf_cli_may_be(a, prefix) && strncmp(a, prefix, strlen(prefix)) == 0;
 }
 
 BUSTER_WF_COLD static bool wf_cli_in_list(const char* a, const char* const* list, uint32_t count, bool prefix)
@@ -265,7 +277,7 @@ BUSTER_WF_COLD static bool wf_cli_in_list(const char* a, const char* const* list
     bool found = false;
     for (uint32_t i = 0u; !found && i < count; i += 1u)
     {
-        found = prefix ? wf_cli_starts_with(a, list[i]) : strcmp(a, list[i]) == 0;
+        found = prefix ? wf_cli_starts_with(a, list[i]) : wf_cli_is(a, list[i]);
     }
     return found;
 }
@@ -380,7 +392,11 @@ BUSTER_WF_COLD static bool wf_cli_take_rejected_operand(WfCli* cli, int argc, ch
     for (uint32_t i = 0u; !found && i < (uint32_t)(sizeof(wf_cli_operand_rejected) / sizeof(wf_cli_operand_rejected[0])); i += 1u)
     {
         const char* const name = wf_cli_operand_rejected[i];
-        const size_t len = strlen(name);
+        const size_t len = wf_cli_may_be(a, name) ? strlen(name) : 0u;
+        if (len == 0u)
+        {
+            continue;
+        }
         if (name[len - 1u] == '=')
         {
             if (strncmp(a, name, len) == 0)
@@ -456,7 +472,7 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     {
         wf_cli_error(cli, "unsupported input (standard input)", a);
     }
-    else if (strcmp(a, "--manifest") == 0 || strncmp(a, "--manifest=", 11u) == 0)
+    else if (wf_cli_is(a, "--manifest") || wf_cli_starts_with(a, "--manifest="))
     {
         if (a[10] == '=')
         {
@@ -471,7 +487,7 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
             }
         }
     }
-    else if (strcmp(a, "--manifest-report") == 0 || strncmp(a, "--manifest-report=", 18u) == 0)
+    else if (wf_cli_is(a, "--manifest-report") || wf_cli_starts_with(a, "--manifest-report="))
     {
         const char* path = NULL;
         if (a[17] == '=')
@@ -507,7 +523,7 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
             cli->out_path = path;
         }
     }
-    else if (strcmp(a, "-I-") == 0)
+    else if (wf_cli_is(a, "-I-"))
     {
         wf_cli_error(cli, "unsupported option", a);
     }
@@ -565,15 +581,15 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
         }
     }
 #if BUSTER_WF_CXX
-    else if (strcmp(a, "-nostdinc++") == 0)
+    else if (wf_cli_is(a, "-nostdinc++"))
     {
         cli->no_library_dirs = true;
     }
-    else if (strcmp(a, "-fno-exceptions") == 0 || strcmp(a, "-fexceptions") == 0)
+    else if (wf_cli_is(a, "-fno-exceptions") || wf_cli_is(a, "-fexceptions"))
     {
         cli->no_exceptions = a[2] == 'n';
     }
-    else if (strcmp(a, "-fno-rtti") == 0 || strcmp(a, "-frtti") == 0)
+    else if (wf_cli_is(a, "-fno-rtti") || wf_cli_is(a, "-frtti"))
     {
         cli->no_rtti = a[2] == 'n';
     }
@@ -611,24 +627,24 @@ BUSTER_WF_COLD static void wf_cli_take(WfCli* cli, int argc, char** argv, int* i
     {
         // Ignored: the object does not depend on it.
     }
-    else if (strcmp(a, "-pthread") == 0)
+    else if (wf_cli_is(a, "-pthread"))
     {
         cli->pthread = true;
     }
-    else if (strcmp(a, "-nostdinc") == 0)
+    else if (wf_cli_is(a, "-nostdinc"))
     {
         cli->nostdinc = true;
     }
-    else if (strcmp(a, "-ffreestanding") == 0 || strcmp(a, "-fhosted") == 0)
+    else if (wf_cli_is(a, "-ffreestanding") || wf_cli_is(a, "-fhosted"))
     {
         cli->freestanding = a[2] == 'f';
     }
-    else if (strcmp(a, "-MD") == 0 || strcmp(a, "-MMD") == 0)
+    else if (wf_cli_is(a, "-MD") || wf_cli_is(a, "-MMD"))
     {
         cli->dep_write = true;
         cli->dep_user_only = a[2] == 'M';
     }
-    else if (strcmp(a, "-MP") == 0)
+    else if (wf_cli_is(a, "-MP"))
     {
         cli->dep_phony = true;
     }
