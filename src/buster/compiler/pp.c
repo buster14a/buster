@@ -19110,8 +19110,9 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
     const uint8_t flags = mode == 7u ? tmpl->flags : 0u;
     const bool joins = (flags & BUSTER_WF_TMPL_PASTE) != 0u;
     p->ok &= mode - 4u <= 1u || (mode == 7u && ((flags & BUSTER_WF_TMPL_CALL_OBJ) == 0u || (!p->calls && wf_pp_plan_runs_inside(eng, tmpl))));
-    // The macros between the parentheses have been replaced, so it has to take the arguments like that.
-    p->ok &= !p->again || ((flags & (BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR)) == 0u &&
+    // The macros between the parentheses have been replaced, so it has to take the arguments like that. A parameter that is called there was called before,
+    // too, and what it left can end this call or divide its arguments.
+    p->ok &= !p->again || ((flags & (BUSTER_WF_TMPL_PASTE | BUSTER_WF_TMPL_STR)) == 0u && ((uint64_t)params << 1 & opens & inside) == 0u &&
                            ((pastes | (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8((char)WF_TOK_MACRO_IDENT))) & inside) == 0u);
     const uint32_t result = p->count;
     if (p->ok && mac->tok_count != 0u)
@@ -19337,12 +19338,13 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         {
             at = wf_pp_plan_call(p, mid, i + 1u, to);
             wf_pp_plan_placed(p, first, flags);
-            // f(x)(y) can call what f(x) becomes. A macro in y is replaced after the call's arguments are found, so from here on none may change them.
+            // f(x)(y) can call what f(x) becomes, and f(x) can leave a call that isn't closed. A macro behind it is replaced after the call's arguments are found,
+            // so from here on none may change them.
             const bool called = at < to && eng->pp_tok_kind[p->text + at] == WF_TOK_LPAREN && p->count != first;
             const uint8_t left = called ? p->kind[p->count - 1u] : 0u;
             p->ok &= left != WF_TOK_PP_PARAM;
             p->calls |= ((left == WF_TOK_IDENT || (left >= WF_TOK_KW_FIRST && left <= WF_TOK_KW_LAST)) && wf_pp_id_is_macro_bit(eng, p->data[p->count - 1u])) ||
-                        (called && wf_pp_plan_waits(p, first));
+                        ((called || (p->count != first && wf_pp_toks_divide_args(p->kind + first, p->count - first, true))) && wf_pp_plan_waits(p, first));
         }
         else
         {

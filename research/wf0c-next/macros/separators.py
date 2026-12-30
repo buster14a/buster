@@ -28,6 +28,8 @@ H='''#define P(a,b) a##b
 #define qg C
 #define qh(x) )
 #define qi(x) (x
+#define qj(x) , x
+#define qk(x) x )
 #define q1 ( 1
 #define q2 1 )
 #define q3 1 , 2
@@ -37,6 +39,9 @@ behind=['I(C)(1 %s)','I(C)(%s) )','P(C,)(1 %s)','P(C,d)(1 %s)','P(C,d)(1 %s 3)',
 made=['P(q,b)','P(q,c)','P(q,f)','P(q,g)','P(q,h)(1)','2 P(q,b)','P(q,b) 3','P(q,c) P(q,b)','qb','qh(1)','P(q,e) 1 P(q,b)','CALL(P(q,h),1)','P(q,i)(2) P(q,b)','CALL(P(q,i),1) qb','P(q,g)(3)','P(q,g) (P(q,b)']
 texts=[w%b for t in behind for b in [t.replace('%s',m) for m in ('qb','qc','qe','q1','q2','q3','P(q,1)','P(q,b)','I(qb)','1')] for w in ('#define A %s\nA ;','#define A(x) %s\nA(C) ;','#define A %s\nI(A) ;','#define A ( %s\nA ;')]
 texts+=[w%(f,a) for f in ('D','D1','D2','C','G','N','S') for a in made for w in ('#define A CALL(%s,%s)\nA ;','#define A(x) CALL(%s,%s)\nA() ;','#define A CALL(%s,%s) z\nI(A) ;','#define A TWICE(%s,%s)\nA ;','#define A CALL2(%s,%s,1)\nA ;','#define A CALL2(%s,1,%s)\nA ;')]
+# a parameter that is called, or stands alone, in what is called later
+texts+=[f'#define A(x) {w}\n{u}' for f in ('D','D1','D2','C','Cd','G','N','S') for a in ('x(1)','x()','2 x(1)','x(1) 2','x','I(x)(1)','x(x(1))','I(x(1))') for w in (f'CALL({f},{a})',f'TWICE({f},{a})',f'CALL2({f},{a},1)',f'CALL2({f},1,{a})',f'I({f})({a})',f'P({f},)({a})')
+        for q in ('qh','qi','qj','qk','I','qb') for u in (f'A({q}) ;',f'I(A({q})) ;')]
 K=collections.Counter()
 for t in texts:
     open(T+'/a.c','w').write(H+t+'\n'); e=subprocess.run(['clang','-E','-P','-w','a.c'],cwd=T,capture_output=True)

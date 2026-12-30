@@ -20,9 +20,11 @@
 #define PP_M_ENDED (3 + 4 PP_M_CALL(PP_M_DROPS, PP_M_JOIN(PP_M_, END)) * 2
 #define PP_M_DIVIDED (1 + PP_M_CALL(PP_M_REST, PP_M_JOIN(PP_M_, TWO)))
 #define PP_M_KEPT (1 + PP_M_CALL(PP_M_FIRST, PP_M_JOIN(PP_M_, TWO)))
+#define PP_M_ENDS(x) )
+#define PP_M_PARAMETER(f) (3 + 4 PP_M_CALL(PP_M_DROPS, f(1)) * 3
 int pp_moved_before(int which)
 {
-    return which == 0 ? PP_M_ENDED : which == 1 ? PP_M_DIVIDED : PP_M_KEPT;
+    return which == 0 ? PP_M_ENDED : which == 1 ? PP_M_DIVIDED : which == 2 ? PP_M_KEPT : PP_M_PARAMETER(PP_M_ENDS);
 }
 
 // What a call, a word or a `##` leaves is called with the text behind it: the macros in there are replaced after the arguments are found.
