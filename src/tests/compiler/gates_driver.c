@@ -698,6 +698,43 @@ static void wf_dr_waiting_macros(WfFx* fx)
     }
 }
 
+// What a prototype returns can be a structure that nobody has read yet, whose pointers to functions make signatures of their own. In a small file they
+// can take the last row of the signatures' table, which the prototype's own had been promised: it landed behind the table.
+static void wf_dr_signature_rows(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "sig/first.c", "struct E { char e; }; struct Q { int q; };\n"
+                          "typedef struct { char (*m0)(double); } T1;\n"
+                          "long f2(short, T1, T1*, double, T1, struct Q*, short);\n"
+                          "struct S3 { int (*m1)(char, double); float m2; double m3; };\n"
+                          "struct S3 f8(T1, T1, unsigned, char, int, int*, struct Q*);\n"
+                          "int use0(struct E e, struct Q* q, T1* v, struct S3* s) { f2(1, *v, 0, 1, *v, q, 6); f8(*v, *v, 7, 0, 5, 0, q); return 0; }\n"
+                          "int use1(struct E e, struct Q q, struct S3 s) { return 1; }\n"
+                          "int use2(struct E e, struct S3 s) { return 2; }\n"
+                          "int use3(struct E e, struct Q q, struct S3 s) { return 3; }\n" },
+        { "sig/second.c", "struct E { char e; }; struct Q { int q; };\n"
+                          "typedef struct { void (*m0)(short); } T1;\n"
+                          "int (*p3)(T1, T1);\n"
+                          "typedef struct { char t; } T4;\n"
+                          "T1 f6(T1, double, _Bool, float, T1, T1, T4, unsigned);\n"
+                          "struct S7 { struct Q (*m0)(T1); };\n"
+                          "int d8(struct S7 a, T4 b) { return 8; }\n"
+                          "struct S9 { char s; };\n"
+                          "int d14(struct S9* a) { return 14; }\n"
+                          "void (*p15)(int);\n"
+                          "int use0(struct E e, struct Q* q, T1* v, T4* w, struct S7 s, struct S9 t) { f6(*v, 7, 1, 4, *v, *v, *w, 4); return 0; }\n"
+                          "int use1(struct E e, struct Q* q) { return 1; }\n" },
+    };
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    for (uint32_t i = 0u; i < 3u * BUSTER_WF_FX_COUNT(files); i += 1u)
+    {
+        wf_dr_need(fx, "a structure's signatures behind a prototype's", drivers[i % 3u], "", "-c -w %s -o sig.o", files[i / 3u].path);
+    }
+}
+
 // A long table is read tile by tile, and the numbers of its tokens start again in each. A row without braces that is as long as a tile starts at the
 // same number as the one before it. That isn't the same value, for which a second row would be refused.
 static void wf_dr_long_rows(WfFx* fx)
@@ -1215,6 +1252,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_own_source_batches(fx);
         wf_dr_waiting_macros(fx);
         wf_dr_long_rows(fx);
+        wf_dr_signature_rows(fx);
         wf_dr_own_source_later(fx);
         wf_dr_own_source_looks(fx);
         wf_dr_own_source_missed(fx);
