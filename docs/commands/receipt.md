@@ -1,8 +1,7 @@
 # receipt
 
 Whether everything that a change which only moves code has to show was shown, for one base and one tree, and with a good
-result. [The design](../structure.md#the-move) says what that is. It holds for each change of `restructure.map`, so for Mod
-2, 4, 5 and 8.
+result. [The design](../structure.md#the-move) says what that is. Mod 2, 4, 5 and 8 need it.
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md). [Command index](README.md).
 
@@ -30,6 +29,21 @@ Measured-Receipt: COMMIT-OF-BUSTER-PERFORMANCE docs/measurements/RECORD
 **The merge queue checks all of it.** Its job `changes` refuses another base or tree, and a receipt that isn't on `main` of
 `buster-performance` or that `check` refuses. The job that qualifies the candidate then holds its steps to the inventory
 ([below](#the-queues-part)). If `main` moves first, both parents are made anew and everything is shown again.
+
+## When it's needed
+
+`receipt need COMMIT` says whether the working tree needs one against the commit that it starts from, and why. Both jobs of
+the queue ask the same function (`src/buster/tools/ci/moves.h`):
+
+| The change | A receipt |
+| --- | --- |
+| `restructure.map` | Needed |
+| A list of names, `restructure*.names`, comes into force: it is new without the line `staged`, or loses that line | Needed, even if nothing else changes |
+| A list in force changes, or goes, also out of force | Needed, but for the next two rows |
+| Only its comments and empty lines | Not needed |
+| It only says where more names go, and no source of the base has a word that fits one | Not needed. `restructure check` asks for such a line whenever a file that a move has divided gets a new kind of definition |
+| A list that isn't in force: new, changed or deleted | Not needed |
+| A list can't be read, in the base or in the candidate | Needed |
 
 ## What has to be there
 
@@ -111,7 +125,7 @@ and compares it with [the inventory](ci.md#the-inventory). Each entry has one ca
 - **An entry without a category is refused.** A new way to run a check needs a line in the table `ways`, unless its workflow
   is one that the queue never starts.
 - **`ci/qualification`, `ci/coverage` and `ci/receipt`** are the job that asks. Its success can't be asked for while it runs.
-- **Every candidate gets the list.** Only one that changes `restructure.map` is refused by it.
+- **Every candidate gets the list.** Only one that [needs a receipt](#when-its-needed) is refused by it.
 
 ## Tests
 

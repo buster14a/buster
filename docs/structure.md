@@ -405,9 +405,9 @@ doesn't count.
   `Measured-Receipt`. The queue refuses a candidate that starts from another commit or has another tree, also if only the
   base differs, one whose receipt isn't good, and one whose run has skipped a check. If another pull request got in
   first, this one drops out and repeats.
-- **What needs these lines** is each change of `restructure.map`, the map that the tool works from, and from Mod 4 on
-  each change of `restructure.names`, its list of definitions. So it is every one of Mod 2, 4, 5 and 8, also a step that
-  only renames. Mod 3 touches few files and needs none.
+- **What needs these lines** is a pull request that moves code: one that changes `restructure.map`, the map that the tool
+  works from, or from Mod 4 on one that brings one of its [lists of definitions](commands/receipt.md#when-its-needed) into
+  force. So it is every one of Mod 2, 4, 5 and 8, also a step that only renames. Mod 3 touches few files and needs none.
 - **It happens in a quiet hour.** On December 24 no pull request merged between 01:00 and 05:00 UTC.
 
 ### A full comparison on the 9700X

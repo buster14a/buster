@@ -100,7 +100,7 @@ struct QpShape
 
 static const QpShape qp_facts[QP_FACTS] = {
     [QP_OBSERVED] = { "observed", { "1", "time", BUSTER_QP_REPOSITORY, "@sha", "complete|partial" } }, // main
-    [QP_PR] = { "pr", { "number", "@sha", "@sha", "text", "open|draft|closed", "map|-", "text", "count" } }, // head, merge base, target, state, whether it changes restructure.map, author, how often it left the queue
+    [QP_PR] = { "pr", { "number", "@sha", "@sha", "text", "open|draft|closed", "map|-", "text", "count" } }, // head, merge base, target, state, whether it needs a receipt (moves.h), author, how often it left the queue
     [QP_CHECK] = { "check", { "number", "@sha", BUSTER_QP_CONTEXTS, "text", "number", BUSTER_QP_CONCLUSIONS, "time", "@run", "number", "@sha", "@sha" } }, // workflow, app, conclusion, end, run, check, and both parents of the merge that it tested
     [QP_REVIEW] = { "review", { "number", "@sha", "CLEAR|BLOCKED|INCOMPLETE", "time", "text", "text" } }, // reviewer, comment
     [QP_RESOLVED] = { "resolved", { "number", "text", "text", "time", "text" } }, // the BLOCKED comment, who has seen it resolved, when, where
@@ -1114,7 +1114,7 @@ static void qp_profile(const QpPlan* plan, QpPull* pull, const QpLine* measure)
 // The comparisons on the 9700X: one for each program whose code this head changes, and one of the build times if it changes the build or the files'
 // structure. The second doesn't follow from the first: a change of the structure can leave all programs as they are and make every build slower. One that
 // changes buster-opt can also change how fast the programs are that it compiles, so that is always asked.
-// That it changes none of them has to be said, too, and a change of restructure.map is one of the structure whatever is said.
+// That it changes none of them has to be said, too, and one that needs a receipt is one of the structure whatever is said.
 static void qp_measurements(const QpPlan* plan, QpPull* pull)
 {
     uint32_t at = 0u;
@@ -1162,7 +1162,7 @@ static void qp_measurements(const QpPlan* plan, QpPull* pull)
         }
         if (pull->map && !builds)
         {
-            qp_because(pull, QP_REFUSED, "9700x", qp_text("builds: it changes restructure.map, so its build times have to be compared"));
+            qp_because(pull, QP_REFUSED, "9700x", qp_text("builds: it moves code, so its build times have to be compared"));
         }
         if (!programs)
         {
@@ -1198,7 +1198,7 @@ static void qp_merges(const QpPlan* plan, QpPull* pull)
     const QpLine* const measured = qp_first(plan, QP_MEASURED, pull->number, pull->head);
     if (pull->map && measured == NULL)
     {
-        qp_because(pull, QP_REFUSED, "measured-base", qp_text("changes restructure.map, and its Measured-Base and Measured-Tree aren't shown"));
+        qp_because(pull, QP_REFUSED, "measured-base", qp_text("moves code, and its Measured-Base and Measured-Tree aren't shown"));
     }
     else if (measured != NULL && !qp_is(measured->fields[3], plan->main))
     {

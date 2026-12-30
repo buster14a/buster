@@ -339,7 +339,7 @@ All of it for the exact head, and the plan names it in the `evidence` line of ea
 | The last independent verdict is **REVIEW CLEAR**, and no BLOCKED is open, on this head or an older one. Only its own reviewer's later CLEAR ends one, or somebody else than the author who has seen the finding resolved | `review` |
 | For each timed program that this head changes, and for the build times if it changes the build or the files' structure: [one whole comparison](#profiles) on the 9700X in which every row is within its limit. Or it changes none of them, and that is said | `9700x` |
 | It merges into `main` as `main` is now | `main` |
-| If it changes `restructure.map`: [its measured base and tree](../ci.md#the-merge-queue) are `main` now and the merge's tree | `measured-base` |
+| If it needs [a receipt](receipt.md#when-its-needed): [its measured base and tree](../ci.md#the-merge-queue) are `main` now and the merge's tree | `measured-base` |
 | If candidates of this head have failed: for each one, somebody has shown since what that very run failed over, and that it wasn't this pull request. The facts have as many exits as GitHub counts | `candidate` |
 
 <a id="profiles"></a>**A comparison counts whole or not at all.** It is one run of `wf_bench --sweep`, `--linker` or `--build-times`, or for `runtime` one set of
@@ -368,7 +368,7 @@ shows it.
 **Build times are a class of their own.** They're needed for a change of `build.sh`, CMake or the flags, of where files and definitions are, or of which
 headers the units share. Such a change can leave every program as it is and still make each build slower, so equal code says nothing
 about them, and neither do the lines `Measured-Base` and `Measured-Tree`. Each statement of what a head changes says it for the builds too. For a change
-of `restructure.map` they're always needed. All twelve results have to be within 1% by the upper end of their interval. Only the
+that needs [a receipt](receipt.md#when-its-needed) they're always needed. All twelve results have to be within 1% by the upper end of their interval. Only the
 wall time of the two clean builds may be `open`, once the comparison is finished. A comparison counts for the head that it built and for no other.
 
 **The 1% gate is the timing tools' own:** 1% for each corpus and row, and 2% for the linker's 18 noisy rows, which together have 1%. Without that mean a
@@ -407,7 +407,7 @@ come, a queue with a gap, one that lists what has left it since, and a wrong cou
 | Line | Fields | Read from |
 | --- | --- | --- |
 | `observed` | `1`, when the reading began, `buster14a/buster`, `main`'s commit, `complete` or `partial` | *complete* only if every request succeeded, to its last page |
-| `pr` | number, head, merge base with `main`, target, `open`, `draft` or `closed`, `map` if it changes `restructure.map` or else `-`, its author's session, how often it left the queue | `pulls/N`, `pulls/N/files`, `git merge-base`, and the count of all `removed_from_merge_queue` in `issues/N/timeline` |
+| `pr` | number, head, merge base with `main`, target, `open`, `draft` or `closed`, `map` if it needs [a receipt](receipt.md#when-its-needed) or else `-`, its author's session, how often it left the queue | `pulls/N`, `pulls/N/files`, `git merge-base`, and the count of all `removed_from_merge_queue` in `issues/N/timeline` |
 | `check` | number, head, check, its workflow's path, its app's number (`15368` is GitHub Actions), conclusion or `pending`, its end or else its start, `RUN.ATTEMPT`, the check's own number, and the two parents of the merge that it tested: `main`'s commit and the head | `commits/HEAD/check-runs?filter=all`, `actions/jobs/CHECK` for run and attempt, `actions/runs/RUN` for the path. The parents are in the log of a job that checks out: `HEAD is now at ... Merge HEAD into MAIN`. The run's own `pull_requests` has today's |
 | `review` | number, the commit that the verdict names, verdict, time, reviewer, comment | the comments, on all heads. Who reviewed is in the footer, since all agents post as the owner's account |
 | `resolved` | number, the comment with BLOCKED, who has seen it resolved, time, where | a reviewer's or the manager's own look at the finding. The author's word is none |

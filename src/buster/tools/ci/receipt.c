@@ -5,7 +5,8 @@
 // one base and one tree, and with a good result (docs/commands/receipt.md):
 //
 //   receipt check DIR --base-commit COMMIT --base-tree TREE --tree TREE [--root DIR]
-//   receipt queue STEPS.tsv [--files LIST] [--root DIR]
+//   receipt queue STEPS.tsv [--files LIST --base-commit COMMIT] [--root DIR]
+//   receipt need COMMIT [--root DIR]
 //   receipt run REPORT KIND ITEM COMMAND...
 //   receipt make DIR BASE RENAMED PATCH HEAD
 //   receipt --self-test
@@ -22,11 +23,14 @@
 // Each entry of the inventory has one category (Category): shown in the queue by its steps, shown before by a report, or run only
 // under a condition, which `ways` names. An entry without one is refused. `queue` holds the steps of a candidate's run to that:
 // a job that succeeded says nothing of a step that it skipped. STEPS.tsv has a line `step`, job, its conclusion, step and its
-// conclusion for each step, tab-separated. LIST has the candidate's changed files: without the map among them it only informs.
+// conclusion for each step, tab-separated. LIST has the candidate's changed files, and COMMIT is what it starts from: if it moves
+// nothing, by its map and its lists of names (moves.h), `queue` only informs.
 //
 // What it can't show is that the reports are genuine. Whoever reviews the pull request looks at that.
 //
-// Exit status: 0 good, 1 refused with a line for each reason, 2 a wrong use or an input that can't be read.
+// `need` says whether the tree in DIR needs a receipt against the commit that it starts from (moves.h).
+//
+// Exit status: 0 good, or none needed, 1 needed, or refused with a line for each reason, 2 a wrong use or an input that can't be read.
 //
 // Layout: Lines and Problems; Evidence, which reads the reports; the list of what has to be there; the receipt's own file and
 // `check`; the inventory's categories and `queue`; `run` and `make`; the self-test; main. It is CI tooling outside the compile
@@ -35,9 +39,9 @@
 #define _GNU_SOURCE
 #include "../dev/corpora.h"
 #include "../dev/hot_functions.h"
+#include "moves.h"
 
 #define BUSTER_RECEIPT_WORDS 12u
-#define BUSTER_RECEIPT_MAP "restructure.map"
 
 typedef struct Problems Problems;
 struct Problems
@@ -1862,6 +1866,14 @@ static bool test_own_inventory(void)
     return good || access(inventory_path("."), F_OK) != 0;
 }
 
+// Whether a candidate's run has to show everything: it does if the candidate moves code, or if nobody says what it changes. NEED gets why.
+static bool queue_asked(const char* files, const char* base, const char* root, const char** need)
+{
+    const char* const list = files != NULL ? moves_file(files) : NULL;
+    *need = files == NULL ? "nobody has said what it changes" : list == NULL ? text_of("%s can't be read", files) : moves_need(root, base, list);
+    return *need != NULL;
+}
+
 static int self_test(void)
 {
     const bool known = test_own_inventory();
@@ -1976,6 +1988,20 @@ static int self_test(void)
         ok = setenv("PATH", path, 1) == 0 && ok;
         judged += 1u;
     }
+    // Which candidates the queue holds to that. The same cases as for `changes`.
+    const char* const repository = ok ? moves_test_repository() : NULL;
+    ok = ok && repository != NULL;
+    for (uint32_t i = 0u; i < BUSTER_MOVES_CASES && ok; i += 1u)
+    {
+        const char* const files = moves_test_files(repository, &moves_cases[i]);
+        const char* const list = text_of("%s/files", work);
+        const char* need = "its files can't be made";
+        ok = files != NULL && test_write(list, files) && queue_asked(list, "base", repository, &need) == (moves_cases[i].need != NULL) && moves_test_answer(&moves_cases[i], need);
+        judged += 1u;
+    }
+    const char* need = NULL;
+    ok = ok && queue_asked(NULL, NULL, repository, &need) && queue_asked(text_of("%s/none", work), "base", repository, &need) && need != NULL;
+    ok = repository != NULL && system(text_of("rm -rf '%s'", repository)) == 0 && ok;
     // A base that isn't in the repository.
     static const Fault nowhere = { "a base that isn't there", "", "the base's inventory can't be read", false };
     if (ok)
@@ -1998,7 +2024,7 @@ static int self_test(void)
     (void)dup2(errors, 2);
     ok = ok && chdir("/") == 0;
     ok = system(text_of("rm -rf '%s'", work)) == 0 && ok && known;
-    printf("receipt --self-test: %s (%u records and runs of a queue, all but seven with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
+    printf("receipt --self-test: %s (%u records and runs of a queue, all but a few with a fault that is refused in its own words)\n", ok ? "PASS" : "FAIL", judged);
     return ok ? 0 : 1;
 }
 
@@ -2010,7 +2036,8 @@ int main(int argc, char** argv)
     const char* words[2] = { NULL, NULL };
     uint32_t count = 0u;
     const char* const command = argc > 1 ? argv[1] : "";
-    const bool reads = strcmp(command, "check") == 0 || strcmp(command, "queue") == 0;
+    const bool needs = strcmp(command, "need") == 0;
+    const bool reads = strcmp(command, "check") == 0 || strcmp(command, "queue") == 0 || needs;
     bool known = true;
     for (int i = 2; i < argc && reads; i += 1)
     {
@@ -2041,23 +2068,22 @@ int main(int argc, char** argv)
         receipt_check(&problems, words[0], &wants);
         result = problems.count == 0u ? 0 : 1;
     }
-    else if (strcmp(command, "queue") == 0 && known && count == 1u)
+    else if (strcmp(command, "queue") == 0 && known && count == 1u && (files == NULL) == (wants.base_commit == NULL) && wants.base_tree == NULL && wants.tree == NULL)
     {
         Problems problems = { 0 };
-        Lines changed = { 0 };
-        bool measured = files == NULL;
-        if (files != NULL && !lines_read(files, &changed))
-        {
-            problem(&problems, "%s can't be read", files);
-            measured = true;
-        }
-        for (uint32_t i = 0u; i < changed.count; i += 1u)
-        {
-            measured = measured || strcmp(wf_corpora_name(changed.items[i]), BUSTER_RECEIPT_MAP) == 0;
-        }
+        const char* need = NULL;
+        const bool measured = queue_asked(files, wants.base_commit, wants.root, &need);
         queue_check(&problems, words[0], wants.root);
-        printf("receipt: %s\n", problems.count == 0u ? "the queue's part is shown" : measured ? "REFUSED" : "not shown, which this candidate doesn't need: it leaves the restructuring's map alone");
+        printf("receipt: %s%s\n", problems.count == 0u ? "the queue's part is shown" : measured ? "REFUSED, and this candidate needs it: " : "not shown, which this candidate doesn't need: it moves nothing",
+               problems.count != 0u && measured ? need : "");
         result = problems.count != 0u && measured ? 1 : 0;
+    }
+    else if (needs && known && count == 1u && files == NULL && wants.base_commit == NULL && wants.base_tree == NULL && wants.tree == NULL)
+    {
+        const char* const paths = moves_git(wants.root, 0, text_of("diff --no-renames --name-only '%s'", words[0]));
+        const char* const need = paths != NULL ? moves_need(wants.root, words[0], paths) : text_of("git can't compare it with %s", words[0]);
+        printf("receipt: %s%s\n", need != NULL ? "needed, because " : "not needed: it moves nothing", need != NULL ? need : "");
+        result = need != NULL ? 1 : 0;
     }
     else if (strcmp(command, "run") == 0 && argc >= 6)
     {
@@ -2073,8 +2099,8 @@ int main(int argc, char** argv)
     }
     else
     {
-        fputs("usage: receipt check DIR --base-commit COMMIT --base-tree TREE --tree TREE [--root DIR] | queue STEPS.tsv [--files LIST] [--root DIR]\n"
-              "       | run REPORT KIND ITEM COMMAND... | make DIR BASE RENAMED PATCH HEAD | --self-test\n",
+        fputs("usage: receipt check DIR --base-commit COMMIT --base-tree TREE --tree TREE [--root DIR] | queue STEPS.tsv [--files LIST --base-commit COMMIT] [--root DIR]\n"
+              "       | need COMMIT [--root DIR] | run REPORT KIND ITEM COMMAND... | make DIR BASE RENAMED PATCH HEAD | --self-test\n",
               stderr);
     }
     return result;
