@@ -100,7 +100,7 @@ struct QpShape
 
 static const QpShape qp_facts[QP_FACTS] = {
     [QP_OBSERVED] = { "observed", { "1", "time", BUSTER_QP_REPOSITORY, "@sha", "complete|partial" } }, // main
-    [QP_PR] = { "pr", { "number", "@sha", "@sha", "text", "open|draft|closed", "map|-", "text", "count" } }, // head, merge base, target, state, whether it needs a receipt (moves.h), author, how often it left the queue
+    [QP_PR] = { "pr", { "number", "@sha", "@sha", "text", "open|draft|closed", "map|-|unknown", "text", "count" } }, // head, merge base, target, state, whether merging it into main needs a receipt (moves.h) or nobody can say as it has a conflict, author, how often it left the queue
     [QP_CHECK] = { "check", { "number", "@sha", BUSTER_QP_CONTEXTS, "text", "number", BUSTER_QP_CONCLUSIONS, "time", "@run", "number", "@sha", "@sha" } }, // workflow, app, conclusion, end, run, check, and both parents of the merge that it tested
     [QP_REVIEW] = { "review", { "number", "@sha", "CLEAR|BLOCKED|INCOMPLETE", "time", "text", "text" } }, // reviewer, comment
     [QP_RESOLVED] = { "resolved", { "number", "text", "text", "time", "text" } }, // the BLOCKED comment, who has seen it resolved, when, where
@@ -214,6 +214,7 @@ struct QpPull
     unsigned long id;
     uint32_t exits;
     bool map;
+    bool unknown; // whether it needs a receipt
     bool queued;
     bool admitted;
     QpReason* reasons;
@@ -1200,6 +1201,10 @@ static void qp_merges(const QpPlan* plan, QpPull* pull)
     {
         qp_shown(pull, 0, qp_text("merge=%.10s", plan->main));
     }
+    if (pull->unknown && clean)
+    {
+        qp_because(pull, QP_REFUSED, "measured-base", qp_text("merges into main, and nobody has said whether it moves code"));
+    }
     const QpLine* const measured = qp_first(plan, QP_MEASURED, pull->number, pull->head);
     if (pull->map && measured == NULL)
     {
@@ -1593,6 +1598,7 @@ static void qp_gather(QpPlan* plan)
                 .id = strtoul(f[1], NULL, 10),
                 .exits = (uint32_t)strtoul(f[8], NULL, 10),
                 .map = qp_is(f[6], "map"),
+                .unknown = qp_is(f[6], "unknown"),
             };
             plan->pulls = qp_grow(plan->pulls, plan->pull_count, sizeof(QpPull));
             plan->pulls[plan->pull_count] = pull;

@@ -35,7 +35,9 @@ Measured-Receipt: COMMIT-OF-BUSTER-PERFORMANCE docs/measurements/RECORD
 ## When it's needed
 
 `receipt need COMMIT` says whether the working tree needs one against the commit that it starts from, and why. Both jobs of
-the queue ask the same function (`src/buster/tools/ci/moves.h`), and so does [`queue-facts`](ci.md#collecting-the-facts):
+the queue ask the same function (`src/buster/tools/ci/moves.h`), and so does [`queue-facts`](ci.md#collecting-the-facts).
+All of them ask about `main` as it is and what merging your branch into it gives, since `main` can have other names by now
+than the commit that your branch started from:
 
 | The change | A receipt |
 | --- | --- |

@@ -445,7 +445,7 @@ struct QfPull
     char* added; // when it was last added to the queue
     bool inside; // no exit since then
     bool draft;
-    const char* moves; // why it needs a receipt (moves.h), or NULL
+    const char* moves; // why it needs a receipt (moves.h), or NULL. Known only if it merges (`clean`)
     bool clean;
     bool cleared;
     bool queued;
@@ -564,7 +564,6 @@ static void qf_read_heads(QfWorld* world)
         QF_WRITERS,
         QF_TRAILERS,
         QF_OWN,
-        QF_MOVES,
         QF_ASKED,
     };
     QfCommand* const asks = qp_grow(NULL, count * QF_ASKED, sizeof(*asks));
@@ -578,7 +577,6 @@ static void qf_read_heads(QfWorld* world)
         ask[QF_WRITERS] = BUSTER_QF_GIT("log", "--no-merges", "--format=%(trailers:key=Claude-Session,valueonly)", range);
         ask[QF_TRAILERS] = BUSTER_QF_GIT("log", "-1", "--format=%(trailers:only)", ref);
         ask[QF_OWN] = BUSTER_QF_GIT("rev-list", range);
-        ask[QF_MOVES] = BUSTER_QF_GIT("diff", "--no-renames", "--name-only", qp_text("%s...%s", main, ref), "--", BUSTER_QF_MOVES);
     }
     qf_run(asks, count * QF_ASKED, qf_cores());
     uint32_t kept = 0u;
@@ -603,7 +601,6 @@ static void qf_read_heads(QfWorld* world)
             qf_name(&pull->authors, writers.items[k]);
         }
         pull->author = pull->authors.count != 0u ? pull->authors.items[0] : qp_text("unnamed-author-of-%s", pull->number);
-        pull->moves = !apart && ask[QF_MOVES].length != 0u ? moves_need(qc_store, pull->base, pull->head, ask[QF_MOVES].output) : NULL;
         // Whoever has the head of another one stands on it.
         for (uint32_t k = 0; !apart && k < count; k += 1)
         {
@@ -1382,6 +1379,19 @@ static void qf_measure(QfWorld* world, const char* number, const char* head, con
     }
 }
 
+// Why a candidate with TREE needs a receipt, or NULL. The queue asks about main and what merging gives, and so does this: main can have other names by now than the
+// commit that a branch started from.
+static const char* qf_moves(const char* main, const char* tree)
+{
+    char* moved = NULL;
+    char* ask[] = { "git", "--git-dir", qc_store, "diff-tree", "-r", "--no-renames", "--name-only", (char*)main, (char*)tree, "--", BUSTER_QF_MOVES, NULL };
+    if (qc_run(ask, &moved, NULL, true, true) != 0)
+    {
+        qf_fatal("Git doesn't say what a candidate moves");
+    }
+    return moved[0] != 0 ? moves_need(qc_store, main, tree, moved) : NULL;
+}
+
 // The facts of a change: what it touches, and for each of that the profile that the guide's table names for it. Where the table needs a judgement, as
 // for a large change, there is none, and the planner refuses until the manager's file has one. Each line gives way to the manager's own.
 static void qf_changed(QfWorld* world, const char* number, const char* head, const QfChange* change, const char* moves)
@@ -1460,6 +1470,7 @@ static void qf_changes(QfWorld* world)
 
 // --- How the heads merge ---
 
+// Each with main, and whether what comes out needs a receipt. For one with a conflict nobody can say that yet.
 static void qf_merges(QfWorld* world)
 {
     const uint32_t count = world->pull_count;
@@ -1478,9 +1489,15 @@ static void qf_merges(QfWorld* world)
         }
         pull->clean = asks[i].status == 0;
         qc_format(pull->tree, sizeof(pull->tree), "%.40s", asks[i].output);
+        pull->moves = pull->clean ? qf_moves(world->listing.main, pull->tree) : NULL;
         qf_fact(world, "merge\t%s\t%s\t%s\t%s", pull->number, pull->head, world->listing.main, pull->clean ? "clean" : "conflict");
     }
-    // Those that may go in, with each other and with the entries. The others wait for something else anyway.
+}
+
+// Those that may go in, with each other and with the entries. The others wait for something else anyway.
+static void qf_pairs(QfWorld* world)
+{
+    const uint32_t count = world->pull_count;
     QfPull** const near = qp_grow(NULL, count, sizeof(*near));
     uint32_t near_count = 0u;
     for (uint32_t i = 0; i < count; i += 1)
@@ -2381,15 +2398,16 @@ static bool qf_read(QfWorld* world, const QpPlan* record, char* const* when)
         qf_reviews(world);
         qf_exits(world);
         qf_queue(world);
-        qf_changes(world);
         qf_merges(world);
+        qf_changes(world);
+        qf_pairs(world);
         qf_measured(world);
         qf_landed(world, record);
         for (uint32_t i = 0; i < world->pull_count; i += 1)
         {
             const QfPull* const pull = &world->pulls[i];
             qf_links(&records, pull->body);
-            qf_fact(world, "pr\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%u", pull->number, pull->head, pull->base, pull->target, pull->draft ? "draft" : "open", pull->moves != NULL ? "map" : "-", pull->author, pull->exits);
+            qf_fact(world, "pr\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%u", pull->number, pull->head, pull->base, pull->target, pull->draft ? "draft" : "open", !pull->clean ? "unknown" : pull->moves != NULL ? "map" : "-", pull->author, pull->exits);
         }
         qf_records(world, records);
         QcSnapshot after;
@@ -2505,13 +2523,17 @@ static QpStatus qf_show_changed(const char* base, const char* head)
         qf_fatal("%s", change.unclear);
     }
     QfWorld world = { .lines = qp_text("%s", ""), .notes = qp_text("%s", "") };
-    char* moved = NULL;
-    char* ask_moved[] = { "git", "--git-dir", qc_store, "diff", "--no-renames", "--name-only", common, commits[1], "--", BUSTER_QF_MOVES, NULL };
-    if (qc_run(ask_moved, &moved, NULL, true, true) != 0)
+    QfCommand merge = BUSTER_QF_GIT("merge-tree", "--write-tree", "--name-only", "--no-messages", commits[0], commits[1]);
+    qf_run(&merge, 1u, 1u);
+    if (merge.status > 1 || strspn(merge.output, "0123456789abcdef") != 40u)
     {
-        qf_fatal("Git doesn't say what the change moves");
+        qf_fatal("Git doesn't say whether the two merge");
     }
-    qf_changed(&world, "0", commits[1], &change, moved[0] != 0 ? moves_need(qc_store, common, commits[1], moved) : NULL);
+    if (merge.status == 1)
+    {
+        fputs("queue-facts: the two have a conflict, so nobody can say yet whether this needs a receipt\n", stderr);
+    }
+    qf_changed(&world, "0", commits[1], &change, merge.status == 0 ? qf_moves(commits[0], qp_text("%.40s", merge.output)) : NULL);
     char* rest = world.lines;
     while (rest != NULL && rest[0] != 0)
     {

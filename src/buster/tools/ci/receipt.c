@@ -2032,7 +2032,7 @@ static int self_test(void)
     }
     // Which candidates the queue holds to that. The same cases as for `changes`.
     const char* const repository = ok ? moves_test_repository() : NULL;
-    ok = ok && repository != NULL;
+    ok = ok && repository != NULL && moves_test_staged();
     for (uint32_t i = 0u; i < BUSTER_MOVES_CASES && ok; i += 1u)
     {
         const char* const files = moves_test_files(repository, &moves_cases[i]);

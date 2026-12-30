@@ -37,6 +37,18 @@ static char* qt_join(const char* a, const char* b)
     return qp_text("%s%s", a, b);
 }
 
+// TEXT with the first OLD as NEW. It has to be there.
+static char* qt_instead(const char* text, const char* old, const char* new)
+{
+    const char* const at = strstr(text, old);
+    if (at == NULL)
+    {
+        printf("queue-plan --self-test: nothing to replace: %s\n", old);
+        qt_failures += 1u;
+    }
+    return at != NULL ? qp_text("%.*s%s%s", (int)(at - text), text, new, at + strlen(old)) : qp_text("%s", text);
+}
+
 static char* qt_observed(void)
 {
     return qp_text("observed\t1\t%s\t" BUSTER_QP_REPOSITORY "\t%s\tcomplete\n", qt_ago(1), qt_commit(0, 1));
@@ -686,6 +698,9 @@ static void qt_stacks(void)
     memcpy(strstr(slow, "arena-cpu\twithin\t1.0040") + strlen("arena-cpu\twithin\t"), "1.0140", 6u);
     qt_case("a measured base and a slower build", qt_join(start, slow), none, "refused 10 9700x");
     qt_case("no measured base", qt_join(start, moved), none, "refused 10 measured-base");
+    // Whether it moves code is a question about main and what merging gives. One with a conflict has no answer yet, and that alone is what it's refused for.
+    qt_case("no word about whether it moves code", qt_join(start, qt_instead(shown, "\topen\tmap\t", "\topen\tunknown\t")), none, "refused 10 measured-base");
+    qt_case("none, and a conflict", qt_join(start, qt_instead(qt_instead(moved, "\topen\tmap\t", "\topen\tunknown\t"), "\tclean\n", "\tconflict\n")), none, "refused 10 main");
     qt_case("a measured base, alone", qt_join(start, shown), none, "admit 10 ordinary");
     qt_case("another base", qp_text("%s%smeasured\t10\t%s\t%s\t%s\t%s\n", start, moved, qt_commit(10, 1), qt_commit(0, 2), qt_commit(9, 9), qt_commit(9, 9)), none, "refused 10 measured-base");
     qt_case("another tree", qp_text("%s%smeasured\t10\t%s\t%s\t%s\t%s\n", start, moved, qt_commit(10, 1), qt_commit(0, 1), qt_commit(9, 9), qt_commit(9, 8)), none, "refused 10 measured-base");

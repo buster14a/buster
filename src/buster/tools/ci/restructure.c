@@ -4904,6 +4904,40 @@ static bool test_says(int status, int wanted, const Text* said, const char* says
     return test_expect(good, formatted("%s: status %d for %d, and it says\n%s", what, status, wanted, said->bytes));
 }
 
+// Whether a list is out of force, which the rule for receipts reads by itself (moves.h), because this file has to stand alone on a branch. In the repository the two
+// are held against each other here. A list that is refused isn't out of force.
+#if defined(__has_include)
+#if __has_include("moves.h")
+#define BUSTER_RESTRUCTURE_MOVES 1
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "moves.h"
+#pragma GCC diagnostic pop
+#endif
+#endif
+
+static bool self_test_staged(void)
+{
+    bool ok = true;
+#if defined(BUSTER_RESTRUCTURE_MOVES)
+    for (uint32_t i = 0u; i < BUSTER_MOVES_STAGED_CASES; i += 1u)
+    {
+        fflush(stdout);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            const int nothing = open("/dev/null", O_WRONLY);
+            _exit(dup2(nothing, STDOUT_FILENO) >= 0 && dup2(nothing, STDERR_FILENO) >= 0 && names_read(slice_of(moves_staged_cases[i].list), "the test's list").staged ? 10 : 11);
+        }
+        int status = 0;
+        const bool ended = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+        ok = test_expect(ended && (WEXITSTATUS(status) == 10) == moves_staged_cases[i].staged, moves_staged_cases[i].list) && ok;
+    }
+    ok = test_expect(moves_test_staged(), "moves.h reads `staged` in another way") && ok;
+#endif
+    return ok;
+}
+
 // The definitions: a small file with one of each case is taken apart, and branches come over that.
 static bool self_test_names(const char* root)
 {
@@ -5604,6 +5638,7 @@ static bool self_test(void)
     ok = test_expect(!check(root, &map), "check passes on a file without a place") && ok;
     char* const second = formatted("%s/names", root);
     make_directories(formatted("%s/", second));
+    ok = self_test_staged() && ok;
     ok = self_test_names(second) && ok;
     char* const third = formatted("%s/lists", root);
     make_directories(formatted("%s/", third));

@@ -3656,6 +3656,7 @@ static void changes_test_measured(ChangesTest* test)
     // Which candidates need a receipt. Without its lines each of these is refused, and with them it passes.
     const char* const repository = moves_test_repository();
     changes_expect(test, repository != NULL, "a repository for the cases of moves.h", (Text){ 0 });
+    changes_expect(test, moves_test_staged(), "where a list's line `staged` counts", (Text){ 0 });
     for (uint32_t i = 0; i < BUSTER_MOVES_CASES && repository != NULL; i += 1)
     {
         const char* const files = moves_test_files(repository, &moves_cases[i]);

@@ -15,7 +15,8 @@
 // Places for new names ask for none because `restructure check` wants such a line whenever a file that a move has divided gets a definition that the list
 // doesn't know. It moves nothing.
 //
-// The base is a commit, and the candidate a working tree of the same repository or a commit too. CI tooling outside the compile path.
+// The base is a commit, and the candidate a working tree of the same repository, a commit or a tree. The queue asks about main and what merging gives, so
+// that is the pair for everybody: the commit that a branch started from can have other names than main has by now. CI tooling outside the compile path.
 #pragma once
 
 #include <ctype.h>
@@ -137,10 +138,12 @@ static bool moves_has(const MovesTexts* texts, const char* wanted)
 }
 
 // What a list says, a text for each thing: the pattern of a line that says where names go, with its file and the old file that it is about, and every other line
-// as it is. Comments and empty lines say nothing. `staged` gets whether the list is out of force.
+// as it is. Comments and empty lines say nothing. `staged` gets whether the list is out of force: a line with that word alone says so, anywhere in front of the first
+// `file`, as `restructure` reads it (moves_staged_cases, below).
 static MovesTexts moves_said(const char* list, bool* staged)
 {
     MovesTexts said = { 0 };
+    bool files = false;
     char* const copy = moves_text("%s", list);
     const char* about = "";
     *staged = false;
@@ -151,28 +154,29 @@ static MovesTexts moves_said(const char* list, bool* staged)
         {
             *end = 0;
         }
-        char* const start = line + strspn(line, " \t\r");
+        char* const start = line + strspn(line, " \t");
         char* const whole = moves_text("%s", start);
         char* rest = NULL;
-        const char* const word = line[0] == '|' ? "|" : strtok_r(start, " \t\r", &rest);
+        const char* const word = line[0] == '|' ? "|" : strtok_r(start, " \t", &rest);
         if (word == NULL || word[0] == '#')
         {
             // It says nothing.
         }
-        else if (strcmp(word, "staged") == 0 && said.count == 0u)
+        else if (strcmp(word, "staged") == 0 && !files && strtok_r(NULL, " \t", &rest) == NULL)
         {
             *staged = true;
         }
         else if (strcmp(word, "to") == 0 || strcmp(word, "in") == 0 || strcmp(word, "state") == 0)
         {
-            const char* const file = strtok_r(NULL, " \t\r", &rest);
-            for (const char* pattern = strtok_r(NULL, " \t\r", &rest); pattern != NULL; pattern = strtok_r(NULL, " \t\r", &rest))
+            const char* const file = strtok_r(NULL, " \t", &rest);
+            for (const char* pattern = strtok_r(NULL, " \t", &rest); pattern != NULL; pattern = strtok_r(NULL, " \t", &rest))
             {
                 moves_add(&said, moves_text("%s %s %s %s", pattern, word, file, about));
             }
         }
         else
         {
+            files = files || strcmp(word, "file") == 0;
             about = strcmp(word, "file") == 0 || strcmp(word, "new") == 0 ? whole : about;
             // The space in front keeps it apart from a pattern.
             moves_add(&said, moves_text(" %s", whole));
@@ -229,8 +233,8 @@ static char* moves_listed(const char* root, const char* commit)
     return moves_git(root, 0, moves_text("ls-tree --name-only '%s' " BUSTER_MOVES_DIRECTORY, commit));
 }
 
-// Why a candidate needs a receipt, or NULL if it needs none. ROOT is a repository, BASE the commit that the candidate starts from, and CANDIDATE a commit, or NULL
-// for the working tree in ROOT. FILES are the paths that it changes, a line each.
+// Why a candidate needs a receipt, or NULL if it needs none. ROOT is a repository, BASE the commit that the candidate starts from, and CANDIDATE a commit or a
+// tree, or NULL for the working tree in ROOT. FILES are the paths that it changes, a line each.
 static const char* moves_need(const char* root, const char* base, const char* candidate, const char* files)
 {
     const char* need = NULL;
@@ -317,7 +321,7 @@ typedef struct MovesCase MovesCase;
 struct MovesCase
 {
     const char* what;
-    const char* command; // what the candidate changes, in the test's repository
+    const char* command; // what the candidate changes, in the test's repository, and in `later '...'` what main changes after it has started
     const char* need;    // a part of the reason, or NULL if it needs no receipt
 };
 
@@ -348,6 +352,11 @@ static const MovesCase moves_cases[] = {
     { "a place for a new name in one, and the name", "sed -i 's/one_first/one_first NewKind/' " BUSTER_MOVES_FORCED " && echo 'typedef int NewKind;' >> src/buster/a.c", NULL },
     { "a place for new names by a pattern", "sed -i '/^file /a to src/buster/one.h new_*' " BUSTER_MOVES_FORCED, NULL },
     { "a place for a name that the base has", "sed -i 's/one_first/one_first other_name/' " BUSTER_MOVES_FORCED, "says something else: `other_name to src/buster/one.c" },
+    // Main has moved since the branch started. What counts is main as it is, and what merging gives.
+    { "a place for a new name that main gets meanwhile", "later 'echo \"int late_name;\" >> src/buster/a.c'; sed -i 's/one_first/one_first late_name/' " BUSTER_MOVES_FORCED, "says something else: `late_name to src/buster/one.c" },
+    { "a place for a name that main loses meanwhile", "later 'sed -i \"s/, other_name//\" src/buster/a.c'; sed -i 's/one_first/one_first other_name/' " BUSTER_MOVES_FORCED, NULL },
+    { "a list that says more on main meanwhile", "later 'sed -i \"s/one_last/one_last other_name/\" " BUSTER_MOVES_FORCED "'; echo 'int more;' >> src/buster/a.c", NULL },
+    { "a list that main has forced meanwhile", "later 'sed -i /^staged$/d " BUSTER_MOVES_STAGED "'; echo 'int more;' >> src/buster/a.c", NULL },
     { "a pattern that fits a name of the base", "sed -i '/^file /a to src/buster/one.h other_*' " BUSTER_MOVES_FORCED, "says something else: `other_* to src/buster/one.h" },
     { "a pattern that fits everything", "sed -i '/^file /a to src/buster/one.h *' " BUSTER_MOVES_FORCED, "says something else: `* to src/buster/one.h" },
     { "a pattern that git reads in its own way", "sed -i '/^file /a to src/buster/one.h new.kind' " BUSTER_MOVES_FORCED, "says something else: `new.kind to src/buster/one.h" },
@@ -360,7 +369,50 @@ static const MovesCase moves_cases[] = {
 
 #define BUSTER_MOVES_CASES (sizeof(moves_cases) / sizeof(moves_cases[0]))
 
-// A small repository with a list in force and one that isn't, or NULL. Its commit has the tag `base`.
+// Where `staged` counts. The self-test of restructure.c reads each of these, too, and both have to say the same. A list that it refuses isn't out of force here.
+typedef struct MovesStaged MovesStaged;
+struct MovesStaged
+{
+    const char* list;
+    bool staged;
+};
+
+static const MovesStaged moves_staged_cases[] = {
+    { "staged\nfile a.c\nto b.c x\n", true },
+    { "file a.c\nto b.c x\n", false },
+    { "# A comment\n\n  staged\t \nfile a.c\n", true },
+    { "staged\r\nfile a.c\n", false },
+    { "units ld\nstaged\nfile a.c\n", true },
+    { "staged\nunits ld cc\nfile a.c\n", true },
+    { "new b.h\n| #pragma once\nstaged\nfile a.c\n", true },
+    { "new b.h\n| staged\nfile a.c\n", false },
+    { "file a.c\nstaged\n", false },
+    { "units ld\nfile a.c\nstaged\n", false },
+    { "staged now\nfile a.c\n", false },
+    { "staged # not yet\nfile a.c\n", false },
+    { "# staged\nfile a.c\n", false },
+    { "Staged\nfile a.c\n", false },
+    { "staged\n", true },
+};
+#define BUSTER_MOVES_STAGED_CASES (sizeof(moves_staged_cases) / sizeof(moves_staged_cases[0]))
+
+static bool moves_test_staged(void)
+{
+    bool good = true;
+    for (uint32_t i = 0u; i < BUSTER_MOVES_STAGED_CASES; i += 1u)
+    {
+        bool staged = false;
+        (void)moves_said(moves_staged_cases[i].list, &staged);
+        if (staged != moves_staged_cases[i].staged)
+        {
+            printf("::error::moves: a list is %s: %s\n", staged ? "out of force" : "in force", moves_staged_cases[i].list);
+            good = false;
+        }
+    }
+    return good;
+}
+
+// A small repository with a list in force and one that isn't, or NULL. Its commit has the tag `start`, and also `base` until a case moves main.
 static const char* moves_test_repository(void)
 {
     char* const root = moves_git("/", 0, "--version") != NULL ? moves_text("/tmp/moves-test-XXXXXX") : NULL;
@@ -368,15 +420,18 @@ static const char* moves_test_repository(void)
     const bool made = root != NULL && mkdtemp(root) != NULL &&
                       system(moves_text("cd '%s' && git init -q -b main . && git config user.name test && git config user.email test@example.com && git config commit.gpgsign false && git config core.hooksPath /dev/null && "
                                         "mkdir -p " BUSTER_MOVES_DIRECTORY " && echo 'int one_first, one_last, other_name;' > src/buster/a.c && echo '// moves' > " BUSTER_MOVES_DIRECTORY "restructure.c && echo 'file x y' > " BUSTER_MOVES_MAP
-                                        " && printf '%s' > " BUSTER_MOVES_FORCED " && printf 'staged\\n%s' > " BUSTER_MOVES_STAGED " && git add -A && git commit -q -m base && git tag base",
+                                        " && printf '%s' > " BUSTER_MOVES_FORCED " && printf 'staged\\n%s' > " BUSTER_MOVES_STAGED " && git add -A && git commit -q -m base && git tag start && git tag base",
                                         root, lists, lists)) == 0;
     return made ? root : NULL;
 }
 
-// Makes a case's candidate, and returns the paths that it changes, or NULL.
+// Makes a case's candidate, and returns the paths that it changes, or NULL. `base` is main as it is then, and the candidate what merging the branch gives.
 static const char* moves_test_files(const char* root, const MovesCase* test)
 {
-    const bool made = system(moves_text("cd '%s' && git checkout -q -f base && git clean -fdq && git reset -q --hard && { %s; } && git add -A", root, test->command)) == 0;
+    const bool made = system(moves_text("cd '%s' && later() { after=$1; }; after=true; git checkout -q -f start && git clean -fdq && git reset -q --hard && { %s; } && git add -A && git commit -q --allow-empty -m own && "
+                                        "git tag -f own > /dev/null && git checkout -q -f start && eval \"$after\" && git add -A && git commit -q --allow-empty -m main && git tag -f base > /dev/null && "
+                                        "git merge -q --no-ff --no-commit own > /dev/null",
+                                        root, test->command)) == 0;
     return made ? moves_git(root, 0, "diff --cached --no-renames --name-only base") : NULL;
 }
 
