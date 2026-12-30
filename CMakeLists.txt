@@ -481,15 +481,15 @@ if(NOT BUSTER_SHIFTS STREQUAL "")
     # A shift given twice is linked once.
     set(shifts ${BUSTER_SHIFTS})
     list(REMOVE_DUPLICATES shifts)
-    # The first source of that name, or of that end of its path: `resolve.c` is the linker's and `tests/linker/resolve.c` its tests.
+    # The first source of that name, or of that end of its path or all of it: `resolve.c` is the linker's and `tests/linker/resolve.c` its tests.
     set(shift_index 0)
     set(shift_found "")
     foreach(source IN LISTS BUSTER_COMPILER_SOURCES linker_sources BUSTER_COMPILER_TESTS)
         string(LENGTH "/${BUSTER_SHIFT_SOURCE}" length)
-        string(LENGTH "${source}" whole)
+        string(LENGTH "/${source}" whole)
         math(EXPR start "${whole} - ${length}")
         if(NOT BUSTER_SHIFT_SOURCE STREQUAL "" AND start GREATER_EQUAL 0)
-            string(SUBSTRING "${source}" ${start} -1 end)
+            string(SUBSTRING "/${source}" ${start} -1 end)
             if(end STREQUAL "/${BUSTER_SHIFT_SOURCE}")
                 set(shift_found "${source}")
                 break()
