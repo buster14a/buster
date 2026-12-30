@@ -3846,17 +3846,62 @@ static bool wf_attr_is_packed_cold(const WfEngine* eng, uint32_t id)
 
 #include <buster/compiler/target_x86.h>
 
-// Binary searches a sorted WfTargetEntry table for name[0..len) (#6793).
-BUSTER_WF_PRESERVE_COLD
-static const WfTargetEntry* wf_target_lookup_cold(const WfTargetEntry* table, uint32_t count, const uint8_t* name, uint32_t len)
+static inline WfTargetMask wf_tmask_bit(uint32_t bit)
 {
+    WfTargetMask m = { 0u, 0u };
+    if (bit < 64u)
+    {
+        m.lo = UINT64_C(1) << bit;
+    }
+    else if (bit < 128u)
+    {
+        m.hi = UINT64_C(1) << (bit - 64u);
+    }
+    return m;
+}
+
+static inline bool wf_tmask_has(WfTargetMask m, uint32_t bit)
+{
+    return bit < 64u ? ((m.lo >> bit) & 1u) != 0u : (bit < 128u && ((m.hi >> (bit - 64u)) & 1u) != 0u);
+}
+
+static inline WfTargetMask wf_tmask_or(WfTargetMask a, WfTargetMask b)
+{
+    return (WfTargetMask){ a.lo | b.lo, a.hi | b.hi };
+}
+
+static inline WfTargetMask wf_tmask_and(WfTargetMask a, WfTargetMask b)
+{
+    return (WfTargetMask){ a.lo & b.lo, a.hi & b.hi };
+}
+
+static inline WfTargetMask wf_tmask_andnot(WfTargetMask a, WfTargetMask b)
+{
+    return (WfTargetMask){ a.lo & ~b.lo, a.hi & ~b.hi };
+}
+
+static inline bool wf_tmask_any(WfTargetMask m)
+{
+    return (m.lo | m.hi) != 0u;
+}
+
+static inline bool wf_tmask_eq(WfTargetMask a, WfTargetMask b)
+{
+    return a.lo == b.lo && a.hi == b.hi;
+}
+
+// Binary searches the sorted wf_target_features table for name[0..len) (#6793, #6252).
+BUSTER_WF_PRESERVE_COLD
+static const WfTargetEntry* wf_target_lookup_feat_cold(const uint8_t* name, uint32_t len)
+{
+    const uint32_t count = (uint32_t)(sizeof(wf_target_features) / sizeof(wf_target_features[0]));
     uint32_t lo = 0u;
     uint32_t hi = count;
     const WfTargetEntry* found = NULL;
     while (lo < hi && found == NULL)
     {
         const uint32_t mid = lo + ((hi - lo) >> 1);
-        const WfTargetEntry* const e = &table[mid];
+        const WfTargetEntry* const e = &wf_target_features[mid];
         const uint32_t min_len = len < (uint32_t)e->len ? len : (uint32_t)e->len;
         int cmp = min_len != 0u ? memcmp(name, e->name, min_len) : 0;
         if (cmp == 0)
@@ -3879,20 +3924,361 @@ static const WfTargetEntry* wf_target_lookup_cold(const WfTargetEntry* table, ui
     return found;
 }
 
-// Parses a comma-separated x86-64 __attribute__((target(...))) string matching clang 23 (#6793):
+// Binary searches the sorted wf_target_cpus table for name[0..len) (#6793, #6252).
+BUSTER_WF_PRESERVE_COLD
+static const WfTargetCpuEntry* wf_target_lookup_cpu_cold(const uint8_t* name, uint32_t len)
+{
+    const uint32_t count = (uint32_t)(sizeof(wf_target_cpus) / sizeof(wf_target_cpus[0]));
+    uint32_t lo = 0u;
+    uint32_t hi = count;
+    const WfTargetCpuEntry* found = NULL;
+    while (lo < hi && found == NULL)
+    {
+        const uint32_t mid = lo + ((hi - lo) >> 1);
+        const WfTargetCpuEntry* const e = &wf_target_cpus[mid];
+        const uint32_t min_len = len < (uint32_t)e->len ? len : (uint32_t)e->len;
+        int cmp = min_len != 0u ? memcmp(name, e->name, min_len) : 0;
+        if (cmp == 0)
+        {
+            cmp = len < (uint32_t)e->len ? -1 : (len > (uint32_t)e->len ? 1 : 0);
+        }
+        if (cmp == 0)
+        {
+            found = e;
+        }
+        else if (cmp < 0)
+        {
+            hi = mid;
+        }
+        else
+        {
+            lo = mid + 1u;
+        }
+    }
+    return found;
+}
+
+// Applies Clang's post-pass feature implications (avx -> xsave, sse4.2 -> crc32|popcnt) (#6252).
+BUSTER_WF_COLD_END
+static WfTargetMask wf_target_apply_post_rules_cold(WfTargetMask m)
+{
+    const uint32_t n = (uint32_t)(sizeof(wf_target_post_rules) / sizeof(wf_target_post_rules[0]));
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        if (wf_tmask_has(m, wf_target_post_rules[i].trigger_bit))
+        {
+            m = wf_tmask_or(m, wf_target_post_rules[i].add);
+        }
+    }
+    return m;
+}
+
+// Applies a single named feature toggle (enable=true for -m<name>, false for -mno-<name>) to mask m (#6252).
+BUSTER_WF_COLD_END
+static WfTargetMask wf_target_apply_name_cold(WfTargetMask m, const char* name, bool enable)
+{
+    char buf[64];
+    const uint32_t nlen = (uint32_t)strlen(name);
+    const WfTargetEntry* e = NULL;
+    if (enable)
+    {
+        e = wf_target_lookup_feat_cold((const uint8_t*)name, nlen);
+    }
+    else if (nlen + 3u < sizeof(buf))
+    {
+        memcpy(buf, "no-", 3u);
+        memcpy(buf + 3u, name, nlen + 1u);
+        e = wf_target_lookup_feat_cold((const uint8_t*)buf, nlen + 3u);
+    }
+    if (e != NULL)
+    {
+        if (wf_tmask_any(e->on))
+        {
+            m = wf_tmask_or(m, e->on);
+        }
+        if (wf_tmask_any(e->off))
+        {
+            m = wf_tmask_andnot(m, e->off);
+        }
+    }
+    return m;
+}
+
+typedef struct WfHostCpuidFeat WfHostCpuidFeat;
+struct WfHostCpuidFeat
+{
+    uint8_t bit;
+    const char* name;
+};
+
+BUSTER_WF_COLD_END
+static void wf_target_probe_feats_cold(
+    WfTargetMask* detected, WfTargetMask* probed, uint32_t reg, bool os_ok, const WfHostCpuidFeat* list, uint32_t count)
+{
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        const WfTargetEntry* const e = wf_target_lookup_feat_cold((const uint8_t*)list[i].name, (uint32_t)strlen(list[i].name));
+        if (e != NULL && e->feat_bit < 114u)
+        {
+            *probed = wf_tmask_or(*probed, wf_tmask_bit(e->feat_bit));
+        }
+        if (os_ok && (reg & (UINT32_C(1) << list[i].bit)) != 0u)
+        {
+            *detected = wf_target_apply_name_cold(*detected, list[i].name, true);
+        }
+    }
+}
+
+// Resolves the host CPU's 128-bit target feature mask for -march=native (#6252).
+// Any feature bit not probed in CPUID is left enabled so an unmodeled host feature never causes a false refusal.
+BUSTER_MAYBE_UNUSED BUSTER_WF_COLD_END // the fuzzer has no command line
+static WfTargetMask wf_target_host_mask_cold(void)
+{
+    static const WfHostCpuidFeat l1_ecx[] = {
+        { 0u, "sse3" },
+        { 1u, "pclmul" },
+        { 9u, "ssse3" },
+        { 13u, "cx16" },
+        { 19u, "sse4.1" },
+        { 20u, "sse4.2" },
+        { 20u, "crc32" },
+        { 22u, "movbe" },
+        { 23u, "popcnt" },
+        { 25u, "aes" },
+        { 26u, "xsave" },
+        { 30u, "rdrnd" },
+    };
+    static const WfHostCpuidFeat l1_ecx_avx[] = {
+        { 12u, "fma" },
+        { 28u, "avx" },
+        { 29u, "f16c" },
+    };
+    static const WfHostCpuidFeat l1_edx[] = {
+        { 24u, "fxsr" },
+    };
+    static const WfHostCpuidFeat l7_ebx[] = {
+        { 0u, "fsgsbase" },
+        { 2u, "sgx" },
+        { 3u, "bmi" },
+        { 8u, "bmi2" },
+        { 10u, "invpcid" },
+        { 11u, "rtm" },
+        { 18u, "rdseed" },
+        { 19u, "adx" },
+        { 23u, "clflushopt" },
+        { 24u, "clwb" },
+        { 25u, "ptwrite" },
+        { 29u, "sha" },
+    };
+    static const WfHostCpuidFeat l7_ebx_avx[] = {
+        { 5u, "avx2" },
+    };
+    static const WfHostCpuidFeat l7_ebx_avx512[] = {
+        { 16u, "avx512f" },
+        { 17u, "avx512dq" },
+        { 21u, "avx512ifma" },
+        { 28u, "avx512cd" },
+        { 30u, "avx512bw" },
+        { 31u, "avx512vl" },
+    };
+    static const WfHostCpuidFeat l7_ecx[] = {
+        { 4u, "pku" },
+        { 5u, "waitpkg" },
+        { 7u, "shstk" },
+        { 8u, "gfni" },
+        { 22u, "rdpid" },
+        { 25u, "cldemote" },
+        { 27u, "movdiri" },
+        { 28u, "movdir64b" },
+        { 29u, "enqcmd" },
+    };
+    static const WfHostCpuidFeat l7_ecx_avx[] = {
+        { 9u, "vaes" },
+        { 10u, "vpclmulqdq" },
+    };
+    static const WfHostCpuidFeat l7_ecx_avx512[] = {
+        { 1u, "avx512vbmi" },
+        { 6u, "avx512vbmi2" },
+        { 11u, "avx512vnni" },
+        { 12u, "avx512bitalg" },
+        { 14u, "avx512vpopcntdq" },
+    };
+    static const WfHostCpuidFeat l7_edx[] = {
+        { 5u, "uintr" },
+        { 14u, "serialize" },
+        { 16u, "tsxldtrk" },
+        { 18u, "pconfig" },
+    };
+    static const WfHostCpuidFeat l7_edx_avx512[] = {
+        { 8u, "avx512vp2intersect" },
+        { 23u, "avx512fp16" },
+    };
+    static const WfHostCpuidFeat l7_edx_amx[] = {
+        { 22u, "amx-bf16" },
+        { 24u, "amx-tile" },
+        { 25u, "amx-int8" },
+    };
+    static const WfHostCpuidFeat l7_1_eax[] = {
+        { 3u, "raoint" },
+        { 7u, "cmpccxadd" },
+        { 22u, "hreset" },
+    };
+    static const WfHostCpuidFeat l7_1_eax_avx[] = {
+        { 0u, "sha512" },
+        { 1u, "sm3" },
+        { 2u, "sm4" },
+        { 4u, "avxvnni" },
+        { 23u, "avxifma" },
+    };
+    static const WfHostCpuidFeat l7_1_eax_avx512[] = {
+        { 5u, "avx512bf16" },
+    };
+    static const WfHostCpuidFeat l7_1_eax_amx[] = {
+        { 21u, "amx-fp16" },
+    };
+    static const WfHostCpuidFeat l7_1_edx[] = {
+        { 14u, "prefetchi" },
+        { 15u, "usermsr" },
+    };
+    static const WfHostCpuidFeat l7_1_edx_avx[] = {
+        { 4u, "avxvnniint8" },
+        { 5u, "avxneconvert" },
+        { 10u, "avxvnniint16" },
+    };
+    static const WfHostCpuidFeat l7_1_edx_amx[] = {
+        { 8u, "amx-complex" },
+    };
+    static const WfHostCpuidFeat ld_1_eax[] = {
+        { 0u, "xsaveopt" },
+        { 1u, "xsavec" },
+        { 3u, "xsaves" },
+    };
+    static const WfHostCpuidFeat ext1_ecx[] = {
+        { 0u, "sahf" },
+        { 5u, "lzcnt" },
+        { 6u, "sse4a" },
+        { 8u, "prfchw" },
+        { 15u, "lwp" },
+        { 21u, "tbm" },
+        { 29u, "mwaitx" },
+    };
+    static const WfHostCpuidFeat ext1_ecx_avx[] = {
+        { 11u, "xop" },
+        { 16u, "fma4" },
+    };
+    static const WfHostCpuidFeat ext8_ebx[] = {
+        { 0u, "clzero" },
+        { 4u, "rdpru" },
+        { 9u, "wbnoinvd" },
+    };
+    WfTargetMask detected = wf_target_x86_64_base;
+    WfTargetMask probed = wf_target_x86_64_base;
+    const unsigned int max_leaf = __get_cpuid_max(0u, NULL);
+    const unsigned int max_ext = __get_cpuid_max(0x80000000u, NULL);
+    unsigned int eax = 0u;
+    unsigned int ebx = 0u;
+    unsigned int ecx = 0u;
+    unsigned int edx = 0u;
+    bool osxsave = false;
+    bool avx_os = false;
+    bool avx512_os = false;
+    bool amx_os = false;
+    if (max_leaf >= 1u)
+    {
+        __cpuid(1u, eax, ebx, ecx, edx);
+        osxsave = (ecx & (1u << 27)) != 0u;
+        if (osxsave)
+        {
+            unsigned int xlo = 0u;
+            unsigned int xhi = 0u;
+            __asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0u));
+            avx_os = (xlo & 0x6u) == 0x6u;
+            avx512_os = (xlo & 0xe6u) == 0xe6u;
+            amx_os = (xlo & 0x60000u) == 0x60000u;
+        }
+    }
+    const bool has_xsave = osxsave && (ecx & (1u << 26)) != 0u;
+    wf_target_probe_feats_cold(&detected, &probed, ecx, true, l1_ecx, (uint32_t)(sizeof(l1_ecx) / sizeof(l1_ecx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, ecx, avx_os, l1_ecx_avx, (uint32_t)(sizeof(l1_ecx_avx) / sizeof(l1_ecx_avx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, edx, true, l1_edx, (uint32_t)(sizeof(l1_edx) / sizeof(l1_edx[0])));
+    eax = 0u;
+    ebx = 0u;
+    ecx = 0u;
+    edx = 0u;
+    if (max_leaf >= 7u)
+    {
+        __cpuid_count(7u, 0u, eax, ebx, ecx, edx);
+    }
+    wf_target_probe_feats_cold(&detected, &probed, ebx, true, l7_ebx, (uint32_t)(sizeof(l7_ebx) / sizeof(l7_ebx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, ebx, avx_os, l7_ebx_avx, (uint32_t)(sizeof(l7_ebx_avx) / sizeof(l7_ebx_avx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, ebx, avx512_os, l7_ebx_avx512, (uint32_t)(sizeof(l7_ebx_avx512) / sizeof(l7_ebx_avx512[0])));
+    wf_target_probe_feats_cold(&detected, &probed, ecx, true, l7_ecx, (uint32_t)(sizeof(l7_ecx) / sizeof(l7_ecx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, ecx, avx_os, l7_ecx_avx, (uint32_t)(sizeof(l7_ecx_avx) / sizeof(l7_ecx_avx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, ecx, avx512_os, l7_ecx_avx512, (uint32_t)(sizeof(l7_ecx_avx512) / sizeof(l7_ecx_avx512[0])));
+    wf_target_probe_feats_cold(&detected, &probed, edx, true, l7_edx, (uint32_t)(sizeof(l7_edx) / sizeof(l7_edx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, edx, avx512_os, l7_edx_avx512, (uint32_t)(sizeof(l7_edx_avx512) / sizeof(l7_edx_avx512[0])));
+    wf_target_probe_feats_cold(&detected, &probed, edx, amx_os, l7_edx_amx, (uint32_t)(sizeof(l7_edx_amx) / sizeof(l7_edx_amx[0])));
+    unsigned int a1 = 0u;
+    unsigned int b1 = 0u;
+    unsigned int c1 = 0u;
+    unsigned int d1 = 0u;
+    if (max_leaf >= 7u && eax >= 1u)
+    {
+        __cpuid_count(7u, 1u, a1, b1, c1, d1);
+    }
+    wf_target_probe_feats_cold(&detected, &probed, a1, true, l7_1_eax, (uint32_t)(sizeof(l7_1_eax) / sizeof(l7_1_eax[0])));
+    wf_target_probe_feats_cold(&detected, &probed, a1, avx_os, l7_1_eax_avx, (uint32_t)(sizeof(l7_1_eax_avx) / sizeof(l7_1_eax_avx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, a1, avx512_os, l7_1_eax_avx512, (uint32_t)(sizeof(l7_1_eax_avx512) / sizeof(l7_1_eax_avx512[0])));
+    wf_target_probe_feats_cold(&detected, &probed, a1, amx_os, l7_1_eax_amx, (uint32_t)(sizeof(l7_1_eax_amx) / sizeof(l7_1_eax_amx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, d1, true, l7_1_edx, (uint32_t)(sizeof(l7_1_edx) / sizeof(l7_1_edx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, d1, avx_os, l7_1_edx_avx, (uint32_t)(sizeof(l7_1_edx_avx) / sizeof(l7_1_edx_avx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, d1, amx_os, l7_1_edx_amx, (uint32_t)(sizeof(l7_1_edx_amx) / sizeof(l7_1_edx_amx[0])));
+    unsigned int xd_a = 0u;
+    unsigned int xd_b = 0u;
+    unsigned int xd_c = 0u;
+    unsigned int xd_d = 0u;
+    if (max_leaf >= 0xdu && has_xsave)
+    {
+        __cpuid_count(0xdu, 1u, xd_a, xd_b, xd_c, xd_d);
+    }
+    wf_target_probe_feats_cold(&detected, &probed, xd_a, has_xsave, ld_1_eax, (uint32_t)(sizeof(ld_1_eax) / sizeof(ld_1_eax[0])));
+    eax = 0u;
+    ebx = 0u;
+    ecx = 0u;
+    edx = 0u;
+    if (max_ext >= 0x80000001u)
+    {
+        __cpuid(0x80000001u, eax, ebx, ecx, edx);
+    }
+    wf_target_probe_feats_cold(&detected, &probed, ecx, true, ext1_ecx, (uint32_t)(sizeof(ext1_ecx) / sizeof(ext1_ecx[0])));
+    wf_target_probe_feats_cold(&detected, &probed, ecx, avx_os, ext1_ecx_avx, (uint32_t)(sizeof(ext1_ecx_avx) / sizeof(ext1_ecx_avx[0])));
+    eax = 0u;
+    ebx = 0u;
+    ecx = 0u;
+    edx = 0u;
+    if (max_ext >= 0x80000008u)
+    {
+        __cpuid(0x80000008u, eax, ebx, ecx, edx);
+    }
+    wf_target_probe_feats_cold(&detected, &probed, ebx, true, ext8_ebx, (uint32_t)(sizeof(ext8_ebx) / sizeof(ext8_ebx[0])));
+    detected = wf_target_apply_post_rules_cold(detected);
+    detected.lo |= ~probed.lo;
+    detected.hi |= ~probed.hi;
+    return detected;
+}
+
+// Parses a comma-separated x86-64 __attribute__((target(...))) string matching clang 23 (#6793, #6252):
 //   - Any unknown/unsupported token, empty token, whitespace, or duplicate arch=/tune= ignores the whole attribute.
 //   - "default" is valid only as the sole token.
 //   - arch=<cpu> sets the base ISA regardless of position; features apply left-to-right on top of it.
-// Returns true and writes *out_bits when the attribute is valid; returns false when clang ignores it.
+// Returns true and writes *out_spec when the attribute is valid; returns false when clang ignores it.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* out_bits)
+static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, WfTargetSpec* out_spec)
 {
-    const uint32_t feat_count = (uint32_t)(sizeof(wf_target_features) / sizeof(wf_target_features[0]));
-    const uint32_t cpu_count = (uint32_t)(sizeof(wf_target_cpus) / sizeof(wf_target_cpus[0]));
     bool ok = len != 0u;
     if (ok && len == 7u && memcmp(s, "default", 7u) == 0)
     {
-        *out_bits = 0u;
+        *out_spec = (WfTargetSpec){ 0 };
     }
     else if (ok)
     {
@@ -3900,6 +4286,10 @@ static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* ou
         bool has_tune = false;
         uint8_t arch_bits = 0u;
         uint8_t feat_bits = 0u;
+        WfTargetMask arch_on = { 0u, 0u };
+        WfTargetMask feat_on = { 0u, 0u };
+        WfTargetMask feat_off = { 0u, 0u };
+        WfTargetMask explicit_on = { 0u, 0u };
         uint32_t i = 0u;
         while (ok && i <= len)
         {
@@ -3931,7 +4321,7 @@ static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* ou
                 {
                     ao += 1u;
                 }
-                const WfTargetEntry* const e = wf_target_lookup_cold(wf_target_cpus, cpu_count, tok + ao, tlen - ao);
+                const WfTargetCpuEntry* const e = wf_target_lookup_cpu_cold(tok + ao, tlen - ao);
                 if (has_arch || e == NULL)
                 {
                     ok = false;
@@ -3940,6 +4330,7 @@ static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* ou
                 {
                     has_arch = true;
                     arch_bits = e->bits;
+                    arch_on = e->on;
                 }
             }
             else if (tlen > 5u && memcmp(tok, "tune=", 5u) == 0)
@@ -3949,7 +4340,7 @@ static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* ou
                 {
                     to += 1u;
                 }
-                const WfTargetEntry* const e = wf_target_lookup_cold(wf_target_cpus, cpu_count, tok + to, tlen - to);
+                const WfTargetCpuEntry* const e = wf_target_lookup_cpu_cold(tok + to, tlen - to);
                 if (has_tune || e == NULL)
                 {
                     ok = false;
@@ -3961,7 +4352,7 @@ static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* ou
             }
             else
             {
-                const WfTargetEntry* const e = wf_target_lookup_cold(wf_target_features, feat_count, tok, tlen);
+                const WfTargetEntry* const e = wf_target_lookup_feat_cold(tok, tlen);
                 if (e == NULL)
                 {
                     ok = false;
@@ -3969,22 +4360,108 @@ static bool wf_parse_target_isa_cold(const uint8_t* s, uint32_t len, uint8_t* ou
                 else
                 {
                     feat_bits = wf_target_bits_merge(feat_bits, e->bits);
+                    if (wf_tmask_any(e->on))
+                    {
+                        feat_on = wf_tmask_or(feat_on, e->on);
+                        feat_off = wf_tmask_andnot(feat_off, e->on);
+                        if (e->feat_bit < 128u)
+                        {
+                            explicit_on = wf_tmask_or(explicit_on, wf_tmask_bit(e->feat_bit));
+                        }
+                        else
+                        {
+                            explicit_on = wf_tmask_or(explicit_on, e->on);
+                        }
+                    }
+                    if (wf_tmask_any(e->off))
+                    {
+                        feat_off = wf_tmask_or(feat_off, e->off);
+                        feat_on = wf_tmask_andnot(feat_on, e->off);
+                        explicit_on = wf_tmask_andnot(explicit_on, e->off);
+                    }
                 }
             }
             i += 1u;
         }
         if (ok)
         {
-            *out_bits = has_arch ? wf_target_bits_merge(arch_bits, feat_bits) : feat_bits;
+            if (has_arch)
+            {
+                const WfTargetMask full_on = wf_tmask_or(wf_tmask_andnot(arch_on, feat_off), feat_on);
+                *out_spec = (WfTargetSpec){
+                    .on = full_on,
+                    .off = { ~UINT64_C(0), ~UINT64_C(0) },
+                    .explicit_on = wf_tmask_any(explicit_on) ? explicit_on : full_on,
+                    .vec_bits = wf_target_bits_merge(arch_bits, feat_bits),
+                };
+            }
+            else
+            {
+                *out_spec = (WfTargetSpec){
+                    .on = feat_on,
+                    .off = feat_off,
+                    .explicit_on = explicit_on,
+                    .vec_bits = feat_bits,
+                };
+            }
         }
     }
     return ok;
 }
 
-// Reads the string literal argument(s) of a target(...) attribute at [args, args_end) (#6793).
-// Returns true and writes *out_bits if valid; false if clang ignores the attribute.
+// Interns a parsed WfTargetSpec into eng->target_specs[], returning 1-based index (0 for empty/default spec) (#6252).
+BUSTER_WF_COLD_END
+static uint16_t wf_intern_target_spec_cold(WfEngine* eng, const WfTargetSpec* spec)
+{
+    uint16_t idx = 0u;
+    if (wf_tmask_any(spec->on) || wf_tmask_any(spec->off) || spec->vec_bits != 0u)
+    {
+        for (uint32_t i = 0u; i < eng->target_spec_count && idx == 0u; i += 1u)
+        {
+            const WfTargetSpec* const cur = &eng->target_specs[i];
+            if (wf_tmask_eq(cur->on, spec->on) && wf_tmask_eq(cur->off, spec->off) &&
+                wf_tmask_eq(cur->explicit_on, spec->explicit_on) && cur->vec_bits == spec->vec_bits)
+            {
+                idx = (uint16_t)(i + 1u);
+            }
+        }
+        if (idx == 0u)
+        {
+            if (eng->target_spec_count >= eng->target_spec_cap && eng->target_spec_cap < 65535u)
+            {
+                const uint32_t ncap = eng->target_spec_cap == 0u ? 128u : eng->target_spec_cap * 2u;
+                const uint32_t cap = ncap > 65535u ? 65535u : ncap;
+                void* const mem = mmap(NULL, (size_t)cap * sizeof(WfTargetSpec), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (mem != MAP_FAILED)
+                {
+                    if (eng->target_specs != NULL && eng->target_spec_count != 0u)
+                    {
+                        memcpy(mem, eng->target_specs, (size_t)eng->target_spec_count * sizeof(WfTargetSpec));
+                        (void)munmap(eng->target_specs, (size_t)eng->target_spec_cap * sizeof(WfTargetSpec));
+                    }
+                    eng->target_specs = (WfTargetSpec*)mem;
+                    eng->target_spec_cap = cap;
+                }
+            }
+            if (eng->target_specs != NULL && eng->target_spec_count < eng->target_spec_cap)
+            {
+                eng->target_specs[eng->target_spec_count] = *spec;
+                eng->target_spec_count += 1u;
+                idx = (uint16_t)eng->target_spec_count;
+            }
+            else
+            {
+                wf_fail_cold(eng, "no memory for target attribute specs");
+            }
+        }
+    }
+    return idx;
+}
+
+// Reads the string literal argument(s) of a target(...) attribute at [args, args_end) (#6793, #6252).
+// Returns true and writes *out_bits and *out_idx if valid; false if clang ignores the attribute.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_attr_target_bits_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint8_t* out_bits)
+static bool wf_attr_target_spec_cold(WfEngine* eng, uint32_t args, uint32_t args_end, uint8_t* out_bits, uint16_t* out_idx)
 {
     bool ok = false;
     if (args < args_end && eng->tile->kind[args] == WF_TOK_STR)
@@ -3992,12 +4469,126 @@ static bool wf_attr_target_bits_cold(WfEngine* eng, uint32_t args, uint32_t args
         uint32_t sp = args;
         uint8_t tbuf[256];
         const uint32_t tlen = wf_unescape_adj_str_cold(eng, &sp, args_end, tbuf, sizeof(tbuf) - 1u);
-        if (sp == args_end)
+        WfTargetSpec spec = { 0 };
+        if (sp == args_end && wf_parse_target_isa_cold(tbuf, tlen, &spec))
         {
-            ok = wf_parse_target_isa_cold(tbuf, tlen, out_bits);
+            *out_bits = spec.vec_bits;
+            *out_idx = wf_intern_target_spec_cold(eng, &spec);
+            ok = true;
         }
     }
     return ok;
+}
+
+// Evaluates the effective 128-bit target feature set of a function with interned spec tidx (#6252).
+BUSTER_WF_COLD_END
+static WfTargetMask wf_eval_target_mask_cold(const WfEngine* eng, uint16_t tidx)
+{
+    WfTargetMask eff = eng->tu_target_mask;
+    if (tidx != 0u && (uint32_t)(tidx - 1u) < eng->target_spec_count)
+    {
+        const WfTargetSpec* const spec = &eng->target_specs[tidx - 1u];
+        eff = wf_tmask_or(wf_tmask_andnot(eff, spec->off), spec->on);
+    }
+    return wf_target_apply_post_rules_cold(eff);
+}
+
+// Picks the primary missing feature bit from cand (preferring a maximal feature not implied by another in cand) (#6252).
+BUSTER_WF_COLD_END
+static uint32_t wf_pick_missing_feat_bit_cold(WfTargetMask cand)
+{
+    const uint32_t nbits = (uint32_t)(sizeof(wf_target_bit_to_feat) / sizeof(wf_target_bit_to_feat[0]));
+    uint32_t best = UINT32_MAX;
+    uint32_t first = UINT32_MAX;
+    for (uint32_t b = 0u; b < nbits; b += 1u)
+    {
+        if (wf_tmask_has(cand, b))
+        {
+            if (first == UINT32_MAX)
+            {
+                first = b;
+            }
+            bool implied_by_other = false;
+            for (uint32_t o = 0u; o < nbits && !implied_by_other; o += 1u)
+            {
+                if (o != b && wf_tmask_has(cand, o))
+                {
+                    const WfTargetMask on = wf_target_apply_post_rules_cold(wf_target_features[wf_target_bit_to_feat[o]].on);
+                    implied_by_other = wf_tmask_has(on, b);
+                }
+            }
+            if (!implied_by_other && best == UINT32_MAX)
+            {
+                best = b;
+            }
+        }
+    }
+    return best != UINT32_MAX ? best : first;
+}
+
+// Checks whether a direct call from caller_id (with target spec caller_idx) to always_inline callee_id requires any
+// target feature that the caller lacks, emitting clang's diagnostic on mismatch (#6252).
+BUSTER_WF_COLD_END
+static void wf_check_ai_target_for_cold(WfEngine* eng, uint32_t caller_id, uint16_t caller_idx, uint32_t callee_id)
+{
+    if (eng->fn_target_max != 0u && !eng->failed && callee_id != 0u && callee_id < BUSTER_WF_MAX_IDENTS)
+    {
+        const uint16_t callee_idx = wf_fn_target_idx_of(eng, callee_id);
+        if (callee_idx != caller_idx)
+        {
+            const WfTargetMask caller_mask = wf_eval_target_mask_cold(eng, caller_idx);
+            const WfTargetMask callee_mask = wf_eval_target_mask_cold(eng, callee_idx);
+            const WfTargetMask missing = wf_tmask_andnot(callee_mask, caller_mask);
+            if (wf_tmask_any(missing))
+            {
+                WfTargetMask cand = missing;
+                if (callee_idx != 0u && (uint32_t)(callee_idx - 1u) < eng->target_spec_count)
+                {
+                    const WfTargetMask exp_miss = wf_tmask_and(missing, eng->target_specs[callee_idx - 1u].explicit_on);
+                    if (wf_tmask_any(exp_miss))
+                    {
+                        cand = exp_miss;
+                    }
+                }
+                const uint32_t bit = wf_pick_missing_feat_bit_cold(cand);
+                const char* const feat = bit < (uint32_t)(sizeof(wf_target_bit_to_feat) / sizeof(wf_target_bit_to_feat[0]))
+                                             ? wf_target_features[wf_target_bit_to_feat[bit]].name
+                                             : "unknown";
+                const char* const callee_name = (const char*)wf_ident_ptr(eng, callee_id);
+                const int callee_len = (int)eng->ident_str_len[callee_id];
+                const char* const caller_name = caller_id != 0u && caller_id < BUSTER_WF_MAX_IDENTS
+                                                    ? (const char*)wf_ident_ptr(eng, caller_id)
+                                                    : "";
+                const int caller_len = caller_id != 0u && caller_id < BUSTER_WF_MAX_IDENTS
+                                           ? (int)eng->ident_str_len[caller_id]
+                                           : 0;
+#if BUSTER_WF_OPT
+                const bool may_write = eng->b1_refused == NULL || *eng->b1_refused == 0u;
+#else
+                const bool may_write = true;
+#endif
+                if (may_write)
+                {
+                    snprintf(eng->fail_text, sizeof(eng->fail_text),
+                             "always_inline function '%.*s' requires target feature '%s', but would be inlined into function '%.*s' that is compiled without support for '%s'",
+                             callee_len, callee_name, feat, caller_len, caller_name, feat);
+                    wf_fail_cold(eng, eng->fail_text);
+                }
+            }
+        }
+    }
+}
+
+// Checks a direct call in -O0 lowering when eng->fn_target_max != 0 and !eng->dead (#6252).
+BUSTER_WF_COLD_END
+static void wf_check_direct_ai_target_cold(WfEngine* eng, uint32_t id, WfBind bv)
+{
+    if (wf_bind_sym_kind(bv) == WF_SYM_FUNC &&
+        ((bv & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u || (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_ALWAYS_INLINE) != 0u))
+    {
+        const uint32_t caller_id = eng->cur_fn_target_name_id != 0u ? eng->cur_fn_target_name_id : eng->cur_fn_name_id;
+        wf_check_ai_target_for_cold(eng, caller_id, eng->cur_fn_target_idx, id);
+    }
 }
 
 // One item of an attribute list that wf_attr_kind knows: NAME (without the __ __ wrapping) and the tokens of its
@@ -4179,9 +4770,11 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
         if (has_args && (eng->decl_link_attrs & BUSTER_WF_LINK_TARGET) == 0u)
         {
             uint8_t bits = 0u;
-            if (wf_attr_target_bits_cold(eng, args, args_end, &bits))
+            uint16_t tidx = 0u;
+            if (wf_attr_target_spec_cold(eng, args, args_end, &bits, &tidx))
             {
                 eng->decl_target_bits = bits;
+                eng->decl_target_idx = tidx;
                 eng->decl_link_attrs |= BUSTER_WF_LINK_TARGET;
             }
         }
@@ -4859,6 +5452,7 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
         const uint32_t saved_cleanup = eng->decl_cleanup_fn;
         const uint16_t saved_link = eng->decl_link_attrs;
         const uint8_t saved_target = eng->decl_target_bits;
+        const uint16_t saved_target_idx = eng->decl_target_idx;
         const uint32_t saved_mode = eng->decl_attr_mode;
         const bool saved_tls = eng->decl_is_tls;
         WfVal v = wf_lower_expr_slice_ex(eng, s, e, WF_REG_RAX, walk.live);
@@ -4882,6 +5476,7 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
         eng->decl_cleanup_fn = saved_cleanup;
         eng->decl_link_attrs = saved_link;
         eng->decl_target_bits = saved_target;
+        eng->decl_target_idx = saved_target_idx;
         eng->decl_attr_mode = saved_mode;
         eng->decl_is_tls = saved_tls;
     }

@@ -14480,12 +14480,15 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
         const DynamicTestImage iro = dynamic_test_image(bro);
         foreign_test_expect(tally, ro_linked && iro.valid && dynamic_test_tag(&iro, DT_TEXTREL, &tag_val) && dynamic_test_tag(&iro, DT_RELA, &tag_val),
                             "-shared -T -z notext emits DT_TEXTREL and DT_RELA for read-only ABS64 (#6947)", err_path);
-        // A read-only reference to an absolute name of the script needs no relocation, so it isn't refused.
+        // A read-only reference to an absolute name of the script needs no relocation, so it isn't refused
+        // and no empty .rela.dyn section is emitted (#6947, #6974).
         char* link_ro_abs[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_orp, ro_abs_obj, (char*)"-o", so_ro_abs, 0 };
         const bool abs_linked = test_run(link_ro_abs, "/dev/null", err_path) == 0;
         const DynamicTestImage iabs = dynamic_test_image(abs_linked ? foreign_test_read(arena, so_ro_abs) : (String8){ 0 });
-        foreign_test_expect(tally, abs_linked && iabs.valid && !dynamic_test_tag(&iabs, DT_RELA, &tag_val) && !dynamic_test_tag(&iabs, DT_TEXTREL, &tag_val),
-                            "-shared -T links a read-only ABS64 against an absolute script name without a relocation (#6947)", err_path);
+        foreign_test_expect(tally, abs_linked && iabs.valid && dynamic_test_section(&iabs, ".rela.dyn") == 0 && !dynamic_test_tag(&iabs, DT_RELA, &tag_val) &&
+                                       !dynamic_test_tag(&iabs, DT_TEXTREL, &tag_val),
+                            "-shared -T links a read-only ABS64 against an absolute script name without a relocation or empty .rela.dyn (#6947, #6974)",
+                            err_path);
         // Mixed exact/wildcard/global/local --version-script precedence for script-defined symbols.
         char* link_vs[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", vs_lds_path, (char*)"--version-script", vs_ver_path, preempt_obj, (char*)"-o", so_vs, 0 };
         const bool vs_linked = test_run(link_vs, "/dev/null", err_path) == 0;
@@ -14499,6 +14502,821 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
                            foreign_driver_test_dynsym_matches(bvs, ET_DYN, "f6947v_loc_a", 0, 0) == 0 &&
                            foreign_driver_test_dynsym_matches(bvs, ET_DYN, "f6947v_hide_a", 0, 0) == 0;
         foreign_test_expect(tally, vs_ok, "-shared -T script-defined symbols honor exact/wildcard/global/local --version-script precedence (#6947)", err_path);
+    }
+    arena_pop_to(arena, saved);
+}
+
+// Scripted links naming linker-synthesized and optional sections that are absent (#6974):
+// omits empty synthetic sections across -shared, -static -pie, and -static fixed links, never drops
+// sections that have user or input content, wires DT_INIT_ARRAY/DT_FINI_ARRAY/PT_TLS/PT_NOTE/PT_INTERP,
+// honors --build-id styles and /DISCARD/ of .eh_frame or .note.gnu.build-id, and gives clear refusal
+// diagnostics instead of "failed: none".
+static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter)
+{
+    const uint64_t saved = arena->length;
+    ForeignTestPath sh_src;
+    ForeignTestPath sh_obj;
+    ForeignTestPath init_src;
+    ForeignTestPath init_obj;
+    ForeignTestPath tls_src;
+    ForeignTestPath tls_obj;
+    ForeignTestPath tls32_src;
+    ForeignTestPath tls32_obj;
+    ForeignTestPath conv_src;
+    ForeignTestPath conv_obj;
+    ForeignTestPath exe_src;
+    ForeignTestPath exe_obj;
+    ForeignTestPath got_src;
+    ForeignTestPath got_obj;
+    ForeignTestPath ifunc_src;
+    ForeignTestPath ifunc_obj;
+    ForeignTestPath dep_src;
+    ForeignTestPath dep_so;
+    ForeignTestPath usedep_src;
+    ForeignTestPath usedep_obj;
+    ForeignTestPath runner_src;
+    ForeignTestPath runner_bin;
+    ForeignTestPath err_path;
+    snprintf(sh_src, sizeof(sh_src), "%s/f6974_sh.c", directory);
+    snprintf(sh_obj, sizeof(sh_obj), "%s/f6974_sh.o", directory);
+    snprintf(init_src, sizeof(init_src), "%s/f6974_init.c", directory);
+    snprintf(init_obj, sizeof(init_obj), "%s/f6974_init.o", directory);
+    snprintf(tls_src, sizeof(tls_src), "%s/f6974_tls.S", directory);
+    snprintf(tls_obj, sizeof(tls_obj), "%s/f6974_tls.o", directory);
+    snprintf(tls32_src, sizeof(tls32_src), "%s/f6974_tls32.S", directory);
+    snprintf(tls32_obj, sizeof(tls32_obj), "%s/f6974_tls32.o", directory);
+    snprintf(conv_src, sizeof(conv_src), "%s/f6974_conv.S", directory);
+    snprintf(conv_obj, sizeof(conv_obj), "%s/f6974_conv.o", directory);
+    snprintf(exe_src, sizeof(exe_src), "%s/f6974_exe.S", directory);
+    snprintf(exe_obj, sizeof(exe_obj), "%s/f6974_exe.o", directory);
+    snprintf(got_src, sizeof(got_src), "%s/f6974_got.S", directory);
+    snprintf(got_obj, sizeof(got_obj), "%s/f6974_got.o", directory);
+    snprintf(ifunc_src, sizeof(ifunc_src), "%s/f6974_ifunc.S", directory);
+    snprintf(ifunc_obj, sizeof(ifunc_obj), "%s/f6974_ifunc.o", directory);
+    snprintf(dep_src, sizeof(dep_src), "%s/f6974_dep.c", directory);
+    snprintf(dep_so, sizeof(dep_so), "%s/libf6974dep.so", directory);
+    snprintf(usedep_src, sizeof(usedep_src), "%s/f6974_usedep.c", directory);
+    snprintf(usedep_obj, sizeof(usedep_obj), "%s/f6974_usedep.o", directory);
+    snprintf(runner_src, sizeof(runner_src), "%s/f6974_runner.c", directory);
+    snprintf(runner_bin, sizeof(runner_bin), "%s/f6974_runner", directory);
+    snprintf(err_path, sizeof(err_path), "%s/f6974_err.txt", directory);
+
+    static const char* const pic_flags[3] = { "-O2", "-fPIC", "-fvisibility=protected" };
+    static const char* const pic_plain[2] = { "-O2", "-fPIC" };
+    static const char* const m32_flag[1] = { "-m32" };
+    static const char sh_text[] = "int f6974_fn(void) { return 42; }\n";
+    static const char init_text[] =
+        "static volatile int f6974_g = 1;\n"
+        "static volatile int* f6974_fini_out = 0;\n"
+        "__attribute__((constructor)) static void f6974_ctor(void) { f6974_g = 42; }\n"
+        "__attribute__((destructor)) static void f6974_dtor(void) { if (f6974_fini_out) *f6974_fini_out = 77; }\n"
+        "void f6974_set_fini(volatile int* p) { f6974_fini_out = p; }\n"
+        "int f6974_fn(void) { return f6974_g; }\n";
+    static const char tls_text[] =
+        ".text\n"
+        ".globl f6974_fn\n.type f6974_fn,@function\n"
+        "f6974_fn: movl $42, %eax; ret\n"
+        ".section .tdata,\"awT\",@progbits\n.p2align 3\n.quad 0x1122334455667788\n"
+        ".section .tbss,\"awT\",@nobits\n.p2align 5\n.zero 64\n"
+        ".data\n.p2align 3\n.globl f6974_data\nf6974_data: .quad 99\n"
+        ".section .interp,\"a\",@progbits\n.asciz \"/lib64/ld-linux-x86-64.so.2\"\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char tls32_text[] =
+        ".text\n"
+        ".globl f6974_fn\n.type f6974_fn,@function\n"
+        "f6974_fn: movl $42, %eax; ret\n"
+        ".section .interp,\"a\",@progbits\n.asciz \"/lib/ld-linux.so.2\"\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char conv_text[] =
+        ".text\n"
+        ".globl f6974_fn\n.type f6974_fn,@function\n"
+        "f6974_fn: movl f6974_cflag(%rip), %eax; ret\n"
+        ".type f6974_cctor,@function\n"
+        "f6974_cctor: movl $42, f6974_cflag(%rip); ret\n"
+        ".section .init_array,\"aw\",@init_array\n.p2align 3\n.quad f6974_cctor\n"
+        ".data\n.p2align 3\n"
+        "f6974_cflag: .long 1\n.p2align 3\n"
+        ".hidden f6974_dep_sym\n"
+        ".globl f6974_dep_ptr\nf6974_dep_ptr: .quad f6974_dep_sym\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char exe_text[] =
+        ".text\n"
+        ".globl _start\n.type _start,@function\n"
+        "_start: movl $42, %edi; movl $60, %eax; syscall\n"
+        ".size _start, .-_start\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char got_text[] =
+        ".data\n.globl f6974_ext\nf6974_ext: .long 9\n"
+        ".text\n.globl f6974_fn\n.type f6974_fn,@function\n"
+        "f6974_fn: movq f6974_ext@GOTPCREL(%rip), %rax; movl (%rax), %eax; ret\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char ifunc_text[] =
+        ".text\n.globl f6974_impl\nf6974_impl: movl $42, %eax; ret\n"
+        ".globl f6974_if\n.type f6974_if,@gnu_indirect_function\nf6974_if: leaq f6974_impl(%rip), %rax; ret\n"
+        ".globl f6974_fn\n.type f6974_fn,@function\nf6974_fn: call f6974_if; ret\n"
+        ".section .note.GNU-stack,\"\",@progbits\n";
+    static const char runner_text[] =
+        "#include <dlfcn.h>\n"
+        "int main(int argc, char** argv)\n"
+        "{\n"
+        "    if (argc < 2) return 1;\n"
+        "    void* h = dlopen(argv[1], RTLD_NOW);\n"
+        "    if (!h) return 2;\n"
+        "    int (*fn)(void) = (int (*)(void))dlsym(h, \"f6974_fn\");\n"
+        "    if (!fn) { dlclose(h); return 3; }\n"
+        "    int fini_seen = 0;\n"
+        "    void (*set_fini)(volatile int*) = (void (*)(volatile int*))dlsym(h, \"f6974_set_fini\");\n"
+        "    if (set_fini) set_fini(&fini_seen);\n"
+        "    int r = fn();\n"
+        "    dlclose(h);\n"
+        "    if (set_fini && fini_seen != 77) return 4;\n"
+        "    return r;\n"
+        "}\n";
+
+    bool ready = foreign_driver_test_compile_c(tally, "compile #6974 shared fixture", sh_src, sh_obj, sh_text, pic_plain, 2) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 init_array fixture", init_src, init_obj, init_text, pic_flags, 3) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 tls/interp fixture", tls_src, tls_obj, tls_text, 0, 0) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 32-bit interp fixture", tls32_src, tls32_obj, tls32_text, m32_flag, 1) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 dyn-plan convergence fixture", conv_src, conv_obj, conv_text, 0, 0) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 exe fixture", exe_src, exe_obj, exe_text, 0, 0) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 got refusal fixture", got_src, got_obj, got_text, 0, 0) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 ifunc refusal fixture", ifunc_src, ifunc_obj, ifunc_text, 0, 0) &&
+                 foreign_driver_test_compile_c(tally, "compile #6974 needed-lib caller", usedep_src, usedep_obj,
+                                               "int f6974_dep_fn(void); int f6974_fn(void) { return f6974_dep_fn(); }\n", pic_plain, 2) &&
+                 foreign_test_write(dep_src, "int f6974_dep_fn(void) { return 7; }\n", 37) &&
+                 foreign_test_write(runner_src, runner_text, sizeof(runner_text) - 1);
+    if (ready)
+    {
+        char* build_dep[] = { (char*)"cc", (char*)"-O2", (char*)"-shared", (char*)"-fPIC", dep_src, (char*)"-o", dep_so, 0 };
+        char* build_runner[] = { (char*)"cc", (char*)"-O2", runner_src, (char*)"-ldl", (char*)"-o", runner_bin, 0 };
+        ready = test_run(build_dep, "/dev/null", err_path) == 0 && test_run(build_runner, "/dev/null", err_path) == 0;
+        foreign_test_expect(tally, ready, "compile #6974 dep library and dlopen runner", err_path);
+    }
+    if (ready)
+    {
+        ForeignTestPath anon_vs;
+        ForeignTestPath named_vs;
+        ForeignTestPath lds_all_sh;
+        ForeignTestPath lds_ver_only;
+        ForeignTestPath lds_inline_anon;
+        ForeignTestPath lds_inline_named;
+        ForeignTestPath lds_all_exe;
+        ForeignTestPath lds_quad;
+        ForeignTestPath lds_discard_eh;
+        ForeignTestPath lds_fold_eh;
+        ForeignTestPath lds_bid_orphan;
+        ForeignTestPath lds_bid_discard;
+        ForeignTestPath lds_tls;
+        ForeignTestPath lds_phdr_interp;
+        ForeignTestPath lds_conv_stable;
+        ForeignTestPath lds_conv_flip;
+        ForeignTestPath lds_conv_osc;
+        ForeignTestPath lds_assert;
+        ForeignTestPath lds_bad_phdr;
+        ForeignTestPath lds_mix_ver;
+        snprintf(anon_vs, sizeof(anon_vs), "%s/f6974_anon.map", directory);
+        snprintf(named_vs, sizeof(named_vs), "%s/f6974_named.map", directory);
+        snprintf(lds_all_sh, sizeof(lds_all_sh), "%s/f6974_all_sh.lds", directory);
+        snprintf(lds_ver_only, sizeof(lds_ver_only), "%s/f6974_ver_only.lds", directory);
+        snprintf(lds_inline_anon, sizeof(lds_inline_anon), "%s/f6974_inline_anon.lds", directory);
+        snprintf(lds_inline_named, sizeof(lds_inline_named), "%s/f6974_inline_named.lds", directory);
+        snprintf(lds_all_exe, sizeof(lds_all_exe), "%s/f6974_all_exe.lds", directory);
+        snprintf(lds_quad, sizeof(lds_quad), "%s/f6974_quad.lds", directory);
+        snprintf(lds_discard_eh, sizeof(lds_discard_eh), "%s/f6974_discard_eh.lds", directory);
+        snprintf(lds_fold_eh, sizeof(lds_fold_eh), "%s/f6974_fold_eh.lds", directory);
+        snprintf(lds_bid_orphan, sizeof(lds_bid_orphan), "%s/f6974_bid_orphan.lds", directory);
+        snprintf(lds_bid_discard, sizeof(lds_bid_discard), "%s/f6974_bid_discard.lds", directory);
+        snprintf(lds_tls, sizeof(lds_tls), "%s/f6974_tls.lds", directory);
+        snprintf(lds_phdr_interp, sizeof(lds_phdr_interp), "%s/f6974_phdr_interp.lds", directory);
+        snprintf(lds_conv_stable, sizeof(lds_conv_stable), "%s/f6974_conv_stable.lds", directory);
+        snprintf(lds_conv_flip, sizeof(lds_conv_flip), "%s/f6974_conv_flip.lds", directory);
+        snprintf(lds_conv_osc, sizeof(lds_conv_osc), "%s/f6974_conv_osc.lds", directory);
+        snprintf(lds_assert, sizeof(lds_assert), "%s/f6974_assert.lds", directory);
+        snprintf(lds_bad_phdr, sizeof(lds_bad_phdr), "%s/f6974_bad_phdr.lds", directory);
+        snprintf(lds_mix_ver, sizeof(lds_mix_ver), "%s/f6974_mix_ver.lds", directory);
+
+        static const char anon_vs_text[] = "{ global: *; };\n";
+        static const char named_vs_text[] = "V1 { global: f6974_fn; local: *; };\n";
+        static const char all_sh_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n"
+            "  .note.ABI-tag : { *(.note.ABI-tag) }\n"
+            "  .interp : { *(.interp) }\n"
+            "  .hash : { *(.hash) }\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .gnu.version : { *(.gnu.version) }\n"
+            "  .gnu.version_d : { *(.gnu.version_d) }\n"
+            "  .gnu.version_r : { *(.gnu.version_r) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .rela.plt : { *(.rela.plt) }\n"
+            "  .plt : { *(.plt) }\n"
+            "  .text : { *(.text*) }\n"
+            "  .eh_frame_hdr : { *(.eh_frame_hdr) }\n"
+            "  .eh_frame : { *(.eh_frame) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .fini_array : { *(.fini_array*) }\n"
+            "  .tdata : { *(.tdata*) }\n"
+            "  .tbss : { *(.tbss*) }\n"
+            "  .got : { *(.got) }\n"
+            "  .got.plt : { *(.got.plt) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  /DISCARD/ : { *(.note.*) }\n" // the build-id note's own section comes first and keeps it
+            "}\n";
+        static const char ver_only_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.version : { *(.gnu.version) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "}\n";
+        static const char inline_anon_text[] =
+            "VERSION { { global: *; }; }\n"
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.version : { *(.gnu.version) }\n"
+            "  .gnu.version_d : { *(.gnu.version_d) }\n"
+            "  .gnu.version_r : { *(.gnu.version_r) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "}\n";
+        static const char inline_named_text[] =
+            "VERSION { V1 { global: f6974_fn; local: *; }; }\n"
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.version : { *(.gnu.version) }\n"
+            "  .gnu.version_d : { *(.gnu.version_d) }\n"
+            "  .gnu.version_r : { *(.gnu.version_r) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "}\n";
+        static const char all_exe_text[] =
+            "SECTIONS {\n"
+            "  . = 0x400000 + SIZEOF_HEADERS;\n"
+            "  .interp : { *(.interp) }\n"
+            "  .note.gnu.build-id : { *(.note.gnu.build-id) }\n"
+            "  .hash : { *(.hash) }\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .gnu.version : { *(.gnu.version) }\n"
+            "  .gnu.version_d : { *(.gnu.version_d) }\n"
+            "  .gnu.version_r : { *(.gnu.version_r) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .rela.plt : { *(.rela.plt) }\n"
+            "  .plt : { *(.plt) }\n"
+            "  .eh_frame_hdr : { *(.eh_frame_hdr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .tdata : { *(.tdata*) }\n"
+            "  .tbss : { *(.tbss*) }\n"
+            "  .got : { *(.got) }\n"
+            "  .got.plt : { *(.got.plt) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "}\n";
+        static const char quad_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.hash : { QUAD(0x1122334455667788); *(.gnu.hash); QUAD(0x8877665544332211); }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .gnu.version : { QUAD(0x1122334455667788); *(.gnu.version) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { QUAD(0x1122334455667788); *(.init_array*) }\n"
+            "  .dynamic : { *(.dynamic); QUAD(0x1122334455667788); }\n"
+            "}\n";
+        static const char discard_eh_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .eh_frame_hdr : { *(.eh_frame_hdr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  /DISCARD/ : { *(.eh_frame*) }\n"
+            "}\n";
+        static const char fold_eh_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .eh_frame_hdr : { *(.eh_frame_hdr) }\n"
+            "  .rodata : { *(.rodata*) *(.eh_frame*) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "}\n";
+        static const char bid_orphan_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "}\n";
+        static const char bid_discard_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  /DISCARD/ : { *(.note.gnu.build-id) }\n"
+            "}\n";
+        static const char tls_lds_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .interp : { *(.interp) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .tdata : { *(.tdata*) }\n"
+            "  .tbss : { *(.tbss*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "}\n";
+        static const char phdr_interp_text[] =
+            "PHDRS {\n"
+            "  text PT_LOAD FILEHDR PHDRS;\n"
+            "  interp PT_INTERP;\n"
+            "  data PT_LOAD;\n"
+            "  dynamic PT_DYNAMIC;\n"
+            "  stack PT_GNU_STACK FLAGS(6);\n"
+            "}\n"
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .interp : { *(.interp) } :text :interp\n"
+            "  .dynsym : { *(.dynsym) } :text\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .data : { *(.data*) } :data\n"
+            "  .dynamic : { *(.dynamic) } :data :dynamic\n"
+            "}\n";
+        static const char conv_stable_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  f6974_dep_sym = (SIZEOF(.dynamic) >= 192) ? 0x5678 : 0x1234;\n"
+            "}\n";
+        static const char conv_flip_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  f6974_dep_sym = (SIZEOF(.dynamic) == 160) ? 0x1234 : ADDR(.text);\n"
+            "}\n";
+        static const char conv_osc_text[] =
+            "SECTIONS {\n"
+            "  . = SIZEOF_HEADERS;\n"
+            "  .gnu.hash : { *(.gnu.hash) }\n"
+            "  .dynsym : { *(.dynsym) }\n"
+            "  .dynstr : { *(.dynstr) }\n"
+            "  .rela.dyn : { *(.rela.dyn) }\n"
+            "  .text : { *(.text*) }\n"
+            "  . = ALIGN(4096);\n"
+            "  .init_array : { *(.init_array*) }\n"
+            "  .data : { *(.data*) }\n"
+            "  .dynamic : { *(.dynamic) }\n"
+            "  f6974_dep_sym = (SIZEOF(.rela.dyn) <= 24) ? ADDR(.text) : 0x1234;\n"
+            "}\n";
+        static const char assert_text[] = "SECTIONS { . = 0x400000; .text : { *(.text*) } ASSERT(0, \"boom\"); }\n";
+        static const char bad_phdr_text[] = "PHDRS { text PT_LOAD; }\nSECTIONS { . = 0x400000; .text : { *(.text*) } :bogus }\n";
+        static const char mix_ver_text[] =
+            "VERSION { { global: *; }; V1 { global: f6974_fn; }; }\n"
+            "SECTIONS { . = SIZEOF_HEADERS; .text : { *(.text*) } .dynamic : { *(.dynamic) } }\n";
+
+        const bool wrote = foreign_test_write(anon_vs, anon_vs_text, sizeof(anon_vs_text) - 1) &&
+                           foreign_test_write(named_vs, named_vs_text, sizeof(named_vs_text) - 1) &&
+                           foreign_test_write(lds_all_sh, all_sh_text, sizeof(all_sh_text) - 1) &&
+                           foreign_test_write(lds_ver_only, ver_only_text, sizeof(ver_only_text) - 1) &&
+                           foreign_test_write(lds_inline_anon, inline_anon_text, sizeof(inline_anon_text) - 1) &&
+                           foreign_test_write(lds_inline_named, inline_named_text, sizeof(inline_named_text) - 1) &&
+                           foreign_test_write(lds_all_exe, all_exe_text, sizeof(all_exe_text) - 1) &&
+                           foreign_test_write(lds_quad, quad_text, sizeof(quad_text) - 1) &&
+                           foreign_test_write(lds_discard_eh, discard_eh_text, sizeof(discard_eh_text) - 1) &&
+                           foreign_test_write(lds_fold_eh, fold_eh_text, sizeof(fold_eh_text) - 1) &&
+                           foreign_test_write(lds_bid_orphan, bid_orphan_text, sizeof(bid_orphan_text) - 1) &&
+                           foreign_test_write(lds_bid_discard, bid_discard_text, sizeof(bid_discard_text) - 1) &&
+                           foreign_test_write(lds_tls, tls_lds_text, sizeof(tls_lds_text) - 1) &&
+                           foreign_test_write(lds_phdr_interp, phdr_interp_text, sizeof(phdr_interp_text) - 1) &&
+                           foreign_test_write(lds_conv_stable, conv_stable_text, sizeof(conv_stable_text) - 1) &&
+                           foreign_test_write(lds_conv_flip, conv_flip_text, sizeof(conv_flip_text) - 1) &&
+                           foreign_test_write(lds_conv_osc, conv_osc_text, sizeof(conv_osc_text) - 1) &&
+                           foreign_test_write(lds_assert, assert_text, sizeof(assert_text) - 1) &&
+                           foreign_test_write(lds_bad_phdr, bad_phdr_text, sizeof(bad_phdr_text) - 1) &&
+                           foreign_test_write(lds_mix_ver, mix_ver_text, sizeof(mix_ver_text) - 1);
+        foreign_test_expect(tally, wrote, "write #6974 linker and version scripts", 0);
+        if (wrote)
+        {
+            ForeignTestPath out_anon_l1;
+            ForeignTestPath out_anon_l3;
+            ForeignTestPath out_ver_only;
+            ForeignTestPath out_in_anon;
+            ForeignTestPath out_in_named;
+            ForeignTestPath out_sysv;
+            ForeignTestPath out_both;
+            ForeignTestPath out_pie;
+            ForeignTestPath out_fix;
+            ForeignTestPath out_quad;
+            ForeignTestPath out_init;
+            ForeignTestPath out_disc_eh;
+            ForeignTestPath out_fold_eh;
+            ForeignTestPath out_bid_named;
+            ForeignTestPath out_bid_orphan;
+            ForeignTestPath out_bid_disc;
+            ForeignTestPath out_tls;
+            ForeignTestPath out_tls32;
+            ForeignTestPath out_phdr_interp;
+            ForeignTestPath out_conv_stable;
+            ForeignTestPath out_conv_flip;
+            ForeignTestPath out_ref;
+            snprintf(out_anon_l1, sizeof(out_anon_l1), "%s/f6974_anon_l1.so", directory);
+            snprintf(out_anon_l3, sizeof(out_anon_l3), "%s/f6974_anon_l3.so", directory);
+            snprintf(out_ver_only, sizeof(out_ver_only), "%s/f6974_ver_only.so", directory);
+            snprintf(out_in_anon, sizeof(out_in_anon), "%s/f6974_in_anon.so", directory);
+            snprintf(out_in_named, sizeof(out_in_named), "%s/f6974_in_named.so", directory);
+            snprintf(out_sysv, sizeof(out_sysv), "%s/f6974_sysv.so", directory);
+            snprintf(out_both, sizeof(out_both), "%s/f6974_both.so", directory);
+            snprintf(out_pie, sizeof(out_pie), "%s/f6974_pie", directory);
+            snprintf(out_fix, sizeof(out_fix), "%s/f6974_fix", directory);
+            snprintf(out_quad, sizeof(out_quad), "%s/f6974_quad.so", directory);
+            snprintf(out_init, sizeof(out_init), "%s/f6974_init.so", directory);
+            snprintf(out_disc_eh, sizeof(out_disc_eh), "%s/f6974_disc_eh.so", directory);
+            snprintf(out_fold_eh, sizeof(out_fold_eh), "%s/f6974_fold_eh.so", directory);
+            snprintf(out_bid_named, sizeof(out_bid_named), "%s/f6974_bid_named.so", directory);
+            snprintf(out_bid_orphan, sizeof(out_bid_orphan), "%s/f6974_bid_orphan.so", directory);
+            snprintf(out_bid_disc, sizeof(out_bid_disc), "%s/f6974_bid_disc.so", directory);
+            snprintf(out_tls, sizeof(out_tls), "%s/f6974_tls.so", directory);
+            snprintf(out_tls32, sizeof(out_tls32), "%s/f6974_tls32.so", directory);
+            snprintf(out_phdr_interp, sizeof(out_phdr_interp), "%s/f6974_phdr_interp.so", directory);
+            snprintf(out_conv_stable, sizeof(out_conv_stable), "%s/f6974_conv_stable.so", directory);
+            snprintf(out_conv_flip, sizeof(out_conv_flip), "%s/f6974_conv_flip.so", directory);
+            snprintf(out_ref, sizeof(out_ref), "%s/f6974_ref.out", directory);
+
+            // 1. Direct #6974 cases: empty .gnu.version / .gnu.version_d / .gnu.version_r and absent synthetic sections.
+            char* cmd_anon_l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"1", (char*)"-shared", (char*)"-T", lds_all_sh,
+                                    (char*)"--version-script", anon_vs, sh_obj, (char*)"-o", out_anon_l1, 0 };
+            char* cmd_anon_l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"3", (char*)"-shared", (char*)"-T", lds_all_sh,
+                                    (char*)"--version-script", anon_vs, sh_obj, (char*)"-o", out_anon_l3, 0 };
+            char* cmd_ver_only[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_ver_only, sh_obj, (char*)"-o",
+                                     out_ver_only, 0 };
+            char* cmd_in_anon[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_inline_anon, sh_obj, (char*)"-o",
+                                    out_in_anon, 0 };
+            char* cmd_in_named[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_inline_named, sh_obj, (char*)"-o",
+                                     out_in_named, 0 };
+            const bool ok_anon = test_run(cmd_anon_l1, "/dev/null", err_path) == 0 && test_run(cmd_anon_l3, "/dev/null", err_path) == 0;
+            const bool ok_ver_only = test_run(cmd_ver_only, "/dev/null", err_path) == 0;
+            const bool ok_in_anon = test_run(cmd_in_anon, "/dev/null", err_path) == 0;
+            const bool ok_in_named = test_run(cmd_in_named, "/dev/null", err_path) == 0;
+            const String8 b_l1 = ok_anon ? foreign_test_read(arena, out_anon_l1) : (String8){ 0 };
+            const String8 b_l3 = ok_anon ? foreign_test_read(arena, out_anon_l3) : (String8){ 0 };
+            const String8 b_vo = ok_ver_only ? foreign_test_read(arena, out_ver_only) : (String8){ 0 };
+            const String8 b_ia = ok_in_anon ? foreign_test_read(arena, out_in_anon) : (String8){ 0 };
+            const String8 b_in = ok_in_named ? foreign_test_read(arena, out_in_named) : (String8){ 0 };
+            const DynamicTestImage i_anon = dynamic_test_image(b_l1);
+            const DynamicTestImage i_vo = dynamic_test_image(b_vo);
+            const DynamicTestImage i_ia = dynamic_test_image(b_ia);
+            const DynamicTestImage i_in = dynamic_test_image(b_in);
+            uint64_t tv = 0;
+            const bool anon_clean =
+                ok_anon && b_l1.length == b_l3.length && memcmp(b_l1.pointer, b_l3.pointer, b_l1.length) == 0 && i_anon.valid &&
+                dynamic_test_section(&i_anon, ".gnu.version") == 0 && dynamic_test_section(&i_anon, ".gnu.version_d") == 0 &&
+                dynamic_test_section(&i_anon, ".gnu.version_r") == 0 && dynamic_test_section(&i_anon, ".hash") == 0 &&
+                dynamic_test_section(&i_anon, ".rela.dyn") == 0 && dynamic_test_section(&i_anon, ".rela.plt") == 0 &&
+                dynamic_test_section(&i_anon, ".plt") == 0 && dynamic_test_section(&i_anon, ".got") == 0 &&
+                dynamic_test_section(&i_anon, ".got.plt") == 0 && dynamic_test_section(&i_anon, ".interp") == 0 &&
+                dynamic_test_section(&i_anon, ".init_array") == 0 && dynamic_test_section(&i_anon, ".fini_array") == 0 &&
+                dynamic_test_section(&i_anon, ".tdata") == 0 && dynamic_test_section(&i_anon, ".tbss") == 0 &&
+                dynamic_test_section(&i_anon, ".note.gnu.build-id") == 0 && dynamic_test_section(&i_anon, ".gnu.hash") != 0 &&
+                !dynamic_test_tag(&i_anon, DT_VERSYM, &tv) && !dynamic_test_tag(&i_anon, DT_VERDEF, &tv) && !dynamic_test_tag(&i_anon, DT_HASH, &tv) &&
+                !dynamic_test_tag(&i_anon, DT_RELA, &tv);
+            const bool ver_variants_ok =
+                ok_ver_only && i_vo.valid && dynamic_test_section(&i_vo, ".gnu.version") == 0 && !dynamic_test_tag(&i_vo, DT_VERSYM, &tv) &&
+                ok_in_anon && i_ia.valid && dynamic_test_section(&i_ia, ".gnu.version") == 0 && dynamic_test_section(&i_ia, ".gnu.version_d") == 0 &&
+                !dynamic_test_tag(&i_ia, DT_VERSYM, &tv) && ok_in_named && i_in.valid && dynamic_test_section(&i_in, ".gnu.version") != 0 &&
+                dynamic_test_section(&i_in, ".gnu.version_d") != 0 && dynamic_test_section(&i_in, ".gnu.version_r") == 0 &&
+                dynamic_test_tag(&i_in, DT_VERSYM, &tv) && dynamic_test_tag(&i_in, DT_VERDEF, &tv);
+            char* run_anon[] = { runner_bin, out_anon_l1, 0 };
+            char* run_vo[] = { runner_bin, out_ver_only, 0 };
+            char* run_ia[] = { runner_bin, out_in_anon, 0 };
+            char* run_in[] = { runner_bin, out_in_named, 0 };
+            const bool dl_ver_ok = test_run(run_anon, "/dev/null", err_path) == 42 && test_run(run_vo, "/dev/null", err_path) == 42 &&
+                                   test_run(run_ia, "/dev/null", err_path) == 42 && test_run(run_in, "/dev/null", err_path) == 42;
+            foreign_test_expect(tally, anon_clean && ver_variants_ok && dl_ver_ok,
+                                "-shared -T omits absent version and optional synthetic sections (anon/inline/alone) and keeps named versions (#6974)",
+                                err_path);
+
+            // 2. Hash styles, -static -pie, and -static fixed links with all optional synthetic sections named.
+            char* cmd_sysv[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--hash-style=sysv", (char*)"-T", lds_all_sh, sh_obj,
+                                 (char*)"-o", out_sysv, 0 };
+            char* cmd_both[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--hash-style=both", (char*)"-T", lds_all_sh, sh_obj,
+                                 (char*)"-o", out_both, 0 };
+            char* cmd_pie[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-pie", (char*)"--no-dynamic-linker", (char*)"-T",
+                                lds_all_exe, exe_obj, (char*)"-o", out_pie, 0 };
+            char* cmd_fix[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-T", lds_all_exe, exe_obj, (char*)"-o", out_fix, 0 };
+            const bool ok_styles = test_run(cmd_sysv, "/dev/null", err_path) == 0 && test_run(cmd_both, "/dev/null", err_path) == 0 &&
+                                   test_run(cmd_pie, "/dev/null", err_path) == 0 && test_run(cmd_fix, "/dev/null", err_path) == 0;
+            const DynamicTestImage i_sysv = dynamic_test_image(ok_styles ? foreign_test_read(arena, out_sysv) : (String8){ 0 });
+            const DynamicTestImage i_both = dynamic_test_image(ok_styles ? foreign_test_read(arena, out_both) : (String8){ 0 });
+            const ExecutableTestImage i_pie = executable_test_image_of(ok_styles ? foreign_test_read(arena, out_pie) : (String8){ 0 }, ET_DYN);
+            const ExecutableTestImage i_fix = executable_test_image_of(ok_styles ? foreign_test_read(arena, out_fix) : (String8){ 0 }, ET_EXEC);
+            char* run_sysv[] = { runner_bin, out_sysv, 0 };
+            char* run_both[] = { runner_bin, out_both, 0 };
+            char* run_pie[] = { out_pie, 0 };
+            char* run_fix[] = { out_fix, 0 };
+            const bool styles_ok =
+                ok_styles && i_sysv.valid && dynamic_test_section(&i_sysv, ".hash") != 0 && dynamic_test_section(&i_sysv, ".gnu.hash") == 0 && i_both.valid &&
+                dynamic_test_section(&i_both, ".hash") != 0 && dynamic_test_section(&i_both, ".gnu.hash") != 0 && i_pie.valid &&
+                executable_test_section(&i_pie, ".dynamic") == 0 && executable_test_section(&i_pie, ".gnu.version") == 0 &&
+                executable_test_section(&i_pie, ".eh_frame_hdr") == 0 && i_fix.valid && executable_test_section(&i_fix, ".dynamic") == 0 &&
+                executable_test_section(&i_fix, ".gnu.version") == 0 && executable_test_section(&i_fix, ".eh_frame_hdr") == 0 &&
+                test_run(run_sysv, "/dev/null", err_path) == 42 && test_run(run_both, "/dev/null", err_path) == 42 &&
+                test_run(run_pie, "/dev/null", err_path) == 42 && test_run(run_fix, "/dev/null", err_path) == 42;
+            foreign_test_expect(tally, styles_ok,
+                                "scripted -shared (--hash-style=sysv/both), -static -pie, and -static fixed omit absent synthetic sections and run (#6974)",
+                                err_path);
+
+            // 3. Content preservation: QUAD inside empty and active synthetic sections is never dropped, and QUAD-only .init_array does not emit DT_INIT_ARRAY.
+            char* cmd_quad[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_quad, sh_obj, (char*)"-o", out_quad, 0 };
+            const bool ok_quad = test_run(cmd_quad, "/dev/null", err_path) == 0;
+            const String8 b_quad = ok_quad ? foreign_test_read(arena, out_quad) : (String8){ 0 };
+            const DynamicTestImage i_quad = dynamic_test_image(b_quad);
+            const Elf64_Shdr* q_gh = i_quad.valid ? dynamic_test_section(&i_quad, ".gnu.hash") : 0;
+            const Elf64_Shdr* q_ver = i_quad.valid ? dynamic_test_section(&i_quad, ".gnu.version") : 0;
+            const Elf64_Shdr* q_ini = i_quad.valid ? dynamic_test_section(&i_quad, ".init_array") : 0;
+            const Elf64_Shdr* q_dyn = i_quad.valid ? dynamic_test_section(&i_quad, ".dynamic") : 0;
+            const uint64_t marker_a = 0x1122334455667788ull;
+            const uint64_t marker_b = 0x8877665544332211ull;
+            uint64_t gh_tag = 0;
+            char* run_quad[] = { runner_bin, out_quad, 0 };
+            const bool quad_ok =
+                ok_quad && q_gh != 0 && q_ver != 0 && q_ini != 0 && q_dyn != 0 && q_gh->sh_size > 16 && q_ver->sh_size == 8 && q_ini->sh_size == 8 &&
+                q_dyn->sh_size > 8 && memcmp(b_quad.pointer + q_gh->sh_offset, &marker_a, 8) == 0 &&
+                memcmp(b_quad.pointer + q_gh->sh_offset + q_gh->sh_size - 8, &marker_b, 8) == 0 &&
+                memcmp(b_quad.pointer + q_ver->sh_offset, &marker_a, 8) == 0 && memcmp(b_quad.pointer + q_ini->sh_offset, &marker_a, 8) == 0 &&
+                memcmp(b_quad.pointer + q_dyn->sh_offset + q_dyn->sh_size - 8, &marker_a, 8) == 0 && dynamic_test_tag(&i_quad, DT_GNU_HASH, &gh_tag) &&
+                gh_tag == q_gh->sh_addr + 8 && !dynamic_test_tag(&i_quad, DT_INIT_ARRAY, &tv) && test_run(run_quad, "/dev/null", err_path) == 42;
+            foreign_test_expect(tally, quad_ok,
+                                "-shared -T preserves QUAD data inside both absent and active synthetic sections without emitting bogus DT_INIT_ARRAY (#6974)",
+                                err_path);
+
+            // 4. Active .init_array/.fini_array, discarded/folded .eh_frame, --build-id=sha1 (named/orphan/discarded), .tdata+.tbss+PT_TLS and .interp+PT_INTERP.
+            char* cmd_init[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, init_obj, (char*)"-o", out_init, 0 };
+            char* cmd_disc_eh[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--eh-frame-hdr", (char*)"-T", lds_discard_eh,
+                                    sh_obj, (char*)"-o", out_disc_eh, 0 };
+            char* cmd_fold_eh[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--eh-frame-hdr", (char*)"-T", lds_fold_eh,
+                                    sh_obj, (char*)"-o", out_fold_eh, 0 };
+            char* cmd_bid_n[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_all_sh, sh_obj,
+                                  (char*)"-o", out_bid_named, 0 };
+            char* cmd_bid_o[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_bid_orphan,
+                                  sh_obj, (char*)"-o", out_bid_orphan, 0 };
+            char* cmd_bid_d[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_bid_discard,
+                                  sh_obj, (char*)"-o", out_bid_disc, 0 };
+            char* cmd_tls[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_tls, tls_obj, (char*)"-o", out_tls, 0 };
+            const bool ok_active = test_run(cmd_init, "/dev/null", err_path) == 0 && test_run(cmd_disc_eh, "/dev/null", err_path) == 0 &&
+                                   test_run(cmd_fold_eh, "/dev/null", err_path) == 0 && test_run(cmd_bid_n, "/dev/null", err_path) == 0 &&
+                                   test_run(cmd_bid_o, "/dev/null", err_path) == 0 && test_run(cmd_bid_d, "/dev/null", err_path) == 0 &&
+                                   test_run(cmd_tls, "/dev/null", err_path) == 0;
+            const String8 b_init = ok_active ? foreign_test_read(arena, out_init) : (String8){ 0 };
+            const String8 b_deh = ok_active ? foreign_test_read(arena, out_disc_eh) : (String8){ 0 };
+            const String8 b_feh = ok_active ? foreign_test_read(arena, out_fold_eh) : (String8){ 0 };
+            const String8 b_bn = ok_active ? foreign_test_read(arena, out_bid_named) : (String8){ 0 };
+            const String8 b_bo = ok_active ? foreign_test_read(arena, out_bid_orphan) : (String8){ 0 };
+            const String8 b_bd = ok_active ? foreign_test_read(arena, out_bid_disc) : (String8){ 0 };
+            const String8 b_tls = ok_active ? foreign_test_read(arena, out_tls) : (String8){ 0 };
+            const DynamicTestImage i_init = dynamic_test_image(b_init);
+            const DynamicTestImage i_deh = dynamic_test_image(b_deh);
+            const DynamicTestImage i_feh = dynamic_test_image(b_feh);
+            const DynamicTestImage i_bn = dynamic_test_image(b_bn);
+            const DynamicTestImage i_bo = dynamic_test_image(b_bo);
+            const DynamicTestImage i_bd = dynamic_test_image(b_bd);
+            const DynamicTestImage i_tls = dynamic_test_image(b_tls);
+            char* run_init[] = { runner_bin, out_init, 0 };
+            char* run_tls[] = { runner_bin, out_tls, 0 };
+            const Elf64_Shdr* s_bn = i_bn.valid ? dynamic_test_section(&i_bn, ".note.gnu.build-id") : 0;
+            const Elf64_Shdr* s_bo = i_bo.valid ? dynamic_test_section(&i_bo, ".note.gnu.build-id") : 0;
+            const Elf64_Shdr* s_tdata = i_tls.valid ? dynamic_test_section(&i_tls, ".tdata") : 0;
+            const Elf64_Shdr* s_tbss = i_tls.valid ? dynamic_test_section(&i_tls, ".tbss") : 0;
+            const Elf64_Shdr* s_data = i_tls.valid ? dynamic_test_section(&i_tls, ".data") : 0;
+            const Elf64_Shdr* s_interp = i_tls.valid ? dynamic_test_section(&i_tls, ".interp") : 0;
+            uint32_t auto_interp_idx = UINT32_MAX;
+            uint32_t auto_first_load = UINT32_MAX;
+            bool auto_interp_match = false;
+            if (i_tls.valid && s_interp != 0)
+            {
+                for (uint32_t p = 0; p < i_tls.header->e_phnum; p += 1)
+                {
+                    const Elf64_Phdr* ph = &i_tls.program_headers[p];
+                    if (ph->p_type == PT_INTERP && auto_interp_idx == UINT32_MAX)
+                    {
+                        auto_interp_idx = p;
+                        static const char want_interp[] = "/lib64/ld-linux-x86-64.so.2";
+                        auto_interp_match = ph->p_vaddr == s_interp->sh_addr && ph->p_offset == s_interp->sh_offset &&
+                                            ph->p_filesz == s_interp->sh_size && ph->p_memsz == s_interp->sh_size && ph->p_flags == PF_R &&
+                                            ph->p_filesz == sizeof(want_interp) && ph->p_offset + ph->p_filesz <= b_tls.length &&
+                                            memcmp(b_tls.pointer + ph->p_offset, want_interp, sizeof(want_interp)) == 0;
+                    }
+                    if (ph->p_type == PT_LOAD && auto_first_load == UINT32_MAX)
+                    {
+                        auto_first_load = p;
+                    }
+                }
+            }
+            const bool active_ok =
+                ok_active && i_init.valid && dynamic_test_tag(&i_init, DT_INIT_ARRAY, &tv) && dynamic_test_tag(&i_init, DT_INIT_ARRAYSZ, &tv) &&
+                dynamic_test_tag(&i_init, DT_FINI_ARRAY, &tv) && dynamic_test_tag(&i_init, DT_FINI_ARRAYSZ, &tv) &&
+                test_run(run_init, "/dev/null", err_path) == 42 && i_deh.valid && dynamic_test_section(&i_deh, ".eh_frame_hdr") == 0 &&
+                foreign_driver_test_segments(b_deh, PT_GNU_EH_FRAME) == 0 && i_feh.valid && dynamic_test_section(&i_feh, ".eh_frame_hdr") == 0 &&
+                foreign_driver_test_segments(b_feh, PT_GNU_EH_FRAME) == 0 && s_bn != 0 && s_bn->sh_type == SHT_NOTE && s_bn->sh_size == 36 &&
+                foreign_driver_test_segments(b_bn, PT_NOTE) == 1 && s_bo != 0 && s_bo->sh_type == SHT_NOTE && s_bo->sh_size == 36 &&
+                foreign_driver_test_segments(b_bo, PT_NOTE) == 1 && i_bd.valid && dynamic_test_section(&i_bd, ".note.gnu.build-id") == 0 &&
+                foreign_driver_test_segments(b_bd, PT_NOTE) == 0 && s_tdata != 0 && s_tbss != 0 && s_data != 0 && s_data->sh_addr == s_tbss->sh_addr &&
+                foreign_driver_test_segments(b_tls, PT_TLS) == 1 && foreign_driver_test_segments(b_tls, PT_INTERP) == 1 &&
+                auto_interp_idx < auto_first_load && auto_interp_match && test_run(run_tls, "/dev/null", err_path) == 42;
+            foreign_test_expect(tally, active_ok,
+                                "-shared -T runs init/fini arrays, omits .eh_frame_hdr without .eh_frame, honors --build-id, and emits PT_INTERP<PT_LOAD & PT_TLS (#6974)",
+                                err_path);
+
+            // 4b. Verify ELF32 automatic PT_INTERP precedes every PT_LOAD, while explicit PHDRS keeps authored order.
+            char* cmd_tls32[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-shared", (char*)"-T", lds_tls,
+                                  tls32_obj, (char*)"-o", out_tls32, 0 };
+            char* cmd_phdr_interp[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_phdr_interp, tls_obj, (char*)"-o",
+                                        out_phdr_interp, 0 };
+            const bool ok_order_links = test_run(cmd_tls32, "/dev/null", err_path) == 0 && test_run(cmd_phdr_interp, "/dev/null", err_path) == 0;
+            const String8 b_tls32 = ok_order_links ? foreign_test_read(arena, out_tls32) : (String8){ 0 };
+            const String8 b_phdr_i = ok_order_links ? foreign_test_read(arena, out_phdr_interp) : (String8){ 0 };
+            bool elf32_interp_first = false;
+            if (b_tls32.length >= sizeof(Elf32_Ehdr))
+            {
+                Elf32_Ehdr eh32;
+                memcpy(&eh32, b_tls32.pointer, sizeof(eh32));
+                uint32_t i32 = UINT32_MAX;
+                uint32_t l32 = UINT32_MAX;
+                for (uint32_t p = 0; p < eh32.e_phnum && eh32.e_phoff + (uint64_t)(p + 1) * sizeof(Elf32_Phdr) <= b_tls32.length; p += 1)
+                {
+                    Elf32_Phdr ph32;
+                    memcpy(&ph32, b_tls32.pointer + eh32.e_phoff + (uint64_t)p * sizeof(Elf32_Phdr), sizeof(ph32));
+                    if (ph32.p_type == PT_INTERP && i32 == UINT32_MAX)
+                    {
+                        i32 = p;
+                    }
+                    if (ph32.p_type == PT_LOAD && l32 == UINT32_MAX)
+                    {
+                        l32 = p;
+                    }
+                }
+                elf32_interp_first = i32 != UINT32_MAX && l32 != UINT32_MAX && i32 < l32;
+            }
+            const DynamicTestImage i_phdr_i = dynamic_test_image(b_phdr_i);
+            uint32_t exp_interp_idx = UINT32_MAX;
+            uint32_t exp_load_idx = UINT32_MAX;
+            if (i_phdr_i.valid)
+            {
+                for (uint32_t p = 0; p < i_phdr_i.header->e_phnum; p += 1)
+                {
+                    const uint32_t pt = i_phdr_i.program_headers[p].p_type;
+                    if (pt == PT_INTERP && exp_interp_idx == UINT32_MAX)
+                    {
+                        exp_interp_idx = p;
+                    }
+                    if (pt == PT_LOAD && exp_load_idx == UINT32_MAX)
+                    {
+                        exp_load_idx = p;
+                    }
+                }
+            }
+            foreign_test_expect(tally, ok_order_links && elf32_interp_first && exp_load_idx != UINT32_MAX && exp_interp_idx != UINT32_MAX &&
+                                           exp_load_idx < exp_interp_idx,
+                                "automatic PT_INTERP precedes PT_LOAD in ELF32 too, while explicit PHDRS keeps authored order (#6974)", err_path);
+
+            // 4c. Dynamic-plan fixed-point convergence: stable SHN_ABS case, 3-walk SHN_ABS->section-relative flip
+            // depending on SIZEOF(.dynamic), and explicit refusal when an oscillating expression cannot converge.
+            char* cmd_c_stable[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_stable, conv_obj, (char*)"-o",
+                                     out_conv_stable, 0 };
+            char* cmd_c_flip[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_flip, conv_obj, (char*)"-o",
+                                   out_conv_flip, 0 };
+            char* cmd_c_osc[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_osc, conv_obj, (char*)"-o",
+                                  out_ref, 0 };
+            const bool ok_conv = test_run(cmd_c_stable, "/dev/null", err_path) == 0 && test_run(cmd_c_flip, "/dev/null", err_path) == 0;
+            const String8 b_cs = ok_conv ? foreign_test_read(arena, out_conv_stable) : (String8){ 0 };
+            const String8 b_cf = ok_conv ? foreign_test_read(arena, out_conv_flip) : (String8){ 0 };
+            const DynamicTestImage i_cs = dynamic_test_image(b_cs);
+            const DynamicTestImage i_cf = dynamic_test_image(b_cf);
+            const Elf64_Shdr* s_cs_rela = i_cs.valid ? dynamic_test_section(&i_cs, ".rela.dyn") : 0;
+            const Elf64_Shdr* s_cs_data = i_cs.valid ? dynamic_test_section(&i_cs, ".data") : 0;
+            const Elf64_Shdr* s_cf_rela = i_cf.valid ? dynamic_test_section(&i_cf, ".rela.dyn") : 0;
+            const Elf64_Shdr* s_cf_text = i_cf.valid ? dynamic_test_section(&i_cf, ".text") : 0;
+            uint64_t cs_ptr_val = 0;
+            if (s_cs_data != 0 && s_cs_data->sh_size >= 16 && s_cs_data->sh_offset + 16 <= b_cs.length)
+            {
+                memcpy(&cs_ptr_val, b_cs.pointer + s_cs_data->sh_offset + 8, sizeof(cs_ptr_val));
+            }
+            bool cf_has_text_reloc = false;
+            if (s_cf_rela != 0 && s_cf_text != 0 && s_cf_rela->sh_size == 2 * sizeof(Elf64_Rela) &&
+                s_cf_rela->sh_offset + s_cf_rela->sh_size <= b_cf.length)
+            {
+                for (uint32_t r = 0; r < 2; r += 1)
+                {
+                    Elf64_Rela rel;
+                    memcpy(&rel, b_cf.pointer + s_cf_rela->sh_offset + (uint64_t)r * sizeof(Elf64_Rela), sizeof(rel));
+                    cf_has_text_reloc = cf_has_text_reloc ||
+                                        (ELF64_R_TYPE(rel.r_info) == R_X86_64_RELATIVE && (uint64_t)rel.r_addend == s_cf_text->sh_addr);
+                }
+            }
+            uint64_t cs_relasz = 0;
+            uint64_t cs_relacount = 0;
+            uint64_t cf_relasz = 0;
+            uint64_t cf_relacount = 0;
+            char* run_cs[] = { runner_bin, out_conv_stable, 0 };
+            char* run_cf[] = { runner_bin, out_conv_flip, 0 };
+            const int osc_rc = test_run(cmd_c_osc, "/dev/null", err_path);
+            const String8 osc_err = foreign_test_read(arena, err_path);
+            const bool conv_ok =
+                ok_conv && s_cs_rela != 0 && s_cs_rela->sh_size == sizeof(Elf64_Rela) && cs_ptr_val == 0x5678 &&
+                dynamic_test_tag(&i_cs, DT_RELASZ, &cs_relasz) && cs_relasz == sizeof(Elf64_Rela) &&
+                dynamic_test_tag(&i_cs, DT_RELACOUNT, &cs_relacount) && cs_relacount == 1 && dynamic_test_tag(&i_cs, DT_INIT_ARRAY, &tv) &&
+                test_run(run_cs, "/dev/null", err_path) == 42 && s_cf_rela != 0 && s_cf_rela->sh_size == 2 * sizeof(Elf64_Rela) && cf_has_text_reloc &&
+                dynamic_test_tag(&i_cf, DT_RELASZ, &cf_relasz) && cf_relasz == 2 * sizeof(Elf64_Rela) &&
+                dynamic_test_tag(&i_cf, DT_RELACOUNT, &cf_relacount) && cf_relacount == 2 && dynamic_test_tag(&i_cf, DT_INIT_ARRAY, &tv) &&
+                test_run(run_cf, "/dev/null", err_path) == 42 && osc_rc != 0 && foreign_driver_test_contains(osc_err, "dynamic section layout") &&
+                !foreign_driver_test_contains(osc_err, "failed: none");
+            foreign_test_expect(tally, conv_ok,
+                                "scripted dynamic plan converges multi-pass SIZEOF(.dynamic) flips and explicitly refuses non-convergent oscillation (#6974)",
+                                osc_err.pointer);
+
+            // 5. Explicit refusal diagnostics (never "failed: none").
+            char* ref_needed[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, usedep_obj, dep_so, (char*)"-o",
+                                   out_ref, 0 };
+            char* ref_got[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, got_obj, (char*)"-o", out_ref, 0 };
+            char* ref_ifunc[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, ifunc_obj, (char*)"-o", out_ref, 0 };
+            char* ref_dpie[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"-T",
+                                 lds_all_exe, exe_obj, (char*)"-o", out_ref, 0 };
+            char* ref_assert[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-T", lds_assert, exe_obj, (char*)"-o", out_ref, 0 };
+            char* ref_phdr[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-T", lds_bad_phdr, exe_obj, (char*)"-o", out_ref, 0 };
+            char* ref_mix[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_mix_ver, sh_obj, (char*)"-o", out_ref, 0 };
+            struct
+            {
+                char** argv;
+                const char* expected;
+                const char* label;
+            } refusals[] = {
+                { ref_needed, "needed shared library", "needed library in -shared -T" },
+                { ref_got, "GOT relocation", "GOT reloc in -shared -T" },
+                { ref_ifunc, "IFUNC symbol", "IFUNC call in -shared -T" },
+                { ref_dpie, "not a dynamic executable", "dynamic -pie with -T" },
+                { ref_assert, "ASSERT failed", "false ASSERT in -T" },
+                { ref_phdr, "PHDRS", "unknown PHDRS name in -T" },
+                { ref_mix, "anonymous version tag", "mixed anonymous and named inline VERSION" },
+            };
+            bool refusals_ok = true;
+            for (uint32_t r = 0; r < BUSTER_ARRAY_LENGTH(refusals); r += 1)
+            {
+                const int rc = test_run(refusals[r].argv, "/dev/null", err_path);
+                const String8 err = foreign_test_read(arena, err_path);
+                const bool ok = rc != 0 && foreign_driver_test_contains(err, refusals[r].expected) && !foreign_driver_test_contains(err, "failed: none");
+                if (!ok)
+                {
+                    refusals_ok = false;
+                    foreign_test_expect(tally, false, refusals[r].label, err.pointer);
+                }
+            }
+            foreign_test_expect(tally, refusals_ok, "scripted writer refusals state their cause and never report failed: none (#6974)", 0);
+        }
     }
     arena_pop_to(arena, saved);
 }
@@ -14556,6 +15374,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
     foreign_driver_test_absolute_symbols(tally, directory, arena, interpreter);
     foreign_driver_test_shared_script_dynsym(tally, directory, arena);
     foreign_driver_test_shared_script_relocs_and_exprs(tally, directory, arena);
+    foreign_driver_test_script_empty_synthetic_sections(tally, directory, arena, interpreter);
     arena_pop_to(arena, saved);
 }
 

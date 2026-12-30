@@ -424,6 +424,7 @@ static bool wf_engine_init_ex(WfEngine* eng, uint64_t slab_bytes, uint32_t init_
         eng->memb_rshift = 32u - (uint32_t)_tzcnt_u32(caps[WF_TABLE_MEMBERS]);
         eng->memb_mask = caps[WF_TABLE_MEMBERS] - 1u;
         eng->member_l1_shift = 32u - (uint32_t)_tzcnt_u32(caps[WF_TABLE_MEMBER_L1]);
+        eng->tu_target_mask = wf_target_x86_64_base;
         eng->memb_grow_limit = caps[WF_TABLE_MEMBERS] < BUSTER_WF_MEMB_SETS ? caps[WF_TABLE_MEMBERS] * 3u : UINT32_MAX;
 #if BUSTER_WF_CHECK_LABELS
         memset(eng->label_off, 0xff, (size_t)(eng->label_off_cap + 1u) * sizeof(uint32_t));
@@ -685,6 +686,18 @@ static void wf_engine_destroy(WfEngine* eng)
     {
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
         eng->fn_target_bits = NULL;
+    }
+    if (eng->fn_target_idx != NULL)
+    {
+        (void)munmap(eng->fn_target_idx, BUSTER_WF_MAX_IDENTS * sizeof(uint16_t));
+        eng->fn_target_idx = NULL;
+    }
+    if (eng->target_specs != NULL && eng->target_spec_cap != 0u)
+    {
+        (void)munmap(eng->target_specs, (size_t)eng->target_spec_cap * sizeof(WfTargetSpec));
+        eng->target_specs = NULL;
+        eng->target_spec_count = 0u;
+        eng->target_spec_cap = 0u;
     }
     if (eng->overloads != NULL)
     {
@@ -1376,9 +1389,12 @@ static void wf_engine_reset_warm(WfEngine* eng)
     if (BUSTER_UNLIKELY(eng->fn_target_max != 0u))
     {
         memset(eng->fn_target_bits, 0, (size_t)eng->fn_target_max + 1u);
+        memset(eng->fn_target_idx, 0, ((size_t)eng->fn_target_max + 1u) * sizeof(uint16_t));
         eng->fn_target_max = 0u;
     }
     eng->cur_fn_target_bits = 0u;
+    eng->cur_fn_target_idx = 0u;
+    eng->cur_fn_target_name_id = 0u;
     if (BUSTER_UNLIKELY(eng->has_overloads))
     {
         wf_overload_reset_cold(eng);

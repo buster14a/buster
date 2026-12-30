@@ -1955,7 +1955,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     // vmlinux is -pie --no-dynamic-linker with a script and no dynamic segment).
     if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC && driver->kind != RUNTIME_KIND_STATIC_PIE && driver->kind != RUNTIME_KIND_SHARED)
     {
-        fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
+        fprintf(stderr, "link-foreign: a linker script is taken only for a static executable, static PIE or shared library (not a dynamic executable)\n");
         valid = false;
     }
     // The kind is the relink's own (SHARED at build): -r with -pie/-shared/-dynamic-linker spelling is still -r.
@@ -2981,7 +2981,11 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
         "atom too large", "atom alignment", "array entry", "unsupported atom class", "ordered atom placement", "far atom", "atom sizes overflow", "far symbol", "far GOT target without a slot",
         "image too large", "TLS block too large", "section names too large", "unwind atom too large", "unwind atom malformed", "unwind range",
         "entry undefined", "entry not code", "unsupported version", "debug information", "debug symbol", "symbol table", "TLS call", "TLS section",
-        "string table", "bound section", "emit-relocs relocation", "emit-relocs relocation fill", "GOT relocation without a GOT in scripted output", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
+        "string table", "bound section", "emit-relocs relocation", "emit-relocs relocation fill", "GOT relocation without a GOT in scripted output",
+        "needed shared library in scripted output", "copy relocation in scripted output", "IFUNC symbol in scripted output",
+        "dynamic TLS relocation in scripted output", "program header limit or unknown PHDRS name", "dynamic section layout in scripted output",
+        "linker script ASSERT failed", "unplaced orphan section", "unknown or unplaced linker script section",
+        "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
         "absolute 8/16-bit relocation", "refused relocation that no check names",
     };
     _Static_assert(BUSTER_ARRAY_LENGTH(names) == EXECUTABLE_CAUSE_RELOCATION_UNNAMED + 1, "ExecutableCause names table matches enum");
@@ -3627,31 +3631,109 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
             version_base = (String8){ .pointer = (char*)base, .length = (uint64_t)(driver.output.pointer + driver.output.length - base) };
         }
-        // A -T script's VERSION command defines the version nodes a --version-script file's would; a file's own
-        // (already read) takes precedence when both are given.
-        if (driver.version_node_count == 0 && driver.script != NULL && driver.script->version_count != 0)
+        // A -T script's VERSION command defines the version nodes (or anonymous global:/local: lists) a
+        // --version-script file's would; a file's own (already read) takes precedence when both are given.
+        if (driver.version_node_count == 0 && driver.version_global_count == 0 && driver.version_local_count == 0 && driver.script != NULL &&
+            driver.script->version_count != 0)
         {
-            ForeignVersionNode* nodes = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignVersionNode, driver.script->version_count);
-            if (nodes == 0)
+            bool has_named = false;
+            bool has_anon = false;
+            uint32_t anon_globals = 0;
+            uint32_t anon_locals = 0;
+            for (uint32_t n = 0; n < driver.script->version_count; n += 1)
             {
+                const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                has_named = has_named || node->name.length != 0;
+                has_anon = has_anon || node->name.length == 0;
+                anon_globals += node->name.length == 0 ? node->global_count : 0;
+                anon_locals += node->name.length == 0 ? node->local_count : 0;
+            }
+            if (has_named && has_anon)
+            {
+                fprintf(stderr, "link-foreign: anonymous version tag cannot be combined with named version tags\n");
                 succeeded = false;
             }
-            if (nodes != 0)
+            else if (has_named)
             {
-                for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                ForeignVersionNode* nodes = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignVersionNode, driver.script->version_count);
+                if (nodes == 0)
                 {
-                    const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
-                    nodes[n] = (ForeignVersionNode){
-                        .name = node->name,
-                        .parent = node->parent,
-                        .globals = node->globals,
-                        .global_count = node->global_count,
-                        .locals = node->locals,
-                        .local_count = node->local_count,
-                    };
+                    succeeded = false;
                 }
-                driver.version_nodes = nodes;
-                driver.version_node_count = driver.script->version_count;
+                if (nodes != 0)
+                {
+                    for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                    {
+                        const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                        nodes[n] = (ForeignVersionNode){
+                            .name = node->name,
+                            .parent = node->parent,
+                            .globals = node->globals,
+                            .global_count = node->global_count,
+                            .locals = node->locals,
+                            .local_count = node->local_count,
+                        };
+                    }
+                    driver.version_nodes = nodes;
+                    driver.version_node_count = driver.script->version_count;
+                }
+            }
+            else if (has_anon)
+            {
+                if (anon_globals != 0)
+                {
+                    String8* merged = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, version_global_count + anon_globals);
+                    if (merged == 0)
+                    {
+                        succeeded = false;
+                    }
+                    else
+                    {
+                        if (version_global_count != 0)
+                        {
+                            memcpy(merged, version_globals, (uint64_t)version_global_count * sizeof(String8));
+                        }
+                        uint32_t at = version_global_count;
+                        for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                        {
+                            const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                            if (node->global_count != 0)
+                            {
+                                memcpy(merged + at, node->globals, (uint64_t)node->global_count * sizeof(String8));
+                                at += node->global_count;
+                            }
+                        }
+                        version_globals = merged;
+                        version_global_count = at;
+                    }
+                }
+                if (succeeded && anon_locals != 0)
+                {
+                    String8* merged = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, version_local_count + anon_locals);
+                    if (merged == 0)
+                    {
+                        succeeded = false;
+                    }
+                    else
+                    {
+                        if (version_local_count != 0)
+                        {
+                            memcpy(merged, version_locals, (uint64_t)version_local_count * sizeof(String8));
+                        }
+                        uint32_t at = version_local_count;
+                        for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                        {
+                            const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                            if (node->local_count != 0)
+                            {
+                                memcpy(merged + at, node->locals, (uint64_t)node->local_count * sizeof(String8));
+                                at += node->local_count;
+                            }
+                        }
+                        version_locals = merged;
+                        version_local_count = at;
+                    }
+                }
             }
         }
     }
@@ -3874,6 +3956,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,
                 .build_id_length = driver.linker.build_id_length,
+                .build_id_given = driver.linker.build_id_given,
                 .common_page_size = driver.linker.common_page_size,
                 .stack_size = driver.linker.stack_size,
                 .noseparate_code = driver.linker.separate_code == 2,
