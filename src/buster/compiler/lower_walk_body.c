@@ -78,7 +78,7 @@ static inline __attribute__((always_inline)) bool wf_is_simple_assignment(const 
 #endif
 
 #if BUSTER_WF_WALK_IR
-__attribute__((noinline, section(".text.wf_opt_b1")))
+__attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
 static void wf_sink_walk_body(WfEngine* eng, const WfTile* tile, uint32_t p, uint32_t body_end)
 #else
 // Op-cache-locked (<= 4.2 KB) zero-canary, zero-&p-escape single-pass statement loop (#5098).
