@@ -361,8 +361,9 @@ Part of [the wavefront guide](wavefront.md).
   `return v;` gave the address of a `long v`.
 - `function_step.c` ([#6169](https://github.com/buster14a/buster/issues/6169)): steps over functions, which are of 1 byte, from a name, a pointer,
   a member, a `?:`, `+=`, `++` and a difference, and of 8 over a pointer to a function. It is linked with `-pie`, too.
-- `many_waiting.c`: 81 functions that wait for a use, each with a constant that the general evaluator reads. In a small
-  file, neither the list of these functions nor a list of parameters that is read again may lie where it computes.
+- `many_waiting.c`, `kept_sizes.c`: 63, 64, 65 and 81 functions that wait for a use, and lists of parameters that are read again. The
+  list of these functions, from 64 on, and the parameters' tokens may not lie where the evaluator of constants computes
+  (`wf_opt_shared_memory`: `buster-cc`, `buster-opt` at `-O0` to `-O2`, and the sanitizers' drivers, which fill that memory with garbage).
 - `members.c` ([#6202](https://github.com/buster14a/buster/issues/6202)): 133 values about members of structs and unions, one after the other
   with a `char` between them, plain ones and those with qualifiers, several stars, attributes or a tag's first mention: where
   each lies, its size, its alignment and its type.

@@ -6726,7 +6726,7 @@ static bool wf_gate_san(const WfGateCfg* cfg)
     bool result = built && wf_san_sweep(cfg, "san", "ASan+UBSan", cfg->wf_san_bin, san_env, 2u) &&
                   wf_gate_batch_sanitized(cfg, "san", "ASan+UBSan+LSan", cfg->wf_san_bin, san_env, 2u) &&
                   wf_opt_arena_reuse(cfg, cfg->wf_opt_san_bin, "san", san_env, 2u, false) && wf_opt_small_tables(cfg, san_env, 2u) &&
-                  wf_opt_growth_refusals(cfg, san_env, 2u) && wf_san_b2(cfg, san_env, 2u);
+                  wf_opt_growth_refusals(cfg, san_env, 2u) && wf_opt_shared_memory(cfg, "san", cfg->wf_san_bin, cfg->wf_opt_san_bin, san_env, 2u) && wf_san_b2(cfg, san_env, 2u);
     for (uint32_t i = 0u; i < 8u; i += 1u)
     {
         const int rc = pid[i] >= 0 ? wf_wait_proc(pid[i]) : 1;
@@ -6770,7 +6770,7 @@ static bool wf_gate_msan(const WfGateCfg* cfg)
     const char* env[1];
     const uint32_t env_cnt = wf_sanitizer_env("MSAN_OPTIONS", "MSAN_OPTIONS=halt_on_error=1", env);
     const bool result = wf_build_wait(cfg, 4u) && wf_san_sweep(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) &&
-                        wf_gate_batch_sanitized(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt);
+                        wf_gate_batch_sanitized(cfg, "msan", "MSan", cfg->wf_msan_bin, env, env_cnt) && wf_opt_shared_memory(cfg, "msan", cfg->wf_msan_bin, NULL, env, env_cnt);
     if (result)
     {
         printf("  [msan] MSan (origins) clean across --test, SQLite14, Lua 33u, RAD raddbg_main, musl 1,336u, c-testsuite 220u, value fixtures, batch fixtures\n");

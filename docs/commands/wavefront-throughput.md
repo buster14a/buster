@@ -100,6 +100,8 @@ kept across a move reads garbage. And 64 bytes behind each column may not be wri
 table's next move or at the end of the unit. `values/nested_room.c` has a record whose members went past the end, over the types of the unit's arrays: room
 was asked for once for eight members, and one of them was a record whose own members were read only then. The texts and plans of macros and the signatures of
 functions keep their old place, as who holds one while others are made reads on there; nothing changes them.
+Two pairs of stages share memory in a small unit: the raw tokens' data and the stack of the constants' evaluator, and the interner's queues and the
+micro-ops. That build fills it with garbage where the first one's time ends, so a third user shows (`values/many_waiting.c`).
 With `--wf-pipe` every table and the tile have their full size before the two threads start, and only the front end's thread takes memory
 there. These layouts work with ordinary pages when huge pages are unavailable.
 
