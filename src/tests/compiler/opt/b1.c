@@ -2003,6 +2003,15 @@ static bool b1_run_op_families(bool dump_ir)
             "",
         },
         {
+            // The list has no value for y, and its first value may store one: the zeros can't go. The interpreter knows a byte that nothing wrote.
+            "zeros_behind_stores",
+            "struct P { int x, y, z[2]; };\n"
+            "int pick(int c, int i) { struct P s = { ({ if (c) s.y = 1; 2; }), .z = { 3, 4 } }; return (s.x * 10 + s.y) * 10 + s.z[i]; }\n"
+            "int main(void) { return pick(0, 1) != 204; }\n",
+            0,
+            "",
+        },
+        {
             "record_fields",
             NULL, // b1_record_source
             0,

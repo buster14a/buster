@@ -124,6 +124,7 @@ IV_LANES(3, { .v = { a, b }, .v = { b } })
 IV_LANES(4, { .v = { a, b, 1 }, .before = b, .v = { 3, b }, 4 })
 IV_LANES(5, { .v = (V4){ (V4){ b, a } }, .before = b })
 IV_LANES(6, { 2, *&(V4){ a, 2, b }, (*&(V4){ b })[0] })
+IV_LANES(7, { .v = { a, b, 1, 2 }, .before = b, .v = 3, a }) // the last two lanes keep their values
 
 static unsigned long iv_vector_range(int a, int b)
 {
@@ -234,7 +235,7 @@ static unsigned long iv_answers(int x, int y)
 
 unsigned long (*const iv_forms[])(int, int) = {
     iv_split_0, iv_split_1, iv_split_2,  iv_split_3,  iv_split_4, iv_split_5, iv_split_6, iv_split_7, iv_split_8,      iv_split_9, iv_split_10,
-    iv_scalars, iv_again,   iv_lanes_0,  iv_lanes_1,  iv_lanes_2, iv_lanes_3, iv_lanes_4, iv_lanes_5, iv_lanes_6,      iv_vector_range,
+    iv_scalars, iv_again,   iv_lanes_0,  iv_lanes_1,  iv_lanes_2, iv_lanes_3, iv_lanes_4, iv_lanes_5, iv_lanes_6,      iv_lanes_7, iv_vector_range,
     iv_records, iv_union,   iv_strings,  iv_const_objects, iv_const_names, iv_answers,
 };
 const int iv_form_count = sizeof iv_forms / sizeof iv_forms[0];
