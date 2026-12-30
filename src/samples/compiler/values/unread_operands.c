@@ -331,6 +331,37 @@ static int uo_bodies(long *out, int n, int one)
     return n;
 }
 
+// A block behind a mention of the tag: 2 if that declared it, so that the block's structure is another type.
+#define UO_OTHER(tag) ({ struct tag *p = 0; struct tag { int a; } object = { 0 }; (void)object; _Generic(p, struct tag *: 1, default: 2); })
+
+// A tag that a part only names is declared there, and the type of an association is short.
+static int uo_mentions(long *out, int n, int one)
+{
+    int x = 0;
+    {
+        const long size = sizeof((int[]){ sizeof(struct uo_m0 *), 1 });
+        PUT(size * 10 + UO_OTHER(uo_m0));
+    }
+    {
+        const long value = _Generic(one, int: 2, default: sizeof(struct uo_m1 *)) + _Generic(one, struct uo_m2 *: 5, int: 1);
+        PUT(value * 100 + UO_OTHER(uo_m1) * 10 + UO_OTHER(uo_m2));
+    }
+    {
+        const long size = sizeof(__atomic_fetch_add(&x, sizeof(struct uo_m3 *), 0));
+        PUT(size * 10 + UO_OTHER(uo_m3));
+    }
+    for (int i = 0; i < one; i += sizeof(struct uo_m4 *))
+    {
+        x += UO_OTHER(uo_m4);
+    }
+    PUT(x);
+    {
+        const int value = _Generic(1u, enum { UO_SHORT = 5 }: sizeof(enum { UO_LONG = 19 }) + UO_SHORT, default: 9);
+        PUT(value * 100 + UO_SHORT + UO_LONG);
+    }
+    return n;
+}
+
 int unread_operands_values(long *out);
 
 int unread_operands_values(long *out)
@@ -343,6 +374,7 @@ int unread_operands_values(long *out)
     n = uo_inferred(out, n);
     n = uo_again(out, n, n / n);
     n = uo_bodies(out, n, n / n);
+    n = uo_mentions(out, n, n / n);
     PUT(uo_size * 10000 + uo_file_size);
     PUT(sizeof uo_file_list * 10000 + sizeof uo_file_text * 100 + UO_FILE_SIZE + uo_file_list[UO_FILE_COUNT]);
     int three[3] = { 1, 2, n / 9 };

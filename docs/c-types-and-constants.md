@@ -983,6 +983,8 @@ only then:
     first reading and its value from the second. The records and enums of a function are noted by the token that they come from:
     the `{` of a body, or a tag that nothing in front of it declares, as in `(struct S *)0` (`wf_type_of_text_cold`). A body that is read
     again starts its members anew under the same number.
+    A mention that is read again finds the type complete, so `sizeof(struct S)` in front of the body is refused only if the first
+    reading checks it, which that of a typed statement expression's earlier statements doesn't.
 
   Two readers of constants that take turns, and a trial that failed, take their names back (`wf_names_take_back`).
 - **An operand that isn't evaluated** declares what stands in it (6.2.1p4), also in a part that has no say in its type:
@@ -990,6 +992,8 @@ only then:
   that `__builtin_choose_expr` leaves out, those of `__builtin_constant_p` and `__builtin_assume`. Whoever steps over such a
   part calls `wf_declare_operand` on it, in the text's order: `_Generic(1, int: K, default: sizeof(enum { K }))` has the
   outer K in front. It is a reader, too: what the part has declared before is forgotten first.
+  A tag that a part only names is declared by that, too (6.7.2.3p8): in a block behind `sizeof((int[]){ sizeof(struct S *) })`, `struct S *p;`
+  means that `S`, and `struct S { int a; };` another one.
 - **Whoever looks ahead** needs the names that stand between, and takes them back, since the text is read in its order afterwards:
   - The count of a list's elements for `{ sizeof(enum { K = 3 }), [K] = 1 }`, and the comparison of a `_Generic`'s types for
     `int (*)[K]` behind such an association (`wf_declare_ahead_cold`).

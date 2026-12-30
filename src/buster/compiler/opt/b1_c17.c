@@ -512,8 +512,9 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
 {
     bool runtime = false;
-    const WfNames names = wf_names_now(fc->eng);
     // The declarator is read for its types elsewhere, so what the extent defines is in no scope here. A parameter's is its list's.
+    const WfHiddenRows hidden = wf_hide_names(fc->eng, s);
+    const WfNames names = wf_names_now(fc->eng);
     const uint16_t outer = wf_enter_list_scope(fc->eng, s);
     for (uint32_t t = s; t < e && !runtime; t += 1u)
     {
@@ -550,6 +551,7 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
     }
     fc->eng->list_scope = outer;
     wf_names_take_back(fc->eng, names);
+    wf_show_names(fc->eng, hidden);
     return runtime;
 }
 

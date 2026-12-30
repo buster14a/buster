@@ -3214,6 +3214,12 @@ static inline WfNames wf_names_now(const WfEngine* eng)
 // Forgets the names declared since WAS.
 static inline void wf_names_take_back(WfEngine* eng, WfNames was)
 {
+#if BUSTER_WF_CHECK_LABELS
+    if (eng->undo_count < was.binds || eng->tag_undo_count < was.tags)
+    {
+        wf_fail_cold(eng, "internal error: a reading forgot names that stand in front of it");
+    }
+#endif
     if (BUSTER_UNLIKELY(eng->undo_count != was.binds || eng->tag_undo_count != was.tags))
     {
         wf_forget_names_cold(eng, was.binds, was.tags);
