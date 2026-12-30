@@ -979,16 +979,17 @@ only then:
     `asm`, which are evaluated in an order of their own, are declared at once and need no more than that.
     `wf_hide_scopes`, for a declaration that is read from inside of a function, and the initializer of a `const` object that a
     constant needs put their rows aside with the same code (`wf_hide_rows_cold`).
-  - **A body is one type, however often it is read.** `__auto_type s = (struct { int a; }){ 1 };` takes its type from the first
-    reading and its value from the second. The function's bodies are noted by the token of their `{` (`wf_body_known_cold`), and
-    one that is read again starts its members anew under the same number.
+  - **Text gives the same types, however often it is read.** `__auto_type s = (struct { int a; }){ 1 };` takes its type from the
+    first reading and its value from the second. The records and enums of a function are noted by the token that they come from:
+    the `{` of a body, or a tag that nothing in front of it declares, as in `(struct S *)0` (`wf_type_of_text_cold`). A body that is read
+    again starts its members anew under the same number.
 
   Two readers of constants that take turns, and a trial that failed, take their names back (`wf_names_take_back`).
 - **An operand that isn't evaluated** declares what stands in it (6.2.1p4), also in a part that has no say in its type:
   the list of a compound literal behind `sizeof`, the associations of a `_Generic` that its control doesn't pick, the operand
   that `__builtin_choose_expr` leaves out, those of `__builtin_constant_p` and `__builtin_assume`. Whoever steps over such a
   part calls `wf_declare_operand` on it, in the text's order: `_Generic(1, int: K, default: sizeof(enum { K }))` has the
-  outer K in front.
+  outer K in front. It is a reader, too: what the part has declared before is forgotten first.
 - **Whoever looks ahead** needs the names that stand between, and takes them back, since the text is read in its order afterwards:
   - The count of a list's elements for `{ sizeof(enum { K = 3 }), [K] = 1 }`, and the comparison of a `_Generic`'s types for
     `int (*)[K]` behind such an association (`wf_declare_ahead_cold`).

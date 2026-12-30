@@ -8423,7 +8423,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->cur_fn_name_id = fn->name_id;
         eng->cur_fn_name_sym = 0u;
         eng->cur_fn_name_ty = 0u;
-        eng->constants->bodies.count = 0u;
+        eng->constants->text_types.count = 0u;
         eng->ov_visible_limit = fn->ov_limit;
         if (wf_b1_ok(&fc) && !eng->failed && fn->tok_count >= 2u)
         {

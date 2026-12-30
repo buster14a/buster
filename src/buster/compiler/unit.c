@@ -2686,7 +2686,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tag_undo_count = 0u;
     eng->hidden_name_count = 0u;
     eng->hidden_tag_count = 0u;
-    eng->constants->bodies.count = 0u;
+    eng->constants->text_types.count = 0u;
     eng->list_names_kept = 0u;
     eng->list_scope = 0u;
     eng->statement_base = 0u;

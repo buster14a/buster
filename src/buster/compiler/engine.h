@@ -2311,14 +2311,14 @@ struct WfTypeLog
 #define BUSTER_WF_TYPE_FAILED 0x02u
 
 // What constant expressions read: one allocation, of which most units use no page.
-// The records and enums whose bodies the function has read, the last ones: each by its text and the token of its `{` (wf_body_known_cold).
-#define BUSTER_WF_BODIES 1024u
-typedef struct WfBodies WfBodies;
-struct WfBodies
+// The last records and enums that the function has got from its text, each by the token that it came from (wf_type_of_text_cold).
+#define BUSTER_WF_TEXT_TYPES 1024u
+typedef struct WfTextTypes WfTextTypes;
+struct WfTextTypes
 {
-    _Alignas(64) uint64_t keys[BUSTER_WF_BODIES];
-    uint32_t types[BUSTER_WF_BODIES]; // a record's or an enum's number
-    uint32_t count;                   // of those that the function has read, which can be more
+    _Alignas(64) uint64_t keys[BUSTER_WF_TEXT_TYPES]; // the buffer's contents (wf_type_slice), and the token
+    uint32_t numbers[BUSTER_WF_TEXT_TYPES];
+    uint32_t count; // of all of them, which can be more
 };
 
 typedef struct WfConstTables WfConstTables;
@@ -2337,7 +2337,7 @@ struct WfConstTables
     _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
     WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
     _Alignas(4096) uint8_t const_lanes[BUSTER_WF_CONST_LANE_BYTES]; // the vectors that an expression computes
-    WfBodies bodies;
+    WfTextTypes text_types;
     _Alignas(4096) uint32_t const_not_null[BUSTER_WF_MAX_CONST_NOT_NULL]; // the names whose address a constant took for one that isn't null (#6163)
 };
 

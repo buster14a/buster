@@ -2930,6 +2930,7 @@ BUSTER_WF_COLD static uint32_t wf_vec_int_ty_cold(WfEngine* eng, uint32_t ty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_lower_offsetof_cold(WfEngine* eng, uint32_t p, uint32_t end, uint8_t dst, uint32_t outer_live, uint32_t* out_next);
 BUSTER_WF_PRESERVE_COLD static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t* out_str_bytes);
 BUSTER_WF_COLD static void wf_declare_unread_cold(WfEngine* eng, uint32_t p, uint32_t end, WfWalk walk);
+BUSTER_WF_PRESERVE_RARE static void wf_forget_text_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 // The tokens [p, end) belong to something that isn't evaluated, and nobody reads them, since they have no part in its type or value: the list
 // of a compound literal behind `sizeof`, the other associations of a `_Generic`. What they declare is in scope behind them all the same
@@ -4709,6 +4710,23 @@ static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
     return wf_const_is_integer(&c) ? (int64_t)c.integer : 0;
 }
 
+// Forgets what the tokens [p, end) have declared, whose rows are the logs' last ones.
+BUSTER_WF_PRESERVE_RARE
+static void wf_forget_text_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    uint32_t mark = eng->undo_count;
+    uint32_t tag_mark = eng->tag_undo_count;
+    while (mark > eng->undo_base && ((eng->undo_at[mark - 1u] - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR) - p < end - p)
+    {
+        mark -= 1u;
+    }
+    while (tag_mark > 0u && eng->tag_undo[tag_mark - 1u].from - 1u - p < end - p)
+    {
+        tag_mark -= 1u;
+    }
+    wf_forget_names_cold(eng, mark, tag_mark);
+}
+
 // Declares the tags and enumerators that an expression defines from token p up to end, where it is read later or never: what stands behind it
 // in the same scope sees them (C17 6.2.1p7). A parameter's size that isn't constant is one, as in
 // `int f(int (*a)[g() + sizeof(struct S { int x; })], char (*b)[sizeof(struct S)]);`, and the step of a `for` is, which is lowered behind the
@@ -4724,6 +4742,10 @@ static void wf_declare_unread_cold(WfEngine* eng, uint32_t p, uint32_t end, WfWa
     {
         const __mmask64 in = (__mmask64)_bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
         bodies = _mm512_mask_cmpeq_epi8_mask(in, _mm512_maskz_loadu_epi8(in, kinds + i), brace) != 0u;
+    }
+    if (bodies)
+    {
+        wf_forget_text_cold(eng, p, end); // of a reading before: `enum { K = K + 1 }` has the outer K in its value
     }
     while (bodies && p < end && !eng->failed)
     {
@@ -4765,28 +4787,12 @@ static inline void wf_declare_step(WfEngine* eng, uint32_t p, uint32_t end)
 }
 
 // Forgets that again behind the body, where the step is read and declares it in its order: `i += K, n += sizeof(enum { K })` has the outer K
-// in front. Its entries of the logs are those with a token of the step, and the body's have been taken back.
-BUSTER_WF_PRESERVE_RARE
-static void wf_forget_step_cold(WfEngine* eng, uint32_t p, uint32_t end)
-{
-    uint32_t mark = eng->undo_count;
-    uint32_t tag_mark = eng->tag_undo_count;
-    while (mark > eng->undo_base && ((eng->undo_at[mark - 1u] - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR) - p < end - p)
-    {
-        mark -= 1u;
-    }
-    while (tag_mark > 0u && eng->tag_undo[tag_mark - 1u].at - 1u - p < end - p)
-    {
-        tag_mark -= 1u;
-    }
-    wf_forget_names_cold(eng, mark, tag_mark);
-}
-
+// in front. The body's names have been taken back.
 static inline void wf_forget_step(WfEngine* eng, uint32_t p, uint32_t end)
 {
     if (BUSTER_UNLIKELY(end - p >= 7u))
     {
-        wf_forget_step_cold(eng, p, end);
+        wf_forget_text_cold(eng, p, end);
     }
 }
 
@@ -5551,16 +5557,16 @@ static uint32_t wf_enum_type_for_cold(__int128 min, __int128 max, bool packed)
     return wf_ty_scalar(size, !negative);
 }
 
-// The number of the enum whose body begins at token P, which has none: that of an earlier reading of it, or a new one.
+// The number of the enum that the text at token P defines or names first: that of an earlier reading, or a new one.
 BUSTER_WF_COLD
-static uint32_t wf_enum_body_number_cold(WfEngine* eng, uint32_t p)
+static uint32_t wf_enum_of_text_cold(WfEngine* eng, uint32_t p)
 {
     const bool local = eng->local_scope_depth != 0u;
-    const uint32_t known = local ? wf_body_known_cold(eng, p) : 0u;
+    const uint32_t known = local ? wf_type_of_text_cold(eng, p) : 0u;
     const uint32_t number = known != 0u ? known : wf_enum_new_cold(eng);
     if (local && known == 0u)
     {
-        wf_note_body_cold(eng, p, number);
+        wf_note_type_cold(eng, p, number);
     }
     return number;
 }
@@ -5603,7 +5609,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
             const bool open = existing != 0u && eng->types->slots[existing].info.word == BUSTER_WF_ENUM_OPEN;
             const bool same = existing != 0u && in_scope && (open || wf_tag_body_is_read_again(eng, tag_id, tag_tok));
             wf_meet_tag(eng, tag_id, tag_tok, BUSTER_WF_TAG_ENUM_BIT, in_scope, true);
-            number = same ? existing : wf_enum_body_number_cold(eng, p);
+            number = same ? existing : wf_enum_of_text_cold(eng, p);
             if (!same && local)
             {
                 wf_tag_bind_local(eng, tag_id, wf_tag_pack_enum(number), scope, tag_tok + 1u);
@@ -5619,7 +5625,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         }
         else
         {
-            number = wf_enum_body_number_cold(eng, p);
+            number = wf_enum_of_text_cold(eng, p);
         }
         p += 1u;
         const uint32_t enum_start = p;
@@ -5786,7 +5792,7 @@ static WfType wf_parse_enum_body_cold(WfEngine* eng, uint32_t* pos_io, uint32_t 
         uint32_t number = existing;
         if (existing == 0u || declares)
         {
-            number = wf_enum_new_cold(eng);
+            number = wf_enum_of_text_cold(eng, tag_tok);
             if (local)
             {
                 const uint32_t scope = wf_enter_statement_cold(eng, tag_tok, wf_tag_scope_at(eng, tag_tok));
@@ -7188,24 +7194,27 @@ static uint32_t wf_attach_nested_cold(WfEngine* eng, WfStructFrame* par, const W
     return p;
 }
 
-// The number of the record whose body begins at token P: that of SID, a tag's in this scope, or of an earlier reading of the same body, which begins
-// anew then, or a new one.
+// The number of the record that the text at token P defines, by its body's `{`, or names first, by its tag: SID, which the tag has in this scope, or
+// that of an earlier reading, or a new one. A body that is read again begins anew.
 BUSTER_WF_COLD
-static uint32_t wf_body_sid_cold(WfEngine* eng, uint32_t sid, uint32_t p)
+static uint32_t wf_record_of_text_cold(WfEngine* eng, uint32_t sid, uint32_t p)
 {
     const bool local = eng->local_scope_depth != 0u;
-    const uint32_t known = local ? wf_body_known_cold(eng, p) : 0u;
+    const uint32_t known = local ? wf_type_of_text_cold(eng, p) : 0u;
     if (known != 0u && (sid == 0u || sid == known))
     {
         sid = known;
-        eng->structs[sid] = (WfStructInfo){ .align = 1u };
+        if (eng->tile->kind[p] == WF_TOK_LBRACE)
+        {
+            eng->structs[sid] = (WfStructInfo){ .align = 1u };
+        }
     }
     else
     {
         sid = sid != 0u ? sid : wf_new_struct_sid(eng);
         if (local)
         {
-            wf_note_body_cold(eng, p, sid);
+            wf_note_type_cold(eng, p, sid);
         }
     }
     return sid;
@@ -7259,7 +7268,7 @@ static uint32_t wf_open_nested_cold(
             wf_meet_tag(eng, tag_tok, after_kw - 1u, nested_union ? BUSTER_WF_TAG_UNION_BIT : 0u, in_scope, true);
             if (local)
             {
-                nsid = wf_body_sid_cold(eng, same ? nsid : 0u, after_kw);
+                nsid = wf_record_of_text_cold(eng, same ? nsid : 0u, after_kw);
                 if (!same)
                 {
                     const uint32_t entered = wf_enter_statement_cold(eng, after_kw - 1u, scope);
@@ -7278,7 +7287,7 @@ static uint32_t wf_open_nested_cold(
         }
         else
         {
-            nsid = wf_body_sid_cold(eng, 0u, after_kw);
+            nsid = wf_record_of_text_cold(eng, 0u, after_kw);
         }
         body = after_kw + 1u;
         nested_packed = nested_packed || wf_body_packed_after_cold(eng, body, limit);
@@ -7807,8 +7816,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
             if (local)
             {
                 const bool same = esid != 0u && in_scope;
-                sid = same ? esid : 0u;
-                sid = has_body ? wf_body_sid_cold(eng, sid, p) : same ? sid : wf_new_struct_sid(eng);
+                sid = wf_record_of_text_cold(eng, same ? esid : 0u, has_body ? p : tag_tok_i);
                 if (!same)
                 {
                     const uint32_t entered = wf_enter_statement_cold(eng, tag_tok_i, scope);
@@ -7835,7 +7843,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
         }
         else
         {
-            sid = wf_new_struct_sid(eng);
+            sid = wf_record_of_text_cold(eng, 0u, tag_tok_i);
             if (local)
             {
                 const uint32_t entered = wf_enter_statement_cold(eng, tag_tok_i, scope);
@@ -7849,7 +7857,7 @@ static uint32_t wf_parse_struct_spec_cold(WfEngine* eng, uint32_t* pos_io, uint3
     }
     else
     {
-        sid = has_body ? wf_body_sid_cold(eng, 0u, p) : wf_new_struct_sid(eng);
+        sid = wf_record_of_text_cold(eng, 0u, p);
         if (eng->local_scope_depth != 0u)
         {
             body_tag_scope = wf_tag_scope_at(eng, decl_tok - (decl_tok != 0u && decl_tok < limit && kinds[decl_tok] == WF_TOK_LBRACE ? 1u : 0u));
@@ -30615,7 +30623,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         wf_const_locals_drop(eng);
     }
     eng->undo_count = 0u;
-    eng->constants->bodies.count = 0u;
+    eng->constants->text_types.count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
     eng->cur_fn_target_bits = wf_fn_target_of(eng, fn_id);

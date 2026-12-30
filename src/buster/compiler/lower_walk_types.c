@@ -235,19 +235,21 @@ static WfExprInfo wf_type_builtin_cold(WfEngine* eng, WfTypeWalk* tw, const WfBu
 }
 
 // The value of an atomic builtin's call at P: void, a truth value, or an object like the one that its first argument points to. The arguments have been
-// checked, each by itself, and declare their names now.
+// checked, some more than once, and declare their names now.
 BUSTER_WF_COLD
 static WfExprInfo wf_type_atomic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t p, uint32_t ret)
 {
     WfExprInfo result = wf_expr_value(ret == WF_AB_RET_BOOL ? wf_type_int(WF_RANK_BOOL, false) : wf_type_make(wf_ty_void(), 0u));
+    const uint32_t end = wf_group_end(eng->tile->kind, p + 1u, tw->limit) - 1u;
     uint32_t behind = p + 2u;
+    wf_forget_text_cold(eng, behind, end);
     if (ret == WF_AB_RET_OBJECT && !eng->failed)
     {
         const WfExprInfo pointer = wf_expr_convert(eng, wf_type_walk_value(eng, tw, p + 2u, 0u));
         result = wf_expr_convert(eng, wf_expr_prefix_cold(eng, BUSTER_WF_TYPE_DEREF, pointer, pointer.type));
         behind = tw->next;
     }
-    wf_declare_operand(eng, behind, wf_group_end(eng->tile->kind, p + 1u, tw->limit) - 1u);
+    wf_declare_operand(eng, behind, end);
     return result;
 }
 

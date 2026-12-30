@@ -162,32 +162,32 @@ static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
     }
 }
 
-// The number of the record or enum whose body begins at token P if the function has read it before, or 0. An expression's text is read for its type
-// and then for its code, for example, and what it defines is one type all the same: `__auto_type s = (struct { int a; }){ 1 };`.
+// The number of the record or enum that the function has got from token P before, a body's `{` or the first tag that names it, or 0. An expression's
+// text is read for its type and then for its code, for example, and its types are the same both times: `__auto_type s = (struct { int a; }){ 1 };`.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_body_known_cold(WfEngine* eng, uint32_t p)
+static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
 {
-    const WfBodies* const bodies = &eng->constants->bodies;
+    const WfTextTypes* const types = &eng->constants->text_types;
     const __m512i key = _mm512_set1_epi64((int64_t)((uint64_t)wf_type_slice(eng) << 32 | p));
-    const uint32_t count = eng->cur_fn_name_id == 0u ? 0u : bodies->count < BUSTER_WF_BODIES ? bodies->count : BUSTER_WF_BODIES;
+    const uint32_t count = eng->cur_fn_name_id == 0u ? 0u : types->count < BUSTER_WF_TEXT_TYPES ? types->count : BUSTER_WF_TEXT_TYPES;
     uint32_t known = 0u;
     for (uint32_t i = 0u; i < count && known == 0u; i += 8u)
     {
-        const uint32_t same = _bzhi_u32(_mm512_cmpeq_epi64_mask(_mm512_load_si512((const void*)(bodies->keys + i)), key), count - i < 8u ? count - i : 8u);
-        known = same != 0u ? bodies->types[i + (uint32_t)__builtin_ctz(same)] : 0u;
+        const uint32_t same = _bzhi_u32(_mm512_cmpeq_epi64_mask(_mm512_load_si512((const void*)(types->keys + i)), key), count - i < 8u ? count - i : 8u);
+        known = same != 0u ? types->numbers[i + (uint32_t)__builtin_ctz(same)] : 0u;
     }
     return known;
 }
 
-// Notes that the function has read the body at token P, which is that of TYPE.
+// Notes that the function has got the record or enum NUMBER from token P.
 BUSTER_WF_PRESERVE_COLD
-static void wf_note_body_cold(WfEngine* eng, uint32_t p, uint32_t type)
+static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t number)
 {
-    WfBodies* const bodies = &eng->constants->bodies;
-    const uint32_t at = bodies->count % BUSTER_WF_BODIES;
-    bodies->keys[at] = (uint64_t)wf_type_slice(eng) << 32 | p;
-    bodies->types[at] = type;
-    bodies->count += 1u;
+    WfTextTypes* const types = &eng->constants->text_types;
+    const uint32_t at = types->count % BUSTER_WF_TEXT_TYPES;
+    types->keys[at] = (uint64_t)wf_type_slice(eng) << 32 | p;
+    types->numbers[at] = number;
+    types->count += 1u;
 }
 
 // Refuses the definition of the tag or enumerator id, which has one already. That stays: the text of a constant is read again if the first

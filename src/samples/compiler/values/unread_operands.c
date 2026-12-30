@@ -261,6 +261,15 @@ static int uo_again(long *out, int n, int one)
         PUT(size * 1000 + free * 100 + UO_ORDER * 10 + UO_FREE);
     }
     {
+        // An enumerator's value has the outer name in it, each time that it is read.
+        const int known = __builtin_constant_p((int)sizeof(enum { UO_AGAIN = UO_AGAIN + 5 }));
+        PUT(known * 10 + UO_AGAIN);
+    }
+    {
+        const long type = _Generic(__sync_fetch_and_add(&a[UO_AGAIN * sizeof(enum { UO_AGAIN = UO_AGAIN + 7 })], UO_AGAIN), int: UO_AGAIN, default: 0);
+        PUT(type);
+    }
+    {
         const unsigned long size = sizeof(({ int b = sizeof(enum { UO_INSIDE = 3 }); (void)b; (void)sizeof(struct uo_inside { char bytes[7]; }); (char (*)[UO_INSIDE + sizeof(struct uo_inside)])0; })[0]);
         PUT(size);
     }
@@ -311,6 +320,14 @@ static int uo_bodies(long *out, int n, int one)
         sum = sum * 10 + same.a + (long)sizeof each;
     }
     PUT(sum);
+    {
+        // A tag that nothing in front of it declares, with its body behind it, in the same text or not.
+        __auto_type later = (struct uo_later *)0;
+        struct uo_later { int a; } object = { 8 };
+        later = &object;
+        __auto_type both = ({ struct uo_both_ways *p = 0; struct uo_both_ways { int a; } q = { 9 }; p = &q; *p; });
+        PUT(later->a * 10 + both.a);
+    }
     return n;
 }
 
