@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # tinymac.py HOOKBUILD SEED COUNT [JOBS] [LETTERS]: tiny programs of macros whose five names are made of each other (`##`), so that nearly each has a hidden, a pasted or a called
-# name (letters: b also as one batch, v variadic macros and #x, c those with `, ## __VA_ARGS__` or a named `...`, s with -std=c17), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
+# name (letters: b also as one batch, v variadic macros and #x, c those with `, ## __VA_ARGS__` or a named `...`, s with -std=c17, u all 40 programs of a group in one file, which is 20 times as fast), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
 import sys,os,random,subprocess,re,concurrent.futures as cf
 W=os.environ.get('WF0C','/root/w'); b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5 and 'b' in sys.argv[5]; L=sys.argv[5] if len(sys.argv)>5 else ''; COMMA='c' in L; VA='v' in L or COMMA; STD='-std=c17' if 's' in L else '-std=gnu17'
 NAMES=['A','B','AB','BA','C','CA']; D=f'/dev/shm/tiny.{os.getpid()}'; os.makedirs(D)
@@ -52,8 +52,34 @@ def program(r):
     return '\n'.join(s)+'\n;\n'
 def dump(d,fs):
     q=subprocess.run([b,'-w',STD,'-c']+fs,cwd=d,capture_output=True); return q.returncode,re.sub(rb'@\d+',b'',q.stdout).split()
+CLEAR=['#undef '+x for x in ['P','P_','I','A_','B_']+NAMES]
+def unit(d,g,P):
+    # One file: names of the program before are undefined, so plans end and are made again. The number in front of a program tells whose tokens differ.
+    live=list(range(len(P)))
+    for turn in range(3):
+        own={}; at=0; text=''
+        for i in live:
+            t='\n'.join(CLEAR)+f'\n"no_{i}"\n{P[i]}'; n=t.count('\n'); own.update((k,i) for k in range(at+1,at+n+1)); at+=n; text+=t
+        open(f'{d}/all.c','w').write(text); e=subprocess.run(['clang','-E','-P','-w','-ferror-limit=0',STD,'all.c'],cwd=d,capture_output=True)
+        bad={own.get(int(x)) for x in re.findall(rb'all\.c:(\d+):\d+: error',e.stderr)}
+        if not e.returncode: break
+        live=[i for i in live if i not in bad]
+    else: return g,0,[(-2,(0,[b'clang refuses the file']),(0,[e.stderr[:200]]))]
+    open(f'{d}/e.c','wb').write(e.stdout); x=dump(d,['e.c']); y=dump(d,['all.c']); out=[]
+    def part(t):
+        q={}; k=-1
+        for w in t[1]:
+            m=re.match(rb'3:"no_(\d+)"$',w); k=int(m.group(1)) if m else k; q.setdefault(k,[]).append(w)
+        return q
+    u,v=part(x),part(y); assert all(i in u for i in live),'the numbers are not in the output'
+    if x!=y: out=[(i,(x[0],u.get(i,[])),(y[0],v.get(i,[]))) for i in live if u.get(i)!=v.get(i)] or [(-1,x,y)]
+    for i,_,_ in out: i>=0 and open(f'{d}/p{i}.c','w').write(P[i])
+    if out: k=f'/dev/shm/tinybad/{SEED}.{g}'; subprocess.run(['rm','-rf',k]); os.makedirs('/dev/shm/tinybad',exist_ok=True); subprocess.run(['mv',d,k])
+    else: subprocess.run(['rm','-rf',d])
+    return g,len(live),out
 def group(g):
     r=random.Random(SEED*7919+g); d=f'{D}/{g}'; os.makedirs(d); P=[program(r) for _ in range(40)]
+    if 'u' in L: return unit(d,g,P)
     for i,s in enumerate(P): open(f'{d}/p{i}.c','w').write(s)
     c=subprocess.run(['clang','-E','-P','-w',STD]+[f'p{i}.c' for i in range(len(P))],cwd=d,capture_output=True,text=True)
     bad={int(x) for x in re.findall(r'^p(\d+)\.c:\d+:\d+: error',c.stderr,re.M)}; bad|={int(x) for x in re.findall(r'^In file.*?p(\d+)\.c',c.stderr,re.M)}
