@@ -119,6 +119,7 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .tok_count = fn->tok_count,
         .inl_flags = inl,
         .fenv_access = fn->fenv_access,
+        .vis = fn->pragma_visibility,
         .pack = fn->pragma_pack,
         .ov_limit = fn->ov_limit,
     };
@@ -1099,8 +1100,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_ctrl_floor = eng->ctrl_floor;
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_fenv = eng->pragma_fenv_access;
+    const uint8_t saved_vis = eng->pragma_visibility;
     const uint16_t saved_link = eng->decl_link_attrs;
     const uint8_t saved_decl_target = eng->decl_target_bits;
+    const uint8_t saved_decl_vis = eng->decl_attr_vis;
     const uint8_t saved_fn_target = eng->cur_fn_target_bits;
     const bool saved_packed = eng->decl_is_packed;
     const uint32_t saved_clock = eng->late_clock;
@@ -1171,6 +1174,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->jumps.end = 0u;
     eng->pragma_pack = d->pack;
     eng->pragma_fenv_access = d->fenv_access;
+    eng->pragma_visibility = d->vis;
     const uint8_t callee_target = wf_fn_target_of(eng, d->name_id);
     eng->cur_fn_target_bits = callee_target != 0u ? callee_target : saved_fn_target;
     eng->decl_cleanup_fn = 0u;
@@ -1256,8 +1260,10 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->ctrl_floor = saved_ctrl_floor;
     eng->pragma_pack = saved_pack;
     eng->pragma_fenv_access = saved_fenv;
+    eng->pragma_visibility = saved_vis;
     eng->decl_link_attrs = saved_link;
     eng->decl_target_bits = saved_decl_target;
+    eng->decl_attr_vis = saved_decl_vis;
     eng->cur_fn_target_bits = saved_fn_target;
     eng->decl_is_packed = saved_packed;
     eng->tile = caller;

@@ -115,7 +115,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                         const bool hidden = wf_attr_is(vs, vl, "hidden") || wf_attr_is(vs, vl, "internal");
                         const bool protect = wf_attr_is(vs, vl, "protected");
                         effect |= (hidden || protect || wf_attr_is(vs, vl, "default")) ? WF_AMEMO_VIS : WF_AMEMO_REFUSE;
-                        vis = hidden ? STV_HIDDEN : (protect ? STV_PROTECTED : STV_DEFAULT);
+                        vis = hidden ? STV_HIDDEN : (protect ? STV_PROTECTED : (uint8_t)BUSTER_WF_ATTR_VIS_DEFAULT);
                     }
                     else
                     {
@@ -426,9 +426,11 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
     const uint32_t extra = code | (linked * BUSTER_WF_IDENT_LINK_BIT);
     if (BUSTER_UNLIKELY(linked != 0u))
     {
-        eng->types->link_log[eng->link_log_count] = id | (vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        const uint32_t stv = vis == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint32_t)STV_DEFAULT : vis;
+        const uint32_t bits = (stv << BUSTER_WF_LINK_LOG_VIS_SHIFT) | BUSTER_WF_LINK_LOG_VIS_SET;
+        eng->types->link_log[eng->link_log_count] = id | bits;
         eng->link_log_count += 1u;
-        eng->types->ident_link[id] = (uint16_t)vis;
+        eng->types->ident_link[id] = (uint16_t)(bits >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);
@@ -607,6 +609,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .inl_flags = base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
+            .vis = eng->pragma_visibility,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
             .protos_known = wf_protos_known(eng),
@@ -648,6 +651,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
+            .vis = eng->pragma_visibility,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
             .protos_known = wf_protos_known(eng),

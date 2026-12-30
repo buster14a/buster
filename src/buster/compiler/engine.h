@@ -1139,6 +1139,7 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_ALIGN_SHIFT 24u // the wf_align_code of an object, the largest that its declarations ask for (#6063)
 #define BUSTER_WF_LINK_LOG_ALIGN (UINT32_C(15) << BUSTER_WF_LINK_LOG_ALIGN_SHIFT)
 #define BUSTER_WF_LINK_LOG_COUNTED (UINT32_C(1) << 28) // an array with external linkage that got its size from its initializer
+#define BUSTER_WF_LINK_LOG_VIS_SET (UINT32_C(1) << 29) // a declaration gave the name an explicit visibility (#6378)
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
 #define BUSTER_WF_LINK_LOG_CAP (5u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility and a counted array, once each, and wf_note_object_align_cold's share
 
@@ -5535,12 +5536,14 @@ static inline void wf_set_object_align_code(WfEngine* eng, uint32_t id, uint32_t
     }
 }
 
-// The first visibility but the default that a declaration gives an identifier stays its own (#5303).
-static inline void wf_note_ident_vis(WfEngine* eng, uint32_t id, uint8_t vis)
+// The first explicit visibility (from a pragma or attribute) that a declaration gives an identifier stays its own (#5303, #6378).
+static inline void wf_note_ident_vis(WfEngine* eng, uint32_t id, uint8_t evis)
 {
-    if (vis != STV_DEFAULT && id != 0u && id < BUSTER_WF_MAX_IDENTS && wf_ident_vis_get(eng, id) == STV_DEFAULT)
+    if (evis != 0u && id != 0u && id < BUSTER_WF_MAX_IDENTS &&
+        (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_VIS_SET) == 0u)
     {
-        wf_note_ident_link(eng, id, (uint32_t)vis << BUSTER_WF_LINK_LOG_VIS_SHIFT);
+        const uint32_t stv = evis == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint32_t)STV_DEFAULT : (uint32_t)evis;
+        wf_note_ident_link(eng, id, (stv << BUSTER_WF_LINK_LOG_VIS_SHIFT) | BUSTER_WF_LINK_LOG_VIS_SET);
     }
 }
 
@@ -5639,13 +5642,19 @@ static inline void wf_reset_dead_code(WfEngine* eng)
     eng->dead_name_count = 0u;
 }
 
-// The visibility a file-scope declaration gives its name: its own `visibility` attribute, else the
+// The explicit visibility a declaration carries: its own `visibility` attribute, else the active `#pragma GCC visibility`
+// (0 if neither; BUSTER_WF_ATTR_VIS_DEFAULT for an explicit default) (#5572, #6378).
+static inline uint8_t wf_decl_vis_explicit(const WfEngine* eng)
+{
+    return (eng->decl_link_attrs & BUSTER_WF_LINK_VIS) == 0u ? eng->pragma_visibility : eng->decl_attr_vis;
+}
+
+// The visibility a declaration gives its name: its own `visibility` attribute, else the
 // `#pragma GCC visibility` in effect (#5572).
 static inline uint8_t wf_decl_vis(const WfEngine* eng)
 {
-    const uint8_t av = eng->decl_attr_vis;
-    return (eng->decl_link_attrs & BUSTER_WF_LINK_VIS) == 0u ? eng->pragma_visibility
-                                                             : (av == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint8_t)STV_DEFAULT : av);
+    const uint8_t ev = wf_decl_vis_explicit(eng);
+    return ev == BUSTER_WF_ATTR_VIS_DEFAULT ? (uint8_t)STV_DEFAULT : ev;
 }
 
 static inline void wf_set_asm_off(WfEngine* eng, uint32_t id, uint32_t off)
@@ -6385,7 +6394,9 @@ struct WfDeferredInline
     uint32_t tok_count;
     uint8_t inl_flags;
     bool emitted;
-    uint8_t fenv_access; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
+    uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
+    uint8_t vis : 3; // `#pragma GCC visibility` at the definition (#6378)
+    uint8_t pad_vis : 4;
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)

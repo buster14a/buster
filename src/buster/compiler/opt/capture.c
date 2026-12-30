@@ -5420,6 +5420,7 @@ static bool wf_opt_capture_fn_cold(
             memset(s->tok_data + doff + tok_count, 0, 16u);
             s->tok_data_used = doff + tok_count + 4u;
             const uint8_t body_pack = eng->pragma_pack;
+            const uint8_t body_vis = eng->pragma_visibility;
             uint8_t fp_contract = opt->cur_fp_contract;
             uint8_t fenv_access = opt->cur_fenv_access;
             if (BUSTER_UNLIKELY((holds & BUSTER_WF_OPT_BODY_ATTRIBUTE) != 0u))
@@ -5567,9 +5568,10 @@ static bool wf_opt_capture_fn_cold(
                 .fallback_ref_count = 0u,
                 .flags = flags,
                 .pragma_pack = body_pack,
+                .pragma_visibility = body_vis,
                 .fp_contract = fp_contract,
                 .fenv_access = fenv_access,
-                .pad0 = { 0u, 0u, 0u },
+                .pad0 = { 0u, 0u },
                 .kr_promoted_mask = kr_promoted_mask,
                 .ov_limit = wf_ov_capture_limit(eng),
             };
@@ -5759,8 +5761,10 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     }
     const uint8_t saved_pack = eng->pragma_pack;
     const uint8_t saved_fenv = eng->pragma_fenv_access;
+    const uint8_t saved_vis = eng->pragma_visibility;
     eng->pragma_pack = fn->pragma_pack;
     eng->pragma_fenv_access = fn->fenv_access;
+    eng->pragma_visibility = fn->pragma_visibility;
     eng->decl_is_weak = (fn->flags & BUSTER_WF_OPT_FN_WEAK) != 0u;
     opt->emitting_fallback = true;
     eng->cur_param_kr_promoted_mask = fn->kr_promoted_mask;
@@ -5776,6 +5780,7 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     }
     eng->pragma_pack = saved_pack;
     eng->pragma_fenv_access = saved_fenv;
+    eng->pragma_visibility = saved_vis;
     eng->fn_is_variadic = false;
     eng->decl_is_weak = false;
     tile->dyn_line_count = 0u;
