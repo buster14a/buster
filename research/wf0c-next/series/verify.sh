@@ -4,6 +4,7 @@ export WF0C=~/wf0c WF_SCRATCH=~/wf0c; F=~/series/final; V=~/series/v; mkdir -p ~
 B=$(python3 -c "import json;print(json.load(open('$(dirname "$0")/series.json'))['base'])")
 [ -d $V ] || git -C $F worktree add -q --detach $V $B
 [ $# = 0 ] && set -- $(git -C $F rev-list --reverse $B..HEAD)
+exec 9> ~/series/v.lock; flock 9 # verify.sh and cg.sh use the same working tree
 for c in "$@"; do t=$(git -C $F rev-parse $c^{tree}); R=~/series/ok/$t; [ -f $R ] && { echo "$(git -C $F log -1 --format='%h %s' $c | cut -c1-60): $(cat $R | tr '\n' ' ')"; continue; }
  git -C $V checkout -q --detach $c; O=~/wf0c/bin/V.$t; X=~/series/ok/$t.log; mkdir -p $X; r=()
  bash ~/wf0c/tools/build.sh $V $O cc wf opt cxx > $X/build 2>&1; r+=("build=$(grep -c ' ok$' $X/build)/4"); r+=("warnings=$(cat $O/*.err | grep -c warning)")
@@ -16,5 +17,6 @@ for c in "$@"; do t=$(git -C $F rev-parse $c^{tree}); R=~/series/ok/$t; [ -f $R 
   p() { while [ $(jobs -rp | wc -l) -ge 4 ]; do wait -n; done; }
   one sema & one errors $O/buster-opt & one references $O/buster-opt & p; for s in diag pptok values target; do one $s & p; done; for s in names tables; do one $s $O/buster-opt & p; done; for s in batch options driver; do one $s $O/buster-wf & p; done
   for s in pragma cond attributes required outside; do one $s & p; done; wait)
+ [ "$(git -C $V rev-parse HEAD^{tree})" = $t ] || { echo "the working tree is another commit now: $c"; exit 1; }
  r+=("fixtures=$(cat $X/fx.*.rc | grep -c '^0$')/17"); printf '%s\n' "${r[@]}" > $R; rm -rf $O; echo "$(git -C $F log -1 --format='%h %s' $c | cut -c1-60): ${r[*]}"
 done
