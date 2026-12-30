@@ -3649,7 +3649,7 @@ static bool wf_eval_global_scalar_cold(
             const uint32_t stored = eng->data_reloc_count;
             if (asks && wf_convert_may_fail(target_ty, r.c.type.word))
             {
-                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0);
+                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0 && wf_facts_accepted(r.c.facts) == WF_ANSWER_YES);
             }
             const uint32_t notes_stored = eng->init_note_count;
             wf_ce_store_cold(eng, data_off, target_ty, &r.c);
@@ -3894,6 +3894,13 @@ static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e)
         wf_const_refuse_cold(eng, &c); // not declared, which is an error in what isn't evaluated too
     }
     return wf_const_is_integer(&c) && c.integer == 0 && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+}
+
+// Whether the evaluator folds the call of a builtin whose name is at P.
+BUSTER_WF_COLD
+static bool wf_ce_folds_call_cold(const WfEngine* eng, uint32_t p)
+{
+    return wf_ce_builtin_at_cold(eng, p) != NULL;
 }
 
 // Whether the token at P is the name of a builtin that only the reader of constants knows, and its type.

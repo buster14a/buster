@@ -667,6 +667,7 @@ struct WfB1FnCtx
     uint32_t* lbl_bb;
     uint8_t* lbl_defined;
     bool unread;              // some of its tokens were skipped, such as an unevaluated operand, or a constant beside a vector may be none: -O0's copy still has to check it
+    bool no_constant;         // one of its immediates came from an operator that no constant expression has, as in `(i, 0)`
     uint8_t* lbl_addr_taken;
     uint32_t lbl_count;
     uint32_t lbl_cap;
@@ -2528,6 +2529,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->func_name_mod_sym = BUSTER_WF_IR_SYM_NONE;
     fc->refused = WF_B1_OK;
     fc->unread = false;
+    fc->no_constant = false;
     fc->refuse_msg = NULL;
 
     if (wf_opt_ssa_begin_func(fc->ssa, max_blocks, max_insts, max_vars))
@@ -5982,6 +5984,7 @@ static bool wf_b1_convert_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, b
     const uint32_t own = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
     const uint32_t src = wf_ty_decay_array(fc->eng, own); // most that come here are arrays for a pointer to their elements
     const bool zero = wf_b1_v_kind(v) == WF_B1_V_IMM_I && v.u == 0u;
+    fc->unread = fc->unread || (zero && fc->no_constant && (dst & BUSTER_WF_TY_PTR_MASK) != 0u); // -O0's reader knows whether it is this one
     return wf_convert_may_fail(dst, src) && (argument ? wf_convert_arg_type_invalid_cold(fc->eng, dst, src, zero) : wf_convert_invalid_cold(fc->eng, dst, src, zero));
 }
 
@@ -6530,6 +6533,7 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs)
                     ssa->draft_aux[dc0 + 1u] = (WfOptInstAux){ 0u, 0u, 0u };
                     ssa->draft_count = dc0 + 2u;
                     rv = dc0 + 1u;
+                    fc->unread |= fc->no_constant && (rhs.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u; // as in wf_b1_convert_invalid_cold
                 }
             }
             if (BUSTER_LIKELY(rv != BUSTER_WF_IR_VAL_NONE))

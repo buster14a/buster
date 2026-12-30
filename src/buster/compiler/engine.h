@@ -4744,6 +4744,8 @@ struct WfEngine
     uint64_t f64_heap_bytes;
     uint64_t data_reloc_heap_bytes;
     struct WfPipeF64Retire* pipe_f64_retire;
+    // For each value of expr_vstk that is the first operand of a `&&`, `||` or `?:`, the token behind that operator (wf_val_folded_cold).
+    uint32_t expr_at[BUSTER_WF_EXPR_STACK_CAP + 1u];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

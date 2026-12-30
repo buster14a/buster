@@ -1888,6 +1888,63 @@ sizeof_operand_25|unexpected 'x' after 'int'||int g(int x) { return _Alignof(int
 sizeof_operand_18|unexpected '1' after 'x'||int g(int x) { return sizeof(x 1); }
 sizeof_operand_19|unexpected 'x' after 'x'||int g(int x) { return sizeof(x) + sizeof x x; }
 sizeof_operand_20|unexpected 'x' after ')'||int g(int x) { return sizeof((x) x); }
+# only an integer constant expression with the value 0 is a null pointer constant, not a 0 that an operator gives that has no place in one (C17 6.3.2.3p3, 6.6p3, #6907)
+zero_constant_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return (i, 0); }
+zero_constant_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, E0); (void)p; }
+zero_constant_4|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = ((0, E0)); }
+zero_constant_5|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return ({ 0; }); }
+zero_constant_6|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = ({ i; 0; }); (void)p; }
+zero_constant_8|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (0 && i); }
+zero_constant_9|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return i || 0 && i; }
+zero_constant_10|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, 0) && 1; (void)p; }
+zero_constant_12|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (1 ? 0 : i); }
+zero_constant_13|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return 0 ? i : 0; }
+zero_constant_14|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (int)(i, 0); (void)p; }
+zero_constant_16|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (-(i, 0)); }
+zero_constant_17|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return !(i || 1); }
+zero_constant_18|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, 0) + 0; (void)p; }
+zero_constant_20|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (i = 0); }
+zero_constant_21|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return __extension__ (i, 0); }
+zero_constant_22|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, (1 ? 0 : 1)); (void)p; }
+zero_constant_right_1|ok||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return 1 - 1; }
+zero_constant_right_2|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (1 - 1)); }
+zero_constant_right_3|ok||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = 0 && 1; (void)p; }
+zero_constant_right_4|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (0 && 1)); }
+zero_constant_right_5|ok||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((1 && 0)); }
+zero_constant_right_6|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (1 && 0)); }
+zero_constant_right_7|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (1 ? 0 : 1); }
+zero_constant_right_8|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (1 ? 0 : 1)); }
+zero_constant_right_9|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (E0)); }
+zero_constant_right_10|ok||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return (char)0; }
+zero_constant_right_11|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((char)0)); }
+zero_constant_right_12|ok||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (int)0.0; (void)p; }
+zero_constant_right_13|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((int)0.0)); }
+zero_constant_right_14|ok||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((!1)); }
+zero_constant_right_15|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (!1)); }
+zero_constant_right_16|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (sizeof(int) - 4); }
+zero_constant_right_17|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (sizeof(int) - 4)); }
+zero_constant_right_18|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (__builtin_constant_p(i) && 0)); }
+zero_constant_23|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return 0 && 1.0 == 1.0; }
+zero_constant_24|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (0 && 1.0 == 1.0)); }
+zero_constant_right_19|ok||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = __extension__ 0; (void)p; }
+zero_constant_right_20|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (__extension__ 0)); }
+zero_constant_right_21|ok||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((0 ? 1 / 0 : 0)); }
+zero_constant_right_22|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (0 ? 1 / 0 : 0)); }
+zero_constant_right_23|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = ((i, (int*)0)); }
+zero_constant_right_24|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((i, (int*)0))); }
+zero_constant_right_25|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((i, (void*)0))); }
+zero_constant_right_26|ok||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return ({ (int*)0; }); }
+zero_constant_right_27|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (({ (int*)0; }))); }
+zero_constant_25|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = (1, 0); int* g(void) { return p; }
+zero_constant_26|statement expression not allowed at file scope||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = ({ 0; }); int* g(void) { return p; }
+zero_constant_27|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = 0 && f(); int* g(void) { return p; }
+zero_constant_28|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = (char)5; int* g(void) { return p; }
+zero_constant_29|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = (1, (char)0); int* g(void) { return p; }
+zero_constant_right_28|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = 1 - 1; int* g(void) { return p; }
+zero_constant_right_29|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = (char)0; int* g(void) { return p; }
+zero_constant_right_30|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = E0; int* g(void) { return p; }
+zero_constant_right_31|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = 0 && 1; int* g(void) { return p; }
+zero_constant_right_32|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = (char)(1 - 1); int* g(void) { return p; }
 
 # `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
 types_compatible_1|__builtin_types_compatible_p takes two type names||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }
