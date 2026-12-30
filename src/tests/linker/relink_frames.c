@@ -18,6 +18,7 @@
 #include <tests/linker/driver_dedup.h>
 #include <tests/linker/dynamic.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/unwind_runtime.h>
 #include <tests/linker/write.h>
 #include <tests/paths.h>
@@ -455,8 +456,7 @@ static bool foreign_relink_frames_indexed(String8 file, uint32_t number)
 static String8 foreign_relink_frames_merge(ForeignTestTally* tally, char* const* objects, uint32_t count, char* script, const char* lanes, char* output, const char* name, Arena* arena)
 {
     char* arguments[16] = {
-        (char*)"/proc/self/exe",
-        (char*)"link-foreign",
+        foreign_linker(),
         (char*)"-r",
         (char*)"--lanes",
         (char*)lanes,
@@ -611,8 +611,7 @@ static void foreign_relink_frames_test_many(ForeignTestTally* tally, const char*
     ForeignTestPath errors;
     snprintf(errors, sizeof(errors), "%s/relink_many.err", directory);
     char* arguments[] = {
-        (char*)"/proc/self/exe",
-        (char*)"link-foreign",
+        foreign_linker(),
         (char*)"-r",
         (char*)"-o",
         output,

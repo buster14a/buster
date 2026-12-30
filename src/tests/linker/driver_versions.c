@@ -14,6 +14,7 @@
 #include <buster/arena.h>
 #include <tests/linker/driver.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/process.h>
 #include <elf.h>
@@ -555,7 +556,7 @@ static void foreign_driver_test_version_partial(ForeignTestTally* tally, const c
     for (uint32_t run = 0; ready && run < 2 * BUSTER_ARRAY_LENGTH(cases); run += 1)
     {
         const uint32_t c = run / 2;
-        char* arguments[12] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[run & 1], (char*)"-r", (char*)"-o", partial, objects[0] };
+        char* arguments[12] = { foreign_linker(), (char*)lanes[run & 1], (char*)"-r", (char*)"-o", partial, objects[0] };
         arguments[7 + foreign_versions_inputs(files, cases[c].definitions, &arguments[7])] = 0;
         const bool joined = test_run(arguments, "/dev/null", errors) == 0;
         char names[256];
@@ -578,7 +579,7 @@ static void foreign_driver_test_version_partial(ForeignTestTally* tally, const c
     for (uint32_t run = 0; ready && run < 3 * BUSTER_ARRAY_LENGTH(lanes); run += 1)
     {
         const uint32_t first = run / 2 == 1 ? 2 : 1;
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[run & 1], (char*)"-r", (char*)"-o", partial, objects[first], run / 2 == 2 ? objects[2] : 0, 0 };
+        char* arguments[] = { foreign_linker(), (char*)lanes[run & 1], (char*)"-r", (char*)"-o", partial, objects[first], run / 2 == 2 ? objects[2] : 0, 0 };
         const bool joined = test_run(arguments, "/dev/null", errors) == 0;
         foreign_test_expect(tally, joined, "link a section's part partially", errors);
         char* inputs[] = { (char*)"-static", files->start, partial, objects[3 - first] };
@@ -636,7 +637,7 @@ static void foreign_driver_test_version_partial_places(ForeignTestTally* tally, 
             ForeignTestPath errors;
             snprintf(partial, sizeof(partial), "%s/fversions_places.o", directory);
             snprintf(errors, sizeof(errors), "%s/fversions_places.err", directory);
-            char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[l], (char*)"-r", (char*)"-o", partial, objects[0], 0 };
+            char* arguments[] = { foreign_linker(), (char*)lanes[l], (char*)"-r", (char*)"-o", partial, objects[0], 0 };
             const bool joined = test_run(arguments, "/dev/null", errors) == 0;
             foreign_test_expect(tally, joined, "a partial link takes definitions at one place, and absolute ones", errors);
             char names[256];

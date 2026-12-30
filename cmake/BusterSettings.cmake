@@ -129,6 +129,7 @@ set(BUSTER_COMPILER_TESTS
     src/tests/linker/corpus_reach.c
     src/tests/linker/section_order.c
     src/tests/linker/place.c
+    src/tests/linker/run.c
     src/tests/linker/icf.c
     src/tests/linker/driver_words.c
     src/tests/linker/corpus_names.c

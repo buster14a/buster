@@ -10,6 +10,7 @@
 #include <tests/linker/corpus_reach.h>
 #include <tests/linker/dynamic_image.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/paths.h>
 #include <tests/process.h>
 #include <elf.h>
@@ -2285,7 +2286,7 @@ void foreign_corpus_planted_collection(ForeignCorpus* corpus)
         snprintf(output, sizeof(output), "%s/collected_%u", corpus->directory, l);
         char* first = objects[l / 2];
         char* arguments[] = {
-            (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"--gc-sections", (l & 1) == 0 ? first : objects[2], (l & 1) == 0 ? objects[2] : first, objects[3], (char*)"-o", output, 0,
+            foreign_linker(), (char*)"-static", (char*)"--gc-sections", (l & 1) == 0 ? first : objects[2], (l & 1) == 0 ? objects[2] : first, objects[3], (char*)"-o", output, 0,
         };
         ready = test_run(arguments, "/dev/null", log) == 0;
         links[l] = ready ? foreign_test_read(arena, output) : (String8){ 0 };

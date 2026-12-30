@@ -18,6 +18,7 @@
 #include <buster/linker/runtime_internal.h>
 #include <tests/linker/driver.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/paths.h>
 #include <tests/process.h>
 #include <fcntl.h>
@@ -197,7 +198,7 @@ static bool foreign_link_order_test_compile(ForeignTestTally* tally, const char*
     return result;
 }
 
-// One link by `linker`: "link-foreign" with its `options` (a path's and a lane count's) runs this executable's, any
+// One link by `linker`: "link-foreign" with its `options` (a path's and a lane count's) is buster-ld, any
 // other the named program. A shared case links lo_table.o into liblo.so first, then lo_main.o against it as a dynamic
 // PIE; `output` is the executable. The link's status.
 static int foreign_link_order_test_link(const char* directory, const ForeignLinkOrderTestCase* fixture, const char* linker, char* const* options, uint32_t option_count,
@@ -216,11 +217,7 @@ static int foreign_link_order_test_link(const char* directory, const ForeignLink
     {
         char* arguments[BUSTER_FOREIGN_LINK_ORDER_TEST_ARGUMENTS];
         uint32_t count = 0;
-        arguments[count++] = ours ? (char*)"/proc/self/exe" : (char*)linker;
-        if (ours)
-        {
-            arguments[count++] = (char*)"link-foreign";
-        }
+        arguments[count++] = ours ? foreign_linker() : (char*)linker;
         for (uint32_t i = 0; i < option_count; i += 1)
         {
             arguments[count++] = options[i];

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// Raw link-foreign command tests. tests/linker/resolve.c includes this after the dynamic test helpers. Every link
-// starts a fresh /proc/self/exe; only the guarded selection-kernel checks call driver internals. Original assembly
+// buster-ld's command lines. Every link starts the linker that ships (run.c); only the guarded selection-kernel checks call driver internals. Original assembly
 // supplies its own entry and syscall exit, except the main-only fixture that checks explicitly supplied system CRT
 // inputs. The output starts as a sentinel, so both successful replacement and failure preservation are observable.
 // Archive winners, scoped input options, GC, string pooling and dynamic dependencies are checked in the resulting
@@ -33,6 +32,7 @@
 #include <tests/linker/dynamic_image.h>
 #include <tests/linker/link_program.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/paths.h>
 #include <tests/process.h>
@@ -1055,7 +1055,7 @@ static void foreign_driver_test_expect_runs(ForeignTestTally* tally, bool ready,
     foreign_test_expect(tally, status == 42, what, detail);
 }
 
-// Runs link-foreign's command line `arguments` (from /proc/self/exe) with stdout and stderr in the files at `output` and
+// Runs the linker's command line `arguments` with stdout and stderr in the files at `output` and
 // `errors` and the null-terminated `environment`, for up to BUSTER_TEST_RUN_SECONDS, as
 // test_run_environment does, but traced: stopped at the start of its exit (PTRACE_O_TRACEEXIT), before its
 // address space goes, it waits while the program at `executable` runs (foreign_driver_test_run_status, with its stdout
@@ -1202,9 +1202,8 @@ String8 foreign_driver_test_invoke(ForeignTestTally* tally, const char* director
     String8 result = { 0 };
     if (prepared)
     {
-        arguments[0] = (char*)"/proc/self/exe";
-        arguments[1] = (char*)"link-foreign";
-        uint32_t first = 2;
+        arguments[0] = foreign_linker();
+        uint32_t first = 1;
         if (strcmp(output_option, "-oFILE") == 0 || strcmp(output_option, "--output=FILE") == 0)
         {
             snprintf(output_argument, sizeof(output_argument), "%s%s", output_option[1] == 'o' ? "-o" : "--output=", executable);
@@ -2176,7 +2175,7 @@ static String8 foreign_driver_test_link_errors(ForeignTestTally* tally, const ch
     snprintf(executable, sizeof(executable), "%s/fdriver_%s_link", directory, name);
     snprintf(output, sizeof(output), "%s/fdriver_%s_link.out", directory, name);
     snprintf(errors, sizeof(errors), "%s/fdriver_%s_link.err", directory, name);
-    char* arguments[BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-o", executable };
+    char* arguments[BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS] = { foreign_linker(), (char*)"-o", executable };
     const bool fits = count + 5 <= BUSTER_ARRAY_LENGTH(arguments);
     if (fits)
     {
@@ -2696,8 +2695,7 @@ static void foreign_driver_test_time(ForeignTestTally* tally, const char* direct
         snprintf(errors, sizeof(errors), "%s/fdriver_time_%u.err", directory, way);
         char* arguments[8];
         uint32_t count = 0;
-        arguments[count++] = (char*)"/proc/self/exe";
-        arguments[count++] = (char*)"link-foreign";
+        arguments[count++] = foreign_linker();
         arguments[count++] = (char*)"--time";
         if (!chosen)
         {
@@ -2936,8 +2934,7 @@ static void foreign_driver_test_compressed(ForeignTestTally* tally, const char* 
             snprintf(executable, sizeof(executable), "%s/fdriver_compressed_%u_%u", directory, object, way);
             char* arguments[8];
             uint32_t count = 0;
-            arguments[count++] = (char*)"/proc/self/exe";
-            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = foreign_linker();
             arguments[count++] = (char*)"--time";
             if (way == 0)
             {
@@ -3082,7 +3079,7 @@ static void foreign_driver_test_default_lanes(ForeignTestTally* tally, const cha
     {
         ForeignTestPath executable;
         snprintf(executable, sizeof(executable), "%s/%s_%u", directory, stem, way);
-        char* arguments[16] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--time", way == 0 ? (char*)"--lanes=1" : (char*)"--eh-frame-hdr", (char*)"-u", (char*)"_start", (char*)"-o", executable };
+        char* arguments[16] = { foreign_linker(), (char*)"--time", way == 0 ? (char*)"--lanes=1" : (char*)"--eh-frame-hdr", (char*)"-u", (char*)"_start", (char*)"-o", executable };
         memcpy(arguments + 8, inputs, count * sizeof(char*));
         const int status = test_run(arguments, output, errors);
         said[way] = foreign_test_read(arena, errors);
@@ -3260,8 +3257,7 @@ static void foreign_driver_test_unstarted(ForeignTestTally* tally, const char* d
         snprintf(errors, sizeof(errors), "%s/fdriver_unstarted_%u.err", directory, way);
         char* arguments[8];
         uint32_t count = 0;
-        arguments[count++] = (char*)"/proc/self/exe";
-        arguments[count++] = (char*)"link-foreign";
+        arguments[count++] = foreign_linker();
         if (!chosen)
         {
             arguments[count++] = way == 0 ? (char*)"--lanes=1" : (char*)"--lanes=3";
@@ -3409,8 +3405,7 @@ static void foreign_driver_test_threads(ForeignTestTally* tally, const char* dir
         snprintf(lanes_path, sizeof(lanes_path), "BUSTER_TEST_THREADS=%s", lanes_counted);
         char* arguments[16];
         uint32_t count = 0;
-        arguments[count++] = (char*)"/proc/self/exe";
-        arguments[count++] = (char*)"link-foreign";
+        arguments[count++] = foreign_linker();
         if (!chosen)
         {
             arguments[count++] = way == 7 ? (char*)"--threads=1" : way == 8 ? (char*)"--threads=3" : way == 0 || way == 6 ? (char*)"--lanes=1" : (char*)"--lanes=3";
@@ -3563,8 +3558,7 @@ static void foreign_driver_test_shared(ForeignTestTally* tally, const char* dire
         snprintf(output, sizeof(output), "%s/link.out", library_directory);
         snprintf(errors, sizeof(errors), "%s/link.err", library_directory);
         char* arguments[] = {
-            (char*)"/proc/self/exe",
-            (char*)"link-foreign",
+            foreign_linker(),
             (char*)"-shared",
             (char*)forms[form],
             soname,
@@ -3597,8 +3591,7 @@ static void foreign_driver_test_shared(ForeignTestTally* tally, const char* dire
         ForeignTestPath executable;
         snprintf(executable, sizeof(executable), "%s/fdriver_shared_program_%u", directory, form);
         char* program[] = {
-            (char*)"/proc/self/exe",
-            (char*)"link-foreign",
+            foreign_linker(),
             (char*)"-pie",
             (char*)"--dynamic-linker",
             interpreter.pointer,
@@ -3648,7 +3641,7 @@ static void foreign_driver_test_exit(ForeignTestTally* tally, const char* direct
         snprintf(executable, sizeof(executable), "%s/fdriver_exit_%u", directory, way);
         snprintf(output, sizeof(output), "%s/fdriver_exit_%u.out", directory, way);
         snprintf(errors, sizeof(errors), "%s/fdriver_exit_%u.err", directory, way);
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[way / 4], (char*)"--time", (char*)"-o", executable,
+        char* arguments[] = { foreign_linker(), (char*)lanes[way / 4], (char*)"--time", (char*)"-o", executable,
                               files->objects[FOREIGN_DRIVER_TEST_START], 0 };
         // The environment without the two settings, then with this way's.
         uint64_t inherited = 0;
@@ -3753,8 +3746,7 @@ static void foreign_driver_test_shared_ifunc(ForeignTestTally* tally, const char
     snprintf(output, sizeof(output), "%s/fdriver_ifunc_lib.out", directory);
     snprintf(errors, sizeof(errors), "%s/fdriver_ifunc_lib.err", directory);
     char* build[] = {
-        (char*)"/proc/self/exe",
-        (char*)"link-foreign",
+        foreign_linker(),
         (char*)"-shared",
         files->objects[FOREIGN_DRIVER_TEST_IFUNC_LIB],
         (char*)"-o",
@@ -3948,8 +3940,7 @@ static void foreign_driver_test_single_dash(ForeignTestTally* tally, const char*
             snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, sonames[i][0]);
             snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, sonames[i][0]);
             char* arguments[] = {
-                (char*)"/proc/self/exe",
-                (char*)"link-foreign",
+                foreign_linker(),
                 (char*)"-shared",
                 (char*)sonames[i][1],
                 i == 0 ? files->objects[FOREIGN_DRIVER_TEST_START] : (char*)"libsd.so",
@@ -4860,8 +4851,7 @@ static void foreign_driver_test_smallreloc(ForeignTestTally* tally, const char* 
         snprintf(output, sizeof(output), "%s/fdriver_smallreloc_overflow.out", directory);
         snprintf(errors, sizeof(errors), "%s/fdriver_smallreloc_overflow.err", directory);
         char* arguments[] = {
-            (char*)"/proc/self/exe",
-            (char*)"link-foreign",
+            foreign_linker(),
             files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW],
             files->objects[FOREIGN_DRIVER_TEST_SMALLRELOC_END],
             files->objects[FOREIGN_DRIVER_TEST_START],
@@ -4923,8 +4913,7 @@ static void foreign_driver_test_max_page(ForeignTestTally* tally, const char* di
         snprintf(output, sizeof(output), "%s/fdriver_maxpage.out", directory);
         snprintf(errors, sizeof(errors), "%s/fdriver_maxpage.err", directory);
         char* arguments[] = {
-            (char*)"/proc/self/exe",
-            (char*)"link-foreign",
+            foreign_linker(),
             (char*)"-shared",
             (char*)"-z",
             (char*)"max-page-size=0x200000",
@@ -6014,8 +6003,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
                 char* arguments[16];
                 uint32_t count = 0;
-                arguments[count++] = (char*)"/proc/self/exe";
-                arguments[count++] = (char*)"link-foreign";
+                arguments[count++] = foreign_linker();
                 arguments[count++] = (char*)"-shared";
                 for (uint32_t o = 0; allowed_forms[form].options[o] != NULL; o += 1)
                 {
@@ -6694,7 +6682,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 // The control: the same object with a layout. Its class is read, not run, as a host may not run 32-bit programs.
                 ForeignTestPath executable;
                 snprintf(executable, sizeof(executable), "%s/fdriver_i386_script", directory);
-                char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-static", (char*)"-T", layout,
+                char* arguments[] = { foreign_linker(), (char*)"-m", (char*)"elf_i386", (char*)"-static", (char*)"-T", layout,
                                       object, (char*)"-o", executable, 0 };
                 unlink(executable);
                 const bool linked = test_run(arguments, "/dev/null", errors) == 0;
@@ -6754,8 +6742,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 if (pic_ready)
                 {
                     char* link_pic[] = {
-                        (char*)"/proc/self/exe",
-                        (char*)"link-foreign",
+                        foreign_linker(),
                         (char*)"-m",
                         (char*)"elf_i386",
                         (char*)"-static",
@@ -6767,8 +6754,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                         0,
                     };
                     char* link_pic_got[] = {
-                        (char*)"/proc/self/exe",
-                        (char*)"link-foreign",
+                        foreign_linker(),
                         (char*)"-m",
                         (char*)"elf_i386",
                         (char*)"-static",
@@ -6780,8 +6766,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                         0,
                     };
                     char* link_pic_pie[] = {
-                        (char*)"/proc/self/exe",
-                        (char*)"link-foreign",
+                        foreign_linker(),
                         (char*)"-m",
                         (char*)"elf_i386",
                         (char*)"-pie",
@@ -7010,8 +6995,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             if (ready)
             {
                 char* link_none[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-static",
                     (char*)"--build-id=none",
                     obj_a,
@@ -7021,8 +7005,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     0,
                 };
                 char* link_bid[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-static",
                     (char*)"--build-id=sha1",
                     obj_a,
@@ -7157,8 +7140,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 for (uint32_t l = 0; l < 2; l += 1)
                 {
                     char* link_cmd[] = {
-                        (char*)"/proc/self/exe",
-                        (char*)"link-foreign",
+                        foreign_linker(),
                         (char*)"-static",
                         (char*)"--emit-relocs",
                         (char*)"--build-id=sha1",
@@ -7355,8 +7337,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     ForeignTestPath out;
                     snprintf(out, sizeof(out), "%s/fdriver_abs_ok_%u", directory, l);
                     char* link_cmd[] = {
-                        (char*)"/proc/self/exe",
-                        (char*)"link-foreign",
+                        foreign_linker(),
                         (char*)"-static",
                         (char*)(l == 0 ? "--lanes=1" : "--lanes=3"),
                         abs_objs[0],
@@ -7378,8 +7359,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     ForeignTestPath out_r;
                     snprintf(out_r, sizeof(out_r), "%s/fdriver_abs_r.o", directory);
                     char* relink_cmd[] = {
-                        (char*)"/proc/self/exe",
-                        (char*)"link-foreign",
+                        foreign_linker(),
                         (char*)"-r",
                         abs_objs[1],
                         abs_objs[2],
@@ -7591,7 +7571,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 foreign_driver_test_invoke(tally, directory, "tlsdesc_static", "-o", static_arguments, BUSTER_ARRAY_LENGTH(static_arguments), true, 42, arena);
                 ForeignTestPath tlsdesc_library;
                 snprintf(tlsdesc_library, sizeof(tlsdesc_library), "%s/libfdriver_tlsdesc.so", directory);
-                char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-o", tlsdesc_library, tlsdesc_object, 0 };
+                char* shared_arguments[] = { foreign_linker(), "-shared", "-o", tlsdesc_library, tlsdesc_object, 0 };
                 const bool shared_linked = test_run(shared_arguments, tlsdesc_output, tlsdesc_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a gnu2 shared library", 0);
             }
@@ -8035,7 +8015,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     (char*)"fdriver_verref",
                 };
                 foreign_driver_test_invoke(tally, directory, "verref_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
-                char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verrefA.so", "-o", verref_shared_library,
+                char* shared_arguments[] = { foreign_linker(), "-shared", "-soname", "libfdriver_verrefA.so", "-o", verref_shared_library,
                                              verref_pic_object, "-L", (char*)directory, "-l", "fdriver_verref", 0 };
                 const bool shared_linked = test_run(shared_arguments, verref_output, verref_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1", 0);
@@ -8149,7 +8129,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     (char*)"fdriver_verref2",
                 };
                 foreign_driver_test_invoke(tally, directory, "verref2_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
-                char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
+                char* shared_arguments[] = { foreign_linker(), "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
                                              verref2_pic_object, "-L", (char*)directory, "-l", "fdriver_verref2", 0 };
                 const bool shared_linked = test_run(shared_arguments, verref2_output, verref2_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1 (non-default)", 0);
@@ -8483,7 +8463,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     (char*)"fdriver_verref",
                 };
                 foreign_driver_test_invoke(tally, directory, "verref_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
-                char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verrefA.so", "-o", verref_shared_library,
+                char* shared_arguments[] = { foreign_linker(), "-shared", "-soname", "libfdriver_verrefA.so", "-o", verref_shared_library,
                                              verref_pic_object, "-L", (char*)directory, "-l", "fdriver_verref", 0 };
                 const bool shared_linked = test_run(shared_arguments, verref_output, verref_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1", 0);
@@ -8597,7 +8577,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                     (char*)"fdriver_verref2",
                 };
                 foreign_driver_test_invoke(tally, directory, "verref2_pie", "-o", pie_arguments, BUSTER_ARRAY_LENGTH(pie_arguments), true, 42, arena);
-                char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
+                char* shared_arguments[] = { foreign_linker(), "-shared", "-soname", "libfdriver_verref2A.so", "-o", verref2_shared_library,
                                              verref2_pic_object, "-L", (char*)directory, "-l", "fdriver_verref2", 0 };
                 const bool shared_linked = test_run(shared_arguments, verref2_output, verref2_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library needing foo@V1 (non-default)", 0);
@@ -8731,7 +8711,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             foreign_test_expect(tally, script_made, "assemble version-script-hidden helper fixtures", 0);
             if (script_made)
             {
-                char* shared_arguments[] = { (char*)"/proc/self/exe", "link-foreign", "-shared", "-soname", "libfdriver_script.so", "-o", script_library,
+                char* shared_arguments[] = { foreign_linker(), "-shared", "-soname", "libfdriver_script.so", "-o", script_library,
                                              script_helper_object, (char*)"--version-script", script_map, 0 };
                 const bool shared_linked = test_run(shared_arguments, script_output, script_errors) == 0;
                 foreign_test_expect(tally, shared_linked, "driver links a shared library with a localized helper", 0);
@@ -8922,8 +8902,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
                 char* arguments[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-shared",
                     (char*)forms[form],
                     (char*)"-o",
@@ -9003,8 +8982,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, test->name);
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, test->name);
                 char* arguments[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)test->option,
                     (char*)"-o",
                     executable,
@@ -9227,8 +9205,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
                 char* arguments[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-shared",
                     (char*)exclusions[form],
                     (char*)"-o",
@@ -9287,8 +9264,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
                 snprintf(style, sizeof(style), "--hash-style=%s", styles[form]);
                 char* arguments[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-shared",
                     style,
                     (char*)"-o",
@@ -9349,8 +9325,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(output, sizeof(output), "%s/fdriver_defsym_shared.out", directory);
                 snprintf(errors, sizeof(errors), "%s/fdriver_defsym_shared.err", directory);
                 char* shared_arguments[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-shared",
                     files->objects[FOREIGN_DRIVER_TEST_DEFSYM_LIB],
                     (char*)"--defsym=driver_defsymmed=0x37",
@@ -9403,8 +9378,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
             snprintf(output, sizeof(output), "%s/fdriver_textrel.out", directory);
             snprintf(errors, sizeof(errors), "%s/fdriver_textrel.err", directory);
             char* arguments[] = {
-                (char*)"/proc/self/exe",
-                (char*)"link-foreign",
+                foreign_linker(),
                 (char*)"-shared",
                 (char*)"-z",
                 (char*)"notext",
@@ -9520,8 +9494,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(output, sizeof(output), "%s/fdriver_blob.out", directory);
                 snprintf(errors, sizeof(errors), "%s/fdriver_blob.err", directory);
                 char* arguments[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-shared",
                     (char*)"-b",
                     (char*)"binary",
@@ -9580,8 +9553,7 @@ static void foreign_driver_test_link_options(ForeignTestTally* tally, const char
                 snprintf(output, sizeof(output), "%s/fdriver_blob.out", directory);
                 snprintf(errors, sizeof(errors), "%s/fdriver_blob.err", directory);
                 char* arguments[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-shared",
                     (char*)"-b",
                     (char*)"binary",
@@ -9919,8 +9891,7 @@ static void foreign_driver_test_tls_definition(ForeignTestTally* tally, const ch
             snprintf(output, sizeof(output), "%s/fdriver_%s.out", directory, name);
             snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
             char* arguments[] = {
-                (char*)"/proc/self/exe",
-                (char*)"link-foreign",
+                foreign_linker(),
                 (char*)"-pie",
                 (char*)"-dynamic-linker",
                 interpreter.pointer,
@@ -10129,8 +10100,7 @@ bool foreign_driver_test_link_shared(ForeignTestTally* tally, const char* direct
     char* arguments[32];
     uint32_t count = 0;
     const bool room = input_count <= 24;
-    arguments[count++] = (char*)"/proc/self/exe";
-    arguments[count++] = (char*)"link-foreign";
+    arguments[count++] = foreign_linker();
     arguments[count++] = (char*)"-shared";
     arguments[count++] = (char*)"-o";
     arguments[count++] = (char*)library;
@@ -10342,7 +10312,7 @@ static void foreign_driver_test_version_scripts(ForeignTestTally* tally, const c
             snprintf(program, sizeof(program), "%s/fdriver_listed_%u_%u", directory, o, l);
             snprintf(output, sizeof(output), "%s/fdriver_listed.out", directory);
             char* arguments[] = {
-                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[l], (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2",
+                foreign_linker(), (char*)lanes[l], (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2",
                 (char*)"-e", (char*)"a_one", (char*)lists[o], o == 0 ? script : (char*)"*_two", object, (char*)"-o", program, 0,
             };
             const bool linked = test_run(arguments, output, output) == 0;
@@ -10390,7 +10360,7 @@ static void foreign_driver_test_scripted_versions(ForeignTestTally* tally, const
             snprintf(program, sizeof(program), "%s/fdriver_scripted_versions_%u_%u", directory, c, l);
             snprintf(output, sizeof(output), "%s/fdriver_scripted_versions.out", directory);
             char* arguments[] = {
-                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)lanes[l], (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2",
+                foreign_linker(), (char*)lanes[l], (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2",
                 (char*)"-e", (char*)"v_plain", (char*)"--version-script", script, object, (char*)"-o", program, 0,
             };
             const bool linked = test_run(arguments, output, output) == 0;
@@ -10704,7 +10674,7 @@ static void foreign_driver_test_sysroot_needed(ForeignTestTally* tally, const ch
         snprintf(program, sizeof(program), "%s/fdriver_sr_program", directory);
         snprintf(errors, sizeof(errors), "%s/fdriver_sr_program.err", directory);
         char* arguments[] = {
-            (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2", sysroot, objects[2],
+            foreign_linker(), (char*)"-pie", (char*)"-dynamic-linker", (char*)"/lib64/ld-linux-x86-64.so.2", sysroot, objects[2],
             libraries[cases[c].run_path ? 1 : 0], (char*)"-o", program, option, 0,
         };
         const bool placed = bytes.pointer != 0 && foreign_test_write(path, bytes.pointer, bytes.length);
@@ -11279,7 +11249,7 @@ static void foreign_driver_test_map_members(ForeignTestTally* tally, const char*
             snprintf(output, sizeof(output), "%s.out", program);
             snprintf(errors, sizeof(errors), "%s.err", program);
             char* traced[] = {
-                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)(t < 2 ? "--trace" : "-t"), (char*)(t < 2 ? "--lanes=1" : "--lanes=3"),
+                foreign_linker(), (char*)(t < 2 ? "--trace" : "-t"), (char*)(t < 2 ? "--lanes=1" : "--lanes=3"),
                 start_object, used ? objects[0] : alone, archive, (char*)"-o", program, 0,
             };
             char expected[5 * BUSTER_FOREIGN_TEST_PATH_BYTES];
@@ -12634,7 +12604,7 @@ static void foreign_driver_test_tls_dialects(ForeignTestTally* tally, const char
         ForeignTestPath errors;
         snprintf(output, sizeof(output), "%s/fdriver_td_joined.out", directory);
         snprintf(errors, sizeof(errors), "%s/fdriver_td_joined.err", directory);
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", objects[2], objects[3], (char*)"-o", joined, 0 };
+        char* arguments[] = { foreign_linker(), (char*)"-r", objects[2], objects[3], (char*)"-o", joined, 0 };
         made = test_run(arguments, output, errors) == 0;
         foreign_test_expect(tally, made, "join both TLS dialects in one object", joined);
     }
@@ -12999,12 +12969,11 @@ static void foreign_driver_test_disjoint_sections(ForeignTestTally* tally, const
                 snprintf(out_log, sizeof(out_log), "%s/fdriver_%s.out", directory, cases[c].name);
                 snprintf(err_log, sizeof(err_log), "%s/fdriver_%s.err", directory, cases[c].name);
                 char* cmd[24];
-                cmd[0] = (char*)"/proc/self/exe";
-                cmd[1] = (char*)"link-foreign";
-                cmd[2] = (char*)"-o";
-                cmd[3] = out_bin;
-                memcpy(cmd + 4, args, n * sizeof(char*));
-                cmd[4 + n] = 0;
+                cmd[0] = foreign_linker();
+                cmd[1] = (char*)"-o";
+                cmd[2] = out_bin;
+                memcpy(cmd + 3, args, n * sizeof(char*));
+                cmd[3 + n] = 0;
                 const int rc = test_run(cmd, out_log, err_log);
                 foreign_test_expect(tally, rc == 0, "driver links shared sets fixture", cases[c].name);
                 bytes = rc == 0 ? foreign_test_read(arena, out_bin) : (String8){ 0 };
@@ -13743,7 +13712,7 @@ static void foreign_driver_test_absolute_symbols(ForeignTestTally* tally, const 
         snprintf(rel_obj, sizeof(rel_obj), "%s/fdriver_6921_rel.o", directory);
         snprintf(rel_err, sizeof(rel_err), "%s/fdriver_6921_rel.err", directory);
         snprintf(rel_so, sizeof(rel_so), "%s/libabs6921_rel.so", directory);
-        char* rel_cmd[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", abs64_obj, use64_obj, (char*)"-o", rel_obj, 0 };
+        char* rel_cmd[] = { foreign_linker(), (char*)"-r", abs64_obj, use64_obj, (char*)"-o", rel_obj, 0 };
         const bool rel_linked = test_run(rel_cmd, "/dev/null", rel_err) == 0;
         const String8 rel_bytes = rel_linked ? foreign_test_read(arena, rel_obj) : (String8){ 0 };
         foreign_test_expect(tally, rel_linked && foreign_driver_test_abs64_table(rel_bytes, ET_REL, ".symtab", ".strtab", values64, BUSTER_ARRAY_LENGTH(values64)),
@@ -13839,12 +13808,12 @@ static void foreign_driver_test_absolute_symbols(ForeignTestTally* tally, const 
     foreign_test_expect(tally, ready32, "assemble #6921 32-bit fixtures", err32);
     if (ready32)
     {
-        char* link32_exec[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-T", lds32, abs32_obj, use32_obj, (char*)"-o", out32_exec, 0 };
+        char* link32_exec[] = { foreign_linker(), (char*)"-m", (char*)"elf_i386", (char*)"-T", lds32, abs32_obj, use32_obj, (char*)"-o", out32_exec, 0 };
         const bool ok_exec = test_run(link32_exec, "/dev/null", err32) == 0;
         const String8 exec_bytes = ok_exec ? foreign_test_read(arena, out32_exec) : (String8){ 0 };
         foreign_test_expect(tally, ok_exec && foreign_driver_test_abs32_check(exec_bytes, ET_EXEC, false, true, values32, BUSTER_ARRAY_LENGTH(values32)),
                             "-m elf_i386 -T accepts unsigned high 32-bit SHN_ABS in .symtab and R_386_32 (#6921)", 0);
-        char* link32_so[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-shared", (char*)"-T", lds32, abs32_obj, use32_obj, (char*)"-o", out32_so, 0 };
+        char* link32_so[] = { foreign_linker(), (char*)"-m", (char*)"elf_i386", (char*)"-shared", (char*)"-T", lds32, abs32_obj, use32_obj, (char*)"-o", out32_so, 0 };
         const bool ok_so = test_run(link32_so, "/dev/null", err32) == 0;
         const String8 so_bytes = ok_so ? foreign_test_read(arena, out32_so) : (String8){ 0 };
         foreign_test_expect(tally, ok_so && foreign_driver_test_abs32_check(so_bytes, ET_DYN, true, true, values32, BUSTER_ARRAY_LENGTH(values32)),
@@ -14103,9 +14072,9 @@ static void foreign_driver_test_shared_script_dynsym(ForeignTestTally* tally, co
     foreign_test_expect(tally, ready, "prepare #6947 fixtures", err_path);
     if (ready)
     {
-        char* link1_l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds1, (char*)"--lanes=1", obj_file, (char*)"-o", so1_l1, 0 };
-        char* link1_l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds1, (char*)"--lanes=3", obj_file, (char*)"-o", so1_l3, 0 };
-        char* link2[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds2, (char*)"--lanes=1", obj_file, (char*)"-o", so2, 0 };
+        char* link1_l1[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds1, (char*)"--lanes=1", obj_file, (char*)"-o", so1_l1, 0 };
+        char* link1_l3[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds1, (char*)"--lanes=3", obj_file, (char*)"-o", so1_l3, 0 };
+        char* link2[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds2, (char*)"--lanes=1", obj_file, (char*)"-o", so2, 0 };
         const bool ok1 = test_run(link1_l1, "/dev/null", err_path) == 0 && test_run(link1_l3, "/dev/null", err_path) == 0;
         const bool ok2 = test_run(link2, "/dev/null", err_path) == 0;
         const String8 b1 = ok1 ? foreign_test_read(arena, so1_l1) : (String8){ 0 };
@@ -14335,10 +14304,10 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
     foreign_test_expect(tally, ready, "prepare #6947 reloc/expr/version fixtures", err_path);
     if (ready)
     {
-        char* link_exp_l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_exp, (char*)"--lanes=1", reloc_obj, (char*)"-o", so_exp_l1, 0 };
-        char* link_exp_l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_exp, (char*)"--lanes=3", reloc_obj, (char*)"-o", so_exp_l3, 0 };
-        char* link_orp[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_orp, (char*)"--lanes=1", reloc_obj, (char*)"-o", so_orp, 0 };
-        char* link_pre[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_orp, (char*)"--lanes=1", preempt_obj, (char*)"-o", so_pre, 0 };
+        char* link_exp_l1[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_exp, (char*)"--lanes=1", reloc_obj, (char*)"-o", so_exp_l1, 0 };
+        char* link_exp_l3[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_exp, (char*)"--lanes=3", reloc_obj, (char*)"-o", so_exp_l3, 0 };
+        char* link_orp[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_orp, (char*)"--lanes=1", reloc_obj, (char*)"-o", so_orp, 0 };
+        char* link_pre[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_orp, (char*)"--lanes=1", preempt_obj, (char*)"-o", so_pre, 0 };
         const bool ok_exp = test_run(link_exp_l1, "/dev/null", err_path) == 0 && test_run(link_exp_l3, "/dev/null", err_path) == 0;
         const bool ok_orp = test_run(link_orp, "/dev/null", err_path) == 0;
         const bool ok_pre = test_run(link_pre, "/dev/null", err_path) == 0;
@@ -14384,12 +14353,12 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
                             "-shared -T emits .rela.dyn (explicit/orphan, RELATIVE+64), matches GNU ld expr SHN_ABS, and loads/derefs pointers (#6947)",
                             err_path);
         // Read-only ABS64 is refused naming target without -z notext, and links with DT_TEXTREL under -z notext.
-        char* link_ro_bad[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_orp, ro_obj, (char*)"-o", so_ro_bad, 0 };
+        char* link_ro_bad[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_orp, ro_obj, (char*)"-o", so_ro_bad, 0 };
         const bool ro_refused = test_run(link_ro_bad, "/dev/null", err_path) != 0;
         const String8 ro_err = foreign_test_read(arena, err_path);
         foreign_test_expect(tally, ro_refused && foreign_driver_test_contains(ro_err, "f6947r_ro_target"),
                             "-shared -T refuses read-only ABS64 without -z notext naming the target symbol (#6947)", ro_err.pointer);
-        char* link_ro_ok[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-z", (char*)"notext", (char*)"-T", lds_orp, ro_obj, (char*)"-o", so_ro_ok, 0 };
+        char* link_ro_ok[] = { foreign_linker(), (char*)"-shared", (char*)"-z", (char*)"notext", (char*)"-T", lds_orp, ro_obj, (char*)"-o", so_ro_ok, 0 };
         const bool ro_linked = test_run(link_ro_ok, "/dev/null", err_path) == 0;
         const String8 bro = ro_linked ? foreign_test_read(arena, so_ro_ok) : (String8){ 0 };
         const DynamicTestImage iro = dynamic_test_image(bro);
@@ -14397,7 +14366,7 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
                             "-shared -T -z notext emits DT_TEXTREL and DT_RELA for read-only ABS64 (#6947)", err_path);
         // A read-only reference to an absolute name of the script needs no relocation, so it isn't refused
         // and no empty .rela.dyn section is emitted (#6947, #6974).
-        char* link_ro_abs[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_orp, ro_abs_obj, (char*)"-o", so_ro_abs, 0 };
+        char* link_ro_abs[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_orp, ro_abs_obj, (char*)"-o", so_ro_abs, 0 };
         const bool abs_linked = test_run(link_ro_abs, "/dev/null", err_path) == 0;
         const DynamicTestImage iabs = dynamic_test_image(abs_linked ? foreign_test_read(arena, so_ro_abs) : (String8){ 0 });
         foreign_test_expect(tally, abs_linked && iabs.valid && dynamic_test_section(&iabs, ".rela.dyn") == 0 && !dynamic_test_tag(&iabs, DT_RELA, &tag_val) &&
@@ -14405,7 +14374,7 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
                             "-shared -T links a read-only ABS64 against an absolute script name without a relocation or empty .rela.dyn (#6947, #6974)",
                             err_path);
         // Mixed exact/wildcard/global/local --version-script precedence for script-defined symbols.
-        char* link_vs[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", vs_lds_path, (char*)"--version-script", vs_ver_path, preempt_obj, (char*)"-o", so_vs, 0 };
+        char* link_vs[] = { foreign_linker(), (char*)"-shared", (char*)"-T", vs_lds_path, (char*)"--version-script", vs_ver_path, preempt_obj, (char*)"-o", so_vs, 0 };
         const bool vs_linked = test_run(link_vs, "/dev/null", err_path) == 0;
         const String8 bvs = vs_linked ? foreign_test_read(arena, so_vs) : (String8){ 0 };
         ForeignDriverDynsymMatch mv_exact = { 0 };
@@ -14904,15 +14873,15 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
             snprintf(out_ref, sizeof(out_ref), "%s/f6974_ref.out", directory);
 
             // 1. Direct #6974 cases: empty .gnu.version / .gnu.version_d / .gnu.version_r and absent synthetic sections.
-            char* cmd_anon_l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"1", (char*)"-shared", (char*)"-T", lds_all_sh,
+            char* cmd_anon_l1[] = { foreign_linker(), (char*)"--lanes", (char*)"1", (char*)"-shared", (char*)"-T", lds_all_sh,
                                     (char*)"--version-script", anon_vs, sh_obj, (char*)"-o", out_anon_l1, 0 };
-            char* cmd_anon_l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"3", (char*)"-shared", (char*)"-T", lds_all_sh,
+            char* cmd_anon_l3[] = { foreign_linker(), (char*)"--lanes", (char*)"3", (char*)"-shared", (char*)"-T", lds_all_sh,
                                     (char*)"--version-script", anon_vs, sh_obj, (char*)"-o", out_anon_l3, 0 };
-            char* cmd_ver_only[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_ver_only, sh_obj, (char*)"-o",
+            char* cmd_ver_only[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_ver_only, sh_obj, (char*)"-o",
                                      out_ver_only, 0 };
-            char* cmd_in_anon[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_inline_anon, sh_obj, (char*)"-o",
+            char* cmd_in_anon[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_inline_anon, sh_obj, (char*)"-o",
                                     out_in_anon, 0 };
-            char* cmd_in_named[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_inline_named, sh_obj, (char*)"-o",
+            char* cmd_in_named[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_inline_named, sh_obj, (char*)"-o",
                                      out_in_named, 0 };
             const bool ok_anon = test_run(cmd_anon_l1, "/dev/null", err_path) == 0 && test_run(cmd_anon_l3, "/dev/null", err_path) == 0;
             const bool ok_ver_only = test_run(cmd_ver_only, "/dev/null", err_path) == 0;
@@ -14957,13 +14926,13 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
                                 err_path);
 
             // 2. Hash styles, -static -pie, and -static fixed links with all optional synthetic sections named.
-            char* cmd_sysv[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--hash-style=sysv", (char*)"-T", lds_all_sh, sh_obj,
+            char* cmd_sysv[] = { foreign_linker(), (char*)"-shared", (char*)"--hash-style=sysv", (char*)"-T", lds_all_sh, sh_obj,
                                  (char*)"-o", out_sysv, 0 };
-            char* cmd_both[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--hash-style=both", (char*)"-T", lds_all_sh, sh_obj,
+            char* cmd_both[] = { foreign_linker(), (char*)"-shared", (char*)"--hash-style=both", (char*)"-T", lds_all_sh, sh_obj,
                                  (char*)"-o", out_both, 0 };
-            char* cmd_pie[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-pie", (char*)"--no-dynamic-linker", (char*)"-T",
+            char* cmd_pie[] = { foreign_linker(), (char*)"-static", (char*)"-pie", (char*)"--no-dynamic-linker", (char*)"-T",
                                 lds_all_exe, exe_obj, (char*)"-o", out_pie, 0 };
-            char* cmd_fix[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-T", lds_all_exe, exe_obj, (char*)"-o", out_fix, 0 };
+            char* cmd_fix[] = { foreign_linker(), (char*)"-static", (char*)"-T", lds_all_exe, exe_obj, (char*)"-o", out_fix, 0 };
             const bool ok_styles = test_run(cmd_sysv, "/dev/null", err_path) == 0 && test_run(cmd_both, "/dev/null", err_path) == 0 &&
                                    test_run(cmd_pie, "/dev/null", err_path) == 0 && test_run(cmd_fix, "/dev/null", err_path) == 0;
             const DynamicTestImage i_sysv = dynamic_test_image(ok_styles ? foreign_test_read(arena, out_sysv) : (String8){ 0 });
@@ -14987,7 +14956,7 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
                                 err_path);
 
             // 3. Content preservation: QUAD inside empty and active synthetic sections is never dropped, and QUAD-only .init_array does not emit DT_INIT_ARRAY.
-            char* cmd_quad[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_quad, sh_obj, (char*)"-o", out_quad, 0 };
+            char* cmd_quad[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_quad, sh_obj, (char*)"-o", out_quad, 0 };
             const bool ok_quad = test_run(cmd_quad, "/dev/null", err_path) == 0;
             const String8 b_quad = ok_quad ? foreign_test_read(arena, out_quad) : (String8){ 0 };
             const DynamicTestImage i_quad = dynamic_test_image(b_quad);
@@ -15011,18 +14980,18 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
                                 err_path);
 
             // 4. Active .init_array/.fini_array, discarded/folded .eh_frame, --build-id=sha1 (named/orphan/discarded), .tdata+.tbss+PT_TLS and .interp+PT_INTERP.
-            char* cmd_init[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, init_obj, (char*)"-o", out_init, 0 };
-            char* cmd_disc_eh[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--eh-frame-hdr", (char*)"-T", lds_discard_eh,
+            char* cmd_init[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_all_sh, init_obj, (char*)"-o", out_init, 0 };
+            char* cmd_disc_eh[] = { foreign_linker(), (char*)"-shared", (char*)"--eh-frame-hdr", (char*)"-T", lds_discard_eh,
                                     sh_obj, (char*)"-o", out_disc_eh, 0 };
-            char* cmd_fold_eh[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--eh-frame-hdr", (char*)"-T", lds_fold_eh,
+            char* cmd_fold_eh[] = { foreign_linker(), (char*)"-shared", (char*)"--eh-frame-hdr", (char*)"-T", lds_fold_eh,
                                     sh_obj, (char*)"-o", out_fold_eh, 0 };
-            char* cmd_bid_n[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_all_sh, sh_obj,
+            char* cmd_bid_n[] = { foreign_linker(), (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_all_sh, sh_obj,
                                   (char*)"-o", out_bid_named, 0 };
-            char* cmd_bid_o[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_bid_orphan,
+            char* cmd_bid_o[] = { foreign_linker(), (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_bid_orphan,
                                   sh_obj, (char*)"-o", out_bid_orphan, 0 };
-            char* cmd_bid_d[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_bid_discard,
+            char* cmd_bid_d[] = { foreign_linker(), (char*)"-shared", (char*)"--build-id=sha1", (char*)"-T", lds_bid_discard,
                                   sh_obj, (char*)"-o", out_bid_disc, 0 };
-            char* cmd_tls[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_tls, tls_obj, (char*)"-o", out_tls, 0 };
+            char* cmd_tls[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_tls, tls_obj, (char*)"-o", out_tls, 0 };
             const bool ok_active = test_run(cmd_init, "/dev/null", err_path) == 0 && test_run(cmd_disc_eh, "/dev/null", err_path) == 0 &&
                                    test_run(cmd_fold_eh, "/dev/null", err_path) == 0 && test_run(cmd_bid_n, "/dev/null", err_path) == 0 &&
                                    test_run(cmd_bid_o, "/dev/null", err_path) == 0 && test_run(cmd_bid_d, "/dev/null", err_path) == 0 &&
@@ -15088,9 +15057,9 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
                                 err_path);
 
             // 4b. Verify ELF32 automatic PT_INTERP precedes every PT_LOAD, while explicit PHDRS keeps authored order.
-            char* cmd_tls32[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-m", (char*)"elf_i386", (char*)"-shared", (char*)"-T", lds_tls,
+            char* cmd_tls32[] = { foreign_linker(), (char*)"-m", (char*)"elf_i386", (char*)"-shared", (char*)"-T", lds_tls,
                                   tls32_obj, (char*)"-o", out_tls32, 0 };
-            char* cmd_phdr_interp[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_phdr_interp, tls_obj, (char*)"-o",
+            char* cmd_phdr_interp[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_phdr_interp, tls_obj, (char*)"-o",
                                         out_phdr_interp, 0 };
             const bool ok_order_links = test_run(cmd_tls32, "/dev/null", err_path) == 0 && test_run(cmd_phdr_interp, "/dev/null", err_path) == 0;
             const String8 b_tls32 = ok_order_links ? foreign_test_read(arena, out_tls32) : (String8){ 0 };
@@ -15141,11 +15110,11 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
 
             // 4c. Dynamic-plan fixed-point convergence: stable SHN_ABS case, 3-walk SHN_ABS->section-relative flip
             // depending on SIZEOF(.dynamic), and explicit refusal when an oscillating expression cannot converge.
-            char* cmd_c_stable[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_stable, conv_obj, (char*)"-o",
+            char* cmd_c_stable[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_conv_stable, conv_obj, (char*)"-o",
                                      out_conv_stable, 0 };
-            char* cmd_c_flip[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_flip, conv_obj, (char*)"-o",
+            char* cmd_c_flip[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_conv_flip, conv_obj, (char*)"-o",
                                    out_conv_flip, 0 };
-            char* cmd_c_osc[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_conv_osc, conv_obj, (char*)"-o",
+            char* cmd_c_osc[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_conv_osc, conv_obj, (char*)"-o",
                                   out_ref, 0 };
             const bool ok_conv = test_run(cmd_c_stable, "/dev/null", err_path) == 0 && test_run(cmd_c_flip, "/dev/null", err_path) == 0;
             const String8 b_cs = ok_conv ? foreign_test_read(arena, out_conv_stable) : (String8){ 0 };
@@ -15195,15 +15164,15 @@ static void foreign_driver_test_script_empty_synthetic_sections(ForeignTestTally
                                 osc_err.pointer);
 
             // 5. Explicit refusal diagnostics (never "failed: none").
-            char* ref_needed[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, usedep_obj, dep_so, (char*)"-o",
+            char* ref_needed[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_all_sh, usedep_obj, dep_so, (char*)"-o",
                                    out_ref, 0 };
-            char* ref_got[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, got_obj, (char*)"-o", out_ref, 0 };
-            char* ref_ifunc[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_all_sh, ifunc_obj, (char*)"-o", out_ref, 0 };
-            char* ref_dpie[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"-T",
+            char* ref_got[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_all_sh, got_obj, (char*)"-o", out_ref, 0 };
+            char* ref_ifunc[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_all_sh, ifunc_obj, (char*)"-o", out_ref, 0 };
+            char* ref_dpie[] = { foreign_linker(), (char*)"-pie", (char*)"-dynamic-linker", interpreter.pointer, (char*)"-T",
                                  lds_all_exe, exe_obj, (char*)"-o", out_ref, 0 };
-            char* ref_assert[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-T", lds_assert, exe_obj, (char*)"-o", out_ref, 0 };
-            char* ref_phdr[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-T", lds_bad_phdr, exe_obj, (char*)"-o", out_ref, 0 };
-            char* ref_mix[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"-T", lds_mix_ver, sh_obj, (char*)"-o", out_ref, 0 };
+            char* ref_assert[] = { foreign_linker(), (char*)"-static", (char*)"-T", lds_assert, exe_obj, (char*)"-o", out_ref, 0 };
+            char* ref_phdr[] = { foreign_linker(), (char*)"-static", (char*)"-T", lds_bad_phdr, exe_obj, (char*)"-o", out_ref, 0 };
+            char* ref_mix[] = { foreign_linker(), (char*)"-shared", (char*)"-T", lds_mix_ver, sh_obj, (char*)"-o", out_ref, 0 };
             struct
             {
                 char** argv;

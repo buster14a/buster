@@ -14,6 +14,7 @@
 #include <tests/linker/driver.h>
 #include <tests/linker/driver_dedup.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/paths.h>
 #include <tests/process.h>
@@ -988,8 +989,7 @@ static void foreign_literals_test_shared(ForeignTestTally* tally, const char* di
     snprintf(output, sizeof(output), "%s.out", library);
     snprintf(errors, sizeof(errors), "%s.err", library);
     char* build[] = {
-        (char*)"/proc/self/exe",
-        (char*)"link-foreign",
+        foreign_linker(),
         (char*)"-shared",
         (char*)"-soname",
         (char*)"libliterals.so",

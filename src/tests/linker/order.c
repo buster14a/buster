@@ -25,6 +25,7 @@
 #include <tests/linker/convert.h>
 #include <tests/linker/dynamic.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/paths.h>
 #include <tests/process.h>
@@ -354,7 +355,7 @@ static void foreign_order_test_driver(const char* directory, Arena* arena, Forei
             snprintf(errors, sizeof(errors), "%s.err", executable);
             snprintf(lanes, sizeof(lanes), "%u", foreign_test_lanes[l]);
             char* arguments[24] = {
-                (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", lanes, (char*)"-o", executable,
+                foreign_linker(), (char*)"--lanes", lanes, (char*)"-o", executable,
             };
             uint32_t count = 6;
             if (dynamic)

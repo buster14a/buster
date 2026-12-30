@@ -17,6 +17,7 @@
 #include <buster/linker/icf_internal.h>
 #include <tests/linker/driver.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/paths.h>
 #include <tests/process.h>
@@ -178,8 +179,8 @@ static void foreign_icf_test_exports(ForeignTestTally* tally, const char* direct
     {
         char* gc = (mode & 1) != 0 ? "--gc-sections" : "--no-gc-sections";
         const bool ours = mode < 2;
-        char* args[] = { "/proc/self/exe", ours ? "link-foreign" : "ld.lld", "-shared", "--icf=all", gc, "-soname", "libicf-exports.so", object, "-o", library, 0 };
-        const bool linked = test_run(args + (ours ? 0 : 1), output, errors) == 0;
+        char* args[] = { ours ? foreign_linker() : "ld.lld", "-shared", "--icf=all", gc, "-soname", "libicf-exports.so", object, "-o", library, 0 };
+        const bool linked = test_run(args, output, errors) == 0;
         foreign_test_expect(tally, linked, "link the exported constants", errors);
         if (linked)
         {
@@ -253,11 +254,10 @@ bool foreign_icf_test(const char* directory, Arena* arena, bool cross_check)
             char lanes[20];
             char* args[16];
             uint32_t n = 0;
-            args[n++] = (char*)(ours ? "/proc/self/exe" : "ld.lld");
+            args[n++] = ours ? foreign_linker() : (char*)"ld.lld";
             if (ours)
             {
                 snprintf(lanes, sizeof(lanes), "--lanes=%u", foreign_test_lanes[l]);
-                args[n++] = (char*)"link-foreign";
                 args[n++] = lanes;
             }
             args[n++] = (char*)"--icf=all";

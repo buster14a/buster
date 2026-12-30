@@ -49,6 +49,7 @@
 #include <tests/linker/dynamic_image.h>
 #include <tests/linker/relink_frames.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/paths.h>
 #include <tests/process.h>
@@ -394,7 +395,7 @@ static void foreign_debug_test_variant(ForeignTestTally* tally, const char* dire
         snprintf(errors, sizeof(errors), "%s.err", output);
         char** arguments = BUSTER_ARENA_PUSH_ARRAY(arena, char*, BUSTER_FOREIGN_TEST_MAX_ARGUMENTS + 16);
         uint32_t count = 0;
-        static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+        const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
         for (uint32_t i = 0; arguments != 0 && i < BUSTER_ARRAY_LENGTH(head); i += 1)
         {
             arguments[count] = (char*)head[i];
@@ -632,8 +633,7 @@ static void foreign_debug_test_emit_relocs_lanes(ForeignTestTally* tally, const 
         snprintf(base_out, sizeof(base_out), "%s/emit_lanes_1", directory);
         char* args[24];
         uint32_t argc = 0;
-        args[argc++] = (char*)"/proc/self/exe";
-        args[argc++] = (char*)"link-foreign";
+        args[argc++] = foreign_linker();
         args[argc++] = (char*)"-static";
         args[argc++] = (char*)"--emit-relocs";
         args[argc++] = (char*)"--lanes=1";
@@ -740,8 +740,7 @@ static void foreign_debug_test_emit_relocs_lanes(ForeignTestTally* tally, const 
             foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_main.c.o", arena), true, true);
             foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_sum.c.o", arena), true, true);
             foreign_test_pie_end(line, system);
-            arguments[count++] = (char*)"/proc/self/exe";
-            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = foreign_linker();
             arguments[count++] = (char*)"-pie";
             arguments[count++] = (char*)"--dynamic-linker";
             arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
@@ -1002,8 +1001,7 @@ static void foreign_debug_test_emit_relocs_section_values(ForeignTestTally* tall
             snprintf(out, sizeof(out), "%s/emit_sec_static_%u", directory, b);
             char* args[10];
             uint32_t argc = 0;
-            args[argc++] = (char*)"/proc/self/exe";
-            args[argc++] = (char*)"link-foreign";
+            args[argc++] = foreign_linker();
             args[argc++] = (char*)"-static";
             args[argc++] = (char*)"--emit-relocs";
             args[argc++] = (char*)"--lanes=1";
@@ -1117,8 +1115,7 @@ static void foreign_debug_test_emit_relocs_section_values(ForeignTestTally* tall
             foreign_test_add(line, nopie_obj, true, true);
             foreign_test_pie_end(line, system);
             uint32_t count = 0;
-            arguments[count++] = (char*)"/proc/self/exe";
-            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = foreign_linker();
             arguments[count++] = (char*)"-no-pie";
             arguments[count++] = (char*)"--dynamic-linker";
             arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
@@ -1178,8 +1175,7 @@ static void foreign_debug_test_emit_relocs_section_values(ForeignTestTally* tall
             foreign_test_add(line, pic_obj, true, true);
             foreign_test_pie_end(line, system);
             count = 0;
-            arguments[count++] = (char*)"/proc/self/exe";
-            arguments[count++] = (char*)"link-foreign";
+            arguments[count++] = foreign_linker();
             arguments[count++] = (char*)"-pie";
             arguments[count++] = (char*)"--dynamic-linker";
             arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
@@ -1210,8 +1206,7 @@ static void foreign_debug_test_emit_relocs_section_values(ForeignTestTally* tall
         ForeignTestPath shared_out;
         snprintf(shared_out, sizeof(shared_out), "%s/emit_sec_shared.so", directory);
         char* shared_args[] = {
-            (char*)"/proc/self/exe",
-            (char*)"link-foreign",
+            foreign_linker(),
             (char*)"-shared",
             (char*)"--emit-relocs",
             (char*)"--lanes=1",
@@ -1449,8 +1444,7 @@ static void foreign_debug_test_emit_relocs_scripted(ForeignTestTally* tally, con
                 uint32_t argc = 0;
                 if (l == 0)
                 {
-                    args[argc++] = (char*)"/proc/self/exe";
-                    args[argc++] = (char*)"link-foreign";
+                    args[argc++] = foreign_linker();
                 }
                 else
                 {
@@ -1536,8 +1530,7 @@ static void foreign_debug_test_emit_relocs_scripted(ForeignTestTally* tally, con
             uint32_t argc = 0;
             if (l == 0)
             {
-                args[argc++] = (char*)"/proc/self/exe";
-                args[argc++] = (char*)"link-foreign";
+                args[argc++] = foreign_linker();
             }
             else
             {
@@ -1587,7 +1580,7 @@ static void foreign_debug_test_emit_relocs(ForeignTestTally* tally, const char* 
             foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_main.c.o", arena), true, true);
             foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_sum.c.o", arena), true, true);
             foreign_test_pie_end(line, system);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
                 arguments[count++] = (char*)head[i];
@@ -1690,7 +1683,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
     ForeignTestPath errors;
     snprintf(merged, sizeof(merged), "%s/relinked.o", directory);
     snprintf(errors, sizeof(errors), "%s.err", merged);
-    char* arguments[8] = { "/proc/self/exe", "link-foreign", "-r", "-o", merged, 0, 0, 0 };
+    char* arguments[8] = { foreign_linker(), "-r", "-o", merged, 0, 0, 0 };
     uint32_t count = 5;
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(names); i += 1)
     {
@@ -1782,7 +1775,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
             foreign_test_pie_begin(line, system);
             foreign_test_add(line, merged, true, true);
             foreign_test_pie_end(line, system);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
                 final_arguments[final_count++] = (char*)head[i];
@@ -1808,7 +1801,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
         };
         ForeignTestPath one;
         snprintf(one, sizeof(one), "%s/relinked-one.o", directory);
-        char* line[] = { "/proc/self/exe", "link-foreign", "-r", "-o", one, foreign_test_path(directory, names[0], arena), 0, 0, 0 };
+        char* line[] = { foreign_linker(), "-r", "-o", one, foreign_test_path(directory, names[0], arena), 0, 0, 0 };
         const bool plain = test_run(line, "/dev/null", errors) == 0;
         const String8 reference = foreign_test_read(arena, one);
         foreign_test_expect(tally, plain && reference.length != 0, "-r takes one object by default", errors);
@@ -1836,7 +1829,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
         foreign_test_expect(tally, written, "write relink blob fixture", 0);
         if (written)
         {
-            char* binary_arguments[] = { "/proc/self/exe", "link-foreign", "-r", "-b", "binary", "-o", merged_binary, blob, 0 };
+            char* binary_arguments[] = { foreign_linker(), "-r", "-b", "binary", "-o", merged_binary, blob, 0 };
             const int binary_status = test_run(binary_arguments, "/dev/null", errors);
             const String8 binary_bytes = foreign_test_read(arena, merged_binary);
             ImportElf binary_elf;
@@ -1865,7 +1858,7 @@ static void foreign_debug_test_relink(ForeignTestTally* tally, const char* direc
             }
             foreign_test_expect(tally, binary_status == 0 && binary_parsed && have_size && have_start,
                                 "-r -b binary relinks with its _binary_ symbols", errors);
-            char* abs_arguments[] = { "/proc/self/exe", "link-foreign", "-r", "--defsym=absval=4660", "-u", "absval", "-o", merged_abs, foreign_test_path(directory, names[0], arena), 0 };
+            char* abs_arguments[] = { foreign_linker(), "-r", "--defsym=absval=4660", "-u", "absval", "-o", merged_abs, foreign_test_path(directory, names[0], arena), 0 };
             const int abs_status = test_run(abs_arguments, "/dev/null", errors);
             const String8 abs_bytes = foreign_test_read(arena, merged_abs);
             ImportElf abs_elf;
@@ -1993,7 +1986,7 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
     snprintf(again, sizeof(again), "%s/relinked-again.o", directory);
     snprintf(errors, sizeof(errors), "%s.err", again);
     {
-        char* arguments[] = { "/proc/self/exe", "link-foreign", "-r", "--build-id=sha1", "-o", again, merged, 0 };
+        char* arguments[] = { foreign_linker(), "-r", "--build-id=sha1", "-o", again, merged, 0 };
         const int status = test_run(arguments, "/dev/null", errors);
         const ForeignDebugTestRelinkShape first = foreign_debug_test_relink_shape(arena, merged);
         const ForeignDebugTestRelinkShape second = foreign_debug_test_relink_shape(arena, again);
@@ -2024,7 +2017,7 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
         foreign_test_expect(tally, matches && memcmp(digest, second.descriptor, 20) == 0, "-r --build-id=sha1 writes the file's sha1 in .note.gnu.build-id", again);
         ForeignTestPath chained;
         snprintf(chained, sizeof(chained), "%s/relinked-chained.o", directory);
-        char* chain[] = { "/proc/self/exe", "link-foreign", "-r", "--build-id=0x0123456789", "-o", chained, again, 0 };
+        char* chain[] = { foreign_linker(), "-r", "--build-id=0x0123456789", "-o", chained, again, 0 };
         const int chain_status = test_run(chain, "/dev/null", errors);
         const ForeignDebugTestRelinkShape third = foreign_debug_test_relink_shape(arena, chained);
         static const uint8_t given[5] = { 0x01, 0x23, 0x45, 0x67, 0x89 };
@@ -2046,7 +2039,7 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
     bool ready = foreign_test_write(source_path, source, sizeof(source) - 1) && foreign_test_write(script_path, script, sizeof(script) - 1);
     char* compile[] = { "gcc", "-O2", "-c", source_path, "-o", object, 0 };
     ready = ready && test_run(compile, "/dev/null", errors) == 0;
-    char* relink[] = { "/proc/self/exe", "link-foreign", "-r", "-T", script_path, "-o", scripted, object, 0 };
+    char* relink[] = { foreign_linker(), "-r", "-T", script_path, "-o", scripted, object, 0 };
     ready = ready && test_run(relink, "/dev/null", errors) == 0;
     const ForeignDebugTestRelinkShape shape = foreign_debug_test_relink_shape(arena, scripted);
     foreign_test_expect(tally, ready && shape.parsed && shape.text_relocations == 3 && !shape.merge_outside,
@@ -2067,7 +2060,7 @@ static void foreign_debug_test_relink_fidelity(ForeignTestTally* tally, const ch
             foreign_test_pie_begin(line, system);
             foreign_test_add(line, scripted, true, true);
             foreign_test_pie_end(line, system);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
                 arguments[count++] = (char*)head[i];
@@ -2318,8 +2311,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
         snprintf(out3, sizeof(out3), "%s/rsym_full_3.o", directory);
         bool wrote = foreign_test_write(lds_path, full_script, sizeof(full_script) - 1);
         char* relink1[] = {
-            (char*)"/proc/self/exe",
-            (char*)"link-foreign",
+            foreign_linker(),
             (char*)"-r",
             (char*)"-T",
             lds_path,
@@ -2330,8 +2322,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             0,
         };
         char* relink3[] = {
-            (char*)"/proc/self/exe",
-            (char*)"link-foreign",
+            foreign_linker(),
             (char*)"-r",
             (char*)"-T",
             lds_path,
@@ -2409,8 +2400,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
                     foreign_test_add(line, out1, true, true);
                     foreign_test_add(line, main_file, true, true);
                     foreign_test_pie_end(line, system);
-                    arguments[count++] = (char*)"/proc/self/exe";
-                    arguments[count++] = (char*)"link-foreign";
+                    arguments[count++] = foreign_linker();
                     arguments[count++] = (char*)"-no-pie";
                     arguments[count++] = (char*)"--dynamic-linker";
                     arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
@@ -2450,8 +2440,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             ForeignTestPath defsym_out;
             snprintf(defsym_out, sizeof(defsym_out), "%s/rsym_defsym.o", directory);
             char* relink_ds[] = {
-                (char*)"/proc/self/exe",
-                (char*)"link-foreign",
+                foreign_linker(),
                 (char*)"-r",
                 (char*)"-T",
                 lds_path,
@@ -2541,8 +2530,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
                 snprintf(o_out, sizeof(o_out), "%s/rsym_order_%u.o", directory, k);
                 const bool o_wrote = foreign_test_write(o_lds, order_scripts[k], strlen(order_scripts[k]));
                 char* o_cmd[] = {
-                    (char*)"/proc/self/exe",
-                    (char*)"link-foreign",
+                    foreign_linker(),
                     (char*)"-r",
                     (char*)"-T",
                     o_lds,
@@ -2622,8 +2610,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
                 uint32_t argc = 0;
                 if (l == 0)
                 {
-                    cmd[argc++] = (char*)"/proc/self/exe";
-                    cmd[argc++] = (char*)"link-foreign";
+                    cmd[argc++] = foreign_linker();
                 }
                 else
                 {
@@ -2707,8 +2694,7 @@ static void foreign_debug_test_relink_script_symbols(ForeignTestTally* tally, co
             snprintf(bad_err, sizeof(bad_err), "%s/rsym_bad_%u.err", directory, b);
             const bool bad_wrote = foreign_test_write(bad_lds, bad_scripts[b], strlen(bad_scripts[b]));
             char* bad_cmd[] = {
-                (char*)"/proc/self/exe",
-                (char*)"link-foreign",
+                foreign_linker(),
                 (char*)"-r",
                 (char*)"-T",
                 bad_lds,
@@ -2748,7 +2734,7 @@ static void foreign_debug_test_relink_exclude(ForeignTestTally* tally, const cha
         char* assemble[] = { "gcc", "-c", source, "-o", object, 0 };
         const bool ready = foreign_test_write(source, sources[i], strlen(sources[i])) && test_run(assemble, "/dev/null", errors) == 0;
         foreign_test_expect(tally, ready, "assemble the SHF_EXCLUDE fixture", errors);
-        char* relink[] = { "/proc/self/exe", "link-foreign", "-r", "-o", output, object, 0 };
+        char* relink[] = { foreign_linker(), "-r", "-o", output, object, 0 };
         const bool linked = ready && test_run(relink, "/dev/null", errors) == 0;
         if (refused)
         {
@@ -2857,10 +2843,10 @@ static void foreign_debug_test_relink_addrsig(ForeignTestTally* tally, const cha
     static const char* const names[] = { "add", "table", "main", "values", "twice", "apply", "pick", "printf" };
     ForeignTestPath objects[2];
     ForeignTestPath merged;
-    ForeignTestPath standalone;
+    ForeignTestPath again;
     ForeignTestPath errors;
     snprintf(merged, sizeof(merged), "%s/relink_addrsig-r.o", directory);
-    snprintf(standalone, sizeof(standalone), "%s/relink_addrsig-standalone.o", directory);
+    snprintf(again, sizeof(again), "%s/relink_addrsig-again.o", directory);
     snprintf(errors, sizeof(errors), "%s.err", merged);
     bool ready = true;
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(sources); i += 1)
@@ -2873,7 +2859,7 @@ static void foreign_debug_test_relink_addrsig(ForeignTestTally* tally, const cha
         foreign_test_expect(tally, ready && foreign_debug_test_addrsig_holds(foreign_test_read(arena, objects[i]), taken[i]),
                             "clang's object has a valid .llvm_addrsig with the function whose address it takes", errors);
     }
-    char* relink[] = { "/proc/self/exe", "link-foreign", "-r", "-o", merged, objects[0], objects[1], 0 };
+    char* relink[] = { foreign_linker(), "-r", "-o", merged, objects[0], objects[1], 0 };
     ready = ready && test_run(relink, "/dev/null", errors) == 0;
     const String8 bytes = ready ? foreign_test_read(arena, merged) : (String8){ 0 };
     ImportElf elf;
@@ -2888,22 +2874,9 @@ static void foreign_debug_test_relink_addrsig(ForeignTestTally* tally, const cha
         kept = foreign_debug_test_symbol_named(&symbols, names[i]) != 0;
     }
     foreign_test_expect(tally, kept, "-r of clang's objects drops .llvm_addrsig and keeps every symbol", errors);
-    // The standalone linker of this configuration, which a Release build has beside the compiler.
-    ForeignTestPath linker;
-    const ssize_t self = readlink("/proc/self/exe", linker, sizeof(linker) - 1);
-    linker[self > 0 ? self : 0] = 0;
-    char* const slash = strrchr(linker, '/');
-    const uint64_t prefix = slash != 0 ? (uint64_t)(slash + 1 - linker) : 0;
-    if (prefix != 0 && prefix + sizeof("buster-ld") <= sizeof(linker))
-    {
-        memcpy(linker + prefix, "buster-ld", sizeof("buster-ld"));
-        if (access(linker, X_OK) == 0)
-        {
-            char* arguments[] = { linker, "-r", "-o", standalone, objects[0], objects[1], 0 };
-            const bool linked = ready && test_run(arguments, "/dev/null", errors) == 0;
-            foreign_test_expect(tally, linked && foreign_driver_test_same(bytes, foreign_test_read(arena, standalone)), "buster-ld -r writes link-foreign -r's bytes", errors);
-        }
-    }
+    char* repeat[] = { foreign_linker(), "-r", "-o", again, objects[0], objects[1], 0 };
+    const bool repeated = ready && test_run(repeat, "/dev/null", errors) == 0;
+    foreign_test_expect(tally, repeated && foreign_driver_test_same(bytes, foreign_test_read(arena, again)), "the same -r writes the same bytes again", errors);
     // The unmerged objects by link-foreign, then the merged one by link-foreign, GNU ld (gcc) and lld.
     static const char* const ways[] = {
         "clang's objects link (link-foreign) and run",
@@ -2931,7 +2904,7 @@ static void foreign_debug_test_relink_addrsig(ForeignTestTally* tally, const cha
                 foreign_test_add(line, objects[1], true, true);
             }
             foreign_test_pie_end(line, system);
-            static const char* const ours[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const ours[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             const uint32_t head = way < 2 ? BUSTER_ARRAY_LENGTH(ours) : 1;
             for (uint32_t i = 0; i < head; i += 1)
             {
@@ -3132,8 +3105,7 @@ static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const cha
     if (ready)
     {
         uint32_t at = 0;
-        many_args[at++] = "/proc/self/exe";
-        many_args[at++] = "link-foreign";
+        many_args[at++] = foreign_linker();
         many_args[at++] = "--lanes";
         many_args[at++] = "1";
         many_args[at++] = "-r";
@@ -3144,7 +3116,7 @@ static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const cha
             many_args[at++] = nop_obj;
         }
         many_args[at] = 0;
-        char* one_args[] = { "/proc/self/exe", "link-foreign", "--lanes", "1", "-r", "-o", one_obj, packed_obj, 0 };
+        char* one_args[] = { foreign_linker(), "--lanes", "1", "-r", "-o", one_obj, packed_obj, 0 };
         const bool ok1 = test_run(many_args, "/dev/null", errors) == 0 && test_run(one_args, "/dev/null", errors) == 0;
         many_args[3] = "3";
         many_args[6] = many3_obj;
@@ -3257,9 +3229,9 @@ static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const cha
         split_built = split_built && test_run(c_entry, "/dev/null", errors) == 0 &&
                       test_run(c_grp0, "/dev/null", errors) == 0 && test_run(c_grp1, "/dev/null", errors) == 0;
     }
-    char* r_split1[] = { "/proc/self/exe", "link-foreign", "--lanes", "1", "-r", "--build-id=sha1", "-o", split_r1,
+    char* r_split1[] = { foreign_linker(), "--lanes", "1", "-r", "--build-id=sha1", "-o", split_r1,
                          eh_objs[0], split_a_obj, eh_objs[1], eh_objs[2], eh_objs[3], split_b_obj, eh_objs[4], grp0_obj, grp1_obj, 0 };
-    char* r_split3[] = { "/proc/self/exe", "link-foreign", "--lanes", "3", "-r", "--build-id=sha1", "-o", split_r3,
+    char* r_split3[] = { foreign_linker(), "--lanes", "3", "-r", "--build-id=sha1", "-o", split_r3,
                          eh_objs[0], split_a_obj, eh_objs[1], eh_objs[2], eh_objs[3], split_b_obj, eh_objs[4], grp0_obj, grp1_obj, 0 };
     const bool split_relinked = split_built && test_run(r_split1, "/dev/null", errors) == 0 && test_run(r_split3, "/dev/null", errors) == 0;
     const String8 r1_bytes = split_relinked ? foreign_test_read(arena, split_r1) : (String8){ 0 };
@@ -3279,24 +3251,15 @@ static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const cha
                             "equal-name COMDAT group members stay separate while ungrouped sections of the same name merge across rehashes", errors);
     }
 
-    ForeignTestPath linker;
-    const ssize_t self = readlink("/proc/self/exe", linker, sizeof(linker) - 1);
-    linker[self > 0 ? self : 0] = 0;
-    char* const slash = strrchr(linker, '/');
-    const uint64_t prefix = slash != 0 ? (uint64_t)(slash + 1 - linker) : 0;
-    if (split_relinked && prefix != 0 && prefix + sizeof("buster-ld") <= sizeof(linker))
+    if (split_relinked)
     {
-        memcpy(linker + prefix, "buster-ld", sizeof("buster-ld"));
-        if (access(linker, X_OK) == 0)
-        {
-            ForeignTestPath split_ld;
-            snprintf(split_ld, sizeof(split_ld), "%s/relink_scale_split-ld.o", directory);
-            char* r_ld[] = { linker, "--lanes", "1", "-r", "--build-id=sha1", "-o", split_ld,
-                             eh_objs[0], split_a_obj, eh_objs[1], eh_objs[2], eh_objs[3], split_b_obj, eh_objs[4], grp0_obj, grp1_obj, 0 };
-            const bool ld_ok = test_run(r_ld, "/dev/null", errors) == 0;
-            foreign_test_expect(tally, ld_ok && foreign_driver_test_same(r1_bytes, foreign_test_read(arena, split_ld)),
-                                "buster-ld -r matches link-foreign -r bytes on combined 1,024+ section fixture", errors);
-        }
+        ForeignTestPath split_again;
+        snprintf(split_again, sizeof(split_again), "%s/relink_scale_split-again.o", directory);
+        char* repeat[] = { foreign_linker(), "--lanes", "1", "-r", "--build-id=sha1", "-o", split_again,
+                           eh_objs[0], split_a_obj, eh_objs[1], eh_objs[2], eh_objs[3], split_b_obj, eh_objs[4], grp0_obj, grp1_obj, 0 };
+        const bool repeated = test_run(repeat, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, repeated && foreign_driver_test_same(r1_bytes, foreign_test_read(arena, split_again)),
+                            "the same -r writes the combined 1,024+ section fixture's bytes again", errors);
     }
 
     static const char* const ways[] = {
@@ -3322,7 +3285,7 @@ static void foreign_debug_test_relink_scaling(ForeignTestTally* tally, const cha
             foreign_test_add(line, split_r1, true, true);
             foreign_test_add(line, entry_obj, true, true);
             foreign_test_pie_end(line, system);
-            static const char* const ours[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const ours[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             const uint32_t head = way == 0 ? BUSTER_ARRAY_LENGTH(ours) : 1;
             for (uint32_t i = 0; i < head; i += 1)
             {
@@ -3447,7 +3410,7 @@ static void foreign_debug_test_relink_extended_sections(ForeignTestTally* tally,
                           test_run(compile_asm, "/dev/null", errors) == 0 &&
                           test_run(compile_main, "/dev/null", errors) == 0;
     foreign_test_expect(tally, prepared, "compile extended-section relink fixtures", errors);
-    char* relink_first[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"--defsym", (char*)"ext_abs=42", (char*)"-o", merged, obj_path, 0 };
+    char* relink_first[] = { foreign_linker(), (char*)"-r", (char*)"--defsym", (char*)"ext_abs=42", (char*)"-o", merged, obj_path, 0 };
     const bool linked_first = prepared && test_run(relink_first, "/dev/null", errors) == 0;
     foreign_test_expect(tally, linked_first, "-r writes an object with 65,280+ sections", errors);
     const String8 bytes = linked_first ? foreign_test_read(arena, merged) : (String8){ 0 };
@@ -3485,7 +3448,7 @@ static void foreign_debug_test_relink_extended_sections(ForeignTestTally* tally,
     }
     foreign_test_expect(tally, sym_ok, "extended symbols use SHN_XINDEX while SHN_ABS stays distinct from section 65521", merged);
     // Chained -r reads our own extended-section output without duplicating .symtab_shndx.
-    char* relink_chain[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-o", chained, merged, 0 };
+    char* relink_chain[] = { foreign_linker(), (char*)"-r", (char*)"-o", chained, merged, 0 };
     const bool linked_chain = header_ok && test_run(relink_chain, "/dev/null", errors) == 0;
     ImportElf chain_elf = { 0 };
     const String8 chain_bytes = linked_chain ? foreign_test_read(arena, chained) : (String8){ 0 };
@@ -3506,7 +3469,7 @@ static void foreign_debug_test_relink_extended_sections(ForeignTestTally* tally,
         ForeignTestPath program;
         snprintf(program, sizeof(program), "%s/relink_ext_prog_%u", directory, way);
         const char* const input_obj = way == 1 ? chained : merged;
-        char* link_ours[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-o", program, main_obj, (char*)input_obj, 0 };
+        char* link_ours[] = { foreign_linker(), (char*)"-static", (char*)"-o", program, main_obj, (char*)input_obj, 0 };
         char* link_bfd[] = { (char*)"ld.bfd", (char*)"-static", (char*)"-o", program, main_obj, (char*)input_obj, 0 };
         char* link_lld[] = { (char*)"ld.lld", (char*)"-static", (char*)"-o", program, main_obj, (char*)input_obj, 0 };
         char** const cmd = way < 2 ? link_ours : way == 2 ? link_bfd : link_lld;
@@ -3688,10 +3651,10 @@ static void foreign_debug_test_extended_version_twin(ForeignTestTally* tally, co
                           foreign_test_write(map_path, vmap, strlen(vmap)) &&
                           test_run(compile_asm, "/dev/null", errors) == 0;
     foreign_test_expect(tally, prepared, "assemble extended section 65521 / SHN_ABS version-twin fixture", errors);
-    char* link_l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"1", (char*)"-shared", (char*)"-soname", (char*)"librelink_twin.so", (char*)"--version-script", map_path, (char*)"-o", so_l1, obj_path, 0 };
-    char* link_l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"3", (char*)"-shared", (char*)"-soname", (char*)"librelink_twin.so", (char*)"--version-script", map_path, (char*)"-o", so_l3, obj_path, 0 };
-    char* relink_cmd[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-o", relink_obj, obj_path, 0 };
-    char* link_r[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-shared", (char*)"--version-script", map_path, (char*)"-o", so_relink, relink_obj, 0 };
+    char* link_l1[] = { foreign_linker(), (char*)"--lanes", (char*)"1", (char*)"-shared", (char*)"-soname", (char*)"librelink_twin.so", (char*)"--version-script", map_path, (char*)"-o", so_l1, obj_path, 0 };
+    char* link_l3[] = { foreign_linker(), (char*)"--lanes", (char*)"3", (char*)"-shared", (char*)"-soname", (char*)"librelink_twin.so", (char*)"--version-script", map_path, (char*)"-o", so_l3, obj_path, 0 };
+    char* relink_cmd[] = { foreign_linker(), (char*)"-r", (char*)"-o", relink_obj, obj_path, 0 };
+    char* link_r[] = { foreign_linker(), (char*)"-shared", (char*)"--version-script", map_path, (char*)"-o", so_relink, relink_obj, 0 };
     const bool ok_l1 = prepared && test_run(link_l1, "/dev/null", errors) == 0;
     const bool ok_l3 = prepared && test_run(link_l3, "/dev/null", errors) == 0;
     const bool ok_r = prepared && test_run(relink_cmd, "/dev/null", errors) == 0 && test_run(link_r, "/dev/null", errors) == 0;
@@ -4097,12 +4060,12 @@ static void foreign_debug_test_relink_together(ForeignTestTally* tally, const ch
     foreign_test_expect(tally, ready, "compile cross-PR relink-together fixtures", errors);
 
     char* relink_l1[] = {
-        (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"1", (char*)"-r", (char*)"--build-id=sha1",
+        foreign_linker(), (char*)"--lanes", (char*)"1", (char*)"-r", (char*)"--build-id=sha1",
         (char*)"-T", script_path, (char*)"-o", out_l1,
         eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
     };
     char* relink_l3[] = {
-        (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--lanes", (char*)"3", (char*)"-r", (char*)"--build-id=sha1",
+        foreign_linker(), (char*)"--lanes", (char*)"3", (char*)"-r", (char*)"--build-id=sha1",
         (char*)"-T", script_path, (char*)"-o", out_l3,
         eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
     };
@@ -4119,40 +4082,30 @@ static void foreign_debug_test_relink_together(ForeignTestTally* tally, const ch
 
     // Ambiguous ADDR(.eh_frame) refusal when .eh_frame is split across >65,280 sections.
     char* relink_ambig[] = {
-        (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-T", ambig_path, (char*)"-o", out_ambig,
+        foreign_linker(), (char*)"-r", (char*)"-T", ambig_path, (char*)"-o", out_ambig,
         eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
     };
     const int ambig_status = ready ? test_run(relink_ambig, "/dev/null", ambig_err) : 0;
     foreign_test_expect(tally, ready && ambig_status != 0 && foreign_test_read(arena, ambig_err).length != 0,
                         "-r -T refuses ADDR(.eh_frame) when .eh_frame is split across >65,280 sections", ambig_err);
 
-    // Standalone buster-ld byte parity when present beside the compiler binary.
-    ForeignTestPath linker;
-    const ssize_t self = readlink("/proc/self/exe", linker, sizeof(linker) - 1);
-    linker[self > 0 ? self : 0] = 0;
-    char* const slash = strrchr(linker, '/');
-    const uint64_t prefix = slash != 0 ? (uint64_t)(slash + 1 - linker) : 0;
-    if (verified && prefix != 0 && prefix + sizeof("buster-ld") <= sizeof(linker))
+    if (verified)
     {
-        memcpy(linker + prefix, "buster-ld", sizeof("buster-ld"));
-        if (access(linker, X_OK) == 0)
-        {
-            ForeignTestPath out_ld;
-            snprintf(out_ld, sizeof(out_ld), "%s/relink_tog_ld.o", directory);
-            char* relink_ld[] = {
-                linker, (char*)"--lanes", (char*)"1", (char*)"-r", (char*)"--build-id=sha1",
-                (char*)"-T", script_path, (char*)"-o", out_ld,
-                eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
-            };
-            const bool ld_ok = test_run(relink_ld, "/dev/null", errors) == 0;
-            foreign_test_expect(tally, ld_ok && foreign_driver_test_same(b1, foreign_test_read(arena, out_ld)),
-                                "buster-ld -r matches link-foreign -r bytes on >65,280-section script + frames fixture", errors);
-        }
+        ForeignTestPath out_again;
+        snprintf(out_again, sizeof(out_again), "%s/relink_tog_again.o", directory);
+        char* repeat[] = {
+            foreign_linker(), (char*)"--lanes", (char*)"1", (char*)"-r", (char*)"--build-id=sha1",
+            (char*)"-T", script_path, (char*)"-o", out_again,
+            eh_objs[0], many_obj, eh_objs[1], eh_objs[2], eh_objs[3], eh_objs[4], eh_objs[5], eh_objs[6], eh_objs[7], eh_objs[8], eh_objs[9], eh_objs[10], 0,
+        };
+        const bool repeated = test_run(repeat, "/dev/null", errors) == 0;
+        foreign_test_expect(tally, repeated && foreign_driver_test_same(b1, foreign_test_read(arena, out_again)),
+                            "the same -r writes the >65,280-section script + frames fixture's bytes again", errors);
     }
 
     // Chained -r merges the unterminated .eh_frame (#2) with the following non-empty label-started .eh_frame (#3)
     // while keeping both CIE labels, all 8 FDEs, 5 terminators, COMDAT members, and extended script symbols intact.
-    char* chain_cmd[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-r", (char*)"-o", out_chain, out_l1, 0 };
+    char* chain_cmd[] = { foreign_linker(), (char*)"-r", (char*)"-o", out_chain, out_l1, 0 };
     const bool chained = verified && test_run(chain_cmd, "/dev/null", errors) == 0;
     uint32_t chain_sections = 0;
     const String8 b_chain = chained ? foreign_test_read(arena, out_chain) : (String8){ 0 };
@@ -4196,8 +4149,7 @@ static void foreign_debug_test_relink_together(ForeignTestTally* tally, const ch
                 foreign_test_add(line, relinked, true, true);
                 foreign_test_add(line, entry_obj, true, true);
                 foreign_test_pie_end(line, system);
-                arguments[count++] = (char*)"/proc/self/exe";
-                arguments[count++] = (char*)"link-foreign";
+                arguments[count++] = foreign_linker();
                 arguments[count++] = (char*)"-no-pie";
                 arguments[count++] = (char*)"--dynamic-linker";
                 arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";
@@ -4295,7 +4247,7 @@ static void foreign_debug_test_refusals(ForeignTestTally* tally, const char* dir
                 foreign_test_add(line, foreign_test_path(directory, "gcc-O2-dbg_main.c.o", arena), true, true);
                 foreign_test_add(line, (char*)inputs[c], true, true);
                 foreign_test_pie_end(line, system);
-                static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
+                const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2", "-o" };
                 for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
                 {
                     arguments[count] = (char*)head[i];
@@ -4571,7 +4523,7 @@ static void foreign_debug_test_sections(ForeignTestTally* tally, const char* dir
             ForeignTestPath link_errors;
             snprintf(output, sizeof(output), "%s/sections%u.out%u", directory, fixture, way);
             snprintf(link_errors, sizeof(link_errors), "%s.err", output);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             uint32_t count = 0;
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
@@ -4732,7 +4684,7 @@ static void foreign_debug_test_names(ForeignTestTally* tally, const char* direct
             ForeignTestPath link_errors;
             snprintf(output, sizeof(output), "%s/names%u.out%u", directory, gc, way);
             snprintf(link_errors, sizeof(link_errors), "%s.err", output);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             uint32_t count = 0;
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
@@ -4857,7 +4809,7 @@ static void foreign_debug_test_offsets(ForeignTestTally* tally, const char* dire
             ForeignTestPath link_errors;
             snprintf(output, sizeof(output), "%s/offsets%u.out%u", directory, fixture, way);
             snprintf(link_errors, sizeof(link_errors), "%s.err", output);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             uint32_t count = 0;
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
@@ -5151,7 +5103,7 @@ static void foreign_debug_test_strings(ForeignTestTally* tally, const char* dire
             ForeignTestPath link_errors;
             snprintf(output, sizeof(output), "%s/strings%u.out%u", directory, link, way);
             snprintf(link_errors, sizeof(link_errors), "%s.err", output);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             uint32_t count = 0;
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
@@ -5446,7 +5398,7 @@ static void foreign_debug_test_fields(ForeignTestTally* tally, const char* direc
             ForeignTestPath link_errors;
             snprintf(output, sizeof(output), "%s/fields-%s.out%u", directory, name, way);
             snprintf(link_errors, sizeof(link_errors), "%s.err", output);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             uint32_t count = 0;
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
@@ -5664,7 +5616,7 @@ static void foreign_debug_test_chunks(ForeignTestTally* tally, const char* direc
             }
             ready = ready && reader > 0;
         }
-        static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+        const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
         uint32_t count = 0;
         for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
         {
@@ -5784,7 +5736,7 @@ static void foreign_debug_test_zero_streams(ForeignTestTally* tally, const char*
             ForeignTestPath link_errors;
             snprintf(output, sizeof(output), "%s/zero-%s.out%u", directory, names[variant], way);
             snprintf(link_errors, sizeof(link_errors), "%s.err", output);
-            static const char* const head[] = { "/proc/self/exe", "link-foreign", "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
+            const char* const head[] = { foreign_linker(), "-pie", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2" };
             uint32_t count = 0;
             for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(head); i += 1)
             {
@@ -6670,8 +6622,8 @@ static void foreign_debug_test_comdat_macros(ForeignTestTally* tally, const char
     foreign_test_expect(tally, asm_ok, "write and assemble the COMDAT .debug_macro fixtures for #6447", errors);
     if (asm_ok)
     {
-        char* l1[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-pie", (char*)"--lanes=1", p_o1, p_o2, p_o3, (char*)"-o", p_out1, 0 };
-        char* l3[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", (char*)"-pie", (char*)"--lanes=3", p_o1, p_o2, p_o3, (char*)"-o", p_out3, 0 };
+        char* l1[] = { foreign_linker(), (char*)"-static", (char*)"-pie", (char*)"--lanes=1", p_o1, p_o2, p_o3, (char*)"-o", p_out1, 0 };
+        char* l3[] = { foreign_linker(), (char*)"-static", (char*)"-pie", (char*)"--lanes=3", p_o1, p_o2, p_o3, (char*)"-o", p_out3, 0 };
         const bool ok1 = test_run(l1, "/dev/null", errors) == 0;
         const bool ok3 = test_run(l3, "/dev/null", errors) == 0;
         const String8 b1 = ok1 ? foreign_test_read(arena, p_out1) : (String8){ 0 };
@@ -6748,8 +6700,7 @@ static void foreign_debug_test_comdat_macros(ForeignTestTally* tally, const char
                 foreign_test_add(line, o_a, true, true);
                 foreign_test_pie_end(line, system);
                 uint32_t count = 0;
-                arguments[count++] = (char*)"/proc/self/exe";
-                arguments[count++] = (char*)"link-foreign";
+                arguments[count++] = foreign_linker();
                 arguments[count++] = (char*)"-pie";
                 arguments[count++] = (char*)"--dynamic-linker";
                 arguments[count++] = (char*)"/lib64/ld-linux-x86-64.so.2";

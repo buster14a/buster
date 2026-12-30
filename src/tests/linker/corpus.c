@@ -12,6 +12,7 @@
 #include <tests/linker/dynamic_image.h>
 #include <tests/linker/link_program.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/paths.h>
 #include <tests/process.h>
 #include <dirent.h>
@@ -584,10 +585,9 @@ static bool foreign_corpus_link(ForeignCorpus* corpus, const ForeignCorpusProgra
     const bool incremental = strcmp(linker, "buster-incremental") == 0;
     const bool ours = incremental || strcmp(linker, "buster") == 0;
     const bool static_kind = kind == FOREIGN_CORPUS_STATIC || kind == FOREIGN_CORPUS_STATIC_PIE;
-    foreign_corpus_append(arguments, &count, ours ? "/proc/self/exe" : linker);
+    foreign_corpus_append(arguments, &count, ours ? foreign_linker() : linker);
     if (ours)
     {
-        foreign_corpus_append(arguments, &count, "link-foreign");
         foreign_corpus_append(arguments, &count, lanes);
     }
     if (incremental)
@@ -1429,42 +1429,6 @@ static void foreign_corpus_planted_image(ForeignCorpus* corpus, String8 file, co
     }
 }
 
-// The command of link-foreign for a response file: `linker` with "@FILE", or, where the build has no buster-ld (Develop and
-// the sanitizers' have none), this executable's link-foreign with the file's lines, one word each. Then the options that
-// each of the suite's links gets.
-static char** foreign_corpus_suite_command(const char* linker, const char* folder, char* response, char* output, char* lanes, Arena* arena)
-{
-    const bool published = access(linker, X_OK) == 0;
-    char path[2 * PATH_MAX];
-    snprintf(path, sizeof(path), "%s%s%s", response[1] == '/' ? "" : folder, response[1] == '/' ? "" : "/", response + 1);
-    const String8 text = published ? (String8){ 0 } : foreign_test_read(arena, path);
-    uint64_t capacity = 9;
-    for (uint64_t at = 0; at < text.length; at += 1)
-    {
-        capacity += text.pointer[at] == '\n' ? 1 : 0;
-    }
-    char** result = BUSTER_ARENA_PUSH_ARRAY(arena, char*, capacity);
-    uint64_t count = 0;
-    if (result != 0)
-    {
-        result[count++] = published ? (char*)linker : (char*)"/proc/self/exe";
-        result[count++] = published ? response : (char*)"link-foreign";
-        for (char* line = text.pointer; line != 0 && line < text.pointer + text.length && count + 6 < capacity;)
-        {
-            char* end = memchr(line, '\n', (size_t)(text.pointer + text.length - line));
-            result[count++] = line;
-            line = end != 0 ? end + 1 : text.pointer + text.length;
-            line[-1] = end != 0 ? 0 : line[-1];
-        }
-        result[count++] = (char*)"--trace";
-        result[count++] = (char*)"-o";
-        result[count++] = output;
-        result[count++] = lanes;
-        result[count] = 0;
-    }
-    return result;
-}
-
 // One link of a suite: `folder` with its response file, by link-foreign on 1, 3 and all lanes and by each reference
 // linker, into `base`. One that strips its output is linked once more without that, and those outputs are compared.
 static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder, const char* name, const char* base, bool keep)
@@ -1477,12 +1441,6 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
     snprintf(unstripped, sizeof(unstripped), "%s/%s.rsp", base, name);
     const bool stripped = foreign_corpus_unstripped(folder, unstripped, arena);
     snprintf(response, sizeof(response), "@%s", stripped ? unstripped : "rsp");
-    // buster-ld beside this executable.
-    char linker[PATH_MAX + 16];
-    const ssize_t length = readlink("/proc/self/exe", linker, PATH_MAX);
-    linker[length > 0 ? length : 0] = 0;
-    char* slash = strrchr(linker, '/');
-    snprintf(slash != 0 ? slash + 1 : linker, 16, "buster-ld");
     char ours_path[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
     // The later outputs, in a folder of their own: an output that defines versions has its file's name in it.
     char again[BUSTER_FOREIGN_TEST_PATH_BYTES + 8];
@@ -1498,8 +1456,8 @@ static void foreign_corpus_suite_link(ForeignCorpus* corpus, const char* folder,
         char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 80];
         snprintf(output, sizeof(output), "%s/%s.buster", l == 0 ? base : again, name);
         snprintf(log, sizeof(log), "%s.link", output);
-        char** arguments = foreign_corpus_suite_command(linker, folder, whole ? response : (char*)"@rsp", output, (char*)lanes[l], arena);
-        const bool linked = arguments != 0 && foreign_corpus_link_in(folder, arguments, log);
+        char* arguments[] = { foreign_linker(), whole ? response : (char*)"@rsp", (char*)"--trace", (char*)"-o", output, (char*)lanes[l], 0 };
+        const bool linked = foreign_corpus_link_in(folder, arguments, log);
         char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
         snprintf(what, sizeof(what), "%s, linked by buster, %s", name, whole ? "without -s" : lanes[l] != 0 ? lanes[l] : "on all lanes");
         foreign_test_expect(&corpus->tally, linked, "link the suite's program", what);

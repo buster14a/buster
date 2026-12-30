@@ -18,6 +18,7 @@
 #include <tests/linker/convert.h>
 #include <tests/linker/driver.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/paths.h>
 #include <tests/process.h>
@@ -580,7 +581,7 @@ static void foreign_driver_dedup_test_rules(ForeignTestTally* tally, const char*
             ForeignTestPath errors;
             snprintf(output, sizeof(output), "%s.out", fifo);
             snprintf(errors, sizeof(errors), "%s.err", fifo);
-            char* command[24] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"--dedup-unwind", (char*)"-o", fifo };
+            char* command[24] = { foreign_linker(), (char*)"--dedup-unwind", (char*)"-o", fifo };
             memcpy(command + 5, arguments, count * sizeof(char*));
             ordered = test_run(command, output, errors) == 0;
             // A link that failed before it opened the FIFO would leave its reader waiting.
@@ -665,8 +666,7 @@ static void foreign_driver_dedup_test_exceptions(ForeignTestTally* tally, const 
             snprintf(output, sizeof(output), "%s.out", library);
             snprintf(errors, sizeof(errors), "%s.err", library);
             char* arguments[] = {
-                (char*)"/proc/self/exe",
-                (char*)"link-foreign",
+                foreign_linker(),
                 (char*)"-shared",
                 (char*)"-soname",
                 (char*)"libfdedup.so",

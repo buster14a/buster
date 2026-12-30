@@ -11,6 +11,7 @@
 #include <tests/linker/corpus_names.h>
 #include <tests/linker/dynamic_image.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/paths.h>
 #include <tests/process.h>
 #include <elf.h>
@@ -1088,7 +1089,7 @@ void foreign_corpus_lone_sections(ForeignCorpus* corpus)
         snprintf(log, sizeof(log), "%s/lone.err", corpus->directory);
         snprintf(text, sizeof(text), ".text\n.globl _start\n.type _start,@function\n_start:\n%s.section .note.GNU-stack,\"\",@progbits\n", cases[c].text);
         char* assemble[] = { (char*)BUSTER_TEST_CC, (char*)"-c", source, (char*)"-o", object, 0 };
-        char* arguments[] = { (char*)"/proc/self/exe", (char*)"link-foreign", (char*)"-static", object, (char*)"-o", output, 0 };
+        char* arguments[] = { foreign_linker(), (char*)"-static", object, (char*)"-o", output, 0 };
         const bool made = foreign_test_write(source, text, strlen(text)) && test_run(assemble, "/dev/null", log) == 0 && test_run(arguments, "/dev/null", log) == 0;
         const String8 file = made ? foreign_test_read(corpus->arena, output) : (String8){ 0 };
         const DynamicTestImage image = foreign_corpus_image(file);

@@ -15,6 +15,7 @@
 #include <tests/linker/driver.h>
 #include <tests/linker/driver_symbols.h>
 #include <tests/linker/resolve.h>
+#include <tests/linker/run.h>
 #include <tests/linker/write.h>
 #include <tests/process.h>
 #include <elf.h>
@@ -340,8 +341,7 @@ bool foreign_place_test(const char* directory, Arena* arena, bool cross_check)
             snprintf(output, sizeof(output), "%s/fdriver_place_warned.out", directory);
             snprintf(errors, sizeof(errors), "%s/fdriver_place_warned.err", directory);
             char* arguments[] = {
-                (char*)"/proc/self/exe",
-                (char*)"link-foreign",
+                foreign_linker(),
                 script_option,
                 object,
                 order_option,
