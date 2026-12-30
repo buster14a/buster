@@ -74,6 +74,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             uint32_t effect = 0u;
             uint8_t vis = STV_DEFAULT;
             uint8_t target_bits = 0u;
+            uint16_t target_idx = 0u;
             bool has_target = false;
             for (uint32_t i = q + 3u; i < end; i += 1u)
             {
@@ -99,10 +100,12 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
                         {
                             const uint32_t arg_end = wf_find_rparen_depth(kinds, pdepths, i + 2u, end, pdepths[i + 1u]);
                             uint8_t parsed = 0u;
-                            if (wf_attr_target_bits_cold(eng, i + 2u, arg_end, &parsed))
+                            uint16_t parsed_idx = 0u;
+                            if (wf_attr_target_spec_cold(eng, i + 2u, arg_end, &parsed, &parsed_idx))
                             {
                                 has_target = true;
                                 target_bits = parsed;
+                                target_idx = parsed_idx;
                                 effect |= WF_AMEMO_TARGET;
                             }
                         }
@@ -125,6 +128,7 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             }
             e->vis = vis;
             e->target_bits = target_bits;
+            e->target_idx = target_idx;
             wf_attr_memo_keep(eng, q, len, effect, e);
         }
     }
@@ -685,6 +689,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
     uint32_t vis = eng->pragma_visibility;
     uint32_t effect = 0u;
     uint8_t target_bits = 0u;
+    uint16_t target_idx = 0u;
     bool has_target = false;
     WfBind first_bind = 0u;
     uint16_t first_ex = 0u;
@@ -708,6 +713,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
             {
                 has_target = true;
                 target_bits = m->target_bits;
+                target_idx = m->target_idx;
             }
             q += m->len;
         }
@@ -775,9 +781,9 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     if (!made_inline && (link & ~(uint32_t)WF_AMEMO_NORETURN) == 0u)
                     {
                         (void)wf_fs_bind_params(eng, f, id, kinds, datas, ps, np, vis, link);
-                        if (BUSTER_UNLIKELY(target_bits != 0u))
+                        if (BUSTER_UNLIKELY(target_bits != 0u || target_idx != 0u))
                         {
-                            wf_note_fn_target_cold(eng, id, target_bits);
+                            wf_note_fn_target_cold(eng, id, target_bits, target_idx);
                         }
                         next = end + 1u;
                     }
@@ -793,9 +799,9 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     const uint64_t bind1 = f->bind[1] | extra_link;
                     (void)wf_fs_store_inline(eng, tile, kinds, datas, id, f->ty, f->code, bind0, bind1, f->kept[1], ps, np, tail, end + 1u - tail,
                                              made_inline);
-                    if (BUSTER_UNLIKELY(target_bits != 0u))
+                    if (BUSTER_UNLIKELY(target_bits != 0u || target_idx != 0u))
                     {
-                        wf_note_fn_target_cold(eng, id, target_bits);
+                        wf_note_fn_target_cold(eng, id, target_bits, target_idx);
                     }
                     if (out_prefix != NULL && f->around_mask == 0u && name > p && name - p <= 32u)
                     {
@@ -813,6 +819,7 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                             .ty = f->ty,
                             .kept1 = f->kept[1],
                             .code = f->code,
+                            .target_idx = target_idx,
                             .plen = (uint8_t)plen,
                             .made_inline = made_inline ? 1u : 0u,
                             .target_bits = target_bits,
@@ -883,9 +890,9 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                         {
                             room -= wf_fs_store_inline(eng, tile, kinds, datas, id, c->ty, c->code, c->bind[0], c->bind[1], c->kept1, ps, np, tail,
                                                        body, c->made_inline != 0u);
-                            if (BUSTER_UNLIKELY(c->target_bits != 0u))
+                            if (BUSTER_UNLIKELY(c->target_bits != 0u || c->target_idx != 0u))
                             {
-                                wf_note_fn_target_cold(eng, id, c->target_bits);
+                                wf_note_fn_target_cold(eng, id, c->target_bits, c->target_idx);
                             }
                             p = end + 1u;
                             hit = true;

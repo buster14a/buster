@@ -9,6 +9,7 @@
 
 #include <buster/base.h>
 #include <buster/isa.h>
+#include <cpuid.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1140,8 +1141,9 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_ALIGN (UINT32_C(15) << BUSTER_WF_LINK_LOG_ALIGN_SHIFT)
 #define BUSTER_WF_LINK_LOG_COUNTED (UINT32_C(1) << 28) // an array with external linkage that got its size from its initializer
 #define BUSTER_WF_LINK_LOG_VIS_SET (UINT32_C(1) << 29) // a declaration gave the name an explicit visibility (#6378)
+#define BUSTER_WF_LINK_LOG_ALWAYS_INLINE (UINT32_C(1) << 30) // function declared always_inline even after body lowering clears the fast-expand bit (#6252)
 #define BUSTER_WF_LINK_LOG_ID_MASK 0xfffffu
-#define BUSTER_WF_LINK_LOG_CAP (5u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility and a counted array, once each, and wf_note_object_align_cold's share
+#define BUSTER_WF_LINK_LOG_CAP (6u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility, always_inline and a counted array, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
 
@@ -3461,6 +3463,7 @@ struct WfStreamInit
     uint32_t spec_dtor_prio;
     uint32_t spec_ifunc_id;
     uint16_t spec_link_attrs;
+    uint16_t spec_target_idx;
     uint8_t spec_attr_vis;
     uint8_t spec_target_bits;
     bool spec_is_weak;
@@ -3624,6 +3627,7 @@ struct WfAttrMemo
     uint8_t vis;
     uint8_t per_unit; // 1 for a list with a value of this unit alone: which of attr_memo_gen gen is about
     uint8_t target_bits;
+    uint16_t target_idx;
 };
 
 #define BUSTER_WF_PHRASE_MEMOS 256u
@@ -3672,9 +3676,27 @@ struct WfFsInlPrefix
     uint32_t ty;
     uint16_t kept1;
     uint16_t code;
+    uint16_t target_idx;
     uint8_t plen;
     uint8_t made_inline;
     uint8_t target_bits;
+};
+
+// 128-bit x86-64 target feature set and parsed __attribute__((target(...))) spec (#6252).
+typedef struct WfTargetMask WfTargetMask;
+struct WfTargetMask
+{
+    uint64_t lo;
+    uint64_t hi;
+};
+
+typedef struct WfTargetSpec WfTargetSpec;
+struct WfTargetSpec
+{
+    WfTargetMask on;
+    WfTargetMask off;
+    WfTargetMask explicit_on;
+    uint8_t vec_bits;
 };
 
 // Per-instruction .eh_frame events (#6568, M5 of #6180): populated only for functions that differ from the ordinary
@@ -4690,8 +4712,16 @@ struct WfEngine
     uint32_t no_return_p;    // behind its `;`, which wf_end_no_return_cold hid from the statement's reader, or 0
     uint64_t last_mop;       // the last micro-op before the last flush
     uint16_t decl_own_link;  // decl_link_attrs that only the declarator before the comma has: wf_next_declarator
+    uint16_t decl_target_idx; // interned target(...) spec index for current declarator (#6252)
+    uint16_t cur_fn_target_idx; // interned target(...) spec index for active caller body (#6252)
+    uint32_t cur_fn_target_name_id; // caller function name for nested always_inline target diagnostics (#6252)
     uint8_t* fn_target_bits; // per-ident target(...) AVX/AVX-512F bits, lazily mapped on first use (#6793)
+    uint16_t* fn_target_idx; // per-ident interned target(...) spec index, lazily mapped with fn_target_bits (#6252)
     uint32_t fn_target_max;
+    WfTargetSpec* target_specs; // deduplicated target(...) specs across engine lifetime (#6252)
+    uint32_t target_spec_count;
+    uint32_t target_spec_cap;
+    WfTargetMask tu_target_mask; // unit baseline target features from -march= / -m<isa> (#6252)
     uint32_t* dead_names;    // functions that code taken back named: wf_note_dead_name_cold
     uint32_t dead_name_count;
     uint32_t dead_name_cap;
@@ -5559,6 +5589,7 @@ static inline void wf_reset_decl_link_attrs(WfEngine* eng)
 {
     eng->decl_link_attrs = 0u;
     eng->decl_target_bits = 0u;
+    eng->decl_target_idx = 0u;
     eng->decl_attr_vis = 0u;
     eng->decl_attr_mode = 0u;
     eng->decl_is_transparent = false;
@@ -5596,6 +5627,12 @@ static inline uint8_t wf_target_bits_merge(uint8_t base, uint8_t add)
 static inline __attribute__((always_inline)) uint8_t wf_fn_target_of(const WfEngine* eng, uint32_t id)
 {
     return BUSTER_UNLIKELY(eng->fn_target_max != 0u && id <= eng->fn_target_max) ? eng->fn_target_bits[id] : 0u;
+}
+
+// Per-function interned target(...) spec index recorded for identifier id, or 0 (#6252).
+static inline __attribute__((always_inline)) uint16_t wf_fn_target_idx_of(const WfEngine* eng, uint32_t id)
+{
+    return BUSTER_UNLIKELY(eng->fn_target_max != 0u && id <= eng->fn_target_max) ? eng->fn_target_idx[id] : 0u;
 }
 
 // Effective bare-vector return ISA mask (BUSTER_WF_TGT_AVX_ON / BUSTER_WF_TGT_AVX512F_ON) for a function with target_bits (#6793).

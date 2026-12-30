@@ -1714,6 +1714,7 @@ static void wf_ov_promote_existing_cold(WfEngine* eng, uint32_t base_id, uint32_
             // Transfer binding, symbol, linkage/visibility, target(...), deferred inline, queued fn, fn_align, and opt store ownership to cand0_id.
             const uint32_t old_link = wf_ident_link(eng, base_id);
             const uint8_t old_tb = wf_fn_target_of(eng, base_id);
+            const uint16_t old_ti = wf_fn_target_idx_of(eng, base_id);
             wf_set_bind(eng, cand0_id, old_b);
             wf_set_ty_extra(eng, cand0_id, old_ex & BUSTER_WF_TYPE_CODE_MASK);
             if (old_link != 0u)
@@ -1721,10 +1722,11 @@ static void wf_ov_promote_existing_cold(WfEngine* eng, uint32_t base_id, uint32_
                 wf_note_ident_link(eng, cand0_id, old_link);
             }
             wf_set_ty_extra_full(eng, base_id, 0u);
-            if (old_tb != 0u)
+            if (old_tb != 0u || old_ti != 0u)
             {
-                wf_note_fn_target_cold(eng, cand0_id, old_tb);
+                wf_note_fn_target_cold(eng, cand0_id, old_tb, old_ti);
                 eng->fn_target_bits[base_id] = 0u;
+                eng->fn_target_idx[base_id] = 0u;
             }
             if (old_sym != 0u)
             {

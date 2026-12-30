@@ -5798,22 +5798,28 @@ static void wf_note_vis_decl_cold(WfEngine* eng, uint32_t name_id, uint8_t evis)
     }
 }
 
-// Records per-function target(...) AVX / AVX-512F bits for name_id (#6793). Flushes queued functions first so
-// earlier definitions in the same tile keep the target state that was in scope before this declaration.
+// Records per-function target(...) AVX / AVX-512F bits and full feature spec index for name_id (#6793, #6252).
+// Flushes queued functions first so earlier definitions in the same tile keep the target state that was in scope before this declaration.
 BUSTER_WF_COLD
-static void wf_note_fn_target_cold(WfEngine* eng, uint32_t name_id, uint8_t bits)
+static void wf_note_fn_target_cold(WfEngine* eng, uint32_t name_id, uint8_t bits, uint16_t tidx)
 {
     if (name_id != 0u && name_id < BUSTER_WF_MAX_IDENTS)
     {
         const uint8_t prev = wf_fn_target_of(eng, name_id);
-        if (bits != prev)
+        const uint16_t prev_idx = wf_fn_target_idx_of(eng, name_id);
+        if (bits != prev || tidx != prev_idx)
         {
             if (eng->fn_target_bits == NULL)
             {
                 void* const m = mmap(NULL, BUSTER_WF_MAX_IDENTS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                 eng->fn_target_bits = m != MAP_FAILED ? (uint8_t*)m : NULL;
             }
-            if (eng->fn_target_bits == NULL)
+            if (eng->fn_target_idx == NULL)
+            {
+                void* const m = mmap(NULL, BUSTER_WF_MAX_IDENTS * sizeof(uint16_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                eng->fn_target_idx = m != MAP_FAILED ? (uint16_t*)m : NULL;
+            }
+            if (eng->fn_target_bits == NULL || eng->fn_target_idx == NULL)
             {
                 wf_fail_cold(eng, "no memory for target attribute table");
             }
@@ -5828,6 +5834,7 @@ static void wf_note_fn_target_cold(WfEngine* eng, uint32_t name_id, uint8_t bits
                     wf_flush_queued_fns(eng);
                 }
                 eng->fn_target_bits[name_id] = bits;
+                eng->fn_target_idx[name_id] = tidx;
                 eng->fn_target_max = name_id > eng->fn_target_max ? name_id : eng->fn_target_max;
             }
         }
@@ -5930,7 +5937,7 @@ static void wf_note_decl_link_cold(WfEngine* eng, uint32_t name_id)
         }
         if ((la & BUSTER_WF_LINK_TARGET) != 0u)
         {
-            wf_note_fn_target_cold(eng, name_id, eng->decl_target_bits);
+            wf_note_fn_target_cold(eng, name_id, eng->decl_target_bits, eng->decl_target_idx);
         }
     }
 }
@@ -14515,6 +14522,10 @@ static WfExprOut wf_expr_call_slow_cold(
         wf_check_half_float_fn_cold(eng, fid);
         fb0 = eng->binds[fid];
     }
+    if (!done && BUSTER_UNLIKELY(eng->fn_target_max != 0u && !eng->dead))
+    {
+        wf_check_direct_ai_target_cold(eng, fid, fb0);
+    }
     if (!done && BUSTER_UNLIKELY(ov_resolved && (fb0 & (BUSTER_WF_FUNC_ALWAYS_INLINE_BIT | BUSTER_WF_VAL_FAST_LOCAL)) == BUSTER_WF_FUNC_ALWAYS_INLINE_BIT))
     {
         result = wf_eval_always_inline_call_cold(eng, fid, fb0, lparen - 1u, call_live, call_dst, eng->call_leaf_top);
@@ -15249,6 +15260,10 @@ static WfVal wf_eval_direct_call_hot(WfEngine* eng, uint32_t id)
     eng->expr_cast_top = (uint16_t)(cb + ((d_osp >> 20) & 15u));
 
     WfBind bv = binds[id];
+    if (BUSTER_UNLIKELY(eng->fn_target_max != 0u && !eng->dead))
+    {
+        wf_check_direct_ai_target_cold(eng, id, bv);
+    }
     // The call itself is as any other; only what is behind it differs (#6319).
     const bool no_return = wf_bind_sym_kind(bv) == WF_SYM_FUNC && (bv & BUSTER_WF_FUNC_NORETURN_BIT) != 0u;
     WfVal ret_v;
@@ -16988,6 +17003,12 @@ static WfVal wf_leaf_warm(WfEngine* eng, uint32_t p, uint8_t sv, uint32_t open_p
         }
         else
         {
+            if (BUSTER_UNLIKELY(eng->fn_target_max != 0u && !eng->dead && bk == WF_SYM_FUNC && open_parens != 0u &&
+                                (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_ALWAYS_INLINE) != 0u &&
+                                wf_leaf_ai_wrapped_call_cold(eng, p, open_parens)))
+            {
+                wf_check_direct_ai_target_cold(eng, id, bv);
+            }
             const uint32_t bty = wf_val_type(bv);
             const uint32_t bsym = bk == WF_SYM_FUNC ? 0u : (uint32_t)(bv >> 32);
             uint32_t sym_idx = bsym != 0u ? bsym : eng->ident_sym_idx[id];
@@ -27004,6 +27025,14 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         eng->decl_req_align = lead_req;
         WfType function = wf_type_make(wf_ty_void(), 0u); // no type that a vector's lanes can have
         p = wf_read_declarator_attrs(eng, p, end, id, &function, NULL);
+        if (BUSTER_UNLIKELY((eng->decl_link_attrs & BUSTER_WF_LINK_ALWAYS_INLINE) != 0u) && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC)
+        {
+            eng->binds[id] |= BUSTER_WF_FUNC_ALWAYS_INLINE_BIT;
+        }
+        if (BUSTER_UNLIKELY((eng->decl_link_attrs & BUSTER_WF_LINK_TARGET) != 0u))
+        {
+            wf_note_fn_target_cold(eng, id, eng->decl_target_bits, eng->decl_target_idx);
+        }
         const uint8_t evis = wf_decl_vis_explicit(eng);
         if (BUSTER_UNLIKELY(!is_static && evis != 0u))
         {
@@ -27063,6 +27092,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
     const uint16_t lead_link = eng->decl_link_attrs;
     const uint8_t lead_target = eng->decl_target_bits;
     const uint8_t lead_vis = eng->decl_attr_vis;
+    const uint16_t lead_target_idx = eng->decl_target_idx;
     const uint32_t first_p = p;
     while (p < stmt_semi)
     {
@@ -27076,6 +27106,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
         eng->decl_link_attrs = lead_link;
         eng->decl_target_bits = lead_target;
         eng->decl_attr_vis = lead_vis;
+        eng->decl_target_idx = lead_target_idx;
         eng->decl_req_align = base_req;
         WfDeclItem item;
         WfWalk walk = wf_walk_sizes(0u);
@@ -28222,6 +28253,10 @@ static void wf_finish_func_sym_cold(WfEngine* eng, uint32_t fn_id, uint32_t ret_
     // has the type that all declarations give it together.
     const uint32_t result_ty = prev_is_fn ? wf_val_type(prev_fb) : ret_type;
     wf_set_bind(eng, fn_id, wf_bind_func(result_ty, 0u, ((sig_hi >> 32) & 1u) != 0u, 0u) | sig_hi | ext_bit | static_bit);
+    if (BUSTER_UNLIKELY(prev_is_fn && (prev_fb & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u))
+    {
+        wf_note_ident_link(eng, fn_id, BUSTER_WF_LINK_LOG_ALWAYS_INLINE);
+    }
     eng->stats.total_funcs += 1u;
 }
 
@@ -30490,6 +30525,8 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
     eng->cur_fn_target_bits = wf_fn_target_of(eng, fn_id);
+    eng->cur_fn_target_idx = wf_fn_target_idx_of(eng, fn_id);
+    eng->cur_fn_target_name_id = fn_id;
     eng->fn_nparams = (uint16_t)nparams;
     eng->cur_fn_name_sym = 0u;
     eng->fn_dead_mops = 0u;
@@ -30639,6 +30676,8 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     eng->cur_fn_name_id = 0u;
     eng->cur_fn_target_bits = 0u;
+    eng->cur_fn_target_idx = 0u;
+    eng->cur_fn_target_name_id = 0u;
     if (BUSTER_UNLIKELY((eng->fn_pad0 & 2u) != 0u))
     {
         wf_check_goto_labels_cold(eng);
@@ -31214,6 +31253,7 @@ static uint32_t wf_lower_global_decl_slow_ex(WfEngine* eng, uint32_t p, uint32_t
         const uint16_t lead_link = eng->decl_link_attrs;
         const uint8_t lead_target = eng->decl_target_bits;
         const uint8_t lead_vis = eng->decl_attr_vis;
+        const uint16_t lead_target_idx = eng->decl_target_idx;
         WfAttrOut attrs = { 0 };
         while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
         {
@@ -31235,6 +31275,7 @@ static uint32_t wf_lower_global_decl_slow_ex(WfEngine* eng, uint32_t p, uint32_t
         wf_note_decl_link(eng, cur_name);
         eng->decl_target_bits = lead_target;
         eng->decl_attr_vis = lead_vis;
+        eng->decl_target_idx = lead_target_idx;
         if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
         {
             wf_fail_cold(eng, "the mode attribute is supported only on typedefs");
@@ -32805,8 +32846,8 @@ static uint32_t wf_try_defer_inline_lazy_cold(
         {
             wf_note_fn_align_cold(eng, name_id, eng->decl_req_align);
         }
-        wf_note_decl_link(eng, name_id);
     }
+    wf_note_decl_link(eng, name_id);
     if (c99_only && eng->decl_is_gnu_inline)
     {
         c99_only = false;
@@ -33184,6 +33225,7 @@ static void wf_stream_restore_specs_cold(WfEngine* eng, const WfStreamInit* si)
     eng->decl_link_attrs = si->spec_link_attrs;
     eng->decl_attr_vis = si->spec_attr_vis;
     eng->decl_target_bits = si->spec_target_bits;
+    eng->decl_target_idx = si->spec_target_idx;
     eng->decl_section_id = si->spec_section_id;
     eng->decl_ctor_prio = si->spec_ctor_prio;
     eng->decl_dtor_prio = si->spec_dtor_prio;
@@ -33777,6 +33819,7 @@ static uint32_t wf_try_begin_stream_init_cold(WfEngine* eng, uint32_t count)
             si->spec_link_attrs = eng->decl_link_attrs;
             si->spec_attr_vis = eng->decl_attr_vis;
             si->spec_target_bits = eng->decl_target_bits;
+            si->spec_target_idx = eng->decl_target_idx;
             si->spec_is_weak = eng->decl_is_weak;
             si->spec_is_inline = eng->decl_is_inline || pt_inl;
             si->spec_is_gnu_inline = eng->decl_is_gnu_inline;
@@ -34907,6 +34950,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         // The declaration being lowered keeps its #5572 attributes across the bodies' local declarations.
         const uint16_t saved_link = eng->decl_link_attrs;
         const uint8_t saved_target = eng->decl_target_bits;
+        const uint16_t saved_target_idx = eng->decl_target_idx;
         const uint8_t saved_vis = eng->decl_attr_vis;
         const uint8_t saved_mode = eng->decl_attr_mode;
         const uint32_t saved_section = eng->decl_section_id;
@@ -34965,6 +35009,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         eng->decl_req_align = saved_req;
         eng->decl_link_attrs = saved_link;
         eng->decl_target_bits = saved_target;
+        eng->decl_target_idx = saved_target_idx;
         eng->decl_attr_vis = saved_vis;
         eng->decl_attr_mode = saved_mode;
         eng->decl_section_id = saved_section;
@@ -35155,6 +35200,7 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
     const uint32_t lead_req = eng->decl_req_align;
     const uint16_t lead_link = eng->decl_link_attrs;
     const uint8_t lead_target = eng->decl_target_bits;
+    const uint16_t lead_target_idx = eng->decl_target_idx;
     eng->decl_req_align = 0u;
     while (p < end && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM || kinds[p] == WF_TOK_KW_EXTENSION))
     {
@@ -35185,6 +35231,7 @@ static uint32_t wf_apply_trailing_meta_cold(WfEngine* eng, uint32_t p, uint32_t 
     }
     eng->decl_req_align = lead_req;
     eng->decl_target_bits = lead_target;
+    eng->decl_target_idx = lead_target_idx;
     eng->decl_own_link = kinds[p] == WF_TOK_COMMA ? eng->decl_link_attrs & (uint16_t)~lead_link : 0u;
     return p;
 }

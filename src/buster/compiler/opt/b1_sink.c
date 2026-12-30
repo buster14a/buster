@@ -1611,6 +1611,10 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a call with another number of arguments");
         }
         *p_io = p;
+        if (BUSTER_UNLIKELY(fc->eng->fn_target_max != 0u))
+        {
+            wf_b1_check_ai_target_cold(fc, id);
+        }
         const uint32_t body = BUSTER_UNLIKELY(df->may_take) && wf_b1_ok(fc) ? wf_inl_body(fc, id, cur_dst, NULL, n, df->ret_ir_ty) : UINT32_MAX;
         if (BUSTER_UNLIKELY(body != UINT32_MAX))
         {

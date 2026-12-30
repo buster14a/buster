@@ -842,6 +842,115 @@ static inline size_t wf_opt_align_up(size_t off, size_t align)
     return (off + (align - 1u)) & ~(align - 1u);
 }
 
+// Resolves the 128-bit baseline TU target feature mask from WfOptCfg (-march= and -m<isa>/-mno-<isa>) (#6252).
+BUSTER_WF_COLD
+static WfTargetMask wf_opt_tu_target_mask_cold(const WfOptCfg* cfg)
+{
+    static const struct
+    {
+        uint64_t bit;
+        const char* name;
+    } isa_names[] = {
+        { BUSTER_WF_ISA_SSE3, "sse3" },
+        { BUSTER_WF_ISA_SSSE3, "ssse3" },
+        { BUSTER_WF_ISA_SSE4_1, "sse4.1" },
+        { BUSTER_WF_ISA_SSE4_2, "sse4.2" },
+        { BUSTER_WF_ISA_POPCNT, "popcnt" },
+        { BUSTER_WF_ISA_CX16, "cx16" },
+        { BUSTER_WF_ISA_CRC32, "crc32" },
+        { BUSTER_WF_ISA_LAHF_SAHF, "sahf" },
+        { BUSTER_WF_ISA_AVX, "avx" },
+        { BUSTER_WF_ISA_AVX2, "avx2" },
+        { BUSTER_WF_ISA_BMI, "bmi" },
+        { BUSTER_WF_ISA_BMI2, "bmi2" },
+        { BUSTER_WF_ISA_FMA, "fma" },
+        { BUSTER_WF_ISA_F16C, "f16c" },
+        { BUSTER_WF_ISA_LZCNT, "lzcnt" },
+        { BUSTER_WF_ISA_MOVBE, "movbe" },
+        { BUSTER_WF_ISA_XSAVE, "xsave" },
+        { BUSTER_WF_ISA_AVX512F, "avx512f" },
+        { BUSTER_WF_ISA_AVX512BW, "avx512bw" },
+        { BUSTER_WF_ISA_AVX512CD, "avx512cd" },
+        { BUSTER_WF_ISA_AVX512DQ, "avx512dq" },
+        { BUSTER_WF_ISA_AVX512VL, "avx512vl" },
+        { BUSTER_WF_ISA_PCLMUL, "pclmul" },
+        { BUSTER_WF_ISA_VPCLMULQDQ, "vpclmulqdq" },
+        { BUSTER_WF_ISA_AVX512VBMI, "avx512vbmi" },
+        { BUSTER_WF_ISA_AVX512VBMI2, "avx512vbmi2" },
+        { BUSTER_WF_ISA_AVX512VNNI, "avx512vnni" },
+        { BUSTER_WF_ISA_AVX512BITALG, "avx512bitalg" },
+        { BUSTER_WF_ISA_AVX512VPOPCNTDQ, "avx512vpopcntdq" },
+        { BUSTER_WF_ISA_AVX512IFMA, "avx512ifma" },
+        { BUSTER_WF_ISA_AVX512BF16, "avx512bf16" },
+        { BUSTER_WF_ISA_AVX512VP2INTERSECT, "avx512vp2intersect" },
+        { BUSTER_WF_ISA_AVXVNNI, "avxvnni" },
+        { BUSTER_WF_ISA_GFNI, "gfni" },
+        { BUSTER_WF_ISA_AES, "aes" },
+        { BUSTER_WF_ISA_VAES, "vaes" },
+        { BUSTER_WF_ISA_ADX, "adx" },
+        { BUSTER_WF_ISA_SHA, "sha" },
+        { BUSTER_WF_ISA_SSE4A, "sse4a" },
+        { BUSTER_WF_ISA_PRFCHW, "prfchw" },
+        { BUSTER_WF_ISA_FSGSBASE, "fsgsbase" },
+        { BUSTER_WF_ISA_RDRND, "rdrnd" },
+        { BUSTER_WF_ISA_RDSEED, "rdseed" },
+        { BUSTER_WF_ISA_RDPID, "rdpid" },
+        { BUSTER_WF_ISA_CLFLUSHOPT, "clflushopt" },
+        { BUSTER_WF_ISA_CLWB, "clwb" },
+        { BUSTER_WF_ISA_MOVDIRI, "movdiri" },
+        { BUSTER_WF_ISA_MOVDIR64B, "movdir64b" },
+        { BUSTER_WF_ISA_XSAVEOPT, "xsaveopt" },
+        { BUSTER_WF_ISA_XSAVEC, "xsavec" },
+        { BUSTER_WF_ISA_XSAVES, "xsaves" },
+    };
+    const uint32_t n = (uint32_t)(sizeof(isa_names) / sizeof(isa_names[0]));
+    WfTargetMask m = wf_target_x86_64_base;
+    const char* cpu_name = NULL;
+    if (cfg->arch == WF_OPT_ARCH_V2)
+    {
+        cpu_name = "x86-64-v2";
+    }
+    else if (cfg->arch == WF_OPT_ARCH_V3)
+    {
+        cpu_name = "x86-64-v3";
+    }
+    else if (cfg->arch == WF_OPT_ARCH_V4)
+    {
+        cpu_name = "x86-64-v4";
+    }
+    else if (cfg->arch == WF_OPT_ARCH_ZNVER5)
+    {
+        cpu_name = "znver5";
+    }
+    if (cpu_name != NULL)
+    {
+        const WfTargetCpuEntry* const cpu = wf_target_lookup_cpu_cold((const uint8_t*)cpu_name, (uint32_t)strlen(cpu_name));
+        if (cpu != NULL)
+        {
+            m = cpu->on;
+        }
+    }
+    else if (cfg->arch == WF_OPT_ARCH_NATIVE)
+    {
+        m = wf_target_host_mask_cold();
+    }
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        if ((cfg->isa_on & isa_names[i].bit) != 0u)
+        {
+            m = wf_target_apply_name_cold(m, isa_names[i].name, true);
+        }
+    }
+    for (uint32_t i = 0u; i < n; i += 1u)
+    {
+        if ((cfg->isa_off & isa_names[i].bit) != 0u)
+        {
+            m = wf_target_apply_name_cold(m, isa_names[i].name, false);
+        }
+    }
+    return wf_target_apply_post_rules_cold(m);
+}
+
 BUSTER_WF_COLD
 static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
 {
@@ -850,6 +959,7 @@ static bool wf_opt_init_cold(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
     opt->cfg = *cfg;
     opt->cfg.isa_mask = wf_opt_resolve_isa_mask_cold(&opt->cfg);
     eng->target_cx16 = (opt->cfg.isa_mask & BUSTER_WF_ISA_CX16) != 0u;
+    eng->tu_target_mask = wf_opt_tu_target_mask_cold(&opt->cfg);
     if (!opt->cfg.strict_aliasing_explicit)
     {
         opt->cfg.strict_aliasing = (opt->cfg.opt_level == WF_OPT_O2 || opt->cfg.opt_level == WF_OPT_O3 ||
