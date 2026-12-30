@@ -1683,7 +1683,7 @@ static WfB1Val wf_sink_eval_generic_cold(WfB1SinkCtx* sink, uint32_t* p_io)
         out = wf_sink_eval_expr_val(sink, sel_s, 0u, &dummy_np);
         sink->live_depth -= 1u;
         sink->body_limit = saved_lim;
-        wf_declare_operand(fc->eng, sel_e, end_p);
+        wf_generic_check_cold(fc->eng, sel_e, end_p > sel_e ? end_p - 1u : sel_e);
     }
     *p_io = end_p;
     return out;
