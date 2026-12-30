@@ -2,7 +2,7 @@
 
 `wf_bench --linker` times a change to `buster-ld` against its merge base on the 9700X, for the 1% gate. It is for the
 linker what [`--sweep`](wavefront-timing.md) is for the compiler: one command builds, sends and reports, and nobody
-scripts it again.
+scripts it again. It runs [once, after the review](wavefront-timing.md#when).
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md), including the 9700X's lock.
 [Command index](README.md).
@@ -13,16 +13,20 @@ Run commands from the repository root. Follow the [shared agent rules](../../AGE
 clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
 build/wf_bench --linker build build/linker-6269 /tmp/wf-inputs   # inputs: fetch-pinned wavefront /tmp/wf-inputs
 build/wf_bench --linker send build/linker-6269 claude-6269 "Linker: base modules (#6269)" https://github.com/buster14a/buster/issues/6269
-build/wf_bench --linker report build/linker-6269                 # 0 every row within 1%, 1 not, 3 not finished
+build/wf_bench --linker report build/linker-6269                 # 0 all within the limits, 1 not, 3 not finished
 ```
 
 - **`build DIR INPUTS [REV]`** builds `buster-ld` of `REV` (`HEAD`) and of its merge base with `origin/main`, each at
   four places, and collects the sources of the inputs. It takes a minute.
 - **`send DIR OWNER TITLE LINK`** copies all that to the 9700X, checks it there and starts the timing. That takes the
-  lock for one hold after another, each under two minutes, with a pause between them.
-- **`report DIR`** fetches the samples and prints the tables, ready for the pull request.
+  lock for one hold after another, each under two minutes, at its turn in [the line](wavefront-timing.md#line) that it
+  shares with the compiler's sweeps.
+- **`report DIR`** fetches the samples and prints the tables, ready for the pull request. It does so with the `wf_bench` that
+  timed them, `DIR/wf_bench`, since the form of the samples, the looks and the interval can change with this command. The
+  manifest has that one's hash. If it isn't there any more, nothing is reported, and `qualify` judges only what its own
+  `wf_bench` has timed.
 - **`qualify equal DIR...`** and **`qualify delayed DIR...`** say what comparisons show whose difference is known, a line for
-  each row. They are for a change to this command itself. Two equal builds have to lie within 1% on *both* sides: one that
+  each row. They are for a change to this command itself. Two equal builds have to lie within the row's limit on *both* sides: one that
   reads 4% faster is as wrong as one that reads 4% slower. A file `equal` in the directory lets their rows go on until they
   do. A delay of more than 1% is found, or not found, or missed, which is the one that fails.
 - **`outputs BUILT DIR`** times nothing: it links the ten inputs with two revisions' programs, as `same-code` has built them,
@@ -72,17 +76,22 @@ clang or glibc. Old ones can be deleted.
 
 **A round has both builds twice:** main, the head, and both again. For a link each is there at four places of its code. The
 round's ratio is that of the geometric means, and a build's second run is its control. For a relink a round starts four
-fresh daemons, two of each build, and a daemon's time is the middle of its five relinks'.
+fresh daemons, two of each build. A daemon's time is the middle of its fifteen relinks' where it patches the output, and of
+its five where it links in full.
 
 **Rounds that share files are a block.** Ten rounds of a quick link run from the same copies of the executables. A slow
 link (`synth_*`, `synthcpp_*` and `buster_self`) has fresh ones in every round. In four rounds of a relink each daemon has
 each of the four sets of files once. What a block shares can favour a build in all of its rounds.
 
-**A row is timed for 20 s in a hold,** and for 60 s if it's one of the 14 that scatter most: six links on the default lanes and
-eight relinks, by the list `linker_long`. A whole comparison takes about 100 minutes of timing, in 60 to 100 holds.
+**A row is timed for 5 s in a hold.** It has five holds at least and twenty at most, and stops at the first
+[look](#reading-the-report) that decides it. A whole comparison takes about 22 minutes of timing, in about 14 holds of
+the lock.
+
+**The 18 rows that scatter most have a limit of 2% each, and 1% together:** six links on the default lanes and twelve relinks, by the
+list `linker_noisy`. To show that each of them is within 1% took more than half of the time.
 
 The inputs are those of [the last linker record][record]. Earlier comparisons and earlier versions of this command went
-wrong in twelve ways, and it is built around them:
+wrong in thirteen ways, and it is built around them:
 
 | What went wrong | What it does |
 | --- | --- |
@@ -91,12 +100,13 @@ wrong in twelve ways, and it is built around them:
 | An output file of its own favours a build by up to 6% ([#5841](https://github.com/buster14a/buster/issues/5841)) | The files are dealt by the order of the round, which is new each time |
 | Two copies of one executable read up to 1.5% apart ([#5789](https://github.com/buster14a/buster/issues/5789)) | Fresh copies, which trade places in memory, every ten rounds or in each one |
 | The waiting harness shared a CPU with a link on one lane ([#5897](https://github.com/buster14a/buster/issues/5897)) | It waits on another core |
-| Two holds of one row were 5% apart | Each row has four holds at least, and the table shows each |
+| Two holds of one row were 5% apart | Each row has five holds at least, and the table shows each |
 | A daemon has a speed of its own for as long as it lives, and 80 relinks of four daemons counted as 80 samples ([#6385](https://github.com/buster14a/buster/pull/6385)) | A daemon is one sample, and lives for one round |
+| Before a link the harness slept for 4 or 8 ms. That was nine tenths of a quick row's time, and made one [scatter three times as much][faster] | It doesn't sleep. So its links are faster than in reports from before 2026-12-29 |
 | Before a relink the harness slept. The idle cores' clock then made the daemons of one build [scatter by 16%][sampling] | It keeps asking the daemon whether it's there |
 | Each daemon had its own object and output for a whole hold. That favoured one of two equal builds by [up to 4%][sampling], and the interval didn't show it | Each round deals the four sets of files anew, and in four rounds each daemon has each set once |
 | Ten rounds with the same copies counted as ten samples, though they can depend on each other | One interval counts blocks and not rounds |
-| With 20 s for every row two equal builds passed all 35 of them in only [one of ten comparisons][sampling]: too many stayed undecided | The rows that scatter most get 60 s |
+| With the same time for every row two equal builds passed all 35 of them in only [one of ten comparisons][sampling]: too many stayed undecided | The rows that scatter most got three times as much, and now have a limit of 2% each and 1% together |
 | One of two equal builds read [1.3% and 1.6% faster][sampling] in two holds, and no number of rounds in a hold shows that | One interval counts holds. The row's spans all three |
 
 **Only whole samples count.** The last line of a cell's samples is its receipt. It names the comparison, what was linked
@@ -123,10 +133,18 @@ behind them.
 
 ## Reading the report
 
-- **A row is within 1%** if the upper end of its 95% interval is at most 1.01, and *over* it if the lower end isn't.
+- **A row is within its limit** if the upper end of its interval is at most that, and *over* it if the lower end isn't. The limit is 1.01, and 1.02
+  for a noisy row. The table has it for each.
+- **The noisy rows together** have one more line. It has the geometric mean of their ratios, which has to be within 1% in the same way. If one
+  of them lacks a number in one of the first five passes, the mean is undecided. A comparison of fewer than eight noisy rows has none.
+- **A part is no comparison.** With `BUSTER_LINKER_ONLY` the report says how many of the 35 rows it has, and that it says nothing for a pull
+  request. The receipt of a change that only moves code needs all 35 and the mean, which is evidence only if all 18 are in it.
+- **Each comparison keeps the rule that it was timed by,** since only its own `wf_bench` reports it. One that was sent before the noisy rows had a
+  limit of their own has 1% for every row, and neither the column nor the line. A receipt with such a report is refused, because the mean
+  is missing.
   Any other row is *open*, and so is one with fewer than eight blocks.
-- **It's looked at twice at most:** after four holds, and if it's open then, after four more. One that is open after eight is
-  *undecided*.
+- **It's looked at up to six times:** after 5, 8, 11, 14, 17 and 20 holds, until a look decides it. One that is open after
+  twenty is *undecided*.
 - **Undecided is no pass.** The command then fails and names the rows. More exactness, a smaller change or the owner's
   decision about that pull request can settle it, not another run of the same.
 - **Links and relinks have the same limit,** and the report has a verdict for each of the two.
@@ -145,30 +163,51 @@ behind them.
 
 A row's number is the mean of its rounds' ratios without the lowest and the highest fifth. Its interval spans three. One has
 each round as a sample and one each block, both by their winsorized variance, and one has each hold, by Student's t. Mostly
-the last one is the widest, since four holds are few.
+the last one is the widest, since a row has few holds.
 
 - **Each interval stands around its own middle,** and the row's goes from the lowest of the three ends to the highest. A hold
   counts once however many rounds it had, so the holds' middle needn't be the rounds'.
 - **A round's ratio has two runs of each build.** Any of the four could have traded places, so two equal builds read 0 also
   where the times have a long tail.
-- **The 95% are those of a single look.** A row that is open gets a second one, so at the look that ends a row the interval has
-  the truth less often. How often a row passes with both looks is a number of its own, and the only one that says how safe a
-  verdict is.
+- **Each interval is a fifth wider than its 95% for a single look,** since a row that is open gets more of them, and each is
+  another chance for a slower build to pass. How often a row passes with all its looks is a number of its own, and the only one
+  that says how safe a verdict is.
 
-**How often a single row passes,** [by the calculation][sampling] from samples of two equal builds. The numbers for slower heads
-are 95% upper bounds of the worst row:
+**What a single row says,** on average over the 17 rows with a limit of 1% and over the 18 noisy ones with 2%: 2,500 comparisons for
+each, drawn from the samples of [three real ones][faster] on December 28 and 29, 2026.
 
-| The head is slower by | It passes in | It's found in |
+| The head is slower by | A row with 1%: passes | *over* | A noisy row: passes | *over* |
+| ---: | ---: | ---: | ---: | ---: |
+| nothing | 99.98% | 0% | 99.9% | 0% |
+| 1% | 1.5% | 1% | 87% | 0% |
+| 1.5% | 0% | 97% | 37% | 0% |
+| 2% | 0% | 99.9% | 0.9% | 0.9% |
+| 3% | 0% | 100% | 0% | 87% |
+
+**What the noisy rows say together,** if all of them are slower by the same:
+
+| The head is slower by | Their mean is within 1% | *Over* 1% |
 | ---: | ---: | ---: |
-| nothing | 98.5% to 100% | |
-| 1% | 4.3% at most | |
-| 1.5% | 0.1% at most | 50% to 100% |
-| 2% | 0.06% at most | 98% to 100% |
+| nothing | 100% | 0% |
+| 0.5% | 68% | 0% |
+| 0.75% | 6% | 0% |
+| 1% | 0% | 0% |
+| 1.5% | 0% | 67% |
 
-- **In all other cases it's undecided,** and doesn't pass. With a planted delay for 1.5% four of six rows ended so: `hello_pie-one`,
-  `synth_g-default`, `letter-synthcpp_g` and `shared-synth_o`. So don't rely on them to find a slowdown of that size.
-- **A change that does nothing passes all 35 rows in about 94% of the comparisons,** if the rows are independent. That is an
-  estimate and no measured rate.
+- **What the 2% let through:** a slowdown of 1% to 2% in some of the noisy rows, and in no other. In all of them the mean refuses 1%, and in
+  half of them it lets 1% pass in two of three cases. What also slows a link on one lane is found there as before. The owner chose
+  that on December 29, 2026, for half of the machine's time: with 1% for every row a comparison took 41 minutes in about 27 holds.
+- **The worst row** of the 17 passes a head that is 1% slower in 5%. It's `synth_o-one`.
+- **An undecided row is no pass,** but it doesn't say that the head is slower either.
+- **Two equal builds pass everything** in about 98%, if the rows are independent. The mean of [the one real comparison][faster] of such builds
+  is 0.9986 [0.9966, 1.0005].
+- **The draws take each row's holds by themselves.** So they don't have what a hold of the lock does to all rows in it. The mean's interval does: it
+  also takes each of the first five passes over the rows for a sample. In the real comparison of equal builds each pass had four holds of its own, and
+  rows of one hold had [no more in common][noisy] than rows of different ones. Some holds end one pass and begin the next. In made-up
+  comparisons a head that is 1% slower then passes in 1.3% to 1.5%, as if none did.
+- **Most rows had only five holds to draw from.** Tried on made-up samples with known answers, such draws gave the 1% column up to 0.7
+  points too low, and the others a bit too pessimistic.
+- **No calculation says how wide the interval has to be.** The fifth was chosen with such draws.
 - **An interval in the table is one row's.** All rows seldom have the truth at once, so a single row that reads 0.995
   [0.991, 0.999] is no finding. The gate asks each row one question: whether it is at most 1% slower.
 
@@ -179,5 +218,7 @@ are 95% upper bounds of the worst row:
 - **No other linkers.** `benchmark-link` and `benchmark-foreign --linkers` compare with those
   ([guide](link-benchmark.md)).
 
+[noisy]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-comparison-noisy-2026-12-29
+[faster]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-comparison-faster-2026-12-28
 [sampling]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-sampling-6269-2026-12-25
 [record]: https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-merge-default-5841-2026-12-23

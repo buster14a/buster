@@ -1,0 +1,179 @@
+name: GCC torture execute slice (opt-in)
+
+# Optional hosted classification run of GCC 13.2.0's gcc.c-torture/execute slice (#5637). It is never part of the
+# required contract: run it from the Actions UI on a branch, or add the `gcc-torture` label to a pull request. It runs
+# only on GitHub-hosted runners and never uses the 9700X. Every step keeps the original and patched results of both
+# Wavefront drivers, checks the pinned suite and verifies the complete result table before finishing.
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: buster-gcc-torture-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  torture:
+    name: GCC torture execute slice (hosted)
+    if: >-
+      github.repository_id == '1421805693' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'pull_request' && github.event.label.name == 'gcc-torture'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      BUSTER_HOSTED_LLVM_LIBRARIES: '0'
+      BUSTER_HOST_ARCH: v3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Restore verified hosted release inputs
+        uses: ./.github/actions/hosted-tools
+        with:
+          artifact-name: ''
+          wavefront-inputs: ''
+
+      - name: Install official Clang 23.1.4 and test tools
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/setup-hosted.c -o "$RUNNER_TEMP/setup-hosted"
+          "$RUNNER_TEMP/setup-hosted"
+
+      - name: Check the harness's omitted and misclassified result fixtures
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/gcc-torture.c -o "$RUNNER_TEMP/gcc-torture"
+          "$RUNNER_TEMP/gcc-torture" --self-test 2>&1 | tee "$RUNNER_TEMP/gcc-torture-selftest.log"
+
+      - name: Build the pinned Wavefront drivers
+        run: |
+          set -euo pipefail
+          mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+          test "${#host_flags[@]}" -gt 0
+          for pair in 'buster-cc:src/buster/app/cc.c' 'buster-opt:src/buster/app/opt.c'; do
+              driver=${pair%%:*}
+              source=${pair#*:}
+              read -r -a compile_flags < <(sed -n "s/^$driver compile //p" src/buster/app/drivers.flags)
+              read -r -a link_flags < <(sed -n "s/^$driver link //p" src/buster/app/drivers.flags)
+              test "${#compile_flags[@]}" -gt 0
+              test "${#link_flags[@]}" -gt 0
+              clang -fno-stack-protector "${host_flags[@]}" "${compile_flags[@]}" -Isrc -c "$source" -o "$RUNNER_TEMP/$driver.o"
+              clang "$RUNNER_TEMP/$driver.o" -o "$RUNNER_TEMP/$driver" "${link_flags[@]}"
+          done
+
+      - name: Restore the verified GCC archive
+        id: gcc-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/gcc-torture-cache
+          key: gcc-torture-13.2.0-e275e76442a6067341a27f04c5c6b83d8613144004c0413528863dc6b5c743da
+
+      - name: Fetch and verify the pinned GCC 13.2.0 execute slice
+        env:
+          BUSTER_CI_CACHE: ${{ runner.temp }}/gcc-torture-cache
+        run: |
+          set -euo pipefail
+          clang -std=c17 -O2 -Wall -Wextra -Werror -fno-strict-aliasing src/buster/tools/ci/fetch-pinned.c -o "$RUNNER_TEMP/fetch-pinned"
+          "$RUNNER_TEMP/fetch-pinned" gcc-torture "$RUNNER_TEMP/gcc-torture-suite"
+          test -f "$RUNNER_TEMP/gcc-torture-suite/PIN"
+
+      - name: Keep the verified GCC archive
+        if: steps.gcc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/gcc-torture-cache
+          key: gcc-torture-13.2.0-e275e76442a6067341a27f04c5c6b83d8613144004c0413528863dc6b5c743da
+
+      - name: Run the pinned GCC torture execute slice with both drivers
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/gcc-torture" run \
+            --suite "$RUNNER_TEMP/gcc-torture-suite/gcc.c-torture/execute" \
+            --output "$RUNNER_TEMP/gcc-torture-results.tsv" \
+            --work "$RUNNER_TEMP/gcc-torture-work" \
+            --summary "$RUNNER_TEMP/gcc-torture-summary.md" \
+            --require-pin --expect-programs 1680 --timeout 8 --compile-timeout 30 --jobs "$(nproc)" \
+            --clang "$(command -v clang)" --linker "$(command -v clang)" \
+            --driver "buster-cc=$RUNNER_TEMP/buster-cc" \
+            --driver-arg "buster-cc=-Wno-error=int-conversion" \
+            --driver-arg "buster-cc=-Wno-error=incompatible-pointer-types" \
+            --driver "buster-opt=$RUNNER_TEMP/buster-opt" \
+            --driver-arg "buster-opt=-O2" \
+            --driver-arg "buster-opt=-Wno-error=int-conversion" \
+            --driver-arg "buster-opt=-Wno-error=incompatible-pointer-types" \
+            --reference "clang=$(command -v clang)" \
+            --reference-arg "clang=-std=gnu17" \
+            --reference-arg "clang=-O0" \
+            --reference-arg "clang=-Wno-error=implicit-int" \
+            --reference-arg "clang=-Wno-error=implicit-function-declaration" \
+            --reference-arg "clang=-Wno-error=int-conversion" \
+            --reference-arg "clang=-Wno-error=incompatible-pointer-types" \
+            --reference-arg "clang=-Wno-error=return-type" \
+            --reference "gcc=$(command -v gcc)" \
+            --reference-arg "gcc=-std=gnu17" \
+            --reference-arg "gcc=-O0" \
+            --reference-arg "gcc=-Wno-error=implicit-int" \
+            --reference-arg "gcc=-Wno-error=implicit-function-declaration" \
+            --reference-arg "gcc=-Wno-error=int-conversion" \
+            --reference-arg "gcc=-Wno-error=incompatible-pointer-types" \
+            --reference-arg "gcc=-Wno-error=return-type"
+          "$RUNNER_TEMP/gcc-torture" verify "$RUNNER_TEMP/gcc-torture-results.tsv" \
+            --suite "$RUNNER_TEMP/gcc-torture-suite/gcc.c-torture/execute" \
+            --require-pin --expect-programs 1680 \
+            --driver buster-cc --driver-arg "buster-cc=-Wno-error=int-conversion" --driver-arg "buster-cc=-Wno-error=incompatible-pointer-types" \
+            --driver buster-opt --driver-arg "buster-opt=-O2" --driver-arg "buster-opt=-Wno-error=int-conversion" --driver-arg "buster-opt=-Wno-error=incompatible-pointer-types" \
+            --reference "clang=$(command -v clang)" \
+            --reference-arg "clang=-std=gnu17" \
+            --reference-arg "clang=-O0" \
+            --reference-arg "clang=-Wno-error=implicit-int" \
+            --reference-arg "clang=-Wno-error=implicit-function-declaration" \
+            --reference-arg "clang=-Wno-error=int-conversion" \
+            --reference-arg "clang=-Wno-error=incompatible-pointer-types" \
+            --reference-arg "clang=-Wno-error=return-type" \
+            --reference "gcc=$(command -v gcc)" \
+            --reference-arg "gcc=-std=gnu17" \
+            --reference-arg "gcc=-O0" \
+            --reference-arg "gcc=-Wno-error=implicit-int" \
+            --reference-arg "gcc=-Wno-error=implicit-function-declaration" \
+            --reference-arg "gcc=-Wno-error=int-conversion" \
+            --reference-arg "gcc=-Wno-error=incompatible-pointer-types" \
+            --reference-arg "gcc=-Wno-error=return-type"
+
+      - name: Publish the classification summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/gcc-torture-summary.md" ]; then
+              cat "$RUNNER_TEMP/gcc-torture-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+              printf 'The GCC torture classification did not produce a summary.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Keep the classification results, log and notices
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gcc-torture-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/gcc-torture-results.tsv
+            ${{ runner.temp }}/gcc-torture-summary.md
+            ${{ runner.temp }}/gcc-torture-selftest.log
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+            LICENSES/
+          if-no-files-found: warn
+          retention-days: 14

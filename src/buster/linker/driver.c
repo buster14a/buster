@@ -99,6 +99,9 @@ struct ForeignDriver
     // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
     // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
     bool no_undefined;
+    // Whether --dynamic-list was given (#6639; distinct from --export-dynamic-symbol/-list, which do not bind
+    // unlisted symbols locally in -shared).
+    bool has_dynamic_list;
     // --dynamic-list's names, in file order across every list given.
     String8* dynamic_list;
     uint32_t dynamic_list_count;
@@ -168,7 +171,7 @@ struct ForeignDriverWrite
 
 #if !defined(BUSTER_UNIT)
 #define BUSTER_FOREIGN_DRIVER_STANDALONE 1
-#elif BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
+#elif BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 #define BUSTER_FOREIGN_DRIVER_STANDALONE 1
 #else
 #define BUSTER_FOREIGN_DRIVER_STANDALONE 0
@@ -208,7 +211,7 @@ static bool foreign_driver_read_file(ForeignDriver* driver, const char* path, Ar
     if (file != 0)
     {
         struct stat status;
-        const bool known = fstat(fileno(file), &status) == 0;
+        const bool known = os_fstat(fileno(file), &status) == 0;
         const long size = known && fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
         if (size >= 0 && fseek(file, 0, SEEK_SET) == 0)
         {
@@ -582,7 +585,7 @@ static int64_t foreign_driver_version_node(ForeignDriver* driver, String8 name, 
 
 // One --version-script file's global:/local: patterns appended to the driver's (#4989): blocks of
 // `[version] { (global:|local:) pattern; ... };` as GNU ld's grammar takes them, across every script given.
-// A version name is accepted and dropped (its globals export unversioned here, as --dynamic-list's names do);
+// A named block keeps its version and owns its patterns. The flat lists hold only anonymous patterns;
 // a pattern with no keyword, a missing ';' or an unclosed block is a syntax error by path.
 static bool foreign_driver_version_script(ForeignDriver* driver, const char* path, Arena* arena)
 {
@@ -735,16 +738,16 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
                     String8** patterns = mode == 1 ? &driver->version_globals : &driver->version_locals;
                     uint32_t* count = mode == 1 ? &driver->version_global_count : &driver->version_local_count;
                     uint32_t* capacity = mode == 1 ? &driver->version_global_capacity : &driver->version_local_capacity;
-                    resource = !foreign_driver_version_append(patterns, count, capacity, pattern, arena);
-                    result = !resource;
-                    if (result && current_node >= 0)
+                    if (current_node >= 0)
                     {
-                        // The node's own lists too (#5025): its globals take its version.
-                        String8** node_patterns = mode == 1 ? (String8**)&driver->version_nodes[current_node].globals
-                                                            : (String8**)&driver->version_nodes[current_node].locals;
-                        uint32_t* node_count = mode == 1 ? &driver->version_nodes[current_node].global_count : &driver->version_nodes[current_node].local_count;
-                        uint32_t* node_capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
-                        resource = !foreign_driver_version_append(node_patterns, node_count, node_capacity, pattern, arena);
+                        ForeignVersionNode* node = &driver->version_nodes[current_node];
+                        patterns = mode == 1 ? (String8**)&node->globals : (String8**)&node->locals;
+                        count = mode == 1 ? &node->global_count : &node->local_count;
+                        capacity = mode == 1 ? &node_globals_capacity : &node_locals_capacity;
+                    }
+                    if (result)
+                    {
+                        resource = !foreign_driver_version_append(patterns, count, capacity, pattern, arena);
                         result = !resource;
                     }
                 }
@@ -1247,7 +1250,7 @@ static bool foreign_driver_links_shared(ForeignDriver* driver, char* const* inpu
             {
                 struct stat status;
                 snprintf(path, sizeof(path), exact ? "%s/%s" : "%s/lib%s.so", directories[d], file_name);
-                const ForeignAnswer answer = foreign_answer(stat(path, &status) == 0 ? &status : 0);
+                const ForeignAnswer answer = foreign_answer(os_stat(path, &status) == 0 ? &status : 0);
                 foreign_ask(&driver->asked, arena, path, answer, 0);
                 result = answer != FOREIGN_ANSWER_NOTHING;
             }
@@ -1336,7 +1339,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
                 // A file there, GNU ld's --just-symbols, would have been refused.
                 struct stat status;
                 const char* const directory = driver->linker.paths[driver->linker.path_count - 1].pointer;
-                foreign_ask(&driver->asked, arena, directory, foreign_answer(stat(directory, &status) == 0 ? &status : 0), 0);
+                foreign_ask(&driver->asked, arena, directory, foreign_answer(os_stat(directory, &status) == 0 ? &status : 0), 0);
             }
         }
         else if (foreign_value)
@@ -1434,6 +1437,11 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
         else if (strcmp(argument, "--export-dynamic") == 0 || strcmp(argument, "-E") == 0)
         {
             driver->export_dynamic = true;
+        }
+        else if (strcmp(argument, "--no-export-dynamic") == 0)
+        {
+            // Undoes -E: the last of the two counts (#6365).
+            driver->export_dynamic = false;
         }
         else if (strcmp(argument, "-nostdlib") == 0)
         {
@@ -1696,6 +1704,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             if (valid)
             {
                 valid = foreign_driver_dynamic_list(driver, value, arena);
+                driver->has_dynamic_list = driver->has_dynamic_list || valid;
             }
             else
             {
@@ -1841,10 +1850,12 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             driver->time = true;
         }
         else if (strcmp(argument, "-plugin-opt") == 0 || strcmp(argument, "--plugin-opt") == 0 ||
-                 foreign_starts_with(argument, "-plugin-opt=") || foreign_starts_with(argument, "--plugin-opt="))
+                 foreign_starts_with(argument, "-plugin-opt=") || foreign_starts_with(argument, "--plugin-opt=") ||
+                 strcmp(argument, "-mllvm") == 0 || strcmp(argument, "--mllvm") == 0 || foreign_starts_with(argument, "-mllvm=") || foreign_starts_with(argument, "--mllvm="))
         {
-            // GCC's collect2 passes the LTO wrapper's and the linker's options through it. Without an input that needs
-            // the plugin they change nothing, and an input that needs it is refused by name.
+            // GCC's collect2 passes the LTO wrapper's and the linker's options through it, and lld's -mllvm the code
+            // generator's (#6365). Without an input that needs the plugin they change nothing, and an input that needs it
+            // is refused by name.
             const char* equals = strchr(argument, '=');
             const char* value = equals != 0 ? equals + 1 : i + 1 < argc ? argv[++i] : 0;
             valid = value != 0 && value[0] != 0;
@@ -1944,7 +1955,7 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     // vmlinux is -pie --no-dynamic-linker with a script and no dynamic segment).
     if (valid && driver->script != NULL && driver->kind != RUNTIME_KIND_STATIC && driver->kind != RUNTIME_KIND_STATIC_PIE && driver->kind != RUNTIME_KIND_SHARED)
     {
-        fprintf(stderr, "link-foreign: a linker script is taken only for a static executable\n");
+        fprintf(stderr, "link-foreign: a linker script is taken only for a static executable, static PIE or shared library (not a dynamic executable)\n");
         valid = false;
     }
     // The kind is the relink's own (SHARED at build): -r with -pie/-shared/-dynamic-linker spelling is still -r.
@@ -2020,10 +2031,10 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
             valid = false;
         }
         driver->command.elf32 = driver->elf32;
+        driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
         if (valid && driver->refuse_shlib_undefined && (driver->kind != RUNTIME_KIND_SHARED || driver->refuse_shlib_undefined_asked))
         {
             driver->command.library_versions = true;
-            driver->command.output_shared = driver->kind == RUNTIME_KIND_SHARED;
             driver->command.refuse_shlib_undefined = true;
             driver->command.runpath = driver->linker.runpath;
             driver->command.rpath_link = driver->linker.rpath_link;
@@ -2189,13 +2200,13 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         if (result.tls_definition)
         {
             fprintf(stderr, "link-foreign: %.*s: TLS definition in %.*s section %.*s mismatches non-TLS reference in %.*s\n",
-                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)definition.length, definition.pointer,
+                    (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name], (int)definition.length, definition.pointer,
                     (int)result.definition_section.length, result.definition_section.pointer, (int)reference.length, reference.pointer);
         }
         else
         {
             fprintf(stderr, "link-foreign: %.*s: TLS reference in %.*s mismatches non-TLS definition in %.*s section %.*s\n",
-                    (int)foreign->names.length[name], foreign->names.bytes[name], (int)reference.length, reference.pointer,
+                    (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name], (int)reference.length, reference.pointer,
                     (int)definition.length, definition.pointer, (int)result.definition_section.length, result.definition_section.pointer);
         }
         reported = true;
@@ -2214,7 +2225,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         if (result.name != 0 && result.name <= foreign->names.count)
         {
             const uint32_t name = result.name - 1;
-            fprintf(stderr, "%.*s: ", (int)foreign->names.length[name], foreign->names.bytes[name]);
+            fprintf(stderr, "%.*s: ", (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name]);
         }
         else if (result.symbol_name.length != 0)
         {
@@ -2250,7 +2261,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         const uint32_t library = foreign->names.library[name];
         const String8 path = library < foreign->library_count ? foreign->inputs[foreign->libraries[library].input].path : (String8){ 0 };
         fprintf(stderr, "link-foreign: copy relocation against non-copyable protected symbol `%.*s' in `%.*s'\n",
-                (int)foreign->names.length[name], foreign->names.bytes[name], (int)path.length, path.pointer);
+                (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name], (int)path.length, path.pointer);
         reported = true;
     }
     // -r's refusal of an SHF_EXCLUDE section (#5909), naming the input and the section.
@@ -2259,6 +2270,13 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
         const String8 path = foreign->inputs[foreign->objects[result.object].input].path;
         fprintf(stderr, "link-foreign: unsupported input: section %.*s in %.*s is SHF_EXCLUDE, which -r doesn't write\n", (int)result.place_section.length,
                 result.place_section.pointer, (int)path.length, path.pointer);
+        reported = true;
+    }
+    // -r's refusal of a linker-script assignment or ASSERT it cannot evaluate (#6399).
+    else if (result.error == FOREIGN_LINK_ERROR_UNSUPPORTED && result.symbol_name.length != 0 && result.place_section.length != 0)
+    {
+        fprintf(stderr, "link-foreign: -r: linker script %.*s: %.*s\n", (int)result.symbol_name.length, result.symbol_name.pointer,
+                (int)result.place_section.length, result.place_section.pointer);
         reported = true;
     }
     // A writable+executable input section ("awx", #5022) is refused by name: the input and its section.
@@ -2346,7 +2364,7 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
             if (result.name != 0 && result.name <= foreign->names.count)
             {
                 const uint32_t name = result.name - 1;
-                fprintf(stderr, ": %.*s", (int)foreign->names.length[name], foreign->names.bytes[name]);
+                fprintf(stderr, ": %.*s", (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name]);
             }
             if (result.object != 0 && result.object < foreign->object_count)
             {
@@ -2786,7 +2804,7 @@ static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 static uint32_t foreign_driver_cpus(void)
 {
     uint64_t mask[16] = { 0 };
-    const bool known = syscall(SYS_sched_getaffinity, 0, sizeof(mask), mask) > 0;
+    const bool known = os_get_affinity(mask, sizeof(mask)) > 0;
     uint32_t count = 0;
     for (uint32_t i = 0; known && i < BUSTER_ARRAY_LENGTH(mask); i += 1)
     {
@@ -2795,13 +2813,6 @@ static uint32_t foreign_driver_cpus(void)
     return count != 0 ? count : 1;
 }
 #endif
-
-static uint64_t foreign_driver_now(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
-}
 
 // Each resolution phase's time on the slowest lane, into `slowest`.
 static void foreign_driver_resolve_phases(const Foreign* foreign, uint64_t* slowest)
@@ -2970,9 +2981,14 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
         "atom too large", "atom alignment", "array entry", "unsupported atom class", "ordered atom placement", "far atom", "atom sizes overflow", "far symbol", "far GOT target without a slot",
         "image too large", "TLS block too large", "section names too large", "unwind atom too large", "unwind atom malformed", "unwind range",
         "entry undefined", "entry not code", "unsupported version", "debug information", "debug symbol", "symbol table", "TLS call", "TLS section",
-        "string table", "bound section", "emit-relocs relocation", "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
+        "string table", "bound section", "emit-relocs relocation", "emit-relocs relocation fill", "GOT relocation without a GOT in scripted output",
+        "needed shared library in scripted output", "copy relocation in scripted output", "IFUNC symbol in scripted output",
+        "dynamic TLS relocation in scripted output", "program header limit or unknown PHDRS name", "dynamic section layout in scripted output",
+        "linker script ASSERT failed", "unplaced orphan section", "unknown or unplaced linker script section",
+        "text relocation", "absolute 32-bit relocation", "dynamic relocation", "relocation to address 0", "absolute relocation", "shared-library relocation",
         "absolute 8/16-bit relocation", "refused relocation that no check names",
     };
+    _Static_assert(BUSTER_ARRAY_LENGTH(names) == EXECUTABLE_CAUSE_RELOCATION_UNNAMED + 1, "ExecutableCause names table matches enum");
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
 
@@ -2983,8 +2999,8 @@ static void foreign_driver_thp_begin(uint32_t lanes, bool* changed, int* previou
     *previous = 0;
     if (lanes >= 2 && getenv("BUSTER_HUGE_PAGES") == 0)
     {
-        const int prev = prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0);
-        if (prev == 0 && prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0)
+        const int prev = os_prctl(PR_GET_THP_DISABLE, 0);
+        if (prev == 0 && os_prctl(PR_SET_THP_DISABLE, 1) == 0)
         {
             *changed = true;
             *previous = prev;
@@ -2996,7 +3012,7 @@ static void foreign_driver_thp_end(bool changed, int previous)
 {
     if (changed)
     {
-        prctl(PR_SET_THP_DISABLE, previous, 0, 0, 0);
+        os_prctl(PR_SET_THP_DISABLE, (unsigned long)previous);
     }
 }
 #endif
@@ -3204,7 +3220,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
         for (uint32_t name = 0; name < foreign->names.count; name += 1)
         {
             const uint32_t definer = foreign->names.winner[name].object;
-            fprintf(out, "%-40.*s", (int)foreign->names.length[name], foreign->names.bytes[name]);
+            fprintf(out, "%-40.*s", (int)foreign_name_text(&foreign->names, name).length, foreign->names.bytes[name]);
             if (definer != 0 && definer < foreign->object_count)
             {
                 foreign_driver_map_object(out, foreign, definer);
@@ -3219,8 +3235,7 @@ static void foreign_driver_write_map(FILE* out, const Foreign* foreign, const Fo
                     const Elf64_Sym symbol = import_symbol(&object->symbols, sym);
                     String8 sym_name = { 0 };
                     refers = symbol.st_shndx == SHN_UNDEF && import_string(object->symbols.names, symbol.st_name, &sym_name) &&
-                             foreign_find_name(foreign, (const uint8_t*)sym_name.pointer, (uint32_t)sym_name.length,
-                                               link_hash((const uint8_t*)sym_name.pointer, sym_name.length)) == name + 1;
+                             foreign_link_text_is_name(&foreign->names, name, sym_name.pointer);
                 }
                 if (refers)
                 {
@@ -3404,7 +3419,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
         }
     }
-    const uint64_t interp_end = foreign_driver_now();
+    const uint64_t interp_end = os_now_ns();
     // Without --lanes, resume opening past the 3 MB probe up to what pays for the most lanes (#4273).
     if (succeeded && !driver.help)
     {
@@ -3422,7 +3437,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             lanes = foreign_driver_lanes(object_bytes, most);
         }
     }
-    const uint64_t open_post_end = foreign_driver_now();
+    const uint64_t open_post_end = os_now_ns();
     ends[FOREIGN_DRIVER_STAGE_ARGUMENTS] = run->arguments_end;
     const uint64_t open_pre_ns = run->open_pre_end >= run->arguments_end ? run->open_pre_end - run->arguments_end : 0;
     const uint64_t lanes_ns = run->lanes_end >= run->open_pre_end ? run->lanes_end - run->open_pre_end : 0;
@@ -3554,7 +3569,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             fprintf(stderr, "\n");
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_RESOLVE] = foreign_driver_now();
+    ends[FOREIGN_DRIVER_STAGE_RESOLVE] = os_now_ns();
     // The BASE version definition's name (#5025): the soname, else the output's file name. The version patterns
     // are --version-script's, a script's VERSION patterns joined below (#5036); the link reads all of them.
     String8 version_base = driver.soname;
@@ -3616,31 +3631,109 @@ static int foreign_driver_link(ForeignDriverRun* run)
             }
             version_base = (String8){ .pointer = (char*)base, .length = (uint64_t)(driver.output.pointer + driver.output.length - base) };
         }
-        // A -T script's VERSION command defines the version nodes a --version-script file's would; a file's own
-        // (already read) takes precedence when both are given.
-        if (driver.version_node_count == 0 && driver.script != NULL && driver.script->version_count != 0)
+        // A -T script's VERSION command defines the version nodes (or anonymous global:/local: lists) a
+        // --version-script file's would; a file's own (already read) takes precedence when both are given.
+        if (driver.version_node_count == 0 && driver.version_global_count == 0 && driver.version_local_count == 0 && driver.script != NULL &&
+            driver.script->version_count != 0)
         {
-            ForeignVersionNode* nodes = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignVersionNode, driver.script->version_count);
-            if (nodes == 0)
+            bool has_named = false;
+            bool has_anon = false;
+            uint32_t anon_globals = 0;
+            uint32_t anon_locals = 0;
+            for (uint32_t n = 0; n < driver.script->version_count; n += 1)
             {
+                const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                has_named = has_named || node->name.length != 0;
+                has_anon = has_anon || node->name.length == 0;
+                anon_globals += node->name.length == 0 ? node->global_count : 0;
+                anon_locals += node->name.length == 0 ? node->local_count : 0;
+            }
+            if (has_named && has_anon)
+            {
+                fprintf(stderr, "link-foreign: anonymous version tag cannot be combined with named version tags\n");
                 succeeded = false;
             }
-            if (nodes != 0)
+            else if (has_named)
             {
-                for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                ForeignVersionNode* nodes = BUSTER_ARENA_PUSH_ARRAY(&arena, ForeignVersionNode, driver.script->version_count);
+                if (nodes == 0)
                 {
-                    const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
-                    nodes[n] = (ForeignVersionNode){
-                        .name = node->name,
-                        .parent = node->parent,
-                        .globals = node->globals,
-                        .global_count = node->global_count,
-                        .locals = node->locals,
-                        .local_count = node->local_count,
-                    };
+                    succeeded = false;
                 }
-                driver.version_nodes = nodes;
-                driver.version_node_count = driver.script->version_count;
+                if (nodes != 0)
+                {
+                    for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                    {
+                        const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                        nodes[n] = (ForeignVersionNode){
+                            .name = node->name,
+                            .parent = node->parent,
+                            .globals = node->globals,
+                            .global_count = node->global_count,
+                            .locals = node->locals,
+                            .local_count = node->local_count,
+                        };
+                    }
+                    driver.version_nodes = nodes;
+                    driver.version_node_count = driver.script->version_count;
+                }
+            }
+            else if (has_anon)
+            {
+                if (anon_globals != 0)
+                {
+                    String8* merged = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, version_global_count + anon_globals);
+                    if (merged == 0)
+                    {
+                        succeeded = false;
+                    }
+                    else
+                    {
+                        if (version_global_count != 0)
+                        {
+                            memcpy(merged, version_globals, (uint64_t)version_global_count * sizeof(String8));
+                        }
+                        uint32_t at = version_global_count;
+                        for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                        {
+                            const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                            if (node->global_count != 0)
+                            {
+                                memcpy(merged + at, node->globals, (uint64_t)node->global_count * sizeof(String8));
+                                at += node->global_count;
+                            }
+                        }
+                        version_globals = merged;
+                        version_global_count = at;
+                    }
+                }
+                if (succeeded && anon_locals != 0)
+                {
+                    String8* merged = BUSTER_ARENA_PUSH_ARRAY(&arena, String8, version_local_count + anon_locals);
+                    if (merged == 0)
+                    {
+                        succeeded = false;
+                    }
+                    else
+                    {
+                        if (version_local_count != 0)
+                        {
+                            memcpy(merged, version_locals, (uint64_t)version_local_count * sizeof(String8));
+                        }
+                        uint32_t at = version_local_count;
+                        for (uint32_t n = 0; n < driver.script->version_count; n += 1)
+                        {
+                            const LinkerScriptVersionNode* node = &driver.script->version_nodes[n];
+                            if (node->local_count != 0)
+                            {
+                                memcpy(merged + at, node->locals, (uint64_t)node->local_count * sizeof(String8));
+                                at += node->local_count;
+                            }
+                        }
+                        version_locals = merged;
+                        version_local_count = at;
+                    }
+                }
             }
         }
     }
@@ -3653,9 +3746,11 @@ static int foreign_driver_link(ForeignDriverRun* run)
             .emit_relocs = driver.linker.emit_relocs || driver.icf,
             .allow_multiple = driver.linker.allow_multiple,
             .no_copy_reloc = driver.linker.nocopyreloc,
+            .notext = driver.linker.notext,
             .script = driver.script,
             .dynamic_list = driver.dynamic_list,
             .dynamic_list_count = driver.dynamic_list_count,
+            .has_dynamic_list = driver.has_dynamic_list,
             .version_globals = version_globals,
             .version_global_count = version_global_count,
             .version_locals = version_locals,
@@ -3703,7 +3798,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             foreign_driver_link_error(&driver, &foreign, result);
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_CONVERT] = foreign_driver_now();
+    ends[FOREIGN_DRIVER_STAGE_CONVERT] = os_now_ns();
     if (succeeded && !driver.help)
     {
         for (uint32_t id = 1; succeeded && id < foreign.object_count; id += 1)
@@ -3766,7 +3861,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             foreign_driver_link_error(&driver, &foreign, result);
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS] = foreign_driver_now();
+    ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS] = os_now_ns();
     write_begin = ends[FOREIGN_DRIVER_STAGE_MERGE_STRINGS];
     uint64_t* slot_sizes = 0;
     SymbolId entry_symbol = 0;
@@ -3861,6 +3956,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
                 .build_id_style = driver.linker.build_id_style,
                 .build_id = driver.linker.build_id,
                 .build_id_length = driver.linker.build_id_length,
+                .build_id_given = driver.linker.build_id_given,
                 .common_page_size = driver.linker.common_page_size,
                 .stack_size = driver.linker.stack_size,
                 .noseparate_code = driver.linker.separate_code == 2,
@@ -3941,7 +4037,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
             fprintf(stderr, "\n");
         }
     }
-    ends[FOREIGN_DRIVER_STAGE_WRITE] = foreign_driver_now();
+    ends[FOREIGN_DRIVER_STAGE_WRITE] = os_now_ns();
     const bool time = driver.time && succeeded;
     // The resolution's lane states, which foreign_release frees, give their phases' times first.
     uint64_t resolve[FOREIGN_PHASES];
@@ -3968,7 +4064,7 @@ static int foreign_driver_link(ForeignDriverRun* run)
         arena_release(&names);
         arena_release(&arena);
     }
-    ends[FOREIGN_DRIVER_STAGE_RELEASE] = foreign_driver_now();
+    ends[FOREIGN_DRIVER_STAGE_RELEASE] = os_now_ns();
     if (time)
     {
         // The session's lanes, which lane 0 knows since it began serving them, and those it asked for: on 1-lane small
@@ -3990,7 +4086,7 @@ static void foreign_driver_flow(void* argument)
         // The lanes asked for, which lane 1 starts while lane 0 opens the first inputs: lane 0 learns how they started
         // before the resolution (foreign_driver_link).
         run->session_lanes = lane_count();
-        run->lanes_end = foreign_driver_now();
+        run->lanes_end = os_now_ns();
         lane_flow_begin(&run->flow);
         run->result = foreign_driver_link(run);
         lane_flow_end(&run->flow);
@@ -4024,7 +4120,7 @@ static void foreign_driver_flow(void* argument)
 #if BUSTER_FOREIGN_DRIVER_STANDALONE
 static int run_foreign_link(int argc, char** argv)
 {
-    ForeignDriverRun run = { .begin = foreign_driver_now(), .terminal = true, .result = 1 };
+    ForeignDriverRun run = { .begin = os_now_ns(), .terminal = true, .result = 1 };
     run.arena = arena_reserve(1ull << 36);
     run.names = arena_reserve(1ull << 34);
     run.succeeded = run.arena.base != 0 && run.names.base != 0 && foreign_driver_arguments(&run.driver, argc, argv, &run.arena);
@@ -4053,14 +4149,14 @@ static int run_foreign_link(int argc, char** argv)
         const uint32_t cpus = foreign_driver_cpus();
         const uint32_t asked = foreign_driver_asked_lanes(&run.driver);
         run.most = asked < cpus ? asked : cpus;
-        run.arguments_end = foreign_driver_now();
+        run.arguments_end = os_now_ns();
         uint32_t session_ask = run.succeeded && !run.driver.help ? run.most : 1;
         if (run.succeeded && !run.driver.help && run.driver.lanes == 0 && run.most > 1)
         {
             foreign_begin(&run.foreign, &run.driver.command, run.most);
             run.object_bytes = foreign_open_first(&run.foreign, BUSTER_FOREIGN_DRIVER_LANE_BYTES);
             run.preopened = true;
-            run.open_pre_end = foreign_driver_now();
+            run.open_pre_end = os_now_ns();
             const bool all_opened = run.foreign.input_count == 0 ||
                                     run.foreign.inputs[run.foreign.input_count - 1].kind != FOREIGN_KIND_NONE ||
                                     run.foreign.inputs[run.foreign.input_count - 1].path.length != 0;
@@ -4099,7 +4195,7 @@ static int run_foreign_link(int argc, char** argv)
         if (!ran_session)
         {
             run.session_lanes = 1;
-            run.lanes_end = foreign_driver_now();
+            run.lanes_end = os_now_ns();
             const Lane group = lane_alone();
             lane_flow_begin(&run.flow);
             run.result = foreign_driver_link(&run);
@@ -4107,7 +4203,7 @@ static int run_foreign_link(int argc, char** argv)
             lane_restore(group);
         }
         // A failure whose cause was a refused reservation or commit (arena_failure, which the arena sets only when even its
-        // compact shape was refused) names it, after whatever the link printed, as lane.c words it (#5164):
+        // compact shape was refused) names it, after whatever the link printed, as arena.c words it (#5164):
         // src/tests/arena_resources.c runs the command under such refusals.
         if (run.result != 0 && arena_failure.error != 0)
         {

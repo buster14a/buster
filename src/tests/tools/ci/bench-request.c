@@ -857,6 +857,7 @@ static const char fake_gh_script[] =
     "            source-sha) jq --arg sha \"$HEAD\" '.head_sha=$sha' \"$FIXTURES/dispatcher.json\" ;;\n"
     "            source-actor) jq '.actor.id=8' \"$FIXTURES/dispatcher.json\" ;;\n"
     "            source-failure) jq '.conclusion=\"failure\"' \"$FIXTURES/dispatcher.json\" ;;\n"
+    "            no-request) jq '.conclusion=\"skipped\"' \"$FIXTURES/dispatcher.json\" ;;\n"
     "            *) cat \"$FIXTURES/dispatcher.json\" ;;\n"
     "        esac ;;\n"
     "    'GET repos/buster14a/buster/actions/runs/6990/attempts/1') jq '.id=6990' \"$FIXTURES/dispatcher.json\" ;;\n"
@@ -909,8 +910,9 @@ static void setup_api(void)
     must(sh("cp \"$R/src/buster/tools/ci/bench_test.c\" \"$CTRL/src/buster/tools/ci/bench_test.c\""), "copy bench_test.c");
     must(sh("cp \"$R\"/.github/workflows/bench-*.yml \"$CTRL/.github/workflows/\""), "copy bench workflows");
     must(sh("cp \"$R/src/buster/tools/ci/changes.c\" \"$CTRL/src/buster/tools/ci/changes.c\""), "copy changes.c");
+    must(sh("cp \"$R/src/buster/tools/ci/moves.h\" \"$CTRL/src/buster/tools/ci/moves.h\""), "copy moves.h");
     must(sh("cp \"$R/.github/workflows/9700x.yml\" \"$CTRL/.github/workflows/9700x.yml\""), "copy 9700x workflow");
-    must(sh("git -C \"$CTRL\" add src/buster/tools/ci/bench.c src/buster/tools/ci/bench_test.c src/buster/tools/ci/bench-request-worker.c src/buster/tools/ci/bench-run.c src/buster/tools/ci/bench-run-worker.c src/buster/tools/ci/changes.c .github/workflows/bench-*.yml .github/workflows/9700x.yml"), "add controller files");
+    must(sh("git -C \"$CTRL\" add src/buster/tools/ci/bench.c src/buster/tools/ci/bench_test.c src/buster/tools/ci/bench-request-worker.c src/buster/tools/ci/bench-run.c src/buster/tools/ci/bench-run-worker.c src/buster/tools/ci/changes.c src/buster/tools/ci/moves.h .github/workflows/bench-*.yml .github/workflows/9700x.yml"), "add controller files");
     char* controller_tree = cap("git -C \"$CTRL\" write-tree");
     char* committed = cap("GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_AUTHOR_DATE=\"@%ld +0000\" GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid GIT_COMMITTER_DATE=\"@%ld +0000\" git -C \"$CTRL\" commit-tree %s -p %s -m 'Offline pinned controller fixture'", policy_reviewed, policy_reviewed, controller_tree, controller);
     free(controller_tree);
@@ -1873,6 +1875,21 @@ static void report_case(const char* name, const char* expected)
     {
         must(sh("jq '.body |= sub(\"worker\\\\t701\";\"worker\\t702\")' \"%s\" > \"%s.tmp\" && mv \"%s.tmp\" \"%s\"", state_receipt, state_receipt, state_receipt, state_receipt), "mutate duplicate-worker");
     }
+    else if (strcmp(name, "no-request") == 0)
+    {
+        must(sh("jq '.conclusion=\"skipped\" | .display_title += \" no-request-v1\"' \"%s\" > \"%s.tmp\" && mv \"%s.tmp\" \"%s\"", worker_path, worker_path, worker_path, worker_path), "mutate no-request");
+    }
+    else if (strcmp(name, "marked-worker") == 0)
+    {
+        must(sh("jq '.display_title += \" no-request-v1\"' \"%s\" > \"%s.tmp\" && mv \"%s.tmp\" \"%s\"", worker_path, worker_path, worker_path, worker_path), "mutate marked-worker");
+    }
+    else if (strcmp(name, "rerun-command") == 0)
+    {
+        // The accepted command ran again before its worker claimed it: the new worker skips, and its reader still ends the request.
+        must(sh("jq '.conclusion=\"skipped\"' \"%s\" > \"%s.tmp\" && mv \"%s.tmp\" \"%s\"", worker_path, worker_path, worker_path, worker_path), "mutate rerun-command");
+        must(sh("jq '.body |= sub(\"\\n<!-- buster-bench-worker\\t701 -->\\n\";\"\")' \"%s\" > \"%s.tmp\" && mv \"%s.tmp\" \"%s\"", state_receipt, state_receipt, state_receipt, state_receipt), "unbind rerun-command");
+        must(sh("jq -s '.' \"%s\" > \"%s\"", state_receipt, state_comments), "list rerun-command's receipt");
+    }
     if (exists(record_temp))
     {
         must(sh("mv \"%s\" \"%s\"", record_temp, record_path), "replace record fixture");
@@ -1978,6 +1995,9 @@ static void run_report_cases(void)
         report_case(failed_names[i], "failed");
     }
     report_case("duplicate-worker", "untouched");
+    report_case("no-request", "untouched");
+    report_case("marked-worker", "completed");
+    report_case("rerun-command", "failed");
     const char* completed_names[] = { "closed", "edited", "deleted" };
     for (size_t i = 0; i < 3; i += 1)
     {
@@ -2138,6 +2158,346 @@ static bool triggers_forbid(const char* triggers)
     return forbidden;
 }
 
+// The repository's own workflows, whose failure is explained; a mutant's is expected.
+static char checked_workflows[4096];
+
+// The part of GitHub's expressions that the three workflows' conditions and run title use, evaluated from the
+// workflows' own text: ||, &&, !, ==, !=, parentheses, literals, contexts, startsWith and endsWith. Anything else fails.
+typedef enum ExpressionKind
+{
+    EXPRESSION_NULL,
+    EXPRESSION_BOOL,
+    EXPRESSION_NUMBER,
+    EXPRESSION_STRING,
+} ExpressionKind;
+
+typedef struct ExpressionValue ExpressionValue;
+struct ExpressionValue
+{
+    ExpressionKind kind;
+    double number;
+    char text[256];
+};
+
+typedef struct ExpressionContext ExpressionContext;
+struct ExpressionContext
+{
+    const char* name;
+    ExpressionKind kind;
+    const char* text;
+};
+
+typedef struct Expression Expression;
+struct Expression
+{
+    const char* at;
+    const ExpressionContext* contexts;
+    size_t context_count;
+};
+
+static ExpressionValue expression_or(Expression* expression);
+
+static ExpressionValue expression_make(ExpressionKind kind, const char* text)
+{
+    ExpressionValue value = { .kind = kind };
+    format_text(value.text, sizeof(value.text), "%s", kind == EXPRESSION_STRING ? text : "");
+    value.number = kind == EXPRESSION_NUMBER || kind == EXPRESSION_BOOL ? strtod(text, NULL) : 0;
+    return value;
+}
+
+static ExpressionValue expression_bool(bool truth)
+{
+    return expression_make(EXPRESSION_BOOL, truth ? "1" : "0");
+}
+
+static bool expression_truth(const ExpressionValue* value)
+{
+    return value->kind == EXPRESSION_STRING ? value->text[0] != 0 : value->number != 0;
+}
+
+static bool expression_take(Expression* expression, const char* token)
+{
+    while (*expression->at == ' ' || *expression->at == '\n')
+    {
+        expression->at += 1;
+    }
+    const size_t length = strlen(token);
+    const bool taken = strncmp(expression->at, token, length) == 0;
+    expression->at += taken ? length : 0;
+    return taken;
+}
+
+static void expression_need(Expression* expression, const char* token)
+{
+    if (!expression_take(expression, token))
+    {
+        fail_fixture("workflow expression: expected %s at %.40s", token, expression->at);
+    }
+}
+
+static ExpressionValue expression_primary(Expression* expression)
+{
+    ExpressionValue value = { 0 };
+    if (expression_take(expression, "!"))
+    {
+        ExpressionValue inner = expression_primary(expression);
+        value = expression_bool(!expression_truth(&inner));
+    }
+    else if (expression_take(expression, "("))
+    {
+        value = expression_or(expression);
+        expression_need(expression, ")");
+    }
+    else if (expression_take(expression, "'"))
+    {
+        const char* end = strchr(expression->at, '\'');
+        if (end == NULL || end[1] == '\'')
+        {
+            fail_fixture("workflow expression: unsupported string");
+        }
+        char text[256];
+        format_text(text, sizeof(text), "%.*s", (int)(end - expression->at), expression->at);
+        value = expression_make(EXPRESSION_STRING, text);
+        expression->at = end + 1;
+    }
+    else
+    {
+        char name[256];
+        const size_t length = strspn(expression->at, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.");
+        format_text(name, sizeof(name), "%.*s", (int)length, expression->at);
+        expression->at += length;
+        const bool starts = strcmp(name, "startsWith") == 0;
+        bool found = false;
+        if (starts || strcmp(name, "endsWith") == 0)
+        {
+            expression_need(expression, "(");
+            ExpressionValue whole = expression_or(expression);
+            expression_need(expression, ",");
+            ExpressionValue part = expression_or(expression);
+            expression_need(expression, ")");
+            const size_t whole_length = strlen(whole.text);
+            const size_t part_length = strlen(part.text);
+            const bool fits = part_length <= whole_length;
+            value = expression_bool(fits && strncasecmp(whole.text + (starts || !fits ? 0 : whole_length - part_length), part.text, part_length) == 0);
+            found = true;
+        }
+        else if (strcmp(name, "true") == 0 || strcmp(name, "false") == 0)
+        {
+            value = expression_bool(name[0] == 't');
+            found = true;
+        }
+        else if (name[0] >= '0' && name[0] <= '9')
+        {
+            value = expression_make(EXPRESSION_NUMBER, name);
+            found = true;
+        }
+        for (size_t i = 0; !found && i < expression->context_count; i += 1)
+        {
+            if (strcmp(expression->contexts[i].name, name) == 0)
+            {
+                value = expression_make(expression->contexts[i].kind, expression->contexts[i].text);
+                found = true;
+            }
+        }
+        if (!found)
+        {
+            fail_fixture("workflow expression: unknown name %s", name);
+        }
+    }
+    return value;
+}
+
+static ExpressionValue expression_equality(Expression* expression)
+{
+    ExpressionValue left = expression_primary(expression);
+    const bool equal = expression_take(expression, "==");
+    if (equal || expression_take(expression, "!="))
+    {
+        ExpressionValue right = expression_primary(expression);
+        const bool same = left.kind == right.kind && left.number == right.number && strcasecmp(left.text, right.text) == 0;
+        left = expression_bool(same == equal);
+    }
+    return left;
+}
+
+static ExpressionValue expression_and(Expression* expression)
+{
+    ExpressionValue left = expression_equality(expression);
+    while (expression_take(expression, "&&"))
+    {
+        ExpressionValue right = expression_equality(expression);
+        left = expression_truth(&left) ? right : left;
+    }
+    return left;
+}
+
+static ExpressionValue expression_or(Expression* expression)
+{
+    ExpressionValue left = expression_and(expression);
+    while (expression_take(expression, "||"))
+    {
+        ExpressionValue right = expression_and(expression);
+        left = expression_truth(&left) ? left : right;
+    }
+    return left;
+}
+
+static ExpressionValue expression_whole(const char* text, const ExpressionContext* contexts, size_t context_count)
+{
+    Expression expression = { .at = text, .contexts = contexts, .context_count = context_count };
+    ExpressionValue value = expression_or(&expression);
+    (void)expression_take(&expression, "");
+    if (*expression.at != 0)
+    {
+        fail_fixture("workflow expression: left over: %.40s", expression.at);
+    }
+    return value;
+}
+
+// The one job's `if: >-` block: the more deeply indented lines below it.
+static char* workflow_condition(const char* path, const char* job)
+{
+    char* section = workflow_section(path, job, false);
+    const char* at = strstr(section, "    if: >-\n");
+    if (at == NULL)
+    {
+        fail_fixture("%s:%s has no condition", path, job);
+    }
+    at = line_skip(at);
+    char* condition = NULL;
+    size_t length = 0;
+    size_t capacity = 0;
+    while (strncmp(at, "      ", 6) == 0)
+    {
+        const char* next = line_skip(at);
+        buffer_append(&condition, &length, &capacity, at, (size_t)(next - at));
+        at = next;
+    }
+    free(section);
+    return condition;
+}
+
+// bench-run.yml's run title, its ${{ }} parts evaluated.
+static void workflow_title(const char* path, const ExpressionContext* contexts, size_t context_count, char* title, size_t capacity)
+{
+    char* data = read_text(path);
+    char* at = data != NULL ? strstr(data, "\nrun-name: ") : NULL;
+    if (at == NULL)
+    {
+        fail_fixture("%s has no run title", path);
+    }
+    at += strlen("\nrun-name: ");
+    at[strcspn(at, "\n")] = 0;
+    title[0] = 0;
+    while (*at != 0)
+    {
+        char* open = strstr(at, "${{");
+        char* close = open != NULL ? strstr(open, "}}") : NULL;
+        const size_t used = strlen(title);
+        if (close == NULL)
+        {
+            format_text(title + used, capacity - used, "%s", at);
+            at += strlen(at);
+        }
+        else
+        {
+            *open = 0;
+            *close = 0;
+            ExpressionValue value = expression_whole(open + 3, contexts, context_count);
+            char number[32];
+            format_text(number, sizeof(number), "%.0f", value.number);
+            format_text(title + used, capacity - used, "%s%s", at, value.kind == EXPRESSION_NUMBER ? number : value.text);
+            at = close + 2;
+        }
+    }
+    free(data);
+}
+
+typedef struct ReportChain ReportChain;
+struct ReportChain
+{
+    const char* name;
+    // The command's run as the worker sees it, and what then happened to the worker: NULL is what its condition gives.
+    const char* command_conclusion;
+    const char* command_attempt;
+    const char* worker_conclusion;
+    const char* worker_attempt;
+    // NULL is the title that the worker's own definition gives.
+    const char* worker_title;
+    bool worker_runs;
+    bool reader_runs;
+};
+
+// Whether each chain of runs gets its worker and its reader. Only a command that never ran gets no reader.
+static bool report_chains(const char* directory, const char** wrong)
+{
+    static const ReportChain chains[] = {
+        { "an ordinary comment", "skipped", "1", NULL, "1", NULL, false, false },
+        { "a comment on an issue", "skipped", "1", NULL, "1", NULL, false, false },
+        { "an ordinary comment run again", "skipped", "2", NULL, "1", NULL, false, true },
+        { "a bad command", "success", "1", "success", "1", NULL, true, true },
+        { "a failed command", "failure", "1", NULL, "1", NULL, false, true },
+        { "a cancelled command", "cancelled", "1", NULL, "1", NULL, false, true },
+        { "an accepted command", "success", "1", "success", "1", NULL, true, true },
+        { "an accepted command whose worker failed", "success", "1", "failure", "1", NULL, true, true },
+        { "an accepted command whose worker was cancelled", "success", "1", "cancelled", "1", NULL, true, true },
+        { "an accepted command whose worker timed out", "success", "1", "timed_out", "1", NULL, true, true },
+        { "an accepted command run again", "success", "2", NULL, "1", NULL, false, true },
+        { "an accepted command that skipped when run again", "skipped", "2", NULL, "1", NULL, false, true },
+        { "a skipped worker run again", "skipped", "1", NULL, "2", NULL, false, true },
+        { "a skipped worker from before the marker", "skipped", "1", NULL, "1", "Bench request 700", false, true },
+        { "a skipped worker with a later marker", "skipped", "1", NULL, "1", "Bench request 700 no-request-v2", false, true },
+        { "a skipped worker without a title", "skipped", "1", NULL, "1", "", false, true },
+        { "a marked worker that was cancelled", "skipped", "1", "cancelled", "1", NULL, false, true },
+    };
+    char run_file[4096];
+    char report_file[4096];
+    format_text(run_file, sizeof(run_file), "%s/bench-run.yml", directory);
+    format_text(report_file, sizeof(report_file), "%s/bench-report.yml", directory);
+    char* worker_condition = workflow_condition(run_file, "  resolve:");
+    char* reader_condition = workflow_condition(report_file, "  report:");
+    *wrong = NULL;
+    for (size_t i = 0; i < sizeof(chains) / sizeof(chains[0]) && *wrong == NULL; i += 1)
+    {
+        const ReportChain* chain = &chains[i];
+        const ExpressionContext command[] = {
+            { "github.repository_id", EXPRESSION_STRING, "1421805693" },
+            { "github.event_name", EXPRESSION_STRING, "workflow_run" },
+            { "github.event.workflow_run.id", EXPRESSION_NUMBER, "700" },
+            { "github.event.workflow_run.event", EXPRESSION_STRING, "issue_comment" },
+            { "github.event.workflow_run.path", EXPRESSION_STRING, ".github/workflows/bench-request.yml" },
+            { "github.event.workflow_run.head_branch", EXPRESSION_STRING, "main" },
+            { "github.event.workflow_run.head_repository.id", EXPRESSION_NUMBER, "1421805693" },
+            { "github.event.workflow_run.conclusion", EXPRESSION_STRING, chain->command_conclusion },
+            { "github.event.workflow_run.run_attempt", EXPRESSION_NUMBER, chain->command_attempt },
+        };
+        const size_t command_count = sizeof(command) / sizeof(command[0]);
+        ExpressionValue worker = expression_whole(worker_condition, command, command_count);
+        const bool worker_runs = expression_truth(&worker);
+        char title[512];
+        workflow_title(run_file, command, command_count, title, sizeof(title));
+        const char* conclusion = chain->worker_conclusion != NULL ? chain->worker_conclusion : "skipped";
+        const ExpressionContext result[] = {
+            { "github.repository_id", EXPRESSION_STRING, "1421805693" },
+            { "github.event_name", EXPRESSION_STRING, "workflow_run" },
+            { "github.event.workflow_run.id", EXPRESSION_NUMBER, "701" },
+            { "github.event.workflow_run.event", EXPRESSION_STRING, "workflow_run" },
+            { "github.event.workflow_run.path", EXPRESSION_STRING, ".github/workflows/bench-run.yml" },
+            { "github.event.workflow_run.head_branch", EXPRESSION_STRING, "main" },
+            { "github.event.workflow_run.head_repository.id", EXPRESSION_NUMBER, "1421805693" },
+            { "github.event.workflow_run.conclusion", EXPRESSION_STRING, conclusion },
+            { "github.event.workflow_run.run_attempt", EXPRESSION_NUMBER, chain->worker_attempt },
+            { "github.event.workflow_run.display_title", EXPRESSION_STRING, chain->worker_title != NULL ? chain->worker_title : title },
+        };
+        ExpressionValue reader = expression_whole(reader_condition, result, sizeof(result) / sizeof(result[0]));
+        const bool plain_title = strcmp(title, "Bench request 700") == 0 || strcmp(title, "Bench request 700 no-request-v1") == 0;
+        *wrong = worker_runs == chain->worker_runs && expression_truth(&reader) == chain->reader_runs && plain_title ? NULL : chain->name;
+    }
+    free(worker_condition);
+    free(reader_condition);
+    return *wrong == NULL;
+}
+
 static bool workflow_policy(const char* directory)
 {
     char run_file[4096];
@@ -2195,6 +2555,15 @@ static bool workflow_policy(const char* directory)
     }
     if (ok)
     {
+        const char* wrong = NULL;
+        ok = report_chains(directory, &wrong);
+        if (!ok && strcmp(directory, checked_workflows) == 0)
+        {
+            fprintf(stderr, "wrong worker or reader for %s\n", wrong);
+        }
+    }
+    if (ok)
+    {
         char* run_triggers = workflow_section(run_file, "on:", true);
         char* request_triggers = workflow_section(request_file, "on:", true);
         ok = strstr(run_triggers, "workflow_run:") != NULL && !triggers_forbid(run_triggers) &&
@@ -2238,6 +2607,7 @@ static void run_workflow_checks(void)
 {
     char workflows[4096];
     format_text(workflows, sizeof(workflows), "%s/.github/workflows", root);
+    format_text(checked_workflows, sizeof(checked_workflows), "%s", workflows);
     if (!workflow_policy(workflows))
     {
         fail_fixture("optional workflow privilege boundary changed");
@@ -2255,6 +2625,16 @@ static void run_workflow_checks(void)
     workflow_mutant("no-probe-pin", "bench-request.yml", "/BENCH_PROBE_PIN:/d");
     workflow_mutant("untrusted-pending-slot", "bench-request.yml", "/^  probe:$/a\\    concurrency: unsafe-pr-slot");
     workflow_mutant("hardware-reporter", "bench-report.yml", "s/runs-on: ubuntu-26.04/runs-on: self-hosted/");
+    // Each would drop a reader that a request may need, or start one for nothing (#6529).
+    workflow_mutant("reader-any-skip", "bench-report.yml", "s/endsWith(github.*'))/true)/");
+    workflow_mutant("reader-any-marked", "bench-report.yml", "/workflow_run.conclusion == 'skipped'/d");
+    workflow_mutant("reader-any-attempt", "bench-report.yml", "/workflow_run.run_attempt == 1/d");
+    workflow_mutant("reader-success-only", "bench-report.yml", "s/!(github.event.workflow_run.path == .*/github.event.workflow_run.conclusion == 'success' \\&\\& !(github.event.workflow_run.path == '.github\\/workflows\\/bench-run.yml' \\&\\&/");
+    workflow_mutant("reader-every-chain", "bench-report.yml", "s/== 'skipped'/== 'never'/");
+    workflow_mutant("marker-any-command", "bench-run.yml", "s/^run-name: .*/run-name: Bench request ${{ github.event.workflow_run.id }} no-request-v1/");
+    workflow_mutant("marker-any-attempt", "bench-run.yml", "/^run-name:/s/ && github.event.workflow_run.run_attempt == 1//");
+    workflow_mutant("marker-not-success", "bench-run.yml", "/^run-name:/s/conclusion == 'skipped'/conclusion != 'success'/");
+    workflow_mutant("no-marker", "bench-run.yml", "/^run-name:/s/ no-request-v1//");
 }
 
 static void run_qualification_checks(void)
@@ -2268,6 +2648,8 @@ static void run_qualification_checks(void)
         const char* event = events[i];
         const char* fuzz = strcmp(event, "merge_group") == 0 ? "success" : "skipped";
         const char* coverage = strcmp(event, "merge_group") == 0 ? "success" : "skipped";
+        // The other hosts' jobs run on a candidate and must be skipped on a pull request.
+        const char* hosts = strcmp(event, "merge_group") == 0 ? "success" : "skipped";
         export_env("EVENT_NAME", event);
         export_env("PR_DRAFT", "false");
         export_env("CODE_CHANGED", "true");
@@ -2284,7 +2666,7 @@ static void run_qualification_checks(void)
         export_env("ANALYZER_RESULT", "success");
         export_env("TEST_RESULT", "success");
         export_env("WAVEFRONT_RESULT", "success");
-        export_env("HOSTS_RESULT", "success");
+        export_env("HOSTS_RESULT", hosts);
         export_env("FUZZ_RESULT", fuzz);
         export_env("BENCHMARK_RESULT", "skipped");
         export_env("COVERAGE_RESULT", coverage);
@@ -2311,16 +2693,17 @@ static void run_qualification_checks(void)
             checked();
         }
         export_env("WAVEFRONT_RESULT", "success");
+        const char* hosts_results[] = { "failure", strcmp(event, "merge_group") == 0 ? "skipped" : "success" };
         for (size_t j = 0; j < 2; j += 1)
         {
-            export_env("HOSTS_RESULT", wavefront_results[j]);
+            export_env("HOSTS_RESULT", hosts_results[j]);
             if (sh("\"%s\" > \"%s/qualification.log\" 2>&1", qualification, work) == 0)
             {
-                fail_fixture("%s: other hosts %s were excused", event, wavefront_results[j]);
+                fail_fixture("%s: other hosts %s passed for it", event, hosts_results[j]);
             }
             checked();
         }
-        export_env("HOSTS_RESULT", "success");
+        export_env("HOSTS_RESULT", hosts);
     }
 }
 

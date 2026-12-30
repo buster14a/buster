@@ -604,17 +604,78 @@ static void foreign_copy_test_marks(ForeignTestTally* tally)
         Link link = { .symbols = { .count = 64, .flags = flags, .source = sources },
                       .fixups = { .count = 16, .kind = kind, .target = target } };
         memset(copied, 0xa5, sizeof(copied));
-        const uint64_t low = foreign_link_mark_copies(&link, copied);
+        const uint64_t low = foreign_link_mark_copies(&link, copied, false);
         foreign_test_expect(tally, low == 2 && copied[0] == 8 && copied[1] == 0x80000000u && copied[2] == 0xa5a5a5a5u,
                             "copy bitmap in a single word", 0);
         link.symbols.count = BUSTER_ARRAY_LENGTH(sources);
         link.fixups.count = 74;
         memset(copied, 0xa5, sizeof(copied));
-        const uint64_t all = foreign_link_mark_copies(&link, copied);
+        const uint64_t all = foreign_link_mark_copies(&link, copied, false);
         const uint32_t expected[] = { 8, 0x80000000u, 1, 0, 2, 0, 0xa5a5a5a5u, 0xa5a5a5a5u };
         foreign_test_expect(tally, all == 4 && memcmp(copied, expected, sizeof(expected)) == 0,
                             "copy bitmap keeps early targets and the last partial group", 0);
     }
+}
+
+// A read-only word asks for a copy of a library's variable, not of its function nor of what a written atom's word names, and
+// only in a link that has them: where the import of the relocations left the marks to this pass over the whole link. The
+// function's takes a canonical PLT entry (link_mark_canonical), as its direct uses do, and a written atom's word none.
+static void foreign_copy_test_word_marks(ForeignTestTally* tally)
+{
+    uint8_t kinds[200] = { 0 };
+    SymbolId targets[200] = { 0 };
+    uint8_t sources[70] = { [2] = BUSTER_LINK_SOURCE_FOREIGN_OBJECT, [3] = BUSTER_LINK_SOURCE_FOREIGN_SHARED, [31] = BUSTER_LINK_SOURCE_FOREIGN_SHARED,
+                            [32] = BUSTER_LINK_SOURCE_FOREIGN_SHARED, [64] = BUSTER_LINK_SOURCE_FOREIGN_SHARED, [65] = BUSTER_LINK_SOURCE_FOREIGN_SHARED,
+                            [66] = BUSTER_LINK_SOURCE_FOREIGN_SHARED, [67] = BUSTER_LINK_SOURCE_FOREIGN_SHARED, [69] = BUSTER_LINK_SOURCE_FOREIGN_SHARED };
+    uint8_t flags[70] = { [2] = BUSTER_LINK_SYMBOL_FUNCTION, [32] = BUSTER_LINK_SYMBOL_FUNCTION, [65] = BUSTER_LINK_SYMBOL_FUNCTION,
+                          [66] = BUSTER_LINK_SYMBOL_FUNCTION, [67] = BUSTER_LINK_SYMBOL_FUNCTION };
+    uint8_t classes[] = { 0, BUSTER_LINK_CLASS_DATA_RELRO, BUSTER_LINK_CLASS_RODATA, BUSTER_LINK_CLASS_RODATA, BUSTER_LINK_CLASS_DATA, BUSTER_LINK_CLASS_TEXT };
+    // The .rodata atom's fixups are more than one group of 64, and end inside another.
+    FixupId begins[] = { 0, 1, 0, 3, 140, 141 };
+    uint32_t counts[] = { 0, 2, 0, 137, 1, 2 };
+    static const struct
+    {
+        FixupId fixup;
+        SymbolId target;
+        uint8_t kind;
+    } fixups[] = {
+        // A written atom's word, before and after the .rodata atom's.
+        { 1, 64, BUSTER_LINK_FIXUP_ABS64 },
+        { 2, 65, BUSTER_LINK_FIXUP_ABS64 },
+        { 140, 64, BUSTER_LINK_FIXUP_ABS64 },
+        // The .rodata atom's: its first, a function's, one of the program's own, a wide one, and its last.
+        { 3, 3, BUSTER_LINK_FIXUP_ABS64 },
+        { 4, 32, BUSTER_LINK_FIXUP_ABS64 },
+        { 5, 2, BUSTER_LINK_FIXUP_ABS64 },
+        { 70, 31, BUSTER_LINK_FIXUP_ABS64 | BUSTER_LINK_FIXUP_WIDE },
+        // Functions': called, and used directly in the last group.
+        { 71, 65, BUSTER_LINK_FIXUP_CALL },
+        { 72, 67, BUSTER_LINK_FIXUP_LOAD_GOT },
+        { 139, 66, BUSTER_LINK_FIXUP_ABS32S | BUSTER_LINK_FIXUP_WIDE },
+        // Code's direct use, and its word.
+        { 141, 3, BUSTER_LINK_FIXUP_PC32 },
+        { 142, 69, BUSTER_LINK_FIXUP_ABS64 },
+    };
+    for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(fixups); i += 1)
+    {
+        kinds[fixups[i].fixup] = fixups[i].kind;
+        targets[fixups[i].fixup] = fixups[i].target;
+    }
+    const Link link = { .symbols = { .count = BUSTER_ARRAY_LENGTH(sources), .flags = flags, .source = sources },
+                        .atoms = { .count = BUSTER_ARRAY_LENGTH(classes), .class = classes, .fixup_begin = begins, .fixup_count = counts },
+                        .fixups = { .count = 143, .kind = kinds, .target = targets } };
+    uint32_t copied[4];
+    memset(copied, 0xa5, sizeof(copied));
+    const uint64_t direct = foreign_link_mark_copies(&link, copied, false);
+    foreign_test_expect(tally, direct == 2 && copied[0] == 8 && copied[1] == 0 && copied[2] == 1u << (66 - 64) && copied[3] == 0, "words ask for no copy unless the link has them", 0);
+    memset(copied, 0xa5, sizeof(copied));
+    const uint64_t all = foreign_link_mark_copies(&link, copied, true);
+    foreign_test_expect(tally, all == 4 && copied[0] == 0x80000008u && copied[1] == 0 && copied[2] == (1u << (69 - 64) | 1u << (66 - 64)) && copied[3] == 0,
+                        "read-only words ask for the copies of the libraries' variables", 0);
+    uint64_t canonical[2];
+    memset(canonical, 0xa5, sizeof(canonical));
+    link_mark_canonical(&link, canonical);
+    foreign_test_expect(tally, canonical[0] == 1ull << 32 && canonical[1] == 1ull << (66 - 64), "a function whose address the link has to know takes a canonical PLT entry", 0);
 }
 
 // Two DSOs export the same full-width address. Only the participating DSO owns these aliases,
@@ -659,6 +720,7 @@ static bool foreign_copy_test(const char* directory, Arena* arena, bool cross_ch
         .check = "foreign copy relocations",
     };
     foreign_copy_test_marks(&tally);
+    foreign_copy_test_word_marks(&tally);
     foreign_copy_test_aliases(&tally, arena);
     Runtime runtime;
     const bool found = runtime_discover(&runtime, RUNTIME_KIND_DYNAMIC) == RUNTIME_ERROR_NONE && runtime.loader_path.length != 0;

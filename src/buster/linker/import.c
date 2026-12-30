@@ -66,7 +66,7 @@
 // escapes inside them, as GNU ld and lld read it (#4199); quoted, it is a path, never a -l name or AS_NEEDED, as GNU ld
 // takes it. Any other command is an error.
 //
-// main.c includes this file after link.c, whose representation it fills, and lane.c, whose arenas it uses.
+// main.c includes this file after link.c, whose representation it fills, and the base, whose arenas it uses.
 // import_relocation_types names the relocation each fixup kind is (#5396 moved it from the deleted object writer).
 // import_object takes BUSTER_LINKER_ENTRY rather than static: main.c's units compile it in one unit alone (link.c).
 // Layout, in this order:
@@ -3642,6 +3642,8 @@ struct ImportFixupCheck
     const uint8_t* sym_flags;
     const uint8_t* sym_source;
     uint32_t* copied;
+    // The atoms' classes in a link that marks its read-only words' copies too (import_fixup_mark_words), or 0.
+    const uint8_t* word_classes;
     SymbolId min_special_sym;
     SymbolId max_special_sym;
     SymbolId min_local_special;
@@ -3739,8 +3741,8 @@ static inline BUSTER_MAYBE_UNUSED void import_fixup_check_for_object(const Impor
 
 // What a pass of import_vector_fixups stored: `added` fixups and `wide` wide addends, and the lanes of the entries that
 // can't be fixups (`failed`) and of the fields that start before the end of the one before them (`unordered`), each
-// nonzero if a batch had one, which ends the pass; whether a fixup's symbol has no record (`missing`); and whether
-// any checked target rule failed (`binding_failed`).
+// nonzero if a batch had one, which ends the pass; whether a fixup's symbol has no record (`missing`); and what the
+// check of the targets found (`binding`, BUSTER_IMPORT_BINDING_*).
 typedef struct ImportVectorFixups ImportVectorFixups;
 struct ImportVectorFixups
 {
@@ -3749,8 +3751,12 @@ struct ImportVectorFixups
     uint32_t failed;
     uint32_t unordered;
     uint32_t missing;
-    uint32_t binding_failed;
+    uint32_t binding;
 };
+
+// A target rule failed; and an ABS64 names a library's variable in a link that asks for such words (word_classes).
+#define BUSTER_IMPORT_BINDING_FAILED 1u
+#define BUSTER_IMPORT_BINDING_WORD 2u
 
 _Static_assert(offsetof(Elf64_Rela, r_info) == 8 && sizeof(((Elf64_Rela*)0)->r_info) == 8, "Elf64_Rela.r_info layout");
 
@@ -3811,6 +3817,52 @@ static inline __attribute__((always_inline)) __m256i import_gather_targets_maske
     return result;
 }
 
+// Marks a library's symbol as one that a copy relocation defines (foreign_link_copies). Lanes may mark the same one.
+static inline void import_mark_copy(uint32_t* copied, SymbolId target, bool atomic)
+{
+    const uint32_t word = target / 32;
+    const uint32_t bit = UINT32_C(1) << (target % 32);
+    if (!atomic)
+    {
+        copied[word] |= bit;
+    }
+    else if ((__atomic_load_n(&copied[word], __ATOMIC_RELAXED) & bit) == 0)
+    {
+        __atomic_fetch_or(&copied[word], bit, __ATOMIC_RELAXED);
+    }
+}
+
+// Marks the variables of libraries that `count` fixups' ABS64 words hold the addresses of (#6147): of an atom that nothing
+// writes, whose words a position-dependent executable has to know, 64 kinds at a time. A function's word takes the
+// address of its canonical PLT entry instead (#5555), which needs no copy.
+static void import_mark_word_copies(const uint8_t* kinds, const SymbolId* targets, uint32_t count, const uint8_t* sources, const uint8_t* flags,
+                                    uint32_t* copied, bool atomic)
+{
+    for (uint32_t first = 0; first < count; first += 64)
+    {
+        const __mmask64 lanes = _bzhi_u64(UINT64_MAX, count - first < 64 ? count - first : 64);
+        const __m512i kind = _mm512_and_si512(_mm512_maskz_loadu_epi8(lanes, kinds + first), _mm512_set1_epi8(BUSTER_LINK_FIXUP_KIND));
+        for (uint64_t words = _mm512_mask_cmpeq_epi8_mask(lanes, kind, _mm512_set1_epi8(BUSTER_LINK_FIXUP_ABS64)); words != 0; words &= words - 1)
+        {
+            const SymbolId target = targets[first + (uint32_t)__builtin_ctzll(words)];
+            if (sources[target] == BUSTER_LINK_SOURCE_FOREIGN_SHARED && (flags[target] & BUSTER_LINK_SYMBOL_TYPE) != BUSTER_LINK_SYMBOL_FUNCTION)
+            {
+                import_mark_copy(copied, target, atomic);
+            }
+        }
+    }
+}
+
+// The marks of a pass's fixups, `count` at `kinds` and `targets`, whose check found a word of a library's variable
+// (BUSTER_IMPORT_BINDING_WORD): only of an atom that nothing writes, since the loader fills in any other's.
+static __attribute__((noinline, cold)) void import_fixup_mark_words(const ImportFixupCheck* check, AtomId atom, const uint8_t* kinds, const SymbolId* targets, uint32_t count)
+{
+    if (!link_class_is_written(check->word_classes[atom]))
+    {
+        import_mark_word_copies(kinds, targets, count, check->sym_source, check->sym_flags, check->copied, check->atomic_copied);
+    }
+}
+
 static __attribute__((noinline, cold)) uint32_t import_vector_fixups_check_lanes(const ImportFixupCheck* check, __m256i kept_targets, __m512i kept_kinds, uint32_t check_lanes)
 {
     const uint64_t tls_kinds = (1ull << BUSTER_LINK_FIXUP_TPOFF32) | (1ull << BUSTER_LINK_FIXUP_GOTTPOFF) |
@@ -3828,7 +3880,7 @@ static __attribute__((noinline, cold)) uint32_t import_vector_fixups_check_lanes
     uint64_t batch_kinds[BUSTER_IMPORT_BATCH];
     _mm256_storeu_si256((__m256i*)(void*)batch_targets, kept_targets);
     _mm512_storeu_si512(batch_kinds, kept_kinds);
-    uint32_t binding_failed = 0;
+    uint32_t binding = 0;
     for (; check_lanes != 0; check_lanes &= check_lanes - 1)
     {
         const uint32_t lane = (uint32_t)__builtin_ctz(check_lanes);
@@ -3850,31 +3902,20 @@ static __attribute__((noinline, cold)) uint32_t import_vector_fixups_check_lanes
                         fk < 64 && ((direct_copy_kinds >> fk) & 1) != 0 && (fk != BUSTER_LINK_FIXUP_CALL || !is_func);
             if (need_copy)
             {
-                const uint32_t word = target_sym / 32;
-                const uint32_t bit = UINT32_C(1) << (target_sym % 32);
-                if (check->atomic_copied)
-                {
-                    if ((__atomic_load_n(&check->copied[word], __ATOMIC_RELAXED) & bit) == 0)
-                    {
-                        __atomic_fetch_or(&check->copied[word], bit, __ATOMIC_RELAXED);
-                    }
-                }
-                else
-                {
-                    check->copied[word] |= bit;
-                }
+                import_mark_copy(check->copied, target_sym, check->atomic_copied);
             }
             else
             {
+                binding |= fk == BUSTER_LINK_FIXUP_ABS64 && !is_func && check->word_classes != 0 ? BUSTER_IMPORT_BINDING_WORD : 0;
                 shared_ok = fk < 64 && (((shared_reaching_kinds >> fk) & 1) != 0 || (fk == BUSTER_LINK_FIXUP_CALL && is_func));
             }
         }
         if (!typed || !shared_ok)
         {
-            binding_failed = 1;
+            binding |= BUSTER_IMPORT_BINDING_FAILED;
         }
     }
-    return binding_failed;
+    return binding;
 }
 
 static inline __attribute__((always_inline)) uint32_t import_vector_fixups_special_check(const ImportFixupCheck* check, __mmask8 stored, __m256i kept_targets, __m512i kept_kinds)
@@ -3938,12 +3979,12 @@ static inline __attribute__((always_inline)) uint32_t import_vector_fixups_speci
         }
     }
     const uint32_t check_lanes = (uint32_t)(tls_k | special);
-    uint32_t binding_failed = 0;
+    uint32_t binding = 0;
     if (BUSTER_UNLIKELY(check_lanes != 0))
     {
-        binding_failed = import_vector_fixups_check_lanes(check, kept_targets, kept_kinds, check_lanes);
+        binding = import_vector_fixups_check_lanes(check, kept_targets, kept_kinds, check_lanes);
     }
-    return binding_failed;
+    return binding;
 }
 
 static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixupColumns* columns, const char* batch, uint32_t n, uint64_t atom_size,
@@ -4028,7 +4069,7 @@ static __attribute__((noinline)) void import_vector_fixups_tail(const ImportFixu
     result->unordered = _mm512_mask_cmplt_epu64_mask(stored, fields, previous);
     if (check != 0 && (result->failed | result->unordered | result->missing) == 0 && stored != 0)
     {
-        result->binding_failed |= import_vector_fixups_special_check(check, stored, kept_targets, kept_kinds);
+        result->binding |= import_vector_fixups_special_check(check, stored, kept_targets, kept_kinds);
     }
     const uint32_t wides = _mm512_mask_cmpgt_epu64_mask(stored, _mm512_add_epi64(addends, _mm512_set1_epi64(1ll << 31)), _mm512_set1_epi64(UINT32_MAX));
     __m512i field_addends = addends;
@@ -4176,7 +4217,7 @@ static inline __attribute__((always_inline)) ImportVectorFixups import_vector_fi
         last_end = batch_end;
         if (check != 0 && (result.failed | result.unordered | result.missing) == 0 && stored != 0)
         {
-            result.binding_failed |= import_vector_fixups_special_check(check, stored, kept_targets, kept_kinds);
+            result.binding |= import_vector_fixups_special_check(check, stored, kept_targets, kept_kinds);
         }
         // An addend outside int32 goes to the side table, and the fixup gets its index there.
         const uint32_t wides = _mm512_mask_cmpgt_epu64_mask(stored, _mm512_add_epi64(addends, _mm512_set1_epi64(1ll << 31)), _mm512_set1_epi64(UINT32_MAX));
@@ -4496,7 +4537,7 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
         const bool unusable = pass.added != 0 && (atoms->bytes[atom] == 0 || apart);
         taken = taken && pass.failed == 0 && pass.unordered == 0 && pass.missing == 0 && !unusable && (!tight || (pass.added <= room && pass.wide <= wide_room));
         const uint32_t added = taken ? pass.added : 0;
-        checked = taken && (added == 0 || (check != 0 && unit_ok && pass.binding_failed == 0));
+        checked = taken && (added == 0 || (check != 0 && unit_ok && (pass.binding & BUSTER_IMPORT_BINDING_FAILED) == 0));
         if (taken && tight)
         {
             // The fixups fit after all: into the table's columns.
@@ -4514,6 +4555,10 @@ static bool import_vector_relocation_entries(Link* link, const ImportSymbols* sy
         {
             atoms->fixup_begin[atom] = earlier != 0 ? atoms->fixup_begin[atom] : begin;
             atoms->fixup_count[atom] = earlier + added;
+        }
+        if (taken && (pass.binding & BUSTER_IMPORT_BINDING_WORD) != 0)
+        {
+            import_fixup_mark_words(row_check, atom, fixups->kind + begin, fixups->target + begin, added);
         }
         if (taken)
         {
@@ -4679,9 +4724,13 @@ static inline __attribute__((always_inline)) bool import_fixup_pass_section(Impo
                                                                kinds, row_check);
         taken = (stored.failed | stored.unordered | stored.missing) == 0;
         *unordered = stored.failed == 0 && stored.unordered != 0;
-        if (taken && pass->check != 0 && (!unit_ok || stored.binding_failed != 0))
+        if (taken && pass->check != 0 && (!unit_ok || (stored.binding & BUSTER_IMPORT_BINDING_FAILED) != 0))
         {
             pass->all_checked = false;
+        }
+        if (taken && BUSTER_UNLIKELY((stored.binding & BUSTER_IMPORT_BINDING_WORD) != 0))
+        {
+            import_fixup_mark_words(row_check, atom, columns.kind, columns.target, stored.added);
         }
         if (taken && stored.added != 0)
         {
@@ -5189,9 +5238,9 @@ static __attribute__((noinline)) bool import_archive_index_ordered(ImportArchive
     }
     result = result && failed == 0;
     archive_index->member_count = result ? indexed : 0;
-    // The names after the offsets, split at their NULs, 64 bytes at a time.
+    // The names after the offsets, split at their NULs, 64 bytes at a time. A damaged index has none: its count may be any number.
     const String8 names = {
-        .pointer = index.pointer + width + count * width,
+        .pointer = index.pointer + (result ? width + count * width : 0),
         .length = result ? index.length - width - count * width : 0,
     };
     uint64_t name_start = 0;
@@ -7201,6 +7250,7 @@ static uint64_t import_scan_binary(ImportScriptScan* scan, int level)
             scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);
             break;
         }
+        // A shift's count is taken modulo 64 (linker_script_apply).
         result = strcmp(op, "||") == 0        ? (result != 0 || right != 0) :
                  strcmp(op, "&&") == 0        ? (result != 0 && right != 0) :
                  strcmp(op, "|") == 0         ? result | right :
@@ -7212,8 +7262,8 @@ static uint64_t import_scan_binary(ImportScriptScan* scan, int level)
                  strcmp(op, ">=") == 0        ? result >= right :
                  strcmp(op, "<") == 0         ? result < right :
                  strcmp(op, ">") == 0         ? result > right :
-                 strcmp(op, "<<") == 0        ? result << right :
-                 strcmp(op, ">>") == 0        ? result >> right :
+                 strcmp(op, "<<") == 0        ? result << (right & 63) :
+                 strcmp(op, ">>") == 0        ? result >> (right & 63) :
                  strcmp(op, "+") == 0         ? result + right :
                  strcmp(op, "-") == 0         ? result - right :
                  strcmp(op, "*") == 0         ? result * right :
@@ -7294,8 +7344,8 @@ static void import_scan_assignment(ImportScriptScan* scan, String8 name, bool pr
                            strcmp(op, "&=") == 0    ? base & value :
                            strcmp(op, "|=") == 0    ? base | value :
                            strcmp(op, "^=") == 0    ? base ^ value :
-                           strcmp(op, "<<=") == 0   ? base << value :
-                                                      base >> value;
+                           strcmp(op, "<<=") == 0   ? base << (value & 63) :
+                                                      base >> (value & 63);
                 if ((strcmp(op, "/=") == 0 || strcmp(op, "%=") == 0) && value == 0)
                 {
                     scan->result = import_fail(IMPORT_ERROR_SCRIPT, scan->start);

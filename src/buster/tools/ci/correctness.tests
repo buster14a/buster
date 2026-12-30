@@ -57,6 +57,15 @@ mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
 test "${#host_flags[@]}" -gt 0
 clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi "${sanitizer_flags[@]}" src/tests/lane_resources.c -o build/test-sanitizer-resources
 ./build/test-sanitizer-resources
+== Check the base's modules, each alone [3 CPUs]
+# Each module of the base compiles by itself, with the linker's flags and with the compiler's, for this row's target and
+# sanitizer. Its test is linked with nothing but what the module may use, and runs (docs/modules.md, "Their tests").
+mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
+mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
+test "${#host_flags[@]}" -gt 0
+clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/module-tests.c -o build/test-module-tests
+mkdir -p build/test-modules
+./build/test-module-tests build/test-modules --jobs "$BUSTER_PARALLEL_CPUS" -- "${host_flags[@]}" "${sanitizer_flags[@]}"
 == Test buster-ld's daemon against fresh links [2 CPUs]
 # The configuration's buster-ld, which build.sh builds and publishes beside the compiler (#5465), links clang's
 # objects through --daemon: after an equal-size edit the daemon's patched output must be a fresh link's bytes and run

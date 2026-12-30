@@ -3,6 +3,7 @@
 // The hosted jobs' external inputs besides the release inputs (#2275; docs/hosted-toolchain.md, "Offline inputs"):
 // the apt packages setup-hosted.c installs. Commands:
 //   hosted-offline keys
+//   hosted-offline key-files
 //   hosted-offline prepare ROOT
 //   hosted-offline verify ROOT
 //   hosted-offline apt-install ROOT
@@ -29,7 +30,10 @@
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
-#include "../dev/performance/core.c"
+#include "../../string.c"
+#include "../../sha256.c"
+#include "../../file.c"
+#include "../../os_calls.c"
 #pragma GCC diagnostic pop
 
 #define BUSTER_OFFLINE_FORMAT "buster-hosted-apt 3"
@@ -2784,18 +2788,32 @@ static void resolve_script_directory(void)
     }
 }
 
+// The files beside this one that ci-key hashes. A push to main that changes one starts prepare-hosted-tools.yml, which
+// seeds the cache's new entry: src/tests/tools/ci/hosted-offline.c compares its list of paths with `key-files`.
+static const char* const ci_key_files[] = {
+    "fetch-pinned.c", "cached-download.c", "gcc_torture_pin.h", "suite_hash.h"
+};
+
+// This repository's files that decide the names `keys` prints: this one, with the packages and the formats, and
+// ci-key's.
+static void key_files_command(void)
+{
+    puts("src/buster/tools/ci/hosted-offline.c");
+    for (size_t i = 0; i < sizeof(ci_key_files) / sizeof(ci_key_files[0]); i += 1)
+    {
+        printf("src/buster/tools/ci/%s\n", ci_key_files[i]);
+    }
+}
+
 static void compute_ci_key(char hex[17])
 {
-    static const char* const scripts[] = {
-        "fetch-pinned.c", "cached-download.c"
-    };
     resolve_script_directory();
     PerfSha256 hash = perf_sha256_start();
     bool ok = true;
-    for (size_t i = 0; ok && i < sizeof(scripts) / sizeof(scripts[0]); i += 1)
+    for (size_t i = 0; ok && i < sizeof(ci_key_files) / sizeof(ci_key_files[0]); i += 1)
     {
         char path[PATH_MAX];
-        format_text(path, sizeof(path), "%s/%s", script_directory, scripts[i]);
+        format_text(path, sizeof(path), "%s/%s", script_directory, ci_key_files[i]);
         size_t length = 0;
         char* data = read_file_data(path, &length);
         ok = data != NULL;
@@ -3428,6 +3446,10 @@ int main(int argc, char** argv)
         free(runner);
         keys_command();
     }
+    else if (strcmp(command, "key-files") == 0 && argc == 2)
+    {
+        key_files_command();
+    }
     else if ((strcmp(command, "prepare") == 0 || strcmp(command, "verify") == 0 ||
               strcmp(command, "apt-install") == 0) && argc == 3 && argv[2][0] != 0 && strcmp(argv[2], "/") != 0)
     {
@@ -3448,7 +3470,7 @@ int main(int argc, char** argv)
     }
     else
     {
-        die("usage: hosted-offline keys | prepare ROOT | verify ROOT | apt-install ROOT");
+        die("usage: hosted-offline keys | key-files | prepare ROOT | verify ROOT | apt-install ROOT");
     }
     return 0;
 }

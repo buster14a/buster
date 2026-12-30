@@ -22,14 +22,14 @@ struct DynamicTestImage
     bool valid;
 };
 
-static DynamicTestImage dynamic_test_image(String8 file)
+static DynamicTestImage dynamic_test_image_of(String8 file, uint16_t type)
 {
     DynamicTestImage result = {
         .file = file,
     };
     const Elf64_Ehdr* header = (const Elf64_Ehdr*)file.pointer;
     result.valid = file.length >= sizeof(Elf64_Ehdr) && memcmp(header->e_ident, ELFMAG, SELFMAG) == 0 && header->e_ident[EI_CLASS] == ELFCLASS64 &&
-                   header->e_type == ET_DYN && header->e_machine == EM_X86_64 && header->e_phoff + header->e_phnum * sizeof(Elf64_Phdr) <= file.length &&
+                   header->e_type == type && header->e_machine == EM_X86_64 && header->e_phoff + header->e_phnum * sizeof(Elf64_Phdr) <= file.length &&
                    header->e_shoff + header->e_shnum * sizeof(Elf64_Shdr) <= file.length && header->e_shstrndx < header->e_shnum;
     if (result.valid)
     {
@@ -41,6 +41,11 @@ static DynamicTestImage dynamic_test_image(String8 file)
         result.names = file.pointer + names->sh_offset;
     }
     return result;
+}
+
+static DynamicTestImage dynamic_test_image(String8 file)
+{
+    return dynamic_test_image_of(file, ET_DYN);
 }
 
 // A section by name with its bytes in the file (NOBITS sections have none), or null.
