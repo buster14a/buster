@@ -2779,6 +2779,7 @@ static bool wf_test_kr_tiles(void)
     static const char* const units[] = {
         "int g(int) __attribute__((unused)); int (*factory(k))(int) char k; { return k ? g : 0; }",
         "int x __attribute__((aligned(8))); int (*row(a, i))[3] int (*a)[3]; int i; { return a + i; }",
+        "int x; int (*(*f(a))[3])[4] int a; { return 0; }",
         "int g(void) __attribute__((weak)); int (*(*f(p, k))(int))(int) int (*(*p)(int))(int); char k; { return k ? p : 0; }",
         "typedef int T; T (*f(k, p))(int) T k; int (*p)(int); { return k ? p : 0; }",
     };

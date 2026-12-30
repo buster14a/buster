@@ -392,7 +392,7 @@ Part of [the wavefront guide](wavefront.md).
   `int (*fp)(int)` stayed an `int`. `wf_find_tile_safe_limit_cold` scans the tile masks backwards. If a
   result declarator leads back to an identifier list followed by a declaration, all intervening semicolons stay with
   the definition, even past 1,024 tokens ([#6486](https://github.com/buster14a/buster/issues/6486)). The result can
-  be a pointer to an array or a pointer to a function that itself returns a function pointer.
+  be a pointer to an array, even one of pointers to arrays, or a pointer to a function returning a function pointer.
   A malformed declaration in the list fails the compile. Rows: pointers to
   functions (prototyped, unprototyped, variadic) and to arrays, arrays of function pointers, function and array
   parameters and their typedefs, lists of declarators, an order other than the identifier list's, promoted `char`,
@@ -403,7 +403,7 @@ Part of [the wavefront guide](wavefront.md).
   lists that clang refuses must fail with their diagnostic and no object, two valid lists must compile, and a list
   of 60 function pointers with nested callbacks must give the same object at targets 100 to 1,500 in steps of ten.
   The suite also compares complete objects for `krd_pick` at 135 and a small factory at 26 and at the default cut
-  after padding. The driver's `--test` tries every prefix of four small definitions, including the cut after a
+  after padding. The driver's `--test` tries every prefix of five small definitions, including the cut after a
   preceding attributed declaration or typedef.
 - `proto_declarator_callee.c`, `proto_declarator_caller.c`
   ([#5880](https://github.com/buster14a/buster/issues/5880), [#5881](https://github.com/buster14a/buster/issues/5881)):

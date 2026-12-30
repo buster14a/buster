@@ -556,7 +556,8 @@ static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
         {
             first = wf_group_start(kinds, first - 1u);
         }
-        if (first > 1u && kinds[first - 1u] == WF_TOK_RPAREN && kinds[first - 2u] == WF_TOK_RPAREN)
+        if (first > 1u && kinds[first - 1u] == WF_TOK_RPAREN &&
+            (kinds[first - 2u] == WF_TOK_RPAREN || kinds[first - 2u] == WF_TOK_RBRACKET))
         {
             result = wf_kr_declarator_cold(kinds, first - 1u);
         }

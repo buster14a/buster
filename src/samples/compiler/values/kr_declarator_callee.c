@@ -141,3 +141,9 @@ char enabled;
 {
     return enabled ? pick : 0;
 }
+
+int (*(*krd_nested_rows(a))[3])[4]
+int a;
+{
+    return 0;
+}

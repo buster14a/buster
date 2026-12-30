@@ -36265,7 +36265,11 @@ static uint32_t wf_find_tile_safe_limit_cold(const WfTile* tile, uint32_t count)
     for (int w = (int)((count - 1u) >> 6); !done && w >= 0; w -= 1)
     {
         const uint64_t ends = tile->top_end_mask[w];
-        const uint64_t heads = tile->rparen_p0_mask[w] | tile->rbrace_b0_mask[w];
+        const uint32_t first = (uint32_t)w << 6;
+        const __m512i tokens = _mm512_load_si512((const void*)(kinds + first));
+        const __m512i depth = _mm512_load_si512((const void*)(tile->paren_depth + first));
+        const uint64_t closes = _mm512_cmpeq_epi8_mask(tokens, _mm512_set1_epi8(WF_TOK_RPAREN)) & _mm512_testn_epi8_mask(depth, depth);
+        const uint64_t heads = closes | (ends & ~tile->semi_mask[w]);
         uint64_t bits = safe_limit == 0u ? ends : heads;
         while (bits != 0u)
         {
