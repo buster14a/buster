@@ -463,7 +463,8 @@ if [ -d "$tree" ]; then
         rm -rf -- "$tree"
     fi
 fi
-if [ "$command" = configure ] || [ ! -f "$stamp" ] || [ ! -f "$tree/build.ninja" ] || [ "$recorded" != "$wanted" ]; then
+# CMake writes the editor's database too, which a clean of the configuration takes with its outputs.
+if [ "$command" = configure ] || [ ! -f "$stamp" ] || [ ! -f "$tree/build.ninja" ] || [ ! -f "$tree/$config/compile_commands.json" ] || [ "$recorded" != "$wanted" ]; then
     if [ "${clang_version%%$'\n'*}" = "$toolchain_identity" ]; then
         echo "build.sh: configuring ${tree#"$root/"} with CI's toolchain: $toolchain" >&2
     else
