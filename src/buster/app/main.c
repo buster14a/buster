@@ -155,7 +155,7 @@ static int main_driver(int argc, char** argv)
     {
         result = command->has_name ? command->arguments(argc - 1, argv + 1) : command->arguments(argc - 2, argv + 2);
     }
-    else if (command != 0 && argc == 2)
+    else if (command != 0 && command->alone != 0 && argc == 2)
     {
         result = command->alone();
     }

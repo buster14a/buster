@@ -109,7 +109,7 @@ static uint32_t test_total(void)
 }
 
 // Runs the chosen tests that aren't done.
-static void test_run(int argc, char** argv, TestShared* shared)
+static void test_run_one(int argc, char** argv, TestShared* shared)
 {
     for (uint32_t i = shared->done; i < test_total(); i += 1)
     {
@@ -148,7 +148,7 @@ static void test_run_apart(int argc, char** argv, TestShared* shared)
             setvbuf(stdout, NULL, _IOLBF, 0);
             if (getppid() == parent)
             {
-                test_run(argc, argv, shared);
+                test_run_one(argc, argv, shared);
             }
             exit(0);
         }
@@ -217,7 +217,7 @@ int test_main(const char* program, int argc, char** argv)
     {
         if (here)
         {
-            test_run(argc, argv, shared);
+            test_run_one(argc, argv, shared);
         }
         else if (mapped != MAP_FAILED)
         {

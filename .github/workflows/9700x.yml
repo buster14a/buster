@@ -564,9 +564,10 @@ jobs:
           clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/module-tests.c -o "$RUNNER_TEMP/module-tests"
           mkdir "$RUNNER_TEMP/module-tests.out"
           "$RUNNER_TEMP/module-tests" "$RUNNER_TEMP/module-tests.out" -- -march=x86-64
-      # Each file of build/compiler and buster-ld, buster-ld's one file (src/buster/unity/buster-ld.c), where the analyzer sees through
-      # calls from one module to another, and the wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
-      # docs/commands/wavefront.md's flags), analyzed at once, one per CPU (#5465).
+      # The files of build/compiler and buster-ld in one, their entries (src/buster/app/main.c and ld.c), the programs' one files
+      # (src/buster/unity/), and the wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
+      # docs/commands/wavefront.md's flags), analyzed at once, one per CPU (#5465). clang follows paths only through the functions of
+      # the file that it is given, here the entries', and makes its simple checks in what they include (#7009).
       - name: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
         shell: bash
         env:
@@ -579,10 +580,18 @@ jobs:
           export report="$RUNNER_TEMP/clang-analysis"
           mkdir -p "$report"
           ./build.sh print-compile-flags --config Release > "$report/flags.nul"
-          ./build.sh print-sources > "$report/sources.nul"
+          ./build.sh print-sources > "$report/build.nul"
           test -s "$report/flags.nul"
-          test -s "$report/sources.nul"
-          printf '%s\0' src/buster/app/cc.c src/tests/compiler/driver.c >> "$report/sources.nul"
+          test -s "$report/build.nul"
+          mapfile -d '' -t sources < "$report/build.nul"
+          printf '#pragma clang diagnostic ignored "-Wunused-function"\n' > "$report/all.c"
+          for source in "${sources[@]}"; do
+              case "$source" in
+                  src/buster/unity/*|src/buster/app/ld.c) printf '%s\0' "$source" >> "$report/sources.nul" ;;
+                  *) printf '#include <%s>\n' "${source#src/}" >> "$report/all.c" ;;
+              esac
+          done
+          printf '%s\0' "$report/all.c" src/buster/app/main.c src/buster/app/cc.c src/tests/compiler/driver.c >> "$report/sources.nul"
           mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
           test "${#host_flags[@]}" -gt 0
           for driver in buster-wf buster-cc; do
