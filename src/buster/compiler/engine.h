@@ -1445,6 +1445,23 @@ typedef uint64_t WfVal;
 
 #define BUSTER_WF_SIZEOF_DEPTH 255u // operands of `sizeof` in one another, as for parentheses. `sizeof sizeof x` has none.
 
+// The log of the direct calls that -O0 has read (WfEngine.call_log, wf_calls_check_warm): the reader of a call leaves the values of its first arguments, as
+// they were read, its function's binding and the number of arguments there, and compares nothing.
+#define BUSTER_WF_CALLS 512u
+#define BUSTER_WF_CALLS_MANY 128u // behind a function that has left as many, the calls are checked
+#define BUSTER_WF_CALLS_FULL 256u // in the middle of one they are from here on, before another call is read
+#define BUSTER_WF_CALL_CHECKED 1u // the binding of a call that has been checked, which no function has
+_Static_assert(BUSTER_WF_CALLS_FULL + 256u <= BUSTER_WF_CALLS, "parentheses, and so calls, nest 255 deep at most");
+typedef struct WfCallLog WfCallLog;
+struct WfCallLog
+{
+    uint32_t count;
+    bool wide; // whether an argument may be a wide string literal, whose type isn't in its value
+    uint64_t fns[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64)));    // 0 while a call's arguments are being read, and behind the last call
+    uint64_t counts[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64))); // of the arguments
+    WfVal args[BUSTER_WF_CALLS + 8u][8] __attribute__((aligned(64)));   // the first six
+};
+
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
     return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
@@ -3839,8 +3856,7 @@ struct WfEngine
     uint32_t expr_outer_live;
     uint32_t expr_ol_top;
     uint32_t expr_ol_stk[32];
-    uint32_t call_leaf_top;
-    WfVal call_leaf_vals[128];
+    WfCallLog call_log;
     uint64_t fn_at_bloom;
     uint32_t addr_taken_ids[64];
     const uint32_t* cur_param_ids;

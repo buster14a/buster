@@ -37,7 +37,7 @@ for_struct|a struct or union value cannot be converted to a scalar type||struct 
 do_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { do s.a++; while (s); return 2; }
 if_vector|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int f(V* v) { if (*v) return 1; return 2; }
 assign_struct_to_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a; a = s; return a; }
-struct_arg|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int g(double); int f(struct S s) { return g(s); }
+struct_arg|a structure, a union or a vector as the argument for a parameter that is none||struct S { int a; }; int g(double); int f(struct S s) { return g(s); }
 double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(double d) { return g(d); }
 constant_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(void) { return g(1.5); }
 double_for_second_pointer|a floating value and a pointer cannot be converted to each other||int g(int, int*, int); int f(double d) { return g(1, d + 1, 2); }
@@ -184,23 +184,25 @@ attribute_for_type|use of undeclared identifier 't'||void f(void) { __attribute_
 attribute_for_type_pointer|use of undeclared identifier 't'||void f(void) { __attribute__((unused)) *t = 1; }
 array_from_wide_string|array initialized from a string literal of another element type||int f(void) { char t[] = (L"ab"); return t[0]; }
 array_from_narrow_string|array initialized from a string literal of another element type||int f(void) { int t[3] = ("ab"); return t[0]; }
-inlined_struct_from_int|an argument's type is incompatible with its structure, union or vector parameter||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(int t) { return f(t); }
-inlined_struct_from_pointer|an argument's type is incompatible with its structure, union or vector parameter||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(struct S* t) { return f(t); }
+inlined_struct_from_int|a struct or union takes only a value of its own type||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(int t) { return f(t); }
+inlined_struct_from_pointer|a struct or union takes only a value of its own type||struct S { int a; }; static inline __attribute__((always_inline)) int f(struct S s) { return s.a; } int g(struct S* t) { return f(t); }
 # A parameter of a union takes the union alone, unless transparent_union applies to it, and then a member's type (#6261).
-union_from_member|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; int f(union U u); int g(int* p) { return f(p); }
-union_from_member_inlined|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; static inline __attribute__((always_inline)) long f(union U u) { return u.l; } long g(int* p) { return f(p); }
+union_from_member|a struct or union takes only a value of its own type||union U { int* p; long l; }; int f(union U u); int g(int* p) { return f(p); }
+union_from_member_inlined|a struct or union takes only a value of its own type||union U { int* p; long l; }; static inline __attribute__((always_inline)) long f(union U u) { return u.l; } long g(int* p) { return f(p); }
 union_from_member_by_pointer|a struct or union takes only a value of its own type||union U { int i; float f; }; int g(int (*f)(int, union U), int x) { return f(1, x); }
-vector_from_int128|an argument's type is incompatible with its structure, union or vector parameter||typedef int V __attribute__((vector_size(16))); void g(V v); void f(__int128 q) { g(q); }
-vector_from_long_double|an argument's type is incompatible with its structure, union or vector parameter||typedef int V __attribute__((vector_size(16))); void g(V v); void f(long double d) { g(d); }
+vector_from_int128|a value's type is incompatible with the structure or vector type of the object that it is for||typedef int V __attribute__((vector_size(16))); void g(V v); void f(__int128 q) { g(q); }
+vector_from_long_double|a value's type is incompatible with the structure or vector type of the object that it is for||typedef int V __attribute__((vector_size(16))); void g(V v); void f(long double d) { g(d); }
 union_from_member_on_stack|a struct or union takes only a value of its own type||union U { int* p; long l; }; int f(int a, int b, int c, int d, int e, int g, union U u); int g(int* p) { return f(1, 2, 3, 4, 5, 6, p); }
-struct_from_member|an argument's type is incompatible with its structure, union or vector parameter||struct S { int* p; }; int f(struct S s); int g(int* p) { return f(p); }
+struct_from_member|a struct or union takes only a value of its own type||struct S { int* p; }; int f(struct S s); int g(int* p) { return f(p); }
 transparent_from_other_pointer|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(char* p) { return f(p); }
 transparent_from_number|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(long x) { return f(x); }
 transparent_from_other_struct|an argument's type is incompatible with its structure, union or vector parameter||struct S { int* p; }; typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(struct S s) { return f(s); }
-transparent_floating_first|an argument's type is incompatible with its structure, union or vector parameter||typedef union { float f; int i; } U __attribute__((transparent_union)); int f(U u); int g(float x) { return f(x); }
-transparent_other_sizes|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int i; long l; } U __attribute__((transparent_union)); int f(U u); int g(long x) { return f(x); }
-transparent_struct|an argument's type is incompatible with its structure, union or vector parameter||typedef struct { int* p; } U __attribute__((transparent_union)); int f(U u); int g(int* p) { return f(p); }
-transparent_member_of_union|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long* l __attribute__((transparent_union)); }; int f(union U u); int g(int* p) { return f(p); }
+transparent_in_sizeof|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int g(U); int f(int i) { return sizeof(g(i)); }
+transparent_right_in_sizeof|ok||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int g(U); int f(int* i, long* j, U u) { return sizeof(g(i)) + sizeof(g(j)) + sizeof(g(u)) + sizeof(g(0)) + sizeof(g((void*)0)) + _Generic(g(i), int: 1); }
+transparent_floating_first|a struct or union takes only a value of its own type||typedef union { float f; int i; } U __attribute__((transparent_union)); int f(U u); int g(float x) { return f(x); }
+transparent_other_sizes|a struct or union takes only a value of its own type||typedef union { int i; long l; } U __attribute__((transparent_union)); int f(U u); int g(long x) { return f(x); }
+transparent_struct|a struct or union takes only a value of its own type||typedef struct { int* p; } U __attribute__((transparent_union)); int f(U u); int g(int* p) { return f(p); }
+transparent_member_of_union|a struct or union takes only a value of its own type||union U { int* p; long* l __attribute__((transparent_union)); }; int f(union U u); int g(int* p) { return f(p); }
 # One for each place where buster-cc raises an error that lists of 100,000 units reach and no unit above does.
 number_with_two_dots|invalid suffix '.3' on floating constant||int f(void) { return 1.2.3; }
 number_in_sizeof|invalid digit 'a' in decimal constant||int f(void) { return sizeof 12abc; }
@@ -800,6 +802,7 @@ string_address_to_pointer|a pointer converts to one of an incompatible type only
 string_address_two_levels|a pointer converts to one of an incompatible type only with a cast||void f(char** b) { b = &("abc"); (void)b; }
 string_address_other_element|a pointer converts to one of an incompatible type only with a cast||void f(void) { unsigned char (*b)[4]; b = &"abc"; (void)b; }
 string_address_wide_element|a pointer converts to one of an incompatible type only with a cast||void f(void) { char (*b)[4] = &L"abc"; (void)b; }
+string_address_argument|a pointer converts to one of an incompatible type only with a cast||int g(char (*p)[4]); int f(void) { return g(&"abc" "d"); }
 string_address_returned|a pointer converts to one of an incompatible type only with a cast||char (*f(void))[5] { return &"abc"; }
 convert_pointer_to_pointer_assign|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long* y) { y = x; }
 convert_two_levels_assign|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int** y) { y = x; }
@@ -936,17 +939,61 @@ convert_double_to_pointer_literal|a floating value and a pointer cannot be conve
 convert_pointer_to_double_literal|a floating value and a pointer cannot be converted to each other||void f(int* x, double* y) { *y = (double){ x }; }
 convert_struct_to_int_literal|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int* y) { *y = (int){ x }; }
 convert_structs_literal|a struct or union value cannot be converted to a scalar type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S* y) { *y = (struct S){ x }; }
+convert_pointer_to_int_arg|a pointer converts to a number only with a cast||void g(int); void f(int* x) { g(x); }
+convert_int_to_pointer_arg|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(int*); void f(int x) { g(x); }
+convert_long_to_pointer_arg|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(char*); void f(long x) { g(x); }
+convert_pointer_to_pointer_arg|a pointer converts to one of an incompatible type only with a cast||void g(long*); void f(int* x) { g(x); }
+convert_two_levels_arg|a pointer converts to one of an incompatible type only with a cast||void g(int**); void f(int* x) { g(x); }
+convert_function_arg|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void g(FN*); void f(int* x) { g(x); }
+convert_double_to_pointer_arg|a floating value and a pointer cannot be converted to each other||void g(int*); void f(double x) { g(x); }
 convert_pointer_to_double_arg|a floating value and a pointer cannot be converted to each other||void g(double); void f(int* x) { g(x); }
+convert_struct_to_int_arg|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; void g(int); void f(struct S x) { g(x); }
+convert_int_to_struct_arg|a struct or union takes only a value of its own type||struct S { int n; }; void g(struct S); void f(int x) { g(x); }
+convert_structs_arg|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void g(struct S); void f(struct T x) { g(x); }
+convert_pointer_to_int_arg_expr|a pointer converts to a number only with a cast||void g(int, int); void f(int* x, int i) { g(i + 1, (x)); }
+convert_int_to_pointer_arg_expr|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(int, int*); void f(int x, int i) { g(i + 1, (x)); }
+convert_long_to_pointer_arg_expr|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(int, char*); void f(long x, int i) { g(i + 1, (x)); }
+convert_pointer_to_pointer_arg_expr|a pointer converts to one of an incompatible type only with a cast||void g(int, long*); void f(int* x, int i) { g(i + 1, (x)); }
+convert_two_levels_arg_expr|a pointer converts to one of an incompatible type only with a cast||void g(int, int**); void f(int* x, int i) { g(i + 1, (x)); }
+convert_function_arg_expr|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void g(int, FN*); void f(int* x, int i) { g(i + 1, (x)); }
+convert_double_to_pointer_arg_expr|a floating value and a pointer cannot be converted to each other||void g(int, int*); void f(double x, int i) { g(i + 1, (x)); }
 convert_pointer_to_double_arg_expr|a floating value and a pointer cannot be converted to each other||void g(int, double); void f(int* x, int i) { g(i + 1, (x)); }
+convert_struct_to_int_arg_expr|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; void g(int, int); void f(struct S x, int i) { g(i + 1, (x)); }
+convert_int_to_struct_arg_expr|a struct or union takes only a value of its own type||struct S { int n; }; void g(int, struct S); void f(int x, int i) { g(i + 1, (x)); }
+convert_structs_arg_expr|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void g(int, struct S); void f(struct T x, int i) { g(i + 1, (x)); }
+convert_pointer_to_int_arg_seventh|a pointer converts to a number only with a cast||int g(int, int, int, int, int, int, int); int f(int* x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_int_to_pointer_arg_seventh|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(int, int, int, int, int, int, int*); int f(int x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_long_to_pointer_arg_seventh|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(int, int, int, int, int, int, char*); int f(long x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_pointer_to_pointer_arg_seventh|a pointer converts to one of an incompatible type only with a cast||int g(int, int, int, int, int, int, long*); int f(int* x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_two_levels_arg_seventh|a pointer converts to one of an incompatible type only with a cast||int g(int, int, int, int, int, int, int**); int f(int* x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_function_arg_seventh|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); int g(int, int, int, int, int, int, FN*); int f(int* x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
 convert_double_to_pointer_arg_seventh|a floating value and a pointer cannot be converted to each other||int g(int, int, int, int, int, int, int*); int f(double x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
 convert_pointer_to_double_arg_seventh|a floating value and a pointer cannot be converted to each other||int g(int, int, int, int, int, int, double); int f(int* x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_struct_to_int_arg_seventh|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(int, int, int, int, int, int, int); int f(struct S x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
 convert_int_to_struct_arg_seventh|a struct or union takes only a value of its own type||struct S { int n; }; int g(int, int, int, int, int, int, struct S); int f(int x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_structs_arg_seventh|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; int g(int, int, int, int, int, int, struct S); int f(struct T x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_pointer_to_int_arg_variadic|a pointer converts to a number only with a cast||int g(int, ...); int f(int* x) { return g(x, 1); }
+convert_int_to_pointer_arg_variadic|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(int*, ...); int f(int x) { return g(x, 1); }
+convert_long_to_pointer_arg_variadic|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(char*, ...); int f(long x) { return g(x, 1); }
+convert_pointer_to_pointer_arg_variadic|a pointer converts to one of an incompatible type only with a cast||int g(long*, ...); int f(int* x) { return g(x, 1); }
+convert_two_levels_arg_variadic|a pointer converts to one of an incompatible type only with a cast||int g(int**, ...); int f(int* x) { return g(x, 1); }
+convert_function_arg_variadic|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); int g(FN*, ...); int f(int* x) { return g(x, 1); }
 convert_double_to_pointer_arg_variadic|a floating value and a pointer cannot be converted to each other||int g(int*, ...); int f(double x) { return g(x, 1); }
 convert_pointer_to_double_arg_variadic|a floating value and a pointer cannot be converted to each other||int g(double, ...); int f(int* x) { return g(x, 1); }
 convert_struct_to_int_arg_variadic|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(int, ...); int f(struct S x) { return g(x, 1); }
 convert_int_to_struct_arg_variadic|a struct or union takes only a value of its own type||struct S { int n; }; int g(struct S, ...); int f(int x) { return g(x, 1); }
+convert_structs_arg_variadic|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; int g(struct S, ...); int f(struct T x) { return g(x, 1); }
+convert_pointer_to_int_arg_wide|a pointer converts to a number only with a cast||int g(double, int); int f(int* x) { return g(1, x); }
+convert_int_to_pointer_arg_wide|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(double, int*); int f(int x) { return g(1, x); }
+convert_long_to_pointer_arg_wide|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(double, char*); int f(long x) { return g(1, x); }
+convert_pointer_to_pointer_arg_wide|a pointer converts to one of an incompatible type only with a cast||int g(double, long*); int f(int* x) { return g(1, x); }
+convert_two_levels_arg_wide|a pointer converts to one of an incompatible type only with a cast||int g(double, int**); int f(int* x) { return g(1, x); }
+convert_function_arg_wide|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); int g(double, FN*); int f(int* x) { return g(1, x); }
 convert_double_to_pointer_arg_wide|a floating value and a pointer cannot be converted to each other||int g(double, int*); int f(double x) { return g(1, x); }
 convert_pointer_to_double_arg_wide|a floating value and a pointer cannot be converted to each other||int g(double, double); int f(int* x) { return g(1, x); }
+convert_struct_to_int_arg_wide|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(double, int); int f(struct S x) { return g(1, x); }
+convert_int_to_struct_arg_wide|a struct or union takes only a value of its own type||struct S { int n; }; int g(double, struct S); int f(int x) { return g(1, x); }
+convert_structs_arg_wide|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; int g(double, struct S); int f(struct T x) { return g(1, x); }
 convert_pointer_to_int_arg_through|a pointer converts to a number only with a cast||void f(int* x, void (*g)(int)) { g(x); }
 convert_int_to_pointer_arg_through|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, void (*g)(int*)) { g(x); }
 convert_long_to_pointer_arg_through|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, void (*g)(char*)) { g(x); }
@@ -969,10 +1016,28 @@ convert_pointer_to_double_arg_sizeof|a floating value and a pointer cannot be co
 convert_struct_to_int_arg_sizeof|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(int); void f(struct S x) { (void)sizeof(g(x)); }
 convert_int_to_struct_arg_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; int g(struct S); void f(int x) { (void)sizeof(g(x)); }
 convert_structs_arg_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; int g(struct S); void f(struct T x) { (void)sizeof(g(x)); }
+convert_pointer_to_int_arg_inline|a pointer converts to a number only with a cast||static inline int g(int y) { return 1; } int f(int* x) { return g(x); }
+convert_int_to_pointer_arg_inline|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||static inline int g(int* y) { return 1; } int f(int x) { return g(x); }
+convert_long_to_pointer_arg_inline|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||static inline int g(char* y) { return 1; } int f(long x) { return g(x); }
+convert_pointer_to_pointer_arg_inline|a pointer converts to one of an incompatible type only with a cast||static inline int g(long* y) { return 1; } int f(int* x) { return g(x); }
+convert_two_levels_arg_inline|a pointer converts to one of an incompatible type only with a cast||static inline int g(int** y) { return 1; } int f(int* x) { return g(x); }
+convert_function_arg_inline|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); static inline int g(FN* y) { return 1; } int f(int* x) { return g(x); }
+convert_double_to_pointer_arg_inline|a floating value and a pointer cannot be converted to each other||static inline int g(int* y) { return 1; } int f(double x) { return g(x); }
 convert_pointer_to_double_arg_inline|a floating value and a pointer cannot be converted to each other||static inline int g(double y) { return 1; } int f(int* x) { return g(x); }
+convert_struct_to_int_arg_inline|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; static inline int g(int y) { return 1; } int f(struct S x) { return g(x); }
+convert_int_to_struct_arg_inline|a struct or union takes only a value of its own type||struct S { int n; }; static inline int g(struct S y) { return 1; } int f(int x) { return g(x); }
+convert_structs_arg_inline|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; static inline int g(struct S y) { return 1; } int f(struct T x) { return g(x); }
+convert_pointer_to_int_arg_always_inline|a pointer converts to a number only with a cast||static inline __attribute__((always_inline)) int g(int y) { return 1; } int f(int* x) { return g(x); }
+convert_int_to_pointer_arg_always_inline|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||static inline __attribute__((always_inline)) int g(int* y) { return 1; } int f(int x) { return g(x); }
+convert_long_to_pointer_arg_always_inline|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||static inline __attribute__((always_inline)) int g(char* y) { return 1; } int f(long x) { return g(x); }
+convert_pointer_to_pointer_arg_always_inline|a pointer converts to one of an incompatible type only with a cast||static inline __attribute__((always_inline)) int g(long* y) { return 1; } int f(int* x) { return g(x); }
+convert_two_levels_arg_always_inline|a pointer converts to one of an incompatible type only with a cast||static inline __attribute__((always_inline)) int g(int** y) { return 1; } int f(int* x) { return g(x); }
+convert_function_arg_always_inline|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); static inline __attribute__((always_inline)) int g(FN* y) { return 1; } int f(int* x) { return g(x); }
 convert_double_to_pointer_arg_always_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) int g(int* y) { return 1; } int f(double x) { return g(x); }
 convert_pointer_to_double_arg_always_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) int g(double y) { return 1; } int f(int* x) { return g(x); }
 convert_struct_to_int_arg_always_inline|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; static inline __attribute__((always_inline)) int g(int y) { return 1; } int f(struct S x) { return g(x); }
+convert_int_to_struct_arg_always_inline|a struct or union takes only a value of its own type||struct S { int n; }; static inline __attribute__((always_inline)) int g(struct S y) { return 1; } int f(int x) { return g(x); }
+convert_structs_arg_always_inline|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; static inline __attribute__((always_inline)) int g(struct S y) { return 1; } int f(struct T x) { return g(x); }
 convert_pointer_to_int_return|a pointer converts to a number only with a cast||int f(int* x) { return x; }
 convert_int_to_pointer_return|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* f(int x) { return x; }
 convert_long_to_pointer_return|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||char* f(long x) { return x; }
@@ -1049,6 +1114,7 @@ atomic_record_conversions|ok||struct S { char c; int i; }; _Atomic(struct S) a; 
 # The body of an inline function that is read late sees calls as they were where it stands (#6492): a prototype behind it says nothing about them.
 held_back_call_before_prototype|ok||int h(); static inline int a(void) { return h(1, 2); } static inline int b(int *p) { return h(p) + (int)sizeof(h()); } int h(int); int f(void) { return a() + b(0); }
 held_back_call_behind_prototype|too many arguments to function call||int h(); static inline int a(void) { return h(1, 2); } int h(int); static inline int b(void) { return h(1, 2); } int f(void) { return a() + b(); }
+held_back_argument_behind_prototype|a pointer converts to a number only with a cast||int h(); static inline int a(int *p) { return h(p); } int h(int); static inline int b(int *p) { return h(p); } int f(void) { return a(0) + b(0); }
 # Pointers to vectors convert as those to their lanes do (#6497): clang only warns about another sign.
 pointers_to_vectors_of_another_sign|ok||typedef int V __attribute__((vector_size(16))); typedef unsigned U __attribute__((vector_size(16))); typedef V W __attribute__((aligned(4))); V *f(U *p) { return p; } U *g(W *p) { return p; }
 pointers_to_vectors_of_other_lanes|a pointer converts to one of an incompatible type only with a cast||typedef int V __attribute__((vector_size(16))); typedef short S __attribute__((vector_size(16))); V *f(S *p) { return p; }
@@ -1056,6 +1122,8 @@ pointers_to_vectors_of_another_size|a pointer converts to one of an incompatible
 pointers_to_vectors_of_float_lanes|a pointer converts to one of an incompatible type only with a cast||typedef int V __attribute__((vector_size(16))); typedef float S __attribute__((vector_size(16))); V *f(S *p) { return p; }
 pointer_to_a_vector_from_one_to_its_lanes|a pointer converts to one of an incompatible type only with a cast||typedef int V __attribute__((vector_size(16))); V *f(int *p) { return p; }
 # An argument that is neither a pointer nor a number, for a `void*` (#6492).
+complex_argument_for_void_pointer|a floating value and a pointer cannot be converted to each other||int g(void *p); int f(_Complex double z) { return g(z); }
+complex_argument_for_void_pointer_behind_others|*||int g(int, void *, void *p); int f(int i, void *q, _Complex float z) { return g(i, q, z); }
 struct_argument_for_void_pointer|*||struct S { int a; }; int g(void *p); int f(struct S s) { return g(s); }
 void_argument_for_void_pointer|*||void h(void); int g(void *p); int f(void) { return g(h()); }
 array_argument_for_void_pointer|ok||int g(void *p, const void *q); int f(void) { int a[2] = { 0 }; static char b[3][4]; return g(a, b) + g(b[1], "x"); }
@@ -1225,6 +1293,8 @@ late_prototype_right_8|ok||int h(); static int f(void) { return h(1, 2); } int h
 late_prototype_right_9|ok||int h(); static inline int f(int* p) { return h(p); } int h(double); int k(void) { return f(0); }
 late_prototype_1|too many arguments to function call||int g(int); int h(); static inline int f(void) { return g(1, 2); } int h(int); int k(void) { return f(); }
 late_prototype_2|too few arguments to function call||int g(int); int h(); static inline int f(void) { return g(); } int h(int); int k(void) { return f(); }
+late_prototype_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(int*); int h(); static inline int f(void) { return g(5); } int h(int); int k(void) { return f(); }
+late_prototype_4|a pointer converts to a number only with a cast||int g(int); int h(); static inline int f(int* p) { return g(p); } int h(int); int k(void) { return f(0); }
 late_prototype_5|too many arguments to function call||int g(int); int h(); static inline __attribute__((always_inline)) int f(void) { return g(1, 2); } int h(int); int k(void) { return f(); }
 late_prototype_6|too many arguments to function call||int h(); static inline int f(void) { return h(1, 2); } int h(int); static inline int f2(void) { return h(1, 2); } int k(void) { return f() + f2(); }
 late_prototype_right_10|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); static inline int f2(void) { return h(1); } int k(void) { return f() + f2(); }
@@ -1344,6 +1414,60 @@ member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void 
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
 
+# Calls are checked together, those of many functions at once (#6492): many of them, deep in one another or in one expression, with pragmas and expansions between them, and with wide literals.
+call_log_1|a structure, a union or a vector as the argument for a parameter that is none||struct S { int a; }; int g(int, int);\n#define G4(x) g(g(g(g(x, 1), 1), 1), 1)\n#define G64(x) G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(x))))))))))))))))\nint f(struct S s) { return G64(s); }
+call_log_right_1|ok||int g(int, int);\n#define G4(x) g(g(g(g(x, 1), 1), 1), 1)\n#define G64(x) G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(x))))))))))))))))\nint f(int s) { return G64(s); }
+call_log_2|a pointer converts to a number only with a cast||int g(int, int);\n#define G4(x) g(g(g(g(x, 1), 1), 1), 1)\n#define G64(x) G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(x))))))))))))))))\nint f(char* s) { return G4(G4(G4(G4(G4(G4(G4(g(1, s)))))))); }
+call_log_3|a pointer converts to one of an incompatible type only with a cast||int o(int*); int g(int, int);\n#define G4(x) g(g(g(g(x, 1), 1), 1), 1)\n#define G64(x) G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(x))))))))))))))))\nint f(char* s) { return G64(o(s)); }
+call_log_4|a pointer converts to one of an incompatible type only with a cast||void f(int*);\n#define F4(x) f(x); f(x); f(x); f(x);\n#define F64(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x)\n#define F256(x) F64(x) F64(x) F64(x) F64(x)\nvoid t(int* p, char* c) { f(c); F256(p) }
+call_log_5|a pointer converts to one of an incompatible type only with a cast||void f(int*);\n#define F4(x) f(x); f(x); f(x); f(x);\n#define F64(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x)\n#define F256(x) F64(x) F64(x) F64(x) F64(x)\nvoid t(int* p, char* c) { F256(p) f(c); }
+call_log_6|a pointer converts to one of an incompatible type only with a cast||void f(int*);\n#define F4(x) f(x); f(x); f(x); f(x);\n#define F64(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x)\n#define F256(x) F64(x) F64(x) F64(x) F64(x)\nvoid t(int* p, char* c) { F64(p) f(c); F256(p) }
+call_log_right_2|ok||void f(int*);\n#define F4(x) f(x); f(x); f(x); f(x);\n#define F64(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x) F4(x)\n#define F256(x) F64(x) F64(x) F64(x) F64(x)\nvoid t(int* p) { F256(p) }
+call_log_7|a pointer converts to a number only with a cast||int g(int, int);\n#define A4 g(1, 2) + g(1, 2) + g(1, 2) + g(1, 2)\n#define A64 A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4\n#define A320 A64 + A64 + A64 + A64 + A64\nint f(char* c) { return g(A320 + A320 + g(1, c), 1); }
+call_log_8|a pointer converts to a number only with a cast||int g(int, int);\n#define A4 g(1, 2) + g(1, 2) + g(1, 2) + g(1, 2)\n#define A64 A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4\n#define A320 A64 + A64 + A64 + A64 + A64\nint f(char* c) { return g(g(1, c) + A320 + A320, 1); }
+call_log_right_3|ok||int g(int, int);\n#define A4 g(1, 2) + g(1, 2) + g(1, 2) + g(1, 2)\n#define A64 A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4 + A4\n#define A320 A64 + A64 + A64 + A64 + A64\nint f(char* c) { return g(A320 + A320, 1); }
+call_log_9|a pointer converts to one of an incompatible type only with a cast||void f(int*); void t(char* c) { f(c); _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") }
+call_log_right_4|ok||void f(int*); void t(char* c) { _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") f(c); _Pragma("GCC diagnostic pop") }
+call_log_10|a pointer converts to one of an incompatible type only with a cast||void f(int*); void t(char* c) { _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") _Pragma("GCC diagnostic pop") f(c); }
+call_log_right_5|ok||void f(int*); void t(char* c) { _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") f(c); }
+call_log_right_6|ok||int o(int*); int g(int, int); int t(char* c) { return g(({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") o(c); _Pragma("GCC diagnostic pop") 1; }), 2); }
+call_log_11|a pointer converts to one of an incompatible type only with a cast||int o(int*); int g(int, int); int t(char* c) { return g(({ o(c); _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") _Pragma("GCC diagnostic pop") 1; }), 2); }
+call_log_right_7|ok||int o(int*); int v(const char*, ...); int g(int, int); static inline __attribute__((always_inline)) int ai(int* q, const char* s) { return o(q) + v(s, q) + g(1, 2); } int t(int* p) { return g(ai(p, "abc"), ai(p, "def")) + v("x", ai(p, "y")); }
+call_log_12|too few arguments to function call||int o(int*); int v(const char*, ...); int g(int, int); static inline __attribute__((always_inline)) int ai(int* q, const char* s) { return o(q) + v(s, q) + g(1); } int t(int* p) { return g(ai(p, "abc"), ai(p, "def")); }
+call_log_13|a pointer converts to one of an incompatible type only with a cast||int o(int*); int v(const char*, ...); int g(int, int); static inline __attribute__((always_inline)) int ai(int* q, const char* s) { return o(q) + v(s, q) + o(s); } int t(int* p) { return g(ai(p, "abc"), ai(p, "def")); }
+call_log_14|a pointer converts to one of an incompatible type only with a cast||int o(int*); int v(const char*, ...); int g(int, int); static inline __attribute__((always_inline)) int ai(int* q, const char* s) { return o(q) + v(s, q) + g(1, 2); } int t(int* p, char* c) { return g(ai(p, "abc"), ai(p, "def")) + o(c); }
+call_log_15|a pointer converts to one of an incompatible type only with a cast||void f(int*); void t(int* p) { f(p); } void u(char* c) { f(c); }
+call_log_16|a pointer converts to one of an incompatible type only with a cast||void f(int*); void t(char* c) { f(c); } void u(int* p) { f(p); }
+call_log_17|a pointer converts to one of an incompatible type only with a cast||int v(const char*); int f(void) { return v(L"abc"); }
+call_log_18|a pointer converts to one of an incompatible type only with a cast||int v(const char*, ...); int f(void) { return v(L"abc", 1); }
+call_log_19|a pointer converts to one of an incompatible type only with a cast||int v(const char*, double); int f(void) { return v(U"abc", 1); }
+call_log_20|a pointer converts to one of an incompatible type only with a cast||int v(int, const char*, int); int k(void); int f(void) { return v(k(), u"abc", k()); }
+call_log_21|a pointer converts to one of an incompatible type only with a cast||int v(const char*); int f(void) { return v("abc" L"x"); }
+call_log_right_8|ok||int v(const char*); int f(void) { return v(u8"abc"); }
+call_log_right_9|ok||int v(const int*); int f(void) { return v(L"abc"); }
+call_log_right_10|ok||int v(void*, ...); int f(void) { return v(L"abc", L"x"); }
+call_log_right_11|ok||int v(int, ...); int f(void) { return v(1, L"x", U"y"); }
+call_log_22|a pointer converts to one of an incompatible type only with a cast||int v(const int*); int f(void) { return v("abc"); }
+
+# The same across functions: the pragmas, the tokens and the literals are each function's own.
+call_log_units_1|a pointer converts to one of an incompatible type only with a cast||void f(int*); _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") void t(char* c) { f(c); } _Pragma("GCC diagnostic pop") void u(char* c) { f(c); }
+call_log_units_2|a pointer converts to one of an incompatible type only with a cast||void f(int*); void u(char* c) { f(c); } _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") void t(char* c) { f(c); } _Pragma("GCC diagnostic pop")
+call_log_units_right_1|ok||void f(int*); _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") void t(char* c) { f(c); } _Pragma("GCC diagnostic pop") void u(int* c) { f(c); }
+call_log_units_right_2|ok||void f(int*); void t(char* c) { _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") f(c); } void u(char* c) { f(c); }
+call_log_units_3|a pointer converts to one of an incompatible type only with a cast||void f(int*); void t(char* c) { _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") f(c); _Pragma("GCC diagnostic pop") } void u(char* c) { f(c); }
+call_log_units_4|a pointer converts to one of an incompatible type only with a cast||void f(int*); static inline void h(char* c) { f(c); } void t(char* c) { h(c); }
+call_log_units_right_3|ok||void f(int*); int v(unsigned char*); static inline int h(int* c) { f(c); return v("abc"); } int t(int* c) { return h(c) + v("def"); }
+call_log_units_5|a pointer converts to one of an incompatible type only with a cast||int v(const char*); static inline int h(void) { return v(L"abc"); } int t(void) { return h() + v("def"); }
+call_log_units_6|a pointer converts to one of an incompatible type only with a cast||int v(const char*); int h(void) { return v("abc"); } int t(void) { return v("def") + v(L"abc"); } int u(void) { return v("x"); }
+call_log_units_7|a pointer converts to one of an incompatible type only with a cast||int v(const int*); int h(void) { return v(L"abc"); } int t(void) { return v("def"); }
+call_log_units_8|a pointer converts to one of an incompatible type only with a cast||void f(int*);\n#define T4(n) void n##a(int* p) { f(p); } void n##b(int* p) { f(p); f(0); } void n##c(int* p) { f(p); } void n##d(int* p) { }\n#define T16(n) T4(n##0) T4(n##1) T4(n##2) T4(n##3)\n#define T64(n) T16(n##0) T16(n##1) T16(n##2) T16(n##3)\nvoid t(char* c) { f(c); } T64(x) T64(y)
+call_log_units_9|a pointer converts to one of an incompatible type only with a cast||void f(int*);\n#define T4(n) void n##a(int* p) { f(p); } void n##b(int* p) { f(p); f(0); } void n##c(int* p) { f(p); } void n##d(int* p) { }\n#define T16(n) T4(n##0) T4(n##1) T4(n##2) T4(n##3)\n#define T64(n) T16(n##0) T16(n##1) T16(n##2) T16(n##3)\nT64(x) void t(char* c) { f(c); } T64(y)
+call_log_units_10|a pointer converts to one of an incompatible type only with a cast||void f(int*);\n#define T4(n) void n##a(int* p) { f(p); } void n##b(int* p) { f(p); f(0); } void n##c(int* p) { f(p); } void n##d(int* p) { }\n#define T16(n) T4(n##0) T4(n##1) T4(n##2) T4(n##3)\n#define T64(n) T16(n##0) T16(n##1) T16(n##2) T16(n##3)\nT64(x) T64(y) void t(char* c) { f(c); }
+call_log_units_right_4|ok||void f(int*);\n#define T4(n) void n##a(int* p) { f(p); } void n##b(int* p) { f(p); f(0); } void n##c(int* p) { f(p); } void n##d(int* p) { }\n#define T16(n) T4(n##0) T4(n##1) T4(n##2) T4(n##3)\n#define T64(n) T16(n##0) T16(n##1) T16(n##2) T16(n##3)\nT64(x) T64(y) void t(int* c) { f(c); }
+call_log_units_11|a structure, a union or a vector as the argument for a parameter that is none||struct S { int a; }; int g(int, int); int h(struct S s) { int f(int, struct S); return f(1, s); } int t(struct S s) { return g(1, s); }
+call_log_units_right_5|ok||int g(); int h(void) { return g(1, 2); } int g(int); int t(void) { return g(1); }
+call_log_units_12|too many arguments to function call||int g(int); int h(void) { return g(1); } int t(void) { return g(1, 2); }
+
 # The initializers of a local struct or array (#6497), whose members buster-opt keeps in variables (#6315) or writes in runs of constants.
 aggregate_init_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { int* a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }; g(a); }
 aggregate_init_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { int* a[8] = { 0, 0, 0, 0, 0, 0, 0, 5 }; g(a); }
@@ -1386,13 +1510,38 @@ aggregate_init_22|a struct or union takes only a value of its own type||struct P
 # A parameter list that declares a tag and computes a size is read again for the body, whose calls of its own function have the tag of that reading (#6492, #6202).
 list_read_twice_right_1|ok||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p->n; }
 list_read_twice_right_2|ok||int g(int); int f(struct S { int n; } p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p.n; }
+list_read_twice_1|a pointer converts to one of an incompatible type only with a cast||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(q, m - 1, q) : p->n; }
 list_read_twice_right_3|ok||int g(int); struct S { int k; }; int f(struct S* o, struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(o, p, m - 1, q) : p->n; }
+list_read_twice_2|a pointer converts to one of an incompatible type only with a cast||int g(int); struct S { int k; }; int f(struct S* o, struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, p, m - 1, q) : p->n; }
+list_read_twice_3|a pointer converts to one of an incompatible type only with a cast||int g(int); struct S { int k; }; int f(struct S* o, struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(o, o, m - 1, q) : p->n; }
 list_read_twice_right_4|ok||int f(struct S { int n; } *p, int m) { return m ? f(p, m - 1) : p->n; }
 list_read_twice_right_5|ok||int g(int); int f(enum E { A } e, int m, char (*q)[g(2)]) { return m ? f(A, m - 1, q) : e; }
 list_read_twice_right_6|ok||int g(int); int f(const struct S { int n; } *const *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : (*p)->n; }
 list_read_twice_right_7|ok||int g(int); static inline int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p->n; } int h(void* p) { return f(p, 1, p); }
 list_read_twice_right_8|ok||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { int (*r)(struct S*, int, char (*)[g(2)]) = f; return m ? r(p, m - 1, q) : p->n; }
 list_read_twice_right_9|ok||int g(int); int f(union U { int n; } u, int m, char (*q)[g(2)]) { return m ? f((union U){ 1 }, m - 1, q) : u.n; }
+
+# A log that is settled while an outer call is still being read, by a pragma or an expansion in one of its arguments, keeps what it knows of that call's wide literals (#6492).
+call_log_settled_1|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v(L"abc", ({ _Pragma("GCC diagnostic push") h(1); _Pragma("GCC diagnostic pop") 2; })); }
+call_log_settled_2|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return w(({ _Pragma("GCC diagnostic push") h(1); _Pragma("GCC diagnostic pop") 2; }), L"abc", 1); }
+call_log_settled_3|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return u(U"abc", ({ _Pragma("GCC diagnostic push") h(1); _Pragma("GCC diagnostic pop") 2; })); }
+call_log_settled_4|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("a", v(L"abc", ({ _Pragma("GCC diagnostic push") h(1); _Pragma("GCC diagnostic pop") 2; }))); }
+call_log_settled_right_1|ok||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("abc", ({ _Pragma("GCC diagnostic push") h(1); _Pragma("GCC diagnostic pop") 2; })) + w(({ _Pragma("GCC diagnostic push") h(1); _Pragma("GCC diagnostic pop") 2; }), u8"abc", ({ _Pragma("GCC diagnostic push") h(1); _Pragma("GCC diagnostic pop") 2; })); }
+call_log_settled_5|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v(L"abc", ai(1)); }
+call_log_settled_6|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return w(ai(1), L"abc", 1); }
+call_log_settled_7|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return u(U"abc", ai(1)); }
+call_log_settled_8|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("a", v(L"abc", ai(1))); }
+call_log_settled_right_2|ok||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("abc", ai(1)) + w(ai(1), u8"abc", ai(1)); }
+call_log_settled_9|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v(L"abc", ai(ai(2))); }
+call_log_settled_10|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return w(ai(ai(2)), L"abc", 1); }
+call_log_settled_11|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return u(U"abc", ai(ai(2))); }
+call_log_settled_12|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("a", v(L"abc", ai(ai(2)))); }
+call_log_settled_right_3|ok||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("abc", ai(ai(2))) + w(ai(ai(2)), u8"abc", ai(ai(2))); }
+call_log_settled_13|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v(L"abc", ({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") h(1); _Pragma("GCC diagnostic pop") 2; })); }
+call_log_settled_14|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return w(({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") h(1); _Pragma("GCC diagnostic pop") 2; }), L"abc", 1); }
+call_log_settled_15|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return u(U"abc", ({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") h(1); _Pragma("GCC diagnostic pop") 2; })); }
+call_log_settled_16|a pointer converts to one of an incompatible type only with a cast||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("a", v(L"abc", ({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") h(1); _Pragma("GCC diagnostic pop") 2; }))); }
+call_log_settled_right_4|ok||int h(int); int v(const char*, int); int w(int, const char*, int); int u(const char*, ...); static inline __attribute__((always_inline)) int ai(int x) { return h(x) + 1; } int t(void) { return v("abc", ({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") h(1); _Pragma("GCC diagnostic pop") 2; })) + w(({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") h(1); _Pragma("GCC diagnostic pop") 2; }), u8"abc", ({ _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wincompatible-pointer-types\"") h(1); _Pragma("GCC diagnostic pop") 2; })); }
 
 cast_to_array|a cast to an array or function type||typedef int A[3]; int f(void *p) { return (A)p != 0; }
 cast_to_array_unevaluated|a cast to an array or function type||int f(int n) { return sizeof((int[2])n); }
@@ -1945,6 +2094,11 @@ zero_constant_right_29|ok||enum { E0, E1 }; struct S { int b : 3; }; static int*
 zero_constant_right_30|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = E0; int* g(void) { return p; }
 zero_constant_right_31|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = 0 && 1; int* g(void) { return p; }
 zero_constant_right_32|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = (char)(1 - 1); int* g(void) { return p; }
+zero_constant_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f(((i, 1 - 1))); }
+zero_constant_7|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((i && 0)); }
+zero_constant_11|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((((i, 0) ? 1 : 0))); }
+zero_constant_15|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f(((_Bool)(i, 0))); }
+zero_constant_19|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((s->b = 0)); }
 
 # `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
 types_compatible_1|__builtin_types_compatible_p takes two type names||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }

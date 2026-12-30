@@ -8820,7 +8820,7 @@ static WfVal wf_transparent_union_cold(WfEngine* eng, WfVal av, uint32_t pty)
     WfVal result = av;
     if (member == UINT32_MAX)
     {
-        wf_fail_cold(eng, "an argument's type is incompatible with its structure, union or vector parameter");
+        wf_fail_cold(eng, BUSTER_WF_ARG_TYPE_ERROR);
     }
     else if ((member & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
     {

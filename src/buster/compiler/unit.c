@@ -2617,7 +2617,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->expr_cast_top = 0u;
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
-    eng->call_leaf_top = 0u;
+    eng->call_log.count = 0u;
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;

@@ -6105,18 +6105,18 @@ static bool wf_b1_fp_imm_truth(const WfB1FnCtx* fc, WfB1Val v, bool* holds)
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
-static uint32_t wf_b1_convert_to_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
+static uint32_t wf_b1_convert_to_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
 {
     const bool may = wf_convert_differs(dst, v.wf_ty) || wf_b1_v_kind(v) == WF_B1_V_FN_SYM;
-    (void)(may && fc->refused == WF_B1_OK && wf_b1_convert_invalid_cold(fc, v, dst, false));
+    (void)(may && fc->refused == WF_B1_OK && wf_b1_convert_invalid_cold(fc, v, dst, argument));
     return wf_b1_materialize_as(fc, v, dst);
 }
 
-// V as a value of type DST, which an object gets without a cast: a conversion that C doesn't have fails the unit.
-static inline __attribute__((always_inline)) uint32_t wf_b1_convert_to(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
+// V as a value of type DST, which an object, or a parameter if ARGUMENT, gets without a cast: a conversion that C doesn't have fails the unit.
+static inline __attribute__((always_inline)) uint32_t wf_b1_convert_to(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
 {
     const uint8_t kind = wf_b1_v_kind(v);
-    return BUSTER_LIKELY(v.wf_ty == dst && kind != WF_B1_V_IMM_I && kind != WF_B1_V_FN_SYM) ? wf_b1_materialize_rval(fc, v) : wf_b1_convert_to_cold(fc, v, dst);
+    return BUSTER_LIKELY(v.wf_ty == dst && kind != WF_B1_V_IMM_I && kind != WF_B1_V_FN_SYM) ? wf_b1_materialize_rval(fc, v) : wf_b1_convert_to_cold(fc, v, dst, argument);
 }
 
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -8328,7 +8328,7 @@ static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t 
         const uint32_t member = wf_transparent_member_cold(eng, pty, aty, wf_b1_v_kind(av) == WF_B1_V_IMM_I && av.u == 0u);
         if (member == UINT32_MAX)
         {
-            wf_b1_invalid(eng, "an argument's type is incompatible with its structure, union or vector parameter");
+            wf_b1_invalid(eng, BUSTER_WF_ARG_TYPE_ERROR);
         }
         else if (wf_b1_wfty_is_agg_val(eng, member))
         {
@@ -8502,7 +8502,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
                                                         : wf_param_word_type(fc->eng, plain_words[i]);
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
-                    (void)(!is_direct && wf_b1_convert_arg_invalid(fc, av, pty)); // -O0 doesn't look at a direct call's either (#6492)
+                    (void)wf_b1_convert_arg_invalid(fc, av, pty);
                     if (BUSTER_UNLIKELY(!scalar && wf_ty_is_complex(fc->eng, pty) && wf_b1_is_void(aty)))
                     {
                         (void)wf_cast_invalid_cold(fc->eng, aty, wf_ty_scalar(2u, false));
