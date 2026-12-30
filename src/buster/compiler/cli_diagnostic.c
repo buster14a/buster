@@ -997,8 +997,9 @@ static bool wf_diag_quiet(const WfDiagSource* unit, const WfDiagError* errors, u
             const char* const end = quote != NULL ? strchr(quote + 1u, '\'') : NULL;
             quiet = end != NULL && wf_diag_removed(unit, (const uint8_t*)quote + 1u, (size_t)(end - quote - 1));
         }
-        // A missing binding cannot introduce a bad token pair.
-        if (!quiet && !missing && strncmp(message, "unexpected '", 12u) != 0)
+        // A missing binding cannot introduce a bad token pair, nor put a type's name where a value is due.
+        const bool tokens = strncmp(message, "unexpected '", 12u) == 0 || strncmp(message, "expected an expression after '", 30u) == 0;
+        if (!quiet && !missing && !tokens)
         {
             quiet = wf_diag_depends(unit, site);
         }
