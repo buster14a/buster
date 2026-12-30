@@ -74,69 +74,99 @@ function(buster_settings_sysroot)
     set(buster_sysroot_flags ${flags} PARENT_SCOPE)
 endfunction()
 
-# The translation units, in the order the executable links their objects: main.c's units (each main.c again with
-# another BUSTER_UNIT) and the benchmarks and measurements that are units of their own.
-set(BUSTER_SOURCES
+# The programs' files (docs/structure.md, "Build"): each includes all the code that its program is made of. buster-ld ships. The benchmarks are part of build/compiler,
+# in one file each with the modules that they measure in every configuration that has them.
+set(BUSTER_LINKER_PROGRAM src/buster/unity/buster-ld.c)
+set(BUSTER_BENCHMARK_PROGRAMS
+    src/buster/unity/benchmark-executable.c
+    src/buster/unity/benchmark-foreign.c
+    src/buster/unity/benchmark-link.c
+    src/buster/unity/benchmark-import.c
+    src/buster/unity/benchmark-lanes.c
+    src/buster/unity/benchmark-floors.c)
+
+# What build/compiler has besides buster-ld's modules and the benchmarks: its entry file and its tools, and the tests, the longest first by their compile times.
+# src/buster/tools/ci/build_regression.c checks that each file of tests is in one program.
+set(BUSTER_COMPILER_SOURCES
     src/buster/app/main.c
-    src/buster/app/main_unit_link.c
-    src/buster/app/main_unit_executable.c
-    src/buster/app/main_unit_dynamic.c
-    src/buster/tools/dev/lane_benchmark.c
-    src/buster/tools/dev/write_benchmark.c
-    src/buster/tools/dev/import_benchmark.c
-    src/buster/tools/dev/link_benchmark.c
-    src/buster/tools/dev/resolve_benchmark.c
-    src/buster/tools/dev/floors_benchmark.c)
+    src/buster/tools/dev/profile.c
+    src/buster/tools/dev/parallel.c
+    src/buster/tools/dev/call_graph.c
+    src/buster/tools/dev/floors_input.c)
+set(BUSTER_COMPILER_TESTS
+    src/tests/linker/driver.c
+    src/tests/linker/write.c
+    src/tests/linker/debug.c
+    src/tests/linker/driver_dedup.c
+    src/tests/linker/import.c
+    src/tests/linker/resolve.c
+    src/tests/linker/link_program.c
+    src/tests/tools/dev/parallel.c
+    src/tests/linker/corpus_compare.c
+    src/tests/linker/dynamic.c
+    src/tests/linker/corpus_contents.c
+    src/tests/linker/corpus.c
+    src/tests/linker/link.c
+    src/tests/linker/bounds.c
+    src/tests/linker/write_symbols.c
+    src/tests/linker/convert.c
+    src/tests/linker/unwind_runtime.c
+    src/tests/linker/order.c
+    src/tests/linker/gc_link.c
+    src/tests/linker/copy.c
+    src/tests/linker/unwind.c
+    src/tests/linker/literals.c
+    src/tests/linker/driver_symbols.c
+    src/tests/linker/stack.c
+    src/tests/linker/relink_frames.c
+    src/tests/linker/gc.c
+    src/tests/linker/zstd.c
+    src/tests/linker/corpus_debug.c
+    src/tests/linker/driver_versions.c
+    src/tests/linker/versions.c
+    src/tests/linker/section_flags.c
+    src/tests/linker/driver_pipeline.c
+    src/tests/linker/corpus_reach.c
+    src/tests/linker/section_order.c
+    src/tests/linker/place.c
+    src/tests/linker/icf.c
+    src/tests/linker/driver_words.c
+    src/tests/linker/corpus_names.c
+    src/tests/linker/link_order.c
+    src/tests/arena.c
+    src/tests/lane.c
+    src/tests/tools/dev/profile.c
+    src/tests/process.c
+    src/tests/exit_helper.c
+    src/tests/linker/inflate.c
+    src/tests/app/main.c
+    src/tests/linker/dynamic_image.c
+    src/tests/tools/dev/floors_input.c
+    src/tests/test.c
+    src/tests/tools/dev/call_graph.c)
 
-# The order a clean build starts the compiles in, each source's file name once, the longest first by their times on
-# the 9700X (#270): one compile per core at a time (build.sh's --jobs), so a long one that started late would make the
-# link wait for it. CMakeLists.txt defines the units' targets in this order, which is the order Ninja starts them in when
-# its log has no times for them yet; with times (Ninja 1.12 and later), it starts the longest path first itself. A new
-# source goes where its time puts it.
-set(BUSTER_COMPILE_ORDER
-    main_unit_executable.c main_unit_dynamic.c main_unit_link.c main.c
-    link_benchmark.c write_benchmark.c resolve_benchmark.c
-    import_benchmark.c lane_benchmark.c floors_benchmark.c)
+# The modules whose compiles a clean build has to start first, the longest first by their times: one that started late would make the link wait for it (#270). With
+# times in its log Ninja starts the longest path first itself (1.12 and later).
+set(BUSTER_LONGEST_SOURCES
+    src/buster/linker/write_impl.c
+    src/buster/linker/resolve.c
+    src/buster/linker/convert.c
+    src/buster/linker/daemon.c
+    src/buster/linker/import.c
+    src/buster/linker/relink.c
+    src/buster/linker/driver.c)
 
-# The sources' indices in BUSTER_SOURCES, in BUSTER_COMPILE_ORDER's order, into `output`. Fails, naming it, for two
-# sources of one file name, which the order couldn't tell apart, for a file that the order names twice or that isn't a
-# source, and for a source that it doesn't name. Fails too for a unit to leave out that isn't a source: it would be built.
-function(buster_compile_order output)
-    set(names "")
-    foreach(source IN LISTS BUSTER_SOURCES)
-        get_filename_component(name "${source}" NAME)
-        if(name IN_LIST names)
-            buster_settings_fail("two sources are named ${name}, which the compile order names by file name")
-        endif()
-        list(APPEND names "${name}")
-    endforeach()
-    set(indices "")
-    set(remaining ${names})
-    foreach(name IN LISTS BUSTER_COMPILE_ORDER)
-        list(FIND remaining "${name}" found)
-        if(found EQUAL -1)
-            buster_settings_fail("the compile order names ${name}, which isn't a source or is named twice")
-        endif()
-        list(FIND names "${name}" index)
-        list(APPEND indices ${index})
-        list(REMOVE_AT remaining ${found})
-    endforeach()
-    if(remaining)
-        string(REPLACE ";" " " remaining "${remaining}")
-        buster_settings_fail("the compile order doesn't name ${remaining}")
-    endif()
-    foreach(name IN LISTS BUSTER_DEVELOP_ON_DEMAND BUSTER_SANITIZER_ON_DEMAND)
-        if(NOT name IN_LIST names)
-            buster_settings_fail("the units to leave out name ${name}, which isn't a source")
-        endif()
-    endforeach()
-    set(${output} ${indices} PARENT_SCOPE)
+# Each file that an object of build/compiler or buster-ld is made of, once, into `output`: the programs that are one file, and those that a modules build compiles.
+function(buster_settings_sources output)
+    file(STRINGS "${BUSTER_SOURCE_DIR}/${BUSTER_LINKER_PROGRAM}" linker REGEX "^#include <[^>]*\\.c>$")
+    list(TRANSFORM linker REPLACE "^#include <(.*)>$" "src/\\1")
+    set(${output} ${BUSTER_COMPILER_SOURCES} ${linker} ${BUSTER_COMPILER_TESTS} ${BUSTER_LINKER_PROGRAM} ${BUSTER_BENCHMARK_PROGRAMS} PARENT_SCOPE)
 endfunction()
 
 # The settings, normalized, into buster_<setting> in the caller's scope, and the name of the build tree that keeps
 # them apart from the others (buster_variant): the host ISA, the baseline runtime, the sanitizer and its optimization,
-# fuzzing and debug information, each of which changes every unit's flags, and Release in parts, which changes
-# the main.c units'. Runs nothing. Fails for a value no build takes, with the message the settings' checks have always
+# fuzzing and debug information, each of which changes every file's flags, the programs' form where it isn't the
+# configuration's own, and Release in parts. Runs nothing. Fails for a value no build takes, with the message the settings' checks have always
 # given.
 function(buster_settings_normalize)
     buster_settings_sysroot()
@@ -233,15 +263,25 @@ function(buster_settings_normalize)
         buster_settings_fail("BUSTER_BUILD_DEFINES can't hold a semicolon or \$<")
     endif()
 
-    # Parallel native generation and the units in parts (BusterCodegen.cmake): auto, the default, takes them where the
-    # build's flags allow it and the tools are there (CMakeLists.txt checks them); 1 requires them; 0 never. Release
-    # generates its two longest units' native code in parts after the ordinary O3 IR pipeline (a sanitizer build's too:
-    # its module is instrumented by that pipeline, so the parts generate the single compile's code, #2639), and Develop
-    # splits its main.c units before the optimizer. Fuzzing and BUSTER_BUILD_DEFINES
-    # keep the single compile.
+    # The form of the programs that ship: one file in Release, and an object for each file in Develop, in Debug and with a
+    # sanitizer (auto), or one of the two in every configuration. A tree of its own, so that switching it rebuilds neither.
+    set(unity "${BUSTER_UNITY}")
+    if(unity STREQUAL "")
+        set(unity auto)
+    endif()
+    if(NOT unity MATCHES "^(auto|on|off)$")
+        buster_settings_fail("BUSTER_UNITY must be auto, on or off")
+    endif()
+
+    # The splitters of a program that is one file (BusterCodegen.cmake): 0, the default, never; 1 requires them; auto takes
+    # them where the build's flags allow it and the tools are there (CMakeLists.txt checks them). Release generates the
+    # program's native code in parts after the ordinary O3 IR pipeline (a sanitizer build's too: its module is
+    # instrumented by that pipeline, so the parts generate the single compile's code, #2639), and Develop splits it before
+    # the optimizer. Fuzzing and BUSTER_BUILD_DEFINES keep the single compile. A program made of modules has no use for
+    # them. Mod 9 of docs/structure.md times them, and decides whether they stay.
     set(parallel_codegen "${BUSTER_PARALLEL_CODEGEN}")
     if(parallel_codegen STREQUAL "")
-        set(parallel_codegen auto)
+        set(parallel_codegen 0)
     endif()
     if(NOT parallel_codegen MATCHES "^(0|1|auto)$")
         buster_settings_fail("BUSTER_PARALLEL_CODEGEN must be auto, 0 or 1")
@@ -261,10 +301,10 @@ function(buster_settings_normalize)
         endif()
     endif()
 
-    # Release in parts (#2559, docs/commands/build.md, "Release in parts"): 1 builds Release's main.c units in parts
-    # before the optimizer, as Develop's, for a short edit loop; 0, the default, keeps Release's units whole through
-    # the optimizer, as the 9700X's gate measured the parts outside its floor. A tree of its own (-parts), so that
-    # switching it rebuilds neither. It needs the units in parts, which a sanitizer build's Release doesn't take.
+    # Release in parts (#2559, docs/commands/build.md, "Release in parts"): 1 builds Release's one-file programs in parts
+    # before the optimizer, as Develop's; 0, the default, keeps them whole through the optimizer, as the 9700X's gate
+    # measured the parts outside its floor. A tree of its own (-parts), so that switching it rebuilds neither. It needs
+    # the splitters, which a sanitizer build's Release doesn't take.
     set(release_parts "${BUSTER_RELEASE_PARTS}")
     if(release_parts STREQUAL "")
         set(release_parts 0)
@@ -273,10 +313,10 @@ function(buster_settings_normalize)
         buster_settings_fail("BUSTER_RELEASE_PARTS must be 0 or 1")
     endif()
     if(release_parts AND (parallel_codegen STREQUAL "0" OR NOT sanitizer STREQUAL "none"))
-        buster_settings_fail("BUSTER_RELEASE_PARTS=1 requires the units in parts: BUSTER_PARALLEL_CODEGEN not 0, and no sanitizer, fuzzing or BUSTER_BUILD_DEFINES")
+        buster_settings_fail("BUSTER_RELEASE_PARTS=1 requires BUSTER_PARALLEL_CODEGEN not 0, and no sanitizer, fuzzing or BUSTER_BUILD_DEFINES")
     endif()
 
-    # BUSTER_OMIT_BENCHMARKS=1 (#4617): an uninstrumented tree that leaves BUSTER_SANITIZER_ON_DEMAND's benchmark units
+    # BUSTER_OMIT_BENCHMARKS=1 (#4617): an uninstrumented tree that leaves BUSTER_BENCHMARK_PROGRAMS
     # out of every configuration's executable, as a sanitizer tree does, for builds whose runs call none of their
     # commands (the hosted rows'). A tree of its own (-nobench), so that switching it rebuilds neither. A sanitizer tree
     # leaves them out already, and is the same tree either way.
@@ -302,6 +342,11 @@ function(buster_settings_normalize)
     if(debug_info STREQUAL "0" AND sanitizer STREQUAL "none")
         string(APPEND variant "-g0")
     endif()
+    if(unity STREQUAL "on")
+        string(APPEND variant "-unity")
+    elseif(unity STREQUAL "off")
+        string(APPEND variant "-modules")
+    endif()
     if(release_parts)
         string(APPEND variant "-parts")
     endif()
@@ -326,6 +371,7 @@ function(buster_settings_normalize)
     set(buster_sysroot_flags ${buster_sysroot_flags} PARENT_SCOPE)
     set(buster_debug_info ${debug_info} PARENT_SCOPE)
     set(buster_defines ${defines} PARENT_SCOPE)
+    set(buster_unity ${unity} PARENT_SCOPE)
     set(buster_omit_benchmarks ${omit_benchmarks} PARENT_SCOPE)
     set(buster_parallel_codegen ${parallel_codegen} PARENT_SCOPE)
     set(buster_parallel_codegen_required ${parallel_codegen_required} PARENT_SCOPE)
@@ -341,7 +387,6 @@ endfunction()
 #   buster_sanitizer_flags  what a sanitizer build adds to every unit and to the link
 #   buster_link_mode        -no-pie (with -static from buster_settings_linker), or -pie for TSan and MSan
 #   buster_fuzz_libraries   what a fuzzing build links after the objects
-#   buster_fuzz_entry_flags what a fuzzing build's main.c adds to the flags: its entry's definition (BUSTER_FUZZ_ENTRY)
 # buster_settings_normalize must have run.
 function(buster_settings_tools clang)
     # The stack-protector policy is pinned (#916): a distribution's Clang may default to -fstack-protector-strong
@@ -364,7 +409,7 @@ function(buster_settings_tools clang)
     else()
         set(ssp BUSTER_PREDEFINES_SSP_OFF)
     endif()
-    set(flags ${buster_sysroot_flags} ${buster_host_flags} -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Werror -fno-stack-protector
+    set(flags ${buster_sysroot_flags} ${buster_host_flags} -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -Wall -Werror -Wmissing-prototypes -fno-stack-protector
         -DBUSTER_HOST_SSP_DEFAULT=${ssp})
 
     # The target-query defaults follow the Clang driver used to build this compiler. Keep the triple as a single
@@ -391,10 +436,6 @@ function(buster_settings_tools clang)
             endif()
         endforeach()
     endif()
-
-    # Every unit is linked into the executable, with main.c's units, whose homes define what a unit of its own then
-    # calls rather than compiles a copy of.
-    list(APPEND flags -DBUSTER_EXECUTABLE_UNIT)
 
     # isa.h stops a build whose target lacks its feature set (#2924): Zen 5 or x86-64-v3 with AES-NI (#6270).
     execute_process(COMMAND "${clang}" ${flags} -E -include src/buster/isa.h -x c /dev/null
@@ -443,12 +484,9 @@ function(buster_settings_tools clang)
         set(debug -gline-tables-only)
     endif()
 
-    # Fuzzing is opt-in. Its entry source defines buster_fuzz_test_input and is included where the compiler's normal
-    # entry point has access to its modules: main.c's driver unit, whose definition of it (buster_fuzz_entry_flags)
-    # CMakeLists.txt adds to that unit alone, so that every other unit's flags are the same for every entry and
-    # switching the entry in a tree recompiles main.c and relinks (#4616).
+    # Fuzzing is opt-in. Its entry's file defines buster_fuzz_test_input (src/tests/fuzz.h) and is an object of its own, so
+    # that switching the entry in a tree compiles that file and relinks (#4616).
     set(fuzz_libraries "")
-    set(fuzz_entry_flags "")
     if(buster_fuzz)
         # Clang's per-target runtime directory holds it (the official releases' only layout); older layouts name the
         # architecture in the file.
@@ -462,7 +500,6 @@ function(buster_settings_tools clang)
             buster_settings_fail("Clang libFuzzer no-main runtime is missing")
         endif()
         list(APPEND flags -fsanitize=fuzzer-no-link -DBUSTER_FUZZ_AVAILABLE=1)
-        set(fuzz_entry_flags "-DBUSTER_FUZZ_ENTRY=\"${buster_fuzz_entry}\"")
         set(fuzz_libraries "${runtime}" -lstdc++ -pthread)
     endif()
 
@@ -482,8 +519,11 @@ function(buster_settings_tools clang)
     set(buster_sanitizer_flags ${sanitizer_flags} PARENT_SCOPE)
     set(buster_link_mode ${link_mode} PARENT_SCOPE)
     set(buster_fuzz_libraries ${fuzz_libraries} PARENT_SCOPE)
-    set(buster_fuzz_entry_flags ${fuzz_entry_flags} PARENT_SCOPE)
 endfunction()
+
+# What a file of build/compiler and buster-ld that isn't a whole program has besides the flags. The benchmarks are whole programs' files without it, since they never
+# had it and it gives them other functions of the C library.
+set(BUSTER_FILE_FLAGS -D_GNU_SOURCE)
 
 # The Debug configuration's debug information and optimization, in place of the Release configuration's. Debug keeps
 # every other flag, so it has the same language and aliasing contracts (-fwrapv, -funsigned-char,
@@ -493,10 +533,11 @@ set(BUSTER_DEBUG_CONFIGURATION_DEBUG -g)
 set(BUSTER_DEBUG_CONFIGURATION_OPTIMIZATION -O0)
 
 # The Develop configuration's debug information, in place of the Release configuration's: DWARF 4 line tables, whatever
-# BUSTER_DEBUG_INFO says. Its optimization is Release's. Line tables name each function's file, by which presplit.c
-# places a unit's functions in parts and finds the tests' (BusterCodegen.cmake); DWARF 5 would record every file's MD5,
-# so that an edit changed every part that mentions its file (docs/stage1-build-design.md).
+# BUSTER_DEBUG_INFO says. DWARF 5 would record every file's MD5, so that an edit of a header changed the text of each file
+# that includes it, and the build optimized them all (BusterModules.cmake; docs/stage1-build-design.md for the parts).
 set(BUSTER_DEVELOP_CONFIGURATION_DEBUG -gdwarf-4 -gline-tables-only)
+# Its optimization: half the compile time of -O3's, and the tests take no longer (docs/commands/build.md, "Develop").
+set(BUSTER_DEVELOP_CONFIGURATION_OPTIMIZATION -O1)
 
 # The code generator's option for a compile whose debug information is line tables alone: Develop's, and a sanitizer
 # build's Release (#2739). Such a compile has no variable locations, yet LLVM's instruction-referencing LiveDebugValues
@@ -506,20 +547,6 @@ set(BUSTER_DEVELOP_CONFIGURATION_DEBUG -gdwarf-4 -gline-tables-only)
 # variables, which the two passes locate differently, so a -g compile keeps LLVM's default. A build option rather than
 # one of the code's flags, as -fmacro-prefix-map is: print-compile-flags leaves it out.
 set(BUSTER_LINE_TABLES_CODEGEN -mllvm -experimental-debug-variable-locations=false)
-
-# The units of their own that the Develop configuration leaves out of its executable (#2559's step 2), built on demand
-# by Release and Debug: the benchmark units whose only entry is a benchmark command's run_* function and that no test
-# runs, which the stand-ins of build_step absent replace in Develop. test-executable runs benchmark-executable
-# --only references (tools/dev/write_benchmark.c) and takes its stand-in, as it takes a scalar build's refusal (#4481).
-# Develop builds floors_benchmark.c, which also holds test-floors-input's tests.
-set(BUSTER_DEVELOP_ON_DEMAND
-    lane_benchmark.c write_benchmark.c import_benchmark.c link_benchmark.c resolve_benchmark.c)
-
-# The units a sanitizer tree leaves out of every configuration's executable (#2639), and a BUSTER_OMIT_BENCHMARKS=1
-# tree too (#4617): Develop's on-demand units. The correctness inventory runs none of their commands, and on the hosted
-# runners they were 29% of a vector or native sanitizer build's unit time (387.4 of 1,324.0 s with 4 jobs), which the
-# vector rows' builders and the fuzz jobs wait for.
-set(BUSTER_SANITIZER_ON_DEMAND ${BUSTER_DEVELOP_ON_DEMAND})
 
 # The linker for the executable's link alone (compilation and IR capture keep their flags), from BUSTER_LINKER, into
 # buster_linker_flags (--ld-path=PATH, or none for clang's default) and buster_linker (its description).
@@ -604,7 +631,7 @@ function(buster_settings_linker)
         list(APPEND flags -Wl,-O0)
     endif()
     set(buster_linker_flags ${flags} PARENT_SCOPE)
-    # Whether the linker is lld, which the start's code order needs, or buster's own below (cmake/BusterStartOrder.cmake).
+    # Whether the linker is lld, which buster-ld's order of the start needs, or buster's own below (CMakeLists.txt).
     set(buster_lld ${lld} PARENT_SCOPE)
     # Whether the linker is buster's own (buster-ld), which needs its word that buster_ld_entry reaches glibc's startup
     # (CMakeLists.txt, #5848).
