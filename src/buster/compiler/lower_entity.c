@@ -943,11 +943,34 @@ static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id)
     return wf_undo_from(eng, id, eng->undo_base);
 }
 
+// How many `{` in a row, of which the last is at token u, begin the list of an initializer or a compound literal, or 0 if they begin blocks.
+// The tokens behind the last one have the depth DEPTH. In front of `) {` is a type then, and not what a statement needs, an attribute or the
+// parameters of the function that the tile's outermost braces are the body of.
+BUSTER_WF_PRESERVE_RARE
+static uint32_t wf_list_braces_cold(const uint8_t* kinds, uint32_t u, uint32_t depth)
+{
+    uint32_t first = u;
+    while (first != 0u && kinds[first - 1u] == WF_TOK_LBRACE)
+    {
+        first -= 1u;
+    }
+    const uint32_t count = u - first + 1u;
+    const uint8_t before = first != 0u ? kinds[first - 1u] : (uint8_t)WF_TOK_EOF;
+    bool is_list = before == WF_TOK_ASSIGN || before == WF_TOK_COMMA;
+    if (before == WF_TOK_RPAREN && depth > count)
+    {
+        const uint32_t open = wf_group_start(kinds, first - 1u);
+        const uint8_t head = open != 0u ? kinds[open - 1u] : (uint8_t)WF_TOK_EOF;
+        is_list = !wf_tok_controls(head) && !wf_is_attr_tok(head);
+    }
+    return is_list ? count : 0u;
+}
+
 // The innermost scope that token at stands in within its block (C17 6.2.1p4): the depth of the block's braces, and in the low half 0 for the
 // block itself, or the keyword of an `if`, `else`, `while`, `switch`, `do` or `for` around it. Such a statement is a block, and so is what it
-// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum or a struct are no scope. The body's `{`
-// stands for its function's parameters.
-BUSTER_WF_PRESERVE_COLD
+// controls without braces (6.8.4p3, 6.8.5p5), which the lowest bit says. The braces of an enum, a struct or an initializer are no scope. The
+// body's `{` stands for its function's parameters.
+BUSTER_WF_PRESERVE_RARE
 static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
 {
     const uint8_t* const kinds = tile->kind;
@@ -959,20 +982,23 @@ static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
         u -= 1u;
         const uint8_t kind = kinds[u];
         const uint8_t before = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
+        const uint8_t behind = kinds[u + 1u];
         if (kind == WF_TOK_RPAREN || kind == WF_TOK_RBRACKET || kind == WF_TOK_RBRACE)
         {
             u = wf_group_start(kinds, u);
             // What a compound statement ends, and not an initializer or a type.
             const uint32_t head = u != 0u && kinds[u - 1u] == WF_TOK_RPAREN ? wf_group_start(kinds, u - 1u) : 0u;
             const uint8_t front = u != 0u ? kinds[u - 1u] : (uint8_t)WF_TOK_EOF;
-            done = kind == WF_TOK_RBRACE && (front == WF_TOK_SEMI || front == WF_TOK_LBRACE || front == WF_TOK_RBRACE || front == WF_TOK_COLON ||
+            done = kind == WF_TOK_RBRACE && behind != WF_TOK_COMMA && (front == WF_TOK_SEMI || front == WF_TOK_LBRACE || front == WF_TOK_RBRACE || front == WF_TOK_COLON ||
                                              wf_tok_controls(front) || (head != 0u && wf_tok_controls(kinds[head - 1u])));
         }
         else if (kind == WF_TOK_LBRACE)
         {
             const bool is_type = wf_tok_is_tag_kw(before) || (before == WF_TOK_IDENT && u > 1u && wf_tok_is_tag_kw(kinds[u - 2u]));
-            depth -= is_type ? 1u : 0u;
-            done = !is_type;
+            const uint32_t lists = is_type ? 0u : wf_list_braces_cold(kinds, u, depth);
+            depth -= is_type ? 1u : lists;
+            u -= lists != 0u ? lists - 1u : 0u;
+            done = !is_type && lists == 0u;
         }
         else if (kind == WF_TOK_LPAREN && wf_tok_controls(before))
         {
@@ -994,6 +1020,201 @@ static uint64_t wf_scope_of_token_cold(const WfTile* tile, uint32_t at)
     return (uint64_t)depth << 32 | statement;
 }
 
+// The token behind the scope that wf_scope_of_token_cold gives token at, a statement that keyword begins, or what that controls without braces.
+// Token at is being read, and a reader can mark the end of an expression in the kinds, so the header's end is found by the depths, and that of
+// the statement around it by the mask.
+BUSTER_WF_PRESERVE_RARE
+static uint32_t wf_statement_end_cold(const WfTile* tile, uint32_t keyword, bool controlled, uint32_t at)
+{
+    const uint8_t* const kinds = tile->kind;
+    const uint32_t end = tile->count;
+    uint32_t p;
+    if (controlled)
+    {
+        p = wf_next_bit(tile->semi_mask, at, end);
+        while (p < end && (tile->brace_depth[p] != tile->brace_depth[keyword] || tile->paren_depth[p] != tile->paren_depth[keyword]))
+        {
+            p = wf_next_bit(tile->semi_mask, p + 1u, end);
+        }
+    }
+    else
+    {
+        // A few tokens: the rest of the header, whose `)` has the depth outside.
+        p = at;
+        while (p < end && tile->paren_depth[p] >= tile->paren_depth[keyword + 1u])
+        {
+            p += 1u;
+        }
+    }
+    p += 1u;
+    // Each `if`, `else` or `do` whose first statement is being read, the innermost last.
+    uint8_t open[BUSTER_WF_MAX_CONTROL];
+    uint32_t depth = !controlled && kinds[keyword] == WF_TOK_KW_IF ? 1u : 0u;
+    open[0] = WF_TOK_KW_IF;
+    bool done = controlled;
+    while (!done && p < end)
+    {
+        const uint8_t kind = kinds[p];
+        bool ended = false;
+        if ((kind == WF_TOK_KW_IF || kind == WF_TOK_KW_DO) && depth < BUSTER_WF_MAX_CONTROL)
+        {
+            open[depth] = kind;
+            depth += 1u;
+            p = kind == WF_TOK_KW_IF ? wf_group_end(kinds, p + 1u, end) : p + 1u;
+        }
+        else if (kind == WF_TOK_KW_WHILE || kind == WF_TOK_KW_FOR || kind == WF_TOK_KW_SWITCH)
+        {
+            p = wf_group_end(kinds, p + 1u, end); // ends with what it controls
+        }
+        else if (kind == WF_TOK_KW_CASE || kind == WF_TOK_KW_DEFAULT || (kind == WF_TOK_IDENT && p + 1u < end && kinds[p + 1u] == WF_TOK_COLON))
+        {
+            uint32_t choices = 0u;
+            bool label = true;
+            for (p += 1u; label && p < end;)
+            {
+                const uint8_t k = kinds[p];
+                label = k != WF_TOK_COLON || choices != 0u;
+                choices += k == WF_TOK_QUESTION ? 1u : 0u;
+                choices -= k == WF_TOK_COLON && choices != 0u ? 1u : 0u;
+                p = k == WF_TOK_LPAREN ? wf_group_end(kinds, p, end) : p + 1u;
+            }
+        }
+        else
+        {
+            const bool block = kind == WF_TOK_LBRACE;
+            const uint32_t semi = block ? p : wf_find_outside(kinds, p, end, WF_TOK_SEMI);
+            p = block ? wf_group_end(kinds, p, end) : semi + 1u;
+            ended = true;
+        }
+        while (ended)
+        {
+            const uint8_t first = depth != 0u ? open[depth - 1u] : 0u;
+            if (depth == 0u)
+            {
+                done = true;
+                ended = false;
+            }
+            else if (first == WF_TOK_KW_IF && p < end && kinds[p] == WF_TOK_KW_ELSE)
+            {
+                open[depth - 1u] = WF_TOK_KW_ELSE;
+                p += 1u;
+                ended = false;
+            }
+            else
+            {
+                p = first == WF_TOK_KW_DO ? wf_group_end(kinds, p + 1u, end) + 1u : p;
+                depth -= 1u;
+            }
+        }
+    }
+    return p < end ? p : end;
+}
+
+// The scope of the tag at token p, as the log has it, from SCOPE, its wf_tag_scope_at, which counts every brace: only those of blocks count.
+// The low half of *BLOCK, its wf_scope_of_token_cold, is 0 in a parameter list.
+BUSTER_WF_PRESERVE_RARE
+static uint32_t wf_tag_block_scope_cold(const WfEngine* eng, uint32_t p, uint32_t scope, uint64_t* block)
+{
+    uint32_t result = scope;
+    *block = 0u;
+    if ((scope & BUSTER_WF_TAG_SCOPE_LIST) == 0u)
+    {
+        const uint64_t at = wf_scope_of_token_cold(eng->tile, p);
+        const uint32_t braces = (uint32_t)(at >> 32);
+        const bool in_list = eng->list_scope != 0u && (uint32_t)eng->list_scope >> 8 == braces;
+        result = in_list ? eng->list_scope : (braces << 8 | (scope & 0xffu));
+        *block = in_list ? 0u : at;
+    }
+    return result;
+}
+
+// A tag or an enumerator is declared at token p, whose wf_tag_scope_at is SCOPE. Notes the statement that ends its scope, unless that is a
+// block, a list or a `for`, whose frame has marks of its own. Returns the scope as the log has it.
+BUSTER_WF_PRESERVE_RARE
+static uint32_t wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope)
+{
+    const WfTile* const tile = eng->tile;
+    uint64_t block;
+    const uint32_t entered = wf_tag_block_scope_cold(eng, p, scope, &block);
+    const uint32_t statement = (uint32_t)block;
+    const uint32_t keyword = statement / 2u - 1u;
+    if (statement != 0u && (tile->kind[keyword] != WF_TOK_KW_FOR || (statement & 1u) != 0u))
+    {
+        wf_end_statements_cold(eng, p);
+        const bool known = eng->statement_count > eng->statement_base && eng->statements[eng->statement_count - 1u].statement == statement;
+        if (!known && eng->statement_count < BUSTER_WF_MAX_STATEMENT_NAMES)
+        {
+            eng->statements[eng->statement_count] = (WfStatementNames){
+                .statement = statement,
+                .end = wf_statement_end_cold(tile, keyword, (statement & 1u) != 0u, p),
+                .undo_mark = eng->undo_count,
+                .tag_mark = eng->tag_undo_count,
+            };
+            eng->statement_count += 1u;
+        }
+        else if (!known)
+        {
+            wf_fail_cold(eng, "too many statements inside one another that declare tags or enumerators");
+        }
+        if (eng->tag_undo_count <= eng->statements[eng->statement_count - 1u].tag_mark)
+        {
+            wf_tag_bind_local(eng, 0u, 0u, (uint32_t)(block >> 32) << 8, 0u); // of no name
+        }
+    }
+    return entered;
+}
+
+// Ends the scopes of the statements that end in front of token p, or at it.
+BUSTER_WF_PRESERVE_RARE
+static void wf_end_statements_cold(WfEngine* eng, uint32_t p)
+{
+    while (eng->statement_count > eng->statement_base && eng->statements[eng->statement_count - 1u].end <= p)
+    {
+        eng->statement_count -= 1u;
+        const WfStatementNames* const top = &eng->statements[eng->statement_count];
+        wf_bind_pop_to(eng, top->undo_mark);
+        wf_tag_pop_to(eng, top->tag_mark);
+    }
+}
+
+// The `for` at the current token begins inside of statements that declare names (wf_hold_statements).
+BUSTER_WF_PRESERVE_RARE
+static void wf_hold_statements_cold(WfEngine* eng)
+{
+    if (eng->statement_count == eng->statement_base)
+    {
+        // The tags are a block's.
+    }
+    else if (eng->statement_count < BUSTER_WF_MAX_STATEMENT_NAMES)
+    {
+        eng->statements[eng->statement_count] = (WfStatementNames){
+            .end = UINT32_MAX,
+            .undo_mark = eng->undo_count,
+            .tag_mark = eng->tag_undo_count,
+        };
+        eng->statement_count += 1u;
+    }
+    else
+    {
+        wf_fail_cold(eng, "too many statements inside one another that declare tags or enumerators");
+    }
+}
+
+// Ends the names of a `for` that ends at p, whose step has been lowered: the tags from tag_mark on, and what ends there with it.
+BUSTER_WF_PRESERVE_RARE
+static void wf_end_for_names_cold(WfEngine* eng, uint32_t tag_mark, uint32_t p)
+{
+    if (tag_mark < eng->tag_undo_count)
+    {
+        wf_tag_pop_to(eng, tag_mark);
+    }
+    if (eng->statement_count > eng->statement_base && eng->statements[eng->statement_count - 1u].end == UINT32_MAX)
+    {
+        eng->statement_count -= 1u;
+    }
+    wf_end_statements_cold(eng, p);
+}
+
 // Whether two declarations, neither of which has left scope, stand in one, by tokens as in wf_declare_local.
 static bool wf_same_scope_cold(const WfTile* tile, uint32_t a, uint32_t b)
 {
@@ -1002,12 +1223,14 @@ static bool wf_same_scope_cold(const WfTile* tile, uint32_t a, uint32_t b)
 
 // Whether the last scope that declared the tag id is the one of token p, whose wf_tag_scope_at is SCOPE. In a parameter list that says it
 // all, and in a block the parentheses that a tag stands in are none.
-BUSTER_WF_PRESERVE_COLD
+BUSTER_WF_PRESERVE_RARE
 static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope)
 {
     const WfTagUndo* const entry = wf_tag_entry(eng, id);
-    bool here = entry != NULL && entry->scope == scope;
-    if (entry != NULL && entry->at != 0u && ((entry->scope | scope) & BUSTER_WF_TAG_SCOPE_LIST) == 0u)
+    uint64_t block;
+    const uint32_t mine = entry != NULL ? wf_tag_block_scope_cold(eng, p, scope, &block) : 0u;
+    bool here = entry != NULL && entry->scope == mine;
+    if (entry != NULL && entry->at != 0u && ((entry->scope | mine) & BUSTER_WF_TAG_SCOPE_LIST) == 0u)
     {
         here = wf_same_scope_cold(eng->tile, entry->at - 1u, p);
     }

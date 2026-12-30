@@ -209,14 +209,14 @@ moves type         src/buster/compiler/engine.h wf_ty_* BUSTER_WF_TY_* wf_type_*
                    BUSTER_WF_FN_VM_LIST_SHIFT WfStructField WfLazyStruct BUSTER_WF_STRUCT_* BUSTER_WF_SIG_* BUSTER_WF_FN_SIG_EXT_CAP \
                    wf_fn_sig_* WfMemberCache WfMemberSet BUSTER_WF_MEMB_SHIFT BUSTER_WF_MEMB_SETS BUSTER_WF_MEMB_MASK wf_checked_size \
                    wf_array_dim BUSTER_WF_OBJ_LIMIT
-moves numeral      src/buster/compiler/engine.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_MAX_F64_POOL
+moves numeral      src/buster/compiler/engine.h wf_f64_literal_* WfFloatLitKind BUSTER_WF_MAX_I64_POOL BUSTER_WF_F64_POOL_*
 moves scan         src/buster/compiler/engine.h wf_lit_src_* wf_source_bom_len wf_tok_is_stray wf_is_control_stray wf_stray_reason
 moves intern       src/buster/compiler/engine.h WfSymKind wf_bind_sym WfT1* BUSTER_WF_T1* WfL2Set BUSTER_WF_L2_* \
                    BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_SRC_BIT BUSTER_WF_IDENT_LINK_BIT BUSTER_WF_LINK_LOG_* wf_ident_* wf_tag_* \
                    BUSTER_WF_TAG_* wf_set_ty_extra wf_declare_ty_extra wf_note_ident_vis wf_note_ident_link wf_align_code wf_object_align_code wf_set_object_align_code wf_tok_is_atomic_kw wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
                    wf_set_fn_proto_idx wf_set_ty_extra_full wf_fail_ident_cold
 moves object       src/buster/compiler/engine.h WfObjReloc BUSTER_WF_SYM_* wf_sym_* BUSTER_WF_ALIAS_* BUSTER_WF_INIT_PRIO_NONE \
-                   BUSTER_WF_MMAP_* BUSTER_WF_TMPFS_MAGIC BUSTER_WF_DATA_* BUSTER_WF_MAX_SYMS BUSTER_WF_MAX_RELOCS BUSTER_WF_MAX_DATA_RELOCS \
+                   BUSTER_WF_MMAP_* BUSTER_WF_TMPFS_MAGIC BUSTER_WF_DATA_* BUSTER_WF_MAX_SYMS BUSTER_WF_MAX_RELOCS \
                    BUSTER_WF_SECTION_LIMIT wf_section_end
 moves encode       src/buster/compiler/engine.h WfReg WfCond WfMopOp BUSTER_WF_MOP_FLAG_* BUSTER_WF_MOP_FLUSH_AT BUSTER_WF_MOP_MID_FLUSH_AT \
                    wf_mop_pack WfBranchPatch BUSTER_WF_RAW_RELOC_LBL_BASE BUSTER_WF_LABEL_OFF_CAP BUSTER_WF_MAX_LABELS BUSTER_WF_MAX_PATCHES \

@@ -2786,7 +2786,7 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
         const WfHdrVariant* const v = &pool->vars[next - 1u];
         next = v->next_var;
         if (wf_hdr_fits(eng, v, dir_idx, path) && eng->i64_count + v->i64_count < BUSTER_WF_MAX_I64_POOL &&
-            eng->f64_count + v->f64_count < BUSTER_WF_MAX_F64_POOL && wf_hdr_seg_ok(eng, v, 0u))
+            eng->f64_count + v->f64_count <= BUSTER_WF_F64_POOL_MAX && wf_hdr_seg_ok(eng, v, 0u))
         {
             result = v;
         }
@@ -3648,7 +3648,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                                                                   buf[consumed] == 'l' || buf[consumed] == 'L')));
         if (valid_flt_suffix)
         {
-            if (BUSTER_UNLIKELY(eng->f64_count >= BUSTER_WF_MAX_F64_POOL))
+            if (BUSTER_UNLIKELY(eng->f64_count >= eng->f64_cap) && !wf_grow_f64_pool_cold(eng, eng->f64_count + 1u))
             {
                 wf_fail_cold(eng, "floating-point literal pool exhausted");
                 result = t;
@@ -19466,7 +19466,9 @@ static bool wf_pp_plan_again(WfPpPlan* p)
     return any != 0u;
 }
 
-// Copies the n tokens of the text behind the pool's, with one parameter in place of each `, ## va`. Those are the text's only `##`.
+// Copies the n tokens of the text behind the pool's, with one parameter in place of each `, ## va`. Those are the text's only `##`. Where the argument is
+// left out, a name can come to stand in front of a `(`: with a name in front of the parameter there is no plan (wf_pp_plan_leaves_call), and what replaces
+// a parameter in front of it is looked at when the plan runs (wf_pp_plan_may_open).
 BUSTER_WF_WARM_FE
 static __attribute__((noinline)) uint32_t wf_pp_plan_va_commas(WfPpPlan* p, uint32_t n)
 {
@@ -19506,28 +19508,6 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_va_commas(WfPpPlan* p, uint
     p->commas = true;
     p->blank = true;
     return to - text;
-}
-
-// Whether token i of a plan is or may become the name of a macro, or if OPENS a `(`.
-static inline bool wf_pp_plan_may_be(const WfPpPlan* p, uint32_t i, bool opens)
-{
-    const uint8_t kind = p->kind[i];
-    const bool name = kind == WF_TOK_IDENT || (kind >= WF_TOK_KW_FIRST && kind <= WF_TOK_KW_LAST);
-    return kind == WF_TOK_PP_PARAM || kind == WF_TOK_MACRO_IDENT || kind == WF_TOK_PP_PASTE || (opens && kind == WF_TOK_LPAREN) || (name && wf_pp_id_is_macro_bit(p->eng, p->data[i]));
-}
-
-// Whether a `, ## va` whose argument is left out can bring a macro's name in front of a `(`.
-BUSTER_WF_WARM_FE
-static __attribute__((noinline)) bool wf_pp_plan_commas_join(const WfPpPlan* p)
-{
-    bool join = false;
-    for (uint32_t i = 1u; i + 1u < p->count && !join; i += 1u)
-    {
-        const bool comma = p->kind[i] == WF_TOK_PP_PARAM && (p->flags[i] & BUSTER_WF_PP_PARAM_VA_COMMA) != 0u;
-        const bool chain = (i >= 2u && p->kind[i - 2u] == WF_TOK_PP_PASTE) || (i + 2u < p->count && p->kind[i + 2u] == WF_TOK_PP_PASTE);
-        join = comma && (chain || (wf_pp_plan_may_be(p, i - 1u, false) && wf_pp_plan_may_be(p, i + 1u, true)));
-    }
-    return join;
 }
 
 // Writes the instructions of the chain of `##` whose first operand is token `at` of the pool's tokens [text, text + n). Returns their
@@ -19865,7 +19845,7 @@ static __attribute__((noinline)) void wf_pp_plan_make_in(WfEngine* eng, uint32_t
             readings += 1u;
             p.ok &= readings <= 8u;
         } while (p.loose && p.ok && wf_pp_plan_again(&p) && p.ok);
-        p.ok = p.ok && !wf_pp_plan_leaves_call(&p) && !(p.commas && wf_pp_plan_commas_join(&p));
+        p.ok = p.ok && !wf_pp_plan_leaves_call(&p);
         for (uint32_t i = 0u; i < n && p.loose; i += 1u)
         {
             p.flags[i] &= p.kind[i] == WF_TOK_PP_PARAM ? 0xffu : (uint8_t)~(BUSTER_WF_PP_PLAN_MADE | BUSTER_WF_PP_PLAN_DOUBT);

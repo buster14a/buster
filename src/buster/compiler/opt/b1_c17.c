@@ -482,8 +482,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e)
 {
     bool runtime = false;
-    const uint32_t mark = fc->eng->undo_count;
-    const uint32_t tag_mark = fc->eng->tag_undo_count;
+    const WfNames names = wf_names_now(fc->eng);
     // The declarator is read for its types elsewhere, so what the extent defines is in no scope here. A parameter's is its list's.
     const uint16_t outer = wf_enter_list_scope(fc->eng, s);
     for (uint32_t t = s; t < e && !runtime; t += 1u)
@@ -519,10 +518,7 @@ static bool wf_b1d_extent_is_runtime(const WfB1FnCtx* fc, const uint8_t* kinds, 
         }
     }
     fc->eng->list_scope = outer;
-    if (BUSTER_UNLIKELY(fc->eng->undo_count != mark || fc->eng->tag_undo_count != tag_mark))
-    {
-        wf_forget_names_cold(fc->eng, mark, tag_mark);
-    }
+    wf_names_take_back(fc->eng, names);
     return runtime;
 }
 
@@ -1287,7 +1283,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, const uint8_t* kinds, const u
     wf_names_take_back(eng, names);
     if (BUSTER_UNLIKELY(declares))
     {
-        wf_declare_unread_size_cold(eng, init_s, init_e, wf_walk_type());
+        wf_declare_unread_cold(eng, init_s, init_e, wf_walk_type());
     }
 }
 
@@ -1600,15 +1596,7 @@ static void wf_b1d_select_generic_branch_cold(WfB1FnCtx* fc, const uint8_t* kind
         const uint32_t ctrl_s = p + 1u;
         uint32_t q = wf_find_comma(kinds, ctrl_s, glim);
         const uint32_t ctrl_e = q;
-        const uint32_t saved_u = eng->undo_count;
-        const uint32_t saved_tag_u = eng->tag_undo_count;
         const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
-        wf_bind_pop_to(eng, saved_u);
-        if (BUSTER_UNLIKELY(saved_tag_u < eng->tag_undo_count))
-        {
-            wf_tag_pop_to(eng, saved_tag_u);
-        }
-
         if (q < glim && kinds[q] == WF_TOK_COMMA)
         {
             q += 1u;
@@ -1768,17 +1756,10 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
             }
             else
             {
-                // Delegate complex sizeof(expr) / _Alignof(expr) to Wavefront's proven evaluator (syncing local bindings)!
-                const uint32_t saved_u = fc->eng->undo_count;
-                const uint32_t saved_tag_u = fc->eng->tag_undo_count;
+                // The engine's evaluator has the rest. What the operand declares, the block goes on with.
                 uint32_t dummy_next = s;
                 sz = wf_eval_sizeof_size_cold(fc->eng, s > 0u ? (s - 1u) : s, fc->eng->tile->count, is_alignof, &dummy_next);
                 wf_b1_refuse_varying(fc, fc->eng->sizeof_vla);
-                wf_bind_pop_to(fc->eng, saved_u);
-                if (BUSTER_UNLIKELY(saved_tag_u < fc->eng->tag_undo_count))
-                {
-                    wf_tag_pop_to(fc->eng, saved_tag_u);
-                }
             }
         }
     }
@@ -1857,7 +1838,10 @@ static WfB1Val wf_b1d_eval_ident_fast(WfB1FnCtx* fc, uint32_t id)
                  bk == WF_SYM_GLOBAL_BSS || bk == WF_SYM_TLS)
         {
             const uint32_t g_wty = wf_val_type(bv);
-            wf_check_half_float(eng, g_wty);
+            if (BUSTER_UNLIKELY(eng->has_half_float_typedef))
+            {
+                wf_check_half_float_slow_cold(eng, g_wty); // not wf_check_half_float, whose first questions would stand in the hot section
+            }
             const uint32_t sym = wf_b1_get_or_add_ident_sym(mc, id, false, WF_IR_TY_PTR);
             wf_opt_ensure_ident_meta(eng, id);
             const uint32_t oty = (fc->opt != NULL && id < fc->opt->ident_meta_cap) ? fc->opt->ident_meta[id].opt_ty : 0u;
