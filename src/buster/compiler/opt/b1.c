@@ -7655,7 +7655,8 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
 {
     WfEngine* const eng = fc->eng;
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
-    const uint32_t width = wf_str_adj_width(eng, *pos_io, limit);
+    const uint32_t start = *pos_io;
+    const uint32_t width = wf_str_adj_width(eng, start, limit);
     const size_t mark = fc->ssa->scratch.used;
     // An element takes at least one byte of the source.
     size_t cap = 64u;
@@ -7679,6 +7680,10 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
         if (sym_id == BUSTER_WF_IR_SYM_NONE)
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's string literals");
+        }
+        else
+        {
+            wf_const_string_is_at(eng, start, BUSTER_WF_CE_SYM_IR | sym_id, 0u);
         }
         if (out_len != NULL)
         {

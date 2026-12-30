@@ -6845,6 +6845,9 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         {
             uint32_t final_wty = v_wty;
             WfTypeCode final_code = d->code;
+            const bool has_value = has_init && !ds->is_thread_local && wf_type_has_value(eng, wf_type_make(v_wty, d->code));
+            const WfConstStrings around = has_value ? wf_const_strings_begin_cold(eng, init_s, init_e) : eng->const_strings;
+            bool noted = false;
             const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty, &final_code,
                                                                 has_init, init_s, init_e, req_align);
             if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
@@ -6860,11 +6863,13 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                 wf_b1_loc_push(fc, v_id, wf_bind_sym(ds->is_thread_local ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, final_wty) | (uint64_t)base << 32, final_code,
                                UINT32_MAX, sym, final_wty, 0u, 2u);
                 wf_note_own_align(eng, own_align);
-                if (has_init && !ds->is_thread_local && wf_type_has_value(eng, whole))
+                noted = has_value;
+                if (noted)
                 {
-                    wf_note_const_local_cold(eng, v_id, whole, init_s, init_e, base);
+                    wf_note_const_local_cold(eng, v_id, whole, init_s, init_e, base, around);
                 }
             }
+            eng->const_strings = noted ? eng->const_strings : around;
         }
     }
     else if (d->is_vla && (for_init || !wf_b1_lowers_vla(eng, v_id, d->vla_expr_s)))

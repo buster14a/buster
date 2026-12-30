@@ -851,8 +851,10 @@ give 0.
 - **A search of the log skips what was set aside.** In
   `const int a = 10; const int b = a + 1; { const int a = 20; static int z = b; }`, reading `b` again must find the
   outer `a`, though the inner one still lies in the log above it.
-- **String literals** of such an initializer stay in the scratch image. One is copied to `.rodata` when a static object
-  gets its address.
+- **String literals** of such an initializer have an entry each (`WfConstString`), made when the object is declared. The code that
+  initializes the object notes there where it has put the literal, and that's its address in the value, too, since one literal is one
+  array ([#7010](https://github.com/buster14a/buster/issues/7010)). Its bytes go into the scratch image when the value is read. One
+  that no code has put anywhere, in a block that can't run, goes to `.rodata` when a static object gets its address.
 - **It defines nothing twice,** by the rule for [operands that are read twice](#evaluated-or-only-read). The body in
   `struct S; const int a = sizeof(struct S { enum { K = 5 } x; }) + K;` is still read, because `K` is used behind it.
   Its tags and enumerators are bound for the reading, and `S` keeps its members.
@@ -1297,7 +1299,7 @@ steps, in any order (`wf_test_member_work`). Units start with the places that th
 - `src/samples/compiler/values/init_variables.c` has 28 of these forms for good, and `wf_opt_b1_test` the lists that the lexer packs. 19 faults planted in
   O2's code, a lane that isn't written or zeros that go too early for example, are found by these two and the older fixtures.
 - **`wf_equiv`** named two mistakes that none of these shows. Two `static` pointers that get one string literal's address through `const` objects had a
-  copy of the text each: `WfConstLocal.strings_base` says now where the first one put it. And `(T){ v }` of a large vector was `v` itself, so `*to = (T){ *from }`
+  copy of the text each: they share it since then. And `(T){ v }` of a large vector was `v` itself, so `*to = (T){ *from }`
   went wrong where a `T` of small alignment lets the two overlap: the literal has its own copy now.
 - A build with sanitizers finds nothing in 4,866, 3,746 and 8,136 more of these, and in 332 of the samples.
 - `volatile`: 24 forms have the stores that they had, but one: a vector without braces of its own lost its `volatile`, and has clang's now.
