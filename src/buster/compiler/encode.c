@@ -789,6 +789,11 @@ static void wf_encode_flush(WfEngine* eng)
     if (total != 0u)
     {
 #if BUSTER_WF_ENABLE_TRACE
+        // Whatever puts many in for one expression or statement asks for room on the way (wf_maybe_flush_mops, #6968).
+        if (BUSTER_UNLIKELY(total > BUSTER_WF_MOP_RING_CAP))
+        {
+            wf_fail_cold(eng, "the ring of micro-ops overflowed");
+        }
         if (BUSTER_UNLIKELY(eng->census != NULL && eng->census->cfg_in_func != 0u))
         {
             wf_census_drain_mops_cold(eng);

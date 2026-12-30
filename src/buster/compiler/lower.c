@@ -16931,7 +16931,6 @@ BUSTER_WF_WARM_OZ
 static WfVal wf_expr_unary_io_cold(WfEngine* eng)
 {
     WfVal result;
-    wf_maybe_flush_mops(eng);
     bool done = BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) && wf_expr_unary_atomic_cold(eng, &result);
     const WfVal vtop = eng->expr_io[0];
     const uint64_t info = eng->expr_io[1];
@@ -17134,7 +17133,6 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_expr_spill_vtop_io_cold(WfEngine* eng)
 {
     WfVal result;
-    wf_maybe_flush_mops(eng);
     const uint32_t push_op = (uint32_t)eng->expr_io[1];
     const uint8_t op = (uint8_t)((push_op >> 9) & 0x3fu);
     const bool is_assign = (push_op & 0x180u) == 0u && op >= WF_TOK_ASSIGN && op <= WF_TOK_SHR_ASSIGN;
@@ -27361,7 +27359,6 @@ static uint32_t wf_lower_local_decl_loop_cold(
     const uint32_t first_p = p;
     while (p < stmt_semi)
     {
-        wf_maybe_flush_mops(eng);
         const uint32_t old_p = p;
         wf_expect_item(eng, first_p, p);
         if (BUSTER_UNLIKELY(again != 0u && p != first_p))
@@ -29792,7 +29789,6 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                         q = zb_q;
                         if (q < body_end && kinds[q] == WF_TOK_COMMA)
                         {
-                            wf_maybe_flush_mops(eng);
                             q += 1u;
                             p = q;
                             wf_expect(eng, (wf_role_lut[kinds[q]] & BUSTER_WF_ROLE_QUAL) == 0u, q); // the specifiers are over
@@ -29909,7 +29905,6 @@ static uint32_t wf_stmt_local_decl_impl_warm(WfEngine* eng, uint32_t p, bool for
                 }
                 if (q < body_end && kinds[q] == WF_TOK_COMMA)
                 {
-                    wf_maybe_flush_mops(eng);
                     q += 1u;
                     p = q;
                     wf_expect(eng, (wf_role_lut[kinds[q]] & BUSTER_WF_ROLE_QUAL) == 0u, q); // the specifiers are over
@@ -30389,7 +30384,6 @@ static void wf_align_params_cold(WfEngine* eng, uint32_t nparams)
     WfBind* const binds = eng->binds;
     for (uint32_t a = 0u; a < nparams; a += 1u)
     {
-        wf_maybe_flush_mops(eng);
         const uint32_t pid = param_ids[a] & BUSTER_WF_PARAM_ID_MASK;
         if (pid == 0u)
         {
@@ -30552,7 +30546,6 @@ static uint64_t wf_bind_params_slow_cold(WfEngine* eng, uint32_t mc, uint32_t np
     bool need_param_align = false;
     for (uint32_t a = 0u; a < nparams; a += 1u)
     {
-        wf_maybe_flush_mops(eng);
         const uint32_t pid = param_ids[a] & BUSTER_WF_PARAM_ID_MASK;
         const uint32_t pty = param_types[a];
         const WfTypeCode pcode = (WfTypeCode)(param_ids[a] >> BUSTER_WF_PARAM_CODE_SHIFT);
@@ -31053,10 +31046,6 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
         wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_XOR_RR, 2u, WF_REG_RAX, WF_REG_RAX, 0u, 0u, 0));
     }
 
-    if (BUSTER_UNLIKELY(eng->mop_count >= BUSTER_WF_MOP_RING_CAP))
-    {
-        wf_flush_mops_cold(eng);
-    }
     const uint32_t fn_end_lbl = eng->label_count++;
     const uint32_t emc = eng->mop_count;
     const uint64_t* const emops = wf_epilog_mops[ep_callee];

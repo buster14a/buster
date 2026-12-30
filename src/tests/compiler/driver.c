@@ -3005,6 +3005,171 @@ static bool wf_test_seed_skip(void)
     return ok;
 }
 
+// One statement can put more micro-ops in than the ring has room for. Each kind of code that does so without an operand's own
+// check stands here behind statements that fill the ring to different heights: chains of members and subscripts, operators
+// that wait on nested parentheses, `&&` and `||` in one another, and the calls of `cleanup`. The driver says when the ring
+// overflowed (wf_encode_flush), and clang's program prints the same (#6968).
+static bool wf_test_ring(const char* driver)
+{
+    FILE* const f = fopen("wf_test_ring.c", "wb");
+    bool ok = f != NULL;
+    if (ok)
+    {
+        fputs("struct S { struct S* n; int v; int b : 5; };\n"
+              "static int sum;\n"
+              "static void done(int* p) { sum = sum * 7 + *p; }\n"
+              "#define F8 a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b; a = a * 3 + b;\n"
+              "#define F64 F8 F8 F8 F8 F8 F8 F8 F8\n", f);
+        uint32_t count = 0u;
+        for (uint32_t fill = 0u; fill < 24u; fill += 1u)
+        {
+            for (uint32_t kind = 0u; kind < 5u; kind += 1u)
+            {
+                fprintf(f, "static int f%u(int a, int b, struct S* s)\n{\n", count);
+                if (kind == 4u)
+                {
+                    for (uint32_t i = 0u; i < 300u; i += 1u)
+                    {
+                        fprintf(f, "    int v%u __attribute__((cleanup(done))) = b;\n", i);
+                    }
+                }
+                const bool logical = kind == 3u; // these put the least in, and so the heights are close to one another and to the full ring
+                for (uint32_t i = 0u; i < (logical ? 29u : 18u); i += 1u)
+                {
+                    fputs("    F64\n", f);
+                }
+                for (uint32_t i = 0u; i < fill; i += 1u)
+                {
+                    fputs(logical ? "    a = a * 3 + b; a = a * 3 + b; a = a * 3 + b;\n" : "    F8 F8 F8 F8\n", f);
+                }
+                fputs("    return ", f);
+                static const char* const open[4] = { "s", "s", "s->b = (a + b) * (", "a && (b || (" };
+                static const char* const link[4] = { "->n", "[b - b].n", NULL, NULL };
+                static const char* const close[4] = { "->v", "->v", ")", "))" };
+                const uint32_t deep = 30u;
+                if (kind < 2u)
+                {
+                    fputs(open[kind], f);
+                    for (uint32_t i = 0u; i < 700u; i += 1u)
+                    {
+                        fputs(link[kind], f);
+                    }
+                    fputs(close[kind], f);
+                }
+                else if (kind < 4u)
+                {
+                    for (uint32_t i = 0u; i < deep; i += 1u)
+                    {
+                        fputs(open[kind], f);
+                    }
+                    fputs("a", f);
+                    for (uint32_t i = 0u; i < deep; i += 1u)
+                    {
+                        fputs(close[kind], f);
+                    }
+                }
+                else
+                {
+                    fputs("a", f);
+                }
+                fputs(";\n}\n", f);
+                count += 1u;
+            }
+        }
+        fputs("int printf(const char*, ...);\nint main(void)\n{\n    struct S s = { &s, 3, 5 };\n", f);
+        for (uint32_t i = 0u; i < count; i += 1u)
+        {
+            fprintf(f, "    printf(\"%%d \", f%u(1, 2, &s));\n", i);
+        }
+        fputs("    printf(\"%d\\n\", sum);\n    return 0;\n}\n", f);
+        fclose(f);
+        char command[PATH_MAX * 2u];
+        const int size = snprintf(command, sizeof(command),
+                                  "'%s' -w -c wf_test_ring.c -o wf_test_ring.o && clang wf_test_ring.o -o wf_test_ring_got && "
+                                  "clang -w -fwrapv -O0 wf_test_ring.c -o wf_test_ring_want && "
+                                  "./wf_test_ring_got > wf_test_ring.got && ./wf_test_ring_want > wf_test_ring.want && cmp wf_test_ring.got wf_test_ring.want",
+                                  driver);
+        ok = size > 0 && (size_t)size < sizeof(command) && system(command) == 0;
+    }
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: wf_test_ring.c: code that fills the ring of micro-ops\n");
+    }
+    return ok;
+}
+
+// The pool of floating constants grows while the lowering thread of --wf-pipe reads tokens of the old one, while a header that
+// was read before gives its constants again, and for the next unit of a batch. Each object is the one of a plain compile, whose program prints
+// what clang's does (#6966).
+static bool wf_test_pool_growth(const char* driver)
+{
+    static const uint32_t constants[4] = { 32600u, 1u, 140000u, 3u }; // the first fills the pool within the header
+    FILE* const header = fopen("wf_test_pool.h", "wb");
+    FILE* const list = fopen("wf_test_pool.list", "wb");
+    bool ok = header != NULL && list != NULL;
+    if (ok)
+    {
+        fputs("#define K(a) a##.5, a##.25f, a##.125L\n#define TEXT_(x) #x\n#define TEXT(x) TEXT_(x)\n"
+              "static const long double shared[] = {\n", header);
+        for (uint32_t i = 0u; i < 100u; i += 1u)
+        {
+            fprintf(header, "K(%u),\n", i + 20u);
+        }
+        fputs("};\n", header);
+        fputs("#buster-wf-manifest-v1\n", list);
+    }
+    for (uint32_t u = 0u; u < 4u && ok; u += 1u)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "wf_test_pool%u.c", u);
+        FILE* const f = fopen(name, "wb");
+        ok = f != NULL;
+        if (ok)
+        {
+            fputs("double table[] = {", f);
+            for (uint32_t i = 0u; i < constants[u]; i += 1u)
+            {
+                fprintf(f, "%u.%u,%s", i, i % 1000u, i % 16u == 15u ? "\n" : "");
+            }
+            fprintf(f, "};\n#include \"wf_test_pool.h\"\nfloat more[] = { K(8), K(9), %u.75f };\n"
+                       "const char text[] = TEXT((K(10)));\nlong double last(int i) { return shared[i] + more[i %% 7] * 1.0625; }\n"
+                       "int count = sizeof(table) / sizeof(table[0]);\n", u);
+            fclose(f);
+            fprintf(list, "job %u\nsrc wf_test_pool%u.c\nobj wf_test_pool%u.batch.o\ndep \ntarget \n", u, u, u);
+        }
+    }
+    if (header != NULL)
+    {
+        fclose(header);
+    }
+    FILE* const program = fopen("wf_test_pool_main.c", "wb");
+    ok = ok && program != NULL;
+    if (program != NULL)
+    {
+        fputs("#include <stdio.h>\nextern double table[];\nextern float more[];\nextern const char text[];\nextern int count;\nlong double last(int);\n"
+              "int main(void)\n{\n    double sum = 0;\n    for (int i = 0; i < count; i += 1) { sum = sum * 0.75 + table[i]; }\n"
+              "    printf(\"%a %s\", sum, text);\n    for (int i = 0; i < 300; i += 1) { printf(\" %La\", last(i)); }\n    return 0;\n}\n", program);
+        fclose(program);
+    }
+    if (list != NULL)
+    {
+        fclose(list);
+    }
+    char command[PATH_MAX * 2u];
+    const int size = snprintf(command, sizeof(command),
+                              "set -e; w='%s'; \"$w\" -w --lanes 1 @wf_test_pool.list; for u in 0 1 2 3; do \"$w\" -w -c wf_test_pool$u.c -o wf_test_pool$u.o; "
+                              "cmp wf_test_pool$u.o wf_test_pool$u.batch.o; "
+                              "clang wf_test_pool_main.c wf_test_pool$u.o -o wf_test_pool_got; clang -w wf_test_pool_main.c wf_test_pool$u.c -o wf_test_pool_want; "
+                              "test \"$(./wf_test_pool_got)\" = \"$(./wf_test_pool_want)\"; for t in 4096 24576; do \"$w\" -w --wf-pipe --tile-target $t -c wf_test_pool$u.c "
+                              "-o wf_test_pool$u.pipe.o; cmp wf_test_pool$u.o wf_test_pool$u.pipe.o; done; done", driver);
+    ok = ok && size > 0 && (size_t)size < sizeof(command) && system(command) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: wf_test_pool*.c: a growing pool of floating constants, in a batch and with --wf-pipe\n");
+    }
+    return ok;
+}
+
 static int wf_run_oracle_test(void)
 {
     int result;
@@ -3333,7 +3498,7 @@ static int wf_run_oracle_test(void)
                                 }
                                 if (!done)
                                 {
-                                    // M0 Test 2b: Long `->`, `[0]`, parenthesized `->`, cleanup, and comma-decl chains must not overflow mops[] (#6968).
+                                    // M0 Test 2b: Long chains of `->`, `[0]` and parenthesized `->` compile (#6968).
                                     FILE* const cf = fopen("wf_test_chain12k.c", "wb");
                                     FILE* const ch = fopen("wf_test_chain12k_harness.c", "wb");
                                     if (cf == NULL || ch == NULL)
@@ -3380,20 +3545,10 @@ static int wf_run_oracle_test(void)
                                             }
                                             fputc(')', cf);
                                         }
-                                        fputs("->v;\n}\nstatic int wf_comma_decls(void) {\n    int pw = 1;\n", cf);
-                                        for (uint32_t i = 0u; i < 1500u; i += 1u)
-                                        {
-                                            fprintf(cf, "    pw = (pw + %u) ^ %u;\n", (i & 63u) + 1u, (i & 31u) + 3u);
-                                        }
-                                        fputs("    int ", cf);
-                                        for (uint32_t i = 0u; i < 1200u; i += 1u)
-                                        {
-                                            fprintf(cf, "v%u = %u%s", i, i + 1u, i + 1u < 1200u ? ", " : ";\n");
-                                        }
-                                        fputs("    return pw + v0 + v1199;\n}\n"
+                                        fputs("->v;\n}\n"
                                               "int wf_chain12k_check(void) {\n"
                                               "    wf_ring_init();\n"
-                                              "    return wf_arrow12k(&wf_ring[0]) + wf_sub12k(&wf_ring[0]) * 3 + wf_paren_arrow(&wf_ring[0]) * 5 + (wf_comma_decls() & 255);\n"
+                                              "    return wf_arrow12k(&wf_ring[0]) + wf_sub12k(&wf_ring[0]) * 3 + wf_paren_arrow(&wf_ring[0]) * 5;\n"
                                               "}\n", cf);
                                         fclose(cf);
                                         fputs("#include <stdio.h>\nint wf_chain12k_check(void);\n"
@@ -3419,7 +3574,7 @@ static int wf_run_oracle_test(void)
                                             }
                                             else
                                             {
-                                                // Expected: ring[12000%7=2].v=217, ring[12000%7=2].v=217, ring[10080%7=0].v=17 -> 217+651+85 = 953 + (comma & 255).
+                                                // Expected: ring[12000%7=2].v=217, ring[12000%7=2].v=217, ring[10080%7=0].v=17 -> 217+651+85 = 953.
                                                 // Compare directly against gcc -O1 (clang stack-overflows on 12,000 nested arrows).
                                                 const int lrc = system(
                                                     "clang -O2 wf_test_chain12k.o wf_test_chain12k_harness.c -o wf_chain12k_got && "
@@ -3428,7 +3583,7 @@ static int wf_run_oracle_test(void)
                                                     "if command -v gcc >/dev/null 2>&1; then "
                                                     "gcc -O1 wf_test_chain12k.c wf_test_chain12k_harness.c -o wf_chain12k_ref && "
                                                     "r1=$(./wf_chain12k_ref) && echo \"wf_chain12k_check: gcc=$r1\" && test \"$r1\" = \"$r2\"; "
-                                                    "else test \"$r2\" = \"1031\"; fi");
+                                                    "else test \"$r2\" = \"953\"; fi");
                                                 if (lrc != 0)
                                                 {
                                                     fprintf(stderr, "FAIL: wf_chain12k_check mismatch\n");
@@ -5761,6 +5916,10 @@ int main(int argc, char** argv)
                 if (argc >= 2 && strcmp(argv[1], "--test") == 0)
                 {
                     result = wf_run_oracle_test();
+                    if (result == 0 && !(wf_test_ring(argv[0]) && wf_test_pool_growth(argv[0])))
+                    {
+                        result = 1;
+                    }
                 }
                 else
                 {

@@ -166,7 +166,6 @@ static bool wf_emit_copy_gp_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_di
 BUSTER_WF_PRESERVE_COLD
 static void wf_emit_rep_movsb_cold(WfEngine* eng, uint8_t dst_base, int32_t dst_disp, uint8_t src_base, int32_t src_disp, uint32_t nbytes)
 {
-    wf_maybe_flush_mops(eng);
     if (nbytes != 0u)
     {
         // Fast inline copy for <= 8 bytes without touching rdi/rsi/rcx!
@@ -3296,7 +3295,6 @@ static WfVal wf_emit_vec_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, ui
 BUSTER_WF_PRESERVE_COLD_OZ
 static WfVal wf_emit_cast_cold(WfEngine* eng, WfVal src, uint32_t dst_ty, uint8_t dst_reg)
 {
-    wf_maybe_flush_mops(eng);
     WfVal result;
     if (BUSTER_UNLIKELY(wf_val_is_ov(src)))
     {
@@ -8941,7 +8939,6 @@ static int32_t wf_call_emit_stack_args_cold(
     }
     for (uint32_t a = 0u; a < nargs; a += 1u)
     {
-        wf_maybe_flush_mops(eng);
         if (arg_cls[a] != 3u)
         {
             continue;
