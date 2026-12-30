@@ -7,31 +7,10 @@
 // The walk
 // ---------------------------------------------------------------------------
 
-// Maps the stack of initializers in progress, at the first one. False if there is no memory for it.
-BUSTER_WF_COLD
-static bool wf_init_stack_cold(WfEngine* eng)
-{
-    if (BUSTER_UNLIKELY(eng->init_stack == NULL))
-    {
-        void* const m = mmap(NULL, sizeof(WfInitStack), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (m != MAP_FAILED)
-        {
-            (void)madvise(m, sizeof(WfInitStack), MADV_NOHUGEPAGE); // few of its pages are touched
-            eng->init_stack = (WfInitStack*)m;
-        }
-        else
-        {
-            wf_fail_cold(eng, "no memory for the aggregates of initializers");
-        }
-    }
-    return eng->init_stack != NULL;
-}
-
 // Starts a walk for the object of type TY at BASE. Its frames go on top of those of a walk that is in progress.
 BUSTER_WF_COLD
 static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base, uint32_t ty)
 {
-    (void)wf_init_stack_cold(eng);
     return (WfInitWalk){
         .first = eng->init_frame_top,
         .reps = eng->init_rep_count,
@@ -1359,11 +1338,11 @@ static uint32_t wf_init_level_cold(WfEngine* eng, WfGInitLevel* lv, uint32_t p, 
 }
 
 // A new level for the static object TY at OFF on top of eng->init_stack, or NULL (the compile failed) when the levels are full.
-BUSTER_WF_PRESERVE_COLD_OZ
+BUSTER_WF_COLD_OZ
 static WfGInitLevel* wf_ginit_push_cold(WfEngine* eng, uint32_t off, uint32_t ty)
 {
     WfGInitLevel* result = NULL;
-    if (wf_init_stack_cold(eng) && eng->ginit_top < BUSTER_WF_GINIT_MAX_LEVELS)
+    if (eng->ginit_top < BUSTER_WF_GINIT_MAX_LEVELS)
     {
         result = &eng->init_stack->levels[eng->ginit_top];
         result->walk = wf_init_begin_cold(eng, WF_INIT_STATIC, (int32_t)off, ty); // the rest is set when it is needed

@@ -374,7 +374,7 @@ static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* t
 {
     const uint32_t number = wf_bind_fn_call_sig(eng->binds[id]);
     const bool apart = count >= BUSTER_WF_SIG_INLINE_PARAMS;
-    if (apart && !(wf_fn_sig_ext_ensure_cold(eng) && eng->fn_sig_ext_used + count <= eng->fn_sig_ext_cap))
+    if (apart && eng->fn_sig_ext_used + count > eng->fn_sig_ext_cap && !wf_grow_fn_sig_ext_cold(eng, eng->fn_sig_ext_used + count))
     {
         wf_fail_cold(eng, BUSTER_WF_NO_SIG_ROOM);
     }
