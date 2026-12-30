@@ -224,7 +224,8 @@ static unsigned long iv_answers(int x, int y)
     int value = x;
     __builtin_choose_expr(1, value, 3) = 8 + y;
     long r = value;
-    r = r * 31 + __builtin_types_compatible_p(int, const int) + __builtin_types_compatible_p(__typeof__(x), long) * 2 + __builtin_types_compatible_p(int[], int[5]) * 4;
+    r = r * 31 + __builtin_types_compatible_p(int, const int) + __builtin_types_compatible_p(__typeof__(x), long) * 2 + __builtin_types_compatible_p(int[], int[5]) * 4 +
+        __builtin_types_compatible_p(__typeof__(iv_call), int(int)) * 8 + (long)sizeof(__builtin_types_compatible_p(int(int[static 3]), int(int*)));
     r = r * 31 + __builtin_choose_expr(sizeof(long) == 8, iv_call(x), "other") + (long)sizeof(__builtin_choose_expr(0, x, 1L));
     r = r * 31 + _Generic(records[x & 1].id, int: iv_call(x), default: 0) + _Generic(&records[0], const Record*: 1, Record*: 2) * 100;
     r = r * 31 + (long)(offsetof(Record, at[x & 1].y) + offsetof(Record, rows[2]) * 100);
