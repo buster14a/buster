@@ -738,10 +738,44 @@ static inline __attribute__((always_inline)) bool wf_ty_is_bool_pointee(uint32_t
            (t & (BUSTER_WF_TY_UNSIGNED | BUSTER_WF_TY_PUNSIGNED)) == BUSTER_WF_TY_PUNSIGNED;
 }
 
+// Conversions without a cast that C doesn't have and that an option or `#pragma GCC diagnostic` allows, as with clang and gcc 14: between
+// pointers to incompatible types, of which clang names those to two functions apart, and between a pointer and an integer.
+#define BUSTER_WF_ALLOW_POINTERS 1u
+#define BUSTER_WF_ALLOW_INTEGERS 2u
+#define BUSTER_WF_ALLOW_FUNCTIONS 4u
+#define BUSTER_WF_ALLOW_ALL 7u
+// eng->pragma_pack has them above the packing, so that they go with a body wherever that does.
+#define BUSTER_WF_PRAGMA_PACKING 31u
+#define BUSTER_WF_PRAGMA_ALLOW_SHIFT 5u
+
+// What the warning NAME, as in `-Wno-NAME`, says about them.
+static inline uint32_t wf_warning_allows(const char* name, size_t length)
+{
+    static const struct
+    {
+        const char* name;
+        uint32_t allows;
+    } warnings[] = {
+        { "incompatible-pointer-types", BUSTER_WF_ALLOW_POINTERS | BUSTER_WF_ALLOW_FUNCTIONS },
+        { "incompatible-function-pointer-types", BUSTER_WF_ALLOW_FUNCTIONS },
+        { "int-conversion", BUSTER_WF_ALLOW_INTEGERS },
+        { "conversion", BUSTER_WF_ALLOW_INTEGERS },
+        { "everything", BUSTER_WF_ALLOW_ALL },
+    };
+    uint32_t allows = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(warnings) / sizeof(warnings[0])) && allows == 0u; i += 1u)
+    {
+        allows = strlen(warnings[i].name) == length && memcmp(name, warnings[i].name, length) == 0 ? warnings[i].allows : 0u;
+    }
+    return allows;
+}
+
 // A one-level pointer to void: wf_ty_ptr leaves both UNSIGNED and PUNSIGNED clear only for a plain void pointee at
 // depth one, with no pointee-size bits, struct, float, array or void/fnptr marker; bool*, char/fn/array/struct
 // pointers all have a marker bit, and void** another depth. Its encoding is therefore exactly this constant.
 #define BUSTER_WF_TY_VOID_POINTER (3u | (1u << BUSTER_WF_TY_PTR_SHIFT))
+#define BUSTER_WF_TY_CHAR_POINTER (BUSTER_WF_TY_VOID_POINTER | BUSTER_WF_TY_UNSIGNED) // wf_ty_ptr's of `char`
+
 static inline __attribute__((always_inline)) bool wf_ty_is_void_pointer(uint32_t t)
 {
     return t == BUSTER_WF_TY_VOID_POINTER;
@@ -970,6 +1004,12 @@ static inline __attribute__((always_inline)) bool wf_ty_is_fn_type(uint32_t t)
 {
     return (t & (BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) ==
            (BUSTER_WF_TY_VOID | BUSTER_WF_TY_STRUCT);
+}
+
+// Whether a value of type T can be called: a pointer to a function, not to a pointer to one, or the function itself.
+static inline __attribute__((always_inline)) bool wf_ty_is_callable(uint32_t t)
+{
+    return wf_ty_is_fn_type(t) || (wf_ty_is_fnptr(t) && (t & (BUSTER_WF_TY_PTR_MASK | 3u)) == BUSTER_WF_TY_VOID_POINTER);
 }
 
 static inline __attribute__((always_inline)) uint32_t wf_ty_fn_type_of_fnptr(uint32_t fnptr)
@@ -1401,6 +1441,7 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_IMM UINT64_C(0x20)
 #define BUSTER_WF_VAL_STACK UINT64_C(0x40)
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
+#define BUSTER_WF_VAL_NULL (BUSTER_WF_VAL_IMM | (UINT64_C(2) << 8)) // the constant 0 of type int
 
 #define BUSTER_WF_SIZEOF_DEPTH 255u // operands of `sizeof` in one another, as for parentheses. `sizeof sizeof x` has none.
 
@@ -1780,6 +1821,11 @@ static inline uint32_t wf_bind_fn_sig(WfBind b)
     return (uint32_t)((b >> 33) & 0xffffu);
 }
 
+static inline WfBind wf_bind_fn_with_sig(WfBind b, uint32_t sig_idx)
+{
+    return (b & ~(UINT64_C(0xffff) << 33)) | ((uint64_t)(sig_idx & 0xffffu) << 33);
+}
+
 // Plain function designator signatures live in eng->fn_sig_ext_words and keep the binding's call signature
 // empty: bits [33:48] hold 0x8000 | word offset, and bits [58:63] hold nparams - 1 (1..64).
 // Call paths test any signature index against eng->fn_sig_count, so the marked value always reads as none.
@@ -1925,6 +1971,13 @@ static inline WfBind wf_bind_retyped(WfBind b, uint32_t word)
 static inline uint32_t wf_bind_sym_kind(WfBind b)
 {
     return (uint32_t)(b & 0x8fu);
+}
+
+// The binding B, which another declaration of a name left, with what the binding NOW has besides a type: a function's linkage.
+static inline WfBind wf_bind_linked_as(WfBind b, WfBind now)
+{
+    const uint64_t kept = wf_bind_sym_kind(now) == WF_SYM_FUNC ? BUSTER_WF_FUNC_LINKAGE_MASK : 0u;
+    return (b & ~kept) | (now & kept);
 }
 
 // A 64-bit enumeration constant binding: its pool index is in bits [32:63] and its type in [8:31]. 32-bit enum
@@ -4069,7 +4122,7 @@ struct WfEngine
     uint32_t inl_tok_cap;
     uint32_t vec_type_cache[BUSTER_WF_MAX_VEC_TYPES];
     uint32_t vec_type_count;
-    uint8_t pragma_pack;
+    uint8_t pragma_pack; // BUSTER_WF_PRAGMA_PACKING, and what conversions are allowed above it
     uint8_t pragma_pack_sp;
     uint8_t pragma_pack_stk[16];
     uint16_t stream_init_lead; // tokens wf_stream_init_continue_cold left open at the next tile's front (#5453)
@@ -4335,6 +4388,10 @@ struct WfEngine
 #define BUSTER_WF_PRAGMA_VIS_BIT 0x40000000u
 #define BUSTER_WF_PRAGMA_VIS_PUSH 1u
 #define BUSTER_WF_PRAGMA_VIS_POP 2u
+// One whose code has this bit is `#pragma GCC diagnostic`, with the BUSTER_WF_ALLOW_* from there on below it (lower_pragma.c).
+#define BUSTER_WF_PRAGMA_ALLOW_BIT 0x10000000u
+// One whose code has this bit is in a body whose pragmas have taken effect (wf_take_body_pragmas_cold): below it is pragma_pack from there on.
+#define BUSTER_WF_PRAGMA_STATE_BIT 0x08000000u
 // A WF_TOK_PRAGMA_PACK whose code has this bit is #pragma STDC FP_CONTRACT|FENV_ACCESS|CX_LIMITED_RANGE (#6124, #6796).
 #define BUSTER_WF_PRAGMA_OPT_STDC_BIT 0x20000000u
 #define BUSTER_WF_OPT_STDC_FP_CONTRACT 1u
@@ -4666,6 +4723,13 @@ struct WfEngine
     } const_vals[BUSTER_WF_CONST_VAL_CAP];
     uint32_t const_scope_gen;
     uint8_t const_val_count;
+    // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
+    // it, with what its pushes keep. At the tail so no hot field moves.
+#define BUSTER_WF_PP_ALLOWED_DEPTH 64u
+    uint8_t allowed_conversions;
+    uint8_t pp_allowed;
+    uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
+    uint32_t pp_allowed_sp;
     // `__attribute__((overloadable))` / `__attribute__((unavailable))` table (compiler/lower_overload.c, #6927).
     // Lazily mapped on first use; at the tail so no hot field moves.
     struct WfOverloadTable* overloads;
@@ -6076,6 +6140,7 @@ struct WfHdrRecorder
     uint32_t file_off;
     uint32_t inc_depth;
     uint32_t if_depth_base;
+    uint32_t allowed_sp; // pp_allowed_sp at the header's start
     uint32_t hdr_cache_base;
     uint32_t seg_no;   // the number of the segment that is being recorded, among all
     uint32_t number;   // the recording's, among all
