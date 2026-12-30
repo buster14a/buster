@@ -2633,6 +2633,10 @@ static void wf_dr_token_line(WfFx* fx)
                            "static inline __attribute__((always_inline)) int ai(int x)\n{\n    int y = x + 1;\n    y += 2;\n    (void)y;\n"
                            "    return return __auto_type * 7 + 11;\n}\nint caller(int x) { return ai(x); }\n" },
         { "tl/semi0.c", ";int f(void) { return return 1; }\n" },
+        { "tl/semi0b.c", ";\nint x = missing;\n" },
+        { "tl/pk7/a.c", "/* pk7 a */\n" },
+        { "tl/pk7/b.c", "/* pk7 b */\n" },
+        { "tl/pk7/c.c", "/* pk7 c */\n" },
     };
     static const char* const units[] = { "tl/macro.c", "tl/directive.c", "tl/header.c" };
     char opt_driver[BUSTER_WF_FX_PATH];
@@ -2640,6 +2644,27 @@ static void wf_dr_token_line(WfFx* fx)
     const char* const drivers[2] = { fx->cc, opt_driver };
     static const char* const mode_flags[2] = { "", "-O2 " };
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    // Build tl/pk7/main.c with 256 leading semicolons and 256 empty statements in the packed deferred body so any
+    // quadratic retry over stripped zero-offset semicolons would stand out while linear scanning stays immediate.
+    {
+        char pk7[2048];
+        size_t pos = 0u;
+        for (uint32_t i = 0u; i < 256u; i += 1u)
+        {
+            pk7[pos++] = ';';
+        }
+        pos += (size_t)snprintf(pk7 + pos, sizeof(pk7) - pos,
+                                "\n#include \"a.c\"\n#include \"b.c\"\n#include \"c.c\"\n\nstatic void dummy(void)\n{\n#pragma pack()\n}\n\n"
+                                "static inline int multi(int x)\n{\n    int y = x + 1;\n    ");
+        for (uint32_t i = 0u; i < 256u; i += 1u)
+        {
+            pk7[pos++] = ';';
+        }
+        pos += (size_t)snprintf(pk7 + pos, sizeof(pk7) - pos,
+                                "\n    return return __auto_type * 7 + y;\n}\nint caller(int x) { return multi(x); }\n");
+        const WfDrFile pk7_file = { "tl/pk7/main.c", pk7 };
+        wf_dr_write_files(fx, &pk7_file, 1u);
+    }
     for (uint32_t u = 0u; u < BUSTER_WF_FX_COUNT(units); u += 1u)
     {
         const char* const want = u == 2u ? ".c:2: error: unexpected '3' after 'int'" : ".c:3: error: unexpected '3' after 'int'";
@@ -2661,8 +2686,12 @@ static void wf_dr_token_line(WfFx* fx)
                      "%s-c tl/pk5/main.c -o run/v.o", mode_flags[d]);
         wf_dr_refuse(fx, "tl/pk6/main.c:15: error: expected an expression after 'return'", drivers[d], "",
                      "%s-c tl/pk6/main.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/pk7/main.c:15: error: expected an expression after 'return'", drivers[d], "",
+                     "%s-c tl/pk7/main.c -o run/v.o", mode_flags[d]);
         wf_dr_refuse(fx, "tl/semi0.c:1: error: expected an expression after 'return'", drivers[d], "",
                      "%s-c tl/semi0.c -o run/v.o", mode_flags[d]);
+        wf_dr_refuse(fx, "tl/semi0b.c:2: error: use of undeclared identifier 'missing'", drivers[d], "",
+                     "%s-c tl/semi0b.c -o run/v.o", mode_flags[d]);
     }
     wf_dr_need(fx, "packed unity deferred-inline control", fx->cc, "", "-c tl/pk4/main.c -o run/v.o");
     wf_dr_need(fx, "packed unity deferred-inline control", opt_driver, "", "-O2 --opt-strict -c tl/pk4/main.c -o run/v.o");

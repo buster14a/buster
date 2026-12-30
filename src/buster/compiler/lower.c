@@ -38413,6 +38413,10 @@ static void wf_emit_one_deferred_inline_cold(
                 {
                     wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off,
                                             own_kind + bpos, own_data + bpos, d->tok_count);
+                    if (d->tok_count > 0u)
+                    {
+                        own_data[bpos] = d->body_src_off;
+                    }
                 }
                 else
                 {
@@ -38519,8 +38523,11 @@ static void wf_emit_one_deferred_inline_cold(
                                            : (WfParamMask){ 0 };
         const WfLinkedReading reading = wf_linked_begin(eng, d->name_id);
         const uint32_t prev_ov_lim = eng->ov_visible_limit;
+        const bool prev_tile_data_packed = eng->tile_data_packed;
         eng->ov_visible_limit = d->ov_limit;
+        eng->tile_data_packed = !in_tile && data_packed;
         wf_lower_function(eng, d->name_id, d->ret_ty, fn_flags, bpos, bpos + d->tok_count - 1u, false);
+        eng->tile_data_packed = prev_tile_data_packed;
         eng->ov_visible_limit = prev_ov_lim;
         wf_linked_end(eng, &reading, true);
         eng->cur_param_kr_promoted_mask = (WfParamMask){ 0 };

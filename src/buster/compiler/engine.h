@@ -4163,6 +4163,7 @@ struct WfEngine
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
     bool unity_checked;
+    bool tile_data_packed; // current tile's data[] came from wf_inl_expand_data_cold (stripped punctuators carry 0)
     uint32_t unit_text_start;
     uint32_t unit_text_len;
     uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
