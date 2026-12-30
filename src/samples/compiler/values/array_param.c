@@ -117,3 +117,10 @@ uint32_t ap_star_caller(int32_t a, const uint8_t* t, size_t i, uint32_t b)
 {
     return ap_star_callee(a, t, i, b) + ap_const_star_callee(a, t, i, b) + (uint32_t)(i & 7u);
 }
+
+// A size that asks for the type of a parameter before it, in a list that is read before a definition binds them.
+uint32_t ap_sizeof(uint8_t a, const uint8_t t[][sizeof(a) + 2], const uint16_t* p, const uint8_t u[][sizeof(*p)][sizeof(p) - 5], size_t i);
+uint32_t ap_sizeof(uint8_t a, const uint8_t t[][sizeof(a) + 2], const uint16_t* p, const uint8_t u[][sizeof(*p)][sizeof(p) - 5], size_t i)
+{
+    return (uint32_t)sizeof(*t) * 1000000u + (uint32_t)sizeof(*u) * 10000u + t[1][i % 3u] * 3u + u[1][1][i % 3u] * 5u + a + p[i & 1u];
+}

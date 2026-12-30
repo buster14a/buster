@@ -1,0 +1,179 @@
+=== head_call|4|int T S struct * const static extern typedef unsigned inline ( ) , ; =
+| typedef int T; struct S { int m; };
+$ f(int a);
+| int use(void) { f(1); return 0; }
+=== head_object|4|int T S struct * const static extern typedef unsigned inline ( ) , ; =
+| typedef int T; struct S { int m; };
+$ x;
+| int use(void) { return (int)sizeof x; }
+=== parameters|4|int T a , * const struct S [ ] void unsigned restrict ( ) ;
+| typedef int T; struct S { int m; };
+int f($);
+| int use(void) { return f(0); }
+=== parameters_behind|3|int T a , * const struct S [ ] void unsigned restrict ( ) ; : { } 1 ... = . static
+| typedef int T; struct S { int m; };
+int f(int first, $);
+| int use(void) { return f(0, 0); }
+=== parameters_defined|3|int T a , * const struct S [ ] void unsigned restrict ( ) ; : { } 1 ... = . static
+| typedef int T; struct S { int m; };
+int f(int first, $) { return first; }
+| int use(void) { return f(0, 0); }
+=== members|4|int T b , ; * const struct S [ 1 ] : { } (
+| typedef int T; struct S { int m; };
+struct R { int a; $ int z; };
+| int use(struct R* r) { return r->z; }
+=== enumerators|4|A B = 1 , { } - ( ) ; : Z +
+enum E { $ };
+| int use(void) { enum E e = 0; return e; }
+=== enumerators_behind|4|A B = 1 , { } - ( ) ; : Z +
+enum E { Z, Y = 3, X, $ };
+| int use(void) { return X; }
+=== arguments|4|a 1 , q -> m ) ( [ ] * & ; : } "s" + {
+| int h(int, int); struct S { int m; };
+int f(int a, struct S* q) { return h($); }
+=== arguments_statement|4|a 1 , q -> m ) ( [ ] * & ; : } "s" + {
+| void h(int, int, int); struct S { int m; };
+void f(int a, struct S* q) { h(a, $); }
+| int after(void) { return 1; }
+=== initializer|4|1 , { } . a = [ ] - ( ) "s" ; g &
+| int g; struct V { int a; int b; };
+struct V v[2] = { $ };
+| int use(int i) { return v[i].a; }
+=== initializer_numbers|4|1 , { } . a = [ ] - ( ) "s" ; + 0x3
+| enum { a };
+int v[] = { 1, 2, $ };
+| int use(int i) { return v[i]; }
+=== statement|4|a b = 1 ; , ( ) { } if return * h [ ] + :
+| int h(int);
+int f(int a, int* b) { $; return a; }
+=== statement_words|3|a = 1 ; ( ) { } if else while for do break continue switch case default : goto return sizeof int h , ++
+| int h(int);
+int f(int a) { while (a) { $; } return a; }
+=== local|4|int T x * = 1 , ; const static struct S [ ] { } ( )
+| typedef int T; struct S { int m; };
+int f(int a) { $; return a; }
+=== expression|4|a 1 p + - * & ( ) [ ] ? : , = ++ -> m
+| struct S { int m; };
+int f(int a, struct S* p) { a = $; return a; }
+=== condition|3|a 1 p + - * & ( ) [ ] ? : , = ++ -> m && || ! == < { } ;
+| struct S { int m; };
+int f(int a, struct S* p) { if ($) { return 1; } return a; }
+=== size|4|1 + - * ( ) , ] [ a sizeof int ; ? : {
+| enum { a = 2 };
+int v[$];
+| int use(void) { return (int)sizeof v; }
+=== typedefs|4|int T N * const struct S , ( ) [ 1 ] ; unsigned {
+| typedef int T; struct S { int m; };
+typedef $ N;
+| int use(void) { return (int)sizeof(N); }
+=== cast|4|int T a * const struct S ( ) [ 1 ] unsigned , ; {
+| typedef int T; struct S { int m; };
+int f(int a) { return (int)sizeof($); }
+=== chain|4|, * a [ 1 ] ( ) = ; { } int const :
+int x $;
+| int use(void) { return (int)sizeof x; }
+=== before_body|3|int const , ; { } ( ) a [ ] = __attribute__ : * static asm
+int f(int a) $ { return a; }
+| int use(void) { return f(1); }
+=== typed_sizeof|4|a 1 p + * & ( ) [ ] ? : , = ++ -> m
+| struct S { int m; };
+int f(int a, struct S* p) { return (int)sizeof($); }
+=== typed_typeof|4|a 1 p + * & ( ) [ ] ? : , = ++ -> m
+| struct S { int m; };
+int f(int a, struct S* p) { __typeof__($) x; return (int)sizeof x; }
+=== typed_generic|4|a 1 p + * & ( ) [ ] ? : , = ++ -> m
+| struct S { int m; };
+int f(int a, struct S* p) { return _Generic($, int: 1, default: 2); }
+=== generic_list|3|int : 1 , default a * ( ) [ ] struct S ; { } const + "s"
+| struct S { int m; };
+int f(int a) { return _Generic(a, $); }
+=== case_label|3|1 + - * ( ) , ] [ a sizeof int ; ? : { } ... 'c'
+| enum { a = 2 };
+int f(int x) { switch (x) { case $: return 1; default: return 2; } }
+=== bit_width|3|1 + - * ( ) , ] [ a sizeof int ; ? : { } b
+| enum { a = 2 };
+struct S { int m : $; int n; }; int f(struct S* s) { return s->m; }
+=== static_assertion|3|1 + - * ( ) , ] [ a sizeof int ; ? : { } "s" ==
+| enum { a = 2 };
+_Static_assert($); int after = 1;
+=== builtin_expect|3|a 1 + - * ( ) , ] [ int ; ? : { } "s" = . ->
+int f(int a) { return __builtin_expect($, 1); }
+=== atomic_load|3|a p 1 + - * & ( ) , ] [ int ; ? : { } "s" = . ->
+int f(int a, int* p) { return __atomic_load_n($); }
+=== variadic_argument|3|ap int a 1 + * & ( ) , ] [ ; ? : { } struct S = . const
+| struct S { int m; };
+int f(int a, ...) { __builtin_va_list ap; __builtin_va_start(ap, a); int r = __builtin_va_arg($); __builtin_va_end(ap); return r; }
+=== asm_operands|3|"r" "=r" ( ) a , : [ ] 1 ; * & + { } "s" x
+int f(int a) { int x; __asm__("" : $); return x + a; }
+=== attribute_list|3|( ) , aligned 1 noinline = "s" ; [ ] { } int : * + .
+int f(int a) __attribute__(($)); int f(int a) { return a; }
+=== struct_value|3|{ } ( ) , = . m 1 s int struct S * & ; [ ] : ? a
+| struct S { int m; int n; };
+int f(int a, struct S s) { struct S t = $; return t.m; }
+=== string_value|3|{ } ( ) , = "s" 1 'c' * & ; [ ] : ? + sizeof
+char v[] = $; int after(int i) { return v[i]; }
+=== for_head|4|a = 1 ; , ( ) < ++ int i { } : * [ ]
+int f(int a) { for ($) { a += 1; break; } return a; }
+=== function_pointer|4|int ( ) * f , ; [ 1 ] const = T { } a
+| typedef int T;
+$ (int); int use(void) { return 1; }
+=== labels|4|x : ; a = 1 goto { } ( ) case default int , ? *
+int f(int a) { switch (a) { $ } return a; x: return 1; }
+=== comma_declarators|4|, * b c = 1 ( ) [ ] int ; { } : &
+int f(int a) { int x = a $; return a + x; }
+=== global_declarators|4|, * b c = 1 ( ) [ ] int ; { } : &
+| int g;
+static int x = 1 $; int use(void) { return x; }
+=== types_expression|4|a 1 T int * ( ) [ ] , + sizeof { } const S struct
+| typedef int T; struct S { int m; };
+int f(int a) { a = $; return a; }
+=== types_sizeof|5|a T * ( ) [ ] , +
+| typedef int T; struct S { int m; };
+int f(int a) { return (int)sizeof($); }
+=== types_sizeof_int|5|a int * ( ) [ 1 ] , &
+int f(int a) { return (int)sizeof($); }
+=== types_generic|5|a T * ( ) [ ] , +
+| typedef int T; struct S { int m; };
+int f(int a) { return _Generic($, int: 1, default: 2); }
+=== types_generic_list|4|int T struct S : 1 , default a * ( ) [ ] ; const
+| typedef int T; struct S { int m; };
+int f(int a) { return _Generic(a, $); }
+=== types_arguments|4|a 1 T int * ( ) [ ] , + sizeof { } const & }
+| typedef int T; struct S { int m; }; int h(int, int);
+int f(int a) { return h($); }
+=== types_argument_values|5|a T * ( ) [ ] , &
+| typedef int T; int h(int, int); int g(int*);
+int f(int a) { return h(1, $); }
+=== types_statement|4|a 1 T int * ( ) [ ] , = ; { } const S struct :
+| typedef int T; struct S { int m; };
+int f(int a) { $; return a; }
+=== types_initializer|4|1 T int * ( ) [ ] , { } sizeof . a = & g
+| typedef int T; int g;
+struct V { int a; int b; } v[2] = { $ };
+=== types_members|5|T a , ; * ( ) [ 1 ]
+| typedef int T;
+struct R { int z; $ int y; }; int use(struct R* r) { return r->y; }
+=== types_parameters|5|T a , * ( ) [ 1 ] const
+| typedef int T;
+int f(int z, $); int use(void) { return f(1, 0); }
+=== types_declarators|5|T a , * ( ) [ 1 ] = ;
+| typedef int T;
+$; int after(void) { return 1; }
+=== types_condition|4|a 1 T int * ( ) [ ] , + ! && ; { } ? :
+| typedef int T; struct S { int m; };
+int f(int a) { while ($) { a = 0; } return a; }
+=== types_size|4|1 T int * ( ) [ ] , + sizeof e ; = {
+| typedef int T; enum { e = 2 };
+int v[$]; int use(void) { return (int)sizeof v; }
+=== long_arguments|5|a 1 , ) ( ] [ }
+| int h(int, int, int);
+void f(int a) { h($); }
+=== long_values|5|a 1 , { } ] [
+| enum { a = 1 };
+int v[2][3] = { $ }; int after = 1;
+=== long_enumerators|5|A B = 1 , } ;
+enum E { $ }; int after = 1;
+=== long_expression_words|5|a + * ( ) ] [ ,
+int f(int a, int* p) { a = p[$]; return a; }
+=== long_statements|5|a = 1 ; { } if ( )
+int f(int a) { $ return a; }

@@ -25,6 +25,7 @@ double ap_mix(int32_t a, const uint8_t t[const 16], double x, size_t i, float y,
 uint32_t ap_ptr_array(int32_t a, const uint16_t (*p)[3], size_t i, int32_t b);
 uint32_t ap_proto_caller(int32_t a, const uint8_t* t, size_t i, uint32_t b);
 uint32_t ap_star_caller(int32_t a, const uint8_t* t, size_t i, uint32_t b);
+uint32_t ap_sizeof(uint8_t a, const uint8_t t[][3], const uint16_t* p, const uint8_t u[][2][3], size_t i);
 
 uint32_t ap_star_callee(int32_t a, const uint8_t t[16], size_t i, uint32_t b)
 {
@@ -104,6 +105,7 @@ int main(void)
                ap_ptr_array(a, rows, i, sb),
                ap_proto_caller(a, bytes, i, b),
                ap_star_caller(a, bytes, i, b));
+        printf("seed %d sizeof %u\n", seed, ap_sizeof((uint8_t)(a & 0x7f), (const uint8_t(*)[3])bytes, rows[0], (const uint8_t(*)[2][3])bytes, i));
     }
     return 0;
 }
