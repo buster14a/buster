@@ -2650,6 +2650,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     wf_reset_dead_code(eng);
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
+    eng->decl_spec_req = 0u;
+    eng->decl_alignas = 0u;
+    eng->decl_spec_alignas = 0u;
+    eng->decl_spec_words = 0u;
+    eng->decl_has_alignas = false;
     eng->decl_alias_target_id = 0u;
     eng->inl_def_count = 0u;
     wf_reset_decl_link_attrs(eng);

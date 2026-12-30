@@ -1092,6 +1092,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_end = eng->expr_end;
     const uint32_t saved_body_end = eng->fn_body_end;
     const uint32_t saved_req = eng->decl_req_align;
+    const uint32_t saved_alignas = eng->decl_alignas;
+    const bool saved_has_alignas = eng->decl_has_alignas;
     const uint32_t saved_cleanup = eng->decl_cleanup_fn;
     const uint32_t saved_scopes = eng->cleanup_base;
     const uint32_t saved_count = eng->cleanup_count;
@@ -1258,6 +1260,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->fn_body_end = saved_body_end;
     eng->jumps.end = saved_jump_end;
     eng->decl_req_align = saved_req;
+    eng->decl_alignas = saved_alignas;
+    eng->decl_has_alignas = saved_has_alignas;
     eng->decl_cleanup_fn = saved_cleanup;
     eng->cleanup_base = saved_scopes;
     eng->push_bytes = saved_push_bytes;
