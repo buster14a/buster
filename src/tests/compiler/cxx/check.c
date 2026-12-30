@@ -1194,6 +1194,36 @@ static const char* const cxx_conditions[] = {
     "0 && __has_attribute", "0 && __has_cpp_attribute()", "1 <<== 2", "0x1e+1", "1_x", "YES YES", "YES + BOTH", "0 and YES 1", "SAME(1)", "0 && SAME(1, 2, 3)", "HAS", "x()", "true ? true", "(true ? 1 : 2) == 1",
 };
 
+// Built-in #if queries redefined or undefined (#6418): each unit is checked against clang++ in every place dialect.
+static const char* const cxx_query_redefs[] = {
+    "#define __has_feature(x) 1\n#if __has_feature(zzz)\nyes\n#else\nno\n#endif\n",
+    "#define __has_cpp_attribute(x) 1\n#if __has_cpp_attribute(zzz)\nyes\n#else\nno\n#endif\n",
+    "#define __has_cpp_attribute(x) 0\n#if __has_cpp_attribute(nodiscard)\nyes\n#else\nno\n#endif\n",
+    "#define __has_include(x) 1\n#if __has_include(<no/such/6418>)\nyes\n#else\nno\n#endif\n",
+    "#define __is_identifier(x) 1\n#if __is_identifier(int)\nyes\n#else\nno\n#endif\n",
+    "#undef __has_cpp_attribute\n#ifdef __has_cpp_attribute\nyes\n#else\nno\n#endif\n#if __has_cpp_attribute\nbare\n#else\nzero\n#endif\n",
+    "#undef __has_cpp_attribute\n#if __has_cpp_attribute(nodiscard)\nyes\n#endif\n",
+    "#undef __has_cpp_attribute\n#if 0 && __has_cpp_attribute(nodiscard)\nyes\n#endif\n",
+    "#undef __has_feature\n#if __has_feature(cxx_exceptions)\nyes\n#endif\n",
+    "#define D defined\n#if 0 && D\nyes\n#endif\n",
+    "#define F(x) 1\n#if F(defined) && F(__has_cpp_attribute)\nyes\n#endif\n",
+    "#define ID(x) x\n#if ID(__has_include)(\"zz.h\")\nyes\n#endif\n",
+    "#define ID(x) x\n#if ID(__has_cpp_attribute)(nodiscard)\nyes\n#endif\n",
+};
+
+static CheckResult check_query_redef(const CheckContext* context, uint32_t item, FILE* report)
+{
+    const uint32_t dialect = cxx_place_dialects[item % BUSTER_CHECK_COUNT(cxx_place_dialects)];
+    const char* const body = cxx_query_redefs[item / BUSTER_CHECK_COUNT(cxx_place_dialects)];
+    CheckText text = { 0 };
+    check_put(&text, body, strlen(body));
+    char name[64];
+    (void)snprintf(name, sizeof(name), "query-redef-%u", item / BUSTER_CHECK_COUNT(cxx_place_dialects));
+    const CheckResult result = check_generated(context, name, &text, dialect, report);
+    free(text.bytes);
+    return result;
+}
+
 static CheckResult check_condition(const CheckContext* context, uint32_t item, FILE* report)
 {
     const uint32_t dialect = cxx_place_dialects[item % BUSTER_CHECK_COUNT(cxx_place_dialects)];
@@ -1224,8 +1254,10 @@ static int check_places(const CheckContext* context)
     const uint32_t failed = check_all(context, cells, check_place).failed;
     const uint32_t conditions = BUSTER_CHECK_COUNT(cxx_conditions) * BUSTER_CHECK_COUNT(cxx_place_dialects);
     const CheckTotals totals = check_all(context, conditions, check_condition);
-    printf("cxx places: %u spellings in %u units, %u failed; %u conditions in %u units, %u of them refused by both, %u failed\n", spellings, cells, failed, BUSTER_CHECK_COUNT(cxx_conditions), conditions, totals.refused, totals.failed);
-    return failed + totals.failed == 0u ? 0 : 1;
+    const uint32_t qredefs = BUSTER_CHECK_COUNT(cxx_query_redefs) * BUSTER_CHECK_COUNT(cxx_place_dialects);
+    const CheckTotals qtotals = check_all(context, qredefs, check_query_redef);
+    printf("cxx places: %u spellings in %u units, %u failed; %u conditions in %u units, %u of them refused by both, %u failed; %u query redefs in %u units, %u failed\n", spellings, cells, failed, BUSTER_CHECK_COUNT(cxx_conditions), conditions, totals.refused, totals.failed, BUSTER_CHECK_COUNT(cxx_query_redefs), qredefs, qtotals.failed);
+    return failed + totals.failed + qtotals.failed == 0u ? 0 : 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -1422,8 +1454,8 @@ static void check_random_item(CheckRandom* r, CheckText* t, uint32_t family, uin
 
 // Writes a family of macros that hand each other pasted names and calls, some uses, and definitions between them. What a plan
 // of the engine writes out has to be what clang gets by replacing step by step (#6207). Every macro here takes any number of
-// arguments, so that a comma in a replacement is no error. No parenthesis lacks its partner (#6634) and no macro reaches itself
-// (#6635): there the engine is known to differ.
+// arguments, so that a comma in a replacement is no error. No parenthesis lacks its partner (#6634): there the engine is known
+// to differ. And no macro reaches itself.
 static void check_random_family(CheckRandom* r, CheckText* t, uint32_t family)
 {
     static const char* const targets[] = { ",", "( 1 , 2 )", "", "7", "1 , 2", "P%u", "Q%u", "A%u", "x1 y1", "P%u ( 8 , 9 )" };

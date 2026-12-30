@@ -522,6 +522,10 @@ struct EqPair
 
 #define BUSTER_EQ_ASM(name, body) "__asm__(\".text\\n.globl " name "\\n.type " name ",@function\\n" name ":\\n" body "\\n.size " name ", . - " name "\\n\");"
 
+// Points p to the byte FIRST, before SECOND, in a section whose entries of one byte the linker may fold.
+#define BUSTER_EQ_ONE_BYTE(label, first, second) \
+    "__asm__(\".pushsection .rodata.cst1,\\\"aM\\\",@progbits,1\\n.L" label ": .byte " first ", " second "\\n.popsection\\n leaq .L" label "(%%rip), %0\" : \"=r\"(p));"
+
 // The object NAME with SIZE bytes, and what comes after it.
 #define BUSTER_EQ_DATA(name, size, body) "__asm__(\".data\\n.p2align 3\\n.globl " name "\\n.type " name ",@object\\n.size " name ", " size "\\n" name ":\\n" body "\\n.text\\n\");"
 
@@ -800,6 +804,29 @@ static const EqPair eq_pairs[] = {
       "int static_sections(int x) { int r; { static int n __attribute__((section(\"eq_one\"))) = 5; n += x; r = n; } { static int n __attribute__((section(\"eq_two\"))) = 5; n ^= x; r += n * 3; } return r; }" },
     { "static_tables", '=', "void static_tables(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables", BUSTER_EQ_TWO_TABLES("3, 7")) },
     { "static_tables_bad", '!', "void static_tables_bad(int x) { { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } { static const int t[2] = { 3, 7 }; ext_i(t[x & 1]); } }", BUSTER_EQ_ASM("static_tables_bad", BUSTER_EQ_TWO_TABLES("3, 8")) },
+    // Constants of clang's without a name that start with the same bytes and a zero: its tables for ?: beside a vector, whose sum the checker
+    // leaves open, and wide strings.
+    { "choices", 'n', "typedef float V4f __attribute__((vector_size(16))); V4f choices(V4f v, int a, int b) { v += a ? 1.0f : 2.0f; v += b ? 3.0f : 4.0f; return v; }",
+      BUSTER_EQ_ASM("choices", "movl $0x3f800000, %eax\\n movl $0x40000000, %ecx\\n testl %edi, %edi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n"
+                               " movl $0x40400000, %eax\\n movl $0x40800000, %ecx\\n testl %esi, %esi\\n cmovel %ecx, %eax\\n movd %eax, %xmm1\\n shufps $0, %xmm1, %xmm1\\n addps %xmm1, %xmm0\\n retq") },
+    { "wide_texts", '=', "void wide_texts(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts(void) { int* p = (int*)L\"ac\"; ext_p((int*)L\"ab\"); ext_p(p); }" },
+    { "wide_texts_bad", '!', "void wide_texts_bad(void) { ext_p((int*)L\"ab\"); ext_p((int*)L\"ac\"); }", "void wide_texts_bad(void) { ext_p((int*)L\"ac\"); ext_p((int*)L\"ab\"); }" },
+    // Zeros inside, in sections that the linker folds by entries of 4 and 16 bytes and in one that it doesn't fold. The last start with one.
+    { "split_texts", '=', "void split_texts(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_texts(void) { const char* p = \"a\\0bce\"; ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); ext_s(\"a\\0bcd\"); ext_s(p); }" },
+    { "split_text_4_bad", '!', "void split_text_4_bad(void) { ext_s(\"a\\0b\"); ext_s(\"a\\0c\"); }", "void split_text_4_bad(void) { ext_s(\"a\\0c\"); ext_s(\"a\\0b\"); }" },
+    { "split_text_6_bad", '!', "void split_text_6_bad(void) { ext_s(\"a\\0bcd\"); ext_s(\"a\\0bce\"); }", "void split_text_6_bad(void) { ext_s(\"a\\0bce\"); ext_s(\"a\\0bcd\"); }" },
+    { "split_text_one_bad", '!', "void split_text_one_bad(void) { ext_s(\"\\0abcd\"); }", "void split_text_one_bad(void) { ext_s(\"\\0abce\"); }" },
+    { "split_text_end_bad", '!', "void split_text_end_bad(void) { ext_s(\"xy\\0bcd\" + 1); }", "void split_text_end_bad(void) { ext_s(\"xy\\0bce\" + 1); }" },
+    { "split_wide_bad", '!', "void split_wide_bad(void) { ext_p((int*)L\"a\\0bcd\"); }", "void split_wide_bad(void) { ext_p((int*)L\"a\\0bce\"); }" },
+    // Ours points into a string of its own, whose end isn't known.
+    { "text_rest", '=', "void text_rest(void) { ext_s(\"XY\" + 1); ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest(void) { ext_s(\"Y\"); ext_s(\"qrs\\0tuvw\" + 2); }" },
+    { "text_rest_bad", '!', "void text_rest_bad(void) { ext_s(\"rs\\0tuvw\" + 1); }", "void text_rest_bad(void) { ext_s(\"qrs\\0tuvx\" + 2); }" },
+    // Ours are entries of their own, which the linker may put apart: together they have the bytes of clang's one constant.
+    { "text_apart_bad", '!', "void text_apart_bad(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_apart_bad", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
+    { "text_together", '=', "void text_together(void) { ext_s(\"ab\\0xy\"); }", BUSTER_EQ_ASM("text_together", "pushq %rax\\n leaq 1f(%rip), %rdi\\n callq ext_s@PLT\\n popq %rax\\n retq\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
+    // Entries of one byte have neither a zero nor what comes next.
+    { "one_byte", '=', "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "7") " ext_s(p); }", "void one_byte(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_a", "5", "9") " ext_s(p); }" },
+    { "one_byte_bad", '!', "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "0", "7") " ext_s(p); }", "void one_byte_bad(void) { const char* p; " BUSTER_EQ_ONE_BYTE("one_byte_b", "6", "7") " ext_s(p); }" },
     // Our compiler may have a literal that clang -O1 would take from an object with a name.
     { "shared_text_used", '=', "void shared_text_used(void) { ext_s(shared_text); ext_s(\"pair\"); }", BUSTER_EQ_ASM("shared_text_used", BUSTER_EQ_TWO_TEXTS) },
     { "shared_text_bad", '!', "void shared_text_bad(void) { ext_s(shared_text); ext_s(shared_text); }", BUSTER_EQ_ASM("shared_text_bad", BUSTER_EQ_TWO_TEXTS) },
@@ -917,6 +944,9 @@ static const EqPair eq_pairs[] = {
     { "data_literal", '=', "int* data_literal = (int[]){ 1, 2, 3 };", "int* data_literal = (int[]){ 1, 2, 3 };" },
     { "data_literal_bad", '!', "int* data_literal_bad = (int[]){ 1, 2, 3 };", "int* data_literal_bad = (int[]){ 1, 2, 4 };" },
     { "data_string_bad", '!', "const char* data_string_bad[2] = { \"one\", \"two\" };", "const char* data_string_bad[2] = { \"one\", \"twO\" };" },
+    // As text_apart_bad: the linker may move what is behind the first of ours.
+    { "data_text_apart_bad", '!', "const char* data_text_apart_bad[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_apart_bad", "8", ".quad 1f\\n .pushsection .rodata.str1.1, \\\"aMS\\\", @progbits, 1\\n 1: .asciz \\\"ab\\\"\\n .asciz \\\"xy\\\"\\n .popsection") },
+    { "data_text_together", '=', "const char* data_text_together[1] = { \"ab\\0xy\" };", BUSTER_EQ_DATA("data_text_together", "8", ".quad 1f\\n .pushsection .rodata, \\\"a\\\", @progbits\\n 1: .ascii \\\"ab\\\\0xy\\\\0\\\"\\n .popsection") },
     { "data_list", '=', "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };", "struct L1 { int v; struct L1* next; } data_list = { 1, &(struct L1){ 2, &(struct L1){ 3, &data_list } } };" },
     { "data_list_bad", '!', "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 3, 0 } } };", "struct L2 { int v; struct L2* next; } data_list_bad = { 1, &(struct L2){ 2, &(struct L2){ 4, 0 } } };" },
     { "data_function_bad", '!', "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df1, df2 };", "static int df1(int x) { return x; } static int df2(int x) { return -x; } int (*data_function_bad[2])(int) = { df2, df1 };" },
@@ -945,6 +975,205 @@ static const EqPair eq_pairs[] = {
     { "sse_psrlw_var_bad_width", '!', "typedef unsigned short Us8 __attribute__((vector_size(16))); Us8 sse_psrlw_var_bad_width(Us8 v, unsigned long n) { return n < 16u ? (v >> (unsigned short)n) : (Us8){ 0 }; }", BUSTER_EQ_ASM("sse_psrlw_var_bad_width", "movq %rdi, %xmm1\\n psrld %xmm1, %xmm0\\n retq") },
     { "sse_psrad_var", '=', "typedef int I4s __attribute__((vector_size(16))); I4s sse_psrad_var(I4s v, unsigned long n) { return n < 32u ? (I4s){ v[0] >> n, v[1] >> n, v[2] >> n, v[3] >> n } : (I4s){ v[0] >> 31, v[1] >> 31, v[2] >> 31, v[3] >> 31 }; }", BUSTER_EQ_ASM("sse_psrad_var", "movq %rdi, %xmm1\\n psrad %xmm1, %xmm0\\n retq") },
     { "sse_psrad_var_bad_sign", '!', "typedef int I4s __attribute__((vector_size(16))); I4s sse_psrad_var_bad_sign(I4s v, unsigned long n) { return n < 32u ? (I4s){ v[0] >> n, v[1] >> n, v[2] >> n, v[3] >> n } : (I4s){ v[0] >> 31, v[1] >> 31, v[2] >> 31, v[3] >> 31 }; }", BUSTER_EQ_ASM("sse_psrad_var_bad_sign", "movq %rdi, %xmm1\\n psrld %xmm1, %xmm0\\n retq") },
+    // __float128 places, runtime calls and comparison rules (#6468).
+    { "f128_add", '=', "__float128 f128_add(__float128 a, __float128 b) { return a + b; }", "__float128 f128_add(__float128 a, __float128 b) { return b + a; }" },
+    { "f128_add_bad", '!', "__float128 f128_add_bad(__float128 a, __float128 b) { return a + b; }", "__float128 f128_add_bad(__float128 a, __float128 b) { return a - b; }" },
+    { "f128_sub_neg", '=', "__float128 f128_sub_neg(__float128 a, __float128 b) { return a - b; }", "__float128 f128_sub_neg(__float128 a, __float128 b) { return a + (-b); }" },
+    { "f128_sub_bad_swap", '!', "__float128 f128_sub_bad_swap(__float128 a, __float128 b) { return a - b; }", "__float128 f128_sub_bad_swap(__float128 a, __float128 b) { return b - a; }" },
+    { "f128_mul_two", '=', "__float128 f128_mul_two(__float128 a) { return a * 2.0q; }", "__float128 f128_mul_two(__float128 a) { return a + a; }" },
+    { "f128_div_two", '=', "__float128 f128_div_two(__float128 a) { return a / 2.0q; }", "__float128 f128_div_two(__float128 a) { return a * 0.5q; }" },
+    { "f128_div_bad_swap", '!', "__float128 f128_div_bad_swap(__float128 a, __float128 b) { return a / b; }", "__float128 f128_div_bad_swap(__float128 a, __float128 b) { return b / a; }" },
+    { "f128_neg_call", '=', "__float128 f128_neg_call(__float128 a) { return -a; }", BUSTER_EQ_ASM("f128_neg_call", "subq $8, %rsp\\n callq __negtf2\\n addq $8, %rsp\\n retq") },
+    { "f128_neg_bad", '!', "__float128 f128_neg_bad(__float128 a) { return -a; }", "__float128 f128_neg_bad(__float128 a) { return a; }" },
+    { "f128_stack", '=', "__float128 f128_stack(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return a0 + a8 + a9; }", "__float128 f128_stack(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return (a8 + a0) + a9; }" },
+    { "f128_stack_bad", '!', "__float128 f128_stack_bad(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return a0 + a8 + a9; }", "__float128 f128_stack_bad(__float128 a0, __float128 a1, __float128 a2, __float128 a3, __float128 a4, __float128 a5, __float128 a6, __float128 a7, __float128 a8, __float128 a9) { return a0 + a8 + a8; }" },
+    { "f128_eq_via_ne", '=', "int f128_eq_via_ne(__float128 a, __float128 b) { return a == b; }", BUSTER_EQ_ASM("f128_eq_via_ne", "subq $8, %rsp\\n callq __netf2\\n testl %eax, %eax\\n sete %al\\n movzbl %al, %eax\\n addq $8, %rsp\\n retq") },
+    { "f128_eq_swap", '=', "int f128_eq_swap(__float128 a, __float128 b) { return a == b; }", "int f128_eq_swap(__float128 a, __float128 b) { return b == a; }" },
+    { "f128_eq_bad_ne", '!', "int f128_eq_bad_ne(__float128 a, __float128 b) { return a == b; }", "int f128_eq_bad_ne(__float128 a, __float128 b) { return a != b; }" },
+    { "f128_eq_bad_raw", '!', "extern int __eqtf2(__float128, __float128); int f128_eq_bad_raw(__float128 a, __float128 b) { return __eqtf2(a, b); }", BUSTER_EQ_ASM("f128_eq_bad_raw", "subq $8, %rsp\\n callq __netf2\\n addq $8, %rsp\\n retq") },
+    { "f128_eq_bad_sign", '!', "extern int __eqtf2(__float128, __float128); int f128_eq_bad_sign(__float128 a, __float128 b) { return __eqtf2(a, b) < 0; }", BUSTER_EQ_ASM("f128_eq_bad_sign", "subq $8, %rsp\\n callq __netf2\\n testl %eax, %eax\\n sets %al\\n movzbl %al, %eax\\n addq $8, %rsp\\n retq") },
+    { "f128_lt", '=', "int f128_lt(__float128 a, __float128 b) { return a < b; }", BUSTER_EQ_ASM("f128_lt", "subq $8, %rsp\\n callq __lttf2\\n testl %eax, %eax\\n setl %al\\n movzbl %al, %eax\\n addq $8, %rsp\\n retq") },
+    { "f128_lt_bad_swap", '!', "int f128_lt_bad_swap(__float128 a, __float128 b) { return a < b; }", "int f128_lt_bad_swap(__float128 a, __float128 b) { return b < a; }" },
+    { "f128_lt_bad_nan", '!', "int f128_lt_bad_nan(__float128 a, __float128 b) { return a < b; }", "int f128_lt_bad_nan(__float128 a, __float128 b) { return !(a >= b); }" },
+    { "f128_le_bad_lt", '!', "int f128_le_bad_lt(int x) { __float128 a = x; return a <= 1.0q; }", "int f128_le_bad_lt(int x) { __float128 a = x; return a < 1.0q; }" },
+    { "f128_from_bool", '=', "__float128 f128_from_bool(_Bool x) { return x; }", BUSTER_EQ_ASM("f128_from_bool", "subq $8, %rsp\\n movzbl %dil, %edi\\n callq __floatsitf\\n addq $8, %rsp\\n retq") },
+    { "f128_from_i32_bad_sign", '!', "__float128 f128_from_i32_bad_sign(int x) { return x; }", "__float128 f128_from_i32_bad_sign(int x) { return (unsigned)x; }" },
+    { "f128_from_i64_bad_sign", '!', "__float128 f128_from_i64_bad_sign(long x) { return x; }", "__float128 f128_from_i64_bad_sign(long x) { return (unsigned long)x; }" },
+    { "f128_from_i128_bad_sign", '!', "__float128 f128_from_i128_bad_sign(__int128 x) { return x; }", "__float128 f128_from_i128_bad_sign(__int128 x) { return (unsigned __int128)x; }" },
+    { "f128_to_i32", '=', "int f128_to_i32(__float128 x) { return (int)x; }", BUSTER_EQ_ASM("f128_to_i32", "subq $8, %rsp\\n callq __fixtfsi\\n addq $8, %rsp\\n retq") },
+    { "f128_to_i32_bad_sign", '!', "int f128_to_i32_bad_sign(__float128 x) { return (int)x; }", BUSTER_EQ_ASM("f128_to_i32_bad_sign", "subq $8, %rsp\\n callq __fixunstfsi\\n addq $8, %rsp\\n retq") },
+    { "f128_to_i32_min", '=', "int f128_to_i32_min(void) { __float128 x = -2147483648.5q; return (int)x; }", "int f128_to_i32_min(void) { return -2147483647 - 1; }" },
+    { "f128_to_i32_min_bad", '!', "int f128_to_i32_min_bad(void) { __float128 x = -2147483648.5q; return (int)x; }", "int f128_to_i32_min_bad(void) { return 0; }" },
+    { "f128_to_i32_max", '=', "int f128_to_i32_max(void) { __float128 x = 2147483647.5q; return (int)x; }", "int f128_to_i32_max(void) { return 2147483647; }" },
+    { "f128_to_i32_max_bad", '!', "int f128_to_i32_max_bad(void) { __float128 x = 2147483647.5q; return (int)x; }", "int f128_to_i32_max_bad(void) { return 0; }" },
+    { "f128_to_i64", '=', "long f128_to_i64(__float128 x) { return (long)x; }", BUSTER_EQ_ASM("f128_to_i64", "subq $8, %rsp\\n callq __fixtfdi\\n addq $8, %rsp\\n retq") },
+    { "f128_to_i64_bad_width", '!', "long f128_to_i64_bad_width(__float128 x) { return (long)x; }", BUSTER_EQ_ASM("f128_to_i64_bad_width", "subq $8, %rsp\\n callq __fixtfsi\\n cltq\\n addq $8, %rsp\\n retq") },
+    { "f128_to_i64_min", '=', "long f128_to_i64_min(void) { __float128 x = -9223372036854775808.5q; return (long)x; }", "long f128_to_i64_min(void) { return -9223372036854775807l - 1l; }" },
+    { "f128_to_i64_min_bad", '!', "long f128_to_i64_min_bad(void) { __float128 x = -9223372036854775808.5q; return (long)x; }", "long f128_to_i64_min_bad(void) { return 0l; }" },
+    { "f128_to_i64_max", '=', "long f128_to_i64_max(void) { __float128 x = 9223372036854775807.5q; return (long)x; }", "long f128_to_i64_max(void) { return 9223372036854775807l; }" },
+    { "f128_to_i64_max_bad", '!', "long f128_to_i64_max_bad(void) { __float128 x = 9223372036854775807.5q; return (long)x; }", "long f128_to_i64_max_bad(void) { return 0l; }" },
+    { "f128_to_u128", '=', "unsigned __int128 f128_to_u128(__float128 x) { return (unsigned __int128)x; }", BUSTER_EQ_ASM("f128_to_u128", "subq $8, %rsp\\n callq __fixunstfti\\n addq $8, %rsp\\n retq") },
+    { "f128_to_u128_bad_sign", '!', "__int128 f128_to_u128_bad_sign(__float128 x) { return (__int128)x; }", BUSTER_EQ_ASM("f128_to_u128_bad_sign", "subq $8, %rsp\\n callq __fixunstfti\\n addq $8, %rsp\\n retq") },
+    { "f128_to_d", '=', "double f128_to_d(__float128 x) { return (double)x; }", BUSTER_EQ_ASM("f128_to_d", "subq $8, %rsp\\n callq __trunctfdf2\\n addq $8, %rsp\\n retq") },
+    { "f128_to_d_bad_width", '!', "double f128_to_d_bad_width(__float128 x) { return (double)x; }", "double f128_to_d_bad_width(__float128 x) { return (double)(float)x; }" },
+    // cpuid, xgetbv, SSE/VEX bridged forms, cvttps2dq, cmpxchg16b, extra result types and syscall forms (#6471).
+    { "cpuid_two", '=', "unsigned cpuid_two(unsigned leaf, unsigned sub) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf), \"c\"(sub)); return a ^ (b * 3u) ^ (c * 5u) ^ (d * 7u); }",
+      BUSTER_EQ_ASM("cpuid_two", "pushq %rbx\\n movl %edi, %eax\\n movl %esi, %ecx\\n cpuid\\n leal (%rbx,%rbx,2), %r8d\\n xorl %r8d, %eax\\n leal (%rcx,%rcx,4), %r8d\\n xorl %r8d, %eax\\n imull $7, %edx, %edx\\n xorl %edx, %eax\\n popq %rbx\\n retq") },
+    { "cpuid_leaf1", '=', "unsigned cpuid_leaf1(void) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(1u)); return a ^ b; }",
+      BUSTER_EQ_ASM("cpuid_leaf1", "pushq %rbx\\n movl $1, %eax\\n movl $123, %ecx\\n cpuid\\n xorl %ebx, %eax\\n popq %rbx\\n retq") },
+    { "cpuid_leaf0", '=', "unsigned cpuid_leaf0(void) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(0), \"c\"(0)); return a ^ d; }",
+      BUSTER_EQ_ASM("cpuid_leaf0", "pushq %rbx\\n xorl %eax, %eax\\n movl $77, %ecx\\n cpuid\\n xorl %edx, %eax\\n popq %rbx\\n retq") },
+    { "cpuid_bad_asm_ecx", '!', "unsigned cpuid_bad_asm_ecx(void) { unsigned a, b, c, d; __asm__(\"movl $0, %%ecx\\n cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(7u)); return b; }",
+      "unsigned cpuid_bad_asm_ecx(void) { unsigned a, b, c, d; __asm__(\"movl $1, %%ecx\\n cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(7u)); return b; }" },
+    { "cpuid_bad_xor_ecx", '!', "unsigned cpuid_bad_xor_ecx(void) { unsigned a, b, c, d; __asm__(\"xorl %%ecx, %%ecx\\n cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(7u)); return b; }",
+      "unsigned cpuid_bad_xor_ecx(void) { unsigned a, b, c, d; __asm__(\"movl $1, %%ecx\\n cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(7u)); return b; }" },
+    { "cpuid_bad_varleaf_ecx", '!', "unsigned cpuid_bad_varleaf_ecx(unsigned leaf) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf)); return a ^ b; }",
+      BUSTER_EQ_ASM("cpuid_bad_varleaf_ecx", "pushq %rbx\\n movl %edi, %eax\\n movl $123, %ecx\\n cpuid\\n xorl %ebx, %eax\\n popq %rbx\\n retq") },
+    { "cpuid_bad_leaf", '!', "unsigned cpuid_bad_leaf(unsigned leaf, unsigned sub) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf), \"c\"(sub)); return a; }",
+      "unsigned cpuid_bad_leaf(unsigned leaf, unsigned sub) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf + 1u), \"c\"(sub)); return a; }" },
+    { "cpuid_bad_subleaf", '!', "unsigned cpuid_bad_subleaf(unsigned leaf, unsigned sub) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf), \"c\"(sub)); return a; }",
+      "unsigned cpuid_bad_subleaf(unsigned leaf, unsigned sub) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf), \"c\"(sub + 1u)); return a; }" },
+    { "cpuid_bad_out", '!', "unsigned cpuid_bad_out(unsigned leaf, unsigned sub) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf), \"c\"(sub)); return c; }",
+      "unsigned cpuid_bad_out(unsigned leaf, unsigned sub) { unsigned a, b, c, d; __asm__(\"cpuid\" : \"=a\"(a), \"=b\"(b), \"=c\"(c), \"=d\"(d) : \"a\"(leaf), \"c\"(sub)); return d; }" },
+    { "xgetbv_eq", '=', "ul xgetbv_eq(unsigned idx) { unsigned a, d; __asm__(\"xgetbv\" : \"=a\"(a), \"=d\"(d) : \"c\"(idx)); return ((ul)d << 32) | a; }",
+      BUSTER_EQ_ASM("xgetbv_eq", "movl %edi, %ecx\\n xgetbv\\n shlq $32, %rdx\\n orq %rdx, %rax\\n retq") },
+    { "xgetbv_bad_idx", '!', "ul xgetbv_bad_idx(unsigned idx) { unsigned a, d; __asm__(\"xgetbv\" : \"=a\"(a), \"=d\"(d) : \"c\"(idx)); return ((ul)d << 32) | a; }",
+      "ul xgetbv_bad_idx(unsigned idx) { unsigned a, d; __asm__(\"xgetbv\" : \"=a\"(a), \"=d\"(d) : \"c\"(idx + 1u)); return ((ul)d << 32) | a; }" },
+    { "xgetbv_bad_swap", '!', "ul xgetbv_bad_swap(unsigned idx) { unsigned a, d; __asm__(\"xgetbv\" : \"=a\"(a), \"=d\"(d) : \"c\"(idx)); return ((ul)d << 32) | a; }",
+      "ul xgetbv_bad_swap(unsigned idx) { unsigned a, d; __asm__(\"xgetbv\" : \"=a\"(a), \"=d\"(d) : \"c\"(idx)); return ((ul)a << 32) | d; }" },
+    { "sse_packuswb", '=', "typedef short S8 __attribute__((vector_size(16))); typedef unsigned char U16 __attribute__((vector_size(16))); static unsigned char clamp_u8(short v) { int t = v; t &= ~(t >> 31); t -= (t - 255) & ((255 - t) >> 31); return (unsigned char)t; } U16 sse_packuswb(S8 a, S8 b) { U16 r; for (int i = 0; i < 8; i++) { r[i] = clamp_u8(a[i]); r[i + 8] = clamp_u8(b[i]); } return r; }",
+      BUSTER_EQ_ASM("sse_packuswb", "packuswb %xmm1, %xmm0\\n retq") },
+    { "sse_packuswb_bad_swap", '!', "typedef short S8 __attribute__((vector_size(16))); typedef unsigned char U16 __attribute__((vector_size(16))); static unsigned char clamp_u8b(short v) { int t = v; t &= ~(t >> 31); t -= (t - 255) & ((255 - t) >> 31); return (unsigned char)t; } U16 sse_packuswb_bad_swap(S8 a, S8 b) { U16 r; for (int i = 0; i < 8; i++) { r[i] = clamp_u8b(a[i]); r[i + 8] = clamp_u8b(b[i]); } return r; }",
+      BUSTER_EQ_ASM("sse_packuswb_bad_swap", "movdqa %xmm0, %xmm2\\n movdqa %xmm1, %xmm0\\n packuswb %xmm2, %xmm0\\n retq") },
+    { "sse_packssdw", '=', "typedef int I4p __attribute__((vector_size(16))); typedef short S8p __attribute__((vector_size(16))); static short clamp_s16(int v) { long d = v; d += (-32768l - d) & ((d - -32768l) >> 63); d -= (d - 32767l) & ((32767l - d) >> 63); return (short)d; } S8p sse_packssdw(I4p a, I4p b) { S8p r; for (int i = 0; i < 4; i++) { r[i] = clamp_s16(a[i]); r[i + 4] = clamp_s16(b[i]); } return r; }",
+      BUSTER_EQ_ASM("sse_packssdw", "packssdw %xmm1, %xmm0\\n retq") },
+    { "sse_packssdw_bad_sign", '!', "typedef int I4p __attribute__((vector_size(16))); typedef short S8p __attribute__((vector_size(16))); static short clamp_s16b(int v) { long d = v; d += (-32768l - d) & ((d - -32768l) >> 63); d -= (d - 32767l) & ((32767l - d) >> 63); return (short)d; } S8p sse_packssdw_bad_sign(I4p a, I4p b) { S8p r; for (int i = 0; i < 4; i++) { r[i] = clamp_s16b(a[i]); r[i + 4] = clamp_s16b(b[i]); } return r; }",
+      BUSTER_EQ_ASM("sse_packssdw_bad_sign", "packusdw %xmm1, %xmm0\\n retq") },
+    { "sse_pshufb", '=', "typedef unsigned char B16 __attribute__((vector_size(16))); B16 sse_pshufb(B16 a) { return (B16){ a[15], a[0], 0, a[7], a[3], 0, a[12], a[1], a[8], a[9], 0, a[2], a[14], a[6], a[5], a[4] }; }",
+      BUSTER_EQ_ASM("sse_pshufb", "movdqa 1f(%rip), %xmm1\\n pshufb %xmm1, %xmm0\\n retq\\n .section .rodata\\n .p2align 4\\n 1: .byte 15, 0, 0x80, 7, 3, 0xff, 12, 1, 8, 9, 0x81, 2, 14, 6, 5, 4\\n .text") },
+    { "sse_pshufb_bad_swap", '!', "typedef unsigned char B16 __attribute__((vector_size(16))); B16 sse_pshufb_bad_swap(B16 a, B16 m) { B16 r; for (int i = 0; i < 16; i++) { r[i] = (unsigned char)(a[m[i] & 15u] & (unsigned char)~((signed char)m[i] >> 7)); } return r; }",
+      BUSTER_EQ_ASM("sse_pshufb_bad_swap", "movdqa %xmm0, %xmm2\\n movdqa %xmm1, %xmm0\\n pshufb %xmm2, %xmm0\\n retq") },
+    { "sse_pmulhw", '=', "typedef short S8m __attribute__((vector_size(16))); S8m sse_pmulhw(S8m a, S8m b) { S8m r; for (int i = 0; i < 8; i++) { r[i] = (short)(((int)a[i] * (int)b[i]) >> 16); } return r; }",
+      BUSTER_EQ_ASM("sse_pmulhw", "pmulhw %xmm1, %xmm0\\n retq") },
+    { "sse_pmulhw_bad_sign", '!', "typedef short S8m __attribute__((vector_size(16))); S8m sse_pmulhw_bad_sign(S8m a, S8m b) { S8m r; for (int i = 0; i < 8; i++) { r[i] = (short)(((int)a[i] * (int)b[i]) >> 16); } return r; }",
+      BUSTER_EQ_ASM("sse_pmulhw_bad_sign", "pmulhuw %xmm1, %xmm0\\n retq") },
+    { "sse_pmulhuw", '=', "typedef unsigned short U8m __attribute__((vector_size(16))); U8m sse_pmulhuw(U8m a, U8m b) { U8m r; for (int i = 0; i < 8; i++) { r[i] = (unsigned short)(((unsigned)a[i] * (unsigned)b[i]) >> 16); } return r; }",
+      BUSTER_EQ_ASM("sse_pmulhuw", "pmulhuw %xmm1, %xmm0\\n retq") },
+    { "sse_pmulhuw_bad_sign", '!', "typedef unsigned short U8m __attribute__((vector_size(16))); U8m sse_pmulhuw_bad_sign(U8m a, U8m b) { U8m r; for (int i = 0; i < 8; i++) { r[i] = (unsigned short)(((unsigned)a[i] * (unsigned)b[i]) >> 16); } return r; }",
+      BUSTER_EQ_ASM("sse_pmulhuw_bad_sign", "pmulhw %xmm1, %xmm0\\n retq") },
+    { "sse_keep_high_bad", '!', "typedef long L4k __attribute__((vector_size(32))); __attribute__((target(\"avx2\"))) L4k sse_keep_high_bad(L4k a, L4k b) { __asm__(\"packuswb %x1, %x0\" : \"+x\"(a) : \"x\"(b)); return a; }",
+      BUSTER_EQ_ASM("sse_keep_high_bad", "vpackuswb %xmm1, %xmm0, %xmm0\\n retq") },
+    { "sse_packuswb_bad_rodata_align", '!',
+      "typedef unsigned char U16r __attribute__((vector_size(16))); static const unsigned char tbl_p[16] __attribute__((aligned(16))) = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }; U16r sse_packuswb_bad_rodata_align(U16r a) { U16r b = *(const U16r*)tbl_p; __asm__(\"packuswb %1, %0\" : \"+x\"(a) : \"x\"(b)); return a; }",
+      BUSTER_EQ_ASM("sse_packuswb_bad_rodata_align", "packuswb 1f(%rip), %xmm0\\n retq\\n .section .rodata\\n .p2align 4\\n .byte 0\\n 1: .byte 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16\\n .text") },
+    { "sse_cvttps2dq_bad_rodata_align", '!',
+      "typedef int I4r __attribute__((vector_size(16))); static const float ftbl[4] __attribute__((aligned(16))) = { 1.0f, 2.0f, 3.0f, 4.0f }; I4r sse_cvttps2dq_bad_rodata_align(void) { I4r r; __asm__(\"cvttps2dq %1, %0\" : \"=x\"(r) : \"m\"(ftbl)); return r; }",
+      BUSTER_EQ_ASM("sse_cvttps2dq_bad_rodata_align", "cvttps2dq 1f(%rip), %xmm0\\n retq\\n .section .rodata\\n .p2align 4\\n .byte 0\\n 1: .long 0x3f800000, 0x40000000, 0x40400000, 0x40800000\\n .text") },
+    { "sse_packuswb_bad_data_align", '!',
+      "typedef short S8d __attribute__((vector_size(16))); typedef unsigned char U16d __attribute__((vector_size(16))); struct GpD { char pad; short v[10]; } g_p = { 1, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } }; U16d sse_packuswb_bad_data_align(S8d a) { S8d b; __asm__(\"movdqu g_p+2(%%rip), %0\" : \"=x\"(b)); __asm__(\"packuswb %1, %0\" : \"+x\"(a) : \"x\"(b)); return (U16d)a; }",
+      "typedef short S8d __attribute__((vector_size(16))); typedef unsigned char U16d __attribute__((vector_size(16))); struct GpD { char pad; short v[10]; } g_p = { 1, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 } }; U16d sse_packuswb_bad_data_align(S8d a) { __asm__(\"packuswb g_p+2(%%rip), %0\" : \"+x\"(a)); return (U16d)a; }" },
+    { "sse_packuswb_bad_local_skew", '!',
+      "typedef short S8l __attribute__((vector_size(16))); typedef unsigned char U16l __attribute__((vector_size(16))); struct PairL { short v[8]; }; U16l sse_packuswb_bad_local_skew(S8l a, void** gp) { struct PairL y = { { 1, 2, 3, 4, 5, 6, 7, 8 } }; *gp = &y; void* p = *gp; S8l b; __asm__(\"movdqu (%1), %0\" : \"=x\"(b) : \"r\"(p) : \"memory\"); __asm__(\"packuswb %1, %0\" : \"+x\"(a) : \"x\"(b)); return (U16l)a; }",
+      BUSTER_EQ_ASM("sse_packuswb_bad_local_skew", "subq $56, %rsp\\n movdqa 1f(%rip), %xmm1\\n movdqu %xmm1, 24(%rsp)\\n leaq 24(%rsp), %rax\\n movq %rax, (%rdi)\\n movq (%rdi), %rax\\n packuswb (%rax), %xmm0\\n addq $56, %rsp\\n retq\\n .section .rodata\\n .p2align 4\\n 1: .short 1, 2, 3, 4, 5, 6, 7, 8\\n .text") },
+    { "syscall_bad_tied_in", '!',
+      "long syscall_bad_tied_in(long n, long a) { __asm__(\"syscall\" : \"+a\"(n) : \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return n; }",
+      "long syscall_bad_tied_in(long n, long a) { long m = n + 1; __asm__(\"syscall\" : \"+a\"(m) : \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return m; }" },
+    { "syscall_bad_tied_vol", '!',
+      "long syscall_bad_tied_vol(long n, long a) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"0\"(n), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return r; }",
+      "long syscall_bad_tied_vol(long n, long a) { long r; __asm__ volatile(\"syscall\" : \"=a\"(r) : \"0\"(n + 1), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return r; }" },
+    { "syscall_bad_void_no_ax", '?',
+      "void syscall_bad_void_no_ax(long a) { __asm__ volatile(\"syscall\" : : \"D\"(a) : \"rax\", \"rcx\", \"r11\", \"memory\"); }",
+      "void syscall_bad_void_no_ax(long a) { __asm__ volatile(\"movl $60, %%eax\\n syscall\" : : \"D\"(a) : \"rax\", \"rcx\", \"r11\", \"memory\"); }" },
+    { "vex_vcomisd_vs_vucomisd", '!',
+      "int fetestexcept(int); int vex_vcomisd_vs_vucomisd(double a, double b) { unsigned char c = 0; __asm__ volatile(\"vucomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int vex_vcomisd_vs_vucomisd(double a, double b) { unsigned char c = 0; __asm__ volatile(\"vcomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "vex_vucomisd", '=', "int vex_vucomisd(double a, double b) { return a < b; }",
+      BUSTER_EQ_ASM("vex_vucomisd", "vucomisd %xmm0, %xmm1\\n seta %al\\n movzbl %al, %eax\\n retq") },
+    { "vex_vucomisd_bad_swap", '!', "int vex_vucomisd_bad_swap(double a, double b) { return a < b; }",
+      BUSTER_EQ_ASM("vex_vucomisd_bad_swap", "vucomisd %xmm1, %xmm0\\n seta %al\\n movzbl %al, %eax\\n retq") },
+    { "vex_vucomiss", '=', "int vex_vucomiss(float a, float b) { return a == b; }",
+      BUSTER_EQ_ASM("vex_vucomiss", "vucomiss %xmm1, %xmm0\\n setnp %al\\n sete %cl\\n andb %cl, %al\\n movzbl %al, %eax\\n retq") },
+    { "vex_vucomiss_bad_nan", '!', "int vex_vucomiss_bad_nan(float a, float b) { return a == b; }",
+      BUSTER_EQ_ASM("vex_vucomiss_bad_nan", "vucomiss %xmm1, %xmm0\\n sete %al\\n movzbl %al, %eax\\n retq") },
+    { "vex_vcvtsi2sd", '=', "typedef double D2v __attribute__((vector_size(16))); D2v vex_vcvtsi2sd(D2v a, long n) { return (D2v){ (double)n, a[1] }; }",
+      BUSTER_EQ_ASM("vex_vcvtsi2sd", "vcvtsi2sdq %rdi, %xmm0, %xmm0\\n retq") },
+    { "vex_vcvtsi2sd_bad_width", '!', "typedef double D2v __attribute__((vector_size(16))); D2v vex_vcvtsi2sd_bad_width(D2v a, long n) { return (D2v){ (double)n, a[1] }; }",
+      BUSTER_EQ_ASM("vex_vcvtsi2sd_bad_width", "vcvtsi2sdl %edi, %xmm0, %xmm0\\n retq") },
+    { "vex_vcvtsi2sd_bad_merge", '!', "typedef double D2v __attribute__((vector_size(16))); D2v vex_vcvtsi2sd_bad_merge(D2v a, D2v b, long n) { return (D2v){ (double)n, a[1] }; }",
+      BUSTER_EQ_ASM("vex_vcvtsi2sd_bad_merge", "vcvtsi2sdq %rdi, %xmm1, %xmm0\\n retq") },
+    { "vex_vcvttsd2usi", '=', "__attribute__((target(\"avx512f\"))) ul vex_vcvttsd2usi(double d) { return (ul)d; }",
+      BUSTER_EQ_ASM("vex_vcvttsd2usi", "movabsq $0x43e0000000000000, %rax\\n movq %rax, %xmm1\\n ucomisd %xmm1, %xmm0\\n jae 1f\\n cvttsd2si %xmm0, %rax\\n retq\\n 1: subsd %xmm1, %xmm0\\n cvttsd2si %xmm0, %rax\\n btsq $63, %rax\\n retq") },
+    { "vex_vcvttsd2usi_bad", '!', "__attribute__((target(\"avx512f\"))) ul vex_vcvttsd2usi_bad(double d) { return (ul)d; }",
+      "ul vex_vcvttsd2usi_bad(double d) { return (ul)(long)d; }" },
+    { "vex_vcvttss2usi", '=', "__attribute__((target(\"avx512f\"))) unsigned vex_vcvttss2usi(float f) { return (unsigned)f; }",
+      "unsigned vex_vcvttss2usi(float f) { return (unsigned)(long)f; }" },
+    { "vex_vcvttss2usi_bad", '!', "__attribute__((target(\"avx512f\"))) unsigned vex_vcvttss2usi_bad(float f) { return (unsigned)f; }",
+      "unsigned vex_vcvttss2usi_bad(float f) { return (unsigned)(int)f; }" },
+    { "sse_cvttps2dq", '=', "typedef float F4c __attribute__((vector_size(16))); typedef int I4c __attribute__((vector_size(16))); I4c sse_cvttps2dq(F4c f) { return (I4c){ (int)f[0], (int)f[1], (int)f[2], (int)f[3] }; }",
+      BUSTER_EQ_ASM("sse_cvttps2dq", "cvttps2dq %xmm0, %xmm0\\n retq") },
+    { "sse_cvttps2dq_bad_lane", '!', "typedef float F4c __attribute__((vector_size(16))); typedef int I4c __attribute__((vector_size(16))); I4c sse_cvttps2dq_bad_lane(F4c f) { return (I4c){ (int)f[0], (int)f[1], (int)f[2], (int)f[3] }; }",
+      BUSTER_EQ_ASM("sse_cvttps2dq_bad_lane", "cvttps2dq %xmm0, %xmm0\\n pshufd $0x1b, %xmm0, %xmm0\\n retq") },
+    { "sse_cvttps2dq_pow2", '=', "typedef unsigned U4c __attribute__((vector_size(16))); U4c sse_cvttps2dq_pow2(U4c k) { U4c m = k & 31u; return (U4c){ 1u << m[0], 1u << m[1], 1u << m[2], 1u << m[3] }; }",
+      BUSTER_EQ_ASM("sse_cvttps2dq_pow2", "movdqa 1f(%rip), %xmm1\\n pand %xmm1, %xmm0\\n pslld $23, %xmm0\\n paddd 2f(%rip), %xmm0\\n cvttps2dq %xmm0, %xmm0\\n retq\\n .section .rodata\\n .p2align 4\\n 1: .long 31, 31, 31, 31\\n 2: .long 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000\\n .text") },
+    { "sse_cvttps2dq_pow2_bad", '!', "typedef unsigned U4c __attribute__((vector_size(16))); U4c sse_cvttps2dq_pow2_bad(U4c k) { U4c m = k & 31u; return (U4c){ 1u << m[0], 1u << m[1], 1u << m[2], 1u << m[3] }; }",
+      BUSTER_EQ_ASM("sse_cvttps2dq_pow2_bad", "movdqa 1f(%rip), %xmm1\\n pand %xmm1, %xmm0\\n pslld $23, %xmm0\\n paddd 2f(%rip), %xmm0\\n cvttps2dq %xmm0, %xmm0\\n retq\\n .section .rodata\\n .p2align 4\\n 1: .long 15, 15, 15, 15\\n 2: .long 0x3f800000, 0x3f800000, 0x3f800000, 0x3f800000\\n .text") },
+    { "cas16_eq", '=', "__attribute__((target(\"cx16\"))) int cas16_eq(unsigned __int128* p, unsigned __int128* e, unsigned __int128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }",
+      BUSTER_EQ_ASM("cas16_eq", "pushq %rbx\\n movq %rdx, %rbx\\n movq (%rsi), %rax\\n movq 8(%rsi), %rdx\\n lock cmpxchg16b (%rdi)\\n sete %r8b\\n je 1f\\n movq %rax, (%rsi)\\n movq %rdx, 8(%rsi)\\n 1: movzbl %r8b, %eax\\n popq %rbx\\n retq") },
+    { "cas16_bad_exp", '!', "__attribute__((target(\"cx16\"))) int cas16_bad_exp(unsigned __int128* p, unsigned __int128* e, unsigned __int128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }",
+      BUSTER_EQ_ASM("cas16_bad_exp", "pushq %rbx\\n movq %rdx, %rbx\\n movq 8(%rsi), %rax\\n movq (%rsi), %rdx\\n lock cmpxchg16b (%rdi)\\n sete %al\\n je 1f\\n movq %rax, (%rsi)\\n movq %rdx, 8(%rsi)\\n 1: movzbl %al, %eax\\n popq %rbx\\n retq") },
+    { "cas16_bad_des", '!', "__attribute__((target(\"cx16\"))) int cas16_bad_des(unsigned __int128* p, unsigned __int128* e, unsigned __int128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }",
+      BUSTER_EQ_ASM("cas16_bad_des", "pushq %rbx\\n movq %rcx, %rbx\\n movq %rdx, %rcx\\n movq (%rsi), %rax\\n movq 8(%rsi), %rdx\\n lock cmpxchg16b (%rdi)\\n sete %al\\n je 1f\\n movq %rax, (%rsi)\\n movq %rdx, 8(%rsi)\\n 1: movzbl %al, %eax\\n popq %rbx\\n retq") },
+    { "cas16_bad_nolock", '!', "__attribute__((target(\"cx16\"))) int cas16_bad_nolock(unsigned __int128* p, unsigned __int128* e, unsigned __int128 d) { return __atomic_compare_exchange_n(p, e, d, 0, 5, 5); }",
+      BUSTER_EQ_ASM("cas16_bad_nolock", "pushq %rbx\\n movq %rdx, %rbx\\n movq (%rsi), %rax\\n movq 8(%rsi), %rdx\\n cmpxchg16b (%rdi)\\n sete %al\\n je 1f\\n movq %rax, (%rsi)\\n movq %rdx, 8(%rsi)\\n 1: movzbl %al, %eax\\n popq %rbx\\n retq") },
+    { "cas16_local", '=', "__attribute__((target(\"cx16\"))) unsigned __int128 cas16_local(unsigned __int128 a, unsigned __int128 e, unsigned __int128 d) { __atomic_compare_exchange_n(&a, &e, d, 0, 5, 5); return a ^ e; }",
+      "unsigned __int128 cas16_local(unsigned __int128 a, unsigned __int128 e, unsigned __int128 d) { if (a == e) { a = d; } else { e = a; } return a ^ e; }" },
+    { "cas16_local_bad", '!', "__attribute__((target(\"cx16\"))) unsigned __int128 cas16_local_bad(unsigned __int128 a, unsigned __int128 e, unsigned __int128 d) { __atomic_compare_exchange_n(&a, &e, d, 0, 5, 5); return a ^ e; }",
+      "unsigned __int128 cas16_local_bad(unsigned __int128 a, unsigned __int128 e, unsigned __int128 d) { if (a == e) { a = d; } return a ^ e; }" },
+    { "vec1_i64", '=', "typedef long V1q __attribute__((vector_size(8))); V1q vec1_i64(V1q a, long k) { return (V1q){ a[0] + k }; }",
+      "typedef long V1q __attribute__((vector_size(8))); V1q vec1_i64(V1q a, long k) { return (V1q){ k + a[0] }; }" },
+    { "vec1_i64_bad", '!', "typedef long V1q __attribute__((vector_size(8))); V1q vec1_i64_bad(V1q a, long k) { return (V1q){ a[0] + k }; }",
+      "typedef long V1q __attribute__((vector_size(8))); V1q vec1_i64_bad(V1q a, long k) { return (V1q){ a[0] - k }; }" },
+    { "vec4_d64_sse", '=', "typedef double D4s __attribute__((vector_size(32))); D4s vec4_d64_sse(const D4s* p) { D4s v = *p; return (D4s){ v[0], v[1], v[2], v[3] }; }",
+      "typedef double D4s __attribute__((vector_size(32))); D4s vec4_d64_sse(const D4s* p) { return *p; }" },
+    { "vec4_d64_sse_bad", '!', "typedef double D4s __attribute__((vector_size(32))); D4s vec4_d64_sse_bad(const D4s* p) { return *p; }",
+      "typedef double D4s __attribute__((vector_size(32))); D4s vec4_d64_sse_bad(const D4s* p) { D4s v = *p; v[3] = v[2]; return v; }" },
+    { "vec4_i64_avx", '=', "typedef long L4a __attribute__((vector_size(32))); __attribute__((target(\"avx2\"))) L4a vec4_i64_avx(L4a a, L4a b) { return a ^ b; }",
+      "typedef long L4a __attribute__((vector_size(32))); __attribute__((target(\"avx2\"))) L4a vec4_i64_avx(L4a a, L4a b) { return b ^ a; }" },
+    { "vec4_i64_avx_bad", '!', "typedef long L4a __attribute__((vector_size(32))); __attribute__((target(\"avx2\"))) L4a vec4_i64_avx_bad(L4a a, L4a b) { return a ^ b; }",
+      "typedef long L4a __attribute__((vector_size(32))); __attribute__((target(\"avx2\"))) L4a vec4_i64_avx_bad(L4a a, L4a b) { L4a r = a ^ b; r[3] ^= 1; return r; }" },
+    { "vec8_i64_avx512", '=', "typedef long L8a __attribute__((vector_size(64))); __attribute__((target(\"avx512f\"))) L8a vec8_i64_avx512(L8a a, L8a b) { return a ^ b; }",
+      "typedef long L8a __attribute__((vector_size(64))); __attribute__((target(\"avx512f\"))) L8a vec8_i64_avx512(L8a a, L8a b) { return b ^ a; }" },
+    { "vec8_i64_avx512_bad", '!', "typedef long L8a __attribute__((vector_size(64))); __attribute__((target(\"avx512f\"))) L8a vec8_i64_avx512_bad(L8a a, L8a b) { return a ^ b; }",
+      "typedef long L8a __attribute__((vector_size(64))); __attribute__((target(\"avx512f\"))) L8a vec8_i64_avx512_bad(L8a a, L8a b) { L8a r = a ^ b; r[7] ^= 1; return r; }" },
+    { "vec8_i64_avx2", '=', "typedef long L8b __attribute__((vector_size(64))); __attribute__((target(\"avx2\"))) L8b vec8_i64_avx2(const L8b* p, const L8b* q) { return *p ^ *q; }",
+      "typedef long L8b __attribute__((vector_size(64))); __attribute__((target(\"avx2\"))) L8b vec8_i64_avx2(const L8b* p, const L8b* q) { return *q ^ *p; }" },
+    { "vec8_i64_avx2_bad", '!', "typedef long L8b __attribute__((vector_size(64))); __attribute__((target(\"avx2\"))) L8b vec8_i64_avx2_bad(const L8b* p, const L8b* q) { return *p ^ *q; }",
+      "typedef long L8b __attribute__((vector_size(64))); __attribute__((target(\"avx2\"))) L8b vec8_i64_avx2_bad(const L8b* p, const L8b* q) { L8b r = *p ^ *q; r[7] ^= 1; return r; }" },
+    { "vec8_i64_sse", '=', "typedef long L8s __attribute__((vector_size(64))); L8s vec8_i64_sse(const L8s* p, const L8s* q) { return *p ^ *q; }",
+      "typedef long L8s __attribute__((vector_size(64))); L8s vec8_i64_sse(const L8s* p, const L8s* q) { return *q ^ *p; }" },
+    { "vec8_i64_sse_bad", '!', "typedef long L8s __attribute__((vector_size(64))); L8s vec8_i64_sse_bad(const L8s* p, const L8s* q) { return *p ^ *q; }",
+      "typedef long L8s __attribute__((vector_size(64))); L8s vec8_i64_sse_bad(const L8s* p, const L8s* q) { L8s r = *p ^ *q; r[7] ^= 1; return r; }" },
+    { "vec4_i128", '=', "typedef unsigned __int128 Q4 __attribute__((vector_size(64))); Q4 vec4_i128(Q4 a, Q4 b) { return a + b; }",
+      "typedef unsigned __int128 Q4 __attribute__((vector_size(64))); Q4 vec4_i128(Q4 a, Q4 b) { return b + a; }" },
+    { "vec4_i128_bad", '!', "typedef unsigned __int128 Q4 __attribute__((vector_size(64))); Q4 vec4_i128_bad(Q4 a, Q4 b) { return a + b; }",
+      "typedef unsigned __int128 Q4 __attribute__((vector_size(64))); Q4 vec4_i128_bad(Q4 a, Q4 b) { Q4 r = a + b; r[3] += 1; return r; }" },
+    { "sys_void", '=', "void sys_void(long n, long a) { __asm__ volatile(\"syscall\" : : \"a\"(n), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); }",
+      BUSTER_EQ_ASM("sys_void", "movq %rdi, %rax\\n movq %rsi, %rdi\\n syscall\\n retq") },
+    { "sys_void_bad", '!', "void sys_void_bad(long n, long a) { __asm__ volatile(\"syscall\" : : \"a\"(n), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); }",
+      BUSTER_EQ_ASM("sys_void_bad", "movq %rdi, %rax\\n leaq 1(%rsi), %rdi\\n syscall\\n retq") },
+    { "sys_plain", '=', "long sys_plain(long n, long a) { long r; __asm__(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return r; }",
+      BUSTER_EQ_ASM("sys_plain", "movq %rdi, %rax\\n movq %rsi, %rdi\\n syscall\\n retq") },
+    { "sys_plain_bad", '!', "long sys_plain_bad(long n, long a) { long r; __asm__(\"syscall\" : \"=a\"(r) : \"a\"(n), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return r; }",
+      BUSTER_EQ_ASM("sys_plain_bad", "leaq 1(%rdi), %rax\\n movq %rsi, %rdi\\n syscall\\n retq") },
+    { "sys_ws", '=', "long sys_ws(long n, long a) { long r; __asm__ volatile(\"\\n\\tsyscall\\n\" : \"=a\"(r) : \"a\"(n), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return r; }",
+      BUSTER_EQ_ASM("sys_ws", "movq %rdi, %rax\\n movq %rsi, %rdi\\n syscall\\n retq") },
+    { "sys_ws_bad", '!', "long sys_ws_bad(long n, long a) { long r; __asm__ volatile(\"\\n\\tsyscall\\n\" : \"=a\"(r) : \"a\"(n), \"D\"(a) : \"rcx\", \"r11\", \"memory\"); return r; }",
+      BUSTER_EQ_ASM("sys_ws_bad", "movq %rdi, %rax\\n xorl %edi, %edi\\n syscall\\n retq") },
+    // Negative displacement folded into a local's base address stays inside the same local and version.
+    { "local_neg_disp", '=', "void local_neg_disp(int c, unsigned char x) { unsigned char a[128]; a[63] = 0; a[127] = 0; ext_p((int*)a); long n = c < 56 ? 1 : 2; a[n * 64 - 1] = x; ext_p((int*)a); }",
+      "void local_neg_disp(int c, unsigned char x) { unsigned char a[128]; a[63] = 0; a[127] = 0; ext_p((int*)a); if (c < 56) { a[63] = x; } else { a[127] = x; } ext_p((int*)a); }" },
+    { "local_neg_disp_bad", '!', "void local_neg_disp_bad(int c, unsigned char x) { unsigned char a[128]; a[63] = 0; a[127] = 0; ext_p((int*)a); long n = c < 56 ? 1 : 2; a[n * 64 - 1] = x; ext_p((int*)a); }",
+      "void local_neg_disp_bad(int c, unsigned char x) { unsigned char a[128]; a[63] = 0; a[127] = 0; ext_p((int*)a); if (c < 56) { a[63] = (unsigned char)(x ^ 1u); } else { a[127] = x; } ext_p((int*)a); }" },
 };
 
 #define BUSTER_EQ_PAIRS ((uint32_t)(sizeof(eq_pairs) / sizeof(eq_pairs[0])))
@@ -1048,6 +1277,19 @@ static const EqPair eq_versions[] = {
       "int compare_signals(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 16)) & 1; }" },
     { "compare_signals_bad", '!', "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 0)) & 1; }",
       "int compare_signals_bad(const D* a, const D* b) { return __builtin_ia32_movmskpd(__builtin_ia32_cmpsd(*a, *b, 8)) & 1; }" },
+    // Where a function reads FP exception flags (fetestexcept or stmxcsr), signalling comis* and quiet ucomis* differ on NaN (#6796).
+    { "fenv_compare_same", '=',
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_same(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_compare_bad", '!',
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"comisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }",
+      "int fetestexcept(int); int fenv_compare_bad(double a, double b) { unsigned char c = 0; __asm__ volatile(\"ucomisd %2, %1; seta %0\" : \"=q\"(c) : \"x\"(b), \"x\"(a)); return fetestexcept(1) + c; }" },
+    { "fenv_mxcsr_bad", '!',
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"comisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_mxcsr_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"ucomisd %2, %1; stmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
+    { "fenv_vcomis_bad", '!',
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vcomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }",
+      "unsigned fenv_vcomis_bad(double a, double b) { unsigned m = 0u; __asm__ volatile(\"vucomisd %2, %1; vstmxcsr %0\" : \"=m\"(m) : \"x\"(b), \"x\"(a)); return m & 1u; }" },
     // clang aligns both arrays of the first version to 16, and says in its debug information which one asks for that.
     { "array_kernel", '=', "void ext_p(int*); void array_kernel(void) { char a[16]; a[0] = 1; ext_p((int*)a); }",
       "void ext_p(int*); void array_kernel(void) { struct { _Alignas(16) char x[8]; char a[16]; } s; s.a[0] = 1; ext_p((int*)s.a); }" },
@@ -1420,54 +1662,104 @@ struct EqPairCounts
     uint32_t unsettled; // open with too few steps
 };
 
-// Judges the COUNT PAIRS, whose objects are in L. Returns how many verdicts are the expected ones, with all steps and with fewer.
-static uint32_t eq_judge_pairs(EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+// What judging a pair found.
+typedef struct EqPairFound EqPairFound;
+struct EqPairFound
+{
+    uint32_t unsettled;
+    bool fine; // as expected, with all steps and with fewer
+    bool refused;
+    bool done; // a process got to the end of it
+};
+
+// The pairs whose objects are in LOADED, with what was found for each.
+typedef struct EqPairWork EqPairWork;
+struct EqPairWork
+{
+    EqRun* run;
+    EqLoaded* loaded;
+    const EqPair* pairs;
+    EqPairFound* found;
+};
+
+static void eq_work_pair(void* of, uint32_t number)
+{
+    static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
+    const EqPairWork* const w = (const EqPairWork*)of;
+    EqLoaded* const l = w->loaded;
+    const EqPair* const p = &w->pairs[number];
+    EqPairFound* const found = &w->found[number];
+    uint32_t a = eq_function_by_name(&l->clang, p->name);
+    for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+    {
+        a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
+    }
+    EqResult r = { 0 };
+    eq_judge_one(w->run, l, a, NULL, &r);
+    const enum EqVerdict v = (enum EqVerdict)r.verdict;
+    const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
+    uint32_t data = 0u;
+    for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
+    {
+        const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
+        const size_t length = strlen(p->name);
+        EqResult d = { 0 };
+        if (strncmp(name, p->name, length) == 0 && name[length] == '.')
+        {
+            eq_judge_one(w->run, l, l->clang.function_count + k, NULL, &d);
+            data += d.verdict == EQ_DIFFERS ? 1u : 0u;
+        }
+    }
+    const char e = p->expected;
+    const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
+    const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
+    const bool few = !equal || eq_judge_with_few_steps(w->run, l, a, p->name, &found->unsettled);
+    found->refused = e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right;
+    if (!right)
+    {
+        printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+    }
+    found->fine = right && few;
+    found->done = true;
+}
+
+// Adds up what was found for COUNT PAIRS. Returns how many verdicts are the expected ones, which takes that a process got to the end of the pair.
+static uint32_t eq_count_pairs(const EqPairFound* found, const EqPair* pairs, uint32_t count, EqPairCounts* counts, bool quiet)
 {
     uint32_t fine = 0u;
     for (uint32_t i = 0u; i < count; i += 1u)
     {
-        const EqPair* const p = &pairs[i];
-        uint32_t a = eq_function_by_name(&l->clang, p->name);
-        for (uint32_t k = 0u; k < l->clang.data_count && a == UINT32_MAX; k += 1u)
+        fine += found[i].done && found[i].fine ? 1u : 0u;
+        counts->refused += found[i].done && found[i].refused ? 1u : 0u;
+        counts->unsettled += found[i].unsettled;
+        if (!found[i].done && !quiet)
         {
-            a = strcmp(eq_symbol_name(&l->clang, l->clang.data[k]), p->name) == 0 ? l->clang.function_count + k : a;
-        }
-        EqResult r = { 0 };
-        eq_judge_one(run, l, a, NULL, &r);
-        const enum EqVerdict v = (enum EqVerdict)r.verdict;
-        const bool proved = v == EQ_PROVED || v == EQ_PROVED_TURNS;
-        uint32_t data = 0u;
-        for (uint32_t k = 0u; k < l->clang.data_count; k += 1u)
-        {
-            const char* const name = eq_symbol_name(&l->clang, l->clang.data[k]);
-            const size_t length = strlen(p->name);
-            EqResult d = { 0 };
-            if (strncmp(name, p->name, length) == 0 && name[length] == '.')
-            {
-                eq_judge_one(run, l, l->clang.function_count + k, NULL, &d);
-                data += d.verdict == EQ_DIFFERS ? 1u : 0u;
-            }
-        }
-        static const enum EqVerdict verdicts[128] = { ['='] = EQ_PROVED, ['3'] = EQ_PROVED_TURNS, ['p'] = EQ_PROVED_PART, ['!'] = EQ_DIFFERS, ['o'] = EQ_ORDER, ['w'] = EQ_WIDE, ['u'] = EQ_UNDEFINED, ['n'] = EQ_UNDECIDED };
-        const char e = p->expected;
-        const bool right = e == 'd' ? proved && data == 1u : data != 0u ? false : e == '?' ? !eq_is_proof(v) : e == 'c' ? proved && r.reordered : e == 'W' ? v == EQ_WIDE && r.reordered : v == verdicts[(uint8_t)e] && !r.reordered;
-        const bool equal = (e == '=' || e == '3') && a < l->clang.function_count;
-        const bool few = !equal || eq_judge_with_few_steps(run, l, a, p->name, &counts->unsettled);
-        counts->refused += e != '=' && e != '3' && e != 'p' && e != 'c' && e != 'W' && right ? 1u : 0u;
-        fine += right && few ? 1u : 0u;
-        if (!right)
-        {
-            printf("wf_equiv: the pair %s is '%s', %s\n", p->name, eq_verdict_names[v], r.why);
+            printf("wf_equiv: no process got to the end of the pair %s\n", pairs[i].name);
         }
     }
     return fine;
+}
+
+// Judges the COUNT PAIRS, whose objects are in L, in JOBS processes. Returns how many verdicts are the expected ones, with all steps and with
+// fewer.
+static uint32_t eq_judge_pairs(uint32_t jobs, EqRun* run, EqLoaded* l, const EqPair* pairs, uint32_t count, EqPairCounts* counts)
+{
+    EqShared* const shared = (EqShared*)eq_share(sizeof(EqShared));
+    EqPairWork w = { .run = run, .loaded = l, .pairs = pairs, .found = (EqPairFound*)eq_share(count * sizeof(EqPairFound)) };
+    const bool ran = eq_in_processes(jobs, count, shared, eq_work_pair, &w);
+    const uint32_t fine = eq_count_pairs(w.found, pairs, count, counts, false);
+    if (!ran)
+    {
+        printf("wf_equiv: a process that judges the pairs failed\n");
+    }
+    return ran ? fine : 0u;
 }
 
 static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
 {
     static EqRun run;
     EqUnit u = { .name = "pairs" };
-    char why[2][160];
+    EqUnitState s = { 0 };
     char ours[PATH_MAX];
     char object[PATH_MAX];
     eq_unit_path(opt, 0u, "c", u.source);
@@ -1481,17 +1773,17 @@ static bool eq_test_pairs(const EqOptions* opt, EqLoaded* l)
               eq_run_tool(argv, NULL, NULL);
     if (ok)
     {
-        (void)eq_compile(&alone, 0u, &u, why);
+        eq_compile(&alone, 0u, &u, &s);
         eq_list_units(opt, 0u, 1u);
     }
-    const char* const wrong = !ok ? "the pairs don't compile" : why[0][0] != '\0' ? why[0] : eq_load_unit(opt, l, 0u, 0u);
+    const char* const wrong = !ok ? "the pairs don't compile" : s.why[0][0] != '\0' ? s.why[0] : eq_load_unit(opt, l, 0u, 0u);
     if (wrong != NULL)
     {
         printf("wf_equiv: %s\n", wrong);
     }
     eq_open_run(&run);
     EqPairCounts counts = { 0 };
-    ok = wrong == NULL && eq_judge_pairs(&run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
+    ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, l, eq_pairs, BUSTER_EQ_PAIRS, &counts) == BUSTER_EQ_PAIRS;
     printf("  pairs      %u pairs of functions or objects, %u of them refused, %u verdicts left open with too few steps\n", BUSTER_EQ_PAIRS, counts.refused, counts.unsettled);
     return ok;
 }
@@ -1527,7 +1819,7 @@ static bool eq_test_versions(const EqOptions* opt)
     eq_open_run(&run);
     run.pair = true;
     EqPairCounts counts = { 0 };
-    bool ok = wrong == NULL && eq_judge_pairs(&run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
+    bool ok = wrong == NULL && eq_judge_pairs(opt->jobs, &run, &l, eq_versions, BUSTER_EQ_VERSIONS, &counts) == BUSTER_EQ_VERSIONS;
     if (wrong == NULL)
     {
         // With steps for one turn of its loop and not for three, a proof has to say so.
@@ -1880,6 +2172,38 @@ static uint32_t eq_write_wide_forms(const char* path, const uint8_t* bad)
             line += 1u;
         }
     }
+    static const char* const extra_forms[] = {
+        "packuswb %xmm1, %xmm0", "packuswb 16(%rax,%rcx,2), %xmm0",
+        "packssdw %xmm1, %xmm0", "packssdw 16(%rax,%rcx,2), %xmm0",
+        "packsswb %xmm1, %xmm0", "packsswb 16(%rax,%rcx,2), %xmm0",
+        "packusdw %xmm1, %xmm0", "packusdw 16(%rax,%rcx,2), %xmm0",
+        "pshufb %xmm1, %xmm0", "pshufb 16(%rax,%rcx,2), %xmm0",
+        "pmulhw %xmm1, %xmm0", "pmulhw 16(%rax,%rcx,2), %xmm0",
+        "pmulhuw %xmm1, %xmm0", "pmulhuw 16(%rax,%rcx,2), %xmm0",
+        "cvttps2dq %xmm1, %xmm0", "cvttps2dq 16(%rax,%rcx,2), %xmm0",
+        "vucomiss %xmm1, %xmm0", "vucomiss 16(%rax,%rcx,2), %xmm0",
+        "vucomisd %xmm1, %xmm0", "vucomisd 16(%rax,%rcx,2), %xmm0",
+        "vcvtsi2ssl %esi, %xmm1, %xmm0", "vcvtsi2ssl 16(%rax,%rcx,2), %xmm1, %xmm0",
+        "vcvtsi2sdl %esi, %xmm1, %xmm0", "vcvtsi2sdl 16(%rax,%rcx,2), %xmm1, %xmm0",
+        "vcvtsi2ssq %rsi, %xmm1, %xmm0", "vcvtsi2ssq 16(%rax,%rcx,2), %xmm1, %xmm0",
+        "vcvtsi2sdq %rsi, %xmm1, %xmm0", "vcvtsi2sdq 16(%rax,%rcx,2), %xmm1, %xmm0",
+        "vcvttss2si %xmm1, %ebx", "vcvttss2si %xmm1, %rbx",
+        "vcvttsd2si %xmm1, %ebx", "vcvttsd2si %xmm1, %rbx",
+        "vcvttss2usi %xmm1, %ebx", "vcvttss2usi %xmm1, %rbx",
+        "vcvttsd2usi %xmm1, %ebx", "vcvttsd2usi %xmm1, %rbx",
+        "vcvtss2si %xmm1, %ebx", "vcvtss2si %xmm1, %rbx",
+        "vcvtsd2si %xmm1, %ebx", "vcvtsd2si %xmm1, %rbx",
+        "vcvtss2sd %xmm2, %xmm1, %xmm0", "vcvtsd2ss %xmm2, %xmm1, %xmm0",
+        "vsqrtss %xmm2, %xmm1, %xmm0", "vsqrtsd %xmm2, %xmm1, %xmm0",
+    };
+    for (uint32_t i = 0u; i < sizeof(extra_forms) / sizeof(extra_forms[0]) && out != NULL; i += 1u)
+    {
+        if (eq_is_wanted_form(bad, line))
+        {
+            fprintf(out, "%s\n", extra_forms[i]);
+        }
+        line += 1u;
+    }
     if (out != NULL)
     {
         fprintf(out, ".size forms, . - forms\n");
@@ -1966,13 +2290,13 @@ static bool eq_test_processor(const EqOptions* opt, const EqLoaded* pairs, const
     char name[64];
     eq_open_run(&run);
     run.explain = opt->all;
-    eq_open_cpu_test(&t, &run);
+    eq_open_cpu_test(&t, &run, opt->jobs);
     eq_cpu_test_object(&t, &pairs->clang);
     eq_cpu_test_object(&t, &pairs->ours);
     for (uint32_t u = 0u; u < unit_count; u += 1u)
     {
-        char why[2][160];
-        (void)eq_compile(opt, u + 1u, &units[u], why);
+        EqUnitState s = { 0 };
+        eq_compile(opt, u + 1u, &units[u], &s);
         eq_list_units(opt, u + 1u, 1u);
         for (uint32_t k = 0u; k < 3u; k += 1u)
         {
@@ -2088,7 +2412,103 @@ static bool eq_is_fine(const EqOptions* opt, const EqUnit* units, const EqResult
     return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-// Whether each fault fails the run: one in the results, or a file of a unit that can't be read.
+// Another build's compiler that is a script, behind a line that names clang as $CC, or null for none, and this build's, or null for clang itself. The object
+// is the last argument. EXPECTED is whether the run may pass with the list.
+typedef struct EqOtherCase EqOtherCase;
+struct EqOtherCase
+{
+    const char* what;
+    const char* ours;
+    const char* other;
+    const char* list;
+    bool expected;
+};
+
+#define BUSTER_EQ_OTHER_MAKES "\"$CC\" \"$@\" || exit 1\nfor o; do :; done\n"
+#define BUSTER_EQ_OTHER_REFUSES "echo 'x.c:1: error: a planted refusal' >&2\nexit 1\n"
+#define BUSTER_EQ_OTHER_FAILS "echo 'out of memory' >&2\nexit 1\n" // which is no refusal
+#define BUSTER_EQ_OTHER_CRASHES "echo 'x.c:1: error: a planted refusal' >&2\nkill -SEGV $$\n"
+#define BUSTER_EQ_OTHER_LISTED "g/u\tcc\t-\trefused\tplanted\n"
+static const EqOtherCase eq_other_cases[] = {
+    { "with the same object", NULL, BUSTER_EQ_OTHER_MAKES, "# none\n", true },
+    { "with a changed byte", NULL, BUSTER_EQ_OTHER_MAKES "printf x | dd of=\"$o\" bs=1 seek=8 conv=notrunc 2>/dev/null\n", "# none\n", false },
+    { "with a byte more", NULL, BUSTER_EQ_OTHER_MAKES "printf x >> \"$o\"\n", "# none\n", false },
+    { "with a byte less", NULL, BUSTER_EQ_OTHER_MAKES "truncate -s -1 \"$o\"\n", "# none\n", false },
+    { "that refuses the unit", NULL, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that leaves no object", NULL, "exit 0\n", "# none\n", false },
+    { "that crashes", NULL, BUSTER_EQ_OTHER_CRASHES, "# none\n", false },
+    { "that takes what this one refuses", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_MAKES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that refuses it, too, as is known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_LISTED, true },
+    { "that refuses it, too, which isn't known", BUSTER_EQ_OTHER_REFUSES, BUSTER_EQ_OTHER_REFUSES, "# none\n", false },
+    { "that refuses it with another message", BUSTER_EQ_OTHER_REFUSES, "echo 'x.c:1: error: another' >&2\nexit 1\n", BUSTER_EQ_OTHER_LISTED, false },
+    { "that crashes as this one does", BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_CRASHES, BUSTER_EQ_OTHER_LISTED, false },
+    { "that fails without an error", NULL, BUSTER_EQ_OTHER_FAILS, "# none\n", false },
+    { "that fails without an error, as this one does", BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_FAILS, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one fails without an error", BUSTER_EQ_OTHER_FAILS, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one crashes", BUSTER_EQ_OTHER_CRASHES, NULL, BUSTER_EQ_OTHER_LISTED, false },
+    { "that isn't there, while this one refuses it, as is known", BUSTER_EQ_OTHER_REFUSES, NULL, BUSTER_EQ_OTHER_LISTED, true },
+    { "that leaves no object, as this one", "exit 0\n", "exit 0\n", BUSTER_EQ_OTHER_LISTED, false },
+};
+
+static bool eq_write_script(const char* path, const char* clang, const char* body)
+{
+    char text[2048];
+    snprintf(text, sizeof(text), "#!/bin/sh\nCC='%s'\n%s", clang, body);
+    return eq_write_file(path, text) && chmod(path, 0700) == 0;
+}
+
+// Whether a run with another build's compiler passes where it may, and only there. Counts the faults and those that fail the run.
+static bool eq_test_others(const EqOptions* opt, const EqUnit* unit, uint32_t* planted, uint32_t* caught)
+{
+    char list[PATH_MAX];
+    char script[2][PATH_MAX];
+    bool ok = true;
+    snprintf(list, sizeof(list), "%s/known", opt->dir);
+    snprintf(script[0], sizeof(script[0]), "%s/ours", opt->dir);
+    snprintf(script[1], sizeof(script[1]), "%s/other", opt->dir);
+    for (uint32_t i = 0u; i < sizeof(eq_other_cases) / sizeof(eq_other_cases[0]); i += 1u)
+    {
+        const EqOtherCase* const c = &eq_other_cases[i];
+        EqOptions o = { .clang = opt->clang, .ours = { c->ours != NULL ? script[0] : opt->clang, NULL }, .others = { c->other != NULL ? script[1] : NULL, NULL }, .objdump = opt->objdump, .jobs = 1u, .known = list };
+        snprintf(o.dir, sizeof(o.dir), "%s", opt->dir);
+        const bool written = eq_write_file(list, c->list) && (c->ours == NULL || eq_write_script(script[0], opt->clang, c->ours)) && (c->other == NULL || eq_write_script(script[1], opt->clang, c->other));
+        const bool right = written && eq_is_fine(&o, unit, NULL, 0u) == c->expected;
+        ok = ok && right;
+        *planted += c->expected ? 0u : 1u;
+        *caught += right && !c->expected ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: a run %s with another build %s\n", c->expected ? "fails" : "passes", c->what);
+        }
+    }
+    return ok;
+}
+
+// Whether only what a process got to the end of counts, of the pairs and of the processor's test. Each case but the first two is a fault.
+static bool eq_test_counting(uint32_t* planted, uint32_t* caught)
+{
+    static const EqPair pair = { .name = "counted" };
+    static const EqPairFound pairs[4] = { { .fine = true, .done = true }, { .refused = true, .fine = true, .done = true }, { .fine = true, .refused = true }, { .done = true } };
+    static const uint8_t forms[6] = { BUSTER_EQ_CPU_TESTED, BUSTER_EQ_CPU_SKIPPED, 0u, BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_TESTED | BUSTER_EQ_CPU_WRONG, BUSTER_EQ_CPU_SKIPPED | BUSTER_EQ_CPU_UNLISTED };
+    bool ok = true;
+    for (uint32_t i = 0u; i < 10u; i += 1u)
+    {
+        const bool fault = i < 4u ? i > 1u : i > 5u;
+        EqPairCounts counts = { 0 };
+        const bool passes = i < 4u ? eq_count_pairs(&pairs[i], &pair, 1u, &counts, true) == 1u : !eq_cpu_is_wrong(forms[i - 4u]);
+        const bool right = passes == !fault && (i != 2u || counts.refused == 0u);
+        ok = ok && right;
+        *planted += fault ? 1u : 0u;
+        *caught += fault && right ? 1u : 0u;
+        if (!right)
+        {
+            printf("wf_equiv: the result %u of a pair or a form is counted wrongly\n", i);
+        }
+    }
+    return ok;
+}
+
+// Whether each fault fails the run: one in the results, a file of a unit that can't be read, or another build's compiler that does something else.
 static bool eq_test_reports(const EqOptions* opt)
 {
     static const char* const names[5] = { "a_1", "a_2", "b", "c", "d" };
@@ -2137,6 +2557,8 @@ static bool eq_test_reports(const EqOptions* opt)
             printf("wf_equiv: a run %s%s\n", spoils[i] != NULL ? "passes without the file " : "fails with all its files", spoils[i] != NULL ? spoils[i] : "");
         }
     }
+    ok = eq_test_others(opt, &unit, &planted, &caught) && ok;
+    ok = eq_test_counting(&planted, &caught) && ok;
     printf("  reports    %u of %u planted faults fail the run\n", caught, planted);
     return ok;
 }
@@ -2410,10 +2832,10 @@ static bool eq_test_written_layer(const EqOptions* opt)
 }
 
 // Whether eq_immediates has just the immediates that clang accepts: the last one of each operation and none after it. Of the gathers' it takes 1, 2, 4
-// and 8 alone. A ternary operation's immediate is cut to 8 bits in clang's header, so there 256 is 0 again.
+// and 8 alone. The immediate of a ternary operation and of an affine one is cut to 8 bits in clang's header, so there 256 is 0 again.
 static bool eq_test_immediates(const EqOptions* opt)
 {
-    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "d, d" };
+    static const char* const arguments[] = { "a, a, a", "a, a, a", "a, a", "a, a", "a, a", "a", "a", "a, b", "a", "a", "a", "a, p", "a, 1, a, p", "a, 1, b, p", "b, p", "c, c", "d, d" };
     const uint32_t count = sizeof(eq_immediates) / sizeof(eq_immediates[0]);
     char calls[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])][96];
     bool refused[4u * sizeof(eq_immediates) / sizeof(eq_immediates[0])];
@@ -2430,12 +2852,12 @@ static bool eq_test_immediates(const EqOptions* opt)
     {
         const EqImmediate* const of = &eq_immediates[i];
         const uint32_t values[4] = { of->powers ? 1u << (of->count - 1u) : of->count - 1u, of->powers ? 1u << of->count : of->count, 0u, 3u };
-        const bool cut = strstr(of->name, "_ternarylogic_") != NULL && of->count == 256u;
+        const bool cut = (strstr(of->name, "_ternarylogic_") != NULL || strstr(of->name, "_gf2p8affine_") != NULL) && of->count == 256u;
         for (uint32_t v = 0u; v < (of->powers ? 4u : 2u) && ok; v += 1u)
         {
             snprintf(calls[call_count], sizeof(calls[0]), "%s(%s, %u)", of->name, arguments[i], values[v]);
             refused[call_count] = v != 0u && !cut;
-            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
+            ok = fprintf(out, "void f%u(__m512i a, __m256i b, __m128i c, __m128d d, const void* p) { (void)%s; }\n", call_count, calls[call_count]) > 0;
             call_count += 1u;
         }
     }

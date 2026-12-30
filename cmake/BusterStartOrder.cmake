@@ -6,9 +6,9 @@
 # fault-around maps them in fewer 64 KB windows than where their units' objects have them. They start on a 2 MB
 # boundary (ALIGN), in memory as in the file (CMakeLists.txt's -z max-page-size), so that the kernel can map them by
 # huge pages from their first byte: three of them hold what every compile measured runs. The first 128 KB there, two
-# windows of the kernel's fault-around (lane.c's BUSTER_LANE_EXIT_WINDOW_BYTES), hold no code (buster_start_probe): no
+# windows of the kernel's fault-around (exit_helper.c's BUSTER_LANE_EXIT_WINDOW_BYTES), hold no code (buster_start_probe): no
 # fault of a process's own maps them, so a page of them is mapped only where a huge page maps the range, which a
-# process reads of the first as it exits and, where that read faulted, asks the kernel of the second (lane.c's
+# process reads of the first as it exits and, where that read faulted, asks the kernel of the second (exit_helper.c's
 # lane_exit_probe); buster_start_end, the checker's section's end, is how far its exit helper then asks for huge pages
 # whatever the process ran.
 #
@@ -32,7 +32,7 @@
 # lld puts their sections first in .text. Each file is written only when its text changes, so that an unchanged list
 # relinks nothing.
 #
-# The small writable state of a compile (lane.c's BUSTER_START_DATA) shares one page after .bss, separate from the
+# The small writable state of a compile (app/main.c's BUSTER_START_DATA) shares one page after .bss, separate from the
 # large arrays of the driver, tests and benchmarks. It stays NOBITS and between __bss_start and _end, so the compile's
 # existing advice keeps it in base pages too. A new object that overfills that page fails the link.
 
