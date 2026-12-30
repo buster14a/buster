@@ -118,7 +118,7 @@ static WfCallee wf_type_callee_cold(WfEngine* eng, uint32_t name, WfExprInfo x, 
 {
     WfCallee callee = {
         .sig = NULL,
-        .words = NULL,
+        .words = 0u,
         .count = 0u,
     };
     uint32_t sig = 0u;
@@ -134,7 +134,8 @@ static WfCallee wf_type_callee_cold(WfEngine* eng, uint32_t name, WfExprInfo x, 
         wf_call_count_check_cold(eng, b, args);
         if (wf_bind_fn_has_plain_sig(b))
         {
-            callee.words = wf_bind_fn_param_words(eng, b, &callee.count);
+            callee.words = wf_bind_fn_plain_off(b);
+            callee.count = wf_bind_fn_plain_nparams(b);
         }
         sig = wf_bind_fn_call_sig(b);
     }
@@ -171,7 +172,7 @@ static WfExprInfo wf_type_arguments_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
         const WfExprInfo arg = wf_type_walk_expr(eng, tw, p, 0u);
         if (i < callee.count)
         {
-            const uint32_t word = callee.words != NULL ? callee.words[i] : wf_fn_sig_param_word(eng, callee.sig, i);
+            const uint32_t word = callee.sig != NULL ? wf_fn_sig_param_word(eng, callee.sig, i) : eng->fn_sig_ext_words[callee.words + i];
             const uint32_t to = wf_param_word_type(eng, word);
             if (BUSTER_UNLIKELY(arg.type.word == BUSTER_WF_TY_OV_SENTINEL))
             {

@@ -1285,7 +1285,7 @@ static bool wf_b1_mod_ctx_init(WfB1ModuleCtx* mc, WfEngine* eng, WfOptModule* mo
     mc->sym_data_anon = BUSTER_WF_IR_SYM_NONE;
     mc->sym_bss_anon = BUSTER_WF_IR_SYM_NONE;
 
-    const uint32_t icap = BUSTER_UNLIKELY(eng->ov_synth_top != 0u) ? BUSTER_WF_MAX_IDENTS : eng->ident_count + 256u;
+    const uint32_t icap = eng->ident_count + 256u;
     const uint32_t scap = eng->sym_count + 256u;
     const uint32_t fcap = (eng->opt != NULL ? eng->opt->store.fn_count : 0u) + 64u;
     const uint32_t fccap_raw = fcap + scap + 512u;
@@ -1754,7 +1754,7 @@ static void wf_b1_asm_weak_refresh_cold(WfB1ModuleCtx* mc)
     }
     for (uint32_t i = 0u; i < eng->link_log_count && mc->asm_weak_count <= 64u; i += 1u)
     {
-        const uint32_t entry = eng->types->link_log[i];
+        const uint32_t entry = eng->link_log[i];
         if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
         {
             const uint32_t wid = entry & BUSTER_WF_LINK_LOG_ID_MASK;
@@ -1819,7 +1819,7 @@ static bool wf_b1_asm_ident_may_be_weak_cold(WfB1ModuleCtx* mc, uint32_t ident_i
             }
             for (uint32_t i = 0u; i < eng->link_log_count && !weak; i += 1u)
             {
-                const uint32_t entry = eng->types->link_log[i];
+                const uint32_t entry = eng->link_log[i];
                 if ((entry & BUSTER_WF_LINK_LOG_WEAK) != 0u)
                 {
                     uint32_t wlen = 0u;
@@ -2510,7 +2510,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->ret_agg_size = fc->ret_ir_ty == WF_IR_TY_AGG ? wf_type_byte_size(mc->eng, fn_desc->wf_ret_ty) : 0u;
     fc->fn_target_bits = wf_fn_target_of(mc->eng, fn_desc->name_id);
     fc->need_isa = 0u;
-    fc->is_main = (fn_desc->name_id == mc->eng->main_ident_id);
+    fc->is_main = wf_ident_is_main(mc->eng, fn_desc->name_id);
     fc->calls_self = false;
     fc->is_variadic = (fn_desc->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
     fc->fp_flags = wf_b1_fn_fp_flags(fn_desc, fc->opt != NULL ? &fc->opt->cfg : NULL);
@@ -7749,7 +7749,7 @@ static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_
     {
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
-            fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+            fc->eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> fc->eng->member_l1_shift);
         uint8_t marks = fc->mc->struct_has_opt_meta != NULL && sid < fc->mc->struct_meta_cap
                             ? fc->mc->struct_has_opt_meta[sid]
                             : WF_B1_STRUCT_UNCHECKED;
@@ -7877,7 +7877,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
     {
         const uint32_t fkey = ((sid & 0x1fffu) << 19) | (field_id & 0x7ffffu);
         const WfMemberCache* const mc1 =
-            eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> (32u - BUSTER_WF_MEMB_L1_SHIFT));
+            eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
         const WfB1ModuleCtx* const mc = fc->mc;
         const WfOptCtx* const opt = fc->opt;
         const uint8_t marks = BUSTER_LIKELY(sid < mc->struct_meta_cap) ? mc->struct_has_opt_meta[sid] : WF_B1_STRUCT_UNCHECKED;
@@ -8432,7 +8432,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
         uint32_t ret_wty = wf_ty_scalar(2u, false);
         uint32_t ret_opt_ty = 0u;
         const WfFnSig* wf_sig = NULL;
-        const uint32_t* plain_words = NULL; // the parameters of a compact signature (wf_bind_func_plain_sig), which has no WfFnSig
+        uint32_t plain = 0u; // 1 and the place in fn_sig_ext_words of a compact signature's parameters (wf_bind_func_plain_sig), which has no WfFnSig
         const WfOptFnSig* opt_sig = NULL;
         bool is_variadic = false;
         bool fnptr_void_opt = false;
@@ -8464,7 +8464,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else if (wf_bind_fn_has_plain_sig(fb))
                     {
-                        plain_words = fc->eng->fn_sig_ext_words + wf_bind_fn_plain_off(fb);
+                        plain = wf_bind_fn_plain_off(fb) + 1u;
                         fixed_params = wf_bind_fn_plain_nparams(fb);
                     }
                     if (BUSTER_UNLIKELY(nargs < fixed_params || (nargs != fixed_params && !is_variadic)))
@@ -8483,7 +8483,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         {
                             opt_sig = &fc->opt->fn_sigs[osidx];
                             ret_opt_ty = opt_sig->ret_ty;
-                            if (wf_sig == NULL && plain_words == NULL)
+                            if (wf_sig == NULL && plain == 0u)
                             {
                                 fixed_params = opt_sig->nparams;
                                 is_variadic = opt_sig->is_variadic != 0u;
@@ -8528,7 +8528,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
             uint32_t narrow = 0u;
             bool any_agg = false;
             const uint32_t cur_bb = ssa->cur_bb;
-            const bool has_sig_types = (wf_sig != NULL || plain_words != NULL);
+            const bool has_sig_types = (wf_sig != NULL || plain != 0u);
             for (uint32_t i = 0u; i < nargs && BUSTER_LIKELY(wf_b1_ok(fc)); i += 1u)
             {
                 WfB1Val av = wf_b1_promote_field(fc, args[i]);
@@ -8543,7 +8543,7 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                 if (BUSTER_LIKELY(i < fixed_params && has_sig_types))
                 {
                     const uint32_t pty = wf_sig != NULL ? wf_fn_sig_param_type(fc->eng, wf_sig, i)
-                                                        : wf_param_word_type(fc->eng, plain_words[i]);
+                                                        : wf_param_word_type(fc->eng, fc->eng->fn_sig_ext_words[plain - 1u + i]);
                     const bool scalar = (pty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) != BUSTER_WF_TY_STRUCT;
                     (void)(!is_direct && wf_b1_convert_arg_invalid(fc, av, pty)); // -O0 doesn't look at a direct call's either (#6492)
                     if (BUSTER_UNLIKELY(!scalar && wf_ty_is_complex(fc->eng, pty) && wf_b1_is_void(aty)))
