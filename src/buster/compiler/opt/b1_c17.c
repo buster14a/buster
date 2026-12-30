@@ -484,7 +484,7 @@ static bool wf_b1d_static_target(WfB1FnCtx* fc, WfB1dStaticInit* st, WfObjReloc 
 // Evaluates the initializer at INIT_S for ST's object of type WTY, with the engine's own evaluator, the one -O0's static locals go through, past
 // the end of .data, where -O0 would put it. Leaves the object there, with its relocations after the engine's own.
 BUSTER_WF_COLD
-static void wf_b1d_eval_static_init(WfB1FnCtx* fc, uint32_t name_id, uint32_t wty, uint32_t self_wty, uint32_t init_s, uint32_t init_e, WfB1dStaticInit* st)
+static void wf_b1d_eval_static_init(WfB1FnCtx* fc, uint32_t name_id, uint32_t wty, uint32_t self_wty, uint32_t init_s, uint32_t init_e, bool infer, WfB1dStaticInit* st)
 {
     WfEngine* const eng = fc->eng;
     const WfB1ModuleCtx* const mc = fc->mc;
@@ -501,7 +501,7 @@ static void wf_b1d_eval_static_init(WfB1FnCtx* fc, uint32_t name_id, uint32_t wt
         }
     }
     // The object itself, which sizeof may name (#6205), hides an outer one of its name; an address goes by init_self_id.
-    wf_bind_push(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_DATA, self_wty), wf_ident_code(eng, name_id));
+    wf_bind_push(eng, name_id, wf_bind_sym(infer ? WF_SYM_AUTO_SELF : WF_SYM_GLOBAL_DATA, self_wty), wf_ident_code(eng, name_id));
     wf_note_own_align(eng, wf_align_code(fc->decl_align));
     eng->data_used = st->off + st->size + 16u; // so that no compound literal starts right at the object's end
     eng->init_self_id = name_id;
@@ -600,7 +600,7 @@ static uint32_t wf_b1d_init_str_align(const WfEngine* eng, const uint8_t* kinds,
 BUSTER_WF_COLD
 static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas,
                                                uint32_t name_id, uint32_t* io_wty, WfTypeCode* io_code, bool has_init,
-                                               uint32_t init_s, uint32_t init_e, uint32_t req_align)
+                                               uint32_t init_s, uint32_t init_e, uint32_t req_align, bool infer)
 {
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
     uint32_t wty = *io_wty;
@@ -676,7 +676,7 @@ static uint32_t wf_b1d_add_static_local_global(WfB1FnCtx* fc, const uint8_t* kin
                 const uint32_t names = eng->goto_label_count;
                 const uint32_t labels = eng->label_count;
                 const uint8_t pad = eng->fn_pad0;
-                wf_b1d_eval_static_init(fc, name_id, wty, self_wty, init_s, init_e, &st);
+                wf_b1d_eval_static_init(fc, name_id, wty, self_wty, init_s, init_e, infer, &st);
                 if (eng->label_data_fixup_count != fixups || eng->goto_label_count != names)
                 {
                     wf_b1d_label_relocs(fc, fixups, first_reloc, names, labels);

@@ -1898,6 +1898,208 @@ static bool test_opt1_c23_typeof(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 17: C23 `auto` file-scope Opt-1 metadata & cross-mode isolation (#6763)
+// ---------------------------------------------------------------------------
+static bool test_opt1_c23_auto(void)
+{
+    bool ok = false;
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    memset(&t_opt, 0, sizeof(t_opt));
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+        wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+    {
+        t_eng.batch_mode = true;
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        static const char src[] =
+            "static const int g_ci = 5;\n"
+            "static volatile int g_vi = 7;\n"
+            "static volatile int g_vmat[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } };\n"
+            "static volatile int *g_vptr = &g_vi;\n"
+            "static int g_plain = 42;\n"
+            "static long long g_llv = 9LL;\n"
+            "static unsigned long long g_ullv = 11ULL;\n"
+            "static signed char g_scv = -1;\n"
+            "static void void_target(int *out) { *out += 7; }\n"
+            "static void (*volatile g_vvfn)(int *) = void_target;\n"
+            "struct __attribute__((may_alias)) AutoMS { int v; };\n"
+            "static struct AutoMS g_ms = { 1 };\n"
+            "auto g_l = 3L;\n"
+            "const auto g_ll = 9LL;\n"
+            "volatile auto g_sc = (signed char)-1;\n"
+            "auto (g_cp) = &g_ci;\n"
+            "auto g_vp = &g_vi;\n"
+            "auto g_vfn = void_target;\n"
+            "auto g_vfn_pp = &g_vfn;\n"
+            "auto (g_vvfn_pp) = &g_vvfn;\n"
+            "auto g_vmatp = g_vmat;\n"
+            "auto g_vpp = &g_vptr;\n"
+            "_Atomic auto g_ap = &g_plain;\n"
+            "auto g_llp = &g_llv;\n"
+            "auto g_ullp = &g_ullv;\n"
+            "auto g_scp = &g_scv;\n"
+            "auto g_msp = &g_ms;\n"
+            "auto g_msv = (struct AutoMS){ 1 };\n"
+            "auto g_unused_pending = 77L;\n"
+            "int f(void) { auto v = 3L; return (int)(g_l + g_ll + g_sc + *g_cp + *g_vp + v); }\n";
+        const size_t len = sizeof(src) - 1u;
+        bool lazy_meta_ok = false;
+        bool eager_meta_ok = false;
+        bool lazy_deferred_ok = false;
+        bool c17_rejected = false;
+        bool c23_ok = false;
+        for (uint32_t pass = 0u; pass < 2u; pass += 1u)
+        {
+            const bool eager = pass == 1u;
+            if (pass != 0u)
+            {
+                wf_engine_reset_warm(&t_eng);
+            }
+            t_opt.cfg.eager_decls = eager;
+            t_eng.pp_c_std = WF_C_STD_23;
+            t_eng.pp_strict_ansi = true;
+            if (wf_load_source_buf_into_slab(&t_eng, "opt_test.c", (const uint8_t*)src, (uint64_t)len) &&
+                wf_compile_memory(&t_eng, false))
+            {
+                const uint32_t id_l = wf_opt_test_find_ident(&t_eng, "g_l");
+                const uint32_t id_ll = wf_opt_test_find_ident(&t_eng, "g_ll");
+                const uint32_t id_sc = wf_opt_test_find_ident(&t_eng, "g_sc");
+                const uint32_t id_cp = wf_opt_test_find_ident(&t_eng, "g_cp");
+                const uint32_t id_vp = wf_opt_test_find_ident(&t_eng, "g_vp");
+                const uint32_t id_vfn = wf_opt_test_find_ident(&t_eng, "g_vfn");
+                const uint32_t id_vfn_pp = wf_opt_test_find_ident(&t_eng, "g_vfn_pp");
+                const uint32_t id_vvfn_pp = wf_opt_test_find_ident(&t_eng, "g_vvfn_pp");
+                const uint32_t id_vmatp = wf_opt_test_find_ident(&t_eng, "g_vmatp");
+                const uint32_t id_vpp = wf_opt_test_find_ident(&t_eng, "g_vpp");
+                const uint32_t id_ap = wf_opt_test_find_ident(&t_eng, "g_ap");
+                const uint32_t id_llp = wf_opt_test_find_ident(&t_eng, "g_llp");
+                const uint32_t id_ullp = wf_opt_test_find_ident(&t_eng, "g_ullp");
+                const uint32_t id_scp = wf_opt_test_find_ident(&t_eng, "g_scp");
+                const uint32_t id_msp = wf_opt_test_find_ident(&t_eng, "g_msp");
+                const uint32_t id_msv = wf_opt_test_find_ident(&t_eng, "g_msv");
+                const uint32_t id_unused = wf_opt_test_find_ident(&t_eng, "g_unused_pending");
+                if (!eager)
+                {
+                    lazy_deferred_ok = id_vfn != 0u && t_opt.pending_decl_head[id_vfn] != 0u &&
+                                       id_msp != 0u && t_opt.pending_decl_head[id_msp] != 0u &&
+                                       id_unused != 0u && t_opt.pending_decl_head[id_unused] != 0u;
+                }
+                const uint32_t ids[16] = {
+                    id_l, id_ll, id_sc, id_cp, id_vp, id_vfn, id_vfn_pp, id_vvfn_pp,
+                    id_vmatp, id_vpp, id_ap, id_llp, id_ullp, id_scp, id_msp, id_msv,
+                };
+                for (uint32_t k = 0u; k < 16u; k += 1u)
+                {
+                    if (ids[k] != 0u)
+                    {
+                        wf_opt_ensure_ident_meta(&t_eng, ids[k]);
+                    }
+                }
+                const WfOptType* const tl = id_l != 0u && t_opt.ident_meta[id_l].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_l].opt_ty] : NULL;
+                const WfOptType* const tll = id_ll != 0u && t_opt.ident_meta[id_ll].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_ll].opt_ty] : NULL;
+                const WfOptType* const tsc = id_sc != 0u && t_opt.ident_meta[id_sc].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_sc].opt_ty] : NULL;
+                const WfOptType* const tcp = id_cp != 0u && t_opt.ident_meta[id_cp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_cp].opt_ty] : NULL;
+                const WfOptType* const tvp = id_vp != 0u && t_opt.ident_meta[id_vp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vp].opt_ty] : NULL;
+                const WfOptType* const tvfn = id_vfn != 0u && t_opt.ident_meta[id_vfn].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vfn].opt_ty] : NULL;
+                const WfOptType* const tvfn_pp = id_vfn_pp != 0u && t_opt.ident_meta[id_vfn_pp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vfn_pp].opt_ty] : NULL;
+                const WfOptType* const tvvfn_pp = id_vvfn_pp != 0u && t_opt.ident_meta[id_vvfn_pp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vvfn_pp].opt_ty] : NULL;
+                const WfOptType* const tvmatp = id_vmatp != 0u && t_opt.ident_meta[id_vmatp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vmatp].opt_ty] : NULL;
+                const WfOptType* const tvpp = id_vpp != 0u && t_opt.ident_meta[id_vpp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_vpp].opt_ty] : NULL;
+                const WfOptType* const tap = id_ap != 0u && t_opt.ident_meta[id_ap].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_ap].opt_ty] : NULL;
+                const WfOptType* const tllp = id_llp != 0u && t_opt.ident_meta[id_llp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_llp].opt_ty] : NULL;
+                const WfOptType* const tullp = id_ullp != 0u && t_opt.ident_meta[id_ullp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_ullp].opt_ty] : NULL;
+                const WfOptType* const tscp = id_scp != 0u && t_opt.ident_meta[id_scp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_scp].opt_ty] : NULL;
+                const WfOptType* const tmsp = id_msp != 0u && t_opt.ident_meta[id_msp].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_msp].opt_ty] : NULL;
+                const WfOptType* const tmsv = id_msv != 0u && t_opt.ident_meta[id_msv].opt_ty != 0u ? &t_opt.types[t_opt.ident_meta[id_msv].opt_ty] : NULL;
+                const bool vfn_pp_ok = tvfn_pp != NULL && tvfn_pp->kind == WF_OPT_TY_POINTER && tvfn_pp->target != 0u &&
+                                       t_opt.types[tvfn_pp->target].kind == WF_OPT_TY_FUNC &&
+                                       (t_opt.types[tvfn_pp->target].flags & BUSTER_WF_OPT_TF_RETURNS_VOID) != 0u &&
+                                       tvvfn_pp != NULL && tvvfn_pp->kind == WF_OPT_TY_POINTER && tvvfn_pp->target != 0u &&
+                                       t_opt.types[tvvfn_pp->target].kind == WF_OPT_TY_FUNC &&
+                                       (t_opt.types[tvvfn_pp->target].flags & BUSTER_WF_OPT_TF_RETURNS_VOID) != 0u &&
+                                       (t_opt.types[tvvfn_pp->target].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u;
+                const bool may_alias_ok = tmsv != NULL && tmsv->kind == WF_OPT_TY_STRUCT &&
+                                          (tmsv->flags & BUSTER_WF_OPT_TF_MAY_ALIAS) != 0u &&
+                                          tmsv->tbaa_class == BUSTER_WF_TBAA_UNIVERSAL &&
+                                          tmsp != NULL && tmsp->kind == WF_OPT_TY_POINTER && tmsp->target != 0u &&
+                                          t_opt.types[tmsp->target].kind == WF_OPT_TY_STRUCT &&
+                                          (t_opt.types[tmsp->target].flags & BUSTER_WF_OPT_TF_MAY_ALIAS) != 0u &&
+                                          t_opt.types[tmsp->target].tbaa_class == BUSTER_WF_TBAA_UNIVERSAL;
+                const bool vmat_ok = tvmatp != NULL && tvmatp->kind == WF_OPT_TY_POINTER && tvmatp->target != 0u &&
+                                     t_opt.types[tvmatp->target].kind == WF_OPT_TY_ARRAY &&
+                                     t_opt.types[tvmatp->target].aux == 3u && t_opt.types[tvmatp->target].target != 0u &&
+                                     (t_opt.types[t_opt.types[tvmatp->target].target].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u;
+                const bool vpp_ok = tvpp != NULL && tvpp->kind == WF_OPT_TY_POINTER && tvpp->target != 0u &&
+                                    t_opt.types[tvpp->target].kind == WF_OPT_TY_POINTER &&
+                                    t_opt.types[tvpp->target].target != 0u &&
+                                    (t_opt.types[t_opt.types[tvpp->target].target].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u;
+                const bool ap_ok = tap != NULL && tap->kind == WF_OPT_TY_POINTER &&
+                                   (tap->quals & BUSTER_WF_OPT_Q_ATOMIC) != 0u && tap->target != 0u &&
+                                   t_opt.types[tap->target].kind == WF_OPT_TY_INT;
+                const bool tbaa_ptr_ok = tllp != NULL && tllp->kind == WF_OPT_TY_POINTER && tllp->target != 0u &&
+                                         t_opt.types[tllp->target].kind == WF_OPT_TY_LLONG &&
+                                         tullp != NULL && tullp->kind == WF_OPT_TY_POINTER && tullp->target != 0u &&
+                                         t_opt.types[tullp->target].kind == WF_OPT_TY_ULLONG &&
+                                         tscp != NULL && tscp->kind == WF_OPT_TY_POINTER && tscp->target != 0u &&
+                                         t_opt.types[tscp->target].kind == WF_OPT_TY_SCHAR;
+                const bool meta_ok =
+                    tl != NULL && tl->kind == WF_OPT_TY_LONG && tl->quals == 0u &&
+                    tll != NULL && tll->kind == WF_OPT_TY_LLONG && (tll->quals & BUSTER_WF_OPT_Q_CONST) != 0u &&
+                    tsc != NULL && tsc->kind == WF_OPT_TY_SCHAR && (tsc->quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u &&
+                    tcp != NULL && tcp->kind == WF_OPT_TY_POINTER && tcp->target != 0u &&
+                    (t_opt.types[tcp->target].quals & BUSTER_WF_OPT_Q_CONST) != 0u &&
+                    tvp != NULL && tvp->kind == WF_OPT_TY_POINTER && tvp->target != 0u &&
+                    (t_opt.types[tvp->target].quals & BUSTER_WF_OPT_Q_VOLATILE) != 0u &&
+                    tvfn != NULL && tvfn->kind == WF_OPT_TY_FUNC &&
+                    (tvfn->flags & BUSTER_WF_OPT_TF_RETURNS_VOID) != 0u &&
+                    vfn_pp_ok && may_alias_ok && vmat_ok && vpp_ok && ap_ok && tbaa_ptr_ok &&
+                    (eager ? t_opt.pending_decl_count == 1u : (id_unused != 0u && t_opt.pending_decl_head[id_unused] != 0u));
+                if (!eager)
+                {
+                    lazy_meta_ok = meta_ok;
+                }
+                else
+                {
+                    eager_meta_ok = meta_ok;
+                }
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [opt1_c23_auto]: C23 compile failed (eager=%d): %s\n",
+                        (int)eager, t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+            }
+        }
+        // Warm-reset into C17 must drop pending auto decls and reject bare `auto`, then C23 must succeed cleanly.
+        t_opt.cfg.eager_decls = false;
+        wf_engine_reset_warm(&t_eng);
+        t_eng.pp_c_std = WF_C_STD_17;
+        t_eng.pp_strict_ansi = true;
+        static const char c17_src[] = "int f(void) { auto v = 3L; return (int)v; }\n";
+        const bool c17_loaded = t_opt.pending_decl_active == 0u &&
+                                wf_load_source_buf_into_slab(&t_eng, "opt_c17.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u));
+        c17_rejected = c17_loaded && !wf_compile_memory(&t_eng, false);
+        wf_engine_reset_warm(&t_eng);
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        const bool c23_loaded = wf_load_source_buf_into_slab(&t_eng, "opt_c23.c", (const uint8_t*)c17_src, (uint64_t)(sizeof(c17_src) - 1u));
+        c23_ok = c23_loaded && wf_compile_memory(&t_eng, false) && t_eng.auto_infer_depth == 0u;
+        ok = lazy_deferred_ok && lazy_meta_ok && eager_meta_ok && c17_rejected && c23_ok;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL [opt1_c23_auto]: deferred=%d lazy=%d eager=%d c17_rejected=%d c23_ok=%d\n",
+                    (int)lazy_deferred_ok, (int)lazy_meta_ok, (int)eager_meta_ok, (int)c17_rejected, (int)c23_ok);
+        }
+        else
+        {
+            printf("  [opt1_c23_auto] PASS (pending lazy + eager file-scope auto Opt-1 metadata + C23/C17 warm-reset isolation)\n");
+        }
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1915,6 +2117,7 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
     ok = test_opt1_c23_typeof() && ok;
+    ok = test_opt1_c23_auto() && ok;
     ok = wf_test_type_work(wf_opt_test_type_work) && ok;
     wf_engine_destroy(&t_eng);
     if (ok)

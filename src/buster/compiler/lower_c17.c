@@ -5388,6 +5388,15 @@ static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
             result = count != BUSTER_WF_FN_TYPE_MARK && (unknown ? count == BUSTER_WF_VLA_UNKNOWN : wf_count_varies(count));
             t = eng->arr_info[id].elem_type;
         }
+        else if ((t & BUSTER_WF_TY_PTR_MASK) != 0u && (t & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_VOID | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT)
+        {
+            const uint32_t sid = (t & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (sid != 0u && sid <= eng->struct_count && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) != 0u)
+            {
+                t = eng->structs[sid].vec_elem_ty;
+                more = true;
+            }
+        }
     }
     return result;
 }
