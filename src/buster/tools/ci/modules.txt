@@ -150,7 +150,7 @@ module lower       src/buster/compiler/lower.c src/buster/compiler/lower_jumps.c
                    src/buster/compiler/lower_token_pairs.c src/buster/compiler/lower_dead_code.c src/buster/compiler/lower_atomic.c \
                    src/buster/compiler/lower_walk_expr.c src/buster/compiler/lower_walk_body.c src/buster/compiler/lower_pragma.c \
                    src/buster/compiler/lower_entity.h src/buster/compiler/lower_entity.c src/buster/compiler/lower_initializer.c src/buster/compiler/lower_asm.c \
-                   src/buster/compiler/lower_overload.c
+                   src/buster/compiler/lower_overload.c src/buster/compiler/lower_place.c
 module unit        src/buster/compiler/unit.c
 module trace
 

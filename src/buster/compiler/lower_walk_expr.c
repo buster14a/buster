@@ -40,10 +40,10 @@ __attribute__((noinline, section(".text.wf_opt_b1")))
 static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #elif BUSTER_WF_WALK_REST
 BUSTER_WF_COLD_OZ
-static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t from, uint32_t d_osp)
+static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t from, uint32_t state)
 #else
 BUSTER_WF_HOT_BE_PM
-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t state)
 #endif
 {
     const uint8_t* const restrict kinds = eng->tok_kind;
@@ -72,6 +72,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
     // The walk's three indexes, p, vsp and mc, have 64 bits. With 32 the compiler keeps some twice, and extends them for most of their uses as an
     // address: 1% of the instructions that compiling sqlite3.c takes.
     uint64_t p = from;
+    uint32_t d_osp = state;
     WfExprOut result;
 
     if (BUSTER_UNLIKELY(eng->expr_stk_top >= (BUSTER_WF_EXPR_STACK_CAP - 32u)))
@@ -90,8 +91,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
         const uint32_t sb = eng->expr_stk_top;
         uint64_t mc = eng->mop_count;
 #if BUSTER_WF_WALK_REST
-        WfVal vtop = first;
+        WfVal vtop = first; // a call's
         bool skip_atom = true;
+        wf_place_mark_value(eng, first);
 #else
         WfVal vtop = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
 #endif
@@ -175,12 +177,14 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         eng->expr_io[3] = (uint64_t)vsp;
                         eng->mop_count = mc;
                         vtop = wf_eval_direct_call_hot(eng, d);
+                        wf_place_mark_value(eng, vtop);
                         p = (uint32_t)eng->expr_io[0];
                         mc = eng->mop_count;
                         break;
                     }
                     const bool is_id = (k == WF_TOK_IDENT);
                     const WfBind bv = eng->binds[is_id ? d : 0u];
+                    eng->place_mark |= eng->ident_ty_extra[is_id ? d : 0u];
                     const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d);
                     vtop = is_id ? bv : imm_v;
                     if (BUSTER_UNLIKELY((((uint32_t)bv & BUSTER_WF_VAL_FAST_LOCAL) | (uint32_t)(k ^ WF_TOK_IDENT)) == 0u))
@@ -377,7 +381,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         if (BUSTER_LIKELY((shape | full) == 0u))
                         {
                             const uint8_t base_reg = wf_val_reg(vtop);
-                            const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
+                            const WfVal mf = wf_member_lookup_marked(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
                             const uint32_t need_ld = (uint32_t)(is_arrow && (vtop & BUSTER_WF_VAL_LVAL) != 0u);
                             wf_mop_put(eng, mc, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, sv, base_reg, 0u, 0u, wf_val_disp(vtop)));
                             mc += need_ld;
@@ -509,6 +513,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                                 uint8_t sreg_v;
                                 if (l_is_reg)
                                 {
+                                    eng->place_registers |= lv_lo;
                                     sreg_v = (uint8_t)(lv_lo & 15u);
                                 }
                                 else if (slot < 8u || (rv_lo & (BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_IMM)) != 0u)
@@ -583,6 +588,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         const uint8_t uop = (uint8_t)(op_packed & 0xffu);
                         uint32_t cty = 0u;
                         uint32_t coty = 0u;
+                        eng->place_end = p;
                         if (uop == 0xfeu)
                         {
                             d_osp -= 0x100000u;
@@ -595,7 +601,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                         const uint8_t target_reg = ((push_op | otop) == 0u) ? (uint8_t)((d_osp >> 8) & 15u) : wf_sreg[((d_osp >> 16) & 7u) + vsp];
                         const uint8_t uop = (uint8_t)(op_packed & 0xffu);
                         const uint32_t rty = wf_val_type(vtop);
-                        if (uop == WF_TOK_AMP && (vtop & BUSTER_WF_VAL_LVAL) != 0u &&
+                        if (uop == WF_TOK_AMP && (vtop & BUSTER_WF_VAL_LVAL) != 0u && BUSTER_LIKELY((eng->place_value & BUSTER_WF_VAL_LVAL) == 0u && eng->place_value_end != p) &&
                             ((rty & ~7u) == 0u || ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u)))
                         {
                             const int32_t d = wf_val_disp(vtop);
@@ -623,6 +629,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                             d_osp -= 0x100000u;
                             cty = eng->expr_cast_tys[eng->expr_cast_top + ((d_osp >> 20) & 15u)];
                         }
+                        eng->place_end = p;
                         eng->expr_io[0] = vtop;
                         eng->expr_io[1] = (uint64_t)uop | ((uint64_t)target_reg << 8) | ((uint64_t)cty << 16);
                         eng->mop_count = mc;
@@ -696,6 +703,16 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #endif
                     break;
                 }
+#if BUSTER_WF_WALK_IR
+                if ((push_op & 0x40u) != 0u)
+                {
+                    if (BUSTER_UNLIKELY(wf_place_is_whole(vtop.wf_ty)))
+                    {
+                        wf_place_check_whole_cold(eng, vtop.wf_ty, false);
+                    }
+                    wf_place_check_cold(eng, p - 1u, BUSTER_WF_PLACE_STORE);
+                }
+#endif
                 if (BUSTER_UNLIKELY((push_op & 0xffffu) == 0u))
                 {
                     if (push_op == 0u)
@@ -707,6 +724,14 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     continue;
                 }
 #if !BUSTER_WF_WALK_IR
+                // An assignment, whose right side hasn't been read: all marks are of its left side, or of what stands in front of that.
+                if ((push_op & 0x40u) != 0u && (wf_place_is_marked(eng) || BUSTER_UNLIKELY(((uint32_t)vtop & (uint32_t)(BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_FAST_LOCAL)) == 0u)))
+                {
+                    // By way of expr_io: two arguments cost the walk a register in its inner loop, 0.2% of all instructions.
+                    eng->expr_io[0] = vtop;
+                    eng->expr_io[1] = p - 1u;
+                    wf_place_check_store_warm(eng);
+                }
                 const uint32_t rslot = ((d_osp >> 16) & 7u) + vsp;
                 // A left operand waits in its slot's register: not in rax, rcx or rdx, and not in r11, which is the scratch
                 // register of the right operand's code (#5751).
@@ -720,6 +745,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                 {
                     eng->expr_io[0] = vtop;
                     eng->expr_io[1] = (uint64_t)push_op;
+                    eng->expr_io[2] = (uint64_t)(p - 1u);
                     eng->mop_count = mc;
                     vtop = wf_expr_spill_vtop_io_cold(eng);
                     mc = eng->mop_count;
@@ -749,7 +775,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     d_osp += 1u;
                 }
 #endif
-                otop = push_op & ~UINT32_C(0x8000);
+                otop = push_op & ~UINT32_C(0x8040);
 #if !BUSTER_WF_WALK_IR
                 d_osp &= ~UINT32_C(0xf000);
 #endif

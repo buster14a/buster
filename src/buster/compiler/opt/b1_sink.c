@@ -300,6 +300,10 @@ static uint32_t wf_sink_try_fast_assign(WfB1SinkCtx* sink, uint32_t p, uint32_t 
                 {
                     const WfB1Val mv =
                         wf_b1_emit_member(fc, (WfB1Val){ (uint64_t)lvar, lwty, lf.meta_fast }, true, datas[p + 2u]);
+                    if (BUSTER_UNLIKELY(wf_place_is_whole(mv.wf_ty)))
+                    {
+                        wf_place_check_whole_cold(eng, mv.wf_ty, false);
+                    }
                     (void)wf_b1_store_to_lval(fc, mv, rv);
                     if (BUSTER_UNLIKELY(q < body_end && kinds[q] == WF_TOK_COMMA && wf_b1_ok(fc)))
                     {
@@ -2330,6 +2334,7 @@ static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32
     }
     else if (pk == WF_TOK_INC || pk == WF_TOK_DEC)
     {
+        wf_place_check_cold(fc->eng, p, BUSTER_WF_PLACE_POSTFIX);
         p += 1u;
         out = wf_b1_emit_incdec(fc, base, pk == WF_TOK_INC, true);
     }
@@ -2856,6 +2861,7 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
     }
     else if (uop == WF_TOK_INC || uop == WF_TOK_DEC)
     {
+        wf_place_ask_prefix_cold(fc->eng);
         out = wf_b1_emit_incdec(fc, v, uop == WF_TOK_INC, false);
     }
     else if (uop == WF_TOK_LNOT && wf_sink_is_join(sink, v))
@@ -2864,6 +2870,15 @@ static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Va
     }
     else
     {
+        if (uop == WF_TOK_AMP)
+        {
+            const uint8_t kind = wf_b1_v_kind(v);
+            const bool value = kind == WF_B1_V_IMM_I || kind == WF_B1_V_IMM_F || kind == WF_B1_V_SSA || kind == WF_B1_V_SSA_I1;
+            if (BUSTER_UNLIKELY(value || wf_place_is_behind_value(fc->eng, fc->eng->place_end - 1u)))
+            {
+                wf_place_ask_address_cold(fc->eng, value);
+            }
+        }
         out = wf_b1_emit_unary(fc, uop, v);
     }
     return out;

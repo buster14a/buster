@@ -14,106 +14,10 @@
 #5564	T4	redecl	const int x(void);	block-then-file	accepted	static int x(void);	static int x(void) { return 1; }
 //
 // C4
-#5564	C4	expr	__builtin_choose_expr(1, so.u, 0)	accepted	address
-#5564	C4	expr	+x	accepted	address	assigned
-#5564	C4	expr	~x	accepted	address	assigned
-#5564	C4	expr	!x	accepted	address	assigned
-#5564	C4	expr	(0, x)	accepted	address	assigned
-#5564	C4	expr	(x = 1)	accepted	address	assigned
-#5564	C4	expr	(x += 1)	accepted	address	assigned
-#5564	C4	expr	++x	accepted	address	assigned
-#5564	C4	expr	x++	accepted	address	assigned
-#5564	C4	expr	(c ? x : x)	accepted	address	assigned
-#5564	C4	expr	(c ?: x)	accepted	address	assigned
-#5564	C4	expr	(int)x	accepted	address	assigned
-#5564	C4	expr	(const int)x	accepted	address	assigned
-#5564	C4	expr	({ x; })	accepted	address	assigned
-#5564	C4	expr	cx	accepted	assigned
-#5564	C4	expr	(0, cx)	accepted	address	assigned
-#5564	C4	expr	+tx	accepted	address	assigned
-#5564	C4	expr	(0, ax)	accepted	address	assigned
-#5564	C4	expr	+ax	accepted	address	assigned
-#5564	C4	expr	+uc	accepted	address	assigned
-#5564	C4	expr	-d	accepted	address	assigned
-#5564	C4	expr	so.k	accepted	assigned
-#5564	C4	expr	cs.b	accepted	assigned
-#5564	C4	expr	cs.a	accepted	assigned
-#5564	C4	expr	cs.a[1]	accepted	assigned
-#5564	C4	expr	fs()	accepted	address
-#5564	C4	expr	fs().b	accepted	address	assigned
-#5564	C4	expr	(c ? so : so).b	accepted	address	assigned
-#5564	C4	expr	so.u	accepted	address
-#5564	C4	expr	(so.u)	accepted	address
-#5564	C4	expr	__extension__ so.u	accepted	address
-#5564	C4	expr	_Generic(0, int: so.u)	accepted	address
-#5564	C4	expr	(0, so.u)	accepted	address	assigned
-#5564	C4	expr	(so.u = 1)	accepted	address	assigned
-#5564	C4	expr	(so.u += 1)	accepted	address	assigned
-#5564	C4	expr	++so.u	accepted	address	assigned
-#5564	C4	expr	so.u++	accepted	address	assigned
-#5564	C4	expr	(c ? so.u : so.u)	accepted	address	assigned
-#5564	C4	expr	(unsigned)so.u	accepted	address	assigned
-#5564	C4	expr	+so.u	accepted	address	assigned
-#5564	C4	expr	({ so.u; })	accepted	address	assigned
-#5564	C4	expr	so.i	accepted	address
-#5564	C4	expr	so.w	accepted	address
-#5564	C4	expr	(0, so.w)	accepted	address	assigned
-#5564	C4	expr	+so.w	accepted	address	assigned
-#5564	C4	expr	&*p	accepted	address	assigned
-#5564	C4	expr	p + 1	accepted	address	assigned
-#5564	C4	expr	cp	accepted	assigned
-#5564	C4	expr	&*cp	accepted	address	assigned
-#5564	C4	expr	&*ap	accepted	address	assigned
-#5564	C4	expr	*pc	accepted	assigned
-#5564	C4	expr	&*pc	accepted	address	assigned
-#5564	C4	expr	&*vp	accepted	address	assigned
-#5564	C4	expr	&vp[1]	accepted	address	assigned
-#5564	C4	expr	vp + 1	accepted	address	assigned
-#5564	C4	expr	&*pl	accepted	address	assigned
-#5564	C4	expr	(c ? pl : p)	accepted	address	assigned
-#5564	C4	expr	arr	accepted	assigned
-#5564	C4	expr	(arr)	accepted	assigned
-#5564	C4	expr	+*arr	accepted	address	assigned
-#5564	C4	expr	&*arr	accepted	address	assigned
-#5564	C4	expr	&arr[1]	accepted	address	assigned
-#5564	C4	expr	arr + 1	accepted	address	assigned
-#5564	C4	expr	&arr	accepted	address	assigned
-#5564	C4	expr	*&arr	accepted	assigned
-#5564	C4	expr	(0, arr)	accepted	address	assigned
-#5564	C4	expr	m	accepted	assigned
-#5564	C4	expr	m[1]	accepted	assigned
-#5564	C4	expr	*m	accepted	assigned
-#5564	C4	expr	&m[1]	accepted	address	assigned
-#5564	C4	expr	fn	accepted	assigned
-#5564	C4	expr	*fn	accepted	assigned
-#5564	C4	expr	**fn	accepted	assigned
-#5564	C4	expr	&fn	accepted	address	assigned
-#5564	C4	expr	&*fn	accepted	address	assigned
-#5564	C4	expr	*fp	accepted	assigned
-#5564	C4	expr	***fp	accepted	assigned
-#5564	C4	expr	&*fp	accepted	address	assigned
-#5564	C4	expr	fp(1)	accepted	address	assigned
-#5564	C4	expr	_Generic(0, int: fn)	accepted	assigned
-#5564	C4	expr	(0, fn)	accepted	address	assigned
-#5564	C4	expr	"abc"	accepted	assigned
-#5564	C4	expr	(int[3]){ 1 }	accepted	assigned
-#5564	C4	expr	r	accepted	address
-#5564	C4	expr	(r)	accepted	address
 #5564	C4	expr	_Generic(0, int: r)	accepted	address
-#5564	C4	expr	rp	accepted	address
-#5564	C4	expr	rs.b	accepted	address
 #5564	C4	expr	rs.a[1]	accepted	address
-#5564	C4	expr	ra	accepted	address	auto	assigned
+#5564	C4	expr	ra	accepted	auto
 #5564	C4	expr	ra[1]	accepted	type	address	sizeof	alignof	promoted	typeof	auto	assigned	null
-#5564	C4	expr	z0	accepted	assigned
-#5564	C4	expr	0	accepted	address	assigned
-#5564	C4	expr	2 - 2	accepted	address	assigned
-#5564	C4	expr	(void *)0	accepted	address	assigned
-#5564	C4	expr	(void *)(2 - 2)	accepted	address	assigned
-#5564	C4	expr	(void *)(void *)0	accepted	address	assigned
-#5564	C4	expr	(const void *)0	accepted	address	assigned
-#5564	C4	expr	(char *)0	accepted	address	assigned
-#5564	C4	expr	sizeof(int) - 4	accepted	address	assigned
 //
 // No slice
 #5564	-	vector	typedef int @ __attribute__((vector_size(16)))	assigned	accepted	*
@@ -122,31 +26,6 @@
 #5564	-	vector	typedef int @ __attribute__((vector_size(16), may_alias))	assigned	accepted	*
 #5564	-	vector	typedef V @ __attribute__((aligned(1)))	assigned	accepted	*
 #5564	-	vector	typedef unsigned @ __attribute__((vector_size(16)))	assigned	accepted	*
-#5564	-	run	vp	accepted	index	increment
-#5564	-	run	fp	accepted	increment
-#5564	-	run	one ? ip : vp	accepted	index	increment
-#5564	-	run	zero ? ip : vp	accepted	index	increment
-#5564	-	run	one ? vp : ip	accepted	index	increment
-#5564	-	run	zero ? vp : ip	accepted	index	increment
-#5564	-	run	one ? cp : ip	accepted	store	increment
-#5564	-	run	one ? ip : cp	accepted	store	increment
-#5564	-	run	one ? sp : (void *)0	accepted	increment
-#5564	-	run	zero ? (void *)0 : sp	accepted	increment
-#5564	-	run	one ? row : (void *)0	accepted	increment
-#5564	-	run	zero ? (void *)0 : row	accepted	increment
-#5564	-	run	one ? nrow : (void *)0	accepted	increment
-#5564	-	run	one ? srow : (void *)0	accepted	increment
-#5564	-	run	one ? srow : vp	accepted	index	increment
-#5564	-	run	one ? fp : (void *)0	accepted	increment
-#5564	-	run	zero ? (void *)0 : fp	accepted	increment
-#5564	-	run	1 ? ip : vp	accepted	index	increment
-#5564	-	run	0 ? vp : ip	accepted	index	increment
-#5564	-	run	one ? ip : (void *)(0 && zero)	accepted	index	increment
-#5564	-	run	zero ? (void *)(0 && zero) : ip	accepted	index	increment
-#5564	-	run	1 ? ip : (void *)(0 && zero)	accepted	index	increment
-#5564	-	run	0 ? (void *)(0 && zero) : ip	accepted	index	increment
-#5564	-	run	one ? ip : (void *)(zero, 0)	accepted	index	increment
-#5564	-	run	zero ? (void *)(zero, 0) : ip	accepted	index	increment
 #6172	-	names	int g(void) { return A; } enum { A = 3 };	accepted	file
 #6172	-	names	int g(void) { T a = 1; return a; } typedef int T;	accepted	file
 #6172	-	names	int g(void) { return f(); } int f(void);	accepted	file

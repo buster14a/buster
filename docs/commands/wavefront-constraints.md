@@ -70,3 +70,31 @@ A flexible array member takes a value only as the last member of a static object
 string may also use the room of a larger member of a union around it, as in gcc. `[0]` is full from the start, so its values are in excess.
 B1 leaves a function with either to `-O0`. More values than there are elements get no message
 ([#6493](https://github.com/buster14a/buster/issues/6493)).
+
+## Modifiable lvalues
+
+([#6496](https://github.com/buster14a/buster/issues/6496), 6.5.16p2, 6.5.2.4p1, 6.5.3.1p1, 6.5.3.2p1; `compiler/lower_place.c`)
+
+What `=`, `++` and `--` change is an object that is neither `const` nor an array nor a record with a `const` member, and `&` takes an object or
+a function, but no `register` variable. The typer knows all of it (`wf_check_modifiable_cold`) and is too slow for each store.
+
+- In `-O0` what the walk reads leaves marks: each name's type code goes into `WfEngine.place_mark`, a member whose type mentions a `const` into
+  `place_mark_member` (`wf_member_lookup_marked`), and what may look like an object and be none sets all of them (`wf_place_mark_value`): the result of a
+  call, a cast, a `,`, a `?:` or an assignment, and a value that lies in a slot, as those of `long double` do. An expression statement, a condition and
+  the parts of a `for` begin without marks (`wf_place_begin`).
+- An assignment tests the marks and the value's flags when its operator is read, before the right side, `++` and `--` when they are applied. In `sqlite3.c` 1,000 of 18,000 have
+  a mark. `wf_place_check_store_warm` settles most by the last four tokens in front of the operator, a longer operand by the last 64: whether names, members and elements
+  make it up. If one of their types mentions a `const`, `wf_place_follow_cold` follows them. That one can be another struct's member of the same name:
+  `WfEngine.place_member` goes by names.
+- What is left, `(a, b)->c = 1`, `*(T*)x = 1`, `f(x)->y = 1` or `y ? z : x = 1`, goes to `wf_place_check_cold`, which reads the tokens, and from there to
+  the typer. B1 asks about every store that way.
+- A `&` asks if the walk has a value (`place_value`), or if it has applied a cast or a sign right there (`place_value_end`).
+- A new kind of value that can lie in a slot, or a new way to a `const`, needs its mark. The record's `slots.py` has 98 kinds of values, 21 kinds of stores and ten types.
+- Slower were a call for each store (+2.1% of `sqlite3.c`'s time), a log that was read once per scope (+2.9%) and a scan of each body.
+- `values/modifiable.c` has what is stored to, stepped and addressed where
+  the tokens in front of the operator look like a value or a `const` object and are none: groups that go on
+  (`++(++p)->x`, `&(&q)[0]`), casts and steps under a `*`, a `const` that belongs to something else on the way, `&` as the
+  binary operator in front of a `register` variable, and what `_Generic` selects. `mo_short` has each kind of the short
+  statements that `lower_walk_body.c` reads without the walk over an expression. What is refused is in `diag/errors.txt`.
+- The [record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-modifiable-lvalues-6496-2026-12-30) has the generators, which compare both drivers
+  with clang: `storefuzz.py` (random stores), `slots.py`, `castp.py` (10,192 stores through casts) and `atomst.py` (atomic objects).

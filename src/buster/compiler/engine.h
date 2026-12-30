@@ -585,10 +585,13 @@ static inline const char* wf_stray_reason(uint8_t c)
 typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_VOLATILE 0x0001u // to 0x0008
 #define BUSTER_WF_TYPE_CONST 0x0010u    // to 0x0080
+#define BUSTER_WF_TYPE_CONST_ALL 0x00f0u // that of any level
 // `signed char` rather than `char`, or `long long` rather than `long`, at the end of the pointers: the word says which.
 #define BUSTER_WF_TYPE_MARK 0x0100u
 #define BUSTER_WF_TYPE_RESTRICT 0x0200u // to 0x0800
 #define BUSTER_WF_TYPE_ATOMIC 0x2000u   // among the qualifiers that wf_type_qualify adds, and in no code
+#define BUSTER_WF_PLACE_MARK_MEMBER UINT32_C(0x80000000) // in WfMemberCache.field_idx, and so in WfEngine.place_mark_member
+#define BUSTER_WF_PLACE_MARK_CAST UINT32_C(0x40000000)   // in WfEngine.place_mark, whose lower bits are these codes': there was a cast
 #define BUSTER_WF_TYPE_ROW 0x4000u
 #define BUSTER_WF_TYPE_OWN (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)
 #define BUSTER_WF_TYPE_BELOW 0x0ceeu // the qualifiers of levels 1 to 3, which are the target's from level 0 on
@@ -1143,6 +1146,7 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_CAP (5u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility and a counted array, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
+#define BUSTER_WF_PLACE_MEMBERS 32768u // names with a place of their own in WfEngine.place_member: two that share one cost time and change no answer
 
 // An object whose type a second declaration completed, or whose alignment it raised, while functions were held back: a body from before it
 // is read with the first binding, code and alignment.
@@ -4744,6 +4748,20 @@ struct WfEngine
     uint64_t f64_heap_bytes;
     uint64_t data_reloc_heap_bytes;
     struct WfPipeF64Retire* pipe_f64_retire;
+    // Which operand a store changes (compiler/lower_place.c). At the tail so no hot field moves.
+    // What the walk has read since the expression statement's beginning (wf_place_begin) says of a store: a name or a value (BUSTER_WF_PLACE_MARKS), and, by its highest bit, a
+    // member. And with BUSTER_WF_VAL_LVAL that there was a struct that lies somewhere and is no object, a call's or a `?:`'s, whose address `&` can't take.
+    uint32_t place_mark __attribute__((aligned(8)));
+    uint32_t place_mark_member;
+    uint32_t place_value;
+    uint32_t place_value_end; // how far the walk had read when it applied the last cast or sign: a `&` that it applies there takes that value's address
+    uint32_t place_registers; // the flags of all locals by their names, taken together, that something was assigned to: one with BUSTER_WF_VAL_IMM is an enumeration constant
+    uint32_t place_end;      // how far the walk has read where it applies a prefix operator or a cast
+    // The members with a `const` in their types.
+    bool place_own;        // whether one of them is `const` itself: nothing else of a member counts in `x->y = 1`, and most units have none
+    bool place_marked;     // whether place_member has any
+    uint32_t place_fields; // so many of struct_fields have been looked at for it
+    uint32_t place_member[BUSTER_WF_PLACE_MEMBERS / 16u] __attribute__((aligned(64))); // BUSTER_WF_PLACE_OWN and _BELOW, two bits for each name (wf_place_member_bits)
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

@@ -2607,6 +2607,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->const_resolving = false;
     wf_const_locals_drop(eng);
     eng->struct_field_count = 0u;
+    wf_place_members_drop(eng);
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;

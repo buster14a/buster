@@ -289,7 +289,8 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
 {
     WfB1dDeclSpec ds;
     memset(&ds, 0, sizeof(ds));
-    uint32_t p = *pos_io;
+    const uint32_t start = *pos_io;
+    uint32_t p = start;
     WfEngine* const eng = fc->eng;
     WfOptCtx* const opt = fc->opt;
 
@@ -447,6 +448,10 @@ static WfB1dDeclSpec wf_b1d_parse_decl_spec(WfB1FnCtx* fc, const uint8_t* kinds,
     {
         // -O0's copy of the reader words the error, if it is one.
         type = wf_type_unpack(wf_spec_rare_cold(eng, words, set.twice, wf_type_pack(type), place));
+    }
+    if (BUSTER_UNLIKELY((words & WF_SPEC_REGISTER) != 0u))
+    {
+        wf_place_register_cold(eng, start);
     }
     // long long and signed char have the engine types of long and char.
     const bool shares = keywords && (type.code & BUSTER_WF_TYPE_MARK) != 0u;
@@ -1754,9 +1759,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     {
                         b = wf_func_name_lookup_cold(fc->eng, id);
                     }
-                    if (b == 0u)
+                    if (b == 0u || wf_bind_sym_kind(b) == WF_SYM_TYPEDEF)
                     {
-                        wf_fail_undeclared_cold(fc->eng, id, "use of undeclared identifier");
+                        wf_fail_undeclared_cold(fc->eng, id, b == 0u ? "use of undeclared identifier" : BUSTER_WF_TYPE_NAME_ERROR);
                     }
                     wty = wf_val_type(b);
                     // `int a[]` is uncounted, while `int a[0]` is counted (#6716).
@@ -1790,9 +1795,9 @@ static uint32_t wf_b1d_expr_type_sizeof(WfB1FnCtx* fc, const uint8_t* kinds, con
                     {
                         b = wf_func_name_lookup_cold(fc->eng, id);
                     }
-                    if (b == 0u)
+                    if (b == 0u || wf_bind_sym_kind(b) == WF_SYM_TYPEDEF)
                     {
-                        wf_fail_undeclared_cold(fc->eng, id, "use of undeclared identifier");
+                        wf_fail_undeclared_cold(fc->eng, id, b == 0u ? "use of undeclared identifier" : BUSTER_WF_TYPE_NAME_ERROR);
                     }
                     wty = wf_val_type(b);
                 }

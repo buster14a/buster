@@ -6909,6 +6909,10 @@ static WfB1Val wf_b1_emit_incdec(WfB1FnCtx* fc, WfB1Val lhs, bool is_inc, bool i
         const uint8_t lk = wf_b1_v_kind(lhs);
         const uint16_t lmfl = wf_b1_v_access(lhs);
         const uint32_t loty = wf_b1_v_opt_ty(lhs);
+        if (BUSTER_UNLIKELY(wf_place_is_whole(lhs.wf_ty)))
+        {
+            wf_place_check_whole_cold(fc->eng, lhs.wf_ty, true);
+        }
         WfB1Val stable_lhs = lhs;
         if (lk == WF_B1_V_ADDR || lk == WF_B1_V_SYM)
         {
