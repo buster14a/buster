@@ -688,6 +688,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "pointee_addr", true },
     { "pp_called_results", true },
     { "pp_grow", true },
+    { "pp_late", true },
     { "pp_made_names", true },
     { "pp_open_call", true },
     { "pp_order", true },

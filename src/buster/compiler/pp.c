@@ -16593,7 +16593,7 @@ static bool wf_ifx_expand(WfIfx* x, const WfIfxTok* toks, uint32_t n, WfIfxTok* 
         const uint8_t* const name = by_name ? wf_ifx_spelling(x, &t) : NULL;
         if (by_name)
         {
-            id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, t.u.s.len, &hash) : 0u;
+            id = eng->has_defines ? wf_lookup_ident_claim(eng, name, t.u.s.len, &hash) : 0u;
             if (hash == 0u)
             {
                 hash = t.u.s.len <= 24u ? wf_hash_24_u32(name, t.u.s.len) : wf_hash_long(name, t.u.s.len);
@@ -16850,7 +16850,7 @@ BUSTER_WF_END_OZ
 static uint32_t wf_pp_if_lookup(WfEngine* eng, const uint8_t* name, uint32_t len)
 {
     uint32_t hash = 0u;
-    const uint32_t id = eng->has_defines ? wf_lookup_ident_bloom_hit(eng, name, len, &hash) : 0u;
+    const uint32_t id = eng->has_defines ? wf_lookup_ident_claim(eng, name, len, &hash) : 0u;
     if (BUSTER_UNLIKELY(wf_pp_if_notes_names(eng)))
     {
         wf_pp_if_note_name_cold(eng, name, len, id);
@@ -17192,7 +17192,7 @@ static bool wf_ifx_join(
     {
         _mm512_storeu_si512(name + len, _mm512_setzero_si512());
         uint32_t hash = 0u;
-        const uint32_t result = wf_pp_if_notes_names(eng) ? wf_pp_if_lookup(eng, name, len) : wf_lookup_ident_bloom_hit(eng, name, len, &hash);
+        const uint32_t result = wf_pp_if_notes_names(eng) ? wf_pp_if_lookup(eng, name, len) : wf_lookup_ident_claim(eng, name, len, &hash);
         ok = wf_ifx_one(eng, mid, result, out);
         if (ok)
         {
@@ -17391,7 +17391,7 @@ static bool wf_pp_if_name_value(WfEngine* eng, const uint8_t* s, uint32_t ns, ui
     if (!ok && eng->has_defines)
     {
         uint32_t hash = 0u;
-        const uint32_t id = wf_lookup_ident_bloom_hit(eng, s + ns, len, &hash);
+        const uint32_t id = wf_lookup_ident_claim(eng, s + ns, len, &hash);
         const bool is_mac = id != 0u && id < BUSTER_WF_MAX_IDENTS && (((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u);
         const uint32_t mid = is_mac ? wf_mid_of(eng, id) : 0u;
         ok = mid != 0u;
@@ -17429,7 +17429,7 @@ static bool wf_pp_if_call(WfEngine* eng, const uint8_t* s, uint32_t at, uint32_t
     {
         // A header that is recorded notes each name that decides, the macro's here.
         uint32_t hash = 0u;
-        const uint32_t id = wf_pp_if_notes_names(eng) ? wf_pp_if_lookup(eng, s + at, len) : wf_lookup_ident_bloom_hit(eng, s + at, len, &hash);
+        const uint32_t id = wf_pp_if_notes_names(eng) ? wf_pp_if_lookup(eng, s + at, len) : wf_lookup_ident_claim(eng, s + at, len, &hash);
         const uint32_t mid = id < BUSTER_WF_MAX_IDENTS && ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & 1u) != 0u ? wf_mid_of(eng, id) : 0u;
         const WfIfCall* const call = mid != 0u ? wf_pp_if_call_of(eng, mid, id) : NULL;
         const uint32_t query = call == NULL ? wf_if_query(s + at, len) : (call->how == WF_IF_CALL_QUERY ? call->query : UINT32_MAX);
