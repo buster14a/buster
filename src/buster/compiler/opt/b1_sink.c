@@ -551,10 +551,11 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 wf_b1_emit_x86_sys(fc, WF_X86_PREFETCHNTA + (uint32_t)(locality & 3), words[0]);
             }
             break;
-            case WF_BUILTIN_ASSUME: break;
+            case WF_BUILTIN_ASSUME: wf_declare_operand(eng, lparen + 1u, behind); break;
             case WF_BUILTIN_CONSTANT_P:
             {
                 const WfConst c = wf_const_expr_cold(eng, lparen - 1u, behind);
+                wf_declare_operand(eng, lparen + 1u, behind);
                 *out = wf_b1_make_imm_i(wf_const_is_integer(&c) ? (int64_t)c.integer : 0, wf_ty_scalar(2u, false));
             }
             break;
@@ -1702,6 +1703,7 @@ static WfB1Val wf_sink_eval_generic_cold(WfB1SinkCtx* sink, uint32_t* p_io)
         out = wf_sink_eval_expr_val(sink, sel_s, 0u, &dummy_np);
         sink->live_depth -= 1u;
         sink->body_limit = saved_lim;
+        wf_declare_operand(fc->eng, sel_e, end_p);
     }
     *p_io = end_p;
     return out;

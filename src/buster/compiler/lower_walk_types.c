@@ -274,10 +274,14 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         // It is the operand that it takes, an lvalue too, and the other one has no part in it.
         uint32_t from = 0u;
         uint32_t to = 0u;
-        if (wf_choose_pick_cold(eng, p + 1u, close - 1u, &from, &to))
+        uint32_t other = 0u;
+        uint32_t other_end = 0u;
+        if (wf_choose_split_cold(eng, p + 1u, close - 1u, &from, &to, &other, &other_end))
         {
+            wf_declare_operand(eng, other, other < from ? other_end : other);
             x = wf_type_walk_expr(eng, tw, from, 0u);
             wf_expect(eng, tw->next == to, tw->next);
+            wf_declare_operand(eng, other, other > from ? other_end : other);
         }
         *p_io = close;
     }
@@ -286,6 +290,10 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         if (wf_is_named_builtin(eng, p, WF_BUILTIN_TYPES_COMPATIBLE_P))
         {
             (void)wf_ce_types_cold(eng, p + 2u, close - 1u); // for its errors
+        }
+        else
+        {
+            wf_declare_operand(eng, p + 2u, close - 1u);
         }
         x = wf_expr_value(folded);
         *p_io = close;
@@ -426,8 +434,10 @@ static WfExprInfo wf_type_generic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* 
     wf_expect(eng, listed || end == close - 1u, end);
     if (listed && wf_generic_pick_cold(eng, end + 1u, close - 1u, control, &from, &to))
     {
+        wf_declare_operand(eng, end + 1u, from);
         x = wf_type_walk_expr(eng, tw, from, 0u);
         wf_expect(eng, tw->next == to, tw->next);
+        wf_declare_operand(eng, to, close - 1u);
     }
     else
     {
@@ -562,6 +572,7 @@ static WfExprInfo wf_type_literal_cold(WfEngine* eng, const WfTypeWalk* tw, WfTy
         const WfType element = wf_type_element(eng, named);
         named = wf_type_array_of(eng, element, wf_count_of_dim(wf_count_unsized_elems_cold(eng, element.word, lbrace, close)));
     }
+    wf_declare_operand(eng, lbrace + 1u, close - 1u);
     *p_io = close;
     return wf_expr_designated(named);
 }

@@ -2626,6 +2626,10 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     s->fsp -= 1u;
     WfCeFrame frame = s->frames[s->fsp];
     const uint32_t start = c->operand;
+    if (frame.kind == WF_CE_FRAME_ARM)
+    {
+        wf_declare_operand(eng, c->limit, frame.next - 1u); // what stands behind the one that counts
+    }
     c->limit = frame.limit;
     c->p = frame.next;
     *expect = false;
@@ -2654,6 +2658,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
                 (void)wf_ce_opaque_cold(eng, frame.rest, comma, WF_REASON_OPERANDS);
             }
             c->p = start;
+            wf_declare_operand(eng, frame.rest, first ? frame.rest : comma);
             frame.kind = WF_CE_FRAME_ARM;
             frame.other = first ? comma + 1u : 0u;
             wf_ce_enter_cold(eng, c, s, frame, first ? frame.rest : comma + 1u, first ? comma : end);
@@ -3969,11 +3974,4 @@ static bool wf_choose_split_cold(
         *out_other_e = take_first ? rparen : second;
     }
     return known && !eng->failed;
-}
-
-// The operand that __builtin_choose_expr takes, whose arguments are between LPAREN and RPAREN. The other one isn't read.
-BUSTER_WF_COLD
-static bool wf_choose_pick_cold(WfEngine* eng, uint32_t lparen, uint32_t rparen, uint32_t* out_s, uint32_t* out_e)
-{
-    return wf_choose_split_cold(eng, lparen, rparen, out_s, out_e, NULL, NULL);
 }
