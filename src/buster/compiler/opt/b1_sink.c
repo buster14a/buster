@@ -7875,7 +7875,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
 
         eng->opt->b1_sink = &sink_ctx;
         eng->b1_refused = &fc.refused;
-        wf_const_locals_drop(eng);
+        wf_const_images_drop(eng);
         eng->expr_stk_top = 0u;
         const uint32_t saved_tag = eng->tag_undo_count;
         const uint8_t saved_pack = eng->pragma_pack;

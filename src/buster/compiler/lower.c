@@ -256,6 +256,8 @@ static WfHiddenScopes wf_hide_scopes_cold(WfEngine* eng)
         .tags = eng->tag_undo_count,
         .base = eng->undo_base,
         .statements = eng->statement_base,
+        .consts = eng->const_local_first,
+        .consts_wait = eng->const_locals_wait,
     };
     if ((names + was.names > eng->hidden_name_cap && !wf_grow_cold(eng, WF_TABLE_HIDDEN_NAME, names + was.names)) ||
         (tags + was.tags > eng->hidden_tag_cap && !wf_grow_cold(eng, WF_TABLE_HIDDEN_TAG, tags + was.tags)))
@@ -290,6 +292,8 @@ static WfHiddenScopes wf_hide_scopes_cold(WfEngine* eng)
     eng->hidden_tag_count = tags + was.tags;
     eng->undo_count -= was.names;
     eng->tag_undo_count = (uint16_t)(eng->tag_undo_count - was.tags);
+    eng->const_local_first = eng->const_local_count;
+    eng->const_locals_wait = false;
     return was;
 }
 
@@ -332,6 +336,9 @@ static void wf_show_scopes_cold(WfEngine* eng, WfHiddenScopes was)
     eng->hidden_tag_count = tags;
     eng->undo_count = was.names;
     eng->undo_base = was.base;
+    eng->const_local_count = eng->const_local_first;
+    eng->const_local_first = was.consts;
+    eng->const_locals_wait = was.consts_wait;
     eng->statement_count = eng->statement_base;
     eng->statement_base = was.statements;
     eng->tag_undo_count = (uint16_t)was.tags;
@@ -19680,6 +19687,10 @@ static void wf_bind_pop_warm(WfEngine* eng, uint32_t mark)
     // Any label inside this block or goto targeting/leaving it sets fn_pad0 bit 1 before block close.
     eng->fn_next_callee = (eng->fn_pad0 & 2u) == 0u ? (uint8_t)(oldest->prev_next_callee & 15u) : eng->fn_next_callee;
     eng->undo_count = mark;
+    while (BUSTER_UNLIKELY(eng->const_local_count > eng->const_local_first) && eng->constants->const_locals[eng->const_local_count - 1u].undo >= mark)
+    {
+        eng->const_local_count -= 1u;
+    }
 }
 
 static inline __attribute__((always_inline)) void wf_bind_pop_to(WfEngine* eng, uint32_t mark)
@@ -31124,9 +31135,9 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     const uint64_t mops_before = eng->stats.total_mops + (uint64_t)eng->mop_count;
     const uint32_t fn_start_lbl = eng->label_count++;
-    if (BUSTER_UNLIKELY(eng->const_local_count != 0u))
+    if (BUSTER_UNLIKELY(eng->const_image_used != 0u))
     {
-        wf_const_locals_drop(eng);
+        wf_const_images_drop(eng);
     }
     eng->undo_count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);

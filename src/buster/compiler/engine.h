@@ -2153,6 +2153,8 @@ struct WfHiddenScopes
     uint32_t tags;
     uint32_t base;       // undo_base
     uint32_t statements; // statement_base
+    uint32_t consts;     // const_local_first
+    bool consts_wait;    // const_locals_wait
     bool no_room;
 };
 
@@ -4769,7 +4771,8 @@ struct WfEngine
     uint32_t* const_syms;
     WfConstObject* const_objects;
     uint32_t const_leaf_count;
-    uint32_t const_local_count;
+    uint32_t const_local_count; // each goes with its scope
+    uint32_t const_local_first; // those before are of a function whose scopes are hidden (wf_hide_scopes)
     uint32_t const_image_used;
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;

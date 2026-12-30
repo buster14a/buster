@@ -1327,7 +1327,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->init_keeps_notes = false;
     eng->const_image_open = false;
     eng->const_resolving = false;
-    wf_const_locals_drop(eng);
+    eng->const_local_first = 0u;
+    eng->const_local_count = 0u;
+    eng->const_locals_wait = false;
+    wf_const_images_drop(eng);
     eng->struct_field_count = 0u;
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
