@@ -3485,6 +3485,7 @@ static void wf_fx_batch_huge(WfFx* fx)
     wf_fx_out(fx, path, "huge/grown.h");
     FILE* const grown = ok ? fopen(path, "wb") : NULL;
     ok = grown != NULL;
+    ok = ok && fputs("struct hg_s;\n", grown) >= 0; // one that a prototype names first is its own (C17 6.2.1p4)
     for (uint32_t i = 0u; i < 5000u && ok; i += 1u)
     {
         fprintf(grown, "#define HG_M%u %u\n", i, i);
@@ -4045,6 +4046,51 @@ static void wf_fx_batch_redefined(WfFx* fx)
     wf_fx_need(fx, ok ? 0 : 1, "writing redefined/");
 }
 
+#define BUSTER_WF_FX_FILLS 36u
+
+// Headers' texts lie behind the engine's tables, and where those end they go on in a reservation of their own, with nothing mapped in front of it. A
+// header that starts with a string literal can be the first one there, and whoever asks for the literal's prefix reads the bytes before it. Each
+// unit has one header more in front of that one, up to more than there is room for, so in one of them it is the first at any size of the tables.
+static void wf_fx_batch_first_text(WfFx* fx)
+{
+    static char text[60000u];
+    char dir[BUSTER_WF_FX_PATH], path[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "first_text");
+    bool ok = wf_mkdir_p(dir);
+    memset(text, 'x', sizeof(text));
+    memcpy(text, "\"ab\" /*", 7u);
+    memcpy(text + sizeof(text) - 9u, "*/ \"cd\"\n", 9u);
+    text[sizeof(text) - 1u] = 0;
+    wf_fx_out(fx, path, "first_text/literal.h");
+    ok = ok && wf_write_text(path, text);
+    memcpy(text, "/*xxxxx", 7u);
+    memcpy(text + 50000u, "*/\n", 4u);
+    for (uint32_t h = 0u; h < BUSTER_WF_FX_FILLS && ok; h += 1u)
+    {
+        wf_fx_out(fx, path, "first_text/fill%u.h", h);
+        ok = wf_write_text(path, text);
+    }
+    for (uint32_t fills = 0u; fills <= BUSTER_WF_FX_FILLS && ok; fills += 1u)
+    {
+        wf_fx_out(fx, path, "first_text/unit.c");
+        FILE* const unit = fopen(path, "wb");
+        ok = unit != NULL;
+        for (uint32_t h = 0u; h < fills && ok; h += 1u)
+        {
+            ok = fprintf(unit, "#include \"fill%u.h\"\n", h) > 0;
+        }
+        ok = ok && fputs("const char s[] = \"x\"\n#include \"literal.h\"\n;\n_Static_assert(sizeof(s) == 6, \"\");\n", unit) >= 0;
+        ok = unit != NULL && fclose(unit) == 0 && ok;
+        const int rc = ok ? BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-c", "-w", "unit.c") : 0;
+        if (rc != 0)
+        {
+            wf_fx_fail(fx, "batch first text: behind %u headers of 50,000 bytes, one that starts with a string literal: exit %d:", fills, rc);
+            wf_fx_print_file(fx->log);
+        }
+    }
+    wf_fx_need(fx, ok ? 0 : 1, "writing first_text/");
+}
+
 // What a header defines or undefines before an #include of its own says nothing about the text behind it: the included header may do
 // something else in another unit. So names that are tested, that stand for themselves and that are keywords are noted anew (#6840).
 static void wf_fx_batch_compose_ldef(WfFx* fx)
@@ -4298,6 +4344,7 @@ static void wf_fx_batches_run(WfFx* fx)
         wf_fx_batch_refused(fx);
         wf_fx_batch_contexts(fx);
         wf_fx_batch_redefined(fx);
+        wf_fx_batch_first_text(fx);
         wf_fx_batch_compose_ldef(fx);
         wf_fx_batch_query_redef(fx);
         wf_fx_batch_huge(fx);

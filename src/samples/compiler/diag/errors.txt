@@ -189,10 +189,10 @@ inlined_struct_from_pointer|an argument's type is incompatible with its structur
 # A parameter of a union takes the union alone, unless transparent_union applies to it, and then a member's type (#6261).
 union_from_member|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; int f(union U u); int g(int* p) { return f(p); }
 union_from_member_inlined|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; static inline __attribute__((always_inline)) long f(union U u) { return u.l; } long g(int* p) { return f(p); }
-union_from_member_by_pointer|an argument's type is incompatible with its structure, union or vector parameter||union U { int i; float f; }; int g(int (*f)(int, union U), int x) { return f(1, x); }
+union_from_member_by_pointer|a struct or union takes only a value of its own type||union U { int i; float f; }; int g(int (*f)(int, union U), int x) { return f(1, x); }
 vector_from_int128|an argument's type is incompatible with its structure, union or vector parameter||typedef int V __attribute__((vector_size(16))); void g(V v); void f(__int128 q) { g(q); }
 vector_from_long_double|an argument's type is incompatible with its structure, union or vector parameter||typedef int V __attribute__((vector_size(16))); void g(V v); void f(long double d) { g(d); }
-union_from_member_on_stack|an argument's type is incompatible with its structure, union or vector parameter||union U { int* p; long l; }; int f(int a, int b, int c, int d, int e, int g, union U u); int g(int* p) { return f(1, 2, 3, 4, 5, 6, p); }
+union_from_member_on_stack|a struct or union takes only a value of its own type||union U { int* p; long l; }; int f(int a, int b, int c, int d, int e, int g, union U u); int g(int* p) { return f(1, 2, 3, 4, 5, 6, p); }
 struct_from_member|an argument's type is incompatible with its structure, union or vector parameter||struct S { int* p; }; int f(struct S s); int g(int* p) { return f(p); }
 transparent_from_other_pointer|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(char* p) { return f(p); }
 transparent_from_number|an argument's type is incompatible with its structure, union or vector parameter||typedef union { int* p; long* l; } U __attribute__((transparent_union)); int f(U u); int g(long x) { return f(x); }
@@ -271,7 +271,7 @@ abort_behind_its_builtin|call of undeclared function 'abort'||void f(void) { __b
 object_named_strlen|an object has the name of a library function||int strlen = 5; unsigned long f(const char* s) { return __builtin_strlen(s); }
 memcpy_of_two|too few arguments to function call||void* f(char* p) { return __builtin_memcpy(p, p); }
 memset_of_four|too many arguments to function call||void* f(char* p) { return __builtin_memset(p, 1, 2, 3); }
-undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int g(int); int f(void) { return sizeof(g(nowhere)); }
+undeclared_in_sizeof_call|use of undeclared identifier 'nowhere'||int g(int); int f(void) { return sizeof(g(nowhere)); }
 undeclared_in_assume|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int f(int a) { __builtin_assume(nowhere); return a; }
 unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }
 shuffle_of_ints_in_sizeof|__builtin_shufflevector takes two vectors of the same type||int f(int a) { return sizeof(__builtin_shufflevector(a, a, 0)); }
@@ -304,7 +304,7 @@ mode_of_float|the mode attribute applies only to integer types||int f(void) { ty
 constructor_by_variable|not a constant in an integer constant expression: 'n'||int f(int n) { extern void t(void) __attribute__((constructor(n))); t(); return 1; }
 ifunc_without_resolver|ifunc attribute takes a resolver name||int f(void) { extern int t(void) __attribute__((ifunc)); return t(); }
 inlined_void_returns_value|void function should not return a value||static inline __attribute__((always_inline)) void f(int a) { return a; } void g(int t) { f(t); }
-inlined_struct_returns_int|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; }; static inline __attribute__((always_inline)) struct S f(void) { return 1; } int g(void) { return f().a; }
+inlined_struct_returns_int|a struct or union takes only a value of its own type||struct S { int a; }; static inline __attribute__((always_inline)) struct S f(void) { return 1; } int g(void) { return f().a; }
 late_member_without_type|unexpected '1'||typedef struct S { 1; } S; S* sp; int f(void) { sp++; return 0; }
 late_struct_without_type|a member of incomplete type||typedef struct S { struct Nowhere a; int b; } T; extern T *sp; void* f(void) { return &(struct S){ 0 }; }
 case_range_converted|duplicate case value||int f(int i) { switch (i) { case 0 ... 0x8000000000000001: return 1; case 1: return 2; } return 0; }
@@ -319,8 +319,9 @@ function_name_in_vector|a floating value and a pointer cannot be converted to ea
 function_name_negated|invalid operand of a unary operator: a pointer||double g(int); double f(void) { return -g; }
 function_name_plus|invalid operand of a unary operator: a pointer||int g(int); double f(void) { return +g; }
 function_name_index|subscripted value is not an array, pointer or vector||struct S { int a; }; struct S g(void); int f(void) { return g[1]; }
+call_of_pointer_to_pointer|called object is not a function or function pointer||double f(int** p) { return p(); }
+
 function_name_atomic|atomic builtin requires a pointer to an object||void g(void); double f(void) { return __atomic_load_n(g, 0); }
-call_of_pointer_to_pointer|a floating value and a pointer cannot be converted to each other||double f(int** p) { return p(); }
 tag_declared_again|sizeof or _Alignof of an incomplete struct or union type||struct t { char a[8]; }; int f(void) { struct t; return sizeof(struct t); }
 attribute_without_parentheses|unexpected 'int' after '__attribute__'||int f(void) { __attribute__ int x = 1; return x; }
 alignas_without_parentheses|unexpected '_Alignas' after 'x'||int f(void) { int x _Alignas = 1; return x; }
@@ -329,8 +330,9 @@ nondeterministic_undeclared|use of undeclared identifier 'nowhere'||typedef int 
 label_table_undeclared|use of undeclared identifier 'two'||void* f(int i) { static void* const to[3] = { &&one, two, &&one }; one: return to[i]; }
 label_table_with_object|initializer element is not a compile-time constant: it reads an object||int two; void* f(int i) { static void* const to[2] = { &&one, two }; one: return to[i]; }
 static_string_with_operator|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { static char s[] = "e" + 1; return s[0]; }
-inlined_struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; static inline __attribute__((always_inline)) R g(R* p) { return p; } int k(R* p) { return g(p).c[1]; }
-struct_returns_pointer|a returned value's type is incompatible with the function's structure or vector type||typedef struct { char c[12]; } R; R f(R* p) { return p; }
+inlined_struct_returns_pointer|a struct or union takes only a value of its own type||typedef struct { char c[12]; } R; static inline __attribute__((always_inline)) R g(R* p) { return p; } int k(R* p) { return g(p).c[1]; }
+struct_returns_pointer|a struct or union takes only a value of its own type||typedef struct { char c[12]; } R; R f(R* p) { return p; }
+
 atomic_type_and_more|unexpected 'x' after 'int'||int f(void) { _Atomic(int x) t = 1; return t; }
 vla_extent_and_more|unexpected 'static' after 'n'||int f(int n) { int a[n static]; a[0] = 1; return a[0]; }
 static_array_string_of_another_type|array initialized from a string literal of another element type||int f(void) { static long a[] = "t", b = 1; return a[0]; }
@@ -486,9 +488,9 @@ int_plus_void_in_place|a void expression cannot be used as a value||void g(void)
 struct_plus_int_in_place|invalid operands to a binary operator: a struct or union value||struct S { int a; }; int f(struct S s) { s += 1; return s.a; }
 int_plus_incomplete_pointer_in_place|arithmetic on a pointer to an incomplete struct or union||struct S; int f(int a, struct S* p) { a += p; return a; }
 label_address_of_expression|expected a label's name after '&&'||void* f(int a) { return &&(a); }
-vector_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
-int128_returned_as_vector|a returned value's type is incompatible with the function's structure or vector type||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
-int_returned_as_struct|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; }; struct S f(int a) { return a; }
+vector_returned_as_struct|a value's type is incompatible with the structure or vector type of the object that it is for||typedef int V __attribute__((vector_size(16))); struct S { int a[4]; }; struct S f(V v) { return v; }
+int128_returned_as_vector|a value's type is incompatible with the structure or vector type of the object that it is for||typedef int V __attribute__((vector_size(16))); V f(__int128 q) { return q; }
+int_returned_as_struct|a struct or union takes only a value of its own type||struct S { int a; }; struct S f(int a) { return a; }
 cast_to_enum_to_come|a cast to an incomplete type||enum E; int f(void) { return (enum E)1; }
 cast_to_struct_to_come|a cast to an incomplete type||struct S; void f(int a) { (struct S)a; }
 cast_to_union_without_member|a cast to a union that has no member of the operand's type||union U { int a; }; int f(double a) { return ((union U)a).a; }
@@ -820,6 +822,498 @@ atomic_records|ok||struct S { char c; int i; }; struct S b; _Atomic(struct S) a;
 vectors_with_two_alignments|ok||typedef int V __attribute__((vector_size(16))); typedef V W __attribute__((aligned(32))); long f(V* p, W* q) { return p - q; } int g(V* p) { return _Generic(p, W*: 1, default: 2); }
 vectors_of_two_ranks|ok||typedef long A __attribute__((vector_size(16))); typedef long long B __attribute__((vector_size(16))); int f(A* a, B* b) { return _Generic(a, A*: 1, B*: 2) + _Generic(*b, A: 1, B: 2); }
 cast_to_union_in_sizeof|ok||union U { int i; float f; }; unsigned long f(int x) { return sizeof((union U)x); }
+# Conversions that no cast asks for (#6497, #6492): eleven kinds at each place that converts a value, then the valid ones of that place.
+convert_pointer_to_int_assign|a pointer converts to a number only with a cast||void f(int* x, int y) { y = x; }
+convert_int_to_pointer_assign|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, int* y) { y = x; }
+convert_long_to_pointer_assign|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char* y) { y = x; }
+convert_pointer_to_lane|a pointer converts to a number only with a cast||typedef int V4 __attribute__((vector_size(16))); V4 f(int* p) { V4 v = { 1, p }; return v; }
+convert_pointer_to_literal_lane|a pointer converts to a number only with a cast||typedef int V4 __attribute__((vector_size(16))); V4 f(int* p) { return (V4){ p }; }
+string_address_longer_array|a pointer converts to one of an incompatible type only with a cast||void f(void) { char (*b)[5] = &"abc"; (void)b; }
+string_address_to_pointer|a pointer converts to one of an incompatible type only with a cast||void f(void) { char* b = &"abc"; (void)b; }
+string_address_two_levels|a pointer converts to one of an incompatible type only with a cast||void f(char** b) { b = &("abc"); (void)b; }
+string_address_other_element|a pointer converts to one of an incompatible type only with a cast||void f(void) { unsigned char (*b)[4]; b = &"abc"; (void)b; }
+string_address_wide_element|a pointer converts to one of an incompatible type only with a cast||void f(void) { char (*b)[4] = &L"abc"; (void)b; }
+string_address_returned|a pointer converts to one of an incompatible type only with a cast||char (*f(void))[5] { return &"abc"; }
+convert_pointer_to_pointer_assign|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long* y) { y = x; }
+convert_two_levels_assign|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int** y) { y = x; }
+convert_function_assign|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN* y) { y = x; }
+convert_double_to_pointer_assign|a floating value and a pointer cannot be converted to each other||void f(double x, int* y) { y = x; }
+convert_pointer_to_double_assign|a floating value and a pointer cannot be converted to each other||void f(int* x, double y) { y = x; }
+convert_struct_to_int_assign|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int y) { y = x; }
+convert_int_to_struct_assign|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, struct S y) { y = x; }
+convert_structs_assign|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S y) { y = x; }
+convert_pointer_to_int_through|a pointer converts to a number only with a cast||void f(int* x, int* y) { *y = x; }
+convert_int_to_pointer_through|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, int** y) { *y = x; }
+convert_long_to_pointer_through|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char** y) { *y = x; }
+convert_pointer_to_pointer_through|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long** y) { *y = x; }
+convert_two_levels_through|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int*** y) { *y = x; }
+convert_function_through|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN** y) { *y = x; }
+convert_double_to_pointer_through|a floating value and a pointer cannot be converted to each other||void f(double x, int** y) { *y = x; }
+convert_pointer_to_double_through|a floating value and a pointer cannot be converted to each other||void f(int* x, double* y) { *y = x; }
+convert_struct_to_int_through|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int* y) { *y = x; }
+convert_int_to_struct_through|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, struct S* y) { *y = x; }
+convert_structs_through|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S* y) { *y = x; }
+convert_pointer_to_int_global|a pointer converts to a number only with a cast||int y; void f(int* x) { y = x; }
+convert_int_to_pointer_global|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* y; void f(int x) { y = x; }
+convert_long_to_pointer_global|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||char* y; void f(long x) { y = x; }
+convert_pointer_to_pointer_global|a pointer converts to one of an incompatible type only with a cast||long* y; void f(int* x) { y = x; }
+convert_two_levels_global|a pointer converts to one of an incompatible type only with a cast||int** y; void f(int* x) { y = x; }
+convert_function_global|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); FN* y; void f(int* x) { y = x; }
+convert_double_to_pointer_global|a floating value and a pointer cannot be converted to each other||int* y; void f(double x) { y = x; }
+convert_pointer_to_double_global|a floating value and a pointer cannot be converted to each other||double y; void f(int* x) { y = x; }
+convert_struct_to_int_global|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int y; void f(struct S x) { y = x; }
+convert_int_to_struct_global|a struct or union takes only a value of its own type||struct S { int n; }; struct S y; void f(int x) { y = x; }
+convert_structs_global|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; struct S y; void f(struct T x) { y = x; }
+convert_pointer_to_int_member|a pointer converts to a number only with a cast||struct W { int pad; int m; }; void f(int* x, struct W* w) { w->m = x; }
+convert_int_to_pointer_member|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||struct W { int pad; int* m; }; void f(int x, struct W* w) { w->m = x; }
+convert_long_to_pointer_member|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||struct W { int pad; char* m; }; void f(long x, struct W* w) { w->m = x; }
+convert_pointer_to_pointer_member|a pointer converts to one of an incompatible type only with a cast||struct W { int pad; long* m; }; void f(int* x, struct W* w) { w->m = x; }
+convert_two_levels_member|a pointer converts to one of an incompatible type only with a cast||struct W { int pad; int** m; }; void f(int* x, struct W* w) { w->m = x; }
+convert_function_member|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); struct W { int pad; FN* m; }; void f(int* x, struct W* w) { w->m = x; }
+convert_double_to_pointer_member|a floating value and a pointer cannot be converted to each other||struct W { int pad; int* m; }; void f(double x, struct W* w) { w->m = x; }
+convert_pointer_to_double_member|a floating value and a pointer cannot be converted to each other||struct W { int pad; double m; }; void f(int* x, struct W* w) { w->m = x; }
+convert_struct_to_int_member|a struct or union value cannot be converted to a scalar type||struct S { int n; }; struct W { int pad; int m; }; void f(struct S x, struct W* w) { w->m = x; }
+convert_int_to_struct_member|a struct or union takes only a value of its own type||struct S { int n; }; struct W { int pad; struct S m; }; void f(int x, struct W* w) { w->m = x; }
+convert_structs_member|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; struct W { int pad; struct S m; }; void f(struct T x, struct W* w) { w->m = x; }
+convert_pointer_to_int_element|a pointer converts to a number only with a cast||void f(int* x, int* y, int i) { y[i] = x; }
+convert_int_to_pointer_element|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, int** y, int i) { y[i] = x; }
+convert_long_to_pointer_element|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char** y, int i) { y[i] = x; }
+convert_pointer_to_pointer_element|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long** y, int i) { y[i] = x; }
+convert_two_levels_element|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int*** y, int i) { y[i] = x; }
+convert_function_element|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN** y, int i) { y[i] = x; }
+convert_double_to_pointer_element|a floating value and a pointer cannot be converted to each other||void f(double x, int** y, int i) { y[i] = x; }
+convert_pointer_to_double_element|a floating value and a pointer cannot be converted to each other||void f(int* x, double* y, int i) { y[i] = x; }
+convert_struct_to_int_element|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int* y, int i) { y[i] = x; }
+convert_int_to_struct_element|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, struct S* y, int i) { y[i] = x; }
+convert_structs_element|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S* y, int i) { y[i] = x; }
+convert_pointer_to_int_value|a pointer converts to a number only with a cast||void f(int* x, int y, int* z) { *z = y = x; }
+convert_int_to_pointer_value|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, int* y, int** z) { *z = y = x; }
+convert_long_to_pointer_value|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char* y, char** z) { *z = y = x; }
+convert_pointer_to_pointer_value|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long* y, long** z) { *z = y = x; }
+convert_two_levels_value|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int** y, int*** z) { *z = y = x; }
+convert_function_value|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN* y, FN** z) { *z = y = x; }
+convert_double_to_pointer_value|a floating value and a pointer cannot be converted to each other||void f(double x, int* y, int** z) { *z = y = x; }
+convert_pointer_to_double_value|a floating value and a pointer cannot be converted to each other||void f(int* x, double y, double* z) { *z = y = x; }
+convert_struct_to_int_value|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int y, int* z) { *z = y = x; }
+convert_int_to_struct_value|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, struct S y, struct S* z) { *z = y = x; }
+convert_structs_value|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S y, struct S* z) { *z = y = x; }
+convert_pointer_to_int_sizeof|a pointer converts to a number only with a cast||void f(int* x, int y) { (void)sizeof(y = x); }
+convert_int_to_pointer_sizeof|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, int* y) { (void)sizeof(y = x); }
+convert_long_to_pointer_sizeof|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char* y) { (void)sizeof(y = x); }
+convert_pointer_to_pointer_sizeof|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long* y) { (void)sizeof(y = x); }
+convert_two_levels_sizeof|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int** y) { (void)sizeof(y = x); }
+convert_function_sizeof|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN* y) { (void)sizeof(y = x); }
+convert_double_to_pointer_sizeof|a floating value and a pointer cannot be converted to each other||void f(double x, int* y) { (void)sizeof(y = x); }
+convert_pointer_to_double_sizeof|a floating value and a pointer cannot be converted to each other||void f(int* x, double y) { (void)sizeof(y = x); }
+convert_struct_to_int_sizeof|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int y) { (void)sizeof(y = x); }
+convert_int_to_struct_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, struct S y) { (void)sizeof(y = x); }
+convert_structs_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S y) { (void)sizeof(y = x); }
+convert_pointer_to_int_dead|a pointer converts to a number only with a cast||void f(int* x, int y) { if (0) y = x; }
+convert_int_to_pointer_dead|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, int* y) { if (0) y = x; }
+convert_long_to_pointer_dead|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char* y) { if (0) y = x; }
+convert_pointer_to_pointer_dead|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long* y) { if (0) y = x; }
+convert_two_levels_dead|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int** y) { if (0) y = x; }
+convert_function_dead|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN* y) { if (0) y = x; }
+convert_double_to_pointer_dead|a floating value and a pointer cannot be converted to each other||void f(double x, int* y) { if (0) y = x; }
+convert_pointer_to_double_dead|a floating value and a pointer cannot be converted to each other||void f(int* x, double y) { if (0) y = x; }
+convert_struct_to_int_dead|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int y) { if (0) y = x; }
+convert_int_to_struct_dead|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, struct S y) { if (0) y = x; }
+convert_structs_dead|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S y) { if (0) y = x; }
+convert_pointer_to_int_init|a pointer converts to a number only with a cast||void f(int* x) { int y = x; (void)y; }
+convert_int_to_pointer_init|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x) { int* y = x; (void)y; }
+convert_long_to_pointer_init|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x) { char* y = x; (void)y; }
+convert_pointer_to_pointer_init|a pointer converts to one of an incompatible type only with a cast||void f(int* x) { long* y = x; (void)y; }
+convert_two_levels_init|a pointer converts to one of an incompatible type only with a cast||void f(int* x) { int** y = x; (void)y; }
+convert_function_init|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x) { FN* y = x; (void)y; }
+convert_double_to_pointer_init|a floating value and a pointer cannot be converted to each other||void f(double x) { int* y = x; (void)y; }
+convert_pointer_to_double_init|a floating value and a pointer cannot be converted to each other||void f(int* x) { double y = x; (void)y; }
+convert_struct_to_int_init|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x) { int y = x; (void)y; }
+convert_int_to_struct_init|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x) { struct S y = x; (void)y; }
+convert_structs_init|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x) { struct S y = x; (void)y; }
+convert_pointer_to_int_init_register|a pointer converts to a number only with a cast||int f(int* x) { register int y = x; return y != 0; }
+convert_int_to_pointer_init_register|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int f(int x) { register int* y = x; return y != 0; }
+convert_long_to_pointer_init_register|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int f(long x) { register char* y = x; return y != 0; }
+convert_pointer_to_pointer_init_register|a pointer converts to one of an incompatible type only with a cast||int f(int* x) { register long* y = x; return y != 0; }
+convert_two_levels_init_register|a pointer converts to one of an incompatible type only with a cast||int f(int* x) { register int** y = x; return y != 0; }
+convert_function_init_register|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); int f(int* x) { register FN* y = x; return y != 0; }
+convert_double_to_pointer_init_register|a floating value and a pointer cannot be converted to each other||int f(double x) { register int* y = x; return y != 0; }
+convert_pointer_to_double_init_register|a floating value and a pointer cannot be converted to each other||int f(int* x) { register double y = x; return y != 0; }
+convert_struct_to_int_init_register|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int f(struct S x) { register int y = x; return y != 0; }
+convert_pointer_to_int_init_member|a pointer converts to a number only with a cast||void f(int* x) { struct { int pad; int m; } y = { 1, x }; (void)y; }
+convert_int_to_pointer_init_member|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x) { struct { int pad; int* m; } y = { 1, x }; (void)y; }
+convert_long_to_pointer_init_member|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x) { struct { int pad; char* m; } y = { 1, x }; (void)y; }
+convert_pointer_to_pointer_init_member|a pointer converts to one of an incompatible type only with a cast||void f(int* x) { struct { int pad; long* m; } y = { 1, x }; (void)y; }
+convert_two_levels_init_member|a pointer converts to one of an incompatible type only with a cast||void f(int* x) { struct { int pad; int** m; } y = { 1, x }; (void)y; }
+convert_function_init_member|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x) { struct { int pad; FN* m; } y = { 1, x }; (void)y; }
+convert_double_to_pointer_init_member|a floating value and a pointer cannot be converted to each other||void f(double x) { struct { int pad; int* m; } y = { 1, x }; (void)y; }
+convert_pointer_to_double_init_member|a floating value and a pointer cannot be converted to each other||void f(int* x) { struct { int pad; double m; } y = { 1, x }; (void)y; }
+convert_struct_to_int_init_member|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x) { struct { int pad; int m; } y = { 1, x }; (void)y; }
+convert_structs_init_member|a struct or union value cannot be converted to a scalar type||struct S { int n; }; struct T { int n; }; void f(struct T x) { struct { int pad; struct S m; } y = { 1, x }; (void)y; }
+convert_pointer_to_int_init_element|a pointer converts to a number only with a cast||void f(int* x) { int y[2] = { [1] = x }; (void)y; }
+convert_int_to_pointer_init_element|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x) { int* y[2] = { [1] = x }; (void)y; }
+convert_long_to_pointer_init_element|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x) { char* y[2] = { [1] = x }; (void)y; }
+convert_pointer_to_pointer_init_element|a pointer converts to one of an incompatible type only with a cast||void f(int* x) { long* y[2] = { [1] = x }; (void)y; }
+convert_two_levels_init_element|a pointer converts to one of an incompatible type only with a cast||void f(int* x) { int** y[2] = { [1] = x }; (void)y; }
+convert_function_init_element|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x) { FN* y[2] = { [1] = x }; (void)y; }
+convert_double_to_pointer_init_element|a floating value and a pointer cannot be converted to each other||void f(double x) { int* y[2] = { [1] = x }; (void)y; }
+convert_pointer_to_double_init_element|a floating value and a pointer cannot be converted to each other||void f(int* x) { double y[2] = { [1] = x }; (void)y; }
+convert_struct_to_int_init_element|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x) { int y[2] = { [1] = x }; (void)y; }
+convert_structs_init_element|a struct or union value cannot be converted to a scalar type||struct S { int n; }; struct T { int n; }; void f(struct T x) { struct S y[2] = { [1] = x }; (void)y; }
+convert_pointer_to_int_literal|a pointer converts to a number only with a cast||void f(int* x, int* y) { *y = (int){ x }; }
+convert_int_to_pointer_literal|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, int** y) { *y = (int*){ x }; }
+convert_long_to_pointer_literal|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, char** y) { *y = (char*){ x }; }
+convert_pointer_to_pointer_literal|a pointer converts to one of an incompatible type only with a cast||void f(int* x, long** y) { *y = (long*){ x }; }
+convert_two_levels_literal|a pointer converts to one of an incompatible type only with a cast||void f(int* x, int*** y) { *y = (int**){ x }; }
+convert_function_literal|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, FN** y) { *y = (FN*){ x }; }
+convert_double_to_pointer_literal|a floating value and a pointer cannot be converted to each other||void f(double x, int** y) { *y = (int*){ x }; }
+convert_pointer_to_double_literal|a floating value and a pointer cannot be converted to each other||void f(int* x, double* y) { *y = (double){ x }; }
+convert_struct_to_int_literal|a struct or union value cannot be converted to a scalar type||struct S { int n; }; void f(struct S x, int* y) { *y = (int){ x }; }
+convert_structs_literal|a struct or union value cannot be converted to a scalar type||struct S { int n; }; struct T { int n; }; void f(struct T x, struct S* y) { *y = (struct S){ x }; }
+convert_pointer_to_double_arg|a floating value and a pointer cannot be converted to each other||void g(double); void f(int* x) { g(x); }
+convert_pointer_to_double_arg_expr|a floating value and a pointer cannot be converted to each other||void g(int, double); void f(int* x, int i) { g(i + 1, (x)); }
+convert_double_to_pointer_arg_seventh|a floating value and a pointer cannot be converted to each other||int g(int, int, int, int, int, int, int*); int f(double x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_pointer_to_double_arg_seventh|a floating value and a pointer cannot be converted to each other||int g(int, int, int, int, int, int, double); int f(int* x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_int_to_struct_arg_seventh|a struct or union takes only a value of its own type||struct S { int n; }; int g(int, int, int, int, int, int, struct S); int f(int x) { return g(1, 2, 3, 4, 5, 6, x) + 1; }
+convert_double_to_pointer_arg_variadic|a floating value and a pointer cannot be converted to each other||int g(int*, ...); int f(double x) { return g(x, 1); }
+convert_pointer_to_double_arg_variadic|a floating value and a pointer cannot be converted to each other||int g(double, ...); int f(int* x) { return g(x, 1); }
+convert_struct_to_int_arg_variadic|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(int, ...); int f(struct S x) { return g(x, 1); }
+convert_int_to_struct_arg_variadic|a struct or union takes only a value of its own type||struct S { int n; }; int g(struct S, ...); int f(int x) { return g(x, 1); }
+convert_double_to_pointer_arg_wide|a floating value and a pointer cannot be converted to each other||int g(double, int*); int f(double x) { return g(1, x); }
+convert_pointer_to_double_arg_wide|a floating value and a pointer cannot be converted to each other||int g(double, double); int f(int* x) { return g(1, x); }
+convert_pointer_to_int_arg_through|a pointer converts to a number only with a cast||void f(int* x, void (*g)(int)) { g(x); }
+convert_int_to_pointer_arg_through|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int x, void (*g)(int*)) { g(x); }
+convert_long_to_pointer_arg_through|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(long x, void (*g)(char*)) { g(x); }
+convert_pointer_to_pointer_arg_through|a pointer converts to one of an incompatible type only with a cast||void f(int* x, void (*g)(long*)) { g(x); }
+convert_two_levels_arg_through|a pointer converts to one of an incompatible type only with a cast||void f(int* x, void (*g)(int**)) { g(x); }
+convert_function_arg_through|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); void f(int* x, void (*g)(FN*)) { g(x); }
+convert_double_to_pointer_arg_through|a floating value and a pointer cannot be converted to each other||void f(double x, void (*g)(int*)) { g(x); }
+convert_pointer_to_double_arg_through|a floating value and a pointer cannot be converted to each other||void f(int* x, void (*g)(double)) { g(x); }
+convert_struct_to_int_arg_through|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; void f(struct S x, void (*g)(int)) { g(x); }
+convert_int_to_struct_arg_through|a struct or union takes only a value of its own type||struct S { int n; }; void f(int x, void (*g)(struct S)) { g(x); }
+convert_structs_arg_through|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; void f(struct T x, void (*g)(struct S)) { g(x); }
+convert_pointer_to_int_arg_sizeof|a pointer converts to a number only with a cast||int g(int); void f(int* x) { (void)sizeof(g(x)); }
+convert_int_to_pointer_arg_sizeof|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(int*); void f(int x) { (void)sizeof(g(x)); }
+convert_long_to_pointer_arg_sizeof|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g(char*); void f(long x) { (void)sizeof(g(x)); }
+convert_pointer_to_pointer_arg_sizeof|a pointer converts to one of an incompatible type only with a cast||int g(long*); void f(int* x) { (void)sizeof(g(x)); }
+convert_two_levels_arg_sizeof|a pointer converts to one of an incompatible type only with a cast||int g(int**); void f(int* x) { (void)sizeof(g(x)); }
+convert_function_arg_sizeof|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); int g(FN*); void f(int* x) { (void)sizeof(g(x)); }
+convert_double_to_pointer_arg_sizeof|a floating value and a pointer cannot be converted to each other||int g(int*); void f(double x) { (void)sizeof(g(x)); }
+convert_pointer_to_double_arg_sizeof|a floating value and a pointer cannot be converted to each other||int g(double); void f(int* x) { (void)sizeof(g(x)); }
+convert_struct_to_int_arg_sizeof|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; int g(int); void f(struct S x) { (void)sizeof(g(x)); }
+convert_int_to_struct_arg_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; int g(struct S); void f(int x) { (void)sizeof(g(x)); }
+convert_structs_arg_sizeof|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; int g(struct S); void f(struct T x) { (void)sizeof(g(x)); }
+convert_pointer_to_double_arg_inline|a floating value and a pointer cannot be converted to each other||static inline int g(double y) { return 1; } int f(int* x) { return g(x); }
+convert_double_to_pointer_arg_always_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) int g(int* y) { return 1; } int f(double x) { return g(x); }
+convert_pointer_to_double_arg_always_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) int g(double y) { return 1; } int f(int* x) { return g(x); }
+convert_struct_to_int_arg_always_inline|a structure, a union or a vector as the argument for a parameter that is none||struct S { int n; }; static inline __attribute__((always_inline)) int g(int y) { return 1; } int f(struct S x) { return g(x); }
+convert_pointer_to_int_return|a pointer converts to a number only with a cast||int f(int* x) { return x; }
+convert_int_to_pointer_return|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* f(int x) { return x; }
+convert_long_to_pointer_return|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||char* f(long x) { return x; }
+convert_pointer_to_pointer_return|a pointer converts to one of an incompatible type only with a cast||long* f(int* x) { return x; }
+convert_two_levels_return|a pointer converts to one of an incompatible type only with a cast||int** f(int* x) { return x; }
+convert_function_return|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); FN* f(int* x) { return x; }
+convert_double_to_pointer_return|a floating value and a pointer cannot be converted to each other||int* f(double x) { return x; }
+convert_pointer_to_double_return|a floating value and a pointer cannot be converted to each other||double f(int* x) { return x; }
+convert_struct_to_int_return|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int f(struct S x) { return x; }
+convert_int_to_struct_return|a struct or union takes only a value of its own type||struct S { int n; }; struct S f(int x) { return x; }
+convert_structs_return|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; struct S f(struct T x) { return x; }
+convert_pointer_to_int_return_inline|a pointer converts to a number only with a cast||static inline __attribute__((always_inline)) int g(int* x) { return x; } void f(int* x) { (void)g(x); }
+convert_int_to_pointer_return_inline|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||static inline __attribute__((always_inline)) int* g(int x) { return x; } void f(int x) { (void)g(x); }
+convert_long_to_pointer_return_inline|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||static inline __attribute__((always_inline)) char* g(long x) { return x; } void f(long x) { (void)g(x); }
+convert_pointer_to_pointer_return_inline|a pointer converts to one of an incompatible type only with a cast||static inline __attribute__((always_inline)) long* g(int* x) { return x; } void f(int* x) { (void)g(x); }
+convert_two_levels_return_inline|a pointer converts to one of an incompatible type only with a cast||static inline __attribute__((always_inline)) int** g(int* x) { return x; } void f(int* x) { (void)g(x); }
+convert_function_return_inline|a pointer converts to one of an incompatible type only with a cast||typedef void FN(int); static inline __attribute__((always_inline)) FN* g(int* x) { return x; } void f(int* x) { (void)g(x); }
+convert_double_to_pointer_return_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) int* g(double x) { return x; } void f(double x) { (void)g(x); }
+convert_pointer_to_double_return_inline|a floating value and a pointer cannot be converted to each other||static inline __attribute__((always_inline)) double g(int* x) { return x; } void f(int* x) { (void)g(x); }
+convert_struct_to_int_return_inline|a struct or union value cannot be converted to a scalar type||struct S { int n; }; static inline __attribute__((always_inline)) int g(struct S x) { return x; } void f(struct S x) { (void)g(x); }
+convert_int_to_struct_return_inline|a struct or union takes only a value of its own type||struct S { int n; }; static inline __attribute__((always_inline)) struct S g(int x) { return x; } void f(int x) { (void)g(x); }
+convert_structs_return_inline|a struct or union takes only a value of its own type||struct S { int n; }; struct T { int n; }; static inline __attribute__((always_inline)) struct S g(struct T x) { return x; } void f(struct T x) { (void)g(x); }
+converts_assign|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, int y) { y = l; } void f1(int i, int y) { y = 2.5; } void f2(int* p, _Bool y) { y = p; } void f3(int i, _Bool y) { y = fn; } void f4(int i, double y) { y = i; } void f5(int i, int* y) { y = 0; } void f6(int i, int* y) { y = Z; } void f7(int i, int* y) { y = (1 - 1); } void f8(void* q, int* y) { y = q; } void f9(const int* c, int* y) { y = (int*)c; } void f10(int* p, const int* y) { y = p; } void f11(int a[4], int* y) { y = a; } void f12(int* p, void* y) { y = p; } void f13(int i, char* y) { y = "s"; } void f14(int* p, unsigned* y) { y = p; } void f15(int i, FN* y) { y = fn; } void f16(int i, FN* y) { y = &fn; } void f17(int i, FN* y) { y = *fn; } void f18(int* p, int** y) { y = &p; } void f19(S s, S y) { y = s; } void f20(S* r, S y) { y = *r; } void f21(V v, V y) { y = v; } void f22(int i, enum E y) { y = i; } void f23(enum E e, long y) { y = e; }
+converts_through|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, int* y) { *y = l; } void f1(int i, int* y) { *y = 2.5; } void f2(int* p, _Bool* y) { *y = p; } void f3(int i, _Bool* y) { *y = fn; } void f4(int i, double* y) { *y = i; } void f5(int i, int** y) { *y = 0; } void f6(int i, int** y) { *y = Z; } void f7(int i, int** y) { *y = (1 - 1); } void f8(void* q, int** y) { *y = q; } void f9(const int* c, int** y) { *y = (int*)c; } void f10(int* p, const int** y) { *y = p; } void f11(int a[4], int** y) { *y = a; } void f12(int* p, void** y) { *y = p; } void f13(int i, char** y) { *y = "s"; } void f14(int* p, unsigned** y) { *y = p; } void f15(int i, FN** y) { *y = fn; } void f16(int i, FN** y) { *y = &fn; } void f17(int i, FN** y) { *y = *fn; } void f18(int* p, int*** y) { *y = &p; } void f19(S s, S* y) { *y = s; } void f20(S* r, S* y) { *y = *r; } void f21(V v, V* y) { *y = v; } void f22(int i, enum E* y) { *y = i; } void f23(enum E e, long* y) { *y = e; }
+converts_global|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); int y0; void f0(long l) { y0 = l; } int y1; void f1(int i) { y1 = 2.5; } _Bool y2; void f2(int* p) { y2 = p; } _Bool y3; void f3(int i) { y3 = fn; } double y4; void f4(int i) { y4 = i; } int* y5; void f5(int i) { y5 = 0; } int* y6; void f6(int i) { y6 = Z; } int* y7; void f7(int i) { y7 = (1 - 1); } int* y8; void f8(void* q) { y8 = q; } int* y9; void f9(const int* c) { y9 = (int*)c; } const int* y10; void f10(int* p) { y10 = p; } int* y11; void f11(int a[4]) { y11 = a; } void* y12; void f12(int* p) { y12 = p; } char* y13; void f13(int i) { y13 = "s"; } unsigned* y14; void f14(int* p) { y14 = p; } FN* y15; void f15(int i) { y15 = fn; } FN* y16; void f16(int i) { y16 = &fn; } FN* y17; void f17(int i) { y17 = *fn; } int** y18; void f18(int* p) { y18 = &p; } S y19; void f19(S s) { y19 = s; } S y20; void f20(S* r) { y20 = *r; } V y21; void f21(V v) { y21 = v; } enum E y22; void f22(int i) { y22 = i; } long y23; void f23(enum E e) { y23 = e; }
+converts_member|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); struct W0 { int pad; int m; }; void f0(long l, struct W0* w) { w->m = l; } struct W1 { int pad; int m; }; void f1(int i, struct W1* w) { w->m = 2.5; } struct W2 { int pad; _Bool m; }; void f2(int* p, struct W2* w) { w->m = p; } struct W3 { int pad; _Bool m; }; void f3(int i, struct W3* w) { w->m = fn; } struct W4 { int pad; double m; }; void f4(int i, struct W4* w) { w->m = i; } struct W5 { int pad; int* m; }; void f5(int i, struct W5* w) { w->m = 0; } struct W6 { int pad; int* m; }; void f6(int i, struct W6* w) { w->m = Z; } struct W7 { int pad; int* m; }; void f7(int i, struct W7* w) { w->m = (1 - 1); } struct W8 { int pad; int* m; }; void f8(void* q, struct W8* w) { w->m = q; } struct W9 { int pad; int* m; }; void f9(const int* c, struct W9* w) { w->m = (int*)c; } struct W10 { int pad; const int* m; }; void f10(int* p, struct W10* w) { w->m = p; } struct W11 { int pad; int* m; }; void f11(int a[4], struct W11* w) { w->m = a; } struct W12 { int pad; void* m; }; void f12(int* p, struct W12* w) { w->m = p; } struct W13 { int pad; char* m; }; void f13(int i, struct W13* w) { w->m = "s"; } struct W14 { int pad; unsigned* m; }; void f14(int* p, struct W14* w) { w->m = p; } struct W15 { int pad; FN* m; }; void f15(int i, struct W15* w) { w->m = fn; } struct W16 { int pad; FN* m; }; void f16(int i, struct W16* w) { w->m = &fn; } struct W17 { int pad; FN* m; }; void f17(int i, struct W17* w) { w->m = *fn; } struct W18 { int pad; int** m; }; void f18(int* p, struct W18* w) { w->m = &p; } struct W19 { int pad; S m; }; void f19(S s, struct W19* w) { w->m = s; } struct W20 { int pad; S m; }; void f20(S* r, struct W20* w) { w->m = *r; } struct W21 { int pad; V m; }; void f21(V v, struct W21* w) { w->m = v; } struct W22 { int pad; enum E m; }; void f22(int i, struct W22* w) { w->m = i; } struct W23 { int pad; long m; }; void f23(enum E e, struct W23* w) { w->m = e; }
+converts_element|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, int* y, int n) { y[n] = l; } void f1(int i, int* y, int n) { y[n] = 2.5; } void f2(int* p, _Bool* y, int n) { y[n] = p; } void f3(int i, _Bool* y, int n) { y[n] = fn; } void f4(int i, double* y, int n) { y[n] = i; } void f5(int i, int** y, int n) { y[n] = 0; } void f6(int i, int** y, int n) { y[n] = Z; } void f7(int i, int** y, int n) { y[n] = (1 - 1); } void f8(void* q, int** y, int n) { y[n] = q; } void f9(const int* c, int** y, int n) { y[n] = (int*)c; } void f10(int* p, const int** y, int n) { y[n] = p; } void f11(int a[4], int** y, int n) { y[n] = a; } void f12(int* p, void** y, int n) { y[n] = p; } void f13(int i, char** y, int n) { y[n] = "s"; } void f14(int* p, unsigned** y, int n) { y[n] = p; } void f15(int i, FN** y, int n) { y[n] = fn; } void f16(int i, FN** y, int n) { y[n] = &fn; } void f17(int i, FN** y, int n) { y[n] = *fn; } void f18(int* p, int*** y, int n) { y[n] = &p; } void f19(S s, S* y, int n) { y[n] = s; } void f20(S* r, S* y, int n) { y[n] = *r; } void f21(V v, V* y, int n) { y[n] = v; } void f22(int i, enum E* y, int n) { y[n] = i; } void f23(enum E e, long* y, int n) { y[n] = e; }
+converts_value|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, int y, int* z) { *z = y = l; } void f1(int i, int y, int* z) { *z = y = 2.5; } void f2(int* p, _Bool y, _Bool* z) { *z = y = p; } void f3(int i, _Bool y, _Bool* z) { *z = y = fn; } void f4(int i, double y, double* z) { *z = y = i; } void f5(int i, int* y, int** z) { *z = y = 0; } void f6(int i, int* y, int** z) { *z = y = Z; } void f7(int i, int* y, int** z) { *z = y = (1 - 1); } void f8(void* q, int* y, int** z) { *z = y = q; } void f9(const int* c, int* y, int** z) { *z = y = (int*)c; } void f10(int* p, const int* y, const int** z) { *z = y = p; } void f11(int a[4], int* y, int** z) { *z = y = a; } void f12(int* p, void* y, void** z) { *z = y = p; } void f13(int i, char* y, char** z) { *z = y = "s"; } void f14(int* p, unsigned* y, unsigned** z) { *z = y = p; } void f15(int i, FN* y, FN** z) { *z = y = fn; } void f16(int i, FN* y, FN** z) { *z = y = &fn; } void f17(int i, FN* y, FN** z) { *z = y = *fn; } void f18(int* p, int** y, int*** z) { *z = y = &p; } void f19(S s, S y, S* z) { *z = y = s; } void f20(S* r, S y, S* z) { *z = y = *r; } void f21(V v, V y, V* z) { *z = y = v; } void f22(int i, enum E y, enum E* z) { *z = y = i; } void f23(enum E e, long y, long* z) { *z = y = e; }
+converts_sizeof|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, int y) { (void)sizeof(y = l); } void f1(int i, int y) { (void)sizeof(y = 2.5); } void f2(int* p, _Bool y) { (void)sizeof(y = p); } void f3(int i, _Bool y) { (void)sizeof(y = fn); } void f4(int i, double y) { (void)sizeof(y = i); } void f5(int i, int* y) { (void)sizeof(y = 0); } void f6(int i, int* y) { (void)sizeof(y = Z); } void f7(int i, int* y) { (void)sizeof(y = (1 - 1)); } void f8(void* q, int* y) { (void)sizeof(y = q); } void f9(const int* c, int* y) { (void)sizeof(y = (int*)c); } void f10(int* p, const int* y) { (void)sizeof(y = p); } void f11(int a[4], int* y) { (void)sizeof(y = a); } void f12(int* p, void* y) { (void)sizeof(y = p); } void f13(int i, char* y) { (void)sizeof(y = "s"); } void f14(int* p, unsigned* y) { (void)sizeof(y = p); } void f15(int i, FN* y) { (void)sizeof(y = fn); } void f16(int i, FN* y) { (void)sizeof(y = &fn); } void f17(int i, FN* y) { (void)sizeof(y = *fn); } void f18(int* p, int** y) { (void)sizeof(y = &p); } void f19(S s, S y) { (void)sizeof(y = s); } void f20(S* r, S y) { (void)sizeof(y = *r); } void f21(V v, V y) { (void)sizeof(y = v); } void f22(int i, enum E y) { (void)sizeof(y = i); } void f23(enum E e, long y) { (void)sizeof(y = e); }
+converts_dead|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, int y) { if (0) y = l; } void f1(int i, int y) { if (0) y = 2.5; } void f2(int* p, _Bool y) { if (0) y = p; } void f3(int i, _Bool y) { if (0) y = fn; } void f4(int i, double y) { if (0) y = i; } void f5(int i, int* y) { if (0) y = 0; } void f6(int i, int* y) { if (0) y = Z; } void f7(int i, int* y) { if (0) y = (1 - 1); } void f8(void* q, int* y) { if (0) y = q; } void f9(const int* c, int* y) { if (0) y = (int*)c; } void f10(int* p, const int* y) { if (0) y = p; } void f11(int a[4], int* y) { if (0) y = a; } void f12(int* p, void* y) { if (0) y = p; } void f13(int i, char* y) { if (0) y = "s"; } void f14(int* p, unsigned* y) { if (0) y = p; } void f15(int i, FN* y) { if (0) y = fn; } void f16(int i, FN* y) { if (0) y = &fn; } void f17(int i, FN* y) { if (0) y = *fn; } void f18(int* p, int** y) { if (0) y = &p; } void f19(S s, S y) { if (0) y = s; } void f20(S* r, S y) { if (0) y = *r; } void f21(V v, V y) { if (0) y = v; } void f22(int i, enum E y) { if (0) y = i; } void f23(enum E e, long y) { if (0) y = e; }
+converts_init|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l) { int y = l; (void)y; } void f1(int i) { int y = 2.5; (void)y; } void f2(int* p) { _Bool y = p; (void)y; } void f3(int i) { _Bool y = fn; (void)y; } void f4(int i) { double y = i; (void)y; } void f5(int i) { int* y = 0; (void)y; } void f6(int i) { int* y = Z; (void)y; } void f7(int i) { int* y = (1 - 1); (void)y; } void f8(void* q) { int* y = q; (void)y; } void f9(const int* c) { int* y = (int*)c; (void)y; } void f10(int* p) { const int* y = p; (void)y; } void f11(int a[4]) { int* y = a; (void)y; } void f12(int* p) { void* y = p; (void)y; } void f13(int i) { char* y = "s"; (void)y; } void f14(int* p) { unsigned* y = p; (void)y; } void f15(int i) { FN* y = fn; (void)y; } void f16(int i) { FN* y = &fn; (void)y; } void f17(int i) { FN* y = *fn; (void)y; } void f18(int* p) { int** y = &p; (void)y; } void f19(S s) { S y = s; (void)y; } void f20(S* r) { S y = *r; (void)y; } void f21(V v) { V y = v; (void)y; } void f22(int i) { enum E y = i; (void)y; } void f23(enum E e) { long y = e; (void)y; }
+converts_init_register|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); int f0(long l) { register int y = l; return y != 0; } int f1(int i) { register int y = 2.5; return y != 0; } int f2(int* p) { register _Bool y = p; return y != 0; } int f3(int i) { register _Bool y = fn; return y != 0; } int f4(int i) { register double y = i; return y != 0; } int f5(int i) { register int* y = 0; return y != 0; } int f6(int i) { register int* y = Z; return y != 0; } int f7(int i) { register int* y = (1 - 1); return y != 0; } int f8(void* q) { register int* y = q; return y != 0; } int f9(const int* c) { register int* y = (int*)c; return y != 0; } int f10(int* p) { register const int* y = p; return y != 0; } int f11(int a[4]) { register int* y = a; return y != 0; } int f12(int* p) { register void* y = p; return y != 0; } int f13(int i) { register char* y = "s"; return y != 0; } int f14(int* p) { register unsigned* y = p; return y != 0; } int f15(int i) { register FN* y = fn; return y != 0; } int f16(int i) { register FN* y = &fn; return y != 0; } int f17(int i) { register FN* y = *fn; return y != 0; } int f18(int* p) { register int** y = &p; return y != 0; } int f22(int i) { register enum E y = i; return y != 0; } int f23(enum E e) { register long y = e; return y != 0; }
+converts_init_member|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l) { struct { int pad; int m; } y = { 1, l }; (void)y; } void f1(int i) { struct { int pad; int m; } y = { 1, 2.5 }; (void)y; } void f2(int* p) { struct { int pad; _Bool m; } y = { 1, p }; (void)y; } void f3(int i) { struct { int pad; _Bool m; } y = { 1, fn }; (void)y; } void f4(int i) { struct { int pad; double m; } y = { 1, i }; (void)y; } void f5(int i) { struct { int pad; int* m; } y = { 1, 0 }; (void)y; } void f6(int i) { struct { int pad; int* m; } y = { 1, Z }; (void)y; } void f7(int i) { struct { int pad; int* m; } y = { 1, (1 - 1) }; (void)y; } void f8(void* q) { struct { int pad; int* m; } y = { 1, q }; (void)y; } void f9(const int* c) { struct { int pad; int* m; } y = { 1, (int*)c }; (void)y; } void f10(int* p) { struct { int pad; const int* m; } y = { 1, p }; (void)y; } void f11(int a[4]) { struct { int pad; int* m; } y = { 1, a }; (void)y; } void f12(int* p) { struct { int pad; void* m; } y = { 1, p }; (void)y; } void f13(int i) { struct { int pad; char* m; } y = { 1, "s" }; (void)y; } void f14(int* p) { struct { int pad; unsigned* m; } y = { 1, p }; (void)y; } void f15(int i) { struct { int pad; FN* m; } y = { 1, fn }; (void)y; } void f16(int i) { struct { int pad; FN* m; } y = { 1, &fn }; (void)y; } void f17(int i) { struct { int pad; FN* m; } y = { 1, *fn }; (void)y; } void f18(int* p) { struct { int pad; int** m; } y = { 1, &p }; (void)y; } void f19(S s) { struct { int pad; S m; } y = { 1, s }; (void)y; } void f20(S* r) { struct { int pad; S m; } y = { 1, *r }; (void)y; } void f21(V v) { struct { int pad; V m; } y = { 1, v }; (void)y; } void f22(int i) { struct { int pad; enum E m; } y = { 1, i }; (void)y; } void f23(enum E e) { struct { int pad; long m; } y = { 1, e }; (void)y; }
+converts_init_element|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l) { int y[2] = { [1] = l }; (void)y; } void f1(int i) { int y[2] = { [1] = 2.5 }; (void)y; } void f2(int* p) { _Bool y[2] = { [1] = p }; (void)y; } void f3(int i) { _Bool y[2] = { [1] = fn }; (void)y; } void f4(int i) { double y[2] = { [1] = i }; (void)y; } void f5(int i) { int* y[2] = { [1] = 0 }; (void)y; } void f6(int i) { int* y[2] = { [1] = Z }; (void)y; } void f7(int i) { int* y[2] = { [1] = (1 - 1) }; (void)y; } void f8(void* q) { int* y[2] = { [1] = q }; (void)y; } void f9(const int* c) { int* y[2] = { [1] = (int*)c }; (void)y; } void f10(int* p) { const int* y[2] = { [1] = p }; (void)y; } void f11(int a[4]) { int* y[2] = { [1] = a }; (void)y; } void f12(int* p) { void* y[2] = { [1] = p }; (void)y; } void f13(int i) { char* y[2] = { [1] = "s" }; (void)y; } void f14(int* p) { unsigned* y[2] = { [1] = p }; (void)y; } void f15(int i) { FN* y[2] = { [1] = fn }; (void)y; } void f16(int i) { FN* y[2] = { [1] = &fn }; (void)y; } void f17(int i) { FN* y[2] = { [1] = *fn }; (void)y; } void f18(int* p) { int** y[2] = { [1] = &p }; (void)y; } void f19(S s) { S y[2] = { [1] = s }; (void)y; } void f20(S* r) { S y[2] = { [1] = *r }; (void)y; } void f21(V v) { V y[2] = { [1] = v }; (void)y; } void f22(int i) { enum E y[2] = { [1] = i }; (void)y; } void f23(enum E e) { long y[2] = { [1] = e }; (void)y; }
+converts_literal|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, int* y) { *y = (int){ l }; } void f1(int i, int* y) { *y = (int){ 2.5 }; } void f2(int* p, _Bool* y) { *y = (_Bool){ p }; } void f3(int i, _Bool* y) { *y = (_Bool){ fn }; } void f4(int i, double* y) { *y = (double){ i }; } void f5(int i, int** y) { *y = (int*){ 0 }; } void f6(int i, int** y) { *y = (int*){ Z }; } void f7(int i, int** y) { *y = (int*){ (1 - 1) }; } void f8(void* q, int** y) { *y = (int*){ q }; } void f9(const int* c, int** y) { *y = (int*){ (int*)c }; } void f10(int* p, const int** y) { *y = (const int*){ p }; } void f11(int a[4], int** y) { *y = (int*){ a }; } void f12(int* p, void** y) { *y = (void*){ p }; } void f13(int i, char** y) { *y = (char*){ "s" }; } void f14(int* p, unsigned** y) { *y = (unsigned*){ p }; } void f15(int i, FN** y) { *y = (FN*){ fn }; } void f16(int i, FN** y) { *y = (FN*){ &fn }; } void f17(int i, FN** y) { *y = (FN*){ *fn }; } void f18(int* p, int*** y) { *y = (int**){ &p }; } void f22(int i, enum E* y) { *y = (enum E){ i }; } void f23(enum E e, long* y) { *y = (long){ e }; }
+converts_arg|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void g0(int); void f0(long l) { g0(l); } void g1(int); void f1(int i) { g1(2.5); } void g2(_Bool); void f2(int* p) { g2(p); } void g3(_Bool); void f3(int i) { g3(fn); } void g4(double); void f4(int i) { g4(i); } void g5(int*); void f5(int i) { g5(0); } void g6(int*); void f6(int i) { g6(Z); } void g7(int*); void f7(int i) { g7((1 - 1)); } void g8(int*); void f8(void* q) { g8(q); } void g9(int*); void f9(const int* c) { g9((int*)c); } void g10(const int*); void f10(int* p) { g10(p); } void g11(int*); void f11(int a[4]) { g11(a); } void g12(void*); void f12(int* p) { g12(p); } void g13(char*); void f13(int i) { g13("s"); } void g14(unsigned*); void f14(int* p) { g14(p); } void g15(FN*); void f15(int i) { g15(fn); } void g16(FN*); void f16(int i) { g16(&fn); } void g17(FN*); void f17(int i) { g17(*fn); } void g18(int**); void f18(int* p) { g18(&p); } void g19(S); void f19(S s) { g19(s); } void g20(S); void f20(S* r) { g20(*r); } void g21(V); void f21(V v) { g21(v); } void g22(enum E); void f22(int i) { g22(i); } void g23(long); void f23(enum E e) { g23(e); }
+converts_arg_expr|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void g0(int, int); void f0(long l, int n) { g0(n + 1, (l)); } void g1(int, int); void f1(int i, int n) { g1(n + 1, (2.5)); } void g2(int, _Bool); void f2(int* p, int n) { g2(n + 1, (p)); } void g3(int, _Bool); void f3(int i, int n) { g3(n + 1, (fn)); } void g4(int, double); void f4(int i, int n) { g4(n + 1, (i)); } void g5(int, int*); void f5(int i, int n) { g5(n + 1, (0)); } void g6(int, int*); void f6(int i, int n) { g6(n + 1, (Z)); } void g7(int, int*); void f7(int i, int n) { g7(n + 1, ((1 - 1))); } void g8(int, int*); void f8(void* q, int n) { g8(n + 1, (q)); } void g9(int, int*); void f9(const int* c, int n) { g9(n + 1, ((int*)c)); } void g10(int, const int*); void f10(int* p, int n) { g10(n + 1, (p)); } void g11(int, int*); void f11(int a[4], int n) { g11(n + 1, (a)); } void g12(int, void*); void f12(int* p, int n) { g12(n + 1, (p)); } void g13(int, char*); void f13(int i, int n) { g13(n + 1, ("s")); } void g14(int, unsigned*); void f14(int* p, int n) { g14(n + 1, (p)); } void g15(int, FN*); void f15(int i, int n) { g15(n + 1, (fn)); } void g16(int, FN*); void f16(int i, int n) { g16(n + 1, (&fn)); } void g17(int, FN*); void f17(int i, int n) { g17(n + 1, (*fn)); } void g18(int, int**); void f18(int* p, int n) { g18(n + 1, (&p)); } void g19(int, S); void f19(S s, int n) { g19(n + 1, (s)); } void g20(int, S); void f20(S* r, int n) { g20(n + 1, (*r)); } void g21(int, V); void f21(V v, int n) { g21(n + 1, (v)); } void g22(int, enum E); void f22(int i, int n) { g22(n + 1, (i)); } void g23(int, long); void f23(enum E e, int n) { g23(n + 1, (e)); }
+converts_arg_seventh|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); int g0(int, int, int, int, int, int, int); int f0(long l) { return g0(1, 2, 3, 4, 5, 6, l) + 1; } int g1(int, int, int, int, int, int, int); int f1(int i) { return g1(1, 2, 3, 4, 5, 6, 2.5) + 1; } int g2(int, int, int, int, int, int, _Bool); int f2(int* p) { return g2(1, 2, 3, 4, 5, 6, p) + 1; } int g3(int, int, int, int, int, int, _Bool); int f3(int i) { return g3(1, 2, 3, 4, 5, 6, fn) + 1; } int g4(int, int, int, int, int, int, double); int f4(int i) { return g4(1, 2, 3, 4, 5, 6, i) + 1; } int g5(int, int, int, int, int, int, int*); int f5(int i) { return g5(1, 2, 3, 4, 5, 6, 0) + 1; } int g6(int, int, int, int, int, int, int*); int f6(int i) { return g6(1, 2, 3, 4, 5, 6, Z) + 1; } int g7(int, int, int, int, int, int, int*); int f7(int i) { return g7(1, 2, 3, 4, 5, 6, (1 - 1)) + 1; } int g8(int, int, int, int, int, int, int*); int f8(void* q) { return g8(1, 2, 3, 4, 5, 6, q) + 1; } int g9(int, int, int, int, int, int, int*); int f9(const int* c) { return g9(1, 2, 3, 4, 5, 6, (int*)c) + 1; } int g10(int, int, int, int, int, int, const int*); int f10(int* p) { return g10(1, 2, 3, 4, 5, 6, p) + 1; } int g11(int, int, int, int, int, int, int*); int f11(int a[4]) { return g11(1, 2, 3, 4, 5, 6, a) + 1; } int g12(int, int, int, int, int, int, void*); int f12(int* p) { return g12(1, 2, 3, 4, 5, 6, p) + 1; } int g13(int, int, int, int, int, int, char*); int f13(int i) { return g13(1, 2, 3, 4, 5, 6, "s") + 1; } int g14(int, int, int, int, int, int, unsigned*); int f14(int* p) { return g14(1, 2, 3, 4, 5, 6, p) + 1; } int g15(int, int, int, int, int, int, FN*); int f15(int i) { return g15(1, 2, 3, 4, 5, 6, fn) + 1; } int g16(int, int, int, int, int, int, FN*); int f16(int i) { return g16(1, 2, 3, 4, 5, 6, &fn) + 1; } int g17(int, int, int, int, int, int, FN*); int f17(int i) { return g17(1, 2, 3, 4, 5, 6, *fn) + 1; } int g18(int, int, int, int, int, int, int**); int f18(int* p) { return g18(1, 2, 3, 4, 5, 6, &p) + 1; } int g19(int, int, int, int, int, int, S); int f19(S s) { return g19(1, 2, 3, 4, 5, 6, s) + 1; } int g20(int, int, int, int, int, int, S); int f20(S* r) { return g20(1, 2, 3, 4, 5, 6, *r) + 1; } int g21(int, int, int, int, int, int, V); int f21(V v) { return g21(1, 2, 3, 4, 5, 6, v) + 1; } int g22(int, int, int, int, int, int, enum E); int f22(int i) { return g22(1, 2, 3, 4, 5, 6, i) + 1; } int g23(int, int, int, int, int, int, long); int f23(enum E e) { return g23(1, 2, 3, 4, 5, 6, e) + 1; }
+converts_arg_variadic|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); int g0(int, ...); int f0(long l) { return g0(l, 1); } int g1(int, ...); int f1(int i) { return g1(2.5, 1); } int g2(_Bool, ...); int f2(int* p) { return g2(p, 1); } int g3(_Bool, ...); int f3(int i) { return g3(fn, 1); } int g4(double, ...); int f4(int i) { return g4(i, 1); } int g5(int*, ...); int f5(int i) { return g5(0, 1); } int g6(int*, ...); int f6(int i) { return g6(Z, 1); } int g7(int*, ...); int f7(int i) { return g7((1 - 1), 1); } int g8(int*, ...); int f8(void* q) { return g8(q, 1); } int g9(int*, ...); int f9(const int* c) { return g9((int*)c, 1); } int g10(const int*, ...); int f10(int* p) { return g10(p, 1); } int g11(int*, ...); int f11(int a[4]) { return g11(a, 1); } int g12(void*, ...); int f12(int* p) { return g12(p, 1); } int g13(char*, ...); int f13(int i) { return g13("s", 1); } int g14(unsigned*, ...); int f14(int* p) { return g14(p, 1); } int g15(FN*, ...); int f15(int i) { return g15(fn, 1); } int g16(FN*, ...); int f16(int i) { return g16(&fn, 1); } int g17(FN*, ...); int f17(int i) { return g17(*fn, 1); } int g18(int**, ...); int f18(int* p) { return g18(&p, 1); } int g19(S, ...); int f19(S s) { return g19(s, 1); } int g20(S, ...); int f20(S* r) { return g20(*r, 1); } int g21(V, ...); int f21(V v) { return g21(v, 1); } int g22(enum E, ...); int f22(int i) { return g22(i, 1); } int g23(long, ...); int f23(enum E e) { return g23(e, 1); }
+converts_arg_wide|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); int g0(double, int); int f0(long l) { return g0(1, l); } int g1(double, int); int f1(int i) { return g1(1, 2.5); } int g2(double, _Bool); int f2(int* p) { return g2(1, p); } int g3(double, _Bool); int f3(int i) { return g3(1, fn); } int g4(double, double); int f4(int i) { return g4(1, i); } int g5(double, int*); int f5(int i) { return g5(1, 0); } int g6(double, int*); int f6(int i) { return g6(1, Z); } int g7(double, int*); int f7(int i) { return g7(1, (1 - 1)); } int g8(double, int*); int f8(void* q) { return g8(1, q); } int g9(double, int*); int f9(const int* c) { return g9(1, (int*)c); } int g10(double, const int*); int f10(int* p) { return g10(1, p); } int g11(double, int*); int f11(int a[4]) { return g11(1, a); } int g12(double, void*); int f12(int* p) { return g12(1, p); } int g13(double, char*); int f13(int i) { return g13(1, "s"); } int g14(double, unsigned*); int f14(int* p) { return g14(1, p); } int g15(double, FN*); int f15(int i) { return g15(1, fn); } int g16(double, FN*); int f16(int i) { return g16(1, &fn); } int g17(double, FN*); int f17(int i) { return g17(1, *fn); } int g18(double, int**); int f18(int* p) { return g18(1, &p); } int g19(double, S); int f19(S s) { return g19(1, s); } int g20(double, S); int f20(S* r) { return g20(1, *r); } int g21(double, V); int f21(V v) { return g21(1, v); } int g22(double, enum E); int f22(int i) { return g22(1, i); } int g23(double, long); int f23(enum E e) { return g23(1, e); }
+converts_arg_through|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); void f0(long l, void (*g)(int)) { g(l); } void f1(int i, void (*g)(int)) { g(2.5); } void f2(int* p, void (*g)(_Bool)) { g(p); } void f3(int i, void (*g)(_Bool)) { g(fn); } void f4(int i, void (*g)(double)) { g(i); } void f5(int i, void (*g)(int*)) { g(0); } void f6(int i, void (*g)(int*)) { g(Z); } void f7(int i, void (*g)(int*)) { g((1 - 1)); } void f8(void* q, void (*g)(int*)) { g(q); } void f9(const int* c, void (*g)(int*)) { g((int*)c); } void f10(int* p, void (*g)(const int*)) { g(p); } void f11(int a[4], void (*g)(int*)) { g(a); } void f12(int* p, void (*g)(void*)) { g(p); } void f13(int i, void (*g)(char*)) { g("s"); } void f14(int* p, void (*g)(unsigned*)) { g(p); } void f15(int i, void (*g)(FN*)) { g(fn); } void f16(int i, void (*g)(FN*)) { g(&fn); } void f17(int i, void (*g)(FN*)) { g(*fn); } void f18(int* p, void (*g)(int**)) { g(&p); } void f19(S s, void (*g)(S)) { g(s); } void f20(S* r, void (*g)(S)) { g(*r); } void f21(V v, void (*g)(V)) { g(v); } void f22(int i, void (*g)(enum E)) { g(i); } void f23(enum E e, void (*g)(long)) { g(e); }
+converts_arg_sizeof|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); int g0(int); void f0(long l) { (void)sizeof(g0(l)); } int g1(int); void f1(int i) { (void)sizeof(g1(2.5)); } int g2(_Bool); void f2(int* p) { (void)sizeof(g2(p)); } int g3(_Bool); void f3(int i) { (void)sizeof(g3(fn)); } int g4(double); void f4(int i) { (void)sizeof(g4(i)); } int g5(int*); void f5(int i) { (void)sizeof(g5(0)); } int g6(int*); void f6(int i) { (void)sizeof(g6(Z)); } int g7(int*); void f7(int i) { (void)sizeof(g7((1 - 1))); } int g8(int*); void f8(void* q) { (void)sizeof(g8(q)); } int g9(int*); void f9(const int* c) { (void)sizeof(g9((int*)c)); } int g10(const int*); void f10(int* p) { (void)sizeof(g10(p)); } int g11(int*); void f11(int a[4]) { (void)sizeof(g11(a)); } int g12(void*); void f12(int* p) { (void)sizeof(g12(p)); } int g13(char*); void f13(int i) { (void)sizeof(g13("s")); } int g14(unsigned*); void f14(int* p) { (void)sizeof(g14(p)); } int g15(FN*); void f15(int i) { (void)sizeof(g15(fn)); } int g16(FN*); void f16(int i) { (void)sizeof(g16(&fn)); } int g17(FN*); void f17(int i) { (void)sizeof(g17(*fn)); } int g18(int**); void f18(int* p) { (void)sizeof(g18(&p)); } int g19(S); void f19(S s) { (void)sizeof(g19(s)); } int g20(S); void f20(S* r) { (void)sizeof(g20(*r)); } int g21(V); void f21(V v) { (void)sizeof(g21(v)); } int g22(enum E); void f22(int i) { (void)sizeof(g22(i)); } int g23(long); void f23(enum E e) { (void)sizeof(g23(e)); }
+converts_arg_inline|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); static inline int g0(int y) { return 1; } int f0(long l) { return g0(l); } static inline int g1(int y) { return 1; } int f1(int i) { return g1(2.5); } static inline int g2(_Bool y) { return 1; } int f2(int* p) { return g2(p); } static inline int g3(_Bool y) { return 1; } int f3(int i) { return g3(fn); } static inline int g4(double y) { return 1; } int f4(int i) { return g4(i); } static inline int g5(int* y) { return 1; } int f5(int i) { return g5(0); } static inline int g6(int* y) { return 1; } int f6(int i) { return g6(Z); } static inline int g7(int* y) { return 1; } int f7(int i) { return g7((1 - 1)); } static inline int g8(int* y) { return 1; } int f8(void* q) { return g8(q); } static inline int g9(int* y) { return 1; } int f9(const int* c) { return g9((int*)c); } static inline int g10(const int* y) { return 1; } int f10(int* p) { return g10(p); } static inline int g11(int* y) { return 1; } int f11(int a[4]) { return g11(a); } static inline int g12(void* y) { return 1; } int f12(int* p) { return g12(p); } static inline int g13(char* y) { return 1; } int f13(int i) { return g13("s"); } static inline int g14(unsigned* y) { return 1; } int f14(int* p) { return g14(p); } static inline int g15(FN* y) { return 1; } int f15(int i) { return g15(fn); } static inline int g16(FN* y) { return 1; } int f16(int i) { return g16(&fn); } static inline int g17(FN* y) { return 1; } int f17(int i) { return g17(*fn); } static inline int g18(int** y) { return 1; } int f18(int* p) { return g18(&p); } static inline int g19(S y) { return 1; } int f19(S s) { return g19(s); } static inline int g20(S y) { return 1; } int f20(S* r) { return g20(*r); } static inline int g21(V y) { return 1; } int f21(V v) { return g21(v); } static inline int g22(enum E y) { return 1; } int f22(int i) { return g22(i); } static inline int g23(long y) { return 1; } int f23(enum E e) { return g23(e); }
+converts_arg_always_inline|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); static inline __attribute__((always_inline)) int g0(int y) { return 1; } int f0(long l) { return g0(l); } static inline __attribute__((always_inline)) int g1(int y) { return 1; } int f1(int i) { return g1(2.5); } static inline __attribute__((always_inline)) int g2(_Bool y) { return 1; } int f2(int* p) { return g2(p); } static inline __attribute__((always_inline)) int g3(_Bool y) { return 1; } int f3(int i) { return g3(fn); } static inline __attribute__((always_inline)) int g4(double y) { return 1; } int f4(int i) { return g4(i); } static inline __attribute__((always_inline)) int g5(int* y) { return 1; } int f5(int i) { return g5(0); } static inline __attribute__((always_inline)) int g6(int* y) { return 1; } int f6(int i) { return g6(Z); } static inline __attribute__((always_inline)) int g7(int* y) { return 1; } int f7(int i) { return g7((1 - 1)); } static inline __attribute__((always_inline)) int g8(int* y) { return 1; } int f8(void* q) { return g8(q); } static inline __attribute__((always_inline)) int g9(int* y) { return 1; } int f9(const int* c) { return g9((int*)c); } static inline __attribute__((always_inline)) int g10(const int* y) { return 1; } int f10(int* p) { return g10(p); } static inline __attribute__((always_inline)) int g11(int* y) { return 1; } int f11(int a[4]) { return g11(a); } static inline __attribute__((always_inline)) int g12(void* y) { return 1; } int f12(int* p) { return g12(p); } static inline __attribute__((always_inline)) int g13(char* y) { return 1; } int f13(int i) { return g13("s"); } static inline __attribute__((always_inline)) int g14(unsigned* y) { return 1; } int f14(int* p) { return g14(p); } static inline __attribute__((always_inline)) int g15(FN* y) { return 1; } int f15(int i) { return g15(fn); } static inline __attribute__((always_inline)) int g16(FN* y) { return 1; } int f16(int i) { return g16(&fn); } static inline __attribute__((always_inline)) int g17(FN* y) { return 1; } int f17(int i) { return g17(*fn); } static inline __attribute__((always_inline)) int g18(int** y) { return 1; } int f18(int* p) { return g18(&p); } static inline __attribute__((always_inline)) int g19(S y) { return 1; } int f19(S s) { return g19(s); } static inline __attribute__((always_inline)) int g20(S y) { return 1; } int f20(S* r) { return g20(*r); } static inline __attribute__((always_inline)) int g21(V y) { return 1; } int f21(V v) { return g21(v); } static inline __attribute__((always_inline)) int g22(enum E y) { return 1; } int f22(int i) { return g22(i); } static inline __attribute__((always_inline)) int g23(long y) { return 1; } int f23(enum E e) { return g23(e); }
+converts_return|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); int f0(long l) { return l; } int f1(int i) { return 2.5; } _Bool f2(int* p) { return p; } _Bool f3(int i) { return fn; } double f4(int i) { return i; } int* f5(int i) { return 0; } int* f6(int i) { return Z; } int* f7(int i) { return (1 - 1); } int* f8(void* q) { return q; } int* f9(const int* c) { return (int*)c; } const int* f10(int* p) { return p; } int* f11(int a[4]) { return a; } void* f12(int* p) { return p; } char* f13(int i) { return "s"; } unsigned* f14(int* p) { return p; } FN* f15(int i) { return fn; } FN* f16(int i) { return &fn; } FN* f17(int i) { return *fn; } int** f18(int* p) { return &p; } S f19(S s) { return s; } S f20(S* r) { return *r; } V f21(V v) { return v; } enum E f22(int i) { return i; } long f23(enum E e) { return e; }
+converts_return_inline|ok||typedef void FN(int); typedef struct { int n; } S; enum E { Z }; typedef int V __attribute__((vector_size(16))); void fn(int); static inline __attribute__((always_inline)) int g0(long l) { return l; } void f0(long l) { (void)g0(l); } static inline __attribute__((always_inline)) int g1(int i) { return 2.5; } void f1(int i) { (void)g1(2.5); } static inline __attribute__((always_inline)) _Bool g2(int* p) { return p; } void f2(int* p) { (void)g2(p); } static inline __attribute__((always_inline)) double g4(int i) { return i; } void f4(int i) { (void)g4(i); } static inline __attribute__((always_inline)) int* g5(int i) { return 0; } void f5(int i) { (void)g5(0); } static inline __attribute__((always_inline)) int* g6(int i) { return Z; } void f6(int i) { (void)g6(Z); } static inline __attribute__((always_inline)) int* g7(int i) { return (1 - 1); } void f7(int i) { (void)g7((1 - 1)); } static inline __attribute__((always_inline)) int* g8(void* q) { return q; } void f8(void* q) { (void)g8(q); } static inline __attribute__((always_inline)) const int* g10(int* p) { return p; } void f10(int* p) { (void)g10(p); } static inline __attribute__((always_inline)) int* g11(int a[4]) { return a; } void f11(int a[4]) { (void)g11(a); } static inline __attribute__((always_inline)) void* g12(int* p) { return p; } void f12(int* p) { (void)g12(p); } static inline __attribute__((always_inline)) unsigned* g14(int* p) { return p; } void f14(int* p) { (void)g14(p); } static inline __attribute__((always_inline)) S g19(S s) { return s; } void f19(S s) { (void)g19(s); } static inline __attribute__((always_inline)) V g21(V v) { return v; } void f21(V v) { (void)g21(v); } static inline __attribute__((always_inline)) enum E g22(int i) { return i; } void f22(int i) { (void)g22(i); } static inline __attribute__((always_inline)) long g23(enum E e) { return e; } void f23(enum E e) { (void)g23(e); }
+# What a call takes and where no parameter converts an argument (#6492).
+call_of_typedef_function_without_argument|too few arguments to function call||typedef int F(int); F g; int f(void) { return g(); }
+void_for_variadic_argument|a void expression cannot be used as a value||void v(void); int g(int, ...); int f(void) { return g(1, v()); }
+void_for_variadic_argument_through|a void expression cannot be used as a value||void v(void); int f(int (*h)(int, ...)) { return h(1, v()); }
+void_without_prototype|a void expression cannot be used as a value||void v(void); int g(); int f(void) { return g(v()); }
+void_for_seventh_argument|a void expression cannot be used as a value||void v(void); int g(int, ...); int f(void) { return g(1, 2, 3, 4, 5, 6, v()); }
+calls_without_parameters_for_all|ok||int g(int, ...); int h(); typedef int F(int); F k; struct S { int n; }; int f(int (*p)(), struct S s) { return g(1, 2, 3, 4, 5, 6, 7.0f, s, "x") + h() + h(1.0f, "a", s) + p() + p(1, 2) + k(1) + (k)(2) + (&k)(3) + (**k)(4); }
+call_in_sizeof_without_argument|too few arguments to function call||int g(int); int f(void) { return sizeof(g()); }
+call_in_sizeof_of_an_int|called object is not a function or function pointer||int f(int g) { return sizeof(g(1)); }
+calls_in_sizeof|ok||int g(int, double*); int h(); int k(int, ...); int f(int (*p)(int), double* d) { return sizeof(g(p(1), d)) + sizeof(h(1, 2)) + sizeof(k(1, 2, 3)) + sizeof(p(p(p(2)))) + sizeof(g(1, 0)) + sizeof(g(1, (void*)0)); }
+# Null pointer constants that are no literal 0, and two records of one vector type.
+null_pointer_constants|ok||enum { Z }; void g(int*); int* f(int* p, int i) { p = (int)0.0; p = (int)0.5f; p = (long)0; p = '\0'; p = 1 - 1; p = Z; p = !1; p = i ? p : 0; g((int)0.0); g(Z); (void)sizeof(p = Z); (void)sizeof(p = 1 - 1); return (char)0; }
+one_is_no_null_pointer|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int* p) { p = (int)1.0; }
+bool_of_a_half_is_no_null_pointer|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int* p) { p = (_Bool)0.5; }
+vector_with_two_alignments|ok||typedef long long M __attribute__((vector_size(16))); typedef long long U __attribute__((vector_size(16), aligned(1))); M g(const U*); M f(M* p, U* u) { const U* q = p; p = u; return *q + g(p) + _Generic(p, U*: *p, default: q); }
+vectors_of_other_lanes|a pointer converts to one of an incompatible type only with a cast||typedef long long M __attribute__((vector_size(16))); typedef int U __attribute__((vector_size(16))); void f(M* p, U* u) { p = u; }
+transparent_union_argument|ok||typedef union { int* i; const char* c; } U __attribute__((transparent_union)); void g(U); void f(int* i, U u) { g(i); g("s"); g(u); g(0); }
+# `goto *` takes a pointer.
+goto_of_an_int|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int f(int x) { goto *x; a: return (long)&&a; }
+goto_of_a_double|a floating value and a pointer cannot be converted to each other||int f(double x) { goto *x; a: return (long)&&a; }
+goto_of_a_struct|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int f(struct S x) { goto *x; a: return (long)&&a; }
+goto_of_nothing|a void expression cannot be used as a value||void v(void); int f(void) { goto *v(); a: return (long)&&a; }
+goto_of_pointers|ok||int f(int i, char* p) { static void* t[] = { &&a, &&b }; if (i > 2) goto *p; goto *t[i]; a: return 1; b: return 2; }
+# The labels of one switch (#6500), nested and in a loop.
+switch_labels|ok||int f(int x, unsigned long y, char c, _Bool b) { switch (x) { default: switch (y) { default: return 1; case 3: break; } case 2: if (x) { case 5: x++; } } while (x) { switch (c) { case 1: continue; default: break; } switch (b) case 1: x--; } return x; }
+# An _Atomic struct's value is one of the struct, wherever it goes.
+atomic_record_conversions|ok||struct S { char c; int i; }; _Atomic(struct S) a; void g(struct S); struct S f(void (*h)(struct S)) { struct S s = a; s = a; a = s; g(a); h(a); (void)sizeof(s = a); return a; }
+# The body of an inline function that is read late sees calls as they were where it stands (#6492): a prototype behind it says nothing about them.
+held_back_call_before_prototype|ok||int h(); static inline int a(void) { return h(1, 2); } static inline int b(int *p) { return h(p) + (int)sizeof(h()); } int h(int); int f(void) { return a() + b(0); }
+held_back_call_behind_prototype|too many arguments to function call||int h(); static inline int a(void) { return h(1, 2); } int h(int); static inline int b(void) { return h(1, 2); } int f(void) { return a() + b(); }
+# Pointers to vectors convert as those to their lanes do (#6497): clang only warns about another sign.
+pointers_to_vectors_of_another_sign|ok||typedef int V __attribute__((vector_size(16))); typedef unsigned U __attribute__((vector_size(16))); typedef V W __attribute__((aligned(4))); V *f(U *p) { return p; } U *g(W *p) { return p; }
+pointers_to_vectors_of_other_lanes|a pointer converts to one of an incompatible type only with a cast||typedef int V __attribute__((vector_size(16))); typedef short S __attribute__((vector_size(16))); V *f(S *p) { return p; }
+pointers_to_vectors_of_another_size|a pointer converts to one of an incompatible type only with a cast||typedef int V __attribute__((vector_size(16))); typedef int S __attribute__((vector_size(32))); V *f(S *p) { return p; }
+pointers_to_vectors_of_float_lanes|a pointer converts to one of an incompatible type only with a cast||typedef int V __attribute__((vector_size(16))); typedef float S __attribute__((vector_size(16))); V *f(S *p) { return p; }
+pointer_to_a_vector_from_one_to_its_lanes|a pointer converts to one of an incompatible type only with a cast||typedef int V __attribute__((vector_size(16))); V *f(int *p) { return p; }
+# An argument that is neither a pointer nor a number, for a `void*` (#6492).
+struct_argument_for_void_pointer|*||struct S { int a; }; int g(void *p); int f(struct S s) { return g(s); }
+void_argument_for_void_pointer|*||void h(void); int g(void *p); int f(void) { return g(h()); }
+array_argument_for_void_pointer|ok||int g(void *p, const void *q); int f(void) { int a[2] = { 0 }; static char b[3][4]; return g(a, b) + g(b[1], "x"); }
+# What the initializers of static objects convert (#6497).
+static_initializer_1|a pointer converts to a number only with a cast||int x; int a = &x;
+static_initializer_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int x; int* a = 5;
+static_initializer_3|a floating value and a pointer cannot be converted to each other||int* a = 1.5;
+static_initializer_4|a floating value and a pointer cannot be converted to each other||double a = (void*)0;
+static_initializer_5|initializer element is not a compile-time constant: it reads an object 's'||struct S { int n; } s; int a = s;
+static_initializer_6|a value's type is incompatible with the structure or vector type of the object that it is for||struct S { int n; }; struct S s = 3;
+static_initializer_7|initializer element is not a compile-time constant: it reads an object 't'||struct S { int n; }; struct T { int n; } t; struct S s = t;
+static_initializer_8|a pointer converts to one of an incompatible type only with a cast||long x; int* a = &x;
+static_initializer_9|a pointer converts to one of an incompatible type only with a cast||int x; long* a = &x;
+static_initializer_10|a pointer converts to one of an incompatible type only with a cast||int f(void); int* a = f;
+static_initializer_11|a pointer converts to one of an incompatible type only with a cast||int f(void); int (*a)(int) = f;
+static_initializer_12|a pointer converts to one of an incompatible type only with a cast||int f(int); int (*a)(void) = f;
+static_initializer_13|a pointer converts to one of an incompatible type only with a cast||int f(int); double (*a)(int) = f;
+static_initializer_14|a pointer converts to one of an incompatible type only with a cast||char* a = L"abc";
+static_initializer_15|a pointer converts to one of an incompatible type only with a cast||int* a = "abc";
+static_initializer_16|a pointer converts to a number only with a cast||int a = "abc";
+static_initializer_17|a floating value and a pointer cannot be converted to each other||double a = "abc";
+static_initializer_18|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int x; struct S { int* p; } s = { 5 };
+static_initializer_19|a pointer converts to a number only with a cast||int x; struct S { int p; } s = { &x };
+static_initializer_20|a pointer converts to a number only with a cast||int x; int a[2] = { &x };
+static_initializer_21|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* a[2] = { 1, 2 };
+static_initializer_22|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int x; int* a[2] = { &x, 7 };
+static_initializer_23|a pointer converts to one of an incompatible type only with a cast||long x; int* a[2] = { &x };
+static_initializer_24|a pointer converts to a number only with a cast||int x; void f(void) { static int a = &x; (void)a; }
+static_initializer_25|a pointer converts to one of an incompatible type only with a cast||int x; void f(void) { static long* a = &x; (void)a; }
+static_initializer_26|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(void) { static int* a = 5; (void)a; }
+static_initializer_27|a pointer converts to one of an incompatible type only with a cast||int x; int* p = (int*[]){ &x };
+static_initializer_28|a pointer converts to one of an incompatible type only with a cast||long x; int** p = (int*[]){ &x };
+static_initializer_right_1|ok||int x; struct S { int* p; } s = { (void*)&x };
+static_initializer_right_2|ok||int* a = 0;
+static_initializer_right_3|ok||int* a = (void*)0;
+static_initializer_right_4|ok||int* a = 0L;
+static_initializer_right_5|ok||int* a = 1 - 1;
+static_initializer_right_6|ok||enum { Z }; int* a = Z;
+static_initializer_right_7|ok||int x; void* a = &x;
+static_initializer_right_8|ok||void* v; int** a = (void*)&v;
+static_initializer_right_9|ok||int f(void); int (*a)(void) = f;
+static_initializer_right_10|ok||int f(void); int (*a)(void) = &f;
+static_initializer_right_11|ok||int f(); int (*a)(int) = f;
+static_initializer_right_12|ok||int f(int); int (*a)() = f;
+static_initializer_right_13|ok||char* a = "abc";
+static_initializer_right_14|ok||const char* a = "abc";
+static_initializer_right_15|ok||unsigned char* a = "abc";
+static_initializer_right_16|ok||char a[4] = "abc";
+static_initializer_right_17|ok||int x; const int* a = &x;
+static_initializer_right_18|ok||const int x; int* a = &x;
+static_initializer_right_19|ok||int x; unsigned* a = &x;
+static_initializer_right_20|ok||_Bool a = (void*)0;
+static_initializer_right_21|ok||int x; _Bool a = &x;
+static_initializer_right_22|ok||int x; long a = (long)&x;
+static_initializer_right_23|ok||int x; char* a = (char*)&x + 1;
+static_initializer_right_24|ok||int x[3]; int* a = x + 1;
+static_initializer_right_25|ok||int x[3]; int (*a)[3] = &x;
+static_initializer_29|a pointer converts to one of an incompatible type only with a cast||int x[3]; int (*a)[4] = &x;
+static_initializer_30|a pointer converts to one of an incompatible type only with a cast||int x[3]; int* a = &x;
+static_initializer_right_26|ok||int x[2][3]; int (*a)[3] = x;
+static_initializer_31|a pointer converts to one of an incompatible type only with a cast||int x[2][3]; int* a = x;
+static_initializer_right_27|ok||int x[2][3]; int* a = x[1];
+static_initializer_right_28|ok||struct S { int a[2]; } s; int* p = s.a;
+static_initializer_32|a pointer converts to one of an incompatible type only with a cast||struct S { int a[2]; } s; long* p = s.a;
+static_initializer_33|a pointer converts to one of an incompatible type only with a cast||struct S { int a[2]; } s; int* p = &s;
+static_initializer_right_29|ok||int x; int* a = &x + 1;
+static_initializer_right_30|ok||int a = 1.5;
+static_initializer_right_31|ok||double a = 1;
+static_initializer_right_32|ok||float a = 1e300;
+static_initializer_right_33|ok||_Atomic(int*) p = 0; int x; _Atomic(int*) q = &x;
+static_initializer_34|a pointer converts to one of an incompatible type only with a cast||_Atomic(long*) q = (int*)0;
+static_initializer_right_34|ok||int g; int* const restrict a = &g;
+static_initializer_right_35|ok||extern int e; int* a = &e;
+static_initializer_35|a floating value and a pointer cannot be converted to each other||double _Complex c = 1; double _Complex d = (void*)0;
+static_initializer_36|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||_Thread_local int* a = 5;
+static_initializer_37|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||union U { int* p; int n; } u = { 5 };
+static_initializer_right_36|ok||union U { int* p; int n; } u = { .n = 5 };
+static_initializer_38|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* a[] = { [0 ... 2] = 5 };
+static_initializer_39|a pointer converts to one of an incompatible type only with a cast||struct S { int* p; } s[2] = { { "abc" }, { "d" } };
+static_initializer_right_37|ok||struct S { char* p; int n; } s[2] = { { "abc", 1 }, { "d", 2 } };
+static_initializer_right_38|ok||struct S { const char* p; int n; } s[2] = { { "abc", 1 }, { "d", 2 } };
+static_initializer_right_39|ok||struct S { unsigned char* p; int n; } s[2] = { { "abc", 1 }, { "d", 2 } };
+static_initializer_right_40|ok||struct S { void* p; int n; } s[2] = { { "abc", 1 }, { "d", 2 } };
+static_initializer_40|a pointer converts to one of an incompatible type only with a cast||struct S { long* p; int n; } s[3] = { { "abc", 1 }, { "d", 2 }, { "e", 3 } };
+static_initializer_right_41|ok||int* a = (int*)5;
+static_initializer_right_42|ok||int* a[2] = { (int*)5, (int*)(7 + 1) };
+static_initializer_41|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* a = sizeof(int);
+static_initializer_right_43|ok||int* a = sizeof(int) - 4;
+static_initializer_42|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||long* a = 'a';
+static_initializer_43|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void* a = 5;
+static_initializer_right_44|ok||int f(int); void* a = f;
+static_initializer_right_45|ok||int f(int); void* a = &f;
+static_initializer_right_46|ok||int f(int); long a = (long)f;
+static_initializer_right_47|ok||int f(int); long a = (long)&f;
+static_initializer_right_48|ok||int f(int); long* a = (long*)f;
+static_initializer_right_49|ok||int f(int); int (*a[2])(int) = { f, &f };
+static_initializer_44|a pointer converts to one of an incompatible type only with a cast||int f(int); int (*a[2])(long) = { f, &f };
+static_initializer_right_50|ok||int f(int); struct S { int (*g)(int); void* p; } s[2] = { { f, f }, { &f, 0 } };
+static_initializer_45|a pointer converts to one of an incompatible type only with a cast||int f(int); struct S { int (*g)(long); } s[2] = { { f }, { &f } };
+static_initializer_right_51|ok||int f(int); typedef int F(int); F* a = f; F* b = &f;
+static_initializer_right_52|ok||int f(int); int (*a)(int) = 1 ? f : 0;
+static_initializer_right_53|ok||int f(int); int (*a)(int) = *f;
+static_initializer_right_54|ok||void f(void) __attribute__((noreturn)); void (*a)(void) = f;
+static_initializer_right_55|ok||int f(const int); int (*a)(int) = f;
+static_initializer_right_56|ok||int f(int[3]); int (*a)(int*) = f;
+static_initializer_right_57|ok||int f(); int (*a)() = f; int (*b)(int, int) = f;
+static_initializer_right_58|ok||void f(void) { static void (*a)(void) = f; (void)a; }
+static_initializer_right_59|ok||int x; int y = &x == 0;
+static_initializer_right_60|ok||int x; int y = &x != 0;
+static_initializer_right_61|ok||int x; int y = !&x;
+static_initializer_46|unexpected 'wchar_t'||wchar_t;
+static_initializer_right_62|ok||typedef __WCHAR_TYPE__ W; W* a = L"abc"; const W* b = L"de";
+static_initializer_right_63|ok||typedef __CHAR16_TYPE__ C; C* a = u"abc"; typedef __CHAR32_TYPE__ D; D* b = U"abc";
+static_initializer_right_64|ok||char* a = u8"abc";
+static_initializer_right_65|ok||char* a = (char*)L"abc";
+static_initializer_right_66|ok||char* a = ("abc");
+static_initializer_47|a pointer converts to one of an incompatible type only with a cast||int* a = ("abc");
+static_initializer_right_67|ok||char (*a)[4] = &"abc";
+static_initializer_48|a pointer converts to one of an incompatible type only with a cast||char (*a)[5] = &"abc";
+static_initializer_right_68|ok||int x[2]; struct S { int* p; } s = { x };
+static_initializer_right_69|ok||int x[2]; struct S { int* p; } s = { &x[1] };
+static_initializer_49|a pointer converts to one of an incompatible type only with a cast||int x[2]; struct S { int** p; } s = { &x[1] };
+static_initializer_right_70|ok||struct A { int n; } a; struct S { struct A* p; } s = { &a };
+static_initializer_50|a pointer converts to one of an incompatible type only with a cast||struct A { int n; } a; struct B { int n; }; struct S { struct B* p; } s = { &a };
+static_initializer_right_71|ok||struct S { struct S* next; } s = { &s };
+static_initializer_right_72|ok||struct S { struct S* next; } s[2] = { { &s[1] }, { s } };
+static_initializer_right_73|ok||extern struct Q q; struct Q* a = &q;
+static_initializer_51|a pointer converts to one of an incompatible type only with a cast||extern struct Q q; struct R* a = &q;
+static_initializer_right_74|ok||typedef unsigned long U8; typedef struct { char* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", 1 } } };
+static_initializer_right_75|ok||typedef unsigned long U8; typedef struct { unsigned char* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", sizeof("d") - 1 } } };
+static_initializer_52|a pointer converts to one of an incompatible type only with a cast||typedef unsigned long U8; typedef struct { int* s; U8 n; } Str; struct S { int k; Str a; } t[2] = { { 1, { "abc", 3 } }, { 2, { "d", 1 } } };
+
+# The shortcut for `{ 0 }` in a function, and a function in a range (#6497).
+zero_list_double_zero|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { int* x = { 0.0 }; use(&x); }
+zero_list_double_zero_array|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { int* x[2] = { 0.0 }; use(x); }
+zero_list_double_zero_union|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { union { int* m; int z[4]; } x = { 0.0 }; use(&x); }
+zero_list_double_zero_literal|a floating value and a pointer cannot be converted to each other||void use(const void*); int f0(void); void f(void) { use((int*[2]){ 0.0 }); }
+zero_list_null_for_int|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { int x = { (void*)0 }; use(&x); }
+zero_list_null_for_int_array|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { int x[4] = { (void*)0 }; use(x); }
+zero_list_function_range|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { int x[8] = { [1 ... 5] = f0 }; use(x); }
+zero_list_function_range_static|a pointer converts to a number only with a cast||void use(const void*); int f0(void); void f(void) { static int x[8] = { [1 ... 5] = f0 }; use(x); }
+zero_list_right_1|ok||void use(const void*); int f0(void); void f(void) { int* x[2] = { 0 }; double d[2] = { 0.0 }; _Bool b = { (void*)0 }; void* v[3] = { (void*)0 }; int i[4] = { 0.0 }; use(x); use(d); use(&b); use(v); use(i); }
+zero_list_right_2|ok||void use(const void*); int f0(void); void f(void) { int (*x[8])(void) = { [1 ... 5] = f0 }; use(x); }
+
+# A function in the initializer of a static object, however it is written.
+static_function_group|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int* x = (f0);
+static_function_address_group|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int* x = (&f0);
+static_function_star|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int* x = *f0;
+static_function_stars|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int (*x)(int) = **f0;
+static_function_address_star|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int (*x)(int) = &*f0;
+static_function_list|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); int (*x[2])(int) = { f1, (f0) };
+static_function_member|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); struct { int n; int* p; } x = { 1, (f0) };
+static_function_block|a pointer converts to one of an incompatible type only with a cast||int f0(void); int f1(int); void f(void) { static int (*x)(int) = (&f0); (void)x; }
+static_function_right_1|ok||int f0(void); int f1(int); int (*x[6])(void) = { f0, &f0, (f0), *f0, &*f0, (&f0) };
+static_function_right_2|ok||int f0(void); int f1(int); int (*x)(int) = (int (*)(int))f0; int* y = (int*)(void*)(f0); void* z = (void*)f0;
+static_function_right_3|ok||int f0(void); int f1(int); _Bool x = (f0); int (*y)(int) = 1 ? f1 : 0; void* v = (f0);
+
+# The type that a function has where a body stands that is read later (#6492).
+late_prototype_right_1|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_2|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int a) { return a; } int k(void) { return f(); }
+late_prototype_right_3|ok||int h(); static inline int f(void) { return h(1, 2); } int (h)(int); int k(void) { return f(); }
+late_prototype_right_4|ok||int h(); static inline int f(void) { return h(1, 2); } extern int h(int), z; int k(void) { return f(); }
+late_prototype_right_5|ok||int h(); static inline int f(void) { return h(1, 2); } typedef int F(int); F h; int k(void) { return f(); }
+late_prototype_right_6|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_7|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int a) { return a; } int k(void) { return f(); }
+late_prototype_right_8|ok||int h(); static int f(void) { return h(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_9|ok||int h(); static inline int f(int* p) { return h(p); } int h(double); int k(void) { return f(0); }
+late_prototype_1|too many arguments to function call||int g(int); int h(); static inline int f(void) { return g(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_2|too few arguments to function call||int g(int); int h(); static inline int f(void) { return g(); } int h(int); int k(void) { return f(); }
+late_prototype_5|too many arguments to function call||int g(int); int h(); static inline __attribute__((always_inline)) int f(void) { return g(1, 2); } int h(int); int k(void) { return f(); }
+late_prototype_6|too many arguments to function call||int h(); static inline int f(void) { return h(1, 2); } int h(int); static inline int f2(void) { return h(1, 2); } int k(void) { return f() + f2(); }
+late_prototype_right_10|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); static inline int f2(void) { return h(1); } int k(void) { return f() + f2(); }
+late_prototype_7|too many arguments to function call||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f() + h(1, 2); }
+late_prototype_right_11|ok||int h(); static inline int f(void) { return h(1, 2); } int h(int); int k(void) { return f() + h(1); }
+late_prototype_8|too many arguments to function call||int h(int); static inline int f(void) { return h(1, 2); } int h(); int k(void) { return f(); }
+late_prototype_right_12|ok||int h(int); static inline int f(void) { return h(1); } int h(); int k(void) { return f(); }
+late_prototype_right_13|ok||int h(), h2(); static inline int f(void) { return h(1, 2) + h2(3, 4); } int h(int); static inline int f3(void) { return h(1) + h2(5, 6); } int h2(int); static inline int f4(void) { return h(1) + h2(1); } int k(void) { return f() + f3() + f4(); }
+late_prototype_9|too many arguments to function call||int h(), h2(); static inline int f(void) { return h(1, 2) + h2(3, 4); } int h(int); static inline int f3(void) { return h(1) + h2(5, 6); } int h2(int); static inline int f4(void) { return h(1) + h2(1, 2); } int k(void) { return f() + f3() + f4(); }
+late_prototype_10|too many arguments to function call||int h(), h2(); static inline int f(void) { return h(1, 2) + h2(3, 4); } int h(int); static inline int f3(void) { return h(1, 2) + h2(5, 6); } int h2(int); int k(void) { return f() + f3(); }
+late_prototype_right_14|ok||int h(); static inline int f(void) { return _Generic(&h, int (*)(double): 1, default: 2); } int h(int); int k(void) { return f(); }
+late_prototype_right_15|ok||static int h(); static inline int f(void) { return h(1, 2); } static int h(int a, int b) { return a + b; } int k(void) { return f(); }
+late_prototype_right_16|ok||static int h(); static inline int f(void) { return h(1, 2); } static int h(int a) { return a; } int k(void) { return f(); }
+late_prototype_right_17|ok||static inline int h(); static inline int f(void) { return h(1, 2); } static inline int h(int a, int b) { return a + b; } int k(void) { return f(); }
+late_prototype_right_18|ok||static int h(); static int f(void) { return h(1, 2); } static int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_19|ok||static int h(); static int f(void) { return h(1, 2); } static int h(int a) { return 9; } int k(void) { return f(); }
+late_prototype_right_20|ok||int h(); static int f(void) { return h(1, 2); } int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_21|ok||int h(); static inline int f(void) { return h(1, 2); } int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_22|ok||int h(); static inline int f(void) { return h(1, 2); } int h(void); int k(void) { return f(); }
+late_prototype_right_23|ok||int h(); static inline int f(void) { return h(1, 2); } static inline int g(void) { return h(1, 2); } int h(void); int k(void) { return f() + g(); }
+late_prototype_right_24|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(void) { return 9; } int k(void) { return f(); }
+late_prototype_right_25|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int a) { return 9; } int k(void) { return f(); }
+late_prototype_right_26|ok||static int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int h(int a) { return 9; } int k(void) { return f(); }
+late_prototype_right_27|ok||static int h(); int k(void) { return h(1, 2); } static int h(int a) { return 9; }
+late_prototype_right_28|ok||static int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int k(void) { return f(); } static int h(int a) { return 9; }
+late_prototype_right_29|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int k(void) { return f(); } int h(int a) { return 9; }
+late_prototype_right_30|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int k(void) { return f(); } int h(int a);
+late_prototype_right_31|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline int g(void) { return f(); } int h(int a); int k(void) { return g(); }
+late_prototype_right_32|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int g(void) { return f(); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_33|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return f(); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_34|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return h(3, 4) + f(); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_35|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return f() + h(3, 4); } int h(int a) { return 1; } int k(void) { return g(); }
+late_prototype_right_36|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return f(); } static int m(void) { return g(); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_37|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int m(void) { return f() + h(1, 2); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_38|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static int m(void) { return f() + f(); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_39|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } int h(int a) { return 1; } int k(void) { return f() + f(); }
+late_prototype_right_40|ok||int h(); static inline __attribute__((always_inline)) int f(void) { return h(1, 2); } static inline __attribute__((always_inline)) int g(void) { return h(3, 4) + f(); } static int m(void) { return g() + f(); } int h(int a) { return 1; } int k(void) { return m(); }
+late_prototype_right_41|ok||int h(); static inline __attribute__((always_inline)) int c0(void) { return h(1, 2); } static inline __attribute__((always_inline)) int c1(void) { return h(1, 2, 3) + c0(); } static int c3(void) { return h(1) + c0() + c1(); } int h(int a, int b) { return 1; } int k(void) { return c0() + c1() + c3(); }
+
+# Where a diagnostic pragma counts (#6497). gates_driver.c has more, with lines of their own.
+pragma_scope_right_1|ok||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* f(long i) { return i; } _Pragma("GCC diagnostic pop") int* g(long i) { return 0; }
+pragma_scope_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* f(long i) { return i; } _Pragma("GCC diagnostic pop") int* g(long i) { return i; }
+pragma_scope_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* p = 5; _Pragma("GCC diagnostic pop") int* q = 5;
+pragma_scope_right_2|ok||_Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* p = 5; _Pragma("GCC diagnostic pop") int* q = 0;
+pragma_scope_right_3|ok||int* a[2] = { 0, _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") 5 }; int* p = 0;
+pragma_scope_right_4|ok||int* f(long i, int k) { int* q = 0; do { q = 0; } _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") while (k--); q = i; return q; }
+pragma_scope_right_5|ok||int* f(long i, int k) { int* q = 0; switch (k) { _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") case 1: q = i; break; default: q = i; } return q; }
+pragma_scope_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* f(long i, int k) { int* q = 0; _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") if (k) { q = i; } _Pragma("GCC diagnostic pop") else { q = 0; } return i; }
+pragma_scope_right_6|ok||int* f(i, k) long i; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int k; { return i; }
+pragma_scope_right_7|ok||struct S { int a; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int b; } s; int* p = 5;
+pragma_scope_right_8|ok||enum E { A, _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") B }; int* p = 5;
+pragma_scope_right_9|ok||int* f(long i) { if (0) { _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") i = 1; } return i; }
+pragma_scope_right_10|ok||int* f(long i) { return 0; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") l: return i; }
+pragma_scope_right_12|ok||int* f(long i) { int* q; int z = ({ i; _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") }) + (q = i, 1); return z ? q : 0; }
+pragma_scope_right_11|ok||int f(void) { return ({ _Pragma("GCC diagnostic ignored \"-Wint-conversion\"") int* p = 5; p != 0; }); } int* q = 5;
+
 # 128-bit switches (#6239): cases differing only in the high 64 bits are distinct; equal or overlapping 128-bit values are duplicates.
 switch_i128_high_distinct|ok||int f(__int128 v) { switch (v) { case 1: return 1; case ((__int128)1 << 64) + 1: return 2; case -1: return 3; case (unsigned long)-1: return 4; default: return 0; } }
 switch_u128_high_distinct|ok||int f(unsigned __int128 v) { switch (v) { case 0: return 1; case (unsigned __int128)1 << 100: return 2; case -1: return 3; case (unsigned long)-1: return 4; default: return 0; } }
@@ -831,6 +1325,7 @@ switch_u128_dup_neg_max|duplicate case value||int f(unsigned __int128 v) { switc
 switch_u128_dup_full_range|duplicate case value||int f(unsigned __int128 v) { switch (v) { case 0 ... -1: return 1; case (unsigned __int128)1 << 100: return 2; default: return 0; } }
 switch_i128_dup_enum|duplicate case value||enum { E = -5 }; int f(unsigned __int128 v) { switch (v) { case E: return 1; case ~(unsigned __int128)4: return 2; default: return 0; } }
 switch_i32_dup_from_i128_case|duplicate case value||int f(int v) { switch (v) { case ((__int128)1 << 100) + 5: return 1; case 5: return 2; default: return 0; } }
+
 # Token-fuzzer findings (#6325, #6723, #6731).
 asm_output_trailing_token|unexpected 't' after 't'||double f(double x) { double t = x; __asm__ ("pcmpeqd %0, %0" : "=x"(t t)); return t; }
 asm_input_trailing_token|unexpected 'x' after 'x'||double f(double x) { double t = 0.0; __asm__ ("andps %1, %0" : "+x"(t) : "x"(x x)); return t; }
@@ -850,7 +1345,7 @@ stmt_expr_label_empty_return|a void expression cannot be used as a value||int f(
 stmt_expr_block_semi_return|a void expression cannot be used as a value||int f(int v) { return ({ v; { } ; }); }
 stmt_expr_struct_init|a void expression cannot be used as a value||struct S { int a; long b; }; struct S f(struct S s) { struct S t = ({ s; { } }); return t; }
 stmt_expr_struct_assign|a void expression cannot be used as a value||struct S { int a; long b; }; struct S f(struct S s) { struct S t = s; t = ({ s; int k = 1; }); return t; }
-stmt_expr_struct_return|a returned value's type is incompatible with the function's structure or vector type||struct S { int a; long b; }; struct S f(struct S s) { return ({ s; { } }); }
+stmt_expr_struct_return|a void expression cannot be used as a value||struct S { int a; long b; }; struct S f(struct S s) { return ({ s; { } }); }
 stmt_expr_vec16_init|a void expression cannot be used as a value||typedef int V __attribute__((vector_size(16))); V f(V v) { V t = ({ v; { } }); return t; }
 stmt_expr_vec32_init|a void expression cannot be used as a value||typedef int V __attribute__((vector_size(32))); V f(V v) { V t = ({ v; { } }); return t; }
 stmt_expr_vec16_assign|a void expression cannot be used as a value||typedef int V __attribute__((vector_size(16))); V f(V v) { V t = v; t = ({ v; { } }); return t; }
@@ -881,6 +1376,57 @@ atomic_signal_fence_missing_operand|expected an expression after '('||void f(voi
 member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void g(void*); void f(struct S s) { g(&s.); }
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
+
+# The initializers of a local struct or array (#6497), whose members buster-opt keeps in variables (#6315) or writes in runs of constants.
+aggregate_init_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { int* a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }; g(a); }
+aggregate_init_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { int* a[8] = { 0, 0, 0, 0, 0, 0, 0, 5 }; g(a); }
+aggregate_init_right_1|ok||void g(void*); void f(void) { int* a[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }; g(a); }
+aggregate_init_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { struct { long a; int* p; long c; int* d; } y = { 1, 5, 2, 0 }; g(&y); }
+aggregate_init_right_2|ok||void g(void*); void f(void) { struct { long a; int* p; long c; int* d; } y = { 1, 0, 2, 0 }; g(&y); }
+aggregate_init_4|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { struct { long a; int* p; } y[4] = { { 1, 0 }, { 2, 0 }, { 3, 7 }, { 4, 0 } }; g(y); }
+aggregate_init_right_3|ok||void g(void*); void f(void) { struct { long a; int* p; } y[4] = { { 1, 0 }, { 2, 0 }, { 3, 0 }, { 4, 0 } }; g(y); }
+aggregate_init_5|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { struct { long a; int* p; } y[4] = { [2].p = 3 }; g(y); }
+aggregate_init_right_4|ok||void g(void*); void f(void) { int* a[4] = { 1 - 1, 0L, 2 - 2, (int)0 }; g(a); }
+aggregate_init_6|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void g(void*); void f(void) { int* a[4] = { 1 - 1, 0L, 2 - 1, (int)0 }; g(a); }
+aggregate_init_7|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int f(int x) { struct { int a; int* p; } y = { x, 5 }; return y.a + (y.p != 0); }
+aggregate_init_right_5|ok||int f(int x) { struct { int a; int* p; } y = { x, 0 }; return y.a + (y.p != 0); }
+aggregate_init_right_6|ok||int f(int x) { struct { int a; int* p; } y = { x, &x }; return y.a + (y.p != 0); }
+aggregate_init_8|a pointer converts to one of an incompatible type only with a cast||int f(int x, char* q) { struct { int a; int* p; } y = { x, q }; return y.a + (y.p != 0); }
+aggregate_init_9|a pointer converts to one of an incompatible type only with a cast||int f(int x, char* q) { struct { int a; int* p; } y = { .p = q, .a = x }; return y.a + (y.p != 0); }
+aggregate_init_right_7|ok||int f(int x, void* q) { struct { int a; int* p; } y = { .p = q, .a = x }; return y.a + (y.p != 0); }
+aggregate_init_10|a floating value and a pointer cannot be converted to each other||int f(int x, double d) { struct { int a; int* p; } y = { x, d }; return y.a + (y.p != 0); }
+aggregate_init_right_8|ok||int f(double d) { struct { int a; double b; } y = { d, 5 }; return y.a + (y.b != 0); }
+aggregate_init_11|a floating value and a pointer cannot be converted to each other||int f(int* q) { struct { int a; double b; } y = { 1, q }; return y.a + (y.b != 0); }
+aggregate_init_12|a pointer converts to a number only with a cast||int f(int* q) { struct { int a; long b; } y = { q, 1 }; return y.a + (y.b != 0); }
+aggregate_init_right_9|ok||int f(int x) { struct { int a; int* p; } y = { x, 1 - 1 }; return y.a + (y.p != 0); }
+aggregate_init_13|a struct or union value cannot be converted to a scalar type||struct T { int z; }; int f(int x, struct T t) { struct { int a; int b; } y = { x, t }; return y.a + y.b; }
+aggregate_init_right_10|ok||int g(int); int f(int x) { struct { int a; int (*p)(int); } y = { x, g }; return y.p(y.a); }
+aggregate_init_14|a pointer converts to one of an incompatible type only with a cast||int g(char*); int f(int x) { struct { int a; int (*p)(int); } y = { x, g }; return y.p(y.a); }
+aggregate_init_right_11|ok||int f(int x) { struct { int a; _Bool b; } y = { x, &x }; return y.a + y.b; }
+aggregate_init_right_12|ok||int f(int x) { struct { int a; const char* s; } y = { x, "abc" }; return y.a + y.s[0]; }
+aggregate_init_15|a pointer converts to one of an incompatible type only with a cast||int f(int x) { struct { int a; const char* s; } y = { x, L"abc" }; return y.a + y.s[0]; }
+aggregate_init_16|a void expression cannot be used as a value||void v(void); int f(int x) { struct { int a; int b; } y = { x, v() }; return y.a + y.b; }
+aggregate_init_right_13|ok||struct P { int a; int* p; }; int f(struct P q) { struct P y = q; return y.a; }
+aggregate_init_17|a struct or union takes only a value of its own type||struct P { int a; int* p; }; struct Q { int a; int* p; }; int f(struct Q q) { struct P y = q; return y.a; }
+aggregate_init_18|a struct or union takes only a value of its own type||struct P { int a; int* p; }; int f(int q) { struct P y = q; return y.a; }
+aggregate_init_right_14|ok||struct P { int a; int* p; }; int f(int* q) { struct P y; y.p = q; y.a = 1; return y.a + *y.p; }
+aggregate_init_19|a pointer converts to one of an incompatible type only with a cast||struct P { int a; int* p; }; int f(char* q) { struct P y; y.p = q; y.a = 1; return y.a + *y.p; }
+aggregate_init_20|a pointer converts to a number only with a cast||struct P { int a; int* p; }; int f(char* q) { struct P y; y.p = 0; y.a = q; return y.a; }
+aggregate_init_21|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||struct P { int a; int* p; }; int* f(long q) { struct P y; y.a = 0; y.p = q; return y.p; }
+aggregate_init_right_15|ok||struct P { int a; int* p; }; int f(struct P* q) { struct P y; y = *q; y.a = 3; return y.a; }
+aggregate_init_22|a struct or union takes only a value of its own type||struct P { int a; int* p; }; struct Q { int a; int* p; }; int f(struct Q* q) { struct P y; y = *q; y.a = 3; return y.a; }
+
+# A parameter list that declares a tag and computes a size is read again for the body, whose calls of its own function have the tag of that reading (#6492, #6202).
+list_read_twice_right_1|ok||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p->n; }
+list_read_twice_right_2|ok||int g(int); int f(struct S { int n; } p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p.n; }
+list_read_twice_right_3|ok||int g(int); struct S { int k; }; int f(struct S* o, struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(o, p, m - 1, q) : p->n; }
+list_read_twice_right_4|ok||int f(struct S { int n; } *p, int m) { return m ? f(p, m - 1) : p->n; }
+list_read_twice_right_5|ok||int g(int); int f(enum E { A } e, int m, char (*q)[g(2)]) { return m ? f(A, m - 1, q) : e; }
+list_read_twice_right_6|ok||int g(int); int f(const struct S { int n; } *const *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : (*p)->n; }
+list_read_twice_right_7|ok||int g(int); static inline int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { return m ? f(p, m - 1, q) : p->n; } int h(void* p) { return f(p, 1, p); }
+list_read_twice_right_8|ok||int g(int); int f(struct S { int n; } *p, int m, char (*q)[g(2)]) { int (*r)(struct S*, int, char (*)[g(2)]) = f; return m ? r(p, m - 1, q) : p->n; }
+list_read_twice_right_9|ok||int g(int); int f(union U { int n; } u, int m, char (*q)[g(2)]) { return m ? f((union U){ 1 }, m - 1, q) : u.n; }
+
 cast_to_array|a cast to an array or function type||typedef int A[3]; int f(void *p) { return (A)p != 0; }
 cast_to_array_unevaluated|a cast to an array or function type||int f(int n) { return sizeof((int[2])n); }
 cast_to_function|a cast to an array or function type||int f(void *p) { return ((int(void))p)(); }
@@ -1545,3 +2091,6 @@ none_in_open_array_text|initializer for aggregate with no elements requires expl
 none_in_open_array_right|ok||int f(void) { struct { char a[0]; } g[] = { "a", ("b"), {}, "c" }; struct { int a[0]; } h[] = { {}, { {} } }; return sizeof(g) + sizeof(h); }
 va_comma_one_parameter|too many arguments provided to function-like macro invocation||#define A(x) x\n#define V(a, ...) A(a, ## __VA_ARGS__)\nint a = V(1);\nint b = V(1, 2);
 va_comma_one_parameter_right|ok||#define A(x) x\n#define V(a, ...) A(a, ## __VA_ARGS__)\nint a = V(1);\nint b = V((1 + 2));
+# The arguments of an overloaded call are typed once, to pick its function, and those of an ordinary call at the same place of another body are typed, too.
+overloaded_then_ordinary_call|a structure, a union or a vector as the argument for a parameter that is none||#define OV __attribute__((overloadable))\nint OV f(int a);\ndouble OV f(double a);\nstruct R { int a; };\nint p(int a);\nint (*q)(int a);\nextern struct R s;\nstatic inline __attribute__((always_inline)) int h0(void) { return sizeof(f(1.0)); }\nstatic inline __attribute__((always_inline)) int h1(void) { return sizeof(p(s)); }\nstatic inline __attribute__((always_inline)) int h2(void) { return sizeof(f(1.0)); }\nint main(void) { return h0() + h1() + h2(); }
+overloaded_then_ordinary_call_right|ok||#define OV __attribute__((overloadable))\nint OV f(int a);\ndouble OV f(double a);\nstruct R { int a; };\nint p(int a);\nint (*q)(int a);\nextern struct R s;\nstatic inline __attribute__((always_inline)) int h0(void) { return sizeof(f(1.0)); }\nstatic inline __attribute__((always_inline)) int h1(void) { return sizeof(p(s.a)); }\nstatic inline __attribute__((always_inline)) int h2(void) { return sizeof(f(1.0)); }\nint main(void) { return h0() + h1() + h2(); }

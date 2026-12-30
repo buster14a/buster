@@ -70,6 +70,7 @@ struct WfAlwaysInline
     uint32_t call_tokens;
     uint32_t fn_name; // the function being lowered, and the tokens expanded in it
     uint32_t fn_tokens;
+    uint32_t clock; // late_clock in the outermost body
     uint32_t depth;
     uint32_t active[BUSTER_WF_AI_MAX_DEPTH];
     // The functions read so far, then all definitions, by name. A unit calls few of the thousands that its headers define:
@@ -369,7 +370,8 @@ static uint32_t wf_ai_read_kinds(const WfEngine* eng, WfAlwaysInlineFn* f, uint3
         const uint64_t live = _bzhi_u64(~UINT64_C(0), end - i < 64u ? end - i : 64u);
         const __m512i k = _mm512_loadu_si512((const void*)(kinds + i));
         const __m512i c = _mm512_permutex2var_epi8(class_lo, k, class_hi);
-        const uint64_t high = _mm512_mask_cmpgt_epu8_mask(live, k, _mm512_set1_epi8((char)WF_TOK_KW_LAST));
+        // The pragmas of a body have taken effect where it stands: the token of one has just what holds from there on.
+        const uint64_t high = _mm512_mask_cmpgt_epu8_mask(live, k, _mm512_set1_epi8((char)WF_TOK_KW_LAST)) & ~_mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8((char)WF_TOK_PRAGMA_PACK));
         const uint64_t known = live & ~(uint64_t)_mm512_movepi8_mask(k);
         const uint64_t value_end = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8((char)WF_AIC_VALUE_END));
         const uint64_t amp = _mm512_mask_test_epi8_mask(known, c, _mm512_set1_epi8(WF_AIC_AMP)) & ~((value_end << 1) | value_before);
@@ -839,7 +841,7 @@ static void wf_ai_hide_caller(WfEngine* eng, const WfAlwaysInlineFn* f)
     }
 }
 
-// Gives the objects that a second declaration completed the types that they have where late_clock is TO, from those where it is FROM.
+// Gives the names whose type a second declaration completed the types that they have where late_clock is TO, from those where it is FROM.
 BUSTER_WF_PRESERVE_COLD
 static void wf_ai_names_at(WfEngine* eng, uint32_t from, uint32_t to)
 {
@@ -883,10 +885,11 @@ static void wf_ai_names_at(WfEngine* eng, uint32_t from, uint32_t to)
                 }
             }
         }
+        wf_read_late_prototypes_cold(eng, first, last);
         for (uint32_t i = first; i < last; i += 1u)
         {
             const WfRedeclared* const e = &log[to < start ? (last - 1u - (i - first)) : i];
-            wf_ai_bind(eng, e->id, to < start ? e->before : e->after, to < start ? e->before_code : e->after_code);
+            wf_ai_bind(eng, e->id, wf_bind_linked_as(to < start ? e->before : e->after, eng->binds[e->id]), to < start ? e->before_code : e->after_code);
             wf_note_own_align(eng, to < start ? e->before_align : e->after_align);
         }
     }
@@ -905,13 +908,17 @@ static WfVal wf_ai_returned(WfEngine* eng, WfVal v, uint32_t ty, uint8_t dst)
             wf_fail_return_cold(eng, true);
         }
     }
+    else if (wf_convert_invalid(eng, ty, v))
+    {
+        // An error.
+    }
     else if ((ty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
     {
         if (wf_ty_is_complex(eng, ty))
         {
             v = wf_emit_cast_cold(eng, v, ty, dst);
         }
-        else if (wf_record_value_invalid_cold(eng, vty, ty) || !wf_val_is_lval(v))
+        else if (!wf_val_is_lval(v))
         {
             wf_fail_cold(eng, BUSTER_WF_WRONG_RETURN);
         }
@@ -1101,9 +1108,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         wf_ov_invalidate_cache_cold(eng);
     }
     wf_ai_hide_caller(eng, f);
+    // Its names have by now the types that the outermost body gives them, however deep this one is.
+    st->clock = st->depth == 0u ? saved_clock : st->clock;
     if (BUSTER_UNLIKELY(eng->redeclared_count != 0u) && kept_back)
     {
-        wf_ai_names_at(eng, saved_clock, eng->late_clock);
+        wf_ai_names_at(eng, st->clock, eng->late_clock);
     }
     for (uint32_t a = 0u; a < f->nparams; a += 1u)
     {

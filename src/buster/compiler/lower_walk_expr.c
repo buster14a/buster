@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// The walk over the tokens of an expression, one text for both emitters (#6089). compiler/lower.c includes this file twice:
-// with BUSTER_WF_WALK_IR 0 for -O0's micro-ops (wf_eval_expr), and in the optimizing driver with 1 for its IR (wf_sink_walk_expr).
+// The walk over the tokens of an expression, one text for both emitters (#6089). compiler/lower.c includes this file with BUSTER_WF_WALK_IR 0
+// for -O0's micro-ops (wf_eval_expr), and in the optimizing driver with 1 for its IR (wf_sink_walk_expr). With BUSTER_WF_WALK_REST 1 it is -O0's
+// again, for an expression whose first operand has been read (wf_eval_rest_cold).
 //
 // What stands outside `#if BUSTER_WF_WALK_IR` is the same for both: which token may stand where, precedence, and the limits. Inside is
 // what an emitter does with it, and where it keeps a value that waits.
@@ -46,9 +47,12 @@
 #if BUSTER_WF_WALK_IR
 __attribute__((noinline BUSTER_WF_PLACED(".text.wf_opt_b1")))
 static WfB1Val wf_sink_walk_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+#elif BUSTER_WF_WALK_REST
+BUSTER_WF_COLD_OZ
+static WfExprOut wf_eval_rest_cold(WfEngine* eng, WfVal first, uint32_t from, uint32_t d_osp)
 #else
 BUSTER_WF_HOT_BE_FAST
-static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
+static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #endif
 {
     const uint8_t* const restrict kinds = eng->tok_kind;
@@ -74,6 +78,9 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         sink->vstk_vsp[ed] = 0u;
         sink->expr_depth = ed + 1u;
 #else
+    // The token has 64 bits. With 32 the compiler extends it for most of its uses as an address: 0.2% of the instructions that compiling sqlite3.c
+    // takes. The walk's other indexes gain nothing by that.
+    uint64_t p = from;
     WfExprOut result;
 
     if (BUSTER_UNLIKELY(eng->expr_stk_top >= (BUSTER_WF_EXPR_STACK_CAP - 32u)))
@@ -92,9 +99,15 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
         uint32_t slot = (d_osp >> 16) & 7u;
         uint32_t os = sb;
         WfVal* const waits = (WfVal*)(void*)((uint8_t*)eng->expr_vstk + ((uint64_t)sb - slot) * sizeof(WfVal)); // by slot
-        uint32_t ik = 0u;
         uint32_t cc;
+#if BUSTER_WF_WALK_REST
+        uint32_t ik = kinds[p];
+        WfVal vtop = first;
+        bool skip_atom = true;
+#else
+        uint32_t ik = 0u;
         WfVal vtop = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+#endif
 #endif
         bool done = false;
 #if BUSTER_WF_WALK_IR
@@ -117,7 +130,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #endif
 
             // 1. Atom (sentinel-terminated: WF_TOK_RBRACE / WF_TOK_EOF exits cleanly!)
-#if BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_IR || BUSTER_WF_WALK_REST
             for (; !skip_atom;)
 #else
             for (;;)
@@ -326,8 +339,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
 #endif
                 break;
             }
-#if BUSTER_WF_WALK_IR
+#if BUSTER_WF_WALK_IR || BUSTER_WF_WALK_REST
             skip_atom = false;
+#endif
+#if BUSTER_WF_WALK_IR
             if (BUSTER_UNLIKELY(done))
             {
                 break;
