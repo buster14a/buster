@@ -99,6 +99,13 @@ BUSTER_TEST(main_shared_state)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The own linker's data
+
+// Zeros that build/compiler's link by buster-ld places by its script (cmake/OwnLinker.ld), where correctness.tests looks for them. In every other link they are
+// in .bss like the rest.
+__attribute__((used, section(".bss.buster_own"))) static _Alignas(64) uint8_t main_test_own_data[64];
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Unwinding
 
 // Unwinding: the frames backtrace may return, and the least it must from lane_test_unwind_inner: that function, its
