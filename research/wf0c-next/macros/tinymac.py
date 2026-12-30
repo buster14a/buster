@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # tinymac.py HOOKBUILD SEED COUNT [JOBS] [LETTERS]: tiny programs of macros whose five names are made of each other (`##`), so that nearly each has a hidden, a pasted or a called
-# name (letters: b also as one batch, v variadic macros and #x, c those with `, ## __VA_ARGS__` or a named `...`, s with -std=c17, u all 40 programs of a group in one file, which is 20 times as fast), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
+# name (letters: b also as one batch, v variadic macros and #x, c those with `, ## __VA_ARGS__` or a named `...`, s with -std=c17, m macros that stand for a `)`, a `,` or a `(`, u all 40 programs of a group in one file, which is 20 times as fast), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
 import sys,os,random,subprocess,re,concurrent.futures as cf
 W=os.environ.get('WF0C','/root/w'); b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5 and 'b' in sys.argv[5]; L=sys.argv[5] if len(sys.argv)>5 else ''; COMMA='c' in L; VA='v' in L or COMMA; STD='-std=c17' if 's' in L else '-std=gnu17'
 NAMES=['A','B','AB','BA','C','CA']; D=f'/dev/shm/tiny.{os.getpid()}'; os.makedirs(D)
@@ -35,6 +35,7 @@ def expr(r,AR,params,d):
 def items(r,AR,params,d,n): return ' '.join(expr(r,AR,params,d) for _ in range(n))
 def define(r,AR):
     n=r.choice(NAMES+['A_','B_']); k=r.random(); s=[f'#undef {n}']
+    if 'm' in L and r.random()<.2: AR[n]=-1; s.append(f'#define {n} '+r.choice([')',')',')',',',',','(','1 )','1 , z',') (','( 1'])); return s
     if k<.45: AR[n]=-1; s.append(f'#define {n} '+items(r,AR,[],2,r.choice([0,1,1,1,2])))
     elif k<.85 or not VA: a=r.choice([1,1,1,2,0]); AR[n]=a; ps=['x','y'][:a]; s.append(f'#define {n}({", ".join(ps)}) '+items(r,AR,ps,2,r.choice([0,1,1,2])))
     else:
@@ -46,7 +47,7 @@ def program(r):
     if r.random()<.3: s[0]='#define P_(a,b) a##b\n#define P(a,b) P_(a,b)'
     for _ in range(r.randint(2,5)): s+=define(r,AR)
     for _ in range(r.randint(1,3)):
-        u=items(r,AR,[],r.choice([1,2,2,3]),r.choice([1,1,2])).replace('##',' ')+' ;'; s.append(u)
+        u=('( ' if 'm' in L and r.random()<.4 else '')+items(r,AR,[],r.choice([1,2,2,3]),r.choice([1,1,2])).replace('##',' ')+' ;'+(' ) ) ) ) ;' if 'm' in L else ''); s.append(u)
         if r.random()<.4: s.append(u)
         if r.random()<.35: s+=define(r,AR); s.append(u)
     return '\n'.join(s)+'\n;\n'
@@ -56,7 +57,7 @@ CLEAR=['#undef '+x for x in ['P','P_','I','A_','B_']+NAMES]
 def unit(d,g,P):
     # One file: names of the program before are undefined, so plans end and are made again. The number in front of a program tells whose tokens differ.
     live=list(range(len(P)))
-    for turn in range(3):
+    for turn in range(12):
         own={}; at=0; text=''
         for i in live:
             t='\n'.join(CLEAR)+f'\n"no_{i}"\n{P[i]}'; n=t.count('\n'); own.update((k,i) for k in range(at+1,at+n+1)); at+=n; text+=t

@@ -701,6 +701,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "pp_hidden_time", true },
     { "pp_late", true },
     { "pp_made_names", true },
+    { "pp_moved_ends", true },
     { "pp_open_call", true },
     { "pp_order", true },
     { "pp_read_again", true },

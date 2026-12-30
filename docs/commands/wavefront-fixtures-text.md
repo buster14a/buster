@@ -54,6 +54,7 @@ Part of [the wavefront guide](wavefront.md).
   argument's macro in front of an `#if` that asks for its own line first.
 - `pp_called_results.c`: which names are replaced where a macro's result is called: a callee's own name behind a `##`, a `(` that another macro leaves, what left nothing in between, and empty
   arguments.
+- `pp_moved_ends.c`: macros that become a `)`, a `(` or a `,` in or behind a call that is only made of what another one left.
 - `pp_waiting_operand.c`, `pp_empty_operand.c`: what a `##` takes from an argument that has a call or a made name left in it, and a hidden name beside an empty one. `pp_hidden_time.c`: how long
   a macro is hidden that an argument has used ([#6635](https://github.com/buster14a/buster/issues/6635)).
 - `pp_read_again.c`: macros whose text becomes one that calls another macro: the name comes from an argument, from the number of the arguments or from a `##`, and may be hidden there;
