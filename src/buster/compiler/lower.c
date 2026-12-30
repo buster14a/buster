@@ -251,7 +251,25 @@ static inline __attribute__((always_inline)) void wf_const_locals_end(WfEngine* 
     while (BUSTER_UNLIKELY(eng->const_local_count > eng->const_local_first) && eng->constants->const_locals[eng->const_local_count - 1u].undo >= mark)
     {
         eng->const_local_count -= 1u;
+        eng->const_strings = eng->constants->const_locals[eng->const_local_count].around;
     }
+}
+
+BUSTER_WF_COLD static void wf_const_string_placed_cold(WfEngine* eng, uint32_t token, uint32_t base, uint32_t at);
+
+// The string literal that starts at TOKEN has its bytes at AT behind BASE. If it is in the initializer of a `const` object, that's its place for whoever
+// reads the object's value, too.
+static inline __attribute__((always_inline)) void wf_const_string_is_at(WfEngine* eng, uint32_t token, uint32_t base, uint32_t at)
+{
+    if (BUSTER_UNLIKELY(token - eng->const_strings.from < eng->const_strings.size))
+    {
+        wf_const_string_placed_cold(eng, token, base, at);
+    }
+}
+
+static inline __attribute__((always_inline)) void wf_const_string_placed(WfEngine* eng, uint32_t token, uint32_t at)
+{
+    wf_const_string_is_at(eng, token, UINT32_C(0x80000000) | BUSTER_WF_SH_RODATA, at);
 }
 
 // Puts the notes about the `const` objects whose names have the rows from NAMES on aside, for WAS. Whoever reads meanwhile adds its own behind all of
@@ -262,6 +280,7 @@ static void wf_hide_consts_cold(WfEngine* eng, WfHiddenRows* was, uint32_t names
     WfConstLocal* const locals = eng->constants->const_locals;
     was->consts = eng->const_local_first;
     was->consts_wait = eng->const_locals_wait;
+    was->strings = eng->const_strings;
     eng->const_local_first = eng->const_local_count;
     eng->const_local_level += 1u;
     for (uint32_t i = eng->const_local_count; i > 0u && (locals[i - 1u].hidden != 0u || locals[i - 1u].undo >= names); i -= 1u)
@@ -282,6 +301,7 @@ static void wf_show_consts_cold(WfEngine* eng, WfHiddenRows was)
     eng->const_local_level -= 1u;
     eng->const_local_first = was.consts;
     eng->const_locals_wait = was.consts_wait;
+    eng->const_strings = was.strings;
 }
 
 // Puts the rows of the two undo logs from the marks NAMES and TAGS on aside, and what their names meant in front of them is bound again. Without
@@ -9929,6 +9949,25 @@ static inline bool wf_func_name_is_ident(const WfEngine* eng, uint32_t id)
     return result;
 }
 
+// Puts the bytes of the current function's `__func__`, which has the symbol SYM, at the end of .rodata.
+BUSTER_WF_COLD
+static void wf_place_fn_name_cold(WfEngine* eng, uint32_t sym)
+{
+    const uint32_t size = (uint32_t)eng->ident_str_len[eng->cur_fn_name_id] + 1u;
+    const uint32_t roff = eng->rodata_used;
+    if ((uint64_t)roff + size > (uint64_t)eng->rodata_cap)
+    {
+        wf_fail_cold(eng, "rodata buffer capacity exceeded");
+    }
+    else
+    {
+        memcpy(eng->rodata + roff, wf_ident_ptr(eng, eng->cur_fn_name_id), size - 1u);
+        eng->rodata[roff + size - 1u] = 0u;
+        eng->rodata_used = roff + size;
+        eng->syms[sym].value = roff;
+    }
+}
+
 // The implicit C17 6.4.2.2 `static const char __func__[] = "name";` object of the current function, and the GNU
 // spellings clang/gcc accept for it. It is emitted into .rodata and given a local STT_OBJECT symbol on first use in
 // the function; the object and its array type are cached across inner block scopes so every use names the same array.
@@ -9941,43 +9980,30 @@ static WfBind wf_func_name_lookup_cold(WfEngine* eng, uint32_t id)
     {
         if (eng->cur_fn_name_sym == 0u)
         {
-            const uint32_t fn_id = eng->cur_fn_name_id;
-            const uint32_t flen = (uint32_t)eng->ident_str_len[fn_id];
-            const uint8_t* const fn_nm = wf_ident_ptr(eng, fn_id);
-            const uint32_t roff = eng->rodata_used;
-            if ((uint64_t)roff + (uint64_t)flen + 1u > (uint64_t)eng->rodata_cap)
+            const uint32_t size = (uint32_t)eng->ident_str_len[eng->cur_fn_name_id] + 1u;
+            const uint32_t ty = wf_make_array_type_cold(eng, wf_ty_scalar(0u, false), size, wf_walk_type());
+            if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
             {
-                wf_fail_cold(eng, "rodata buffer capacity exceeded");
+                (void)wf_grow_cold(eng, WF_TABLE_SYM, eng->sym_count + 1u);
+            }
+            if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
+            {
+                wf_fail_cold(eng, "symbol table capacity exceeded");
             }
             else
             {
-                memcpy(eng->rodata + roff, fn_nm, flen);
-                eng->rodata[roff + flen] = 0u;
-                eng->rodata_used = roff + flen + 1u;
-                const uint32_t ty = wf_make_array_type_cold(eng, wf_ty_scalar(0u, false), flen + 1u, wf_walk_type());
-                if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
-                {
-                    (void)wf_grow_cold(eng, WF_TABLE_SYM, eng->sym_count + 1u);
-                }
-                if (BUSTER_UNLIKELY(eng->sym_count >= eng->sym_cap))
-                {
-                    wf_fail_cold(eng, "symbol table capacity exceeded");
-                }
-                else
-                {
-                    const uint32_t sym = eng->sym_count++;
-                    eng->syms[sym] = (WfObjSym){
-                        .name_off = (BUSTER_WF_IDENT_SRC_BIT | id),
-                        .value = roff,
-                        .size = flen + 1u,
-                        .shndx = BUSTER_WF_SH_RODATA,
-                        .bind = STB_LOCAL,
-                        .type = STT_OBJECT,
-                    };
-                    eng->local_sym_count += 1u;
-                    eng->cur_fn_name_sym = sym;
-                    eng->cur_fn_name_ty = ty;
-                }
+                const uint32_t sym = eng->sym_count++;
+                eng->syms[sym] = (WfObjSym){
+                    .name_off = (BUSTER_WF_IDENT_SRC_BIT | id),
+                    .size = size,
+                    .shndx = BUSTER_WF_SH_RODATA,
+                    .bind = STB_LOCAL,
+                    .type = STT_OBJECT,
+                };
+                eng->local_sym_count += 1u;
+                eng->cur_fn_name_sym = sym;
+                eng->cur_fn_name_ty = ty;
+                wf_place_fn_name_cold(eng, sym);
             }
         }
         if (eng->cur_fn_name_sym != 0u)
@@ -10533,6 +10559,7 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                     wf_fail_cold(eng, "rodata buffer capacity exceeded");
                 }
             }
+            wf_const_string_placed(eng, tok_i, roff);
             // Direct .rodata section-symbol PC32 relocation (aux=1, addend=roff-4): zero .symtab/.strtab overhead!
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
             result = wf_val_pack(scratch_reg, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
@@ -15313,6 +15340,7 @@ static inline __attribute__((always_inline)) bool wf_emit_str_lit_fast(WfEngine*
             _mm512_storeu_si512((void*)(eng->rodata + roff), v);
             eng->rodata[roff + slen] = 0;
             eng->rodata_used = roff + slen + 1u;
+            wf_const_string_placed(eng, tok_p, roff);
             wf_em_raw(eng, WF_MOP_LEA_RIP | (3u << 6) | ((uint32_t)dst << 8) | (1u << 16) | (BUSTER_WF_MOP_FLAG_RELOC << 20), roff);
             done = true;
         }
@@ -17560,6 +17588,7 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
     {
         const uint32_t roff = eng->rodata_used;
         uint32_t cur = roff;
+        wf_const_string_placed(eng, p, roff);
         while (p < end && tile->kind[p] == WF_TOK_STR)
         {
             const uint32_t d = tile->data[p];
@@ -21863,6 +21892,7 @@ static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
     {
         wf_fail_cold(eng, "rodata buffer capacity exceeded");
     }
+    wf_const_string_placed(eng, start, roff);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, dst, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
     const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, start, *pos_io)) : wf_ty_scalar(1u, true);
     return wf_val_pack(dst, 0u, wf_ty_ptr(c_ty, 0u), 0);
@@ -26835,6 +26865,7 @@ static uint32_t wf_init_global_struct_burst_cold(
             first_fi = sfi;
         }
     }
+    const bool strings = !eng->const_image_open; // those of a `const` object that is evaluated don't go to .rodata
     uint32_t st_base = (uint32_t)fr->base_off;
     uint32_t fi = fr->cur_fi;
     uint32_t max_end = *written_io;
@@ -26868,7 +26899,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                     __m512i sv;
                     uint32_t slen = 0u;
                     uint32_t np = 0u;
-                    if (st_base + f.byte_off + 8u <= eng->data_cap && eng->rodata_used + 64u <= eng->rodata_cap &&
+                    if (strings && st_base + f.byte_off + 8u <= eng->data_cap && eng->rodata_used + 64u <= eng->rodata_cap &&
                         wf_try_match_narrow_str_ptr(eng, kinds, datas, p, limit, &src_off, &sv, &slen, &np))
                     {
                         wf_check_string_pointer(eng, fty);
@@ -26880,6 +26911,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                             bf_off = UINT32_MAX;
                         }
                         const uint32_t roff = wf_ro_str_emit_narrow_fast(eng, src_off, sv, slen);
+                        wf_const_string_placed(eng, np - (kinds[np - 1u] == WF_TOK_STR ? 1u : 2u), roff);
                         wf_add_data_reloc_cold(eng, st_base + f.byte_off, UINT32_C(0x80000002), (int32_t)roff, R_X86_64_64);
                         const uint32_t eoff = (st_base + f.byte_off - data_off) + 8u;
                         if (eoff > max_end)
@@ -27055,7 +27087,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                                         __m512i sv;
                                         uint32_t slen = 0u;
                                         uint32_t np1 = 0u;
-                                        if (eng->rodata_used + 64u <= eng->rodata_cap &&
+                                        if (strings && eng->rodata_used + 64u <= eng->rodata_cap &&
                                             wf_try_match_narrow_str_ptr(eng, kinds, datas, p + 1u, limit, &src_off, &sv, &slen, &np1) &&
                                             np1 + 1u < limit && kinds[np1] == WF_TOK_COMMA)
                                         {
@@ -27085,6 +27117,7 @@ static uint32_t wf_init_global_struct_burst_cold(
                                                     }
                                                     wf_check_string_pointer(eng, sf0.field_type);
                                                     const uint32_t roff = wf_ro_str_emit_narrow_fast(eng, src_off, sv, slen);
+                                                    wf_const_string_placed(eng, np1 - (kinds[np1 - 1u] == WF_TOK_STR ? 1u : 2u), roff);
                                                     wf_add_data_reloc_cold(eng, sbase + sf0.byte_off, UINT32_C(0x80000002), (int32_t)roff, R_X86_64_64);
                                                     wf_store_global_int_inline(eng, sbase + sf1.byte_off, sf1_ty, iv1);
                                                     const uint32_t eoff = (sbase - data_off) + sub_sz;
@@ -32460,7 +32493,7 @@ static uint32_t wf_lower_global_decl_slow_ex(WfEngine* eng, uint32_t p, uint32_t
         }
         if (BUSTER_UNLIKELY(unsized_init && !is_static))
         {
-            wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+            wf_note_counted_cold(eng, cur_name);
         }
         if (BUSTER_UNLIKELY(unsized_init && !unsized_str && !unsized_brace && !wf_type_array_is_counted(eng, declared)))
         {
@@ -32944,7 +32977,7 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                 wf_set_ident_sym_idx(eng, name_id, sym_idx);
                 if (arr_n == 0u && sbind != STB_LOCAL)
                 {
-                    wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                    wf_note_counted_cold(eng, name_id);
                 }
                 wf_set_bind(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_BSS, aty));
                 wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
@@ -33153,7 +33186,7 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                     wf_set_ident_sym_idx(eng, name_id, sym_idx);
                     if (arr_n == 0u && sbind != STB_LOCAL)
                     {
-                        wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                        wf_note_counted_cold(eng, name_id);
                     }
                     wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
                     if (p < count && kinds[p] == WF_TOK_SEMI)
@@ -34012,6 +34045,7 @@ static bool wf_defer_static_inline_store_cold(
                     .pack = body_pack,
                     .tags_known = eng->tags_known != 0u ? eng->tags_known : wf_tags_known(eng), // of a queued function, those of its place
                     .protos_known = wf_protos_known(eng),
+                    .places_known = wf_places_known(eng),
                     .ov_limit = wf_ov_capture_limit(eng),
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
@@ -34284,6 +34318,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .pack = body_pack,
                         .tags_known = wf_tags_known(eng),
                         .protos_known = wf_protos_known(eng),
+                        .places_known = wf_places_known(eng),
                         .ov_limit = wf_ov_capture_limit(eng),
                     };
                     eng->inl_names[di] = name_id;
@@ -34643,7 +34678,7 @@ static bool wf_stream_init_start_obj_cold(WfEngine* eng, uint32_t p, uint32_t co
             const bool is_static = (si->decl_flags & 1u) != 0u;
             if (unsized_brace && !is_static)
             {
-                wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+                wf_note_counted_cold(eng, cur_name);
             }
             si->state = WF_STREAM_INIT;
             si->unsized_brace = unsized_brace;
@@ -36061,6 +36096,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
             const WfFnJob job = qfn[i];
             eng->tags_known = job.tags_known; // a function that is held back here keeps it, too
             eng->protos_known = job.protos_known;
+            eng->places_known = job.places_known;
             if (BUSTER_UNLIKELY(lazy))
             {
                 eng->decl_keep_fn = false;
@@ -36087,6 +36123,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         }
         eng->tags_known = 0u;
         eng->protos_known = 0u;
+        eng->places_known = 0u;
         wf_perf_pop(eng, prev_stg);
         eng->decl_is_weak = saved_weak;
         eng->decl_is_inline = saved_inl;
@@ -38072,6 +38109,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .keep = eng->decl_keep_fn,
                             .tags_known = wf_tags_known(eng),
                             .protos_known = wf_protos_known(eng),
+                            .places_known = wf_places_known(eng),
                             .kr_promoted_mask = kr_promoted_mask,
                         };
                         if (BUSTER_UNLIKELY(pragmas))
@@ -38336,6 +38374,7 @@ static void wf_emit_one_deferred_inline_cold(
     eng->late_clock = di + 1u;
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
+    eng->places_known = d->places_known;
     if (BUSTER_UNLIKELY(names_pos != NULL))
     {
         wf_names_move_cold(eng, names_pos, di + 1u);
@@ -39135,6 +39174,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         eng->late_clock = 0u;
         eng->tags_known = 0u;
         eng->protos_known = 0u;
+        eng->places_known = 0u;
     }
 }
 
