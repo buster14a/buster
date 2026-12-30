@@ -146,3 +146,35 @@ int vb_use_unshadowed(void)
 {
     return vb_not_hidden + vb_not_hidden_local + vb_not_hidden_static;
 }
+
+// A table of more than the 262,144 tokens that a tile holds, behind a pragma: its initializer is streamed, and its default visibility is
+// explicit, so that the block's declaration doesn't hide it.
+struct VbRow
+{
+    int a;
+    const char *b;
+};
+#define VB_8(...) __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__, __VA_ARGS__
+#define VB_64(...) VB_8(__VA_ARGS__), VB_8(__VA_ARGS__), VB_8(__VA_ARGS__), VB_8(__VA_ARGS__), VB_8(__VA_ARGS__), VB_8(__VA_ARGS__), VB_8(__VA_ARGS__), VB_8(__VA_ARGS__)
+#define VB_512(...) VB_64(__VA_ARGS__), VB_64(__VA_ARGS__), VB_64(__VA_ARGS__), VB_64(__VA_ARGS__), VB_64(__VA_ARGS__), VB_64(__VA_ARGS__), VB_64(__VA_ARGS__), VB_64(__VA_ARGS__)
+#define VB_4096(...) VB_512(__VA_ARGS__), VB_512(__VA_ARGS__), VB_512(__VA_ARGS__), VB_512(__VA_ARGS__), VB_512(__VA_ARGS__), VB_512(__VA_ARGS__), VB_512(__VA_ARGS__), VB_512(__VA_ARGS__)
+#pragma GCC visibility push(default)
+struct VbRow vb_big[] = {
+    VB_4096({ 0, "a1" }), VB_4096({ 1, "d" }), VB_4096({ 2, "g" }), VB_4096({ 3, "j" }),
+    VB_4096({ 4, "b1" }), VB_4096({ 5, "e" }), VB_4096({ 6, "h" }), VB_4096({ 7, "k" }),
+    VB_4096({ 8, "c1" }), VB_4096({ 9, "f" }), VB_4096({ 10, "i" }), VB_4096({ 11, "l" }),
+    { 12, "end" },
+};
+#pragma GCC visibility pop
+#pragma GCC visibility push(hidden)
+int vb_big_sum(void)
+{
+    extern struct VbRow vb_big[];
+    int sum = 0;
+    for (int i = 0; i <= 49152; i += 1)
+    {
+        sum += vb_big[i].a * vb_big[i].b[0];
+    }
+    return sum;
+}
+#pragma GCC visibility pop

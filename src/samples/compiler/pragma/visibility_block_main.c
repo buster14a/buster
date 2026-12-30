@@ -50,11 +50,15 @@ int vb_check_first(void);
 int vb_for_shadow_typedef(void);
 int vb_shadow_param(int);
 int vb_use_unshadowed(void);
+#pragma GCC visibility push(hidden)
+int vb_big_sum(void);
+#pragma GCC visibility pop
 
 int main(void)
 {
     printf("%d %d %d %d %d\n", vb_ord(), vb_c99_ext(), vb_ext_inl(), vb_dead_if0(), vb_no_extern_kw());
     printf("%d %d %d %d %d\n", vb_tls_fn(), vb_block_attr_default(), vb_later_def_user(), vb_use_all_after(), vb_in_body_attrs());
     printf("%d %d %d %d\n", vb_check_first(), vb_for_shadow_typedef(), vb_shadow_param(3), vb_use_unshadowed());
+    printf("%d\n", vb_big_sum());
     return 0;
 }

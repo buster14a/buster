@@ -34349,7 +34349,7 @@ static bool wf_stream_init_start_obj_cold(WfEngine* eng, uint32_t p, uint32_t co
     if (item.ok && item.name_id != 0u && !item.is_function && !wf_ty_is_fn_type(item.type.word))
     {
         const uint32_t cur_name = item.name_id;
-        wf_note_ident_vis(eng, cur_name, wf_decl_vis(eng));
+        wf_note_ident_vis(eng, cur_name, wf_decl_vis_explicit(eng));
         bool label_seen = false;
         while (p < count && (kinds[p] == WF_TOK_KW_ATTRIBUTE || kinds[p] == WF_TOK_KW_ASM))
         {
@@ -36075,6 +36075,11 @@ static uint32_t wf_find_tile_safe_limit_cold(const WfEngine* eng, const WfTile* 
             }
             bits &= ~(UINT64_C(1) << b);
         }
+    }
+    // Pragmas in front of a declaration that doesn't end in this tile come first: an initializer is only streamed from the tile's start.
+    for (uint32_t p = 0u; safe_limit == p && p < count && kinds[p] == WF_TOK_PRAGMA_PACK; p += 1u)
+    {
+        safe_limit = p + 1u;
     }
     return safe_limit;
 }
