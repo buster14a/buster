@@ -120,3 +120,15 @@ files, 19,300 of them made from src/samples/compiler, 62,800 programs of the oth
   21 at lines that clang doesn't name.
 - Left alone, in both: a value that is longer than a tile once its macros are expanded is refused. And in one of the 45,000 programs of `declfuzz.py` main names line 1
   for a broken list where we name none.
+
+## Scopes of statements
+
+On 163dccaa with main b697bdf1, whose tags and enumerators end with the statement that declares them (#6970). `scopefuzz.py` is new: it declares a few
+names again and again, with other sizes and values, in the headers of statements, in what these control, in blocks, lists and declarations, by every
+operand that can hold a type. The programs run and compare what each name meant with clang. With each build 14,000 programs and 3,500 batches of
+four, and 12,000 programs of `declfuzz.py` with 14,000 others; `everyrow.py` once more over all samples and corpora.
+
+- Branch and main agree in all of them, but for one more message in three broken programs.
+- **A hang, main's as well, fixed** (565805d1): an array whose bytes don't fit has the size 0 behind the error, so a structure with 2^31 elements
+  looked small enough for registers, and the walk for its class visited each: 21 seconds for one line.
+- Left alone, in both: what the step of a `for` declares isn't seen in its body, since the step is lowered behind it. gcc and clang agree that it is.
