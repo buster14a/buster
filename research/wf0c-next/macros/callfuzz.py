@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+# callfuzz.py PRINTER SEED COUNT [MAINS]: macros whose results are called. Each program has five macros with names that `##` makes, object-like and function-like, many of
+# them a word for another one: their texts call parameters, each other and what a call left, and hide names in arguments. 200 programs make a file: those with a mistake for
+# clang are left out, and of the others PRINTER, a build with hook.py's patch, has to print clang's tokens (clang -E, read by the same build). With MAINS, a build of main's,
+# each program that differs is shown with main's answer. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
+import collections, concurrent.futures as cf, os, random, re, subprocess, sys
+W=os.environ.get('WF0C','/root/wf0c')+'/bin/'; B=W+sys.argv[1]+'/buster-cc'; SEED=int(sys.argv[2]); COUNT=int(sys.argv[3]); M=W+sys.argv[4]+'/buster-cc' if len(sys.argv)>4 else None
+OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
+HEAD='#define CAT(a,b) a##b\n#define JOIN(a,b) CAT(a,b)\n#define ID(x) x\n#define NIL\n#define CALL(f,x) f(x)\n#define TWO(x) x x\n#define DROP(x)\n#define STR(x) #x\n#define XSTR(x) STR(x)\n'
+def program(R,i):
+    p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g')) for n in names}
+    def item(ps,d):
+        k=R.random()
+        if ps and k<.26: return R.choice(ps)
+        if k<.44: return R.choice(names)
+        if k<.60 and d: n=R.choice(names); return n+'('+(item(ps,d-1)+(','+item(ps,d-1) if kind[n]=='g' else ''))+')'
+        if k<.70: return 'CAT(%s,%s)'%(p,R.choice('abcde'))
+        if k<.74 and d: return 'JOIN(%s,ID(%s))'%(p,R.choice('abcde'))
+        if ps and k<.80 and d: return R.choice(ps)+'('+item(ps,d-1)+')'
+        if k<.86 and d: return R.choice(('ID','TWO','ID','XSTR','DROP','STR'))+'('+item(ps,d-1)+')'
+        if k<.90 and d: return 'CALL(%s,%s)'%(R.choice(names),item(ps,d-1))
+        if k<.93: return '('+item(ps,max(d-1,0))+')'
+        return R.choice(('1','2','NIL','+','k'))
+    def text(ps):
+        n=R.choice((1,1,1,2,2,3,4)); t=' '.join(item(ps,2) for _ in range(n))
+        return t+(R.choice(('(1)',' (3)','(NIL)','')) if R.random()<.35 else '')
+    L=[]
+    for n in names:
+        k=kind[n]
+        if R.random()<.3: ps=[] if k=='o' else ['x'] if k=='f' else ['x','y']; L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',R.choice(names+['x']) if ps else R.choice(names)))
+        else: ps=[] if k=='o' else ['x'] if k=='f' else ['x','y']; L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',text(ps)))
+    uses=['"@%d.%d" %s ;'%(i,u,text([])) for u in range(3)]
+    if R.random()<.3: n=R.choice(names); uses[1:1]=['#undef '+n]+(['#define %s%s'%(n,R.choice((' 5',' k','(x) x',' '+R.choice(names))))] if R.random()<.7 else [])
+    return L+uses
+# Prosser's algorithm for macros (WG14 N/D 1986), which main follows: a token keeps the names that it was hidden from when it goes from an argument into the text. clang and
+# gcc forget them there unless they left the token itself alone. C leaves none of this open but is hard to read. Token: (text, a space before it, hidden).
+WORD=re.compile(r'"(?:[^"\\\\]|\\\\.)*"|\w+|##|#|\S|\s+')
+def lex(t):
+    r=[]; sp=False
+    for w in WORD.findall(t):
+        if w.isspace(): sp=True
+        else: r.append((w,sp,frozenset())); sp=False
+    return r
+class Prosser:
+    def __init__(self): self.m={}; self.steps=0
+    def line(self,l):
+        m=re.match(r'#define (\w+)(\(([^)]*)\))?(.*)',l)
+        if m: self.m[m.group(1)]=([x for x in m.group(3).split(',') if x] if m.group(2) else None,lex(m.group(4))); return None
+        if l.startswith('#undef '): self.m.pop(l[7:],None); return None
+        return self.expand(lex(l))
+    def expand(self,ts):
+        out=[]; ts=list(reversed(ts))
+        while ts:
+            self.steps+=1
+            if self.steps>200000: raise OverflowError
+            t=ts.pop(); d=self.m.get(t[0]) if t[0] not in t[2] else None
+            if d is not None and d[0] is None: r=self.subst(d[1],{},t[2]|{t[0]})
+            elif d is not None and ts and ts[-1][0]=='(':
+                k=len(ts)-2; depth=1; args=[[]]
+                while k>=0:
+                    w=ts[k]; depth+=(w[0]=='(')-(w[0]==')')
+                    if depth==0: break
+                    if w[0]==',' and depth==1: args.append([])
+                    else: args[-1].append(w)
+                    k-=1
+                if k<0: out.append(t); continue
+                if len(args)!=max(1,len(d[0])): raise ValueError
+                hs=(t[2]&ts[k][2])|{t[0]}; del ts[k:]; r=self.subst(d[1],dict(zip(d[0],args)),hs)
+            else: out.append(t); continue
+            if r: r[0]=(r[0][0],t[1],r[0][2])
+            ts+=reversed(r)
+        return out
+    def subst(self,body,ap,hs):
+        o=[]; i=0; n=len(body)
+        while i<n:
+            w,sp,_=body[i]; paste=i+1<n and body[i+1][0]=='##'
+            if w=='#' and i+1<n and body[i+1][0] in ap:
+                a=ap[body[i+1][0]]; o.append(('"'+''.join((' ' if x[1] and k else '')+x[0].replace('\\','\\\\').replace('"','\\"') if x[0][0]=='"' else (' ' if x[1] and k else '')+x[0] for k,x in enumerate(a))+'"',sp,frozenset())); i+=2; continue
+            if w=='##':
+                x=body[i+1]; r=ap[x[0]] if x[0] in ap else [x]; i+=2
+                if r:
+                    l=o.pop() if o and o[-1][0]!='' else (o.pop() if o else ('',sp,frozenset())); o.append((l[0]+r[0][0],l[1],l[2]&r[0][2] if l[0] else r[0][2])); o+=r[1:]
+                continue
+            if w in ap:
+                r=list(ap[w]) if paste else self.expand(ap[w])
+                if r: r[0]=(r[0][0],sp,r[0][2])
+                o+=r if r or not paste else [('',sp,frozenset())]
+            else: o.append((w,sp,frozenset()))
+            i+=1
+        return [(a,b,c|hs) for a,b,c in o if a!='']
+def split(t):
+    # The printer writes each token with its place where it has one. The use's number is a string in front of it.
+    d={}; cur=None
+    for w in re.sub(rb'(?<=[^" ])@\d+(?=\s|$)',b'',t).split():
+        m=re.match(rb'3:"@(\d+)\.(\d+)"',w)
+        if m: cur=(int(m.group(1)),int(m.group(2))); d[cur]=[]
+        elif cur: d[cur].append(w)
+    return d
+def dump(b,f):
+    try: p=subprocess.run([b,'-w','-c',f],capture_output=True,timeout=60)
+    except subprocess.TimeoutExpired: return -1,b'',b'time'
+    return p.returncode,p.stdout,p.stderr
+def one(s):
+    R=random.Random(s); P=[program(R,i) for i in range(PER)]; f='%s/%d'%(OUT,s); live=list(range(PER)); K=collections.Counter(); bad=[]
+    def write(name,ids): open(name,'w').write(HEAD+'\n'.join('\n'.join(P[i]) for i in ids)+'\n')
+    write(f+'.c',live); p=subprocess.run(['clang','-E','-P','-ferror-limit=0','-w',f+'.c'],capture_output=True); at=HEAD.count('\n'); own={}
+    for i in live:
+        for l in P[i]: at+=1; own[at]=i
+    refused={own.get(int(m)) for m in re.findall(rb'\.c:(\d+):\d+: (?:fatal )?error',p.stderr)}; live=[i for i in live if i not in refused]; K['refused by clang']+=PER-len(live)
+    write(f+'.c',live); p=subprocess.run(['clang','-E','-P','-w',f+'.c'],capture_output=True); open(f+'.e.c','wb').write(p.stdout)
+    want=dump(B,f+'.e.c'); got=dump(B,f+'.c')
+    if p.returncode or want[0]: K['clang -E can not be read']+=1; return K,bad
+    a=split(want[1])
+    if got[0]:
+        # One that is refused hides the others: each alone.
+        for i in live:
+            write(f+'.1.c',[i]); g=dump(B,f+'.1.c')
+            if g[0]:
+                n='%s/bad.%d.%d.c'%(OUT,s,i); open(n,'w').write(HEAD+'\n'.join(P[i])+'\n'); v='REFUSED'+(', main takes it' if M and not dump(M,n)[0] else ''); K[v]+=1; bad.append((s,i,v,g[2][-150:].decode(errors='replace')))
+            else: got=(0,got[1] if got[0]==0 else b'',b''); got=(0,got[1]+b'\n'+g[1],b'')
+    b=split(got[1])
+    for i in live:
+        K['uses compared']+=sum(k[0]==i for k in a)
+        if any(x[:2]==(s,i) for x in bad): continue
+        d=[k for k in a if k[0]==i and a[k]!=b.get(k)]; K['DIFFERENT' if d else 'right']+=1
+        if d:
+            n='%s/bad.%d.%d.c'%(OUT,s,i); open(n,'w').write(HEAD+'\n'.join(P[i])+'\n'); m=split(dump(M,n)[1]) if M else {}
+            g=subprocess.run(['gcc','-E','-P','-w',n],capture_output=True); open(f+'.g.c','wb').write(g.stdout); g=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c')
+            # Where the `(` of a call comes from behind the macro that left the name, C doesn't say whether that macro's name is hidden in the call: clang and gcc differ.
+            say=lambda t: 'as clang' if all(t.get(k)==a[k] for k in d) else 'as new' if all(t.get(k)==b.get(k) for k in d) else 'neither'
+            pr=Prosser(); q=[]
+            try:
+                for l in HEAD.split('\n')+P[i]:
+                    r=pr.line(l) if l else None
+                    if r: q.append(' '.join(x[0] for x in r))
+                open(f+'.g.c','w').write('\n'.join(q)+'\n'); q=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c')
+                w=', new as Prosser' if all(b''.join(q.get(k,[]))==b''.join(b.get(k,[])) for k in d) else ', NEW AS NOBODY'
+            except (OverflowError,ValueError,RecursionError,IndexError) as e: w=', Prosser '+type(e).__name__
+            v='gcc '+say(g)+(', main '+say(m) if M else '')+w; K[v]+=1
+            bad.append((s,i,v,[(b' '.join(a[k]).decode()[:90],b' '.join(b.get(k,[b'nothing'])).decode()[:90]) for k in d[:1]]))
+    for x in (f+'.c',f+'.e.c',f+'.1.c'):
+        if os.path.exists(x): os.unlink(x)
+    return K,bad
+if __name__=='__main__':
+    K=collections.Counter(); shown=0
+    with cf.ProcessPoolExecutor(int(os.environ.get('JOBS','4'))) as p:
+        for k,bad in p.map(one,range(SEED,SEED+max(1,COUNT//PER))):
+            K+=k
+            for b in bad:
+                shown+=1
+                if shown<=12 or 'as Prosser' not in b[2]: print(b,flush=True)
+    print(dict(K))
+    sys.exit(1 if K['DIFFERENT'] or any(k.startswith('REFUSED') for k in K) or not K['uses compared'] else 0)
