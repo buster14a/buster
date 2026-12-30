@@ -5566,18 +5566,19 @@ static void wf_note_prototype_cold(WfEngine* eng, uint32_t id)
             wf_materialize_fn_proto_cold(eng, id);
             WfBind before = eng->binds[id];
             const uint32_t sig = wf_bind_fn_sig(before);
+            const bool own = sig != BUSTER_WF_FUNC_OPEN_SIG && sig != BUSTER_WF_FUNC_NO_PARAMS_SIG; // these two have no row in the table
             if (eng->fn_sig_count + 1u >= eng->fn_sig_cap)
             {
                 (void)wf_grow_cold(eng, WF_TABLE_FN_SIG, eng->fn_sig_count + 1u);
             }
-            if (sig != BUSTER_WF_FUNC_OPEN_SIG && eng->fn_sig_count + 1u < eng->fn_sig_cap)
+            if (own && eng->fn_sig_count + 1u < eng->fn_sig_cap)
             {
                 // The prototype takes the function's own signature.
                 eng->fn_sig_count += 1u;
                 eng->fn_sigs[eng->fn_sig_count] = eng->fn_sigs[sig];
                 before = wf_bind_fn_with_sig(before, eng->fn_sig_count);
             }
-            else if (sig != BUSTER_WF_FUNC_OPEN_SIG)
+            else if (own)
             {
                 wf_fail_cold(eng, "function signature table capacity exceeded");
             }

@@ -461,10 +461,34 @@ static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* t
     }
 }
 
-// The function id, which nothing has declared before, was defined with an empty list. If that is `()`, the binding says so.
+// The row in lazy_protos of the definition `int f() { ... }` that is the file's first declaration of the function id, or 0.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_no_params_row_cold(const WfEngine* eng, uint32_t id)
+{
+    _Static_assert(sizeof(WfLazyProto) == 16u && offsetof(WfLazyProto, ret_type) == 8u && offsetof(WfLazyProto, name_id) == 12u, "four rows are a vector");
+    const __m512i want = _mm512_set1_epi64((int64_t)((uint64_t)id << 32 | BUSTER_WF_NO_PARAMS_ROW));
+    const uint32_t rows = eng->lazy_proto_count + 1u;
+    uint32_t found = 0u;
+    for (uint32_t i = 0u; i < rows && found == 0u; i += 4u)
+    {
+        const __mmask8 in = (__mmask8)_bzhi_u32(0xaau, 2u * (rows - i < 4u ? rows - i : 4u));
+        const uint32_t hit = _mm512_mask_cmpeq_epi64_mask(in, _mm512_maskz_loadu_epi64(in, eng->lazy_protos + i), want);
+        found = hit != 0u ? i + _tzcnt_u32(hit) / 2u : 0u;
+    }
+    return found;
+}
+
+// The function id, which nothing has declared before, was defined with an empty list. If that is `()`, the binding says so. A row in lazy_protos
+// says where it stands, for bodies that are read late (wf_note_linked_cold).
 BUSTER_WF_PRESERVE_COLD
 static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id)
 {
+    const uint32_t row = eng->lazy_proto_count + 1u;
+    if (row < eng->lazy_proto_cap || wf_grow_cold(eng, WF_TABLE_LAZY_PROTO, row))
+    {
+        eng->lazy_protos[row] = (WfLazyProto){ .ret_type = BUSTER_WF_NO_PARAMS_ROW, .name_id = id };
+        eng->lazy_proto_count = row;
+    }
     const WfBind b = eng->binds[id];
     if (wf_bind_fn_call_sig(b) == BUSTER_WF_FUNC_OPEN_SIG)
     {
@@ -2011,6 +2035,15 @@ static void wf_note_linked_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeC
         WfLinkedName joined = { .id = id, .code = code, .bind = bind };
         why = wf_join_linked_cold(eng, &joined, file, file_code);
     }
+    // In front of `int f() { ... }`, as the file's first declaration, a prototype can't have parameters (C17 6.7.6.3p15). A body that is read late sees
+    // that definition already, but knows its own place.
+    bool in_front = false;
+    if (wf_bind_sym_kind(bind) == WF_SYM_FUNC && !is_open)
+    {
+        WfFnParams params;
+        wf_fn_params_of_bind_cold(eng, bind, &params);
+        in_front = params.count != 0u && (!linked || (eng->protos_known != 0u && eng->protos_known <= wf_no_params_row_cold(eng, id)));
+    }
     const uint32_t count = eng->linked_count;
     WfLinkedName* const row = wf_linked_row_cold(eng, id, bind, code);
     if (row != NULL && eng->linked_readings != 0u && eng->linked_changes == BUSTER_WF_MAX_LINKED_CHANGES)
@@ -2029,7 +2062,7 @@ static void wf_note_linked_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeC
             eng->linked_changes += 1u;
         }
         const char* const other = wf_join_linked_cold(eng, row, bind, code);
-        row->flags |= flags;
+        row->flags |= flags | (in_front ? BUSTER_WF_LINKED_FRONT : 0u);
         why = why != NULL ? why : other;
     }
     if (why != NULL)
@@ -2075,9 +2108,10 @@ static void wf_check_linked_cold(WfEngine* eng)
             }
             const char* const why = wf_join_linked_cold(eng, at, eng->binds[id], wf_ident_code(eng, id));
             const bool is_empty = (at->flags & (BUSTER_WF_LINKED_EMPTY | BUSTER_WF_LINKED_OPEN)) == BUSTER_WF_LINKED_EMPTY && !wf_some_fn_is_unread_cold(eng, id);
-            if (why != NULL || is_empty || (is_static && (at->flags & BUSTER_WF_LINKED_EXTERNAL) != 0u))
+            const bool in_front = (at->flags & BUSTER_WF_LINKED_FRONT) != 0u && wf_no_params_row_cold(eng, id) != 0u;
+            if (why != NULL || is_empty || in_front || (is_static && (at->flags & BUSTER_WF_LINKED_EXTERNAL) != 0u))
             {
-                wf_refuse_again_cold(eng, id, why != NULL ? why : (is_empty ? BUSTER_WF_AGAIN_TYPE : BUSTER_WF_AGAIN_STATIC));
+                wf_refuse_again_cold(eng, id, why != NULL ? why : (is_empty || in_front ? BUSTER_WF_AGAIN_TYPE : BUSTER_WF_AGAIN_STATIC));
             }
         }
     }
