@@ -521,6 +521,7 @@ static WfExprInfo wf_type_rare_atom_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
     else if (k == WF_TOK_LAND && kinds[p + 1u] == WF_TOK_IDENT)
     {
         // GNU C's `&&label`
+        wf_type_label_name_cold(eng, eng->tile->data[p + 1u]);
         x = wf_expr_value(wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u));
         *p_io = p + 2u;
     }

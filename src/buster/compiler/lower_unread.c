@@ -5,11 +5,22 @@
 // asked for its type, which refuses what the evaluator would, and declares what stands in it, in the text's order:
 //   - wf_type_operand: an expression, as what __builtin_choose_expr leaves out
 //   - wf_type_initializer: an initializer, by the one walk that says where each value goes (compiler/lower_initializer.c)
+//   - wf_type_excess_cold: the values that an initializer has no place for, which nobody evaluates anywhere
 //   - wf_type_statements_cold: the statements of a statement expression in front of the one with its value
 // Part of compiler/lower.c's unit, behind the walk of initializers.
 #pragma once
 
 #include <buster/compiler/engine.h>
+
+// The expression [p, end), if there is one.
+BUSTER_WF_COLD
+static void wf_type_clause_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    if (p < end)
+    {
+        wf_type_operand(eng, p, end);
+    }
+}
 
 // The expression [s, end) initializes an object of the type TO.
 BUSTER_WF_COLD
@@ -47,7 +58,6 @@ static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uin
 {
     const uint32_t note_from = eng->init_note_from;
     const uint32_t note_count = eng->init_note_count;
-    const uint32_t start = p;
     WfInitWalk w = wf_init_begin_cold(eng, WF_INIT_TYPES, 0, wf_ty_unatomic(eng, ty));
     WfInitItem item;
     eng->init_note_from = note_count;
@@ -66,19 +76,74 @@ static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uin
     wf_init_end(eng, &w);
     eng->init_note_from = note_from;
     wf_init_note_rewind(eng, note_count);
-    if (!eng->failed)
+}
+
+// The values [p, end) that have no place in their object, in braces or not. C17 6.7.9p2 forbids them; clang and gcc only warn, but read them.
+BUSTER_WF_COLD
+static void wf_type_excess_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    while (p < end && !eng->failed)
     {
-        wf_declare_operand(eng, start, end); // what stands in values without a place
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_IDENT)
+        {
+            p += 2u;
+        }
+        else if (k == WF_TOK_LBRACKET)
+        {
+            p = wf_group_end(kinds, p, end);
+        }
+        else if (k == WF_TOK_LBRACE || k == WF_TOK_RBRACE || k == WF_TOK_COMMA || k == WF_TOK_ASSIGN || k == WF_TOK_RAW_BYTES)
+        {
+            p += 1u;
+        }
+        else
+        {
+            const uint32_t behind = wf_list_value_end_cold(kinds, p, end);
+            wf_type_clause_cold(eng, p, behind);
+            p = behind > p ? behind : p + 1u;
+        }
     }
 }
 
-// The expression in the parentheses at LPAREN, or an empty clause of a `for`, up to END.
+// The label ID, which something names that isn't evaluated.
 BUSTER_WF_COLD
-static void wf_type_clause_cold(WfEngine* eng, uint32_t p, uint32_t end)
+static void wf_type_label_name_cold(WfEngine* eng, uint32_t id)
+{
+    if (eng->jumps.end != 0u)
+    {
+        (void)wf_jump_labels_cold(eng);
+        if (wf_jump_name_cold(eng, id)->definitions == 0u && wf_checks_on(eng))
+        {
+            wf_fail_undeclared_cold(eng, id, "use of undeclared label");
+        }
+    }
+}
+
+// The condition [p, end) of the statement of KIND, which can have none in a `for` (C17 6.8.4.1p1, 6.8.4.2p1, 6.8.5p2).
+BUSTER_WF_COLD
+static void wf_type_condition_cold(WfEngine* eng, uint8_t kind, uint32_t p, uint32_t end)
 {
     if (p < end)
     {
-        wf_type_operand(eng, p, end);
+        const uint32_t type = wf_ty_strip_bitfield(wf_expr_convert(eng, wf_infer_expr_type_cold(eng, p, end, NULL)).type.word);
+        const bool chooses = kind == WF_TOK_KW_SWITCH;
+        (void)(!eng->failed && wf_operand_invalid_cold(eng, type, chooses ? WF_OPERAND_INTEGER : WF_OPERAND_SCALAR, chooses ? BUSTER_WF_SWITCH_KEY_ERROR : BUSTER_WF_VEC_CAST_ERROR));
+    }
+}
+
+// The operands of the `asm` [p, end): each is in parentheses behind its constraint.
+BUSTER_WF_COLD
+static void wf_type_asm_operands_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    while (p + 1u < end)
+    {
+        const bool operand = kinds[p] == WF_TOK_STR && kinds[p + 1u] == WF_TOK_LPAREN;
+        const uint32_t behind = operand ? wf_group_end(kinds, p + 1u, end) : p + 1u;
+        wf_type_clause_cold(eng, p + 2u, operand ? behind - 1u : p + 2u);
+        p = behind;
     }
 }
 
@@ -108,7 +173,7 @@ static uint32_t wf_type_for_header_cold(WfEngine* eng, uint32_t lparen, uint32_t
     {
         wf_type_clause_cold(eng, lparen + 1u, first);
     }
-    wf_type_clause_cold(eng, first + 1u, second);
+    wf_type_condition_cold(eng, WF_TOK_KW_FOR, first + 1u, second);
     wf_type_clause_cold(eng, second + 1u, close);
     return behind;
 }
@@ -165,7 +230,7 @@ static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end)
         else if (controls)
         {
             const uint32_t behind = wf_group_end(kinds, p + 1u, end);
-            wf_type_clause_cold(eng, p + 2u, behind - 1u);
+            wf_type_condition_cold(eng, k, p + 2u, behind - 1u);
             p = behind;
         }
         else if (k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT || (k == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_COLON))
@@ -192,9 +257,17 @@ static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end)
             {
                 wf_type_clause_cold(eng, p + 1u, next - 1u);
             }
-            else
+            else if (k == WF_TOK_KW_GOTO && kinds[p + 1u] == WF_TOK_IDENT)
             {
-                wf_declare_operand(eng, p, next); // `asm`, `goto`, `break`
+                wf_type_label_name_cold(eng, eng->tile->data[p + 1u]);
+            }
+            else if (k == WF_TOK_KW_GOTO)
+            {
+                wf_type_clause_cold(eng, p + 1u, next - 1u);
+            }
+            else if (k == WF_TOK_KW_ASM)
+            {
+                wf_type_asm_operands_cold(eng, p, next);
             }
             p = next;
         }

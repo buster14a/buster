@@ -658,7 +658,12 @@ static inline bool wf_init_find_place(WfEngine* eng, WfInitWalk* w, uint32_t* p_
         wf_init_settle(eng, fr);
         if (wf_init_is_full(fr))
         {
+            const uint32_t excess = p;
             p = wf_init_skip_excess(eng, p, limit);
+            if (w->use != WF_INIT_COUNT)
+            {
+                wf_type_excess_cold(eng, excess, p);
+            }
         }
         else if (BUSTER_UNLIKELY(fr->idx == 0u && fr->is_array && fr->has_brace && wf_ty_is_vector(eng, fr->ty)) && k != WF_TOK_LBRACE && wf_init_takes_whole(eng, p, limit, fr->ty) != 0u)
         {

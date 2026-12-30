@@ -3024,6 +3024,8 @@ static inline void wf_type_operand(WfEngine* eng, uint32_t p, uint32_t end)
     (void)wf_infer_expr_type_cold(eng, p, end, NULL);
 }
 BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static void wf_type_excess_cold(WfEngine* eng, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static void wf_type_label_name_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_COLD static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 BUSTER_WF_COLD static WfExprInfo wf_unary_expr_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, bool aligned, uint32_t* next);
@@ -5149,6 +5151,7 @@ static inline bool wf_checks_on(const WfEngine* eng)
 #define BUSTER_WF_INCOMPLETE_VALUE "an incomplete struct or union has no value"
 #define BUSTER_WF_INCOMPLETE_STEP "arithmetic on a pointer to an incomplete struct or union"
 #define BUSTER_WF_INCOMPLETE_SIZE "sizeof or _Alignof of an incomplete struct or union type"
+#define BUSTER_WF_SWITCH_KEY_ERROR "a switch on a value that is no integer"
 #define BUSTER_WF_INCOMPLETE_CALL "a function takes or returns an incomplete type"
 
 // Whether TY is a struct, a union or an enum that has no body yet (C17 6.2.5p22). A struct's size is 0 then, as that of GNU C's empty one.
@@ -29492,7 +29495,6 @@ static inline void wf_check_switch_label(WfEngine* eng, bool is_default)
     }
 }
 
-#define BUSTER_WF_SWITCH_KEY_ERROR "a switch on a value that is no integer"
 
 // A `break` outside every loop and switch, or a `continue` outside every loop (C17 6.8.6.2p1, 6.8.6.3p1, #5564).
 BUSTER_WF_PRESERVE_COLD

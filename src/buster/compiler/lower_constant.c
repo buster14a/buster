@@ -3685,6 +3685,7 @@ static WfConst wf_ce_fold_cold(WfEngine* eng, uint32_t s, uint32_t e)
                 wf_init_end(eng, &level->walk);
             }
             eng->ginit_top = base;
+            more = !eng->failed; // behind an error nothing is read: the lists of functions in there would be lost
         }
     }
     if (!c.bad && c.want == 0u && c.p != e)
