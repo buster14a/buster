@@ -51,7 +51,6 @@
     X(INL_KIND, inl_kind_cap, inl_tok_used, inl_tok_used, 0u, 0u, 1u, 524288u, 4194304u) \
     X(INL_PARAM, inl_param_cap, inl_param_used, inl_param_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_PARAM, pp_param_cap, pp_param_used, pp_param_used, 0u, 0u, 0u, 0u, 0u) \
-    X(PP_FLAT_DEP, pp_flat_dep_cap, pp_flat_dep_used, pp_flat_dep_used, 0u, 0u, 0u, 0u, 0u) \
     X(PP_WORK, pp_work_cap, pp_work_cap, pp_work_cap, 0u, 0u, 0u, 0u, 0u) \
     X(PP_SPILL, pp_spill_cap, pp_spill_tail, pp_spill_tail, 0u, 0u, 0u, 0u, 0u) \
     X(DATA, data_cap, data_used, data_used, 0u, 0u, 0u, 0u, 0u) \
@@ -75,7 +74,6 @@
     X(HDR_HT) \
     X(CUR_DIR) \
     X(ARRAY_HT) \
-    X(TMPL_BUF) \
     X(TILE) \
     X(TILE_RAW) \
     X(TILE_BLOCK) \
@@ -169,7 +167,6 @@ typedef enum WfPlan
     X(ARRAY_HT, arr_ht, sizeof(uint16_t), DENSE, 6)                              \
     X(ARRAY, arr_ht_slots, sizeof(uint16_t), DENSE, 6)                           \
     X(IDENT_WORD, pp_plan_dep_bits, sizeof(uint64_t), DENSE, 6)                  \
-    X(TMPL_BUF, pp_tmpl_buf, sizeof(WfFlatSoA), DENSE, 6)                        \
     X(TILE, tile_memory, 64u, SLAB, 6)                                           \
     X(FN_SIG, fn_sigs, sizeof(WfFnSig), DENSE, 6)                                \
     X(QFN, qfn, sizeof(WfFnJob), DENSE, 6)                                       \
@@ -195,7 +192,6 @@ typedef enum WfPlan
     X(PP_TOK, pp_tok_data, sizeof(uint32_t), DENSE, 6)                           \
     X(PP_PARAM, pp_param_ids, sizeof(uint32_t), SLAB, 6)                         \
     X(PP_HS, pp_hs_memory, sizeof(uint32_t), SLAB, 6)                            \
-    X(PP_FLAT_DEP, pp_flat_deps, sizeof(uint32_t), SLAB, 6)                      \
     X(PP_PLAN_DEP, pp_plan_deps, sizeof(WfPlanDep), DENSE, 6)                    \
     X(PP_TMPL, pp_tmpls, sizeof(WfPpTmpl), DENSE, 6)                             \
     X(PP_BC, pp_bc, sizeof(uint32_t), DENSE, 6)                                  \
@@ -251,7 +247,6 @@ typedef enum WfPlan
     X(MACRO, macro_def_hash, sizeof(uint64_t), DENSE, 6)                         \
     X(MACRO, macros, sizeof(WfMacro), DENSE, 6)                                  \
     X(MACRO, mac_fast, sizeof(WfMacFast), DENSE, 6)                              \
-    X(MACRO, macro_flat_dep, sizeof(uint32_t), DENSE, 6)                         \
     X(MACRO, macro_ident_id, sizeof(uint32_t), DENSE, 6)                         \
     X(MACRO, macro_pdep, sizeof(uint32_t), DENSE, 6)                             \
     X(MACRO, macro_raw_span, sizeof(uint64_t), SLAB, 6)                          \
@@ -335,7 +330,6 @@ static const WfMemoryMap wf_memory_map = {
     X(ARRAY, 16u, 128u, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, BUSTER_WF_MAX_ARRAYS, 512u, BUSTER_WF_MAX_ARRAYS, 512u, 512u) \
     EVERY(ARRAY_HT, BUSTER_WF_ARRAY_SLOTS) \
     X(IDENT_WORD, 8u, 40u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u, BUSTER_WF_MAX_IDENTS / 64u) /* one for 64 of IDENT's */ \
-    EVERY(TMPL_BUF, 2u) \
     EVERY(TILE, sizeof(WfTileMemory) / 64u) \
     EVERY(TILE_RAW, BUSTER_WF_TILE_RAW_BYTES / 64u) \
     X(TILE_BLOCK, BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_SMALL), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_MEDIUM), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_UNITY_LARGE), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH), BUSTER_WF_TILE_BLOCK(BUSTER_WF_TILE_BATCH_LARGE)) \
@@ -362,7 +356,6 @@ static const WfMemoryMap wf_memory_map = {
     EVERY(INL_PARAM, 262144u) \
     EVERY(PP_PARAM, 131072u) \
     EVERY(PP_HS, BUSTER_WF_PP_HS_CAP) \
-    EVERY(PP_FLAT_DEP, 65536u) \
     EVERY(PP_WORK, BUSTER_WF_PP_WORK_CAP) \
     EVERY(PP_SPILL, 262144u) \
     EVERY(DATA, BUSTER_WF_DATA_CAP) \
@@ -453,7 +446,6 @@ enum
     X(MACRO, mac_fast)               \
     X(MACRO, macro_def_hash)         \
     X(MACRO, macro_ident_id)         \
-    X(MACRO, macro_flat_dep)         \
     X(MACRO, macro_pdep)             \
     X(MACRO, macro_raw_span)         \
     X(I64, i64_pool)                 \
@@ -481,7 +473,6 @@ enum
     X(MEMBER_L1, member_l1)          \
     X(ARRAY_HT, arr_ht)              \
     X(IDENT_WORD, pp_plan_dep_bits)  \
-    X(TMPL_BUF, pp_tmpl_buf)         \
     X(VFS, vfs_entries)              \
     X(VFS_HT, vfs_ht)                \
     X(VFS_HT, vfs_ino_ht)            \
@@ -508,7 +499,6 @@ enum
     X(PP_WORK, pp_work_in)           \
     X(PP_WORK, pp_work_out)          \
     X(PP_HS, pp_hs_memory)           \
-    X(PP_FLAT_DEP, pp_flat_deps)     \
     X(TYPES, types)                  \
     X(CONSTANTS, constants)          \
     X(INIT_STACK, init_stack)        \
