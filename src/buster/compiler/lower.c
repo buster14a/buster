@@ -33155,6 +33155,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             {
                 wf_declare_typedef_again_cold(eng, tid, t);
             }
+            wf_check_waiting_protos(eng);
             t = wf_type_of_typedef(eng, t, asked);
             wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
@@ -37100,6 +37101,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             wf_flush_queued_fns(eng);
                         }
                     }
+                    wf_check_waiting_protos(eng);
                     wf_set_bind_inline(eng, nid, wf_bind_sym(WF_SYM_TYPEDEF, sty));
                     if (BUSTER_UNLIKELY(wf_ident_code(eng, nid) != 0u))
                     {
