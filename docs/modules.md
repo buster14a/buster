@@ -8,7 +8,7 @@ it may use, and who is responsible for the state that they share.
 [`src/buster/tools/ci/modules.txt`](../src/buster/tools/ci/modules.txt), the table that [the check](#the-check) reads,
 describes today's files, and says of each definition that is to move where it goes. So the design is held against the
 code that there is. The base and the linker reach the system through [`os.h`](hosts.md#the-system-layer) alone since
-Mod 3c. Next is Mod 4.
+Mod 3c. [Mod 4](#mod-4-the-linker) is next, and its tool and its list of names are there.
 
 **Numbers** are from `main` at `465eeffff` (December 25, 2026). The check ran with the pinned clang 23.1.4, and the
 trial's builds are clang 23.1.8's. [The record](#evidence) has every name behind the numbers. They count the module
@@ -127,38 +127,38 @@ them. Mod 2 gives whole files their new names, and Mod 3 to 5 cut out the parts.
 **Until Mod 4** `arena` and `lane` have a file more, [`NAME_state.c`](#programs-that-are-still-one-file).
 
 **Three modules of [the layout](structure.md#layout-and-modules) can't be cut out of a file,** so they aren't in the
-table yet. `system.h` and `process` come with Mod 4, which has the build and the test programs that need them, and
+table yet. `system.h` comes with Mod 4b, which has the build that needs it, `process` with the test programs of Mod 4c, and
 `elf.h` with Host 6. A header for time, for hashes or for CRC-32 isn't needed: compiler and linker share only tiny
 functions, and the clock is in `os.h`.
 
 ### Linker
 
-Today's files are in `src/buster/compiler/`.
+All in `src/buster/linker/`, today and then.
 
-| Module | Is for | Today | Then, in `linker/` |
+| Module | Is for | Today | From Mod 4b on |
 | --- | --- | --- | --- |
-| `inflate`, `zstd` | Decompress debug sections | `inflate.{h,c}`, `linker/zstd.c` | `inflate.{h,c}`, `zstd.{h,c}` |
-| `link` | A link's tables: names, symbols, sections, relocations | `link.c`, `linker/link_x86.h` | `link.{h,c}`, `link_x86.h` |
+| `inflate`, `zstd` | Decompress debug sections | `inflate.{h,c}`, `zstd.c` | `inflate.{h,c}`, `zstd.{h,c}` |
+| `link` | A link's tables: names, symbols, sections, relocations | `link.c`, `link_x86.h` | `link.{h,c}`, `link_x86.h` |
 | `import` | Reads objects, archives, libraries and the C library's linker scripts | `import.c` | `import.{h,c}` |
 | `runtime` | Finds the C runtime's files | `runtime.c`, `runtime_paths.h` | `runtime.{h,c}` |
-| `script` | A linker script's parse tree | `linker/script.c` | `script.{h,c}` |
-| `response` | Arguments from `@file` | `linker/response.c` | `response.{h,c}` |
-| `write` | Lays out, patches and writes an executable | `linker/write.c`, `linker/write_impl.c` | `write.{h,c}`, `write_impl.c` |
-| `options` | Options about the output | `linker/options.c` | `options.{h,c}` |
-| `order` | The order of names that doesn't depend on lanes | `linker/order.c` | `order.{h,c}` |
-| `resolve` | Opens the inputs, resolves names, picks COMDAT groups, prints input paths | `linker/resolve.c`, part of `linker/driver.c` | `resolve.{h,c}` |
-| `unwind` | Prunes unwind records | `linker/unwind.c` | `unwind.{h,c}` |
-| `converted` | The types of a converted link, for `debug` and others before `convert` | parts of `linker/convert.c` and `linker/convert_unwind.c` | `converted.h` |
-| `debug` | Debug sections, with their strings merged | `linker/debug.c`, `linker/debug_strings.c` | `debug.{h,c}`, `debug_strings.c` |
-| `convert` | Makes a link of the resolved inputs | `linker/convert.c`, `linker/convert_lanes.c`, `linker/convert_unwind.c` | `convert.{h,c}`, `convert_lanes.c`, `convert_unwind.c` |
-| `literals` | Merges strings and constants | `linker/literals.c`, `linker/literals_constants.c` | `literals.{h,c}`, `literals_constants.c` |
-| `gc` | Drops sections that nothing reaches | `linker/gc.c`, most of `linker/gc_link.c` | `gc.{h,c}`, `gc_link.c` |
-| `icf` | Folds identical sections between marking and compaction | `linker/icf.c`, part of `linker/gc_link.c` | `icf.{h,c}` |
-| `place` | Where `INSERT` and an order file put sections | `linker/place.c` | `place.{h,c}` |
-| `relink` | `-r` | `linker/relink.c` | `relink.{h,c}` |
-| `driver` | A whole link, from its command line on | `linker/driver.c` | `driver.{h,c}` |
-| `wire` | What the daemon and its clients send each other | `linker/wire.h` | `wire.h` |
-| `daemon` | Keeps links in memory and patches them | `linker/daemon.c`, `linker/daemon_merged.c` | `daemon.{h,c}`, `daemon_merged.c` |
+| `script` | A linker script's parse tree | `script.c` | `script.{h,c}` |
+| `response` | Arguments from `@file` | `response.c` | `response.{h,c}` |
+| `write` | Lays out, patches and writes an executable | `write.c`, `write_impl.c` | `write.{h,c}`, `write_impl.c` |
+| `options` | Options about the output | `options.c` | `options.{h,c}` |
+| `order` | The order of names that doesn't depend on lanes | `order.c` | `order.{h,c}` |
+| `resolve` | Opens the inputs, resolves names, picks COMDAT groups, prints input paths | `resolve.c`, part of `driver.c` | `resolve.{h,c}` |
+| `unwind` | Prunes unwind records | `unwind.c` | `unwind.{h,c}` |
+| `converted` | The types of a converted link, for `debug` and others before `convert` | parts of `convert.c` and `convert_unwind.c` | `converted.h` |
+| `debug` | Debug sections, with their strings merged | `debug.c`, `debug_strings.c` | `debug.{h,c}`, `debug_strings.c` |
+| `convert` | Makes a link of the resolved inputs | `convert.c`, `convert_lanes.c`, `convert_unwind.c` | `convert.{h,c}`, `convert_lanes.c`, `convert_unwind.c` |
+| `literals` | Merges strings and constants | `literals.c`, `literals_constants.c` | `literals.{h,c}`, `literals_constants.c` |
+| `gc` | Drops sections that nothing reaches | `gc.c`, most of `gc_link.c` | `gc.{h,c}`, `gc_link.c` |
+| `icf` | Folds identical sections between marking and compaction | `icf.c`, part of `gc_link.c` | `icf.{h,c}` |
+| `place` | Where `INSERT` and an order file put sections | `place.c` | `place.{h,c}` |
+| `relink` | `-r` | `relink.c` | `relink.{h,c}` |
+| `driver` | A whole link, from its command line on | `driver.c` | `driver.{h,c}` |
+| `wire` | What the daemon and its clients send each other | `wire.h` | `wire.h` |
+| `daemon` | Keeps links in memory and patches them | `daemon.c`, `daemon_merged.c` | `daemon.{h,c}`, `daemon_merged.c` |
 
 ### The state of the optimizer and of C++
 
@@ -415,8 +415,9 @@ libclang, so every session can bring its branch over.
   and which macro has which value (`BUSTER_UNIT`).
 - **`apply` cuts a file** into definitions by its text, and takes `static` off what a header declares. A comment goes with
   what stands behind it, and an `#if` with everything inside it. What the tool can't name stops it, with the place.
-- **The list is staged first.** In 3a it begins with the line `staged`. `check` and `merge` pass over it then, and only
-  `apply --staged` uses it. 3b takes that line away in the commit that moves the definitions, which the tool alone makes.
+- **A list is staged first,** and begins with the line `staged`, as that of the linker does since 4a. `check` and `merge` pass
+  over it then, and only `apply --staged` uses it. The commit that moves the definitions takes that line away, and the tool
+  alone makes it.
 - **`merge` moves the commit that a branch started from and the branch itself,** and lets Git merge these with `main`. So
   a change inside a definition goes along with it. It applies the moves that are in force in `main` and weren't yet where
   the branch started: none, one, or both for a branch from before Mod 2. A second run changes nothing.
@@ -428,7 +429,8 @@ libclang, so every session can bring its branch over.
   (`--place NAME=FILE`).
 - **`check` finds** a definition in a file that it has left.
 
-Mod 4 and 5 use the same tool. There `modules` writes the list from the uses that it knows.
+Mod 4 and 5 use the same tool, each with a list of its own. There a script writes the list, from the uses that `modules raw`
+knows ([how](#where-each-definition-goes)).
 
 ### Every definition is accounted for
 
@@ -445,7 +447,9 @@ without a trace. So there is a second proof ([how to run it](commands/restructur
 - **A variable that units share has exactly one owner among them,** by its name and for each kind of build.
 - **The tool's own cut has to agree with clang,** piece by piece, on the name and on what it contributes. Two definitions
   of one name count apart, such as the two of `wf_sys_call6`. A piece that clang never sees needs a line with the reason.
-  Today that is one, a branch of `os.h` for GCC. What is changed by hand gets such a line too.
+  For the base that is one, a branch of `os.h` for GCC. What is changed by hand gets such a line too.
+- **An assertion has no name.** It is known by its text, and has to be in each build that had it, in any file.
+- **`build/compiler`'s four units become many in Mod 4.** So what its units have counts together there, and once.
 
 **The builds** are those of `modules.txt` and of `modules-builds.txt` beside it: `buster-ld` and `buster-cc` under each
 sanitizer, the engine as the static analyzer sees it, `build/compiler`'s units, plain and with ASan, and a benchmark.
@@ -506,6 +510,70 @@ The changes by hand that clang needs were a script's.
 | The account of `lane.c`'s definitions, in 13 builds | 4,083 before and after, each in its place, and all but one with the same text. That one is `thread_context`, whose first line an `#if` about `BUSTER_UNIT` chooses. 17 shared variables in ordinary builds and 18 with ASan, each with one owner |
 | Planted faults, with name, file and line left in place | A body that became a prototype, a variable that became `extern`, and a statement missing in a function of sanitizer builds are all found. `modules raw` of today shows none of them |
 | The six files that 3b takes apart, cut by text, in 21 builds | 531 definitions and 123 declarations, each in exactly one piece. The text alone says of 613 of 614 pieces what clang says. The last one is `thread_context` |
+
+## Mod 4: the linker
+
+The owner's decision of December 28. Three pull requests, in this order:
+
+| | Brings | Needs |
+| --- | --- | --- |
+| **4a** | What `restructure` has to learn, the linker's list of names, not in force yet, and what the next two are judged with | Mod 3 |
+| **4b** | The linker's modules, and [the build](structure.md#build) for them. `build/compiler` stays, with all its commands | 4a, and hours without a merge |
+| **4c** | The test programs, and a test for each module. `link-foreign` goes | 4b, and hours without a merge |
+
+**All evidence for 4b is for one base and one tree:** the account of the definitions, the same *code* in all five programs,
+the linked files, every test, and the build times. [A receipt](commands/receipt.md) names both, and the queue holds the
+candidate against it. If `main` moves first, the tool moves the definitions again, and everything is shown again.
+
+### Where each definition goes
+
+**Each module gets `name.h` and `name.c`,** and `name_internal.h` where its own files, its tests or a benchmark need more. No
+function changes, and 12 definitions change their module: the lines `moves` of the table.
+
+- **A script writes the list** from what clang says of the code on that day, so nobody has to choose for 3,900 definitions.
+  What another module uses stands in `name.h`, what only a file of the same module or a test uses in `name_internal.h`, and
+  the rest is declared nowhere. What a declaration needs itself goes with it, but for a structure of a later module that it
+  only points to: there it names the structure.
+- **Each file includes what it uses,** of ours and of the system's. That is checked with the headers of three versions of
+  glibc: CI's, the 9700X's, and the one of Ubuntu 24.04.
+- **The list is made anew right before 4b's move,** because other pull requests go on changing the linker. The one that 4a
+  has shows that it works, and what a review of it can look at.
+- **By hand** come the entry files, the benchmarks, the files in `src/buster/unity/`, and `arena` and `lane`, which get their
+  state back.
+
+**Tried on 4a's tree** (December 30,
+[the scripts and the results](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-names-6269-2026-12-30)):
+
+| | |
+| --- | --- |
+| Moved | 4,670 pieces of 69 files, into 145 files |
+| The new files | 28 of code, 21 headers and 14 internal ones for the linker. 41 of code, each with a header, for its tests |
+| Definitions, in `build/compiler` and `buster-ld` | 6,878, each there again once, where the list says, with its text byte for byte |
+| Variables that `build/compiler`'s units share | 37, each with one owner |
+| Each file alone | All 149 compile, with `-Wmissing-prototypes`, `-Wmissing-variable-declarations`, and each of the three glibcs |
+
+**The first trial,** of December 28, also built the programs
+([record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/linker-modules-trial-6269-2026-12-28)).
+`buster-ld` as one file had today's code, 438 functions and 1,010 other pieces. All suites of the linker and the base passed,
+but for 11 checks that need what the trial had left out, such as the program that counts threads. An edit of `import.c` built
+in 0.8 s on the 9700X instead of 3.8 s.
+
+### Its tests
+
+- **Every test registers itself,** as the base's do. `test-base` and `test-linker` run them. `build/compiler test-foreign` and
+  the other commands stay until Mod 7, because CI, the packages and the 9700X's jobs call them. They run the same tests in
+  groups.
+- **Tests start the `buster-ld` that ships.** Until 4c they start a copy of the linker inside `build/compiler`, with other
+  settings and without the daemon.
+- **What counts or refuses threads** starts `build/test-buster-ld`: the objects of that build's `buster-ld` and one of the
+  tests, linked with `--wrap=pthread_create`. It counts the starts, refuses them if a test asks for that, and says how many
+  were asked for, refused and made. If none can start, the link runs on one lane and has to end well.
+- **`process` becomes a module of the base.** It starts a program with its output in files, a time limit, and an environment
+  without Buster's variables. An inherited `BUSTER_LD_SOCKET` would send a test's links to somebody's daemon.
+- **13 of the 21 modules with code have a test today** that can be linked with only what the module may use. `script`,
+  `response`, `options`, `order`, `literals`, `place`, `relink` and `daemon` get a small new one.
+- **What the units' test says about threads stays:** which variables each thread has for itself, that all others are shared,
+  and what a new thread starts with.
 
 ## What moves
 
@@ -642,7 +710,7 @@ inside functions, or the program doesn't link. The document has the new form.
 - **The first trial's script** is no tool of this repository. [`restructure`](commands/restructure.md) is, and it
   [converts branches](#how-definitions-move) too.
 - **The linker's and the compiler's modules have no tests of their own yet.** In the trial each compiles alone, but it is only
-  linked with all others. The base's have them since Mod 3b.
+  linked with all others. The base's have them since Mod 3b, and the linker's come with [Mod 4c](#its-tests).
 
 ## Evidence
 
