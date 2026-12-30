@@ -3363,12 +3363,12 @@ static unsigned long long function_address(const char* symbols, const char* name
     return count == 1 ? address : 0;
 }
 
-// The linker's functions that a small link runs stand in the program in the order that cmake/BusterLdStartOrder.txt names them in (#1444): the ones that `joined`,
-// the parts' object, has. The C library's own have their order from its archive.
+// The linker's functions that a small link runs stand in the program in the order that cmake/BusterLdStartOrder.txt names them in (#1444): the ones that have
+// a section of their own in `joined`, the parts' object. The C library's come from its archive, and those of the start check share a section.
 static uint32_t check_start_order(const char* executable, const char* joined)
 {
     char* listing[] = { "nm", (char*)executable, 0 };
-    char* own[] = { "nm", (char*)joined, 0 };
+    char* own[] = { "readelf", "-SW", (char*)joined, 0 };
     Text symbols = capture(listing);
     Text object = capture(own);
     Text list = read_file("cmake/BusterLdStartOrder.txt");
@@ -3381,8 +3381,8 @@ static uint32_t check_start_order(const char* executable, const char* joined)
         char renamed[288];
         if (sscanf(row, "- %255s", name) == 1)
         {
-            snprintf(wanted, sizeof(wanted), " %s\n", name);
-            snprintf(renamed, sizeof(renamed), " %s.buster_split\n", name);
+            snprintf(wanted, sizeof(wanted), " .text.%s ", name);
+            snprintf(renamed, sizeof(renamed), " .text.%s.buster_split ", name);
             const unsigned long long address = strstr(object.data, wanted) != 0 || strstr(object.data, renamed) != 0 ? function_address(symbols.data, name) : 0;
             if (address != 0 && address < last)
             {
