@@ -1084,6 +1084,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         s = e + 1u;
     }
 
+    wf_calls_settle_cold(eng); // The caller's calls so far are checked with its tokens and pragmas, and the body's below with those of the body.
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
     const uint64_t saved_bloom = eng->fn_at_bloom;
@@ -1214,6 +1215,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         result = wf_release_vlas_cold(eng, saved_count, result);
     }
 
+    wf_calls_settle_cold(eng);
     st->depth -= 1u;
     while (eng->undo_count > saved_undo)
     {
@@ -1310,10 +1312,7 @@ static WfExprOut wf_eval_always_inline_call_cold(
         // A wrong number of arguments is the call's to report.
         if (rp < end && nargs == st->fns[fi].nparams)
         {
-            // Its calls are checked with its own tokens and pragmas.
-            wf_calls_settle_cold(eng);
             result = (WfExprOut){ .v = wf_ai_expand(eng, st, fi, p, rp, save_mask, call_dst), .next_p = rp + 1u, .cc = 0u };
-            wf_calls_settle_cold(eng);
         }
     }
     if (result.cc != 0u)
