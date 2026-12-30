@@ -567,3 +567,42 @@ long nc_direct_back(const NcIn* in)
     sum += nc_table[nc_back_ret_u8(in->u[2])];
     return sum;
 }
+
+long nc_packed_args(enum NcPackedU8 a, enum NcPackedS8 b, enum NcPackedU16 c, long r4, long r5, long r6, enum NcPackedU8 s1, enum NcPackedS8 s2)
+{
+    return a + 3L * b + 5L * c + r4 + r5 + r6 + 7L * s1 + 11L * s2;
+}
+
+enum NcPackedU8 nc_packed_ret_u8(unsigned x)
+{
+    return x + 0x101u;
+}
+
+enum NcPackedS8 nc_packed_ret_s8(int x)
+{
+    return x - 0x181;
+}
+
+NcPacked nc_packed_struct(NcPacked v, const NcPacked* from)
+{
+    v.a += from->a;
+    v.b -= from->b;
+    v.c += from->c;
+    v.after = from->before;
+    return v;
+}
+
+enum NcPackedU16 nc_packed_ret_u16(unsigned x)
+{
+    return x + 0x10001u;
+}
+
+long nc_packed_direct(const NcIn* in)
+{
+    const NcPacked one = { 1, NC_PACKED_U8, NC_PACKED_S8, NC_PACKED_U16, 2 };
+    const NcPacked two = nc_back_packed_struct(one, &one);
+    long sum = nc_back_packed_args((enum NcPackedU8)in->uc, (enum NcPackedS8)in->sc, (enum NcPackedU16)in->us, 1, 2, 3, NC_PACKED_U8, NC_PACKED_S8);
+    sum = sum * 3 + nc_back_packed_ret_u8(in->uc) + 1000L * nc_back_packed_ret_s8(in->sc);
+    sum = sum * 3 + two.before + 10L * two.a + 10000L * two.b + 10000000L * two.c + two.after;
+    return sum;
+}

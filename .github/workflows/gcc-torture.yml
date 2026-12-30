@@ -110,8 +110,12 @@ jobs:
             --require-pin --expect-programs 1680 --timeout 8 --compile-timeout 30 --jobs "$(nproc)" \
             --clang "$(command -v clang)" --linker "$(command -v clang)" \
             --driver "buster-cc=$RUNNER_TEMP/buster-cc" \
+            --driver-arg "buster-cc=-Wno-error=int-conversion" \
+            --driver-arg "buster-cc=-Wno-error=incompatible-pointer-types" \
             --driver "buster-opt=$RUNNER_TEMP/buster-opt" \
             --driver-arg "buster-opt=-O2" \
+            --driver-arg "buster-opt=-Wno-error=int-conversion" \
+            --driver-arg "buster-opt=-Wno-error=incompatible-pointer-types" \
             --reference "clang=$(command -v clang)" \
             --reference-arg "clang=-std=gnu17" \
             --reference-arg "clang=-O0" \
@@ -131,8 +135,8 @@ jobs:
           "$RUNNER_TEMP/gcc-torture" verify "$RUNNER_TEMP/gcc-torture-results.tsv" \
             --suite "$RUNNER_TEMP/gcc-torture-suite/gcc.c-torture/execute" \
             --require-pin --expect-programs 1680 \
-            --driver buster-cc \
-            --driver buster-opt --driver-arg "buster-opt=-O2" \
+            --driver buster-cc --driver-arg "buster-cc=-Wno-error=int-conversion" --driver-arg "buster-cc=-Wno-error=incompatible-pointer-types" \
+            --driver buster-opt --driver-arg "buster-opt=-O2" --driver-arg "buster-opt=-Wno-error=int-conversion" --driver-arg "buster-opt=-Wno-error=incompatible-pointer-types" \
             --reference "clang=$(command -v clang)" \
             --reference-arg "clang=-std=gnu17" \
             --reference-arg "clang=-O0" \

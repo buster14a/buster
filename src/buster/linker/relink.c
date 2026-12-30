@@ -15,7 +15,7 @@
 // without one takes every address as significant. So is its .llvm.call-graph-profile with its relocations (#6305), which
 // the import doesn't read: it only orders code. Refused by name: any other SHF_EXCLUDE section (the import gives
 // none an atom) but one discarded with its COMDAT group. Refused without a name: a merged section offered both atom and input
-// contributions, an atom no walk places, and an output of SHN_LORESERVE sections or more. A linker script places
+// contributions, and an atom no walk places. A linker script places
 // sections by the same first-match rule as a final link (/DISCARD/ honored; SORT ordering is not). The driver's -r
 // refuses --gc-sections, --dedup-unwind, --merge-strings, stripping and an incremental link with it
 // (linker/driver.c). Global symbol order is the link's id order, not GNU ld's hash order; the output relinks either way.
@@ -76,6 +76,7 @@ struct RelinkMerged
     uint32_t type;
     uint64_t flags;
     uint64_t entsize;
+    uint64_t key_hash;
     uint64_t align;
     uint64_t size;
     uint64_t cursor;
@@ -85,6 +86,8 @@ struct RelinkMerged
     // Whether .eh_frame's section takes no more, so that the next contribution starts another one; and 1 plus the last
     // part with records, or 0 (relink_join_frames).
     bool ended;
+    // Position in RelinkState.merged_live for live indexed sections, or UINT32_MAX when retired or unindexed.
+    uint32_t live_pos;
     uint32_t frame_part;
     uint64_t rela_count;
     // A kept COMDAT group section (.group): its ImportGroup, whose members' merged sections it names.
@@ -94,6 +97,26 @@ struct RelinkMerged
     uint32_t group_flags;
     // Whether a kept group lists the section's relocation section, which then has SHF_GROUP too.
     bool rela_grouped;
+};
+
+// 16-slot SIMD hash bucket group for merged-section lookup: 32-bit hash tags paired with 1-based indices into
+// RelinkState.merged (0 = empty, UINT32_MAX = retired ended .eh_frame slot reusable on insert without breaking
+// probe chains). SHT_GROUP and RELINK_MERGED_ALONE sections stay out of the table.
+typedef struct RelinkMergedBucket RelinkMergedBucket;
+struct RelinkMergedBucket
+{
+    uint32_t tags[16];
+    uint32_t indices[16];
+};
+
+typedef struct RelinkScriptExtra RelinkScriptExtra;
+struct RelinkScriptExtra
+{
+    String8 name;
+    uint32_t merged;
+    uint64_t value;
+    uint32_t sym_index;
+    bool hidden;
 };
 
 typedef struct RelinkState RelinkState;
@@ -106,6 +129,13 @@ struct RelinkState
     RelinkMerged* merged;
     uint32_t merged_count;
     uint32_t merged_capacity;
+    RelinkMergedBucket* merged_buckets;
+    uint32_t merged_bucket_count;
+    uint32_t* merged_live;
+    uint32_t merged_live_count;
+    uint32_t merged_live_capacity;
+    uint32_t merged_bucket_used;
+    uint64_t merged_rebuild_scans;
     RelinkPart* parts;
     uint32_t part_count;
     uint32_t part_capacity;
@@ -113,6 +143,8 @@ struct RelinkState
     uint32_t* atom_merged;
     uint64_t* section_offset;
     uint32_t* section_merged;
+    // Precomputed starting slot in section_merged/section_offset for each object id.
+    uint64_t* object_slot_base;
     uint32_t section_slots;
     bool failed;
     // By symbol, its name with its version where it has one (relink_whole_names), or 0 for a link without any. And the default
@@ -130,42 +162,277 @@ struct RelinkState
     uint32_t build_id_merged;
     uint32_t build_id_bytes;
     uint64_t build_id_offset;
+    // Evaluated -T linker-script symbol overrides (#6399): kind 0 none, 1 SHN_ABS, 2 section-relative (merged).
+    uint8_t* script_sym_kind;
+    uint32_t* script_sym_merged;
+    uint64_t* script_sym_value;
+    RelinkScriptExtra* script_extra;
+    uint32_t script_extra_count;
+    String8 script_error_name;
+    String8 script_error_reason;
 };
+
+static bool relink_script_defined(const RelinkState* state, SymbolId symbol)
+{
+    return state->script_sym_kind != 0 && state->script_sym_kind[symbol] != 0;
+}
+
+static uint64_t relink_merged_hash(String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind)
+{
+    const uint8_t* const pointer = name.length != 0 ? (const uint8_t*)name.pointer : (const uint8_t*)"";
+    const uint32_t key_type = kind == RELINK_MERGED_FRAMES ? 0u : type;
+    const uint64_t name_hash = link_hash(pointer, name.length);
+    uint64_t h = name_hash ^ ((((uint64_t)kind << 32) | (uint64_t)key_type) * BUSTER_LINK_HASH_MULTIPLIER);
+    h = link_hash_finish(h ^ flags);
+    h = link_hash_finish(h ^ entsize);
+    return h;
+}
+
+static inline bool relink_merged_matches(const RelinkMerged* merged, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind, uint64_t key_hash)
+{
+    return !merged->ended && merged->key_hash == key_hash && merged->kind == kind &&
+           (kind == RELINK_MERGED_FRAMES || merged->type == type) && merged->flags == flags && merged->entsize == entsize &&
+           merged->name.length == name.length && (name.length == 0 || memcmp(merged->name.pointer, name.pointer, name.length) == 0);
+}
+
+static void relink_index_insert(RelinkMergedBucket* buckets, uint32_t bucket_mask, uint64_t key_hash, uint32_t merged_index)
+{
+    const uint32_t tag = (uint32_t)(key_hash >> 32);
+    const __m512i zero = _mm512_setzero_si512();
+    uint32_t bucket_at = (uint32_t)key_hash & bucket_mask;
+    for (uint32_t probe = 0; probe <= bucket_mask; probe += 1)
+    {
+        RelinkMergedBucket* const bucket = &buckets[bucket_at];
+        const __m512i indices = _mm512_loadu_si512((const __m512i*)bucket->indices);
+        const uint32_t empties = (uint32_t)_mm512_cmpeq_epi32_mask(indices, zero);
+        if (empties != 0)
+        {
+            const uint32_t slot = (uint32_t)__builtin_ctz(empties);
+            bucket->tags[slot] = tag;
+            bucket->indices[slot] = merged_index + 1;
+            break;
+        }
+        bucket_at = (bucket_at + 1) & bucket_mask;
+    }
+}
+
+static void relink_index_rebuild(RelinkState* state, uint32_t target_live)
+{
+    uint32_t new_buckets = 4;
+    while (new_buckets <= UINT32_MAX / 2 && (uint64_t)new_buckets * 6 <= target_live)
+    {
+        new_buckets *= 2;
+    }
+    RelinkMergedBucket* const grown_buckets = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMergedBucket, new_buckets);
+    state->failed = state->failed || grown_buckets == 0;
+    if (!state->failed)
+    {
+        memset(grown_buckets, 0, sizeof(RelinkMergedBucket) * new_buckets);
+        const uint32_t new_mask = new_buckets - 1;
+        const RelinkMerged* const merged_list = state->merged;
+        const uint32_t* const live_list = state->merged_live;
+        const uint32_t live_count = state->merged_live_count;
+        for (uint32_t i = 0; i < live_count; i += 1)
+        {
+            const uint32_t idx = live_list[i];
+            relink_index_insert(grown_buckets, new_mask, merged_list[idx].key_hash, idx);
+        }
+        state->merged_rebuild_scans += live_count;
+        state->merged_buckets = grown_buckets;
+        state->merged_bucket_count = new_buckets;
+        state->merged_bucket_used = live_count;
+    }
+}
+
+// Mark a merged section ended, swap-remove it from merged_live, and retire its hash slot to UINT32_MAX so subsequent
+// lookups skip it in O(1), rebuilds scan only live entries, and inserts reuse its slot without breaking probe chains.
+static void relink_retire_merged(RelinkState* state, uint32_t merged_index)
+{
+    RelinkMerged* const merged = &state->merged[merged_index];
+    if (!merged->ended)
+    {
+        merged->ended = true;
+        if (merged->group == 0 && merged->kind != RELINK_MERGED_ALONE)
+        {
+            if (merged->live_pos < state->merged_live_count && state->merged_live[merged->live_pos] == merged_index)
+            {
+                const uint32_t pos = merged->live_pos;
+                const uint32_t last_pos = state->merged_live_count - 1;
+                const uint32_t last_index = state->merged_live[last_pos];
+                state->merged_live[pos] = last_index;
+                state->merged[last_index].live_pos = pos;
+                state->merged_live_count = last_pos;
+                merged->live_pos = UINT32_MAX;
+            }
+            if (state->merged_bucket_count != 0)
+            {
+                const uint32_t target = merged_index + 1;
+                const uint32_t bucket_mask = state->merged_bucket_count - 1;
+                const __m512i zero = _mm512_setzero_si512();
+                const __m512i target_vec = _mm512_set1_epi32((int)target);
+                RelinkMergedBucket* const buckets = state->merged_buckets;
+                uint32_t bucket_at = (uint32_t)merged->key_hash & bucket_mask;
+                for (uint32_t probe = 0; probe <= bucket_mask; probe += 1)
+                {
+                    RelinkMergedBucket* const bucket = &buckets[bucket_at];
+                    const __m512i indices = _mm512_loadu_si512((const __m512i*)bucket->indices);
+                    const uint32_t hit = (uint32_t)_mm512_cmpeq_epi32_mask(indices, target_vec);
+                    if (hit != 0)
+                    {
+                        const uint32_t slot = (uint32_t)__builtin_ctz(hit);
+                        bucket->indices[slot] = UINT32_MAX;
+                        break;
+                    }
+                    if (_mm512_cmpeq_epi32_mask(indices, zero) != 0)
+                    {
+                        break;
+                    }
+                    bucket_at = (bucket_at + 1) & bucket_mask;
+                }
+            }
+        }
+    }
+}
 
 static uint32_t relink_find_merged(RelinkState* state, String8 name, uint32_t type, uint64_t flags, uint64_t entsize, RelinkMergedKind kind)
 {
     uint32_t result = UINT32_MAX;
-    for (uint32_t i = 0; kind != RELINK_MERGED_ALONE && i < state->merged_count; i += 1)
+    if (!state->failed)
     {
-        const RelinkMerged* merged = &state->merged[i];
-        if (!merged->ended && merged->kind == kind && (merged->type == type || kind == RELINK_MERGED_FRAMES) && merged->flags == flags && merged->entsize == entsize && merged->name.length == name.length &&
-            (name.length == 0 || memcmp(merged->name.pointer, name.pointer, name.length) == 0))
+        const bool indexed = kind != RELINK_MERGED_ALONE;
+        const uint64_t key_hash = indexed ? relink_merged_hash(name, type, flags, entsize, kind) : 0;
+        const uint32_t tag = (uint32_t)(key_hash >> 32);
+        uint32_t free_bucket = UINT32_MAX;
+        uint32_t free_slot = 0;
+        bool free_is_empty = false;
+        if (indexed && state->merged_bucket_count == 0 && state->merged_live_count != 0)
         {
-            result = i;
+            relink_index_rebuild(state, state->merged_live_count);
         }
-    }
-    if (result == UINT32_MAX && !state->failed)
-    {
-        if (state->merged_count == state->merged_capacity)
+        if (!state->failed && indexed && state->merged_bucket_count != 0)
         {
-            const uint32_t capacity = state->merged_capacity != 0 ? state->merged_capacity * 2 : 16;
-            RelinkMerged* grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMerged, capacity);
-            state->failed = grown == 0;
-            if (!state->failed)
+            const RelinkMergedBucket* const buckets = state->merged_buckets;
+            const RelinkMerged* const merged_list = state->merged;
+            const uint32_t bucket_mask = state->merged_bucket_count - 1;
+            const __m512i zero = _mm512_setzero_si512();
+            const __m512i retired_vec = _mm512_set1_epi32((int)UINT32_MAX);
+            const __m512i tag_vec = _mm512_set1_epi32((int)tag);
+            uint32_t bucket_at = (uint32_t)key_hash & bucket_mask;
+            for (uint32_t probe = 0; probe <= bucket_mask; probe += 1)
             {
-                if (state->merged_count != 0)
+                const RelinkMergedBucket* const bucket = &buckets[bucket_at];
+                const __m512i indices = _mm512_loadu_si512((const __m512i*)bucket->indices);
+                const __m512i tags = _mm512_loadu_si512((const __m512i*)bucket->tags);
+                const uint32_t empties = (uint32_t)_mm512_cmpeq_epi32_mask(indices, zero);
+                const uint32_t retired = (uint32_t)_mm512_cmpeq_epi32_mask(indices, retired_vec);
+                const __mmask16 live = (__mmask16)~(empties | retired);
+                uint32_t matches = (uint32_t)_mm512_mask_cmpeq_epi32_mask(live, tags, tag_vec);
+                while (matches != 0)
                 {
-                    memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                    const uint32_t slot = (uint32_t)__builtin_ctz(matches);
+                    matches &= matches - 1;
+                    const uint32_t idx = bucket->indices[slot] - 1;
+                    if (relink_merged_matches(&merged_list[idx], name, type, flags, entsize, kind, key_hash))
+                    {
+                        result = idx;
+                        break;
+                    }
                 }
-                state->merged = grown;
-                state->merged_capacity = capacity;
+                if (result != UINT32_MAX)
+                {
+                    break;
+                }
+                if (free_bucket == UINT32_MAX && (retired | empties) != 0)
+                {
+                    const uint32_t pick = retired != 0 ? retired : empties;
+                    free_bucket = bucket_at;
+                    free_slot = (uint32_t)__builtin_ctz(pick);
+                    free_is_empty = retired == 0;
+                }
+                if (empties != 0)
+                {
+                    break;
+                }
+                bucket_at = (bucket_at + 1) & bucket_mask;
             }
         }
-        if (!state->failed)
+        if (!state->failed && result == UINT32_MAX)
         {
-            result = state->merged_count;
-            state->merged[state->merged_count] = (RelinkMerged){ .name = name, .type = type, .flags = flags, .entsize = entsize, .kind = kind };
-            state->merged_count += 1;
+            if (state->merged_count >= UINT32_MAX - 1)
+            {
+                state->failed = true;
+            }
+            if (!state->failed && state->merged_count == state->merged_capacity)
+            {
+                const uint32_t capacity = state->merged_capacity != 0 ? state->merged_capacity * 2 : 16;
+                RelinkMerged* grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkMerged, capacity);
+                state->failed = grown == 0;
+                if (!state->failed)
+                {
+                    if (state->merged_count != 0)
+                    {
+                        memcpy(grown, state->merged, sizeof(RelinkMerged) * state->merged_count);
+                    }
+                    state->merged = grown;
+                    state->merged_capacity = capacity;
+                }
+            }
+            if (!state->failed && indexed && state->merged_live_count == state->merged_live_capacity)
+            {
+                const uint32_t capacity = state->merged_live_capacity != 0 ? state->merged_live_capacity * 2 : 16;
+                uint32_t* const grown = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, capacity);
+                state->failed = grown == 0;
+                if (!state->failed)
+                {
+                    if (state->merged_live_count != 0)
+                    {
+                        memcpy(grown, state->merged_live, sizeof(uint32_t) * state->merged_live_count);
+                    }
+                    state->merged_live = grown;
+                    state->merged_live_capacity = capacity;
+                }
+            }
+            if (!state->failed && indexed)
+            {
+                const bool need_rebuild = state->merged_bucket_count == 0 || free_bucket == UINT32_MAX ||
+                                          (free_is_empty && state->merged_bucket_used >= (uint64_t)state->merged_bucket_count * 8);
+                if (need_rebuild)
+                {
+                    relink_index_rebuild(state, state->merged_live_count + 1);
+                    free_bucket = UINT32_MAX;
+                }
+            }
+            if (!state->failed)
+            {
+                result = state->merged_count;
+                const uint32_t live_pos = indexed ? state->merged_live_count : UINT32_MAX;
+                state->merged[state->merged_count] = (RelinkMerged){
+                    .name = name,
+                    .type = type,
+                    .flags = flags,
+                    .entsize = entsize,
+                    .key_hash = key_hash,
+                    .kind = kind,
+                    .live_pos = live_pos,
+                };
+                state->merged_count += 1;
+                if (indexed)
+                {
+                    state->merged_live[live_pos] = result;
+                    state->merged_live_count += 1;
+                    if (free_bucket != UINT32_MAX)
+                    {
+                        state->merged_buckets[free_bucket].tags[free_slot] = tag;
+                        state->merged_buckets[free_bucket].indices[free_slot] = result + 1;
+                        state->merged_bucket_used += free_is_empty ? 1 : 0;
+                    }
+                    else
+                    {
+                        relink_index_insert(state->merged_buckets, state->merged_bucket_count - 1, key_hash, result);
+                        state->merged_bucket_used += 1;
+                    }
+                }
+            }
         }
     }
     return result;
@@ -252,19 +519,17 @@ static void relink_join_frames(RelinkState* state, uint64_t end)
     if (part->size != 0)
     {
         part->last_record = relink_last_record(state->link->atoms.bytes[part->atom], part->size);
-        merged->ended = part->last_record == UINT64_MAX;
+        if (part->last_record == UINT64_MAX)
+        {
+            relink_retire_merged(state, part->merged);
+        }
         merged->frame_part = state->part_count;
     }
 }
 
-static uint64_t relink_slot_base(const RelinkState* state, uint32_t object)
+static inline uint64_t relink_slot_base(const RelinkState* state, uint32_t object)
 {
-    uint64_t base = 0;
-    for (uint32_t id = 1; id < object; id += 1)
-    {
-        base += state->foreign->objects[id].elf.section_count;
-    }
-    return base;
+    return object < state->foreign->object_count ? state->object_slot_base[object] : 0;
 }
 
 // An input section's bytes for the merge: its own, or decompressed (SHF_COMPRESSED) into the arena at the
@@ -368,11 +633,7 @@ static void relink_place_all(RelinkState* state)
         {
             continue;
         }
-        uint64_t slot_base = 0;
-        for (uint32_t other = 1; other < id; other += 1)
-        {
-            slot_base += state->foreign->objects[other].elf.section_count;
-        }
+        const uint64_t slot_base = relink_slot_base(state, id);
         uint32_t group_at = 0;
         for (uint32_t section = 1; !state->failed && section < input->elf.section_count; section += 1)
         {
@@ -429,6 +690,7 @@ static void relink_place_all(RelinkState* state)
                         .entsize = 4,
                         .align = 4,
                         .size = (1 + group->count) * sizeof(uint32_t),
+                        .live_pos = UINT32_MAX,
                         .group = group,
                         .group_object = id,
                         .group_signature = header.sh_info,
@@ -438,8 +700,8 @@ static void relink_place_all(RelinkState* state)
                 }
                 continue;
             }
-            if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_STRTAB || header.sh_type == SHT_RELA ||
-                import_type_is_unread_relocations(header.sh_type) || header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG ||
+            if (header.sh_type == SHT_NULL || header.sh_type == SHT_SYMTAB || header.sh_type == SHT_SYMTAB_SHNDX || header.sh_type == SHT_STRTAB ||
+                header.sh_type == SHT_RELA || import_type_is_unread_relocations(header.sh_type) || header.sh_type == BUSTER_IMPORT_SHT_LLVM_ADDRSIG ||
                 header.sh_type == BUSTER_IMPORT_SHT_LLVM_CALL_GRAPH_PROFILE || (input->discarded != 0 && input->discarded[section] != 0))
             {
                 continue;
@@ -521,7 +783,7 @@ static void relink_place_all(RelinkState* state)
                     // An empty .eh_frame's symbol is where the records after it start (crtbeginT.o's __EH_FRAME_BEGIN__). It
                     // starts another section with them: after records, the padding that aligns the next ones, by whatever
                     // they ask, could come between the symbol and them.
-                    state->merged[merged].ended = true;
+                    relink_retire_merged(state, merged);
                     merged = relink_find_merged(state, name, header.sh_type, flags, key_entsize, kind);
                 }
                 state->failed = state->failed || ((merged == UINT32_MAX || (compressed && bytes == 0 && size != 0)));
@@ -674,6 +936,14 @@ static void relink_place_build_id(RelinkState* state, const ForeignRelinkBuildId
         {
             state->parts[part].merged += state->parts[part].merged >= at ? 1 : 0;
         }
+        for (uint32_t live = 0; live < state->merged_live_count; live += 1)
+        {
+            const uint32_t idx = state->merged_live[live];
+            state->merged_live[live] = idx == appended ? at : idx >= at ? idx + 1 : idx;
+        }
+        state->merged_buckets = 0;
+        state->merged_bucket_count = 0;
+        state->merged_bucket_used = 0;
     }
     if (!state->failed)
     {
@@ -697,7 +967,7 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
 {
     // The most bytes a descriptor takes: --build-id=0xHEX's 1,024 (LinkerOptions.build_id).
     uint8_t digest[1024] = { 0 };
-    const int file = open(path, O_RDWR);
+    const int file = os_open(path, O_RDWR, 0);
     bool result = file >= 0 && descriptor_bytes <= sizeof(digest);
     if (result && build_id->style == 4)
     {
@@ -705,11 +975,11 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
     }
     else if (result && build_id->style == 3)
     {
-        const int random = open("/dev/urandom", O_RDONLY);
-        result = random >= 0 && read(random, digest, descriptor_bytes) == (ssize_t)descriptor_bytes;
+        const int random = os_open("/dev/urandom", O_RDONLY, 0);
+        result = random >= 0 && os_read(random, digest, descriptor_bytes) == (long)descriptor_bytes;
         if (random >= 0)
         {
-            close(random);
+            os_close(random);
         }
     }
     else if (result)
@@ -732,7 +1002,7 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
         while (result && at < file_size)
         {
             const uint64_t wanted = file_size - at < sizeof(buffer) ? file_size - at : sizeof(buffer);
-            const ssize_t took = pread(file, buffer, wanted, (off_t)at);
+            const long took = os_pread(file, buffer, wanted, (off_t)at);
             result = took > 0;
             if (result && sha)
             {
@@ -753,10 +1023,10 @@ static bool relink_build_id_fill(const ForeignRelinkBuildId* build_id, const cha
             executable_md5_end(&md5, digest);
         }
     }
-    result = result && pwrite(file, digest, descriptor_bytes, (off_t)descriptor) == (ssize_t)descriptor_bytes;
+    result = result && os_pwrite(file, digest, descriptor_bytes, (off_t)descriptor) == (long)descriptor_bytes;
     if (file >= 0)
     {
-        result = close(file) == 0 && result;
+        result = os_close(file) == 0 && result;
     }
     return result;
 }
@@ -894,6 +1164,823 @@ static SymbolId relink_local_walk(const RelinkState* state, uint32_t id, uint32_
     return result;
 }
 
+// Linker-script assignment and ASSERT evaluation for -r -T (#6399): multi-pass in script order (matching
+// GNU ld and lld), tracking absolute and section-relative values, with an explicit stack (no recursion).
+#define BUSTER_RELINK_SCRIPT_OK 0
+#define BUSTER_RELINK_SCRIPT_PENDING 1
+#define BUSTER_RELINK_SCRIPT_ERROR 2
+#define BUSTER_RELINK_SCRIPT_EVAL_STACK 2048
+#define BUSTER_RELINK_SCRIPT_MAX_PASSES 128
+
+typedef struct RelinkScriptValue RelinkScriptValue;
+struct RelinkScriptValue
+{
+    uint64_t value;
+    // Merged section index (0 .. state->merged_count - 1), or UINT32_MAX for SHN_ABS.
+    uint32_t section;
+};
+
+typedef struct RelinkScriptVar RelinkScriptVar;
+struct RelinkScriptVar
+{
+    String8 name;
+    RelinkScriptValue prev;
+    RelinkScriptValue cur;
+    bool has_prev;
+    bool has_cur;
+    bool plain;
+    bool written;
+    bool active;
+    bool locked;
+    bool hidden;
+    SymbolId emit_sym;
+};
+
+typedef struct RelinkScriptOp RelinkScriptOp;
+struct RelinkScriptOp
+{
+    // 0 assignment/PROVIDE, 1 ASSERT statement, 2 location-counter assignment ('.' = ...).
+    uint8_t kind;
+    String8 name;
+    uint32_t var;
+    bool plus;
+    bool conditional;
+    bool hidden;
+    const LinkerScriptExpr* expr;
+    RelinkScriptValue dot;
+    bool dot_valid;
+};
+
+typedef struct RelinkScriptEvalFrame RelinkScriptEvalFrame;
+struct RelinkScriptEvalFrame
+{
+    const LinkerScriptExpr* expr;
+    uint8_t stage;
+    RelinkScriptValue first;
+};
+
+typedef struct RelinkScriptCtx RelinkScriptCtx;
+struct RelinkScriptCtx
+{
+    RelinkState* state;
+    const LinkerScript* script;
+    RelinkScriptOp* ops;
+    uint32_t op_count;
+    RelinkScriptVar* vars;
+    uint32_t var_count;
+    RelinkScriptEvalFrame* stack;
+    bool activated;
+    bool check_asserts;
+};
+
+static RelinkScriptValue relink_script_val(uint64_t value, uint32_t section)
+{
+    return (RelinkScriptValue){
+        .value = value,
+        .section = section,
+    };
+}
+
+static bool relink_script_same_name(String8 a, String8 b)
+{
+    return a.length == b.length && (a.length == 0 || memcmp(a.pointer, b.pointer, a.length) == 0);
+}
+
+static String8 relink_script_lit(const char* text)
+{
+    return (String8){
+        .pointer = (char*)text,
+        .length = strlen(text),
+    };
+}
+
+static void relink_script_fail(RelinkState* state, String8 name, const char* reason)
+{
+    if (!state->failed)
+    {
+        state->failed = true;
+        state->script_error_name = name;
+        state->script_error_reason = relink_script_lit(reason);
+    }
+}
+
+static bool relink_script_is_override_locked(const RelinkState* state, String8 name)
+{
+    bool locked = false;
+    for (uint32_t d = 0; !locked && d < state->converted->defsym_count; d += 1)
+    {
+        locked = relink_script_same_name(state->converted->defsyms[d].name, name);
+    }
+    for (uint32_t a = 0; !locked && a < state->foreign->script_assignment_count; a += 1)
+    {
+        const ImportScriptAssignment* candidate = &state->foreign->script_assignments[a];
+        if (relink_script_same_name(candidate->name, name))
+        {
+            const uint32_t id = foreign_link_name_id(state->foreign, name);
+            const uint8_t res = id != 0 ? state->foreign->names.resolution[id - 1] : FOREIGN_RESOLUTION_UNDEFINED;
+            const bool obj_defined = res == FOREIGN_RESOLUTION_STRONG || res == FOREIGN_RESOLUTION_WEAK || res == FOREIGN_RESOLUTION_COMMON;
+            locked = res != FOREIGN_RESOLUTION_SHARED && (!candidate->provide || !obj_defined);
+        }
+    }
+    return locked;
+}
+
+static SymbolId relink_script_find_symbol(const RelinkState* state, String8 name)
+{
+    const Link* link = state->link;
+    SymbolId found = 0;
+    for (SymbolId s = 1; found == 0 && s < link->symbols.count; s += 1)
+    {
+        const bool obj_local = link->symbols.atom[s] != 0 && (link->symbols.flags[s] & BUSTER_LINK_SYMBOL_BINDING) == BUSTER_LINK_SYMBOL_LOCAL;
+        const NameId nid = link->symbols.name[s];
+        if (!obj_local && nid != 0 && nid < link->names.count && link->names.length[nid] == name.length &&
+            (name.length == 0 || memcmp(link->names.bytes[nid], name.pointer, name.length) == 0))
+        {
+            found = s;
+        }
+    }
+    return found;
+}
+
+// Unique merged section index for `name`, UINT32_MAX if absent, or UINT32_MAX - 1 if split across sections.
+static uint32_t relink_script_find_merged(const RelinkState* state, String8 name)
+{
+    uint32_t found = UINT32_MAX;
+    uint32_t matches = 0;
+    for (uint32_t m = 0; m < state->merged_count; m += 1)
+    {
+        if (state->merged[m].group == 0 && relink_script_same_name(state->merged[m].name, name))
+        {
+            found = m;
+            matches += 1;
+        }
+    }
+    return matches == 1 ? found : matches == 0 ? UINT32_MAX : UINT32_MAX - 1;
+}
+
+static bool relink_script_declares_section(const LinkerScript* script, String8 name)
+{
+    bool found = false;
+    for (uint32_t i = 0; !found && i < script->item_count; i += 1)
+    {
+        const LinkerScriptItem* item = &script->items[i];
+        for (uint32_t t = 0; !found && item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS && t < item->stmt_count; t += 1)
+        {
+            found = item->stmts[t].kind == BUSTER_LINKER_SCRIPT_STMT_SECTION && relink_script_same_name(item->stmts[t].section.name, name);
+        }
+    }
+    return found;
+}
+
+// Pre-existing (non-placeholder) definition of `name`: object atom, object SHN_ABS, --defsym, or implicit script.
+static bool relink_script_predefined(const RelinkScriptCtx* ctx, String8 name, RelinkScriptValue* out)
+{
+    const RelinkState* state = ctx->state;
+    const Link* link = state->link;
+    const SymbolId sym = relink_script_find_symbol(state, name);
+    bool found = false;
+    if (sym != 0)
+    {
+        const AtomId atom = link->symbols.atom[sym];
+        if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
+        {
+            *out = relink_script_val(state->atom_offset[atom] + link->symbols.value[sym], state->atom_merged[atom]);
+            found = true;
+        }
+        else if (atom == 0 && link->symbols.source[sym] == BUSTER_LINK_SOURCE_ABSOLUTE &&
+                 (relink_script_is_override_locked(state, name) || !linker_script_defines(ctx->script, name)))
+        {
+            *out = relink_script_val(link->symbols.value[sym], UINT32_MAX);
+            found = true;
+        }
+    }
+    return found;
+}
+
+static uint32_t relink_script_find_var(const RelinkScriptCtx* ctx, String8 name)
+{
+    uint32_t found = UINT32_MAX;
+    for (uint32_t i = 0; found == UINT32_MAX && i < ctx->var_count; i += 1)
+    {
+        if (relink_script_same_name(ctx->vars[i].name, name))
+        {
+            found = i;
+        }
+    }
+    return found;
+}
+
+static uint32_t relink_script_intern_var(RelinkScriptCtx* ctx, String8 name, bool conditional, bool plus)
+{
+    uint32_t idx = relink_script_find_var(ctx, name);
+    if (idx == UINT32_MAX)
+    {
+        idx = ctx->var_count++;
+        ctx->vars[idx] = (RelinkScriptVar){
+            .name = name,
+        };
+    }
+    RelinkScriptVar* var = &ctx->vars[idx];
+    const SymbolId sym = relink_script_find_symbol(ctx->state, name);
+    RelinkScriptValue ignored = relink_script_val(0, UINT32_MAX);
+    const bool override_locked = relink_script_is_override_locked(ctx->state, name);
+    const bool predef = relink_script_predefined(ctx, name, &ignored);
+    var->plain = var->plain || (!conditional && !plus);
+    var->written = var->written || !conditional;
+    var->locked = var->written ? override_locked : (override_locked || predef);
+    var->active = var->active || var->written || (!var->locked && sym != 0);
+    var->emit_sym = !var->locked ? sym : 0;
+    return idx;
+}
+
+static void relink_script_push_op(RelinkScriptCtx* ctx, uint8_t kind, String8 name, bool plus, bool conditional, bool hidden,
+                                  const LinkerScriptExpr* expr, RelinkScriptValue dot, bool dot_valid)
+{
+    const bool is_dot = kind == 0 && linker_script_name_is(name, ".");
+    const uint32_t var = (kind == 0 && !is_dot) ? relink_script_intern_var(ctx, name, conditional, plus) : UINT32_MAX;
+    ctx->ops[ctx->op_count++] = (RelinkScriptOp){
+        .kind = is_dot ? 2 : kind,
+        .name = name,
+        .var = var,
+        .plus = plus,
+        .conditional = conditional,
+        .hidden = hidden,
+        .expr = expr,
+        .dot = dot,
+        .dot_valid = dot_valid,
+    };
+}
+
+static uint8_t relink_script_lookup(RelinkScriptCtx* ctx, String8 name, RelinkScriptValue* out, const char** reason)
+{
+    uint8_t status = BUSTER_RELINK_SCRIPT_ERROR;
+    const uint32_t v = relink_script_find_var(ctx, name);
+    if (v != UINT32_MAX)
+    {
+        RelinkScriptVar* var = &ctx->vars[v];
+        if (var->has_cur || var->has_prev)
+        {
+            *out = var->has_cur ? var->cur : var->prev;
+            status = BUSTER_RELINK_SCRIPT_OK;
+        }
+        else if (var->locked && relink_script_predefined(ctx, name, out))
+        {
+            status = BUSTER_RELINK_SCRIPT_OK;
+        }
+        else
+        {
+            ctx->activated = ctx->activated || !var->active;
+            var->active = true;
+            status = BUSTER_RELINK_SCRIPT_PENDING;
+        }
+    }
+    else if (relink_script_predefined(ctx, name, out))
+    {
+        status = BUSTER_RELINK_SCRIPT_OK;
+    }
+    else
+    {
+        *reason = "undefined symbol in expression";
+    }
+    return status;
+}
+
+static bool relink_script_apply_binary(uint32_t op, RelinkScriptValue left, RelinkScriptValue right, RelinkScriptValue* out, const char** reason)
+{
+    bool ok = false;
+    *out = relink_script_val(0, UINT32_MAX);
+    const bool left_abs = left.section == UINT32_MAX;
+    const bool right_abs = right.section == UINT32_MAX;
+    if (left_abs && right_abs)
+    {
+        ok = linker_script_apply(op, left.value, right.value, &out->value);
+        *reason = ok ? *reason : ((op == '/' || op == '%') ? "division by zero" : "unsupported binary operator");
+    }
+    else if (op == '+' && left_abs != right_abs)
+    {
+        *out = relink_script_val(left.value + right.value, left_abs ? right.section : left.section);
+        ok = true;
+    }
+    else if (op == '-' && !left_abs && (right_abs || left.section == right.section))
+    {
+        *out = relink_script_val(left.value - right.value, right_abs ? left.section : UINT32_MAX);
+        ok = true;
+    }
+    else if (op == BUSTER_LINKER_SCRIPT_TOKEN_LAND || op == BUSTER_LINKER_SCRIPT_TOKEN_LOR)
+    {
+        const bool truth = op == BUSTER_LINKER_SCRIPT_TOKEN_LAND ? (left.value != 0 && right.value != 0) : (left.value != 0 || right.value != 0);
+        *out = relink_script_val(truth ? 1 : 0, UINT32_MAX);
+        ok = true;
+    }
+    else if (!left_abs && !right_abs && left.section == right.section &&
+             (op == BUSTER_LINKER_SCRIPT_TOKEN_EQ || op == BUSTER_LINKER_SCRIPT_TOKEN_NE || op == '<' || op == '>' ||
+              op == BUSTER_LINKER_SCRIPT_TOKEN_LE || op == BUSTER_LINKER_SCRIPT_TOKEN_GE))
+    {
+        ok = linker_script_apply(op, left.value, right.value, &out->value);
+    }
+    else
+    {
+        *reason = op == '-' ? "cannot subtract values from different sections in -r" : "unsupported arithmetic on section-relative value in -r";
+    }
+    return ok;
+}
+
+static bool relink_script_align_value(const RelinkState* state, RelinkScriptValue target, RelinkScriptValue align_val, RelinkScriptValue* out, const char** reason)
+{
+    bool ok = false;
+    if (align_val.section != UINT32_MAX || align_val.value == 0)
+    {
+        *reason = "invalid ALIGN argument";
+    }
+    else if (target.section != UINT32_MAX && target.value % align_val.value != 0 &&
+             (state->merged[target.section].align == 0 || state->merged[target.section].align % align_val.value != 0))
+    {
+        *reason = "cannot ALIGN section-relative value past section alignment in -r";
+    }
+    else
+    {
+        *out = relink_script_val(relink_align_up(target.value, align_val.value), target.section);
+        ok = true;
+    }
+    return ok;
+}
+
+static uint8_t relink_script_push(RelinkScriptCtx* ctx, uint32_t* sp, const LinkerScriptExpr* child, const char** reason)
+{
+    uint8_t status = BUSTER_RELINK_SCRIPT_ERROR;
+    if (child == NULL)
+    {
+        *reason = "malformed expression";
+    }
+    else if (*sp >= BUSTER_RELINK_SCRIPT_EVAL_STACK)
+    {
+        *reason = "expression too deep";
+    }
+    else
+    {
+        ctx->stack[(*sp)++] = (RelinkScriptEvalFrame){
+            .expr = child,
+        };
+        status = BUSTER_RELINK_SCRIPT_OK;
+    }
+    return status;
+}
+
+// Iterative expression evaluator (explicit stack, no recursion).
+static uint8_t relink_script_eval(RelinkScriptCtx* ctx, const LinkerScriptExpr* root, RelinkScriptValue dot, bool dot_valid,
+                                  RelinkScriptValue* out, const char** reason)
+{
+    uint32_t sp = 0;
+    *reason = "unsupported expression in -r";
+    uint8_t status = relink_script_push(ctx, &sp, root, reason);
+    RelinkScriptValue last = relink_script_val(0, UINT32_MAX);
+    while (status == BUSTER_RELINK_SCRIPT_OK && sp != 0)
+    {
+        RelinkScriptEvalFrame* frame = &ctx->stack[sp - 1];
+        const LinkerScriptExpr* expr = frame->expr;
+        if (frame->stage == 0)
+        {
+            if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_NUMBER)
+            {
+                last = relink_script_val(expr->number, UINT32_MAX);
+                sp -= 1;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_DOT)
+            {
+                status = dot_valid ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                *reason = dot_valid ? *reason : "location counter '.' is not known here in -r";
+                last = dot;
+                sp -= dot_valid ? 1 : 0;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_SYMBOL)
+            {
+                status = relink_script_lookup(ctx, expr->name, &last, reason);
+                sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY || expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY ||
+                     expr->kind == BUSTER_LINKER_SCRIPT_EXPR_TERNARY)
+            {
+                frame->stage = 1;
+                status = relink_script_push(ctx, &sp, expr->a, reason);
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_CALL)
+            {
+                if (linker_script_name_is(expr->name, "SIZEOF"))
+                {
+                    const uint32_t m = relink_script_find_merged(ctx->state, expr->text);
+                    const bool declared = m == UINT32_MAX && relink_script_declares_section(ctx->script, expr->text);
+                    status = (m < ctx->state->merged_count || declared) ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                    *reason = m == UINT32_MAX ? "unknown section in SIZEOF" : "ambiguous split section in SIZEOF";
+                    last = relink_script_val(declared ? 0 : (m < ctx->state->merged_count ? ctx->state->merged[m].size : 0), UINT32_MAX);
+                    sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+                }
+                else if (linker_script_name_is(expr->name, "ADDR"))
+                {
+                    const uint32_t m = relink_script_find_merged(ctx->state, expr->text);
+                    status = m < ctx->state->merged_count ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                    *reason = m < ctx->state->merged_count ? *reason : "section has no unique output for ADDR in -r";
+                    last = relink_script_val(0, m);
+                    sp -= m < ctx->state->merged_count ? 1 : 0;
+                }
+                else if (linker_script_name_is(expr->name, "LOADADDR"))
+                {
+                    *reason = "LOADADDR is not supported in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else if (linker_script_name_is(expr->name, "CONSTANT"))
+                {
+                    last = relink_script_val(0x1000, UINT32_MAX);
+                    sp -= 1;
+                }
+                else if (linker_script_name_is(expr->name, "DEFINED"))
+                {
+                    const uint32_t v = relink_script_find_var(ctx, expr->text);
+                    RelinkScriptValue ignored = relink_script_val(0, UINT32_MAX);
+                    const bool is_def = v != UINT32_MAX ? (ctx->vars[v].locked ? relink_script_predefined(ctx, expr->text, &ignored) : ctx->vars[v].has_cur)
+                                                        : relink_script_predefined(ctx, expr->text, &ignored);
+                    last = relink_script_val(is_def ? 1 : 0, UINT32_MAX);
+                    sp -= 1;
+                }
+                else
+                {
+                    frame->stage = 1;
+                    status = relink_script_push(ctx, &sp, expr->a, reason);
+                }
+            }
+            else
+            {
+                *reason = expr->kind == BUSTER_LINKER_SCRIPT_EXPR_HEADERS ? "SIZEOF_HEADERS is not supported in -r" : *reason;
+                status = BUSTER_RELINK_SCRIPT_ERROR;
+            }
+        }
+        else if (frame->stage == 1)
+        {
+            if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_UNARY)
+            {
+                if (expr->op == '!')
+                {
+                    last = relink_script_val(last.value == 0 ? 1 : 0, UINT32_MAX);
+                    sp -= 1;
+                }
+                else
+                {
+                    status = last.section == UINT32_MAX ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                    *reason = last.section == UINT32_MAX ? *reason : "unary operator on section-relative value in -r";
+                    last.value = expr->op == '-' ? 0 - last.value : ~last.value;
+                    sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+                }
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY)
+            {
+                frame->first = last;
+                frame->stage = 2;
+                status = relink_script_push(ctx, &sp, expr->b, reason);
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_TERNARY)
+            {
+                frame->stage = 2;
+                status = relink_script_push(ctx, &sp, last.value != 0 ? expr->b : expr->c, reason);
+            }
+            else if (linker_script_name_is(expr->name, "SEGMENT_START"))
+            {
+                sp -= 1;
+            }
+            else if (linker_script_name_is(expr->name, "ABSOLUTE"))
+            {
+                last.section = UINT32_MAX;
+                sp -= 1;
+            }
+            else if (linker_script_name_is(expr->name, "ASSERT"))
+            {
+                status = (ctx->check_asserts && last.value == 0) ? BUSTER_RELINK_SCRIPT_ERROR : BUSTER_RELINK_SCRIPT_OK;
+                *reason = status == BUSTER_RELINK_SCRIPT_ERROR ? "assertion failed" : *reason;
+                sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+            }
+            else if (linker_script_name_is(expr->name, "ALIGN") && expr->b == NULL)
+            {
+                if (!dot_valid)
+                {
+                    *reason = "one-argument ALIGN requires known '.' in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    status = relink_script_align_value(ctx->state, dot, last, &last, reason) ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                    sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+                }
+            }
+            else
+            {
+                frame->first = last;
+                frame->stage = 2;
+                status = relink_script_push(ctx, &sp, expr->b, reason);
+            }
+        }
+        else
+        {
+            if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_TERNARY)
+            {
+                sp -= 1;
+            }
+            else if (expr->kind == BUSTER_LINKER_SCRIPT_EXPR_BINARY)
+            {
+                status = relink_script_apply_binary(expr->op, frame->first, last, &last, reason) ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+            }
+            else if (linker_script_name_is(expr->name, "ALIGN"))
+            {
+                status = relink_script_align_value(ctx->state, frame->first, last, &last, reason) ? BUSTER_RELINK_SCRIPT_OK : BUSTER_RELINK_SCRIPT_ERROR;
+                sp -= status == BUSTER_RELINK_SCRIPT_OK ? 1 : 0;
+            }
+            else if (linker_script_name_is(expr->name, "MAX") || linker_script_name_is(expr->name, "MIN"))
+            {
+                if (frame->first.section != last.section)
+                {
+                    *reason = "MAX/MIN across different sections in -r";
+                    status = BUSTER_RELINK_SCRIPT_ERROR;
+                }
+                else
+                {
+                    const bool is_max = linker_script_name_is(expr->name, "MAX");
+                    last.value = is_max ? (frame->first.value > last.value ? frame->first.value : last.value)
+                                        : (frame->first.value < last.value ? frame->first.value : last.value);
+                    sp -= 1;
+                }
+            }
+            else
+            {
+                status = BUSTER_RELINK_SCRIPT_ERROR;
+            }
+        }
+    }
+    *out = status == BUSTER_RELINK_SCRIPT_OK ? last : relink_script_val(0, UINT32_MAX);
+    return status;
+}
+
+static void relink_script_collect(RelinkScriptCtx* ctx)
+{
+    RelinkState* state = ctx->state;
+    const LinkerScript* script = ctx->script;
+    const RelinkScriptValue no_dot = relink_script_val(0, UINT32_MAX);
+    for (uint32_t i = 0; !state->failed && i < script->item_count; i += 1)
+    {
+        const LinkerScriptItem* item = &script->items[i];
+        if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_INSERTED)
+        {
+            relink_script_fail(state, item->name, "INSERT script is not supported with -r");
+        }
+        else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN || item->kind == BUSTER_LINKER_SCRIPT_ITEM_PROVIDE)
+        {
+            relink_script_push_op(ctx, 0, item->name, item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSIGN && item->plus,
+                                  item->kind == BUSTER_LINKER_SCRIPT_ITEM_PROVIDE && item->conditional, item->hidden, item->expr, no_dot, false);
+        }
+        else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_ASSERT)
+        {
+            relink_script_push_op(ctx, 1, relink_script_lit("ASSERT"), false, false, false, item->expr, no_dot, false);
+        }
+        else if (item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS)
+        {
+            RelinkScriptValue dot = no_dot;
+            bool dot_valid = false;
+            for (uint32_t t = 0; !state->failed && t < item->stmt_count; t += 1)
+            {
+                const LinkerScriptStmt* stmt = &item->stmts[t];
+                if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN || stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE)
+                {
+                    relink_script_push_op(ctx, 0, stmt->name, stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSIGN && stmt->plus,
+                                          stmt->kind == BUSTER_LINKER_SCRIPT_STMT_PROVIDE && stmt->conditional, stmt->hidden, stmt->expr, dot, dot_valid);
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_ASSERT)
+                {
+                    relink_script_push_op(ctx, 1, relink_script_lit("ASSERT"), false, false, false, stmt->expr, dot, dot_valid);
+                }
+                else if (stmt->kind == BUSTER_LINKER_SCRIPT_STMT_SECTION)
+                {
+                    const LinkerScriptSection* section = &stmt->section;
+                    const uint32_t sec_idx = relink_script_find_merged(state, section->name);
+                    uint32_t first_input = UINT32_MAX;
+                    uint32_t last_input = 0;
+                    bool layout_changed = false;
+                    for (uint32_t c = 0; c < section->content_count; c += 1)
+                    {
+                        const uint8_t ck = section->contents[c].kind;
+                        if (ck == BUSTER_LINKER_SCRIPT_CONTENT_INPUT)
+                        {
+                            first_input = first_input == UINT32_MAX ? c : first_input;
+                            last_input = c;
+                        }
+                        else if (ck == BUSTER_LINKER_SCRIPT_CONTENT_DATA || ck == BUSTER_LINKER_SCRIPT_CONTENT_FILL ||
+                                 ck == BUSTER_LINKER_SCRIPT_CONTENT_CONSTRUCTORS)
+                        {
+                            layout_changed = true;
+                        }
+                    }
+                    const bool unique_sec = sec_idx < state->merged_count && !layout_changed;
+                    for (uint32_t c = 0; c < section->content_count; c += 1)
+                    {
+                        const LinkerScriptContent* content = &section->contents[c];
+                        const bool at_start = first_input == UINT32_MAX || c < first_input;
+                        const bool at_end = first_input != UINT32_MAX && c > last_input;
+                        const bool c_dot_valid = unique_sec && (at_start || at_end);
+                        const RelinkScriptValue c_dot = c_dot_valid ? relink_script_val(at_end ? state->merged[sec_idx].size : 0, sec_idx) : no_dot;
+                        if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN || content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE)
+                        {
+                            relink_script_push_op(ctx, 0, content->name, content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSIGN && content->plus,
+                                                  content->kind == BUSTER_LINKER_SCRIPT_CONTENT_PROVIDE && content->conditional, content->hidden, content->expr,
+                                                  c_dot, c_dot_valid);
+                        }
+                        else if (content->kind == BUSTER_LINKER_SCRIPT_CONTENT_ASSERT)
+                        {
+                            relink_script_push_op(ctx, 1, relink_script_lit("ASSERT"), false, false, false, content->expr, c_dot, c_dot_valid);
+                        }
+                    }
+                    dot_valid = unique_sec;
+                    dot = unique_sec ? relink_script_val(state->merged[sec_idx].size, sec_idx) : no_dot;
+                }
+            }
+        }
+    }
+}
+
+static void relink_script_evaluate(RelinkState* state)
+{
+    const LinkerScript* script = state->converted->script;
+    const uint32_t sym_count = state->link->symbols.count != 0 ? state->link->symbols.count : 1;
+    uint32_t max_ops = script->item_count + 1;
+    for (uint32_t i = 0; i < script->item_count; i += 1)
+    {
+        const LinkerScriptItem* item = &script->items[i];
+        for (uint32_t t = 0; item->kind == BUSTER_LINKER_SCRIPT_ITEM_SECTIONS && t < item->stmt_count; t += 1)
+        {
+            max_ops += 1 + (item->stmts[t].kind == BUSTER_LINKER_SCRIPT_STMT_SECTION ? item->stmts[t].section.content_count : 0);
+        }
+    }
+    state->script_sym_kind = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint8_t, sym_count);
+    state->script_sym_merged = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, sym_count);
+    state->script_sym_value = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint64_t, sym_count);
+    RelinkScriptCtx ctx = {
+        .state = state,
+        .script = script,
+        .ops = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkScriptOp, max_ops),
+        .vars = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkScriptVar, max_ops),
+        .stack = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkScriptEvalFrame, BUSTER_RELINK_SCRIPT_EVAL_STACK),
+    };
+    if (state->script_sym_kind == 0 || state->script_sym_merged == 0 || state->script_sym_value == 0 ||
+        ctx.ops == 0 || ctx.vars == 0 || ctx.stack == 0)
+    {
+        relink_script_fail(state, relink_script_lit("script"), "out of memory");
+    }
+    else
+    {
+        memset(state->script_sym_kind, 0, sizeof(uint8_t) * sym_count);
+        memset(state->script_sym_merged, 0xff, sizeof(uint32_t) * sym_count);
+        memset(state->script_sym_value, 0, sizeof(uint64_t) * sym_count);
+        relink_script_collect(&ctx);
+    }
+    const uint32_t bound = ctx.var_count + 4 < BUSTER_RELINK_SCRIPT_MAX_PASSES ? ctx.var_count + 4 : BUSTER_RELINK_SCRIPT_MAX_PASSES;
+    bool converged = false;
+    bool final_pass = false;
+    for (uint32_t pass = 0; !state->failed && !converged; pass += 1)
+    {
+        for (uint32_t v = 0; v < ctx.var_count; v += 1)
+        {
+            ctx.vars[v].has_cur = false;
+        }
+        ctx.activated = false;
+        ctx.check_asserts = final_pass;
+        bool unresolved = false;
+        uint32_t first_unresolved = UINT32_MAX;
+        for (uint32_t i = 0; !state->failed && i < ctx.op_count; i += 1)
+        {
+            const RelinkScriptOp* op = &ctx.ops[i];
+            RelinkScriptVar* var = op->kind == 0 ? &ctx.vars[op->var] : 0;
+            if (var != 0 && op->conditional && (var->plain || var->locked || !var->active || var->has_cur))
+            {
+                continue;
+            }
+            const char* reason = "unsupported expression in -r";
+            RelinkScriptValue base = relink_script_val(0, UINT32_MAX);
+            RelinkScriptValue val = relink_script_val(0, UINT32_MAX);
+            const uint8_t base_st = (var != 0 && op->plus) ? relink_script_lookup(&ctx, op->name, &base, &reason) : BUSTER_RELINK_SCRIPT_OK;
+            const uint8_t st = base_st == BUSTER_RELINK_SCRIPT_OK ? relink_script_eval(&ctx, op->expr, op->dot, op->dot_valid, &val, &reason) : base_st;
+            if (st == BUSTER_RELINK_SCRIPT_ERROR)
+            {
+                relink_script_fail(state, op->name, reason);
+            }
+            else if (st == BUSTER_RELINK_SCRIPT_PENDING)
+            {
+                unresolved = true;
+                first_unresolved = first_unresolved == UINT32_MAX ? i : first_unresolved;
+            }
+            else if (op->kind == 1)
+            {
+                if (final_pass && val.value == 0)
+                {
+                    relink_script_fail(state, op->name, "assertion failed");
+                }
+            }
+            else if (op->kind == 2)
+            {
+                if (final_pass)
+                {
+                    bool unchanged = false;
+                    if (op->dot_valid)
+                    {
+                        const bool combined = !op->plus || relink_script_apply_binary('+', op->dot, val, &val, &reason);
+                        unchanged = combined && val.section == op->dot.section && val.value == op->dot.value;
+                    }
+                    else
+                    {
+                        unchanged = !op->plus && val.section == UINT32_MAX && val.value == 0;
+                    }
+                    if (!unchanged)
+                    {
+                        relink_script_fail(state, op->name, "location counter assignment moves layout in -r");
+                    }
+                }
+            }
+            else if (op->plus && !relink_script_apply_binary('+', base, val, &val, &reason))
+            {
+                relink_script_fail(state, op->name, reason);
+            }
+            else
+            {
+                var->cur = val;
+                var->has_cur = true;
+                var->hidden = var->hidden || op->hidden;
+            }
+        }
+        bool changed = false;
+        for (uint32_t v = 0; !state->failed && v < ctx.var_count; v += 1)
+        {
+            RelinkScriptVar* var = &ctx.vars[v];
+            const bool diff = var->has_cur != var->has_prev ||
+                              (var->has_cur && (var->cur.value != var->prev.value || var->cur.section != var->prev.section));
+            changed = changed || diff;
+            var->has_prev = var->has_cur;
+            var->prev = var->cur;
+        }
+        if (!state->failed)
+        {
+            if (final_pass)
+            {
+                converged = true;
+            }
+            else if (!unresolved && !changed && !ctx.activated)
+            {
+                final_pass = true;
+            }
+            else if (!changed && !ctx.activated)
+            {
+                relink_script_fail(state, ctx.ops[first_unresolved].name, "unresolved or circular symbol reference");
+            }
+            else if (pass >= bound)
+            {
+                relink_script_fail(state, relink_script_lit("script"), "script assignments did not converge");
+            }
+        }
+    }
+    uint32_t extra_needed = 0;
+    for (uint32_t v = 0; !state->failed && v < ctx.var_count; v += 1)
+    {
+        const RelinkScriptVar* var = &ctx.vars[v];
+        if (var->emit_sym != 0 && var->has_cur)
+        {
+            state->script_sym_kind[var->emit_sym] = var->cur.section == UINT32_MAX ? 1 : 2;
+            state->script_sym_merged[var->emit_sym] = var->cur.section;
+            state->script_sym_value[var->emit_sym] = var->cur.value;
+        }
+        else if (var->emit_sym == 0 && !var->locked && var->active && var->has_cur)
+        {
+            extra_needed += 1;
+        }
+    }
+    if (!state->failed && extra_needed != 0)
+    {
+        state->script_extra = BUSTER_ARENA_PUSH_ARRAY(state->arena, RelinkScriptExtra, extra_needed);
+        if (state->script_extra == 0)
+        {
+            relink_script_fail(state, relink_script_lit("script"), "out of memory");
+        }
+        else
+        {
+            for (uint32_t v = 0; v < ctx.var_count; v += 1)
+            {
+                const RelinkScriptVar* var = &ctx.vars[v];
+                if (var->emit_sym == 0 && !var->locked && var->active && var->has_cur)
+                {
+                    state->script_extra[state->script_extra_count++] = (RelinkScriptExtra){
+                        .name = var->name,
+                        .merged = var->cur.section,
+                        .value = var->cur.value,
+                        .hidden = var->hidden,
+                    };
+                }
+            }
+        }
+    }
+}
+
 static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
 {
     const Link* link = state->link;
@@ -923,10 +2010,18 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
     for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
     {
         if (relink_symbol_is_local(link->symbols.flags[symbol]) && link->symbols.atom[symbol] == 0 &&
-            link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
+            (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE || relink_script_defined(state, symbol)))
         {
             layout->sym_index[symbol] = next++;
             names += link->names.length[link->symbols.name[symbol]] + 1;
+        }
+    }
+    for (uint32_t e = 0; e < state->script_extra_count; e += 1)
+    {
+        if (state->script_extra[e].hidden)
+        {
+            state->script_extra[e].sym_index = next++;
+            names += state->script_extra[e].name.length + 1;
         }
     }
     layout->first_local = next;
@@ -979,20 +2074,38 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
             names += relink_symbol_name(state, symbol).length + 1;
         }
     }
+    for (uint32_t e = 0; e < state->script_extra_count; e += 1)
+    {
+        if (!state->script_extra[e].hidden)
+        {
+            state->script_extra[e].sym_index = next++;
+            names += state->script_extra[e].name.length + 1;
+        }
+    }
     layout->count = next;
     layout->strtab_size = names;
 }
 
 // One output symbol's value and section index from its link symbol (`header_index` maps merged sections to
-// their section-header indices in the final list).
-static void relink_symbol_place(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, uint32_t* shndx, uint64_t* value)
+// their section-header indices in the final list). Returns true when `*shndx` is a real section index (as
+// opposed to special `SHN_ABS` or `SHN_UNDEF`, which must not be encoded via `SHN_XINDEX`).
+static bool relink_symbol_place(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, uint32_t* shndx, uint64_t* value)
 {
     const Link* link = state->link;
     const AtomId atom = link->symbols.atom[symbol];
-    if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
+    bool is_section = false;
+    if (relink_script_defined(state, symbol))
+    {
+        const bool sectioned = state->script_sym_kind[symbol] == 2;
+        *shndx = sectioned ? header_index[state->script_sym_merged[symbol]] : SHN_ABS;
+        *value = state->script_sym_value[symbol];
+        is_section = sectioned;
+    }
+    else if (atom != 0 && state->atom_merged[atom] != UINT32_MAX)
     {
         *shndx = header_index[state->atom_merged[atom]];
         *value = state->atom_offset[atom] + link->symbols.value[symbol];
+        is_section = true;
     }
     else if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_ABSOLUTE)
     {
@@ -1004,6 +2117,24 @@ static void relink_symbol_place(const RelinkState* state, const uint32_t* header
         *shndx = SHN_UNDEF;
         *value = 0;
     }
+    return is_section;
+}
+
+// Encodes a symbol's section index into `Elf64_Sym.st_shndx`, writing the full 32-bit index to
+// `symtab_shndx[sym_at]` when `is_section` and `shndx >= SHN_LORESERVE` (#6674). Special indices (`SHN_UNDEF`,
+// `SHN_ABS`) pass `is_section = false` so `SHN_ABS` (0xfff1) is never mistaken for section 65521.
+static uint16_t relink_encode_shndx(uint32_t shndx, bool is_section, uint32_t* symtab_shndx, uint32_t sym_at)
+{
+    uint16_t encoded = (uint16_t)shndx;
+    if (is_section && shndx >= SHN_LORESERVE)
+    {
+        encoded = SHN_XINDEX;
+        if (symtab_shndx != 0)
+        {
+            symtab_shndx[sym_at] = shndx;
+        }
+    }
+    return encoded;
 }
 
 // The merged relocations of one merged section, as counts first (the caller then fills): from the placed
@@ -1047,10 +2178,11 @@ static void relink_count_relas(RelinkState* state)
         {
             continue;
         }
+        const uint64_t slot_base = relink_slot_base(state, id);
         for (uint32_t at = 0; at < input->relocation_count; at += 1)
         {
             const uint32_t target = input->reloc_targets[at];
-            if (target >= input->elf.section_count || state->section_merged[relink_slot_base(state, id) + target] == UINT32_MAX)
+            if (target >= input->elf.section_count || state->section_merged[slot_base + target] == UINT32_MAX)
             {
                 continue;
             }
@@ -1058,7 +2190,7 @@ static void relink_count_relas(RelinkState* state)
             {
                 continue;
             }
-            state->merged[state->section_merged[relink_slot_base(state, id) + target]].rela_count += input->reloc_sizes[at] / sizeof(Elf64_Rela);
+            state->merged[state->section_merged[slot_base + target]].rela_count += input->reloc_sizes[at] / sizeof(Elf64_Rela);
         }
     }
 }
@@ -1167,11 +2299,17 @@ static void relink_fill_relas(RelinkState* state, const RelinkSymtab* symtab_lay
                         index = state->atom_merged[atom] + 1;
                         addend += (int64_t)(state->atom_offset[atom] + link->symbols.value[link_symbol]);
                     }
-                    else if (symbol.st_shndx != SHN_UNDEF && symbol.st_shndx < input->elf.section_count &&
-                             state->section_merged[slot_base + symbol.st_shndx] != UINT32_MAX)
+                    else
                     {
-                        index = state->section_merged[slot_base + symbol.st_shndx] + 1;
-                        addend += (int64_t)(state->section_offset[slot_base + symbol.st_shndx] + symbol.st_value);
+                        uint32_t sym_section = 0;
+                        const bool indexed = import_symbol_section(&input->symbols, (uint32_t)input_symbol, &symbol, &sym_section) &&
+                                             (sym_section < SHN_LORESERVE || symbol.st_shndx == SHN_XINDEX);
+                        if (indexed && sym_section != SHN_UNDEF && sym_section < input->elf.section_count &&
+                            state->section_merged[slot_base + sym_section] != UINT32_MAX)
+                        {
+                            index = state->section_merged[slot_base + sym_section] + 1;
+                            addend += (int64_t)(state->section_offset[slot_base + sym_section] + symbol.st_value);
+                        }
                     }
                 }
                 else if (link_symbol != 0)
@@ -1220,43 +2358,52 @@ static void relink_fill_relas(RelinkState* state, const RelinkSymtab* symtab_lay
 }
 
 // One kept symbol's entry, its name appended to the string table at `*name_at`.
-static void relink_write_local(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, Elf64_Sym* entry, uint8_t* strings, uint64_t* name_at)
+static void relink_write_local(const RelinkState* state, const uint32_t* header_index, SymbolId symbol, Elf64_Sym* entry, uint32_t* symtab_shndx,
+                               uint32_t sym_at, uint8_t* strings, uint64_t* name_at)
 {
     const Link* link = state->link;
     const String8 name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]], .length = link->names.length[link->symbols.name[symbol]] };
     memcpy(strings + *name_at, name.pointer, name.length);
     uint32_t shndx = SHN_UNDEF;
     uint64_t value = 0;
-    relink_symbol_place(state, header_index, symbol, &shndx, &value);
+    const bool is_section = relink_symbol_place(state, header_index, symbol, &shndx, &value);
     *entry = (Elf64_Sym){
         .st_name = (uint32_t)*name_at,
         .st_info = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
         .st_other = (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
-        .st_shndx = (uint16_t)shndx,
+        .st_shndx = relink_encode_shndx(shndx, is_section, symtab_shndx, sym_at),
         .st_value = value,
         .st_size = link->symbols.size[symbol],
     };
     *name_at += name.length + 1;
 }
 
-// The output .symtab and .strtab bytes in the layout's order (relink_symtab_layout), `header_index` giving each
-// merged section's header index. FILE symbols take their input's first FILE symbol's name, basenamed.
-static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, const uint32_t* header_index, Elf64_Sym** symtab_out, uint8_t** strtab_out)
+// The output .symtab, optional .symtab_shndx, and .strtab bytes in the layout's order (relink_symtab_layout),
+// `header_index` giving each merged section's header index. FILE symbols take their input's first FILE symbol's
+// name, basenamed.
+static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, const uint32_t* header_index, bool need_shndx,
+                                Elf64_Sym** symtab_out, uint32_t** symtab_shndx_out, uint8_t** strtab_out)
 {
     const Link* link = state->link;
     Elf64_Sym* const symbols = BUSTER_ARENA_PUSH_ARRAY(state->arena, Elf64_Sym, layout->count);
+    uint32_t* const symtab_shndx = need_shndx ? BUSTER_ARENA_PUSH_ARRAY(state->arena, uint32_t, layout->count) : 0;
     uint8_t* const strings = BUSTER_ARENA_PUSH_ARRAY(state->arena, uint8_t, layout->strtab_size);
-    state->failed = state->failed || ((symbols == 0 || strings == 0));
+    state->failed = state->failed || ((symbols == 0 || strings == 0 || (need_shndx && symtab_shndx == 0)));
     if (!state->failed)
     {
         memset(symbols, 0, sizeof(Elf64_Sym) * layout->count);
+        if (symtab_shndx != 0)
+        {
+            memset(symtab_shndx, 0, sizeof(uint32_t) * layout->count);
+        }
         memset(strings, 0, layout->strtab_size);
-        uint64_t at = 1;
+        uint32_t at = 1;
         for (uint32_t merged = 0; merged < state->merged_count; merged += 1)
         {
-            symbols[at++] = (Elf64_Sym){
+            const uint32_t sym_at = at++;
+            symbols[sym_at] = (Elf64_Sym){
                 .st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION),
-                .st_shndx = (uint16_t)header_index[merged],
+                .st_shndx = relink_encode_shndx(header_index[merged], true, symtab_shndx, sym_at),
             };
         }
         uint64_t name_at = 1;
@@ -1272,11 +2419,12 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             const char* in_name = in_symbol.st_name < input->symbols.names.length ? input->symbols.names.pointer + in_symbol.st_name : "";
             const uint64_t length = strlen(in_name);
             memcpy(strings + name_at, in_name, length);
-            symbols[layout->signature_index[merged]] = (Elf64_Sym){
+            const uint32_t sig_at = layout->signature_index[merged];
+            symbols[sig_at] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = in_symbol.st_info,
                 .st_other = in_symbol.st_other,
-                .st_shndx = (uint16_t)header_index[merged],
+                .st_shndx = relink_encode_shndx(header_index[merged], true, symtab_shndx, sig_at),
                 .st_value = in_symbol.st_value,
                 .st_size = in_symbol.st_size,
             };
@@ -1285,21 +2433,41 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         const uint32_t* const sym_index = layout->sym_index;
         for (SymbolId symbol = 1; symbol < link->symbols.count; symbol += 1)
         {
-            if (sym_index[symbol] == 0 || link->symbols.atom[symbol] != 0 || link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE)
+            if (sym_index[symbol] == 0 || link->symbols.atom[symbol] != 0 ||
+                (link->symbols.source[symbol] != BUSTER_LINK_SOURCE_ABSOLUTE && !relink_script_defined(state, symbol)))
             {
                 continue;
             }
             const String8 name = relink_symbol_name(state, symbol);
+            const uint32_t sym_at = sym_index[symbol];
+            uint32_t shndx = SHN_ABS;
+            uint64_t value = link->symbols.value[symbol];
+            const bool is_section = relink_symbol_place(state, header_index, symbol, &shndx, &value);
             memcpy(strings + name_at, name.pointer, name.length);
-            symbols[sym_index[symbol]] = (Elf64_Sym){
+            symbols[sym_at] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = (uint8_t)(link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_INFO),
                 .st_other = (uint8_t)(link->symbols.flags[symbol] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
-                .st_shndx = SHN_ABS,
-                .st_value = link->symbols.value[symbol],
+                .st_shndx = relink_encode_shndx(shndx, is_section, symtab_shndx, sym_at),
+                .st_value = value,
                 .st_size = link->symbols.size[symbol],
             };
             name_at += name.length + 1;
+        }
+        for (uint32_t e = 0; e < state->script_extra_count; e += 1)
+        {
+            const RelinkScriptExtra* extra = &state->script_extra[e];
+            const bool sectioned = extra->merged != UINT32_MAX;
+            const uint32_t shndx = sectioned ? header_index[extra->merged] : SHN_ABS;
+            memcpy(strings + name_at, extra->name.pointer, extra->name.length);
+            symbols[extra->sym_index] = (Elf64_Sym){
+                .st_name = (uint32_t)name_at,
+                .st_info = ELF64_ST_INFO(extra->hidden ? STB_LOCAL : STB_GLOBAL, STT_NOTYPE),
+                .st_other = extra->hidden ? STV_HIDDEN : STV_DEFAULT,
+                .st_shndx = relink_encode_shndx(shndx, sectioned, symtab_shndx, extra->sym_index),
+                .st_value = extra->value,
+            };
+            name_at += extra->name.length + 1;
         }
         // The inputs' FILE symbols and locals in their walk's order (relink_symtab_layout's), then the kept locals
         // no input entry named. A walk's local is the entry the layout gave the next index.
@@ -1323,7 +2491,8 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
                 }
                 else if (walked != 0 && sym_index[walked] == local_at)
                 {
-                    relink_write_local(state, header_index, walked, &symbols[local_at++], strings, &name_at);
+                    const uint32_t sym_at = local_at++;
+                    relink_write_local(state, header_index, walked, &symbols[sym_at], symtab_shndx, sym_at, strings, &name_at);
                 }
             }
         }
@@ -1331,7 +2500,8 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         {
             if (sym_index[symbol_id] != 0 && sym_index[symbol_id] == local_at && local_at < layout->first_global)
             {
-                relink_write_local(state, header_index, symbol_id, &symbols[local_at++], strings, &name_at);
+                const uint32_t sym_at = local_at++;
+                relink_write_local(state, header_index, symbol_id, &symbols[sym_at], symtab_shndx, sym_at, strings, &name_at);
             }
         }
         state->failed = state->failed || local_at != layout->first_global;
@@ -1339,9 +2509,10 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         {
             const String8 name = relink_symbol_name(state, symbol_id);
             const bool got_symbol = name.length == 21 && memcmp(name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
-            // An absolute symbol was already written above (its names counted once, in the layout's global
-            // pass): writing it again here would overrun the string table by its name.
-            const bool absolute = link->symbols.atom[symbol_id] == 0 && link->symbols.source[symbol_id] == BUSTER_LINK_SOURCE_ABSOLUTE;
+            // An absolute or script-evaluated symbol was already written above (its name counted once, in the
+            // layout's pass): writing it again here would overrun the string table by its name.
+            const bool absolute = link->symbols.atom[symbol_id] == 0 &&
+                                  (link->symbols.source[symbol_id] == BUSTER_LINK_SOURCE_ABSOLUTE || relink_script_defined(state, symbol_id));
             if (sym_index[symbol_id] == 0 || absolute || sym_index[symbol_id] < layout->first_global)
             {
                 continue;
@@ -1349,13 +2520,14 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             memcpy(strings + name_at, name.pointer, name.length);
             uint32_t shndx = SHN_UNDEF;
             uint64_t value = 0;
-            relink_symbol_place(state, header_index, symbol_id, &shndx, &value);
-            symbols[sym_index[symbol_id]] = (Elf64_Sym){
+            const bool is_section = relink_symbol_place(state, header_index, symbol_id, &shndx, &value);
+            const uint32_t sym_at = sym_index[symbol_id];
+            symbols[sym_at] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = (uint8_t)(link->symbols.flags[symbol_id] & BUSTER_LINK_SYMBOL_INFO),
                 // The GOT symbol is UND with default visibility in a relocatable, as GNU ld and lld write it.
                 .st_other = got_symbol ? 0 : (uint8_t)(link->symbols.flags[symbol_id] >> BUSTER_LINK_SYMBOL_VISIBILITY_SHIFT),
-                .st_shndx = (uint16_t)shndx,
+                .st_shndx = relink_encode_shndx(shndx, is_section, symtab_shndx, sym_at),
                 .st_value = value,
                 .st_size = link->symbols.size[symbol_id],
             };
@@ -1373,11 +2545,13 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
             const AtomId atom = indexed && section < imported->section_count ? imported->section_atoms[section] : 0;
             const bool placed = atom != 0 && state->atom_merged[atom] != UINT32_MAX;
             memcpy(strings + name_at, name.pointer, name.length);
-            symbols[layout->first_global + e] = (Elf64_Sym){
+            const uint32_t extra_at = layout->first_global + e;
+            const uint32_t extra_shndx = placed ? header_index[state->atom_merged[atom]] : defined.st_shndx == SHN_ABS ? SHN_ABS : SHN_UNDEF;
+            symbols[extra_at] = (Elf64_Sym){
                 .st_name = (uint32_t)name_at,
                 .st_info = defined.st_info,
                 .st_other = defined.st_other,
-                .st_shndx = placed ? (uint16_t)header_index[state->atom_merged[atom]] : defined.st_shndx == SHN_ABS ? SHN_ABS : SHN_UNDEF,
+                .st_shndx = relink_encode_shndx(extra_shndx, placed, symtab_shndx, extra_at),
                 .st_value = defined.st_value + (placed ? state->atom_offset[atom] : 0),
                 .st_size = defined.st_size,
             };
@@ -1386,6 +2560,7 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
         state->failed = state->failed || ((name_at != layout->strtab_size));
     }
     *symtab_out = symbols;
+    *symtab_shndx_out = symtab_shndx;
     *strtab_out = strings;
 }
 
@@ -1399,17 +2574,24 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     ForeignLinkResult result = { 0 };
     const Link* link = &converted->link;
     RelinkState state = { .arena = arena, .link = link, .foreign = foreign, .converted = converted, .build_id_merged = UINT32_MAX };
+    state.object_slot_base = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, foreign->object_count != 0 ? foreign->object_count : 1);
     uint64_t total_sections = 0;
-    for (uint32_t id = 1; id < foreign->object_count; id += 1)
+    if (state.object_slot_base != 0)
     {
-        total_sections += foreign->objects[id].elf.section_count;
+        state.object_slot_base[0] = 0;
+        for (uint32_t id = 1; id < foreign->object_count; id += 1)
+        {
+            state.object_slot_base[id] = total_sections;
+            total_sections += foreign->objects[id].elf.section_count;
+        }
     }
     state.atom_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, link->atoms.count != 0 ? link->atoms.count : 1);
     state.atom_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->atoms.count != 0 ? link->atoms.count : 1);
     state.section_offset = BUSTER_ARENA_PUSH_ARRAY(arena, uint64_t, total_sections != 0 ? total_sections : 1);
     state.section_merged = BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, total_sections != 0 ? total_sections : 1);
     state.section_slots = (uint32_t)total_sections;
-    state.failed = state.atom_offset == 0 || state.atom_merged == 0 || state.section_offset == 0 || state.section_merged == 0;
+    state.failed = state.object_slot_base == 0 || total_sections > UINT32_MAX || state.atom_offset == 0 || state.atom_merged == 0 ||
+                   state.section_offset == 0 || state.section_merged == 0;
     if (!state.failed)
     {
         memset(state.atom_merged, 0xff, sizeof(uint32_t) * link->atoms.count);
@@ -1422,6 +2604,10 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     if (!state.failed && build_id != NULL)
     {
         relink_place_build_id(&state, build_id);
+    }
+    if (!state.failed && state.converted->script != NULL)
+    {
+        relink_script_evaluate(&state);
     }
     RelinkSymtab symtab_layout = { 0 };
     symtab_layout.sym_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count != 0 ? link->symbols.count : 1) : 0;
@@ -1470,10 +2656,15 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                 }
             }
         }
-        header_count += 3;
-        // More sections need extended numbers, in section 0 and .symtab_shndx, which this doesn't write.
-        state.failed = state.failed || header_count >= SHN_LORESERVE;
     }
+    const bool need_shndx = !state.failed && state.merged_count != 0 && header_index[state.merged_count - 1] >= SHN_LORESERVE;
+    if (!state.failed)
+    {
+        header_count += need_shndx ? 4 : 3;
+    }
+    const uint32_t symtab_index = !state.failed ? header_count - (need_shndx ? 4 : 3) : 0;
+    const uint32_t strtab_index = !state.failed ? header_count - 2 : 0;
+    const uint32_t shstrtab_index = !state.failed ? header_count - 1 : 0;
     if (!state.failed)
     {
         for (uint32_t merged = 0; !state.failed && merged < state.merged_count; merged += 1)
@@ -1540,13 +2731,15 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
         relink_fill_relas(&state, &symtab_layout, rela_buffers);
     }
     Elf64_Sym* symtab = 0;
+    uint32_t* symtab_shndx = 0;
     uint8_t* strtab = 0;
     if (!state.failed)
     {
-        relink_build_symtab(&state, &symtab_layout, header_index, &symtab, &strtab);
+        relink_build_symtab(&state, &symtab_layout, header_index, need_shndx, &symtab, &symtab_shndx, &strtab);
     }
     // .shstrtab over the final list's names.
     uint8_t* shstrtab = 0;
+    uint64_t shstrtab_size = 0;
     uint32_t* const name_offsets = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, header_count) : 0;
     if (!state.failed)
     {
@@ -1559,7 +2752,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                 size += 5 + state.merged[merged].name.length + 1;
             }
         }
-        size += sizeof(".symtab") + sizeof(".strtab") + sizeof(".shstrtab");
+        size += sizeof(".symtab") + (need_shndx ? sizeof(".symtab_shndx") : 0) + sizeof(".strtab") + sizeof(".shstrtab");
+        shstrtab_size = size;
         shstrtab = BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, size);
         state.failed = state.failed || ((shstrtab == 0 || name_offsets == 0));
         if (!state.failed)
@@ -1584,13 +2778,19 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             name_offsets[header_at++] = (uint32_t)at;
             memcpy(shstrtab + at, ".symtab", sizeof(".symtab"));
             at += sizeof(".symtab");
+            if (need_shndx)
+            {
+                name_offsets[header_at++] = (uint32_t)at;
+                memcpy(shstrtab + at, ".symtab_shndx", sizeof(".symtab_shndx"));
+                at += sizeof(".symtab_shndx");
+            }
             name_offsets[header_at++] = (uint32_t)at;
             memcpy(shstrtab + at, ".strtab", sizeof(".strtab"));
             at += sizeof(".strtab");
             name_offsets[header_at] = (uint32_t)at;
             memcpy(shstrtab + at, ".shstrtab", sizeof(".shstrtab"));
             at += sizeof(".shstrtab");
-            state.failed = state.failed || ((at != size));
+            state.failed = state.failed || ((at != size || header_at != shstrtab_index));
         }
     }
     if (!state.failed)
@@ -1635,7 +2835,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         .sh_flags = section->flags,
                         .sh_offset = cursor,
                         .sh_size = section->size,
-                        .sh_link = section->group != 0 ? header_count - 3 : 0,
+                        .sh_link = section->group != 0 ? symtab_index : 0,
                         .sh_info = section->group != 0 ? section->group_signature : 0,
                         .sh_addralign = alignment,
                         .sh_entsize = section->entsize,
@@ -1662,7 +2862,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                             .sh_flags = SHF_INFO_LINK | (section->rela_grouped ? SHF_GROUP : 0),
                             .sh_offset = cursor,
                             .sh_size = section->rela_count * sizeof(Elf64_Rela),
-                            .sh_link = header_count - 3,
+                            .sh_link = symtab_index,
                             .sh_info = header_index[merged],
                             .sh_addralign = 8,
                             .sh_entsize = sizeof(Elf64_Rela),
@@ -1672,24 +2872,50 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         cursor += section->rela_count * sizeof(Elf64_Rela);
                     }
                 }
-                const uint64_t table_alignment[3] = { 8, 1, 1 };
-                const uint8_t* const table_bytes[3] = { (const uint8_t*)symtab, strtab, shstrtab };
-                const uint64_t table_sizes[3] = { (uint64_t)symtab_layout.count * sizeof(Elf64_Sym), symtab_layout.strtab_size, 0 };
-                uint64_t shstrtab_size = 1;
-                for (uint32_t merged = 0; merged < state.merged_count; merged += 1)
-                {
-                    shstrtab_size += state.merged[merged].name.length + 1;
-                    if (state.merged[merged].rela_count != 0)
-                    {
-                        shstrtab_size += 5 + state.merged[merged].name.length + 1;
-                    }
-                }
-                shstrtab_size += sizeof(".symtab") + sizeof(".strtab") + sizeof(".shstrtab");
-                const uint64_t sizes[3] = { table_sizes[0], table_sizes[1], shstrtab_size };
-                const uint32_t types[3] = { SHT_SYMTAB, SHT_STRTAB, SHT_STRTAB };
-                const char* const table_names[3] = { ".symtab", ".strtab", ".shstrtab" };
-                BUSTER_UNUSED(table_names);
-                for (uint32_t table = 0; !state.failed && table < 3; table += 1)
+                const uint32_t table_count = need_shndx ? 4 : 3;
+                const uint64_t table_alignment[4] = {
+                    8,
+                    need_shndx ? 4 : 1,
+                    1,
+                    1,
+                };
+                const uint8_t* const table_bytes[4] = {
+                    (const uint8_t*)symtab,
+                    need_shndx ? (const uint8_t*)symtab_shndx : strtab,
+                    need_shndx ? strtab : shstrtab,
+                    shstrtab,
+                };
+                const uint64_t sizes[4] = {
+                    (uint64_t)symtab_layout.count * sizeof(Elf64_Sym),
+                    need_shndx ? (uint64_t)symtab_layout.count * sizeof(uint32_t) : symtab_layout.strtab_size,
+                    need_shndx ? symtab_layout.strtab_size : shstrtab_size,
+                    shstrtab_size,
+                };
+                const uint32_t types[4] = {
+                    SHT_SYMTAB,
+                    need_shndx ? SHT_SYMTAB_SHNDX : SHT_STRTAB,
+                    SHT_STRTAB,
+                    SHT_STRTAB,
+                };
+                const uint32_t links[4] = {
+                    strtab_index,
+                    need_shndx ? symtab_index : 0,
+                    0,
+                    0,
+                };
+                const uint32_t infos[4] = {
+                    symtab_layout.first_global,
+                    0,
+                    0,
+                    0,
+                };
+                const uint64_t entsizes[4] = {
+                    sizeof(Elf64_Sym),
+                    need_shndx ? sizeof(uint32_t) : 0,
+                    0,
+                    0,
+                };
+                for (uint32_t table = 0; !state.failed && table < table_count; table += 1)
                 {
                     const uint64_t aligned = relink_align_up(cursor, table_alignment[table]);
                     while (!state.failed && cursor < aligned)
@@ -1704,15 +2930,17 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                         .sh_type = types[table],
                         .sh_offset = cursor,
                         .sh_size = sizes[table],
-                        .sh_link = table == 0 ? header_count - 2 : 0,
-                        .sh_info = table == 0 ? symtab_layout.first_global : 0,
+                        .sh_link = links[table],
+                        .sh_info = infos[table],
                         .sh_addralign = table_alignment[table],
-                        .sh_entsize = table == 0 ? sizeof(Elf64_Sym) : 0,
+                        .sh_entsize = entsizes[table],
                     };
                     header_at += 1;
                     state.failed = state.failed || ((fwrite(table_bytes[table], 1, sizes[table], file) != sizes[table]));
                     cursor += sizes[table];
                 }
+                headers[0].sh_size = header_count >= SHN_LORESERVE ? header_count : 0;
+                headers[0].sh_link = shstrtab_index >= SHN_LORESERVE ? shstrtab_index : 0;
                 const uint64_t shoff = relink_align_up(cursor, 8);
                 while (!state.failed && cursor < shoff)
                 {
@@ -1735,8 +2963,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
                     ehdr.e_version = EV_CURRENT;
                     ehdr.e_ehsize = sizeof(Elf64_Ehdr);
                     ehdr.e_shentsize = sizeof(Elf64_Shdr);
-                    ehdr.e_shnum = (uint16_t)header_count;
-                    ehdr.e_shstrndx = (uint16_t)(header_count - 1);
+                    ehdr.e_shnum = header_count >= SHN_LORESERVE ? 0 : (uint16_t)header_count;
+                    ehdr.e_shstrndx = shstrtab_index >= SHN_LORESERVE ? SHN_XINDEX : (uint16_t)shstrtab_index;
                     ehdr.e_shoff = shoff;
                     state.failed = fseek(file, 0, SEEK_SET) != 0 || fwrite(&ehdr, 1, sizeof(ehdr), file) != sizeof(ehdr);
                 }
@@ -1752,7 +2980,8 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     {
         result.error = state.excluded_object != 0 ? FOREIGN_LINK_ERROR_EXCLUDED : FOREIGN_LINK_ERROR_UNSUPPORTED;
         result.object = state.excluded_object;
-        result.place_section = state.excluded_section;
+        result.symbol_name = state.script_error_name;
+        result.place_section = state.excluded_object != 0 ? state.excluded_section : state.script_error_reason;
     }
     return result;
 }
