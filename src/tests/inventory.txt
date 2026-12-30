@@ -829,7 +829,7 @@ ci/vector-verdict
   today    hosted-correctness.yml verdict: Require one passing qualified execution of each vector item
 
 ci/sanitizer-detectors
-  proves   Every sanitizer that a job uses finds a planted fault first
+  proves   Every sanitizer that a job uses finds a planted fault first, and the job would refuse its report
   owner    ci
   today    hosted-correctness.yml draw-1: Set fatal sanitizer policy and verify every enabled detector
   today    src/buster/tools/ci/sanitizers.c: src/samples/tools/ci/sanitizers

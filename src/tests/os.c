@@ -17,6 +17,9 @@
 #include <tests/test.h>
 #include <dirent.h>
 #include <limits.h>
+#if __has_feature(address_sanitizer)
+#include <sanitizer/common_interface_defs.h>
+#endif
 #include <sched.h>
 #include <stdlib.h>
 #include <sys/file.h>
@@ -358,20 +361,39 @@ BUSTER_TEST(os_clock)
 }
 
 #if __has_feature(address_sanitizer)
-// What the kernel writes past the end of a buffer is found, which only the C library's form shows to AddressSanitizer.
+// What the kernel writes past the end of a buffer is found, which only the C library's form shows to AddressSanitizer. The child's report comes here and is
+// checked. It may not go where ASAN_OPTIONS says, since CI refuses whatever is there (src/buster/tools/ci/sanitizers.c, `audit`).
 BUSTER_TEST(os_overflow)
 {
-    const pid_t child = fork();
-    if (child == 0)
+    int ends[2];
+    if (BUSTER_CHECK(pipe(ends) == 0))
     {
-        // Its report is no news.
-        close(STDERR_FILENO);
-        char* const bytes = malloc(16);
-        const int file = os_open("/proc/self/exe", O_RDONLY | O_CLOEXEC, 0);
-        (void)os_read(file, bytes, 17);
-        _exit(0);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            close(ends[0]);
+            __sanitizer_set_report_fd((void*)(intptr_t)ends[1]);
+            char* const bytes = malloc(16);
+            const int file = os_open("/proc/self/exe", O_RDONLY | O_CLOEXEC, 0);
+            (void)os_read(file, bytes, 17);
+            _exit(0);
+        }
+        close(ends[1]);
+        // The start of the report says what happened. The rest is read too, so that the child can write it.
+        char report[4096] = { 0 };
+        char rest[4096];
+        size_t length = 0;
+        ssize_t got = 1;
+        while (child > 0 && got > 0)
+        {
+            const size_t room = sizeof(report) - 1 - length;
+            got = read(ends[0], room > 0 ? report + length : rest, room > 0 ? room : sizeof(rest));
+            length += room > 0 && got > 0 ? (size_t)got : 0;
+        }
+        close(ends[0]);
+        int status = 0;
+        BUSTER_CHECK(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) != 0);
+        BUSTER_CHECK(strstr(report, "AddressSanitizer: heap-buffer-overflow") != NULL && strstr(report, "WRITE of size 17") != NULL);
     }
-    int status = 0;
-    BUSTER_CHECK(child > 0 && waitpid(child, &status, 0) == child && !(WIFEXITED(status) && WEXITSTATUS(status) == 0));
 }
 #endif
