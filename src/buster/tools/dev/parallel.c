@@ -61,8 +61,7 @@
 // runner is test tooling outside the compile path and has no vector path: a list is a few dozen commands, and the time
 // goes into them.
 //
-// main.c includes this file after the base, for its arenas, and tests/tools/dev/parallel.c after it. Layout, in this
-// order: the list (ParallelList, parallel_title_cpus, parallel_list_parse), the shards (ParallelCosts,
+// Layout, in this order: the list (ParallelList, parallel_title_cpus, parallel_list_parse), the shards (ParallelCosts,
 // parallel_costs_parse, parallel_shards, parallel_list_shard), the run (ParallelOptions, ParallelResult,
 // ParallelSummary, ParallelEnvironment, parallel_start, the report's parts: parallel_render, parallel_render_summary
 // and parallel_part, ParallelOutput and parallel_output_write, parallel_reap, parallel_stop, parallel_run), and the

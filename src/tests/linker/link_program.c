@@ -73,7 +73,7 @@
 // the same random choices.
 //
 // Entry points: link_program_default_options, link_program_generate, link_program_object_path and
-// link_program_release. main.c includes this file after link.c, import.c and tests/process.c, whose runner assembles
+// link_program_release. tests/process.c's runner assembles
 // the units. Layout, in this order: the API (LinkProgramOptions, LinkProgram and the prototypes); the plan, which holds
 // the random choices (LinkProgramPlan and link_program_plan); the model (link_program_mix, link_program_model_body and
 // link_program_run_model); the code (LinkProgramCode, LinkProgramBuilder, the instruction builders, the printer,

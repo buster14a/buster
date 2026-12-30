@@ -25,10 +25,8 @@ uint64_t test_rounds;
 static uint64_t test_count;
 static uint64_t test_failures;
 
-#if !defined(BUSTER_UNIT)
-// paths.h's, which main.c's unit defines in build/compiler.
+// paths.h's.
 _Thread_local char oracle_temporary_buffer[BUSTER_TEST_TEMPORARY_BYTES];
-#endif
 
 bool test_check(bool passed, const char* what, const char* file, uint32_t line)
 {

@@ -33,7 +33,7 @@ long lane_exit_syscall(long number, long first, long second, long third, long fo
     return result;
 }
 
-// The start order's link script's marks (cmake/BusterStartOrder.cmake), absent from any other link: the first byte of
+// The marks of build/compiler's start order's link script, which is gone since its units are (#6269), so that no link has them: the first byte of
 // the code it places, 128 KB of padding no code is in (two of BUSTER_LANE_EXIT_WINDOW_BYTES), and the end of that code.
 extern const char buster_start_probe[] __attribute__((weak));
 extern const char buster_start_end[] __attribute__((weak));

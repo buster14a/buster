@@ -15,7 +15,7 @@ typedef struct DynamicTestImage DynamicTestImage;
 typedef struct ForeignCorpusOutput ForeignCorpusOutput;
 
 //
-// A look at an output's contents for test-foreign-corpus (tests/linker/corpus.c includes this file): whether the relocated
+// A look at an output's contents for test-foreign-corpus (tests/linker/corpus.c): whether the relocated
 // fields hold what they should, for a part of them. It is a sample that catches wrong fields, not a second linker.
 //
 // It reads the input files that the link loaded, with a reader of its own (foreign_corpus_object), and takes the sections

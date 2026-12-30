@@ -6,9 +6,9 @@
 //
 //   build/compiler check-call-graph [--wavefront] FILE.ll...
 //
-// Each file is the LLVM IR text of one of the translation units build.sh compiles, as clang -S -emit-llvm -O3 -Xclang
-// -disable-llvm-passes writes it (`./build.sh check-call-graph` makes them and runs the command): before any pass, not
-// even the always-inliner, so a call in the IR is a call in the source, at the build's own optimization level, so that
+// Each file is the LLVM IR text of one of the translation units build.sh compiles, as clang -S -emit-llvm -Xclang
+// -disable-llvm-passes writes it (`./build.sh check-call-graph` runs the command, on Develop's own texts for build/compiler): before any pass, not
+// even the always-inliner, so a call in the IR is a call in the source, and with optimization on, so that
 // it holds every body the build may inline (at -O0, clang doesn't emit an extern inline body at all). The check reads
 // each `define` and the direct `call`, `invoke` and `callbr` instructions in its body, resolves each callee as the
 // linker would (call_graph_resolve: a symbol of the same translation unit first, then an external one, whose strong
@@ -27,16 +27,14 @@
 // wavefront engine's drivers (src/buster/app/cc.c, tests/compiler/driver.c), each a unity build of the engine with its
 // own main, so each is checked in a run of its own, against call_graph_wavefront_allowed (#5365).
 //
-// It also checks that no command splits a static variable between translation units. main.c's units compile some
-// modules in one unit alone, their home, which the others call (main.c), so a command runs in its own unit's code and
-// in the homes', each with its own copies of the static variables: a home must share none with its callers' units. From
-// each command (each function that a unit's main_command calls or names), the walk follows the calls and the functions
+// It also checks that no command splits a static variable between translation units: each file that includes a header has
+// its own copy of a static variable there, so what one of them writes the others don't see. From
+// each command (each function that main_command calls or names), the walk follows the calls and the functions
 // and variables that functions' bodies and variables' initializers name (call_graph_variable, call_graph_reference); a
 // unit's own variable that code may change (internal or private, and global rather than constant), reached in two
 // units' copies by one name, is reported, and fails the check.
 //
-// main.c includes this file after the base (for its arenas) and tests/tools/dev/call_graph.c after it. Layout, in this
-// order: the allowlist (call_graph_allowed), the interface (CallGraphInput, CallGraphResult, call_graph_check), reading
+// Layout, in this order: the allowlist (call_graph_allowed), the interface (CallGraphInput, CallGraphResult, call_graph_check), reading
 // the IR (call_graph_symbol, call_graph_binding, call_graph_define, call_graph_alias, call_graph_call,
 // call_graph_variable, call_graph_reference), the symbol table (call_graph_find and call_graph_resolve), the report's
 // text (call_graph_append and the others), call_graph_check, and run_check_call_graph, the command.
@@ -1398,8 +1396,8 @@ CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inputs, uin
     // The split-state walks: from each command, every function and variable it may reach, through calls (into other
     // translation units too, as the calls resolve) and through the functions and variables that functions' bodies and
     // variables' initializers name (a function passed as an argument, a table of pointers). A command's function is
-    // what main.c's dispatcher, main_command, calls or names in one of its branches: a command runs in its own unit's
-    // code and in that of the other units it calls, such as the homes of main.c's modules. A static variable (a unit's
+    // what main.c's dispatcher, main_command, calls or names in one of its branches: a command runs in its own file's
+    // code and in that of the other modules it calls. A static variable (a unit's
     // own, internal or private, and global rather than constant) that a command reaches in two units' copies, by the
     // same name, is one whose state those copies don't share: a table that one initializes and the other reads, say.
     // Each such name is reported once, at the first command that splits it.

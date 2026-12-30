@@ -181,7 +181,7 @@ void arena_page_policy(const char* setting, bool compiles);
 // transparent huge pages are on for the whole process (not PR_SET_THP_DISABLE: a virtual machine, BUSTER_HUGE_PAGES=0,
 // or the process that started this one), and the kernel says how a process mapped a range in one call (PAGEMAP_SCAN,
 // Linux 6.7, which collapses a file's pages when asked too). arena_page_policy sets it once, before the process starts
-// any thread; main.c's units share it.
+// any thread.
 extern bool arena_executable_huge_pages;
 
 // An arena that holds no memory, for measuring what pushes take: its pushes take room as from an arena reserved at a

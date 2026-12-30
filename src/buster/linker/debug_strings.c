@@ -36,7 +36,7 @@
 // map of the starts as a bit a byte, with the strings before each 64 bytes, was 63 MB to write for them, and three
 // reads from memory for a reference, where this one is 36 MB and two.
 //
-// linker/debug.c includes this file.
+// A part of linker/debug.c's module.
 
 #include <buster/linker/debug.h>
 #include <buster/linker/debug_internal.h>

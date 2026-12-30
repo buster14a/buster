@@ -26,7 +26,7 @@
 
 //
 // The comparison of link-foreign's output with a reference linker's for test-foreign-corpus (tests/linker/corpus.c, which
-// includes this file and says what must agree). It takes outputs of any size, as both are mapped files:
+// says what must agree). It takes outputs of any size, as both are mapped files:
 //
 //   1. Rows: a record per symbol, dynamic symbol, dynamic relocation and line of the dynamic section, whose names stay in
 //      the file, with a hash of everything that is compared (foreign_corpus_add).

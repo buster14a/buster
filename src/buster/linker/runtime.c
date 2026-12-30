@@ -41,7 +41,7 @@
 // link-foreign calls runtime_discover_interpreter for its default interpreter, and reads the kinds, the linker's names
 // and a library's versions here; its tests and benchmarks take the system's files from runtime_discover.
 //
-// main.c includes this file after import.c. Layout, in this order:
+// Layout, in this order:
 //   - API: RuntimeError, RuntimeKind, RuntimeObject, RuntimeProbe, Runtime and the entry points' prototypes.
 //   - Files: probing and reading.
 //   - The search: GCC's installation, the crt objects and libc's script.

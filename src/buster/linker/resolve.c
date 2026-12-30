@@ -62,8 +62,7 @@
 // are a few records per name: these are scalar on both paths ("Steps 1 to 5, as built" in the design has the
 // measurements).
 //
-// main.c includes this file after import.c and runtime.c, whose readers and linker names it uses. Layout, in this
-// order:
+// Layout, in this order:
 //   - API: ForeignError, ForeignKind, ForeignResolution, ForeignClass, ForeignArgument, ForeignCommand,
 //     ForeignInput, ForeignArchive, ForeignLibrary, ForeignObject, ForeignSymbols, ForeignGroups, ForeignRecord,
 //     ForeignEntry, ForeignGroupEntry, ForeignTable, ForeignNames, ForeignRound, ForeignPhase, ForeignFailure,

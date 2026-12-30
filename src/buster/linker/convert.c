@@ -18,7 +18,7 @@
 // PIE the definitions its libraries need exported and a shared library every visible definition.
 //
 // Layout: API; checked capacities/order; section and local-symbol import; canonical globals; relocation handoff;
-// foreign_link_build. main.c includes this after linker/resolve.c and linker/write.c.
+// foreign_link_build.
 
 #include <buster/linker/convert.h>
 #include <buster/linker/convert_internal.h>

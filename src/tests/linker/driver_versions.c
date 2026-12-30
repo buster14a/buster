@@ -3,7 +3,7 @@
 //
 // Names with versions in the objects (.symver, #6408): what a reference to a name, or to a version of it, binds to and which
 // member of an archive it loads, which versions a library exports under a script, and data copied from a library that has
-// two versions of it. A part of tests/linker/driver.c, which includes this file.
+// two versions of it. A part of tests/linker/driver.c's test.
 //
 // What each case expects is what GNU ld 2.42 does. lld 23 agrees, but refuses a reference to the default version's name@VERSION
 // where only name@@VERSION is defined. mold 3.0 does too, and imports a name's version that nothing defines as the bare name.
