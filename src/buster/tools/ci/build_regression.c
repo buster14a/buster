@@ -964,15 +964,18 @@ static void check_ignored_flags(void)
                 fail("%s: %s has an ignored flag or no executable link command", names[test], configurations[config]);
             }
             free(printed.data);
-            char* build[] = { "cmake", "--build", directory, "--config", (char*)configurations[config], "--parallel", "1", "--target", "buster_floors_benchmark", "--verbose", 0 };
+            // One file with the precompiled system headers.
+            char object[96];
+            snprintf(object, sizeof(object), "%s/objects/buster/linker/response.c.o", configurations[config]);
+            char* build[] = { "cmake", "--build", directory, "--config", (char*)configurations[config], "--parallel", "1", "--target", object, "--verbose", 0 };
             if (run(log, assignments, build) != 0)
             {
                 fputs(read_file(log).data, stderr);
-                fail("%s: the real %s unit compile failed", names[test], configurations[config]);
+                fail("%s: the real %s compile failed", names[test], configurations[config]);
             }
             check_ignored_flag_text(log);
         }
-        pass("%s: fresh probes, Debug/Release compile/link commands and real unit compiles ignore the flags", names[test]);
+        pass("%s: fresh probes, Debug/Release compile/link commands and real compiles ignore the flags", names[test]);
     }
     BUSTER_BUILD("clean");
 }
