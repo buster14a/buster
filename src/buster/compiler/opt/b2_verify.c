@@ -978,6 +978,7 @@ static uint8_t wf_b2v_int_cc(uint32_t pred, bool swapped)
 
 static uint8_t wf_b2v_float_cc(uint32_t pred, bool swapped)
 {
+    pred &= BUSTER_WF_IR_FCMP_PRED_MASK;
     static const uint8_t cc[WF_IR_FCMP_COUNT][2] = {
         [WF_IR_FCMP_OEQ] = { BUSTER_WF_B2_CC_OEQ, BUSTER_WF_B2_CC_OEQ },
         [WF_IR_FCMP_UNE] = { BUSTER_WF_B2_CC_UNE, BUSTER_WF_B2_CC_UNE },
@@ -1154,7 +1155,7 @@ static bool wf_b2v_materializes(const WfB2vCtx* c, const WfOptMop* m, uint32_t v
     return wf_b2v_same(c, m, wf_b2v_materialize(c, v));
 }
 
-#define BUSTER_WF_B2V_TERMS 6u
+#define BUSTER_WF_B2V_TERMS 8u
 
 // An address or an integer sum as terms value << shift, a constant and at most one symbol or frame object.
 typedef struct WfB2vSum WfB2vSum;
@@ -1424,9 +1425,166 @@ static bool wf_b2v_rot_neg_of(const WfOptFunc* fn, uint32_t v, uint32_t n, uint6
     return ok;
 }
 
-// Rotate selection (#6246): SHLX (rol) or SHRX (ror / rorx) with cc_scale ROT_TW or ROT_RORX, for full-width
+static bool wf_b2v_is_pure_addr_un(uint8_t op)
+{
+    return op == WF_IR_OP_ZEXT || op == WF_IR_OP_SEXT || op == WF_IR_OP_TRUNC || op == WF_IR_OP_PTRTOINT ||
+           op == WF_IR_OP_INTTOPTR || op == WF_IR_OP_BITCAST || op == WF_IR_OP_NEG || op == WF_IR_OP_NOT;
+}
+
+static bool wf_b2v_is_pure_addr_bin(uint8_t op)
+{
+    return op == WF_IR_OP_PTRADD || op == WF_IR_OP_ADD || op == WF_IR_OP_SUB || op == WF_IR_OP_MUL ||
+           op == WF_IR_OP_AND || op == WF_IR_OP_OR || op == WF_IR_OP_XOR || op == WF_IR_OP_SHL ||
+           op == WF_IR_OP_LSHR || op == WF_IR_OP_ASHR;
+}
+
+static bool wf_b2v_peel_ptradd(const WfOptFunc* fn, uint32_t* p_io, uint64_t* off_out)
+{
+    const uint32_t ni = fn->inst_count;
+    uint32_t cur = *p_io;
+    uint64_t d = 0u;
+    uint32_t hops = 0u;
+    while (hops < 6u && cur < ni && fn->insts[cur].op == WF_IR_OP_PTRADD)
+    {
+        const uint32_t o1 = fn->insts[cur].op1;
+        if (o1 < ni && fn->insts[o1].op == WF_IR_OP_ICONST)
+        {
+            d += fn->aux[o1].imm_u64;
+            cur = fn->insts[cur].op0;
+            hops += 1u;
+        }
+        else
+        {
+            break;
+        }
+    }
+    *p_io = cur;
+    *off_out = d;
+    return hops != 0u;
+}
+
+// Independent bounded equality check for two pure address expressions.
+static bool wf_b2v_same_pure_val(const WfOptFunc* fn, uint32_t a, uint32_t b)
+{
+    const uint32_t ni = fn->inst_count;
+    uint32_t pa[12];
+    uint32_t pb[12];
+    pa[0] = a;
+    pb[0] = b;
+    uint32_t top = 1u;
+    bool ok = true;
+    for (uint32_t steps = 0u; top > 0u && ok; steps += 1u)
+    {
+        if (steps >= 16u)
+        {
+            ok = false;
+        }
+        else
+        {
+            top -= 1u;
+            uint32_t x = pa[top];
+            uint32_t y = pb[top];
+            if (x == y)
+            {
+                // Identical SSA value or home.
+            }
+            else if (x >= ni || y >= ni || fn->insts[x].ty != fn->insts[y].ty)
+            {
+                ok = false;
+            }
+            else
+            {
+                uint64_t dx = 0u;
+                uint64_t dy = 0u;
+                const bool px = fn->insts[x].op == WF_IR_OP_PTRADD && wf_b2v_peel_ptradd(fn, &x, &dx);
+                const bool py = fn->insts[y].op == WF_IR_OP_PTRADD && wf_b2v_peel_ptradd(fn, &y, &dy);
+                if (px || py)
+                {
+                    if (dx != dy)
+                    {
+                        ok = false;
+                    }
+                    else if (x != y)
+                    {
+                        pa[top] = x;
+                        pb[top] = y;
+                        top += 1u;
+                    }
+                }
+                else
+                {
+                    const WfOptInst* const ix = &fn->insts[x];
+                    const WfOptInst* const iy = &fn->insts[y];
+                    const uint8_t op = ix->op;
+                    if (iy->op != op)
+                    {
+                        ok = false;
+                    }
+                    else if (op == WF_IR_OP_ICONST)
+                    {
+                        ok = fn->aux[x].imm_u64 == fn->aux[y].imm_u64;
+                    }
+                    else if (op == WF_IR_OP_SYMADDR)
+                    {
+                        ok = wf_ir_aux_lo(fn->aux[x].imm_u64) == wf_ir_aux_lo(fn->aux[y].imm_u64);
+                    }
+                    else if (wf_b2v_is_pure_addr_un(op))
+                    {
+                        pa[top] = ix->op0;
+                        pb[top] = iy->op0;
+                        top += 1u;
+                    }
+                    else if (wf_b2v_is_pure_addr_bin(op) && top + 2u <= 12u)
+                    {
+                        pa[top] = ix->op0;
+                        pb[top] = iy->op0;
+                        pa[top + 1u] = ix->op1;
+                        pb[top + 1u] = iy->op1;
+                        top += 2u;
+                    }
+                    else
+                    {
+                        ok = false;
+                    }
+                }
+            }
+        }
+    }
+    return ok;
+}
+
+// Whether XL and XR are either the same SSA value or two non-volatile loads in block B of the same pure address
+// and type with no intervening memory barrier; writes the kept operand to *OUT_X.
+static bool wf_b2v_rot_same_load(const WfB2vCtx* c, uint32_t b, uint32_t i, uint32_t xl, uint32_t xr, uint32_t* out_x)
+{
+    bool ok = false;
+    *out_x = BUSTER_WF_IR_VAL_NONE;
+    if (xl == xr)
+    {
+        *out_x = xl;
+        ok = true;
+    }
+    else
+    {
+        const WfOptFunc* const fn = c->fn;
+        const uint32_t lo = xl < xr ? xl : xr;
+        const uint32_t hi = xl < xr ? xr : xl;
+        if (lo < hi && hi < i && hi < fn->inst_count && fn->insts[lo].op == WF_IR_OP_LOAD &&
+            fn->insts[hi].op == WF_IR_OP_LOAD && fn->insts[lo].ty == fn->insts[hi].ty &&
+            !wf_b2v_is_volatile_read(&fn->insts[lo]) && !wf_b2v_is_volatile_read(&fn->insts[hi]) &&
+            c->inst_bb[lo] == b && c->inst_bb[hi] == b && c->mem_epoch[lo] == c->mem_epoch[hi] &&
+            wf_b2v_same_pure_val(fn, fn->insts[lo].op0, fn->insts[hi].op0))
+        {
+            *out_x = lo;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// Rotate selection (#6246, #6958): SHLX (rol) or SHRX (ror / rorx) with cc_scale ROT_TW or ROT_RORX, for full-width
 // (OR/XOR/ADD of SHL+LSHR) or C-promoted 8/16-bit (TRUNC of OR/XOR/ADD of SHL(zext x) + LSHR/ASHR(zext x)).
-static bool wf_b2v_is_rotate(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, uint8_t width, bool narrow)
+static bool wf_b2v_is_rotate(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop* m, uint8_t width, bool narrow)
 {
     const WfOptFunc* const fn = c->fn;
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
@@ -1466,14 +1624,14 @@ static bool wf_b2v_is_rotate(const WfB2vCtx* c, uint32_t i, const WfOptMop* m, u
                     const uint32_t zr = shr->op0;
                     if (zr < fn->inst_count && fn->insts[zr].op == WF_IR_OP_ZEXT &&
                         wf_b2v_val_ty(c, fn->insts[zr].op0) == fn->insts[i].ty && zl < fn->inst_count &&
-                        fn->insts[zl].op == WF_IR_OP_ZEXT && fn->insts[zl].op0 == fn->insts[zr].op0)
+                        fn->insts[zl].op == WF_IR_OP_ZEXT && wf_b2v_val_ty(c, fn->insts[zl].op0) == fn->insts[i].ty)
                     {
-                        x = fn->insts[zr].op0;
+                        (void)wf_b2v_rot_same_load(c, b, i, fn->insts[zl].op0, fn->insts[zr].op0, &x);
                     }
                 }
-                else if (shl->op0 == shr->op0)
+                else
                 {
-                    x = shl->op0;
+                    (void)wf_b2v_rot_same_load(c, b, i, shl->op0, shr->op0, &x);
                 }
                 if (x != none && by_imm)
                 {
@@ -1533,7 +1691,7 @@ static bool wf_b2v_arith_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const Wf
     const uint8_t w = wf_b2_type_width(ins->ty);
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     bool ok = (ins->op == WF_IR_OP_OR || ins->op == WF_IR_OP_XOR || ins->op == WF_IR_OP_ADD) &&
-              (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX) && wf_b2v_is_rotate(c, i, m, w, false);
+              (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX) && wf_b2v_is_rotate(c, b, i, m, w, false);
     for (uint32_t swap = 0u; swap <= f.commutes && !ok; swap += 1u)
     {
         const uint32_t x = swap == 0u ? ins->op0 : ins->op1;
@@ -1676,7 +1834,9 @@ static bool wf_b2v_sets_flags(const WfB2vCtx* c, uint32_t b, uint32_t i, const W
             int32_t imm = 0;
             if (m->op == (real ? WF_MOP2_UCOMIS_RR : WF_MOP2_CMP_RR))
             {
-                ok = wf_b2v_same(c, m, wf_b2v_want(m->op, w, none, x, y, none));
+                WfOptMop want = wf_b2v_want(m->op, w, none, x, y, none);
+                want.cc_scale = real && (pred & BUSTER_WF_IR_FCMP_SIGNAL) != 0u ? 1u : 0u;
+                ok = wf_b2v_same(c, m, want);
             }
             else if (!real && m->op == WF_MOP2_CMP_RM)
             {
@@ -2833,7 +2993,7 @@ static bool wf_b2v_row(const WfB2vCtx* c, uint32_t b, uint32_t i, const WfOptMop
     else if (op == WF_IR_OP_TRUNC && (ins->ty == WF_IR_TY_I8 || ins->ty == WF_IR_TY_I16) &&
              (m->op == WF_MOP2_SHLX || m->op == WF_MOP2_SHRX))
     {
-        ok = wf_b2v_is_rotate(c, i, m, w, true);
+        ok = wf_b2v_is_rotate(c, b, i, m, w, true);
     }
     else if (wf_b2v_extend[op][0] != WF_MOP2_NOP)
     {

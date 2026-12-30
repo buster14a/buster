@@ -46,6 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <linux/perf_event.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -3204,8 +3205,8 @@ static void wfb_scratch_run(WfbScratchCase kind, const char* dir, const char* fi
     _exit(ok ? 0 : 1);
 }
 
-// tools/dev/scratch.h: what becomes of the temporary directory of a run that ends in each of these ways. Names the first that is
-// wrong, or returns NULL.
+// tools/dev/scratch.h: what becomes of the temporary directory of a run that ends in each of these ways, and that one that has removed it leaves
+// no process behind. Names the first that is wrong, or returns NULL.
 static const char* wfb_self_test_scratch(const char* tmp)
 {
     static const char* const names[WFB_SCRATCH_CASES] = {
@@ -3213,7 +3214,8 @@ static const char* wfb_self_test_scratch(const char* tmp)
         "without a socket for one",
     };
     const struct timespec pause = { .tv_nsec = 10000000 };
-    const char* wrong = NULL;
+    // What a run leaves behind becomes a child of this process, as it does of CI's supervisor.
+    const char* wrong = prctl(PR_SET_CHILD_SUBREAPER, 1) == 0 ? NULL : "none, since this process can't adopt what they leave";
     for (uint32_t kind = 0u; kind < WFB_SCRATCH_CASES && wrong == NULL; kind += 1u)
     {
         char dir[4096];
@@ -3236,6 +3238,8 @@ static const char* wfb_self_test_scratch(const char* tmp)
         const bool waited = pid > 0 && waitpid(pid, &status, 0) == pid;
         const bool killed = kind <= WFB_SCRATCH_ENDED;
         bool ok = waited && (killed ? WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL : WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        const bool leaves = kind < WFB_SCRATCH_ENDED || kind == WFB_SCRATCH_UNREMOVED;
+        ok = ok && (leaves || (waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD));
         const bool stays = kind == WFB_SCRATCH_KILLED_RENAMED || kind == WFB_SCRATCH_ENDED || kind == WFB_SCRATCH_UNREMOVED || kind == WFB_SCRATCH_NO_SOCKET;
         for (uint32_t i = 0u; i < (stays ? 20u : 500u) && access(dir, F_OK) == 0; i += 1u)
         {
@@ -3279,8 +3283,12 @@ static const char* wfb_self_test_scratch(const char* tmp)
             (void)rmdir(dir);
             (void)rmdir(moved);
         }
+        while (leaves && waitpid(-1, NULL, 0) > 0)
+        {
+        }
         wrong = ok ? NULL : names[kind];
     }
+    (void)prctl(PR_SET_CHILD_SUBREAPER, 0);
     return wrong;
 }
 

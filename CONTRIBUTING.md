@@ -61,8 +61,8 @@ examples and documentation.
 Changes to identified third-party portions follow the applicable component
 terms in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). In particular, retain
 the identified notices, and do not apply the LLVM exception over Apache-only
-upstream portions. `lane.c` and the identified MIT benchmark helpers stay under
-MIT.
+upstream portions. The files of `arena`, `lane` and `exit_helper` and the
+identified MIT benchmark helpers stay under MIT.
 
 You retain your copyright. No copyright assignment or broad relicensing CLA
 is required. Future license changes remain the maintainer's decision and
