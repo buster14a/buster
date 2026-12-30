@@ -940,19 +940,7 @@ static void wf_check_defined_once_cold(WfEngine* eng)
 // The last entry of the undo log that the name id has in this function, or UINT32_MAX.
 static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id)
 {
-    _Static_assert(sizeof(WfUndo) == 16u && offsetof(WfUndo, ident_id) == 0u, "four entries in a vector");
-    const __m512i want = _mm512_set1_epi32((int)id);
-    uint32_t found = UINT32_MAX;
-    uint32_t end = eng->undo_count;
-    while (found == UINT32_MAX && end > eng->undo_base)
-    {
-        const uint32_t start = end - eng->undo_base > 4u ? end - 4u : eng->undo_base;
-        const __mmask16 in = (__mmask16)_bzhi_u32(0x1111u, 4u * (end - start));
-        const uint32_t hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_maskz_loadu_epi32(in, eng->undo + start), want);
-        found = hit != 0u ? start + (31u - (uint32_t)_lzcnt_u32(hit)) / 4u : UINT32_MAX;
-        end = start;
-    }
-    return found;
+    return wf_undo_from(eng, id, eng->undo_base);
 }
 
 // How many `{` in a row, of which the last is at token u, begin the list of an initializer or a compound literal, or 0 if they begin blocks.
