@@ -4629,6 +4629,536 @@ static bool b2_run_agg_undef_ret_checker(bool quiet)
     return ok;
 }
 
+typedef struct B2AggUnpackExpect
+{
+    uint32_t reg_results;
+    uint32_t frame_results;
+    uint32_t unpacked_params;
+    uint32_t frame_params;
+    uint32_t lea_frames;
+    uint32_t agg_loads;
+} B2AggUnpackExpect;
+
+static bool b2_check_agg_unpack_ir(const char* name, const char* ir, uint32_t target_fn,
+                                   const B2AggUnpackExpect* expect)
+{
+    char why[256] = "";
+    B2xSuite s;
+    WfOptIrArena v_arena;
+    memset(&s, 0, sizeof(s));
+    memset(&v_arena, 0, sizeof(v_arena));
+    bool ok = wf_opt_ir_arena_init(&v_arena, UINT64_C(8) << 20) && wf_opt_mod_init(&s.mod, UINT64_C(16) << 20) &&
+              wf_opt_parse_ir(ir, strlen(ir), &s.mod, why, sizeof(why)) && wf_opt_verify_module(&v_arena, &s.mod).ok &&
+              b2x_compile(&s.code, &s.mod) && target_fn < s.mod.func_count;
+    if (!ok)
+    {
+        fprintf(stderr, "SELF-TEST FAIL [agg_unpack] %s: build/B2 failed (%s)\n", name,
+                why[0] != '\0' ? why : "init/verify/compile");
+    }
+    for (uint32_t fi = 0u; fi < s.mod.func_count && ok; fi += 1u)
+    {
+        WfOptB2VerifyErr err;
+        memset(&err, 0, sizeof(err));
+        err.ok = true;
+        wf_opt_ir_arena_reset(&v_arena);
+        if (!wf_b2_verify_live_dce(&v_arena, &s.mod.funcs[fi], fi, &s.code.outs[fi], &err) ||
+            !wf_b2_verify_match(&v_arena, &s.mod.funcs[fi], fi, &s.code.outs[fi], &err) ||
+            !wf_b2_verify_ra(&v_arena, &s.mod.funcs[fi], fi, &s.code.outs[fi], &err) || !err.ok)
+        {
+            fprintf(stderr, "SELF-TEST FAIL [agg_unpack] %s fn#%u verify failed [%s]: %s\n", name, fi, err.stage,
+                    err.msg);
+            ok = false;
+        }
+    }
+    if (ok && expect != NULL)
+    {
+        const WfOptFunc* const fn = &s.mod.funcs[target_fn];
+        const WfOptB2FuncOut* const out = &s.code.outs[target_fn];
+        B2AggUnpackExpect got;
+        memset(&got, 0, sizeof(got));
+        for (uint32_t k = 0u; k < out->vmop_count; k += 1u)
+        {
+            const WfOptMop* const m = &out->vmops[k];
+            if (m->op == WF_MOP2_RESULT)
+            {
+                if ((m->flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u)
+                {
+                    got.frame_results += 1u;
+                }
+                else
+                {
+                    got.reg_results += 1u;
+                }
+            }
+            else if (m->op == WF_MOP2_PARAM_IN)
+            {
+                if (m->cc_scale != 0u)
+                {
+                    got.unpacked_params += 1u;
+                }
+                else if ((m->flags & BUSTER_WF_VMOP_F_MEM_FRAME) != 0u)
+                {
+                    got.frame_params += 1u;
+                }
+            }
+            else if (m->op == WF_MOP2_LEA_FRAME)
+            {
+                got.lea_frames += 1u;
+            }
+            else if (m->op == WF_MOP2_LOAD && m->ir_id < fn->inst_count && fn->insts[m->ir_id].op == WF_IR_OP_AGG_GET)
+            {
+                got.agg_loads += 1u;
+            }
+        }
+        if (got.reg_results != expect->reg_results || got.frame_results != expect->frame_results ||
+            got.unpacked_params != expect->unpacked_params || got.frame_params != expect->frame_params ||
+            got.lea_frames != expect->lea_frames || got.agg_loads != expect->agg_loads)
+        {
+            fprintf(stderr,
+                    "SELF-TEST FAIL [agg_unpack] %s: got(rr=%u fr=%u up=%u fp=%u lea=%u ld=%u) want(rr=%u fr=%u up=%u fp=%u lea=%u ld=%u)\n",
+                    name, got.reg_results, got.frame_results, got.unpacked_params, got.frame_params, got.lea_frames,
+                    got.agg_loads, expect->reg_results, expect->frame_results, expect->unpacked_params,
+                    expect->frame_params, expect->lea_frames, expect->agg_loads);
+            ok = false;
+        }
+    }
+    b2x_free(&s.code);
+    wf_opt_mod_destroy(&s.mod);
+    wf_opt_ir_arena_destroy(&v_arena);
+    return ok;
+}
+
+// Exhaustive old/new ABI predicate verification plus targeted matcher/RA controls for the B2 aggregate unpack cache,
+// 64-parameter cutoff, mixed/padded/vector ABI classes, frame fallback, has_reg_result fixup, and RA pref overflow (#6523).
+static bool b2_run_agg_unpack_and_tables(bool quiet)
+{
+    bool ok = true;
+    // 1. Exhaustive check of wf_b2_abi_part_matches_ty over every 8-bit ABI class (all bases + alignment decorations),
+    //    parts 0..3, and IR types 0..WF_IR_TY_COUNT against the original predicate and b2_verify's independent copy.
+    for (uint32_t cls_u = 0u; cls_u < 256u && ok; cls_u += 1u)
+    {
+        const uint8_t cls = (uint8_t)cls_u;
+        for (uint32_t part = 0u; part < 4u && ok; part += 1u)
+        {
+            for (uint32_t ty_u = 0u; ty_u <= WF_IR_TY_COUNT && ok; ty_u += 1u)
+            {
+                const uint8_t ty = (uint8_t)ty_u;
+                const bool got = wf_b2_abi_part_matches_ty(cls, part, ty);
+                bool expect = false;
+                if (part < 2u && ty < WF_IR_TY_COUNT)
+                {
+                    const uint8_t kind = wf_ir_abi_part(cls, part);
+                    const uint8_t rc = wf_b2_type_rclass(ty);
+                    const uint8_t w = wf_b2_type_width(ty);
+                    if (kind == 1u)
+                    {
+                        expect = rc == WF_B2_RC_GPR && ty != WF_IR_TY_I1 && w >= 1u && w <= 8u;
+                    }
+                    else if (kind == 2u)
+                    {
+                        expect = ty == WF_IR_TY_F32 || ty == WF_IR_TY_F64;
+                    }
+                    else if (kind == 3u)
+                    {
+                        expect = wf_ir_type_is_vec(ty) && w == wf_ir_abi_part_bytes(cls);
+                    }
+                }
+                const bool ver = wf_b2v_abi_part_matches_ty(cls, part, ty);
+                if (got != expect || (ty < WF_IR_TY_COUNT && got != ver))
+                {
+                    fprintf(stderr, "SELF-TEST FAIL [agg_unpack] abi_part_matches_ty(cls=%u part=%u ty=%u): got=%d expect=%d ver=%d\n",
+                            cls_u, part, ty_u, (int)got, (int)expect, (int)ver);
+                    ok = false;
+                }
+            }
+        }
+    }
+
+    // 2. Non-aggregate call argument LUT coverage in wf_b2_soa_match_call_abi across every C-ABI scalar/wide/vector type
+    //    (in registers and overflowing onto the stack).
+    if (ok)
+    {
+        static const char all_arg_tys_ir[] =
+            "extern fn @sink_all(i1, i8, i16, i32, i64, ptr, i128, f32, f64, f80, v128, v256, v512, i64, i128, f64, f80, v128, v256, v512) -> i64\n"
+            "fn @f(i1, i8, i16, i32, i64, ptr, i128, f32, f64, f80, v128, v256, v512) -> i64 [auto, x86-64-v4] {\nbb0:\n"
+            "  %0:i1 = param 0\n  %1:i8 = param 1\n  %2:i16 = param 2\n  %3:i32 = param 3\n"
+            "  %4:i64 = param 4\n  %5:ptr = param 5\n  %6:i128 = param 6\n  %7:f32 = param 7\n"
+            "  %8:f64 = param 8\n  %9:f80 = param 9\n  %10:v128 = param 10\n  %11:v256 = param 11\n"
+            "  %12:v512 = param 12\n"
+            "  %13:i64 = call @sink_all(%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %4, %6, %8, %9, %10, %11, %12)\n"
+            "  ret %13\n}\n";
+        ok = b2_check_agg_unpack_ir("call_abi_all_scalar_types", all_arg_tys_ir, 0u, NULL);
+    }
+
+    // 3. Static call/param unpack, fallback, ABI-class, consecutive-call, and frame-materialization controls.
+    static const struct
+    {
+        const char* name;
+        const char* ir;
+        B2AggUnpackExpect expect;
+    } static_cases[] = {
+        {
+            "call_one_getter",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_two_int_int",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:i64 = add %2, %3\n"
+            "  ret %4\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_mixed_int_sse",
+            "extern fn @mk_is(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_is(%0) abi 16:8\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:f64 = agg.get %1, 8\n"
+            "  %4:i64 = bitcast %3\n"
+            "  %5:i64 = xor %2, %4\n"
+            "  ret %5\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_mixed_sse_int",
+            "extern fn @mk_si(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_si(%0) abi 16:9\n"
+            "  %2:f64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:i64 = bitcast %2\n"
+            "  %5:i64 = add %3, %4\n"
+            "  ret %5\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_mixed_sse_sse",
+            "extern fn @mk_ss(i64) -> agg\n"
+            "fn @f(i64) -> f64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ss(%0) abi 16:7\n"
+            "  %2:f64 = agg.get %1, 0\n"
+            "  %3:f64 = agg.get %1, 8\n"
+            "  %4:f64 = fadd %2, %3\n"
+            "  ret %4\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_pad_int",
+            "extern fn @mk_pi(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_pi(%0) abi 16:10\n"
+            "  %2:i64 = agg.get %1, 8\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_pad_sse",
+            "extern fn @mk_ps(i64) -> agg\n"
+            "fn @f(i64) -> f64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ps(%0) abi 16:11\n"
+            "  %2:f64 = agg.get %1, 8\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_vec16",
+            "extern fn @mk_v16(i64) -> agg\n"
+            "fn @f(i64) -> v128 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_v16(%0) abi 16:12\n"
+            "  %2:v128 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_vec32",
+            "extern fn @mk_v32(i64) -> agg\n"
+            "fn @f(i64) -> v256 [auto, x86-64-v3] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_v32(%0) abi 32:16\n"
+            "  %2:v256 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_vec64",
+            "extern fn @mk_v64(i64) -> agg\n"
+            "fn @f(i64) -> v512 [auto, x86-64-v4] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_v64(%0) abi 64:17\n"
+            "  %2:v512 = agg.get %1, 0\n"
+            "  ret %2\n}\n",
+            { 1u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_dead_intervening",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = add %0, %1\n"
+            "  %4:i64 = agg.get %2, 0\n"
+            "  %5:i64 = xor %0, %1\n"
+            "  %6:i64 = agg.get %2, 8\n"
+            "  %7:i64 = add %4, %6\n"
+            "  ret %7\n}\n",
+            { 2u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "call_dup_part",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 0\n"
+            "  %4:i64 = add %2, %3\n"
+            "  ret %4\n}\n",
+            { 0u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "call_cross_block_use",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i1) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i1 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = agg.get %2, 0\n"
+            "  cond_br %1, bb1, bb2\n"
+            "bb1:\n"
+            "  %4:i64 = agg.get %2, 8\n"
+            "  %5:i64 = add %3, %4\n"
+            "  ret %5\n"
+            "bb2:\n"
+            "  ret %3\n}\n",
+            { 0u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "call_intervening_live_op",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = add %0, %1\n"
+            "  %4:i64 = agg.get %2, 0\n"
+            "  %5:i64 = agg.get %2, 8\n"
+            "  %6:i64 = add %3, %4\n"
+            "  %7:i64 = xor %6, %5\n"
+            "  ret %7\n}\n",
+            { 0u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "two_calls_both_unpacked",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "extern fn @mk_is(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:agg = call @mk_is(%2) abi 16:8\n"
+            "  %5:i64 = agg.get %4, 0\n"
+            "  %6:f64 = agg.get %4, 8\n"
+            "  %7:i64 = bitcast %6\n"
+            "  %8:i64 = add %3, %5\n"
+            "  %9:i64 = xor %8, %7\n"
+            "  ret %9\n}\n",
+            { 4u, 0u, 0u, 0u, 0u, 0u },
+        },
+        {
+            "two_calls_fallback_then_unpack",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %3:i64 = add %0, %1\n"
+            "  %4:i64 = agg.get %2, 0\n"
+            "  %5:i64 = agg.get %2, 8\n"
+            "  %6:agg = call @mk_ii(%3) abi 16:5\n"
+            "  %7:i64 = agg.get %6, 0\n"
+            "  %8:i64 = agg.get %6, 8\n"
+            "  %9:i64 = add %4, %5\n"
+            "  %10:i64 = add %7, %8\n"
+            "  %11:i64 = xor %9, %10\n"
+            "  ret %11\n}\n",
+            { 2u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "two_calls_unpack_then_fallback",
+            "extern fn @mk_ii(i64) -> agg\n"
+            "fn @f(i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n"
+            "  %1:agg = call @mk_ii(%0) abi 16:5\n"
+            "  %2:i64 = agg.get %1, 0\n"
+            "  %3:i64 = agg.get %1, 8\n"
+            "  %4:agg = call @mk_ii(%2) abi 16:5\n"
+            "  %5:i64 = agg.get %4, 0\n"
+            "  %6:i64 = agg.get %4, 0\n"
+            "  %7:i64 = add %3, %5\n"
+            "  %8:i64 = xor %7, %6\n"
+            "  ret %8\n}\n",
+            { 2u, 1u, 0u, 0u, 1u, 2u },
+        },
+        {
+            "param_dup_and_live_fallback",
+            "fn @f(agg 16, agg 16, i64) -> i64 [auto] {\nbb0:\n"
+            "  %0:agg = param 0 size 16 abi 5\n"
+            "  %1:agg = param 1 size 16 abi 5\n"
+            "  %2:i64 = param 2\n"
+            "  %3:i64 = agg.get %0, 0\n"
+            "  %4:i64 = agg.get %0, 0\n"
+            "  %5:i64 = add %2, %3\n"
+            "  %6:i64 = agg.get %1, 8\n"
+            "  %7:i64 = add %4, %5\n"
+            "  %8:i64 = xor %7, %6\n"
+            "  ret %8\n}\n",
+            { 0u, 0u, 0u, 2u, 2u, 3u },
+        },
+        {
+            "param_cross_block_use",
+            "fn @f(agg 16, i1) -> i64 [auto] {\nbb0:\n"
+            "  %0:agg = param 0 size 16 abi 5\n"
+            "  %1:i1 = param 1\n"
+            "  %2:i64 = agg.get %0, 0\n"
+            "  cond_br %1, bb1, bb2\n"
+            "bb1:\n"
+            "  %3:i64 = agg.get %0, 8\n"
+            "  %4:i64 = add %2, %3\n"
+            "  ret %4\n"
+            "bb2:\n"
+            "  ret %2\n}\n",
+            { 0u, 0u, 0u, 1u, 1u, 2u },
+        },
+        {
+            "agg_make_frame_and_ret_s1",
+            "fn @f(i64, i64) -> agg 16 [auto] {\nbb0:\n"
+            "  %0:i64 = param 0\n  %1:i64 = param 1\n"
+            "  %2:agg = agg.make2 %0, %1 size 16\n"
+            "  %3:i64 = agg.get %2, 8\n"
+            "  %4:i64 = xor %0, %3\n"
+            "  %5:agg = agg.make2 %4, %4 size 16\n"
+            "  ret %5 abi 5\n}\n",
+            { 0u, 0u, 0u, 0u, 1u, 1u },
+        },
+    };
+    const uint32_t static_cnt = (uint32_t)(sizeof(static_cases) / sizeof(static_cases[0]));
+    for (uint32_t ci = 0u; ci < static_cnt && ok; ci += 1u)
+    {
+        ok = b2_check_agg_unpack_ir(static_cases[ci].name, static_cases[ci].ir, 0u, &static_cases[ci].expect);
+    }
+
+    // 4. Parameter cutoff controls at exactly 64 parameters (unpacked) and 65 parameters (frame fallback, zero UB).
+    for (uint32_t nparams = 64u; nparams <= 65u && ok; nparams += 1u)
+    {
+        char ir[8192];
+        size_t pos = (size_t)snprintf(ir, sizeof(ir), "fn @p%u(agg 16", nparams);
+        for (uint32_t k = 1u; k + 1u < nparams; k += 1u)
+        {
+            pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, ", i64");
+        }
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, ", agg 16) -> i64 [auto] {\nbb0:\n");
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, "  %%0:agg = param 0 size 16 abi 8\n");
+        for (uint32_t k = 1u; k + 1u < nparams; k += 1u)
+        {
+            pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, "  %%%u:i64 = param %u\n", k, k);
+        }
+        const uint32_t last = nparams - 1u;
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos, "  %%%u:agg = param %u size 16 abi 5\n", last, last);
+        // Dead intervening instruction before param getters exercises dead-row skipping in scan_unpacked_params_cold.
+        const uint32_t d = nparams;
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos,
+                                "  %%%u:i64 = add %%1, %%2\n"
+                                "  %%%u:i64 = agg.get %%0, 0\n"
+                                "  %%%u:f64 = agg.get %%0, 8\n"
+                                "  %%%u:i64 = agg.get %%%u, 0\n"
+                                "  %%%u:i64 = agg.get %%%u, 8\n"
+                                "  %%%u:i64 = bitcast %%%u\n"
+                                "  %%%u:i64 = add %%%u, %%%u\n"
+                                "  %%%u:i64 = xor %%%u, %%%u\n"
+                                "  %%%u:i64 = add %%%u, %%%u\n"
+                                "  ret %%%u\n}\n",
+                                d, d + 1u, d + 2u, d + 3u, last, d + 4u, last, d + 5u, d + 2u, d + 6u, d + 1u, d + 3u,
+                                d + 7u, d + 6u, d + 4u, d + 8u, d + 7u, d + 5u, d + 8u);
+        const B2AggUnpackExpect expect64 = { 0u, 0u, 4u, 0u, 0u, 0u };
+        const B2AggUnpackExpect expect65 = { 0u, 0u, 0u, 2u, 2u, 4u };
+        ok = pos < sizeof(ir) &&
+             b2_check_agg_unpack_ir(nparams == 64u ? "param_at_64_cutoff" : "param_over_64_cutoff", ir, 0u,
+                                    nparams == 64u ? &expect64 : &expect65);
+    }
+
+    // 5. RA aggregate preference overflow (>32 recorded prefs) + coalesced remap (wf_b2_soa_remap_agg_prefs_cold) +
+    //    unpacked PARAM + register RESULTs crossing calls (has_reg_result -> wf_b2_soa_fixup_result_moves_cold).
+    if (ok)
+    {
+        char ir[16384];
+        size_t pos = (size_t)snprintf(ir, sizeof(ir),
+                                      "extern fn @mk_ii(i64) -> agg\n"
+                                      "fn @pref_ovf(agg 16, i1) -> agg 16 [auto] {\nbb0:\n"
+                                      "  %%0:agg = param 0 size 16 abi 5\n"
+                                      "  %%1:i1 = param 1\n"
+                                      "  %%2:i64 = agg.get %%0, 0\n"
+                                      "  %%3:i64 = agg.get %%0, 8\n");
+        uint32_t acc = 2u;
+        uint32_t nxt = 10u;
+        for (uint32_t c = 0u; c < 20u; c += 1u)
+        {
+            const uint32_t cid = nxt;
+            const uint32_t g0 = nxt + 1u;
+            const uint32_t g1 = nxt + 2u;
+            const uint32_t s0 = nxt + 3u;
+            const uint32_t s1 = nxt + 4u;
+            pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos,
+                                    "  %%%u:agg = call @mk_ii(%%%u) abi 16:5\n"
+                                    "  %%%u:i64 = agg.get %%%u, 0\n"
+                                    "  %%%u:i64 = agg.get %%%u, 8\n"
+                                    "  %%%u:i64 = add %%%u, %%%u\n"
+                                    "  %%%u:i64 = xor %%%u, %%%u\n",
+                                    cid, acc, g0, cid, g1, cid, s0, acc, g0, s1, s0, g1);
+            acc = s1;
+            nxt += 5u;
+        }
+        pos += (size_t)snprintf(ir + pos, sizeof(ir) - pos,
+                                "  cond_br %%1, bb1, bb2\n"
+                                "bb1:\n"
+                                "  %%%u:i64 = add %%%u, %%3\n"
+                                "  br bb3\n"
+                                "bb2:\n"
+                                "  %%%u:i64 = xor %%%u, %%3\n"
+                                "  br bb3\n"
+                                "bb3:\n"
+                                "  %%%u:i64 = phi2 %%%u, %%%u\n"
+                                "  %%%u:agg = agg.make2 %%%u, %%3 size 16\n"
+                                "  ret %%%u abi 5\n}\n",
+                                nxt, acc, nxt + 1u, acc, nxt + 2u, nxt, nxt + 1u, nxt + 3u, nxt + 2u, nxt + 3u);
+        const B2AggUnpackExpect expect_ovf = { 40u, 0u, 2u, 0u, 0u, 0u };
+        ok = pos < sizeof(ir) && b2_check_agg_unpack_ir("ra_pref_overflow_and_remap", ir, 0u, &expect_ovf);
+    }
+
+    if (ok && !quiet)
+    {
+        printf("[SELF-TEST B2-SoA] PASS: agg_unpack_and_tables (exhaustive 256x4x20 ABI LUT, all scalar arg LUTs, %u unpack/fallback controls, 64/65 param cutoff, RA pref overflow)\n",
+               static_cnt);
+    }
+    return ok;
+}
+
+
 // Rotate selection (#6246): constant rotates at every width (|, ^, +, both directions, C-promoted 8/16-bit trunc,
 // BMI2 rorx vs baseline rol/ror, operand with other uses), variable rotates (masked and unmasked), and non-rotates
 // that must stay shifts.
@@ -5575,7 +6105,8 @@ int main(int argc, char** argv)
               b2_run_emit_needs(quiet) && b2_run_wide_refusals(quiet) && b2_run_call_prices(quiet) && b2_run_call_choices(quiet) &&
               b2_run_price_memory(quiet) && b2_run_many_prices(quiet) && b2_run_write_blocks(quiet) && b2_run_branch_slots(quiet) && b2_run_home_match(quiet) && b2_run_vec_shift_imm(quiet) &&
               b2_run_fenv_roots(quiet) && b2_run_rotates(quiet) && b2_run_chained_addr_and_rot2(quiet) && b2_run_unused_results(quiet) && b2_run_short_stores(quiet) &&
-              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet)) ? 0 : 1;
+              b2_run_agg_overlap_diff(quiet) && b2_run_agg_overlap_checker(quiet) && b2_run_agg_undef_ret_checker(quiet) &&
+              b2_run_agg_unpack_and_tables(quiet)) ? 0 : 1;
     }
     else if (arg_ok && do_exec && only_fn != NULL)
     {
