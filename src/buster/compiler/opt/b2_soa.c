@@ -5318,12 +5318,13 @@ static BUSTER_B2_NOINLINE WfOptMop* wf_b2_soa_match_ext_rm(const WfOptSoAFunc* s
 }
 
 // The largest size of a row's or a home's value, if that is 16, 32 or 64 bytes, else 0. *MASKS says whether one is a mask.
-static uint8_t wf_b2_soa_widest(const WfOptSoAFunc* sf, bool* masks)
+static uint8_t wf_b2_soa_widest(const WfOptSoAFunc* sf, bool* masks, bool* plain)
 {
-    // Of the low 6 bits of a type, a bit for each of the three sizes and one for masks.
+    // Of the low 6 bits of a type, a bit for each size, one for masks and one for aggregates.
     static const uint8_t sizes[64] __attribute__((aligned(64))) = {
         [WF_IR_TY_I128] = 1u, [WF_IR_TY_F80] = 1u, [WF_IR_TY_V128] = 1u, [WF_IR_TY_V256] = 2u, [WF_IR_TY_V512] = 4u,
         [WF_IR_TY_K8] = 8u,   [WF_IR_TY_K16] = 8u, [WF_IR_TY_K32] = 8u,  [WF_IR_TY_K64] = 8u,
+        [WF_IR_TY_AGG] = 16u,
     };
     const __m512i v_sizes = _mm512_load_si512((const void*)sizes);
     __m512i v_any = _mm512_setzero_si512();
@@ -5335,6 +5336,7 @@ static uint8_t wf_b2_soa_widest(const WfOptSoAFunc* sf, bool* masks)
     const bool any32 = _mm512_test_epi8_mask(v_any, _mm512_set1_epi8(2)) != 0u;
     const bool any16 = _mm512_test_epi8_mask(v_any, _mm512_set1_epi8(1)) != 0u;
     *masks = _mm512_test_epi8_mask(v_any, _mm512_set1_epi8(8)) != 0u;
+    *plain = _mm512_test_epi8_mask(v_any, v_any) == 0u;
     return any64 ? 64u : any32 ? 32u : any16 ? 16u : 0u;
 }
 
@@ -6026,7 +6028,11 @@ static BUSTER_B2_NOINLINE bool wf_b2_soa_match(WfOptB2Work* work, const WfOptSoA
             match_bits[w] = lb;
             live_bar_bits[w] = lb & bar_bits[w];
         }
-        const uint8_t widest = wf_b2_soa_widest(sf, &ctx->has_masks);
+        bool plain;
+        const uint8_t widest = wf_b2_soa_widest(sf, &ctx->has_masks, &plain);
+        // Even a fixed object can escape through a previous call. An aggregate temporary can own storage
+        // without an explicit alloca. Reuse the two whole-function classifications we already have.
+        out->sibling_frame = plain && !ctx->has_any_alloca && !work->unshared_slots && !work->no_sibling_calls && fn->call_site_count != 0u;
         ctx->has_wide = widest != 0u;
         ctx->wide_bytes = widest > 16u ? widest : 0u;
         uint32_t frame_off = 0u;
