@@ -1008,9 +1008,10 @@ only then:
     type, and at file scope to be constant (6.5.2.5p3). Nothing is stored.
   - A value without a place, as the last in `int a[2] = { 1, 2, x }`, is asked for its type wherever the list stands. No
     other reader sees it.
-  - The statements of a statement expression are read with their scopes (`wf_type_statements_cold`): expressions, declarations,
+  - The statements of a statement expression are read with their scopes (`wf_type_statement_cold`): expressions, declarations,
     conditions, labels, `case` values, assertions, a `return`'s value and the operands of an `asm`. A statement that controls
-    others is a scope, and so is each of those, braces or not. Not checked: whether a `case`, `break` or `continue` stands in a
+    others is a scope, and so is each of those, braces or not. Nobody looks ahead for a statement's end: a stack says what ends where
+    one does, and what stands in tail position shares a frame. Not checked: whether a `case`, `break` or `continue` stands in a
     statement that has them, and whether two `case` values are equal.
 
   The rest of a `_Generic` still only declares (`wf_declare_operand`, #6489): `_Generic(1, int: K, default: sizeof(enum { K }))`

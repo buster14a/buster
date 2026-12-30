@@ -3337,6 +3337,7 @@ struct WfJumpFacts
     const uint8_t* text; // the body's kinds, which the two notes are about: for names declared again, and for where they were declared before
     WfScopeNote scope_notes[2];
     uint32_t scope_steps; // of the walks to a scope's start, for wf_test_type_work
+    uint32_t stmt_steps; // of the walks to a statement's end, and of the reader of statements that nobody evaluates, for the same
 #if BUSTER_WF_OPT
     const uint8_t* stored;
     uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit
@@ -3767,6 +3768,26 @@ struct WfGInitLevel
 // The aggregates that all initializers in progress may have open at once: braces nest up to 255 deep, and types whose braces are left out
 // as deep as the program defines them.
 #define BUSTER_WF_INIT_FRAMES 4096u
+// A statement or block that is open while statements are read that nobody evaluates (compiler/lower_unread.c).
+enum
+{
+    WF_UNREAD_BLOCK, // `{`, which only its `}` ends
+    WF_UNREAD_THEN,  // an `if`'s first statement, behind which an `else` can stand
+    WF_UNREAD_TAIL,  // what `else`, `while`, `for` or `switch` control: both end together
+    WF_UNREAD_DO,    // a `do`'s, behind which its `while` stands
+};
+
+#define BUSTER_WF_UNREAD_FRAMES 4096u
+typedef struct WfUnreadFrame WfUnreadFrame;
+struct WfUnreadFrame
+{
+    uint32_t kind;
+    uint32_t binds; // the names in front of it, as WfNames has them
+    uint32_t tags;
+    uint32_t inner_binds; // and in front of the statement that it controls
+    uint32_t inner_tags;
+};
+
 typedef struct WfInitStack WfInitStack;
 struct WfInitStack
 {
@@ -4425,6 +4446,8 @@ struct WfEngine
     // Initializers in progress, mapped at the first one: the levels [0, ginit_top) of static ones (wf_init_global_run_cold), and the frames
     // [0, init_frame_top) of all.
     WfInitStack* init_stack;
+    WfUnreadFrame* unread; // made for the first one
+    uint32_t unread_count;
     // `__attribute__((overloadable))` and `__attribute__((unavailable))` (compiler/lower_overload.c, #6927), mapped on first use.
     struct WfOverloadTable* overloads;
     uint32_t const_scope_gen;

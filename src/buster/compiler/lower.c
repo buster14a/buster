@@ -3105,7 +3105,7 @@ BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, 
 BUSTER_WF_COLD static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static void wf_type_label_cold(WfEngine* eng, uint32_t id, bool defines);
 BUSTER_WF_PRESERVE_COLD static void wf_fail_return_cold(WfEngine* eng, bool has_value);
-BUSTER_WF_COLD static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static uint32_t wf_type_statement_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
 BUSTER_WF_COLD static WfExprInfo wf_unary_expr_type_cold(WfEngine* eng, uint32_t p, uint32_t limit, bool aligned, uint32_t* next);
 BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_infer_expr_word_cold(WfEngine* eng, uint32_t s, uint32_t e);
@@ -22514,9 +22514,8 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
             }
             p += label ? 2u : 1u;
         }
-        // An `else` belongs to its `if`, whose names it sees.
-        const uint32_t next = wf_tok_controls(kinds[p]) ? wf_whole_stmt_end_cold(eng, p, end) : wf_stmt_end_cold(kinds, p, end);
-        const WfStmtKind kind = wf_stmt_kind_cold(eng, p, next);
+        const WfStmtKind kind = wf_stmt_kind_cold(eng, p, end);
+        const uint32_t next = kind == WF_STMT_NO_VALUE ? wf_type_statement_cold(eng, p, end) : wf_stmt_end_cold(kinds, p, end);
         if (kind == WF_STMT_DECLARATION && next < end)
         {
             wf_stmt_expr_declare_cold(eng, p, next - 1u);
@@ -22524,10 +22523,6 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         else if (kind == WF_STMT_EXPRESSION && next < end)
         {
             wf_type_operand(eng, p, next - 1u);
-        }
-        else if (kind == WF_STMT_NO_VALUE)
-        {
-            wf_type_statements_cold(eng, p, next);
         }
         if (kind == WF_STMT_EXPRESSION && next >= end && kinds[end - 1u] == WF_TOK_SEMI)
         {
@@ -27481,6 +27476,7 @@ static uint32_t wf_whole_stmt_indexed_cold(WfEngine* eng, uint32_t p, uint32_t e
     bool done = false;
     while (p < end && !done)
     {
+        eng->jumps.stmt_steps += 1u;
         BUSTER_WF_JUMP_COUNT(eng, jump_steps, scopes != NULL);
         const uint8_t k = kinds[p];
         if (k == WF_TOK_KW_DO || k == WF_TOK_KW_IF)
