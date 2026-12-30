@@ -1007,7 +1007,9 @@ only then:
   - A value without a place, as the last in `int a[2] = { 1, 2, x }`, is asked for its type wherever the list stands. No
     other reader sees it.
   - The statements of a statement expression are read with their scopes (`wf_type_statements_cold`): expressions, declarations,
-    conditions, labels and the operands of an `asm`.
+    conditions, labels, `case` values, assertions, a `return`'s value and the operands of an `asm`. A statement that controls
+    others is a scope, and so is each of those, braces or not. Not checked: whether a `case`, `break` or `continue` stands in a
+    statement that has them, and whether two `case` values are equal.
 
   The rest of a `_Generic` still only declares (`wf_declare_operand`, #6489): `_Generic(1, int: K, default: sizeof(enum { K }))`
   has the outer K in front. All of these are readers, too: what the part has declared before is forgotten first.

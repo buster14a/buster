@@ -22,6 +22,12 @@ static WfInitWalk wf_init_begin_cold(WfEngine* eng, WfInitUse use, int32_t base,
     };
 }
 
+// Whether the walk W is for an object that is made. Only that one has notes of its unions' members.
+static inline bool wf_init_makes(const WfInitWalk* w)
+{
+    return w->use != WF_INIT_COUNT && w->use != WF_INIT_TYPES;
+}
+
 // Opens the aggregate, or the scalar in braces, TY at OFF.
 BUSTER_WF_COLD
 static WfInitFrame* wf_init_open_cold(WfEngine* eng, int32_t off, uint32_t ty, bool has_brace)
@@ -236,7 +242,7 @@ static void wf_init_designators_cold(WfEngine* eng, WfInitWalk* w, uint32_t* p_i
             {
                 wf_fail_cold(eng, "invalid initializer designator");
             }
-            else if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && wf_field_in_union(&eng->struct_fields[fr->last_fi])))
+            else if (BUSTER_UNLIKELY(wf_init_makes(w) && wf_field_in_union(&eng->struct_fields[fr->last_fi])))
             {
                 wf_init_union_member_cold(eng, w, fr, fr->last_fi, rep, &some, &all);
             }
@@ -478,7 +484,7 @@ static inline void wf_init_next_place(WfEngine* eng, const WfInitWalk* w, WfInit
         const WfStructField* const f = &eng->struct_fields[fr->cur_fi];
         item->off = fr->base_off + (int32_t)f->byte_off;
         item->ty = f->field_type;
-        if (BUSTER_UNLIKELY(fr->seen_hi != 0u && wf_field_in_union(f)) && w->use != WF_INIT_COUNT)
+        if (BUSTER_UNLIKELY(fr->seen_hi != 0u && wf_field_in_union(f)) && wf_init_makes(w))
         {
             bool some = false;
             wf_init_union_member_cold(eng, w, fr, fr->cur_fi, &item->rep, &some, &renewed);
@@ -614,7 +620,7 @@ static inline bool wf_init_find_place(WfEngine* eng, WfInitWalk* w, uint32_t* p_
         bool some = false;
         bool renewed = false; // a union gave up its member for this one, and with it all that it had
         wf_init_note_run(eng, fr);
-        if (BUSTER_UNLIKELY(wf_field_in_union(&eng->struct_fields[fi])) && w->use != WF_INIT_COUNT)
+        if (BUSTER_UNLIKELY(wf_field_in_union(&eng->struct_fields[fi])) && wf_init_makes(w))
         {
             wf_init_union_member_cold(eng, w, fr, fi, &item->rep, &some, &renewed);
         }
@@ -714,7 +720,7 @@ static void wf_init_take_anon_cold(WfEngine* eng, const WfInitWalk* w, WfInitFra
             last = eng->struct_fields[last].next_field;
         }
         fr->cur_fi = wf_init_field_after(eng, sid, last);
-        if (BUSTER_UNLIKELY(w->use != WF_INIT_COUNT && wf_field_in_union(&eng->struct_fields[taken])))
+        if (BUSTER_UNLIKELY(wf_init_makes(w) && wf_field_in_union(&eng->struct_fields[taken])))
         {
             wf_init_note(eng, fr->base_off, sid, taken); // the braces' first member, until one inside them is named
         }
@@ -727,7 +733,7 @@ static void wf_init_take_anon_cold(WfEngine* eng, const WfInitWalk* w, WfInitFra
 // The place of ITEM gets a new value whole, so what was noted about the structures in it holds no longer.
 static inline void wf_init_forget(WfEngine* eng, const WfInitWalk* w, const WfInitItem* item)
 {
-    if (BUSTER_UNLIKELY(item->stale) && w->use != WF_INIT_COUNT)
+    if (BUSTER_UNLIKELY(item->stale) && wf_init_makes(w))
     {
         wf_init_note_forget_rep_cold(eng, &eng->init_stack->frames[w->first], eng->init_frame_top - w->first, item->off, wf_type_byte_size(eng, item->ty), &item->rep);
     }

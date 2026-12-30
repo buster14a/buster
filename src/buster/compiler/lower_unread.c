@@ -22,9 +22,9 @@ static void wf_type_clause_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
 }
 
-// The expression [s, end) initializes an object of the type TO.
+// The expression [s, end) initializes an object of the type TO, whose values have to be constants if it is STATIC (C17 6.5.2.5p3, 6.7.9p4).
 BUSTER_WF_COLD
-static void wf_type_value_for_cold(WfEngine* eng, uint32_t to, uint32_t s, uint32_t end)
+static void wf_type_value_for_cold(WfEngine* eng, uint32_t to, uint32_t s, uint32_t end, bool is_static)
 {
     const WfExprInfo x = wf_infer_expr_type_cold(eng, s, end, NULL);
     to = wf_ty_strip_bitfield(to);
@@ -40,9 +40,8 @@ static void wf_type_value_for_cold(WfEngine* eng, uint32_t to, uint32_t s, uint3
     {
         const WfExprInfo from = wf_expr_null_constant_cold(eng, to, wf_expr_convert(eng, x), s, end);
         (void)(wf_convert_may_fail(to, from.type.word) && wf_convert_invalid_cold(eng, to, from.type.word, (from.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u));
-        if (eng->local_scope_depth == 0u && !eng->failed)
+        if (is_static && !eng->failed)
         {
-            // The object has static storage duration, so its values are constants (C17 6.5.2.5p3).
             const WfConst c = wf_const_expr_cold(eng, s, end);
             if (!wf_const_known(&c))
             {
@@ -52,9 +51,9 @@ static void wf_type_value_for_cold(WfEngine* eng, uint32_t to, uint32_t s, uint3
     }
 }
 
-// The initializer [p, end) of an object of the type TY, which nobody makes.
+// The initializer [p, end) of an object of the type TY, which nobody makes. A file's literal and a `static` object have constant values.
 BUSTER_WF_COLD
-static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end)
+static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end, bool is_static)
 {
     const uint32_t note_from = eng->init_note_from;
     const uint32_t note_count = eng->init_note_count;
@@ -68,7 +67,7 @@ static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uin
             const uint32_t behind = item.e != 0u ? item.e : wf_init_value_end(eng->tile, item.s, end, item.whole);
             if (behind > item.s)
             {
-                wf_type_value_for_cold(eng, item.ty, item.s, behind);
+                wf_type_value_for_cold(eng, item.ty, item.s, behind, is_static);
             }
             p = wf_init_behind_value(eng, item.s, behind, end, item.whole);
         }
@@ -87,7 +86,7 @@ static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end)
     while (p < end && !eng->failed)
     {
         const uint8_t k = kinds[p];
-        if (k == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_IDENT)
+        if ((k == WF_TOK_DOT && kinds[p + 1u] == WF_TOK_IDENT) || wf_init_old_designator(kinds, p, end))
         {
             p += 2u;
         }
@@ -108,16 +107,17 @@ static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
 }
 
-// The label ID, which something names that isn't evaluated.
+// The label ID, which something names or, if DEFINES, defines in text that isn't evaluated: a function has one of each name (C17 6.8.1p3, 6.8.6.1p1).
 BUSTER_WF_COLD
-static void wf_type_label_name_cold(WfEngine* eng, uint32_t id)
+static void wf_type_label_cold(WfEngine* eng, uint32_t id, bool defines)
 {
     if (eng->jumps.end != 0u)
     {
         (void)wf_jump_labels_cold(eng);
-        if (wf_jump_name_cold(eng, id)->definitions == 0u && wf_checks_on(eng))
+        const uint32_t definitions = wf_jump_name_cold(eng, id)->definitions;
+        if ((defines ? definitions > 1u : definitions == 0u) && wf_checks_on(eng))
         {
-            wf_fail_undeclared_cold(eng, id, "use of undeclared label");
+            wf_fail_undeclared_cold(eng, id, defines ? "redefinition of label" : "use of undeclared label");
         }
     }
 }
@@ -157,18 +157,24 @@ static void wf_type_return_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
     else
     {
-        wf_type_value_for_cold(eng, to, p, end);
+        wf_type_value_for_cold(eng, to, p, end, false);
     }
 }
 
-// The operands of the `asm` [p, end): each is in parentheses behind its constraint.
+// The operands of the `asm` [p, end): each is in parentheses behind its constraint. The labels of an `asm goto` stand behind the fourth colon.
 BUSTER_WF_COLD
 static void wf_type_asm_operands_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
+    uint32_t colons = 0u;
     while (p + 1u < end)
     {
         const bool operand = kinds[p] == WF_TOK_STR && kinds[p + 1u] == WF_TOK_LPAREN;
+        colons += kinds[p] == WF_TOK_COLON ? 1u : 0u;
+        if (colons >= 4u && kinds[p] == WF_TOK_IDENT)
+        {
+            wf_type_label_cold(eng, eng->tile->data[p], false);
+        }
         const uint32_t behind = operand ? wf_group_end(kinds, p + 1u, end) : p + 1u;
         wf_type_clause_cold(eng, p + 2u, operand ? behind - 1u : p + 2u);
         p = behind;
@@ -176,7 +182,7 @@ static void wf_type_asm_operands_cold(WfEngine* eng, uint32_t p, uint32_t end)
 }
 
 // The scopes that are open while statements are read: each ends at a token, with the names that it has declared.
-#define BUSTER_WF_UNREAD_SCOPES 128u
+#define BUSTER_WF_UNREAD_SCOPES 256u
 typedef struct WfUnreadScope WfUnreadScope;
 struct WfUnreadScope
 {
@@ -208,64 +214,110 @@ static uint32_t wf_type_for_header_cold(WfEngine* eng, uint32_t lparen, uint32_t
 
 // Reads the label at P, `case 1 ... 3:` and `default:` too, and returns the token behind its `:`.
 BUSTER_WF_COLD
-static uint32_t wf_type_label_cold(WfEngine* eng, uint32_t p, uint32_t end)
+static uint32_t wf_type_labeled_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t colon = wf_find_outside(kinds, p + 1u, end, WF_TOK_COLON);
     if (kinds[p] == WF_TOK_KW_CASE)
     {
-        uint32_t dots = p + 1u;
-        while (dots < colon && !(kinds[dots] == WF_TOK_DOT && kinds[dots + 1u] == WF_TOK_DOT))
+        uint32_t dots = wf_find_outside(kinds, p + 1u, colon, WF_TOK_DOT);
+        while (dots < colon && kinds[dots + 1u] != WF_TOK_DOT)
         {
-            dots += 1u;
+            dots = wf_find_outside(kinds, dots + 1u, colon, WF_TOK_DOT); // that one was a member's
         }
-        wf_type_clause_cold(eng, p + 1u, dots);
-        wf_type_clause_cold(eng, dots + 3u, colon);
+        uint32_t next = p + 1u;
+        (void)wf_eval_const_expr_cold(eng, p + 1u, dots, &next);
+        if (dots < colon && !eng->failed)
+        {
+            (void)wf_eval_const_expr_cold(eng, dots + 3u, colon, &next);
+        }
+    }
+    else if (kinds[p] == WF_TOK_IDENT)
+    {
+        wf_type_label_cold(eng, eng->tile->data[p], true);
     }
     return colon + 1u;
 }
 
-// Reads the statements [p, end) for the types of their expressions, with the scopes that they have.
+// Opens the scope that ends at token END, unless the innermost one ends there too and has declared nothing: `else if` chains need no more than one.
+BUSTER_WF_COLD
+static void wf_unread_enter_cold(WfEngine* eng, WfUnreadScope* scopes, uint32_t* depth, uint32_t end)
+{
+    const WfNames now = wf_names_now(eng);
+    const WfUnreadScope* const top = *depth != 0u ? &scopes[*depth - 1u] : NULL;
+    if (top != NULL && top->end == end && memcmp(&top->names, &now, sizeof(now)) == 0)
+    {
+        // It is that one.
+    }
+    else if (*depth == BUSTER_WF_UNREAD_SCOPES)
+    {
+        wf_fail_limit_cold(eng, "too many statements inside one another in an operand that is not evaluated");
+    }
+    else
+    {
+        scopes[*depth] = (WfUnreadScope){
+            .end = end,
+            .names = now,
+        };
+        *depth += 1u;
+    }
+}
+
+// Reads the statements [p, end) for the types of their expressions, with the scopes that they have. A statement that controls others is one, and so is
+// each that it controls (C17 6.8.4p3, 6.8.5p5).
 BUSTER_WF_COLD
 static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
     WfUnreadScope scopes[BUSTER_WF_UNREAD_SCOPES];
     uint32_t depth = 0u;
+    uint32_t known = 0u; // the end of the statement at p, if the one around it has found it
     while (p < end && !eng->failed)
     {
+        const uint32_t whole = known;
+        known = 0u;
         const uint8_t k = kinds[p];
-        const bool controls = k == WF_TOK_KW_IF || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_FOR;
-        if (k == WF_TOK_LBRACE || k == WF_TOK_KW_DO || controls)
+        const bool head = k == WF_TOK_KW_IF || k == WF_TOK_KW_WHILE || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_FOR;
+        bool controls = head || k == WF_TOK_KW_DO || k == WF_TOK_KW_ELSE;
+        if (k == WF_TOK_LBRACE)
         {
-            if (depth == BUSTER_WF_UNREAD_SCOPES)
-            {
-                wf_fail_limit_cold(eng, "too many statements inside one another in an operand that is not evaluated");
-            }
-            else
-            {
-                scopes[depth] = (WfUnreadScope){
-                    .end = k == WF_TOK_LBRACE ? wf_group_end(kinds, p, end) : wf_whole_stmt_end_cold(eng, p, end),
-                    .names = wf_names_now(eng),
-                };
-                depth += 1u;
-            }
-        }
-        if (k == WF_TOK_KW_FOR)
-        {
-            p = wf_type_for_header_cold(eng, p + 1u, end);
+            wf_unread_enter_cold(eng, scopes, &depth, wf_group_end(kinds, p, end));
+            p += 1u;
         }
         else if (controls)
         {
-            const uint32_t behind = wf_group_end(kinds, p + 1u, end);
-            wf_type_condition_cold(eng, k, p + 2u, behind - 1u);
+            // The `while` of a `do` ends with its `;`.
+            const uint32_t behind = head ? wf_group_end(kinds, p + 1u, end) : p + 1u;
+            controls = !(k == WF_TOK_KW_WHILE && behind < end && kinds[behind] == WF_TOK_SEMI);
+            if (k != WF_TOK_KW_ELSE)
+            {
+                wf_unread_enter_cold(eng, scopes, &depth, !controls ? behind : whole != 0u ? whole : wf_whole_stmt_end_cold(eng, p, end));
+            }
+            if (k == WF_TOK_KW_FOR)
+            {
+                (void)wf_type_for_header_cold(eng, p + 1u, end);
+            }
+            else if (head)
+            {
+                wf_type_condition_cold(eng, k, p + 2u, behind - 1u);
+            }
             p = behind;
+            if (controls && p < end)
+            {
+                // An `else` ends with its `if`, whose scope is the innermost one.
+                known = k == WF_TOK_KW_ELSE && depth != 0u ? scopes[depth - 1u].end : wf_whole_stmt_end_cold(eng, p, end);
+                wf_unread_enter_cold(eng, scopes, &depth, known);
+            }
         }
         else if (k == WF_TOK_KW_CASE || k == WF_TOK_KW_DEFAULT || (k == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_COLON))
         {
-            p = wf_type_label_cold(eng, p, end);
+            p = wf_type_labeled_cold(eng, p, end);
         }
-        else if (k == WF_TOK_LBRACE || k == WF_TOK_RBRACE || k == WF_TOK_KW_DO || k == WF_TOK_KW_ELSE || k == WF_TOK_SEMI || k == WF_TOK_PRAGMA_PACK)
+        else if (k == WF_TOK_KW_STATIC_ASSERT)
+        {
+            p = wf_static_assert_cold(eng, p, end);
+        }
+        else if (k == WF_TOK_RBRACE || k == WF_TOK_SEMI || k == WF_TOK_PRAGMA_PACK)
         {
             p += 1u;
         }
@@ -287,7 +339,7 @@ static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end)
             }
             else if (k == WF_TOK_KW_GOTO && kinds[p + 1u] == WF_TOK_IDENT)
             {
-                wf_type_label_name_cold(eng, eng->tile->data[p + 1u]);
+                wf_type_label_cold(eng, eng->tile->data[p + 1u], false);
             }
             else if (k == WF_TOK_KW_GOTO)
             {

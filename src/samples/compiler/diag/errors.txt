@@ -2315,3 +2315,35 @@ call_own_struct_of_list|a function takes or returns an incomplete type||int d(st
 ok_call_own_struct_of_list|ok||struct S { int a; };\nint d(struct S p);\nint f(struct S s) { return d(s); }
 prototype_again_enum_behind|'d' is declared again with another type||int d(enum S *p);\nenum S { A };\nint d(enum S *p);
 ok_prototype_again_enum_behind|ok||enum S { A };\nint d(enum S *p);\nint d(enum S *p);
+unread_else_tag|sizeof or _Alignof of an incomplete struct or union type||int f(void) { return sizeof(({ if (sizeof(struct S { int a; })) ; else sizeof(struct T); 1; })); }
+ok_unread_else_tag|ok||int f(void) { return sizeof(({ if (sizeof(struct S { int a; })) ; else sizeof(struct S); 1; })); }
+unread_else_in_for|use of undeclared identifier 'i'||int f(void) { return sizeof(({ for (int i = 0; i < 1; i++) if (i) ; else (void)i; i; })); }
+ok_unread_else_in_for|ok||int f(int i) { return sizeof(({ for (int i = 0; i < 1; i++) if (i) ; else (void)i; i; })); }
+unread_substatement_tag|sizeof or _Alignof of an incomplete struct or union type||int f(int c) { return sizeof(({ if (c) sizeof(struct S { int a; }); else c = 2; sizeof(struct S); 1; })); }
+ok_unread_substatement_tag|ok||int f(int c) { return sizeof(({ { if (c) sizeof(struct S { int a; }); else sizeof(union S *); } 1; })); }
+unread_substatement_enumerator|use of undeclared identifier 'A'||int f(int c) { return sizeof(({ do sizeof(enum { A = 3 }); while (c); A; 1; })); }
+ok_unread_substatement_enumerator|ok||int f(int c) { return sizeof(({ do sizeof(enum { A = 3 }); while (c); int A = 1; A; })); }
+unread_condition_enumerator|use of undeclared identifier 'A'||int f(int c) { return sizeof(({ while (c && sizeof(enum { A = 3 })) c = A; A; 1; })); }
+ok_unread_condition_enumerator|ok||int f(int c) { return sizeof(({ while (c && sizeof(enum { A = 3 })) c = A; int A = 1; A; })); }
+unread_case_range|use of undeclared identifier 'nope'||int f(int x) { return sizeof(({ switch (x) { case sizeof(int (*)(int, ...)) ... nope: ; } 1; })); }
+ok_unread_case_range|ok||int f(int x) { return sizeof(({ switch (x) { case sizeof(int (*)(int, ...)) ... 10: ; } 1; })); }
+unread_case_variable|not a constant in an integer constant expression: 'x'||int f(int x) { return sizeof(({ switch (x) { case x: ; } 1; })); }
+ok_unread_case_variable|ok||int f(int x) { return sizeof(({ switch (x) { case sizeof(x): ; } 1; })); }
+unread_fallthrough|use of undeclared identifier 'nope'||int f(int x) { return sizeof(({ switch (x) { case 1: __attribute__((fallthrough)); case nope: ; } 1; })); }
+ok_unread_fallthrough|ok||int f(int x) { return sizeof(({ switch (x) { case 1: __attribute__((fallthrough)); case 2: ; } 1; })); }
+excess_old_designator|use of undeclared identifier 'nope'||struct S { int a; }; int f(void) { return sizeof((struct S[1]){ { 1 }, { a: nope } }); }
+ok_excess_old_designator|ok||struct S { int a; }; int f(void) { return sizeof((struct S[1]){ { 1 }, { a: 2 } }); }
+unread_static_not_constant|initializer element is not a compile-time constant: it calls a function||int g(void); int f(void) { return sizeof(({ static int x = g(); x; })); }
+ok_unread_static_not_constant|ok||int g(void); int f(void) { return sizeof(({ static int x = sizeof(g()); x; })); }
+unread_vla_initializer|an array of variable length cannot be initialized||int f(int n) { return sizeof(({ int a[n] = { 0 }; 1; })); }
+ok_unread_vla_initializer|ok||int f(int n) { return sizeof(({ int a[n]; int b[2] = { 0 }; 1; })); }
+unread_incomplete_object|a variable has an incomplete struct or union type||int f(void) { return sizeof(({ struct S; struct S x; 1; })); }
+ok_unread_incomplete_object|ok||int f(void) { return sizeof(({ struct S; extern struct S x; 1; })); }
+unread_label_twice|redefinition of label 'in'||int f(void) { return sizeof(({ in: ; { in: ; } 1; })); }
+ok_unread_label_twice|ok||int f(void) { return sizeof(({ in: ; { inner: ; } 1; })); }
+unread_asm_goto|use of undeclared label 'out'||int f(void) { return sizeof(({ __asm__ goto("" : : : : out); 1; })); }
+ok_unread_asm_goto|ok||int f(void) { return sizeof(({ __asm__ goto("" : : : : out); 1; })); out: return 1; }
+unread_assertion|static assertion failed: no||int f(void) { return sizeof(({ { _Static_assert(0, "no"); } 1; })); }
+ok_unread_assertion|ok||int f(void) { return sizeof(({ { _Static_assert(1, "no"); } 1; })); }
+unread_range_of_unions|no member named 'c'||union U { int a; double b; }; int f(void) { return sizeof((union U[]){ [0 ... 4194304].c = 1 }) != 0; }
+ok_unread_range_of_unions|ok||union U { int a; double b; }; int f(void) { return sizeof((union U[]){ [0 ... 4194304].a = 1 }) != 0; }

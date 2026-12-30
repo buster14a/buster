@@ -3081,9 +3081,9 @@ static inline void wf_type_operand(WfEngine* eng, uint32_t p, uint32_t end)
 {
     (void)wf_infer_expr_type_cold(eng, p, end, NULL);
 }
-BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end);
+BUSTER_WF_COLD static void wf_type_initializer_cold(WfEngine* eng, uint32_t ty, uint32_t p, uint32_t end, bool is_static);
 BUSTER_WF_COLD static void wf_type_values_cold(WfEngine* eng, uint32_t p, uint32_t end);
-BUSTER_WF_COLD static void wf_type_label_name_cold(WfEngine* eng, uint32_t id);
+BUSTER_WF_COLD static void wf_type_label_cold(WfEngine* eng, uint32_t id, bool defines);
 BUSTER_WF_PRESERVE_COLD static void wf_fail_return_cold(WfEngine* eng, bool has_value);
 BUSTER_WF_COLD static void wf_type_statements_cold(WfEngine* eng, uint32_t p, uint32_t end);
 
@@ -5211,6 +5211,7 @@ static inline bool wf_checks_on(const WfEngine* eng)
 #define BUSTER_WF_INCOMPLETE_STEP "arithmetic on a pointer to an incomplete struct or union"
 #define BUSTER_WF_INCOMPLETE_SIZE "sizeof or _Alignof of an incomplete struct or union type"
 #define BUSTER_WF_SWITCH_KEY_ERROR "a switch on a value that is no integer"
+#define BUSTER_WF_VLA_INITIALIZER "an array of variable length cannot be initialized"
 #define BUSTER_WF_INCOMPLETE_CALL "a function takes or returns an incomplete type"
 
 // Whether TY is a struct, a union or an enum that has no body yet (C17 6.2.5p22). A struct's size is 0 then, as that of GNU C's empty one.
@@ -11333,7 +11334,8 @@ static WfStmtKind wf_stmt_kind_cold(const WfEngine* eng, uint32_t p, uint32_t en
     const bool other = k == WF_TOK_SEMI || k == WF_TOK_LBRACE || k == WF_TOK_KW_IF || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_WHILE ||
                        k == WF_TOK_KW_FOR || k == WF_TOK_KW_DO || k == WF_TOK_KW_SWITCH || k == WF_TOK_KW_CASE ||
                        k == WF_TOK_KW_DEFAULT || k == WF_TOK_KW_GOTO || k == WF_TOK_KW_RETURN || k == WF_TOK_KW_BREAK ||
-                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT || k == WF_TOK_PRAGMA_PACK;
+                       k == WF_TOK_KW_CONTINUE || k == WF_TOK_KW_ASM || k == WF_TOK_KW_STATIC_ASSERT || k == WF_TOK_PRAGMA_PACK ||
+                       (k == WF_TOK_KW_ATTRIBUTE && kinds[wf_group_end(kinds, p + 1u, end)] == WF_TOK_SEMI); // `fallthrough`
     WfStmtKind result = other ? WF_STMT_NO_VALUE : WF_STMT_EXPRESSION;
     if (!other && wf_can_start_type(eng, k, eng->tile->data[p]))
     {
@@ -22431,13 +22433,21 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                     t = is_typedef ? wf_type_of_typedef(eng, t, eng->decl_req_align) : t;
                     eng->fn_has_typedefs = eng->fn_has_typedefs || is_typedef;
                     wf_declare_local(eng, name_id, is_typedef ? wf_bind_typedef(eng, t, eng->decl_req_align) : wf_bind_local_stack(0, t.word), t.code, dp - 1u);
+                    if (!is_typedef && !is_extern)
+                    {
+                        wf_check_object_type(eng, t.word, "a variable has an incomplete struct or union type");
+                    }
                     initialized = is_typedef ? 0u : t.word;
                 }
             }
             const uint32_t comma = wf_find_comma(kinds, dp, end);
             if (initialized != 0u && dp + 1u < comma && kinds[dp] == WF_TOK_ASSIGN)
             {
-                wf_type_initializer_cold(eng, initialized, dp + 1u, comma);
+                if (wf_ty_is_vla(eng, initialized) && wf_checks_on(eng))
+                {
+                    wf_fail_cold(eng, BUSTER_WF_VLA_INITIALIZER);
+                }
+                wf_type_initializer_cold(eng, initialized, dp + 1u, comma, is_static);
             }
             else
             {
@@ -22467,9 +22477,15 @@ static uint32_t wf_stmt_expr_open_cold(WfEngine* eng, uint32_t p, uint32_t end, 
         while (p < end && (kinds[p] == WF_TOK_PRAGMA_PACK ||
                            (p + 1u < end && kinds[p] == WF_TOK_IDENT && kinds[p + 1u] == WF_TOK_COLON)))
         {
-            p += kinds[p] == WF_TOK_PRAGMA_PACK ? 1u : 2u;
+            const bool label = kinds[p] == WF_TOK_IDENT;
+            if (label)
+            {
+                wf_type_label_cold(eng, eng->tile->data[p], true);
+            }
+            p += label ? 2u : 1u;
         }
-        const uint32_t next = wf_stmt_end_cold(kinds, p, end);
+        // An `else` belongs to its `if`, whose names it sees.
+        const uint32_t next = wf_tok_controls(kinds[p]) ? wf_whole_stmt_end_cold(eng, p, end) : wf_stmt_end_cold(kinds, p, end);
         const WfStmtKind kind = wf_stmt_kind_cold(eng, p, next);
         if (kind == WF_STMT_DECLARATION && next < end)
         {
@@ -28309,7 +28325,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                     {
                         wf_fail_cold(eng, cleanup_fn != 0u ? "the cleanup attribute on an array of variable length is not supported"
                                           : is_static || is_tls ? "an array of variable length has automatic storage duration"
-                                                                : "an array of variable length cannot be initialized");
+                                                                : BUSTER_WF_VLA_INITIALIZER);
                         p = stmt_semi;
                     }
                     else

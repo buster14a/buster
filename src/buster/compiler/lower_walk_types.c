@@ -521,7 +521,7 @@ static WfExprInfo wf_type_rare_atom_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
     else if (k == WF_TOK_LAND && kinds[p + 1u] == WF_TOK_IDENT)
     {
         // GNU C's `&&label`
-        wf_type_label_name_cold(eng, eng->tile->data[p + 1u]);
+        wf_type_label_cold(eng, eng->tile->data[p + 1u], false);
         x = wf_expr_value(wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u));
         *p_io = p + 2u;
     }
@@ -588,7 +588,7 @@ static WfExprInfo wf_type_literal_cold(WfEngine* eng, const WfTypeWalk* tw, WfTy
         const WfType element = wf_type_element(eng, named);
         named = wf_type_array_of(eng, element, wf_count_of_dim(wf_count_unsized_elems_cold(eng, element.word, lbrace, close)));
     }
-    wf_type_initializer_cold(eng, named.word, lbrace, close);
+    wf_type_initializer_cold(eng, named.word, lbrace, close, eng->local_scope_depth == 0u);
     *p_io = close;
     return wf_expr_designated(named);
 }
