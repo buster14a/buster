@@ -6067,9 +6067,19 @@ struct WfB1Init
     int32_t vector_off;
     uint32_t lane_count;
     WfB1LiveFrame live;
-    uint32_t lanes[128];
     WfB1ConstRun run;
+    uint32_t lanes[128];
 };
+
+// Starts IN for an object of type T. What waits in it, constants and lanes, is written before it is read.
+static void wf_sink_init_open(WfB1Init* in, WfB1SinkCtx* sink, WfType t)
+{
+    memset(in, 0, offsetof(WfB1Init, run.small));
+    in->sink = sink;
+    in->type = t;
+    in->ptr = BUSTER_WF_IR_VAL_NONE;
+    in->vid = UINT32_MAX;
+}
 
 // The type of the object of type WORD that the walk's open aggregates below TOP lead to. The walk needs only the word. What is in a volatile
 // aggregate is volatile.
@@ -6443,13 +6453,10 @@ static WfB1Val wf_sink_vector_list(WfB1SinkCtx* sink, uint32_t wty, uint16_t ali
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     const WfB1VecTy t = wf_b1_vec_ty(fc, wty);
     const bool large = wf_b1_ok(fc) && t.size / t.lane > sizeof(((WfB1Init*)0)->lanes) / sizeof(uint32_t); // it is made in memory
-    WfB1Init in = {
-        .sink = sink,
-        .type = wf_type_make(wty, 0u),
-        .ptr = large ? wf_b1_vec_open(fc, &t) : BUSTER_WF_IR_VAL_NONE,
-        .vid = UINT32_MAX,
-        .align = align,
-    };
+    WfB1Init in;
+    wf_sink_init_open(&in, sink, wf_type_make(wty, 0u));
+    in.ptr = large ? wf_b1_vec_open(fc, &t) : BUSTER_WF_IR_VAL_NONE;
+    in.align = align;
     *p_io = wf_b1_ok(fc) ? wf_sink_init_object_from(&in, *p_io, limit) : limit;
     if (large && wf_b1_ok(fc))
     {
@@ -6472,12 +6479,9 @@ static uint32_t wf_sink_init_variable(WfB1SinkCtx* sink, uint32_t vid, WfType t,
 {
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfOptSsaBuilder* const ssa = fc->ssa;
-    WfB1Init in = {
-        .sink = sink,
-        .type = t,
-        .ptr = BUSTER_WF_IR_VAL_NONE,
-        .vid = vid,
-    };
+    WfB1Init in;
+    wf_sink_init_open(&in, sink, t);
+    in.vid = vid;
     p = wf_sink_init_object_from(&in, p, limit);
     const WfOptSsaVar sv = ssa->vars[vid];
     const WfB1StructSplit* const sp = sv.is_stack_homed == 2u ? wf_b1_split_from_key(fc->mc, sv.alloca_off) : NULL;
@@ -6523,14 +6527,11 @@ static uint32_t wf_sink_lower_list(WfB1SinkCtx* sink, uint32_t ptr, uint32_t wty
     const bool again = BUSTER_UNLIKELY(fc->lbl_count != 0u) && size != 0u && wf_jump_copy_cold(eng, p, limit);
     const uint32_t short_end = p + 8u < limit ? p + 8u : limit;
     const bool is_short = eng->tok_kind[p] != WF_TOK_LBRACE || wf_b1d_skip_balanced(eng->tok_kind, p, short_end, WF_TOK_LBRACE, WF_TOK_RBRACE) < short_end;
-    WfB1Init in = {
-        .sink = sink,
-        .type = wf_type_make(wty, code),
-        .ptr = again ? wf_sink_object_beside(fc, ptr, wty) : ptr,
-        .vid = UINT32_MAX,
-        .gathers = !is_short && wf_sink_ty_is_aggregate(wty) && !wf_ty_is_vector(eng, wty) && size >= 16u && size <= BUSTER_WF_B1_CONST_RUN_MAX &&
-                   wf_b1_code_volatile(eng, code) == 0u,
-    };
+    WfB1Init in;
+    wf_sink_init_open(&in, sink, wf_type_make(wty, code));
+    in.ptr = again ? wf_sink_object_beside(fc, ptr, wty) : ptr;
+    in.gathers = !is_short && wf_sink_ty_is_aggregate(wty) && !wf_ty_is_vector(eng, wty) && size >= 16u && size <= BUSTER_WF_B1_CONST_RUN_MAX &&
+                 wf_b1_code_volatile(eng, code) == 0u;
     p = wf_sink_init_object_from(&in, p, limit);
     if (in.ptr != ptr && wf_b1_ok(fc))
     {
