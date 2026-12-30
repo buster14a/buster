@@ -319,7 +319,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "list_commas", 1u, "", 0u }, // __auto_type
     { "list_names", 16u, "", 0u },
     { "literal_init", 1u, "", 0u }, // li_unoptimized
-    { "many_waiting", 0u, "", 0u },
+    { "many_waiting", 81u, "", 0u }, // sizes of variable length
     { "loop_return", 1u, "", 0u }, // a `const` object's value
     { "one_reader", 15u, "", 0u },
     { "overloadable", 9u, "", 0u },
