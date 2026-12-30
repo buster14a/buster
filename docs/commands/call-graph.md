@@ -102,9 +102,10 @@ assembly templates, section names). A variable that is a unit's own
 units' copies by the same name, is reported once, at the first command that
 splits it: `split state: unit.ll:command reaches a.ll:name from a.ll:function,
 and b.ll:name from b.ll:function`, and fails the check. A variable that units
-share (defined in one and declared in the others, as `lane_state.c`'s thread
-context) is never split. A home's function that splits one is one to compile
-in every unit again, or whose module's state its units must share. The summary
+share (defined in one and declared in the others, as `lane.c`'s thread
+context) is never split. What splits one is a variable in a header, of which
+every file that includes it has a copy. It belongs into the module's `.c` file.
+The summary
 line counts the split variables.
 
 `./build/compiler test-call-graph` (about 0.4 s) checks the report, exactly,

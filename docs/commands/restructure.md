@@ -8,7 +8,7 @@ over it, and refuses what comes to an old place.
 | --- | --- | --- |
 | Files, directories and programs got new places and names (Mod 2) | `restructure.map` | In force since December 27, 2026 |
 | Definitions go from the base's files to [modules](../modules.md#mod-3-the-base) (Mod 3) | `restructure.names` | In force since December 28, 2026 |
-| The same for [the linker and its tests](../modules.md#mod-4-the-linker) (Mod 4) | `restructure.linker.names` | Staged |
+| The same for [the linker and its tests](../modules.md#mod-4-the-linker) (Mod 4) | `restructure.linker.names` | In force since Mod 4b |
 
 Run commands from the repository root. Follow the [shared agent rules](../../AGENTS.md). [Command index](README.md).
 
@@ -75,7 +75,8 @@ first lines of each new file.
 - **`staged` in its first line** keeps a list out of force. `check` and `merge` pass over it then. `apply --staged` moves the
   definitions and takes that line away. That also makes the pull request one that [needs a receipt](receipt.md#when-its-needed).
 - **There is one list for each move,** in the order of the moves. A later one starts from the files that those before it have
-  made, and `check`, `merge` and `account` go through all of them.
+  made, and `check`, `merge` and `account` go through all of them. If a later list has moved, those before it have too, even
+  if some of the files that they made have gone since.
 - **What only the linker's list needs:**
 
 | Line | For |

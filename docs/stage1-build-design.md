@@ -10,9 +10,10 @@ path and the units that dominated the build (the checker's, the backend's, the
 front end's, the types' and the check builtins'); the units and files it names
 there are their record.
 
-**Status:** steps 1 to 4 below are implemented as the Develop configuration
-(`./build.sh --config Develop`; [the build guide's "Develop"](commands/build.md#develop),
-#2559). Step 5, Release in parts, failed its gate on 2026-11-13
+**Status:** superseded. Since Mod 4b of [the restructuring](structure.md) each file is an object
+([the build guide's "Develop"](commands/build.md#develop)), and what is left of this design are the
+[splitters](commands/build.md#the-splitters), switched off. Before, steps 1 to 4 below were implemented as the Develop configuration
+(#2559). Step 5, Release in parts, failed its gate on 2026-11-13
 ([Step 5, measured](#step-5-measured)) and, with the splitter taken further,
 again on 2026-11-15, by less ([Step 5, renewed](#step-5-renewed)): Release
 stays whole, and `BUSTER_RELEASE_PARTS=1` builds it in parts, at the owner's
@@ -911,7 +912,7 @@ placements (the units whole) and with CI's toolchain
 So, by the rule above, Release stays whole. At the owner's choice,
 `BUSTER_RELEASE_PARTS=1` builds it in parts, in a tree of its own, for an
 edit loop with Release's optimization ([the build
-guide](commands/build.md#release-in-parts)); timings and benchmarks use the
+guide](commands/build.md#the-splitters)); timings and benchmarks use the
 default.
 
 ### Risks

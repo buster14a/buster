@@ -177,8 +177,8 @@ archive SHA-256 and preserving its licenses. A new completeness marker
 upgrades older compiler-only caches. No system packages are modified.
 
 The staged tree also keeps LLVM's static archives (`lib/libLLVM*.a`, 222
-files, 338 MB), as the hosted install does, so that the build can split its
-units into parts ([build guide](commands/build.md#units-in-parts)): the splitter
+files, 338 MB), as the hosted install does, so that a build can split a
+program into parts ([build guide](commands/build.md#the-splitters)): the splitter
 links them through `llvm-config --link-static`, the release having no shared
 `libLLVM`. Its system libraries name the release's build machine's
 `/usr/lib/x86_64-linux-gnu/libzstd.a`, which the Arch host doesn't have;
@@ -408,10 +408,9 @@ four steps, three of them `src/buster/tools/ci/hosted-product.c`'s:
   step's checks of `build/compiler`, and its path exported. A native row's
   shards run this same command. The pragma oracle and the clang server it also
   built went with the C compile path's tests (#5156).
-- `ownership`: the inventory's unity fixture ownership heading. It is the one
-  heading that reads the build's tree (Ninja's dependency records) rather than
-  the executable, so it runs here, on that tree, through the built executable's
-  runner.
+- `ownership`: the inventory's unity fixture ownership heading, which says whose
+  each file of code is. It reads the sources and no executable, so it runs here,
+  once for all shards, through the built executable's runner.
 - the sanitizer report audit (sanitizer rows): the post-link step and the
   ownership heading run the instrumented executable.
 - `pack`: the compiler, the build's compile commands, the product's identity
@@ -728,7 +727,7 @@ and, by the same model, for the pool's 16 items:
 **One product per configuration** (#2032). The build is checked by running the
 executable, so it needs a qualifying CPU too. The holder of
 a configuration's item 1 builds it (`hosted-product.c build`), checks unity
-fixture ownership on the build's tree, rejects any sanitizer report so far,
+fixture ownership, rejects any sanitizer report so far,
 packs it with its identity (`hosted-product.c pack`) and publishes it as
 `vector-product-OOPT-ATTEMPT-CONFIGURATION-SHA256`, kept 7 days, before its own
 suite. The configuration's other items build nothing. After their own setup
@@ -743,8 +742,7 @@ install it by the SHA-256 the
 name holds (`hosted-product.c install`), as a portable row's shard does. Every
 item's suite, item 1's too, skips the inventory's ownership heading on the
 product's record of its pass (`BUSTER_PRODUCT`, which the install exports, and
-the pack, for item 1, whose tree the identity's `./build.sh configure` leaves
-out of date: a check there failed in #2033's first full run). An
+the pack, for item 1). An
 explicit target is shared only where it runs: `hosted-product.c` packs or
 installs a vector product only where the row's probe (`BUSTER_VECTOR_PROBE`),
 run again, passes, and the identity holds the target's flags
