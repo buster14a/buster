@@ -141,17 +141,26 @@ static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid)
     return behind && (sid == 0u || wf_tag_entry(eng, id) == NULL) ? 0u : sid;
 }
 
-// Notes that the block which declares the tag id has its body behind token p. A second one, which wf_meet_tag has refused, isn't noted: a
-// constant's text is read again without what was wrong with it, and has to be refused then, too.
+// Notes that the block which declares the tag id has its body behind token p.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
 {
     WfTagUndo* const entry = wf_tag_entry(eng, id);
-    if (entry != NULL && entry->defined == 0u)
+    if (entry != NULL)
     {
         entry->at = p + 1u;
         entry->defined = 1u;
     }
+}
+
+// Refuses the definition of the tag or enumerator id, which has one already. That stays: the text of a constant is read again if the first
+// reading failed, and the notes of what has been defined would say then that this definition is the one that was read.
+BUSTER_WF_PRESERVE_COLD
+static void wf_refuse_definition_cold(WfEngine* eng, uint32_t id, const char* why)
+{
+    const bool checks = wf_checks_on(eng);
+    wf_refuse_again_cold(eng, id, why);
+    eng->fail_stays = eng->fail_stays || (checks && eng->failed);
 }
 
 // wf_meet_tag's rest.
@@ -179,22 +188,20 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
                                             : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
             const bool first = wf_defines_first(eng, p);
             twice = first && has_body;
-            eng->defs_refused = twice && !eng->failed ? p + 1u : eng->defs_refused;
         }
         if (twice)
         {
-            wf_refuse_again_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
+            wf_refuse_definition_cold(eng, id, BUSTER_WF_AGAIN_TWICE);
         }
     }
 }
 
-// The enumerator id, whose name has a meaning already, in the list from token p on.
+// The enumerator id, whose name has a meaning already.
 BUSTER_WF_PRESERVE_COLD
-static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id, uint32_t p)
+static void wf_declare_enumerator_again_cold(WfEngine* eng, uint32_t id)
 {
     const WfBind known = eng->binds[id];
-    eng->defs_refused = !eng->failed ? p + 1u : eng->defs_refused;
-    wf_refuse_again_cold(eng, id, wf_bind_is_imm(known) || wf_bind_is_enum_const(known) ? BUSTER_WF_AGAIN_TWICE : BUSTER_WF_AGAIN_KIND);
+    wf_refuse_definition_cold(eng, id, wf_bind_is_imm(known) || wf_bind_is_enum_const(known) ? BUSTER_WF_AGAIN_TWICE : BUSTER_WF_AGAIN_KIND);
 }
 
 // Ends the scope of a parameter list, or of an old-style definition's declarations, whose entries in the undo logs are those from the two

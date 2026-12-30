@@ -980,9 +980,9 @@ only then:
   alike.
 - **A parameter is in scope in the rest of its list** (C17 6.2.1p7): `int f(char x, __typeof__(x) y)`. The plain reader
   meets no use of a name. The other one binds what its parameter names (`wf_enter_params_cold`).
-- **A tag's body** notes its token at the tag's entry, since some constants are read twice. A second body that is refused leaves
-  the note as it is, and at file scope `defs_refused` has its token: the text of a constant that failed is read once more, and
-  has to be refused then, too.
+- **A tag's body** notes its token at the tag's entry, since some constants are read twice. A second body, or an enumerator's
+  second definition, is an error that stays (`wf_refuse_definition_cold`). The constant isn't read again then: the note would
+  say that this body is the one that was read.
 
 **Across scopes** (built) a block's `extern` object or function is noted in `eng->linked`, one entry for a name, with the
 composite type of all such declarations (`wf_note_linked_cold`).
