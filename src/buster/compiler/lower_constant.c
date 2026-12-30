@@ -906,7 +906,8 @@ static bool wf_ce_designate_cold(WfEngine* eng, WfAddress* a, uint32_t root, uin
     uint32_t index = 0u;
     bool found = false;
     bool more = true;
-    for (uint32_t depth = 0u; depth < 64u && more; depth += 1u)
+    const uint32_t max_depth = eng->struct_count + eng->arr_count + 1u;
+    for (uint32_t depth = 0u; depth < max_depth && more; depth += 1u)
     {
         found = off == 0u && wf_const_same_target(eng, wf_type_of_word(ty), wf_type_of_word(target));
         more = false;

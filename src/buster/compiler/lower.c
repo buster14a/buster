@@ -2207,9 +2207,11 @@ static bool wf_bytes_all_zero(const uint8_t* bytes, uint32_t len)
 BUSTER_WF_COLD
 static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
 {
+    const uint32_t max_steps = eng->struct_count + eng->arr_count + 1u;
     uint32_t depth = 0u;
     bool ok = true;
-    while (ok && depth < 16u)
+    bool reached = false;
+    while (ok && !reached && depth < max_steps)
     {
         if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
         {
@@ -2259,10 +2261,10 @@ static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
         else
         {
             depth += 1u;
-            break;
+            reached = true;
         }
     }
-    return ok ? depth : 0u;
+    return ok && reached ? depth : 0u;
 }
 
 // Whether token(s) at `q` form a provably all-zero positive constant (never negative floating zero).
@@ -2496,6 +2498,7 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     eng->init_other = (WfInitSection){
         .sec = eng->data_sec,
         .relocs = eng->data_relocs,
+        .reloc_heap_bytes = eng->data_reloc_heap_bytes,
         .used = eng->data_used,
         .cap = eng->data_cap,
         .reloc_count = eng->data_reloc_count,
@@ -2504,6 +2507,7 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     };
     eng->data_sec = next.sec;
     eng->data_relocs = next.relocs;
+    eng->data_reloc_heap_bytes = next.reloc_heap_bytes;
     eng->data_used = next.used;
     eng->data_cap = next.cap;
     eng->data_reloc_count = next.reloc_count;
@@ -16280,6 +16284,11 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
             {
                 result = mf | (uint64_t)base_reg;
             }
+            else if (pk == WF_TOK_ARROW && (wf_val_type(vtop) & BUSTER_WF_TY_ARRAY) == 0u)
+            {
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, base_reg, wf_val_disp(vtop));
+                result = mf | (uint64_t)sreg_v;
+            }
             else
             {
                 const uint64_t disp = (uint64_t)(int64_t)wf_val_disp(mf) + (uint64_t)(int64_t)wf_val_disp(vtop);
@@ -16444,6 +16453,7 @@ BUSTER_WF_WARM_OZ
 static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
 {
     WfVal result;
+    wf_maybe_flush_mops(eng);
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
@@ -16637,6 +16647,7 @@ BUSTER_WF_WARM_OZ
 static WfVal wf_expr_binop_io_cold(WfEngine* eng)
 {
     WfVal result;
+    wf_maybe_flush_mops(eng);
     bool done = BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) && wf_expr_binop_atomic_cold(eng, &result);
     WfVal lv = eng->expr_io[0];
     const uint32_t info = (uint32_t)eng->expr_io[1];
@@ -17532,6 +17543,7 @@ static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
         eng->expr_io[2] = (uint64_t)vsp;
         result = res;
     }
+    wf_maybe_flush_mops(eng);
     return result;
 }
 
@@ -25307,6 +25319,7 @@ static uint32_t wf_emit_cleanup_top_cold(WfEngine* eng, uint32_t k)
     // Skip a run of arrays in one step. Restore at the original place among the calls.
     for (uint32_t i = n; i > n - k;)
     {
+        wf_maybe_flush_mops(eng);
         BUSTER_WF_JUMP_COUNT(eng, jump_steps, 1u);
         const WfCleanup c = eng->cleanups[i - 1u];
         if (c.fn_id == 0u)
@@ -31170,6 +31183,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
             {
                 wf_declare_typedef_again_cold(eng, tid, t);
             }
+            wf_check_waiting_protos(eng);
             t = wf_type_of_typedef(eng, t, asked);
             wf_set_bind(eng, tid, wf_bind_typedef(eng, t, asked));
             wf_set_ty_extra(eng, tid, t.code);
@@ -35189,6 +35203,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             wf_flush_queued_fns(eng);
                         }
                     }
+                    wf_check_waiting_protos(eng);
                     wf_set_bind_inline(eng, nid, wf_bind_sym(WF_SYM_TYPEDEF, sty));
                     if (BUSTER_UNLIKELY(wf_ident_code(eng, nid) != 0u))
                     {
