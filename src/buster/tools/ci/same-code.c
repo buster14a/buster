@@ -853,7 +853,12 @@ static void rules_learn(Rules* rules, const Comparison* c)
     for (size_t i = 0; i < c->base.piece_count; i += 1)
     {
         const Piece* piece = c->base.pieces + i;
-        const Symbol* symbol = piece->function ? c->base.symbols + listing_find(&c->base, piece->name) : NULL;
+        const uint32_t at = piece->function ? listing_find(&c->base, piece->name) : BUSTER_SAME_NONE;
+        if (piece->function && at == BUSTER_SAME_NONE)
+        {
+            same_die("%s's text has the function %.*s and no symbol for it. Texts are made with -S -fno-verbose-asm", c->program, (int)piece->name.length, piece->name.bytes);
+        }
+        const Symbol* symbol = at != BUSTER_SAME_NONE ? c->base.symbols + at : NULL;
         const Symbol* partner = symbol != NULL && symbol->partner != BUSTER_SAME_NONE ? c->head.symbols + symbol->partner : NULL;
         if (partner != NULL && !slice_same(symbol->name, partner->name))
         {
