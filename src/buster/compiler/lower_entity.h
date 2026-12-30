@@ -54,6 +54,7 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
     }
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD static bool wf_brace_is_no_scope_cold(const WfTile* tile, uint32_t u);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_block_depth_cold(const WfTile* tile, uint32_t at, uint32_t* outside);
 BUSTER_WF_PRESERVE_RARE static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_RARE static uint32_t wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope);

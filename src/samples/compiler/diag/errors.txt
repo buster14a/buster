@@ -1028,6 +1028,15 @@ alignas_param_def|_Alignas cannot be applied to a function parameter||int f(_Ali
 alignas_param_proto|_Alignas cannot be applied to a function parameter||int f(_Alignas(64) int p); int g(void) { return f(1); }
 alignas_param_kr|_Alignas cannot be applied to a function parameter||int f(p) _Alignas(64) int p; { return p; }
 
+# A compound literal in front of an operator, whose `}` ends no block, and what a vector's operand declares (#5573, #6202).
+lane_behind_a_literal|invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss||typedef int V __attribute__((vector_size(16))); V f(int i) { return (V){ 1, i, 3 } | 5000000000l; }
+lane_behind_a_sum_with_a_literal|invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss||typedef int V __attribute__((vector_size(16))); V f(V a, int i) { return a + (V){ 1, i, 3 } | 5000000000l; }
+lane_in_a_list_behind_a_literal|invalid operands to a binary operator: a scalar that the vector's elements cannot hold without loss||typedef int V __attribute__((vector_size(16))); V f(V a, int i) { V r[] = { a, (V){ 1 } + 5000000000l }; return r[i]; }
+lane_behind_a_literal_right|ok||typedef int V __attribute__((vector_size(16))); V f(V a, int i) { return a + (V){ 1, i, 3 } | 5l; }
+lane_behind_a_block_right|ok||typedef int V __attribute__((vector_size(16))); V f(V a, V* p, int i) { if (i) { a = a + 1; } *p = a | 5; return a; }
+lane_operand_defines_right|ok||typedef int V __attribute__((vector_size(16))); V f(V a) { V r = a + (int)sizeof(struct S { int x; }) * 2; struct S s = { 3 }; return r + s.x; }
+lane_operand_of_a_typeof_right|ok||typedef int V __attribute__((vector_size(16))); void f(V a, V* p) { *(__typeof__(a + 1)*)(void*)p = a + 1; }
+
 # Declarations: array bounds and members, also of structs that nothing lays out (#6494, #6490).
 declared_bound_file|an array has a negative size||int a[-2];
 declared_bound_block|an array has a negative size||void f(void) { int a[-1]; (void)a; }

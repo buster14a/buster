@@ -11367,10 +11367,12 @@ static inline uint32_t wf_tok_level(uint8_t k)
 
 #define BUSTER_WF_ASSIGN_LEVEL 2u // wf_tok_level of the assignments, or less
 
-// Where the left operand of the binary operator at AT begins.
+// Where the left operand of the binary operator at AT begins. The `}` of a block ends what stands in front of it, and that of a compound literal
+// is part of the operand.
 BUSTER_WF_COLD_END
-static uint32_t wf_left_operand_cold(const uint8_t* kinds, uint32_t at)
+static uint32_t wf_left_operand_cold(const WfTile* tile, uint32_t at)
 {
+    const uint8_t* const kinds = tile->kind;
     const uint32_t level = wf_tok_level(kinds[at]);
     uint32_t depth = 0u;
     uint32_t p = at;
@@ -11380,7 +11382,8 @@ static uint32_t wf_left_operand_cold(const uint8_t* kinds, uint32_t at)
         const uint8_t k = kinds[p - 1u];
         const bool opens = k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE;
         const bool closes = k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE;
-        const bool separates = opens || k == WF_TOK_RBRACE || k == WF_TOK_SEMI || k == WF_TOK_COMMA || k == WF_TOK_COLON || k == WF_TOK_QUESTION ||
+        const bool block = depth == 0u && k == WF_TOK_RBRACE && !wf_brace_is_no_scope_cold(tile, wf_group_start(kinds, p - 1u));
+        const bool separates = opens || block || k == WF_TOK_SEMI || k == WF_TOK_COMMA || k == WF_TOK_COLON || k == WF_TOK_QUESTION ||
                                k == WF_TOK_KW_RETURN || k == WF_TOK_KW_CASE || k == WF_TOK_KW_ELSE || k == WF_TOK_KW_DO;
         // An assignment groups from the right, so in `a = b += c` its left operand ends at any other operator.
         const bool weaker = wf_tok_level(k) != 0u && (wf_tok_level(k) < level || level <= BUSTER_WF_ASSIGN_LEVEL) && p >= 2u && wf_tok_ends_value(kinds[p - 2u]);
@@ -11486,7 +11489,7 @@ static void wf_check_lanes_cold(WfEngine* eng, uint32_t end)
         braces += (k == WF_TOK_RBRACE ? 1u : 0u) - (k == WF_TOK_LBRACE ? 1u : 0u);
         if (braces == 0u && k < 64u && (marked >> k & 1u) != 0u && wf_tok_ends_value(kinds[at - 1u]) && !(kinds[at - 1u] == WF_TOK_RPAREN && wf_expr_is_cast_close(eng, at - 1u)))
         {
-            const uint32_t left = wf_left_operand_cold(kinds, at);
+            const uint32_t left = wf_left_operand_cold(eng->tile, at);
             const uint32_t right = wf_right_operand_cold(kinds, at, limit);
             const bool read = right <= end;
             whole = whole && read;
