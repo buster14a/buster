@@ -74,7 +74,8 @@ if old in s and not os.environ.get("NOFIX"):
         global s
         assert s.count(a) == 1, a
         s = s.replace(a, b)
-    rep("""#if BUSTER_WF_CXX
+    if "the general expander does (#6213)" not in s:
+        rep("""#if BUSTER_WF_CXX
                 // `#x ## _suffix` and `L ## #x` make one string: the general expander does.
 """, "#if 1\n")
     rep("""    ctx->need_defer = false;
@@ -98,6 +99,12 @@ if old in s and not os.environ.get("NOFIX"):
     ctx->out_n = sv_n;""")
     rep("if (ctx->active_cnt == 0u && !ctx->p2->is_eof)\n            {\n                ctx->need_defer = true;\n            }\n            else if (ctx->out_n < out_cap)",
         "if (ctx->active_cnt == 0u && !ctx->p2->is_eof && src_k == ctx->p2->src_k && src_end == ctx->p2->count)\n            {\n                ctx->need_defer = true;\n            }\n            else if (ctx->out_n < out_cap)")
+    # Later main finds the place of a macro's name itself (wf_pp_place_of).
+    own_places = "static uint32_t wf_pp_place_of(" in s
+    keep = rep
+    def rep(a, b):
+        if not own_places:
+            keep(a, b)
     # A line that no token near a macro shows is a line before it, not the file's first.
     rep("""    if (!found && out_n > start_count)
     {
@@ -186,10 +193,10 @@ static inline uint32_t wf_pp_resolve_inv_soff(
         }
 """)
     # And they forget what a parameter becomes in an argument that a nested call drops: its mistakes, and the parentheses that it brings.
-    rep("""                if (BUSTER_UNLIKELY(va_out != NULL) && wf_pp_mark_nested_params_cold(""", """                for (uint32_t ck = i + 2u; ck + 1u < ai; ck += 1u) ok = ok && !(cur->kind[ck] == WF_TOK_PP_PARAM && cur->kind[ck + 1u] == WF_TOK_LPAREN);
+    keep("""                if (BUSTER_UNLIKELY(va_out != NULL) && wf_pp_mark_nested_params_cold(""", """                for (uint32_t ck = i + 2u; ck + 1u < ai; ck += 1u) ok = ok && !(cur->kind[ck] == WF_TOK_PP_PARAM && cur->kind[ck + 1u] == WF_TOK_LPAREN);
                 if (!ok) break;
                 if (wf_pp_mark_nested_params_cold(""")
-    rep("va_out == NULL) && n == 0u && is_func)", "va_out == NULL) && n == 0u && is_func && nested_pmask == 0u)")
+    keep("va_out == NULL) && n == 0u && is_func)", "va_out == NULL) && n == 0u && is_func && nested_pmask == 0u)")
     open(p,'w').write(s)
 p=t+'/src/buster/app/drivers.flags'; s=open(p).read().split('\n')
 s=[l.replace(' -Wl,-e,wf_cc_start','') if l.startswith('buster-cc link') else l for l in s]
