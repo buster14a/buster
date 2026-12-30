@@ -8354,7 +8354,9 @@ static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t 
     }
     else if (!wf_ty_is_complex(eng, pty))
     {
-        const uint32_t member = wf_transparent_member_cold(eng, pty, aty, wf_b1_v_kind(av) == WF_B1_V_IMM_I && av.u == 0u);
+        const bool zero = wf_b1_v_kind(av) == WF_B1_V_IMM_I && av.u == 0u;
+        fc->unread = fc->unread || (zero && wf_b1_no_constant(fc)); // as in wf_b1_convert_invalid_cold
+        const uint32_t member = wf_transparent_member_cold(eng, pty, aty, zero);
         if (member == UINT32_MAX)
         {
             wf_b1_invalid(eng, BUSTER_WF_ARG_TYPE_ERROR);
