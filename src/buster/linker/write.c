@@ -193,7 +193,6 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
-#include <sys/statvfs.h>
 #include <sys/random.h>
 #include <sys/uio.h>
 
@@ -1019,7 +1018,7 @@ struct ExecutableResult
     ExecutablePhase phase;
     uint64_t value;
     uint64_t limit;
-    // For EXECUTABLE_ERROR_FILE: the call that failed, and its errno.
+    // For EXECUTABLE_ERROR_FILE: the call that failed, and its error.
     const char* call;
     int system_error;
     ExecutableWrite write;
@@ -1054,15 +1053,6 @@ BUSTER_LINKER_ENTRY BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const 
 #else
 BUSTER_MAYBE_UNUSED bool executable_write(Link* link, const ExecutableOptions* options, ExecutableResult* result);
 #endif
-
-// The writer's clock, which its phases read (linker/write_impl.c) and its benchmark: a unit that has neither has no
-// call.
-static BUSTER_MAYBE_UNUSED uint64_t executable_now(void)
-{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The chunk hash

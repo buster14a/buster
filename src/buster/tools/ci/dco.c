@@ -48,6 +48,7 @@
 #include "../../string.c"
 #include "../../sha256.c"
 #include "../../file.c"
+#include "../../os_calls.c"
 #include "../../json.c"
 
 #define BUSTER_DCO_TRAILER "Signed-off-by: David Gonzalez Martin <davidgmbb@gmail.com>"

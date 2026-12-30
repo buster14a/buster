@@ -823,13 +823,18 @@ static void qp_ci(const QpPlan* plan, QpPull* pull)
         for (const QpLine* line = qp_next(plan, &at, QP_CHECK, pull->number, NULL); line != NULL; line = qp_next(plan, &at, QP_CHECK, pull->number, NULL))
         {
             const bool about = qp_is(line->fields[3], contexts[c]);
-            const bool counts = qp_is(line->fields[2], pull->head) && qp_is(line->fields[11], pull->head) && qp_is(line->fields[4], BUSTER_QP_WORKFLOW) && qp_is(line->fields[5], BUSTER_QP_APP);
+            const bool counts = qp_is(line->fields[2], pull->head) && qp_is(line->fields[4], BUSTER_QP_WORKFLOW) && qp_is(line->fields[5], BUSTER_QP_APP);
             others += about && !counts ? 1u : 0u;
             last = about && counts && qp_newer(line, last) ? line : last;
         }
         if (last == NULL)
         {
             qp_because(pull, QP_REFUSED, "ci", qp_text("%s: no run of the tests for this head (%u of other heads, workflows or apps)", contexts[c], others));
+        }
+        else if (!qp_is(last->fields[11], pull->head))
+        {
+            // The last run decides, also if it's unknown what it tested: an earlier success doesn't stand in for it.
+            qp_because(pull, QP_REFUSED, "ci", qp_text("%s: run %s has tested no merge of this head", contexts[c], last->fields[8]));
         }
         else if (!qp_is(last->fields[6], "success"))
         {
@@ -1861,6 +1866,8 @@ static char* qp_load(const char* path, bool private, size_t* length)
 
 #include "queue_plan_test.c"
 
+// queue-facts.c includes this file and has a main of its own.
+#ifndef BUSTER_QUEUE_FACTS
 int main(int argc, char** argv)
 {
     int status = QP_USAGE;
@@ -1895,3 +1902,4 @@ int main(int argc, char** argv)
     }
     return status;
 }
+#endif
