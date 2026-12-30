@@ -1653,6 +1653,10 @@ static WfB1Val wf_sink_eval_direct_call(WfB1SinkCtx* sink, uint32_t id, uint32_t
             wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_EXPR, "a call with another number of arguments");
         }
         *p_io = p;
+        if (BUSTER_UNLIKELY(fc->eng->fn_target_max != 0u))
+        {
+            wf_b1_check_ai_target_cold(fc, id);
+        }
         const uint32_t body = BUSTER_UNLIKELY(df->may_take) && wf_b1_ok(fc) ? wf_inl_body(fc, id, cur_dst, NULL, n, df->ret_ir_ty) : UINT32_MAX;
         if (BUSTER_UNLIKELY(body != UINT32_MAX))
         {
@@ -6762,6 +6766,10 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
     else if (d->is_fn_proto && d->params != 0u && v_id != 0u && v_id <= eng->ident_count && !wf_b1d_is_local_ident(fc->mc, v_id) && eng->binds[v_id] == 0u)
     {
         wf_declare_block_fn_cold(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
+        if (BUSTER_UNLIKELY(wf_b1_ok(fc) && !ds->is_static && eng->pragma_visibility != 0u))
+        {
+            wf_note_vis_decl_cold(eng, v_id, eng->pragma_visibility);
+        }
     }
     else if (d->is_fn_proto && (v_id == 0u || v_id > eng->ident_count || wf_b1d_is_local_ident(fc->mc, v_id) ||
                                 wf_bind_sym_kind(eng->binds[v_id]) != WF_SYM_FUNC))
@@ -6777,10 +6785,18 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         if (d->is_fn_proto && v_id != 0u && v_id <= eng->ident_count)
         {
             wf_declare_block_fn_cold(eng, v_id, wf_bind_block_proto_cold(eng, v_id, v_wty, d->params, body_end), d->code, fc->decl_at);
+            if (BUSTER_UNLIKELY(wf_b1_ok(fc) && !ds->is_static && eng->pragma_visibility != 0u))
+            {
+                wf_note_vis_decl_cold(eng, v_id, eng->pragma_visibility);
+            }
             fc->mc->ident_fn_cache[v_id] = 0u;
         }
         else if (v_id != 0u && !d->is_fn_proto)
         {
+            if (BUSTER_UNLIKELY(wf_b1_ok(fc) && eng->pragma_visibility != 0u))
+            {
+                wf_note_vis_decl_cold(eng, v_id, eng->pragma_visibility);
+            }
             const uint32_t sym = wf_b1_get_or_add_ident_sym(fc->mc, v_id, false, WF_IR_TY_PTR);
             if (ds->is_thread_local && sym != BUSTER_WF_IR_SYM_NONE)
             {
@@ -7912,11 +7928,13 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->expr_stk_top = 0u;
         const uint32_t saved_tag = eng->tag_undo_count;
         const uint8_t saved_pack = eng->pragma_pack;
+        const uint8_t saved_vis = eng->pragma_visibility;
         const uint32_t saved_fn_name_id = eng->cur_fn_name_id;
         const uint32_t saved_fn_name_sym = eng->cur_fn_name_sym;
         const uint32_t saved_fn_name_ty = eng->cur_fn_name_ty;
         const uint32_t saved_ov_lim = eng->ov_visible_limit;
         eng->pragma_pack = fn->pragma_pack;
+        eng->pragma_visibility = fn->pragma_visibility;
         eng->cur_fn_name_id = fn->name_id;
         eng->cur_fn_name_sym = 0u;
         eng->cur_fn_name_ty = 0u;
@@ -7947,6 +7965,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         eng->opt->b1_sink = NULL;
         eng->b1_refused = NULL;
         eng->pragma_pack = saved_pack;
+        eng->pragma_visibility = saved_vis;
         wf_bind_pop_to(eng, saved_undo);
         eng->statement_count = 0u;
         if (BUSTER_UNLIKELY(saved_tag < eng->tag_undo_count))

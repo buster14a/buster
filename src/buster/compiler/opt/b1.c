@@ -7932,6 +7932,20 @@ static WfB1Val wf_b1_transparent_union_cold(WfB1FnCtx* fc, WfB1Val av, uint32_t 
     return result;
 }
 
+// Checks a direct call in B1 when eng->fn_target_max != 0 (#6252). Leaves b1_error at WF_B1_ERROR_ASKS so
+// constant-dead branches in B1 ask -O0's reader before refusing.
+BUSTER_WF_COLD_END
+static void wf_b1_check_ai_target_cold(WfB1FnCtx* fc, uint32_t callee_id)
+{
+    if (wf_b1_ok(fc) && !fc->cur_terminated && callee_id != 0u && callee_id < BUSTER_WF_MAX_IDENTS &&
+        ((fc->eng->binds[callee_id] & BUSTER_WF_FUNC_ALWAYS_INLINE_BIT) != 0u ||
+         (wf_ident_link(fc->eng, callee_id) & BUSTER_WF_LINK_LOG_ALWAYS_INLINE) != 0u))
+    {
+        const uint32_t caller_id = fc->fn_desc->name_id;
+        wf_check_ai_target_for_cold(fc->eng, caller_id, wf_fn_target_idx_of(fc->eng, caller_id), callee_id);
+    }
+}
+
 BUSTER_WF_OPT_B1_WARM
 static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* args, uint32_t nargs)
 {
@@ -8084,6 +8098,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                         }
                     }
                 }
+            }
+            if (BUSTER_UNLIKELY(is_direct && fc->eng->fn_target_max != 0u))
+            {
+                wf_b1_check_ai_target_cold(fc, wf_b1_v_fn_ident(callee));
             }
             const uint32_t body = wf_b1_ok(fc) && is_direct && fc->mc->inl.fns != NULL
                                       ? wf_inl_body(fc, wf_b1_v_fn_ident(callee), dst_args, passed, nargs, wf_b1_ir_ty_from_wfty(fc->eng, ret_wty))

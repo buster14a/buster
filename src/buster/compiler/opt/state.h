@@ -151,9 +151,10 @@ struct WfOptFnDesc
     uint32_t fallback_ref_count;
     uint16_t flags;
     uint8_t pragma_pack;
+    uint8_t pragma_visibility;
     uint8_t fp_contract;
     uint8_t fenv_access;
-    uint8_t pad0[3];
+    uint8_t pad0[2];
     WfParamMask kr_promoted_mask; // WfFnJob's (#5882)
     uint32_t ov_limit; // overload candidate count at capture time (#6927)
 };

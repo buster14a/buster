@@ -234,7 +234,7 @@ moves numeral      src/buster/compiler/engine.h wf_f64_literal_* WfFloatLitKind 
 moves scan         src/buster/compiler/engine.h wf_lit_src_* wf_source_bom_len wf_tok_is_stray wf_is_control_stray wf_stray_reason
 moves intern       src/buster/compiler/engine.h WfSymKind wf_bind_sym WfT1* BUSTER_WF_T1* WfL2Set BUSTER_WF_L2_* \
                    BUSTER_WF_KW_COUNT BUSTER_WF_*_KW_ID BUSTER_WF_IDENT_SRC_BIT BUSTER_WF_IDENT_LINK_BIT BUSTER_WF_LINK_LOG_* wf_ident_* wf_tag_* \
-                   BUSTER_WF_TAG_* wf_set_ty_extra wf_declare_ty_extra wf_note_ident_vis wf_note_ident_link wf_align_code wf_object_align_code wf_set_object_align_code wf_tok_is_atomic_kw wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
+                   BUSTER_WF_TAG_* wf_set_ty_extra wf_declare_ty_extra wf_note_ident_link wf_align_code wf_object_align_code wf_set_object_align_code wf_tok_is_atomic_kw wf_pp_mac_fast_id_clear_slot wf_set_bind* wf_update_bind_quiet wf_set_ident_sym_idx wf_set_asm_off \
                    wf_set_fn_proto_idx wf_set_ty_extra_full wf_fail_ident_cold
 moves object       src/buster/compiler/engine.h WfObjReloc BUSTER_WF_SYM_* wf_sym_* BUSTER_WF_ALIAS_* BUSTER_WF_INIT_PRIO_NONE \
                    BUSTER_WF_MMAP_* BUSTER_WF_TMPFS_MAGIC BUSTER_WF_DATA_* BUSTER_WF_MAX_SYMS BUSTER_WF_MAX_RELOCS \
@@ -257,7 +257,7 @@ moves lower        src/buster/compiler/engine.h wf_note_noreturn wf_set_tag_stru
                    wf_proto_is_known \
                    BUSTER_WF_INL_VARIADIC BUSTER_WF_INL_PARAMS_LAZY BUSTER_WF_INL_DATA_PACKED BUSTER_WF_INL_C99_ONLY BUSTER_WF_INL_KR_PROMOTED BUSTER_WF_INL_ALWAYS \
                    BUSTER_WF_INL_IN_TILE BUSTER_WF_LAZY_IN_TILE_BIT BUSTER_WF_LAZY_OFF_MASK \
-                   WfDeferredInline wf_decl_vis wf_reset_decl_link_attrs wf_frame_sub BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
+                   WfDeferredInline wf_note_ident_vis wf_decl_vis wf_decl_vis_explicit wf_reset_decl_link_attrs wf_frame_sub BUSTER_WF_PROLOG_TRIM_MAX_MOPS BUSTER_WF_REALIGN_BYTES_MAX \
                    BUSTER_WF_STACK_* BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_QFN* wf_protos_known
 moves unit         src/buster/compiler/engine.h BUSTER_WF_INIT_ALREADY_ZERO BUSTER_WF_INIT_SMALL_UNIT BUSTER_WF_INIT_MEDIUM_UNIT \
                    BUSTER_WF_INIT_LARGE_* BUSTER_WF_INIT_UNITY BUSTER_WF_INIT_DIRECT_ELF BUSTER_WF_INIT_BATCH \
@@ -524,6 +524,8 @@ hook   lower      capture    field      WfOptFnDesc.nparams buster-opt wf_opt_b1
 hook   lower      capture    field      WfOptFnDesc.ov_limit buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.param_off buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.pragma_pack buster-opt wf_opt_b1_test
+because replaying an always_inline body needs the visibility pragma active at the callee
+hook   lower      capture    field      WfOptFnDesc.pragma_visibility buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.tok_count buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.tok_off buster-opt wf_opt_b1_test
 hook   lower      capture    field      WfOptFnDesc.wf_fn_flags buster-opt wf_opt_b1_test
