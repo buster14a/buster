@@ -11,7 +11,7 @@
 // adds r to each, modulo n. With an even count the n rows are the period, each tree following each other once; with
 // an odd count the n rows and then each of them reversed, 2n rows, each following each other twice. Two trees still
 // alternate, and three take the rotation's first three rounds.
-static uint64_t profile_ab_tree(uint64_t round, uint64_t position, uint64_t tree_count)
+static inline uint64_t profile_ab_tree(uint64_t round, uint64_t position, uint64_t tree_count)
 {
     const uint64_t period = tree_count % 2 == 0 ? tree_count : 2 * tree_count;
     const uint64_t row = round % period;

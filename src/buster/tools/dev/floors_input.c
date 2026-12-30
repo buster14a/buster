@@ -4,6 +4,8 @@
 // static executables have no such mapping, so search the linker's installed runtime directories. An explicit path
 // is authoritative. This is untimed discovery and an ELF envelope check, not a load or execution of the input.
 
+#include <buster/tools/dev/floors_input.h>
+#include <buster/linker/runtime_paths.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -13,18 +15,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <buster/linker/runtime_paths.h>
-
-#define BUSTER_FLOORS_INPUT_PATH_BYTES 4096
-
-typedef struct FloorsInput FloorsInput;
-struct FloorsInput
-{
-    char path[BUSTER_FLOORS_INPUT_PATH_BYTES];
-    const char* source;
-    struct stat status;
-    int file;
-};
 
 // Returns an errno value, preserving failures across close. On success the caller owns input->file; validation and
 // the later pread/mmap samples use that same descriptor, so the reported identity is the file actually sampled.
@@ -85,7 +75,7 @@ static int floors_input_open(FloorsInput* input, const char* path, const char* s
 
 // The stream and directories are explicit so tests can model a static host, a mapped libc, and an absent runtime
 // without modifying the system. A failed explicit path never falls through to an unrelated installed library.
-static int floors_input_select(FloorsInput* input, const char* requested, FILE* maps, const char* const* directories, size_t directory_count, uint64_t maximum_size)
+int floors_input_select(FloorsInput* input, const char* requested, FILE* maps, const char* const* directories, size_t directory_count, uint64_t maximum_size)
 {
     *input = (FloorsInput){ .file = -1 };
     int error = ENOENT;
@@ -135,7 +125,7 @@ static int floors_input_select(FloorsInput* input, const char* requested, FILE* 
     return input->file >= 0 ? 0 : error;
 }
 
-static int floors_input_find(FloorsInput* input, const char* requested, uint64_t maximum_size)
+int floors_input_find(FloorsInput* input, const char* requested, uint64_t maximum_size)
 {
     FILE* maps = requested == NULL ? fopen("/proc/self/maps", "r") : NULL;
     const int error = floors_input_select(input, requested, maps, runtime_library_directories,

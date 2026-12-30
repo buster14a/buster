@@ -5,7 +5,7 @@
 // (test_run_status, test_run_environment and test_run), reading a file whole (test_read_file), and building the
 // harness that loads a generated shared library and calls its entry (test_harness), and writing a file
 // (test_write_file). They were the object writer's tests' until #5396 deleted the object writer; the linker's tests share
-// them. main.c includes this file after tests/paths.h.
+// them.
 
 #include <tests/process.h>
 #include <buster/base.h>
@@ -23,8 +23,6 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-
-extern char** environ;
 
 // Runs `arguments` (a program on PATH and its arguments, null-terminated) with stdout and stderr in the files at
 // `output_path` and `error_path`, using the null-terminated `environment`, for up to BUSTER_TEST_RUN_SECONDS,

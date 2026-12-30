@@ -29,36 +29,31 @@
 // --only hash need no group. The exit status is 1 if the arguments are invalid, the lanes don't start, a variant's
 // bytes differ, or a link fails.
 
-#include <tests/paths.h>
+#include <buster/base.h>
+#include <buster/string.h>
 #include <buster/isa.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
-
-// OS-dependent includes
-#include <time.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
+#include <buster/os.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/link_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <buster/tools/dev/benchmarks.h>
+#include <tests/linker/link_program.h>
+#include <tests/paths.h>
 #include <dlfcn.h>
 #include <elf.h>
-
-typedef struct String8 String8;
-struct String8
-{
-    char* pointer;
-    uint64_t length;
-};
-
-#include <buster/base_unity.c>
-#include <buster/linker/link.c>
-#include <buster/linker/import.c>
-#include <buster/linker/runtime.c>
-#include <tests/linker/link_program.c>
-#include <buster/linker/write.c>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #define BUSTER_EXECUTABLE_BENCHMARK_PATH_BYTES 512
 #define BUSTER_EXECUTABLE_BENCHMARK_MAX_PROGRAMS 16
@@ -1249,8 +1244,6 @@ static void executable_benchmark_ramp(void)
     printf("Before the rows, the core ran for %.1f ms: %u dependent multiplies took %.1f us at first and %.1f us at the end.\n", (double)(now - begin) / 1e6,
            BUSTER_EXECUTABLE_BENCHMARK_RAMP_MULTIPLIES, (double)first / 1e3, (double)last / 1e3);
 }
-
-int run_executable_benchmark(int argc, char** argv);
 
 int run_executable_benchmark(int argc, char** argv)
 {

@@ -19,10 +19,8 @@
 // asynchronous lanes are one group for the process's life too, which lane_session_run is, without its unconditional
 // helper threads: a session of one lane creates none.
 //
-// Each translation unit that includes the base (base_unity.c) owns its thread context and any command-long team, but for main.c's
-// units, which share one (thread_context): a command runs in its own unit's code and in the homes of the modules it
-// calls (main.c). A team or a session must therefore be started in the command's code, not in main.c's dispatcher,
-// which also runs the benchmarks' units, whose contexts are their own.
+// A program has one thread context and one command-long team, but for the benchmarks of build/compiler: each is one file with a base of its own
+// (src/buster/unity/). A team or a session must therefore be started in the command's code, not in main.c's dispatcher.
 //
 // The compiler's commands (the C driver's and link-foreign's) run on a session (#905): the process's lanes, created once,
 // right after the command's options and before any of its inputs is read, the calling thread lane 0, with as many lanes
@@ -124,9 +122,7 @@ struct ThreadContext
     uint32_t wait_backoff;
 };
 
-// main.c's units share one context, the driver's unit's, since a command's code runs in more than one of them (main.c:
-// a module's entry points compile in one unit, their home, which the others call); a unit of its own, such as a
-// benchmark's, has its own.
+// A program has one, but for the benchmarks of build/compiler, each of which has its own (above).
 extern _Thread_local ThreadContext thread_context;
 
 #if BUSTER_SANITIZER_RESOURCES
@@ -145,7 +141,7 @@ extern LaneTestResources lane_test_resources;
 // group's, joined or not), for the tests' accounting; and two tests' hooks, in every build: a directory of CPU topology
 // files that lane_core_count reads in place of sysfs' (0 for sysfs'), and a session's lane of index `fail_at` that
 // fails to be created, as pthread_create fails when the process may start no more threads (UINT32_MAX for none).
-// Process-wide, as main.c's units share it, and in .data rather than .bss, as its initializer isn't zero: the first
+// Process-wide, and in .data rather than .bss, as its initializer isn't zero: the first
 // write to a 2 MB region of the executable's .bss clears a transparent huge page, which a compile that touched nothing
 // else there paid for (2 MB of peak RSS, on the 9700X).
 typedef struct LaneProcess LaneProcess;

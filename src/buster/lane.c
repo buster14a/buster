@@ -20,6 +20,20 @@
 // x86intrin.h has AMD's monitorx and mwaitx besides immintrin.h: lane_wait uses them where the build's target has mwaitx, __MWAITX__.
 #include <x86intrin.h>
 
+_Thread_local ThreadContext thread_context = {
+    .lane = {
+        .index = 0,
+        .count = 1,
+        .group = 0,
+    },
+};
+
+#if BUSTER_SANITIZER_RESOURCES
+LaneTestResources lane_test_resources;
+#endif
+
+LaneProcess lane_process = { .fail_at = UINT32_MAX };
+
 Scratch scratch_begin(const Arena* conflict)
 {
     Arena* arena = &thread_context.scratch[0];

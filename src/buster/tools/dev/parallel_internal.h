@@ -11,8 +11,6 @@
 #include <sys/resource.h>
 #include <sys/types.h>
 
-extern char** environ;
-
 // The command's arena: the list, the scripts copied from it, and the report's parts. Its pages are committed only as they
 // are touched.
 #define BUSTER_PARALLEL_ARENA_CAPACITY (16ull << 30)

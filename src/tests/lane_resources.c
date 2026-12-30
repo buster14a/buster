@@ -2,9 +2,13 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Diagnostic failure injection must affect compiler resources alone, preserve
 // one-lane work, and leave normal reservations available after restoration.
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
+#include <buster/arena_internal.h>
+#include <buster/lane_internal.h>
+#include <errno.h>
 #include <stdio.h>
-#include <buster/base_unity.c>
 
 static void test_entry(void* argument)
 {

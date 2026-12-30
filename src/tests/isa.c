@@ -10,7 +10,9 @@
 // Usage:
 //   wf_host_isa_test [--repo DIR] [--require-avx512] [--only NAME] [--quiet]
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <stdbool.h>

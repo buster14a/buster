@@ -157,11 +157,7 @@
 // places the prioritized array atoms and copies the ABI note with the C runtime, opens the output for every lane, and
 // writes the build ID and closes it. The output is byte-identical for every lane count.
 //
-// main.c includes this file after the base and link.c, and its String8. executable_write takes
-// BUSTER_LINKER_ENTRY rather than static: main.c's units emit it in DYNAMIC alone. This file keeps the shared API,
-// hash, unwind reader and debug helpers; linker/write_impl.c keeps the writer's private implementation. DYNAMIC and
-// the EXECUTABLE test owner include those bodies, as do standalone consumers and main.c's complete driver.
-// The implementation's layout is:
+// This file has the hash, the unwind reader and the debug helpers, which other modules use too; linker/write_impl.c has the writer itself. Its layout is:
 //   - API: the base, the chunks, ExecutableSection, ExecutableError, ExecutableWrite, ExecutablePhase,
 //     ExecutableDynamic, ExecutableRuntime, ExecutableOptions, ExecutableResult and executable_write's prototype.
 //   - The chunk hash: ExecutableHash, executable_hash_begin, executable_hash_bytes and executable_hash_end.

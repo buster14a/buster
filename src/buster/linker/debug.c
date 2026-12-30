@@ -49,7 +49,7 @@
 // time (foreign_debug_check), which Foreign's exact path takes for all of them. On the lane path the lanes take each
 // pass's items costliest first (a section of a program like SQLite takes milliseconds to decompress, and one object's
 // sections are as many streams), with a sync between the passes; the calling thread takes them in order. Either way the
-// same parts come out, and the first failure in the items' order. linker/convert.c includes this file.
+// same parts come out, and the first failure in the items' order.
 
 #include <buster/linker/debug.h>
 #include <buster/linker/debug_internal.h>

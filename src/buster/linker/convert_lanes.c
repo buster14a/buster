@@ -33,7 +33,7 @@
 // exact path takes can make) rather than leave a gap among the fixups. Each lane's first failure is the smallest name or
 // object of its range, and the lanes' smallest is the one reported, as the exact path reports its first.
 //
-// linker/convert.c includes this file before foreign_link_build_mode.
+// A part of linker/convert.c's module: foreign_link_build_mode calls it.
 
 #include <buster/linker/convert.h>
 #include <buster/linker/convert_internal.h>

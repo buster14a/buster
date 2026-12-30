@@ -2,7 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // Whether an output is made of the files that it is checked against, for test-foreign-corpus: a part of
-// tests/linker/corpus_contents.c, which includes this file.
+// tests/linker/corpus_contents.c's checks.
 //
 // The contents check looks at the sections of the files that it is given. A linker that took another member of an archive, or another
 // library, has code there that no file accounts for. mold's --trace also names members that it didn't load, and wild has none, so
