@@ -451,8 +451,8 @@ the call. That one works step by step and is right in all of these cases.
   variable argument is left out (`WfPpExpFrame.va_omitted`, keeping the comma for a macro without other parameters under `-std=c17`), not when
   an explicitly empty argument is passed. If a text has no other `##` (`wf_pp_mac_va_paste_kind` is 1), its plan has one parameter in place of each
   three tokens (`wf_pp_plan_va_commas`) and `BUSTER_WF_BC_VA_COMMA` for it. That writes the argument as it stands; if it has a macro, the plan ends and the
-  general expander does the call. There is no plan where the comma's neighbours could make a call without it (`wf_pp_plan_commas_join`), and the plan
-  of another macro takes neither such a macro nor a call with such an argument into it.
+  general expander does the call. The plan of another macro takes neither such a macro nor a call with such an argument into it. That the comma's
+  neighbours can make a call without it needs no check of its own: a parameter behind a name or a parameter counts as one that may bring a `(`.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
 - **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, `values/pp_called_results.c`, `pp_waiting_operand.c`, `pp_empty_operand.c`,

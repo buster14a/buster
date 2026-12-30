@@ -3,18 +3,19 @@
 # them a word for another one: their texts call parameters, each other and what a call left, and hide names in arguments. 200 programs make a file: those with a mistake for
 # clang are left out, and of the others PRINTER, a build with hook.py's patch, has to print clang's tokens (clang -E, read by the same build). With MAINS, a build of main's,
 # each program that differs is shown with main's answer. With WIDE
-# there are also variadic macros and texts of more than 128 tokens. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
+# there are also variadic macros and texts of more than 128 tokens, with COMMA these have `, ## __VA_ARGS__` or a named `...`, and STD is the mode, as -std=c17. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
 import collections, concurrent.futures as cf, os, random, re, subprocess, sys
 W=os.environ.get('WF0C','/root/wf0c')+'/bin/'; B=W+sys.argv[1]+'/buster-cc'; SEED=int(sys.argv[2]); COUNT=int(sys.argv[3]); M=W+sys.argv[4]+'/buster-cc' if len(sys.argv)>4 else None
-WIDE='WIDE' in os.environ; OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
+COMMA='COMMA' in os.environ; WIDE=COMMA or 'WIDE' in os.environ; STD=os.environ.get('STD','-std=gnu17'); OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
 HEAD='#define CAT(a,b) a##b\n#define JOIN(a,b) CAT(a,b)\n#define ID(x) x\n#define NIL\n#define CALL(f,x) f(x)\n#define TWO(x) x x\n#define DROP(x)\n#define STR(x) #x\n#define XSTR(x) STR(x)\n'
 def program(R,i):
-    p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g','v','v','w') if WIDE else ('o','o','f','f','g')) for n in names}; PS={'o':[],'f':['x'],'g':['x','y'],'v':['...'],'w':['x','...']}; name=lambda q: '__VA_ARGS__' if q=='...' else q
+    p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g','v','v','w') if WIDE else ('o','o','f','f','g')) for n in names}; PS={'o':[],'f':['x'],'g':['x','y'],'v':['...'],'w':['x','...']}; name=lambda q: '__VA_ARGS__' if q=='...' else q.replace('...','')
     def item(ps,d):
+        if COMMA and ps and ps[-1] in ('__VA_ARGS__','args') and R.random()<.25: return ', ## '+ps[-1]
         k=R.random()
         if ps and k<.26: return R.choice(ps)
         if k<.44: return R.choice(names)
-        if k<.60 and d: n=R.choice(names); return n+'('+','.join(item(ps,d-1) for _ in range(R.randrange(4) if kind[n]=='v' else R.randrange(1,4) if kind[n]=='w' else 2 if kind[n]=='g' else 1))+')'
+        if k<.60 and d: n=R.choice(names); return n+'('+','.join('' if COMMA and R.random()<.12 else item(ps,d-1) for _ in range(R.randrange(4) if kind[n]=='v' else R.randrange(1,4) if kind[n]=='w' else 2 if kind[n]=='g' else 1))+')'
         if k<.70: return 'CAT(%s,%s)'%(p,R.choice('abcde'))
         if k<.74 and d: return 'JOIN(%s,ID(%s))'%(p,R.choice('abcde'))
         if ps and k<.80 and d: return R.choice(ps)+'('+item(ps,d-1)+')'
@@ -29,7 +30,9 @@ def program(R,i):
     L=[]
     for n in names:
         k=kind[n]
-        ps=PS[k]; L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',(R.choice(names+[name(q) for q in ps[-1:]]) if R.random()<.3 else text([name(q) for q in ps]))))
+        ps=PS[k]
+        if COMMA and ps[-1:]==['...'] and R.random()<.35: ps=ps[:-1]+['args...']
+        L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',(R.choice(names+[name(q) for q in ps[-1:]]) if R.random()<.3 else text([name(q) for q in ps]))))
     uses=['"@%d.%d" %s ;'%(i,u,text([])) for u in range(3)]
     if R.random()<.3: n=R.choice(names); uses[1:1]=['#undef '+n]+(['#define %s%s'%(n,R.choice((' 5',' k','(x) x',' '+R.choice(names))))] if R.random()<.7 else [])
     return L+uses
@@ -108,17 +111,17 @@ def split(t):
         elif cur: d[cur].append(w)
     return d
 def dump(b,f):
-    try: p=subprocess.run([b,'-w','-c',f],capture_output=True,timeout=60)
+    try: p=subprocess.run([b,'-w',STD,'-c',f],capture_output=True,timeout=60)
     except subprocess.TimeoutExpired: return -1,b'',b'time'
     return p.returncode,p.stdout,p.stderr
 def one(s):
     R=random.Random(s); P=[program(R,i) for i in range(PER)]; f='%s/%d'%(OUT,s); live=list(range(PER)); K=collections.Counter(); bad=[]
     def write(name,ids): open(name,'w').write(HEAD+'\n'.join('\n'.join(P[i]) for i in ids)+'\n')
-    write(f+'.c',live); p=subprocess.run(['clang','-E','-P','-ferror-limit=0','-w',f+'.c'],capture_output=True); at=HEAD.count('\n'); own={}
+    write(f+'.c',live); p=subprocess.run(['clang',STD,'-E','-P','-ferror-limit=0','-w',f+'.c'],capture_output=True); at=HEAD.count('\n'); own={}
     for i in live:
         for l in P[i]: at+=1; own[at]=i
     refused={own.get(int(m)) for m in re.findall(rb'\.c:(\d+):\d+: (?:fatal )?error',p.stderr)}; live=[i for i in live if i not in refused]; K['refused by clang']+=PER-len(live)
-    write(f+'.c',live); p=subprocess.run(['clang','-E','-P','-w',f+'.c'],capture_output=True); open(f+'.e.c','wb').write(p.stdout)
+    write(f+'.c',live); p=subprocess.run(['clang',STD,'-E','-P','-w',f+'.c'],capture_output=True); open(f+'.e.c','wb').write(p.stdout)
     want=dump(B,f+'.e.c'); got=dump(B,f+'.c')
     if p.returncode or want[0]: K['clang -E can not be read']+=1; return K,bad
     a=split(want[1])
@@ -127,7 +130,7 @@ def one(s):
         for i in live:
             write(f+'.1.c',[i]); g=dump(B,f+'.1.c')
             if g[0]:
-                n='%s/bad.%d.%d.c'%(OUT,s,i); open(n,'w').write(HEAD+'\n'.join(P[i])+'\n'); v='REFUSED'+(', main takes it' if M and not dump(M,n)[0] else ''); K[v]+=1; bad.append((s,i,v,g[2][-150:].decode(errors='replace')))
+                n='%s/bad.%d.%d.c'%(OUT,s,i); open(n,'w').write(HEAD+'\n'.join(P[i])+'\n'); v=('refused, as by gcc' if subprocess.run(['gcc',STD,'-E','-P','-w',n],capture_output=True).returncode else 'REFUSED')+(', main takes it' if M and not dump(M,n)[0] else ''); K[v]+=1; bad.append((s,i,v,g[2][-150:].decode(errors='replace')))
             else: got=(0,got[1] if got[0]==0 else b'',b''); got=(0,got[1]+b'\n'+g[1],b'')
     b=split(got[1])
     for i in live:
@@ -136,7 +139,7 @@ def one(s):
         d=[k for k in a if k[0]==i and a[k]!=b.get(k)]; K['DIFFERENT' if d else 'right']+=1
         if d:
             n='%s/bad.%d.%d.c'%(OUT,s,i); open(n,'w').write(HEAD+'\n'.join(P[i])+'\n'); m=split(dump(M,n)[1]) if M else {}
-            g=subprocess.run(['gcc','-E','-P','-w',n],capture_output=True); open(f+'.g.c','wb').write(g.stdout); g=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c')
+            g=subprocess.run(['gcc',STD,'-E','-P','-w',n],capture_output=True); open(f+'.g.c','wb').write(g.stdout); g=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c')
             # Where the `(` of a call comes from behind the macro that left the name, C doesn't say whether that macro's name is hidden in the call: clang and gcc differ.
             say=lambda t: 'as clang' if all(t.get(k)==a[k] for k in d) else 'as new' if all(t.get(k)==b.get(k) for k in d) else 'neither'
             pr=Prosser(); q=[]

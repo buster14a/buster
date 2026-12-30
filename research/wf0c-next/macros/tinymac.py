@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # tinymac.py HOOKBUILD SEED COUNT [JOBS] [LETTERS]: tiny programs of macros whose five names are made of each other (`##`), so that nearly each has a hidden, a pasted or a called
-# name (letters: b also as one batch, v variadic macros and #x), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
+# name (letters: b also as one batch, v variadic macros and #x, c those with `, ## __VA_ARGS__` or a named `...`, s with -std=c17), expanded by a build with hook.py's patch and by clang -E: the tokens have to be the same wherever clang takes the program. The dump of clang's output is made by the same build.
 import sys,os,random,subprocess,re,concurrent.futures as cf
-W=os.environ.get('WF0C','/root/w'); b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5 and 'b' in sys.argv[5]; VA=len(sys.argv)>5 and 'v' in sys.argv[5]
+W=os.environ.get('WF0C','/root/w'); b=f'{W}/bin/{sys.argv[1]}/buster-cc'; SEED,COUNT=int(sys.argv[2]),int(sys.argv[3]); JOBS=int(sys.argv[4]) if len(sys.argv)>4 else 4; BATCH=len(sys.argv)>5 and 'b' in sys.argv[5]; L=sys.argv[5] if len(sys.argv)>5 else ''; COMMA='c' in L; VA='v' in L or COMMA; STD='-std=c17' if 's' in L else '-std=gnu17'
 NAMES=['A','B','AB','BA','C','CA']; D=f'/dev/shm/tiny.{os.getpid()}'; os.makedirs(D)
 def seq(r,params,n,defn):
     o=[]; open_=0
@@ -21,6 +21,7 @@ def seq(r,params,n,defn):
 def expr(r,AR,params,d):
     # one item: a name alone, a call with as many arguments as the macro takes, a call behind a call, a pasted name, a parameter, perhaps called
     c=r.random()
+    if COMMA and params and params[-1] in ('__VA_ARGS__','args') and r.random()<.3: return ', ## '+params[-1]
     if d<=0 or c<.16: return r.choice(NAMES+params+params+['1','z']+(['#'+params[0],','] if VA and params else []))
     def args(k): return '('+', '.join(items(r,AR,params,d-1,r.choice([0,1,1,1,2])) for _ in range(max(k,1)))+')'
     if c<.52: n=r.choice(NAMES); t=n+args(AR.get(n,1)) if AR.get(n,1)>=0 else n
@@ -36,7 +37,9 @@ def define(r,AR):
     n=r.choice(NAMES+['A_','B_']); k=r.random(); s=[f'#undef {n}']
     if k<.45: AR[n]=-1; s.append(f'#define {n} '+items(r,AR,[],2,r.choice([0,1,1,1,2])))
     elif k<.85 or not VA: a=r.choice([1,1,1,2,0]); AR[n]=a; ps=['x','y'][:a]; s.append(f'#define {n}({", ".join(ps)}) '+items(r,AR,ps,2,r.choice([0,1,1,2])))
-    else: a=r.choice([1,2]); AR[n]=r.choice([a,a+1,a+2]); ps=['x'][:a-1]; s.append(f'#define {n}({", ".join(ps+["..."])}) '+items(r,AR,ps+['__VA_ARGS__'],2,r.choice([0,1,1,2])))
+    else:
+        a=r.choice([1,2]); AR[n]=r.choice([a,a+1,a+2]+([a-1,a-1] if COMMA else [])); ps=['x'][:a-1]; va='args' if COMMA and r.random()<.35 else '__VA_ARGS__'
+        s.append(f'#define {n}({", ".join(ps+["args..." if va=="args" else "..."])}) '+items(r,AR,ps+[va],2,r.choice([0,1,1,2])))
     return s
 def program(r):
     AR={}; s=['#define P(a,b) a##b','#define I(n) n']
@@ -48,15 +51,15 @@ def program(r):
         if r.random()<.35: s+=define(r,AR); s.append(u)
     return '\n'.join(s)+'\n;\n'
 def dump(d,fs):
-    q=subprocess.run([b,'-w','-c']+fs,cwd=d,capture_output=True); return q.returncode,re.sub(rb'@\d+',b'',q.stdout).split()
+    q=subprocess.run([b,'-w',STD,'-c']+fs,cwd=d,capture_output=True); return q.returncode,re.sub(rb'@\d+',b'',q.stdout).split()
 def group(g):
     r=random.Random(SEED*7919+g); d=f'{D}/{g}'; os.makedirs(d); P=[program(r) for _ in range(40)]
     for i,s in enumerate(P): open(f'{d}/p{i}.c','w').write(s)
-    c=subprocess.run(['clang','-E','-P','-w','-std=gnu17']+[f'p{i}.c' for i in range(len(P))],cwd=d,capture_output=True,text=True)
+    c=subprocess.run(['clang','-E','-P','-w',STD]+[f'p{i}.c' for i in range(len(P))],cwd=d,capture_output=True,text=True)
     bad={int(x) for x in re.findall(r'^p(\d+)\.c:\d+:\d+: error',c.stderr,re.M)}; bad|={int(x) for x in re.findall(r'^In file.*?p(\d+)\.c',c.stderr,re.M)}
     out=[]; ok=0; good=[i for i in range(len(P)) if i not in bad]
     for i in good:
-        e=subprocess.run(['clang','-E','-P','-w','-std=gnu17',f'p{i}.c'],cwd=d,capture_output=True)
+        e=subprocess.run(['clang','-E','-P','-w',STD,f'p{i}.c'],cwd=d,capture_output=True)
         if e.returncode: continue
         open(f'{d}/e{i}.c','wb').write(e.stdout); x=dump(d,[f'e{i}.c']); y=dump(d,[f'p{i}.c']); ok+=1
         if x!=y: out.append((i,x,y))
