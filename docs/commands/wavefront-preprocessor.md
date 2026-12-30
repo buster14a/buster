@@ -441,7 +441,8 @@ the call. That one works step by step and is right in all of these cases.
   replaced around it, as in clang and gcc: a call has the one of its `)`, and so have its arguments, whose names are marked for good if they are hidden
   where they stand ([#6635](https://github.com/buster14a/buster/issues/6635)).
 - **What waits in an argument**, a name that `##` made or a call that the next reading replaces, can't be the operand of a `##` (`wf_pp_plan_waits`), and
-  neither can a hidden name if the other operand is a parameter, which may be empty.
+  neither can a hidden name if the other operand is a parameter, which may be empty. Behind what is still to be called, no macro may leave a `,` or half a
+  pair of parentheses (`WfPpPlan.calls`), and in a second reading no dropped argument may have a macro: it came out of an argument, replaced.
 - **`...`** is one parameter while a text passes it on whole. A text that gives it to a call which takes it apart has a plan for each number of arguments that
   it is called with, up to eight (`wf_pp_prepare_va_spec_cold`), and so has a variadic macro that a text calls.
 - **A long object-like macro** in a text, one whose plan has more than 128 tokens, is run when the plan runs (`BUSTER_WF_BC_CALL_OBJ`).
@@ -456,7 +457,7 @@ the call. That one works step by step and is right in all of these cases.
 - **In a batch** later units take a plan's bytecode as it is, with the marks and the hidden names, whose numbers last as long as the
   plans do. `pp_has_split_parens` stays set for as long, so it needs no place in the plan.
 - **Fixtures:** `values/pp_tmpl.c`, sections 19 to 21, `values/pp_read_again.c`, `values/pp_called_results.c`, `pp_waiting_operand.c`, `pp_empty_operand.c`,
-  `pp_hidden_time.c` and `va_comma_raw.c`, the end of `values/macro_nest.c`, the batches of `batch/paste` and `batch/va_comma`, which the
+  `pp_hidden_time.c`, `pp_moved_ends.c` and `va_comma_raw.c`, the end of `values/macro_nest.c`, the batches of `batch/paste` and `batch/va_comma`, which the
   sanitizer gates run too, and the families of macros in `wf_cxx_check --generate` ([guide](cxx.md#checks)), which compares the tokens
   with clang's.
 

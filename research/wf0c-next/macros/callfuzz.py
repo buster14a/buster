@@ -3,10 +3,12 @@
 # them a word for another one: their texts call parameters, each other and what a call left, and hide names in arguments. 200 programs make a file: those with a mistake for
 # clang are left out, and of the others PRINTER, a build with hook.py's patch, has to print clang's tokens (clang -E, read by the same build). With MAINS, a build of main's,
 # each program that differs is shown with main's answer. With WIDE
-# there are also variadic macros and texts of more than 128 tokens, with COMMA these have `, ## __VA_ARGS__` or a named `...`, and STD is the mode, as -std=c17. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
-import collections, concurrent.futures as cf, os, random, re, subprocess, sys
+# there are also variadic macros and texts of more than 128 tokens, with COMMA these have `, ## __VA_ARGS__` or a named `...`, and STD is the mode, as -std=c17. With MARKS some
+# macros stand for a `)`, a `,` or a `(`, which end or divide a call when they are replaced early. gcc is asked, too. Differences stay in /dev/shm/callfuzz.
+import collections, concurrent.futures as cf, os, random, re, resource, subprocess, sys
+resource.setrlimit(resource.RLIMIT_AS,(3<<30,3<<30)) # a random program can grow without end
 W=os.environ.get('WF0C','/root/wf0c')+'/bin/'; B=W+sys.argv[1]+'/buster-cc'; SEED=int(sys.argv[2]); COUNT=int(sys.argv[3]); M=W+sys.argv[4]+'/buster-cc' if len(sys.argv)>4 else None
-COMMA='COMMA' in os.environ; WIDE=COMMA or 'WIDE' in os.environ; STD=os.environ.get('STD','-std=gnu17'); OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
+COMMA='COMMA' in os.environ; MARKS='MARKS' in os.environ; WIDE=COMMA or 'WIDE' in os.environ; STD=os.environ.get('STD','-std=gnu17'); OUT='/dev/shm/callfuzz'; os.makedirs(OUT,exist_ok=True); PER=200
 HEAD='#define CAT(a,b) a##b\n#define JOIN(a,b) CAT(a,b)\n#define ID(x) x\n#define NIL\n#define CALL(f,x) f(x)\n#define TWO(x) x x\n#define DROP(x)\n#define STR(x) #x\n#define XSTR(x) STR(x)\n'
 def program(R,i):
     p='q%d'%i; names=[p+c for c in 'abcde']; kind={n:R.choice(('o','o','f','f','g','v','v','w') if WIDE else ('o','o','f','f','g')) for n in names}; PS={'o':[],'f':['x'],'g':['x','y'],'v':['...'],'w':['x','...']}; name=lambda q: '__VA_ARGS__' if q=='...' else q.replace('...','')
@@ -25,15 +27,17 @@ def program(R,i):
         return R.choice(('1','2','NIL','+','k'))
     def text(ps):
         n=R.choice((1,1,1,2,2,3,4)); t=' '.join(item(ps,2) for _ in range(n))
+        if MARKS and R.random()<.3: t='( '*R.choice((1,1,2))+t
         if WIDE and R.random()<.12: k=R.randrange(20,70); t=' '.join('%d +'%(j%10) for j in range(k))+' '+t+' '+' '.join('%d ,'%(j%10) if R.random()<.02 else '%d -'%(j%10) for j in range(k))+R.choice((' 1',' '+R.choice(names),''))
         return t+(R.choice(('(1)',' (3)','(NIL)','')) if R.random()<.35 else '')
     L=[]
     for n in names:
         k=kind[n]
         ps=PS[k]
+        if MARKS and R.random()<.25: L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',R.choice((')',')',')',',',',','(','( 1','1 )','1 , 2',') (',') )','NIL )') if k!='f' else (')',') x','x )','x ,','( x')))); continue
         if COMMA and ps[-1:]==['...'] and R.random()<.35: ps=ps[:-1]+['args...']
         L.append('#define %s%s %s'%(n,'('+','.join(ps)+')' if ps else '',(R.choice(names+[name(q) for q in ps[-1:]]) if R.random()<.3 else text([name(q) for q in ps]))))
-    uses=['"@%d.%d" %s ;'%(i,u,text([])) for u in range(3)]
+    uses=['"@%d.%d" %s ;'%(i,u,text([]))+(' ) ) ) ) ;' if MARKS else '') for u in range(3)] # with MARKS a call can be open, which would go on in the next program
     if R.random()<.3: n=R.choice(names); uses[1:1]=['#undef '+n]+(['#define %s%s'%(n,R.choice((' 5',' k','(x) x',' '+R.choice(names))))] if R.random()<.7 else [])
     return L+uses
 # Prosser's algorithm for macros (WG14 N/D 1986), which main follows: a token keeps the names that it was hidden from when it goes from an argument into the text. clang and
@@ -117,41 +121,41 @@ def dump(b,f):
 def one(s):
     R=random.Random(s); P=[program(R,i) for i in range(PER)]; f='%s/%d'%(OUT,s); live=list(range(PER)); K=collections.Counter(); bad=[]
     def write(name,ids): open(name,'w').write(HEAD+'\n'.join('\n'.join(P[i]) for i in ids)+'\n')
-    write(f+'.c',live); p=subprocess.run(['clang',STD,'-E','-P','-ferror-limit=0','-w',f+'.c'],capture_output=True); at=HEAD.count('\n'); own={}
-    for i in live:
-        for l in P[i]: at+=1; own[at]=i
-    refused={own.get(int(m)) for m in re.findall(rb'\.c:(\d+):\d+: (?:fatal )?error',p.stderr)}; live=[i for i in live if i not in refused]; K['refused by clang']+=PER-len(live)
-    write(f+'.c',live); p=subprocess.run(['clang',STD,'-E','-P','-w',f+'.c'],capture_output=True); open(f+'.e.c','wb').write(p.stdout)
+    # A call that a program leaves open goes on in the next one, so the file is asked about again without the refused ones.
+    for turn in range(12):
+        write(f+'.c',live); p=subprocess.run(['clang',STD,'-E','-P','-ferror-limit=0','-w',f+'.c'],capture_output=True); at=HEAD.count('\n'); own={}
+        for i in live:
+            for l in P[i]: at+=1; own[at]=i
+        refused={own.get(int(m)) for m in re.findall(rb'\.c:(\d+):\d+: (?:fatal )?error',p.stderr)}
+        if not p.returncode: break
+        live=[i for i in live if i not in refused]
+    K['refused by clang']+=PER-len(live); open(f+'.e.c','wb').write(p.stdout)
     want=dump(B,f+'.e.c'); got=dump(B,f+'.c')
     if p.returncode or want[0]: K['clang -E can not be read']+=1; return K,bad
-    a=split(want[1])
-    if got[0]:
-        # One that is refused hides the others: each alone.
-        for i in live:
-            write(f+'.1.c',[i]); g=dump(B,f+'.1.c')
-            if g[0]:
-                n='%s/bad.%d.%d.c'%(OUT,s,i); open(n,'w').write(HEAD+'\n'.join(P[i])+'\n'); v=('refused, as by gcc' if subprocess.run(['gcc',STD,'-E','-P','-w',n],capture_output=True).returncode else 'REFUSED')+(', main takes it' if M and not dump(M,n)[0] else ''); K[v]+=1; bad.append((s,i,v,g[2][-150:].decode(errors='replace')))
-            else: got=(0,got[1] if got[0]==0 else b'',b''); got=(0,got[1]+b'\n'+g[1],b'')
-    b=split(got[1])
-    for i in live:
-        K['uses compared']+=sum(k[0]==i for k in a)
-        if any(x[:2]==(s,i) for x in bad): continue
-        d=[k for k in a if k[0]==i and a[k]!=b.get(k)]; K['DIFFERENT' if d else 'right']+=1
-        if d:
-            n='%s/bad.%d.%d.c'%(OUT,s,i); open(n,'w').write(HEAD+'\n'.join(P[i])+'\n'); m=split(dump(M,n)[1]) if M else {}
-            g=subprocess.run(['gcc',STD,'-E','-P','-w',n],capture_output=True); open(f+'.g.c','wb').write(g.stdout); g=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c')
-            # Where the `(` of a call comes from behind the macro that left the name, C doesn't say whether that macro's name is hidden in the call: clang and gcc differ.
-            say=lambda t: 'as clang' if all(t.get(k)==a[k] for k in d) else 'as new' if all(t.get(k)==b.get(k) for k in d) else 'neither'
-            pr=Prosser(); q=[]
-            try:
-                for l in HEAD.split('\n')+P[i]:
-                    r=pr.line(l) if l else None
-                    if r: q.append(' '.join(x[0] for x in r))
-                open(f+'.g.c','w').write('\n'.join(q)+'\n'); q=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c')
-                w=', new as Prosser' if all(b''.join(q.get(k,[]))==b''.join(b.get(k,[])) for k in d) else ', NEW AS NOBODY'
-            except (OverflowError,ValueError,RecursionError,IndexError) as e: w=', Prosser '+type(e).__name__
-            v='gcc '+say(g)+(', main '+say(m) if M else '')+w; K[v]+=1
-            bad.append((s,i,v,[(b' '.join(a[k]).decode()[:90],b' '.join(b.get(k,[b'nothing'])).decode()[:90]) for k in d[:1]]))
+    a=split(want[1]); b=split(got[1])
+    # A file that is refused, or in which something differs, is looked at again program by program: a call can be open into the next one.
+    if got[0] or a!=b: live2=live
+    else: live2=[]; K['right']+=len(live); K['uses compared']+=len(a)
+    for i in live2:
+        write(f+'.1.c',[i]); p=subprocess.run(['clang',STD,'-E','-P','-w',f+'.1.c'],capture_output=True)
+        if p.returncode: K['refused by clang when alone']+=1; continue
+        open(f+'.e.c','wb').write(p.stdout); w=dump(B,f+'.e.c'); g=dump(B,f+'.1.c'); a=split(w[1]); b=split(g[1]); K['uses compared']+=len(a)
+        d=[k for k in a if a[k]!=b.get(k)]
+        if not g[0] and not d: K['right']+=1; continue
+        n='%s/bad.%d.%d.c'%(OUT,s,i); os.replace(f+'.1.c',n); m=dump(M,n) if M else (0,b'',b''); m=(m[0],split(m[1]))
+        h=subprocess.run(['gcc',STD,'-E','-P','-w',n],capture_output=True); open(f+'.g.c','wb').write(h.stdout); q=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c')
+        if g[0]: v=('refused, as by gcc' if h.returncode else 'REFUSED')+(', main takes it' if M and not m[0] else ''); K[v]+=1; bad.append((s,i,v,g[2][-150:].decode(errors='replace'))); continue
+        say=lambda t: 'as clang' if all(t.get(k)==a[k] for k in d) else 'as new' if all(t.get(k)==b.get(k) for k in d) else 'neither'
+        same=lambda x,y: all(b''.join(x.get(k,[]))==b''.join(y.get(k,[])) for k in d)
+        pr=Prosser(); r=[]
+        try:
+            for l in HEAD.split('\n')+P[i]:
+                t=pr.line(l) if l else None
+                if t: r.append(' '.join(x[0] for x in t))
+            open(f+'.g.c','w').write('\n'.join(r)+'\n'); r=split(dump(B,f+'.g.c')[1]); os.unlink(f+'.g.c'); w=', new as Prosser' if same(r,b) else ', NEW AS NOBODY'
+        except (OverflowError,ValueError,RecursionError,IndexError) as e: w=', Prosser '+type(e).__name__
+        v=('only spaces in strings, ' if same(a,b) else '')+'gcc '+say(q)+(', main '+say(m[1]) if M else '')+w; K['DIFFERENT']+=1; K[v]+=1
+        bad.append((s,i,v,[(b' '.join(a[k]).decode()[:90],b' '.join(b.get(k,[b'nothing'])).decode()[:90]) for k in d[:1]]))
     for x in (f+'.c',f+'.e.c',f+'.1.c'):
         if os.path.exists(x): os.unlink(x)
     return K,bad

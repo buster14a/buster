@@ -18473,7 +18473,7 @@ struct WfPpPlan
     bool loose; // a function-like macro's name that isn't called has been written, or a macro's name that a `##` made
     bool again; // what is read is what the text became
     uint32_t before; // the dependencies when that began
-    bool calls; // the text calls a parameter: what the macros in it leave mustn't change that call's arguments
+    bool calls; // the text calls a parameter, or what a call or a `##` leaves: the macros behind that mustn't change that call's arguments
     bool spread; // the text gives its `...` to a call whose plan depends on how many arguments it has
     bool full; // there was no room for all of it, or of one that it needs
     bool commas; // the text has parameters that stand for `, ## va` (BUSTER_WF_PP_PARAM_VA_COMMA)
@@ -19256,11 +19256,12 @@ static __attribute__((noinline)) uint32_t wf_pp_plan_call(WfPpPlan* p, uint32_t 
     {
         wf_pp_plan_settle(p, result, callee, 0u, false);
     }
-    // What a `##` makes in an argument that is dropped would still have to be looked at.
-    for (uint32_t param = 0u; param < wants && (pastes & inside) != 0u && p->ok; param += 1u)
+    // What a `##` makes in an argument that is dropped would still have to be looked at. And where the text is read again, its macros came out of arguments
+    // that are replaced before the call is made of them: what they leave can end it (wf_pp_plan_range asks that of an argument that is written out).
+    for (uint32_t param = 0u; param < wants && ((pastes & inside) != 0u || p->again) && p->ok; param += 1u)
     {
         const uint64_t arg = _bzhi_u64(UINT64_MAX, places[param + 1u]) & ~_bzhi_u64(UINT64_MAX, places[param]);
-        p->ok = ((kept >> param) & 1u) != 0u || (pastes & arg) == 0u;
+        p->ok = ((kept >> param) & 1u) != 0u || ((pastes & arg) == 0u && !(p->again && wf_pp_plan_has_macros(p, open + places[param] + 1u, open + places[param + 1u])));
     }
     return open + last + 1u;
 }
@@ -19336,8 +19337,12 @@ static void wf_pp_plan_range(WfPpPlan* p, uint32_t from, uint32_t to)
         {
             at = wf_pp_plan_call(p, mid, i + 1u, to);
             wf_pp_plan_placed(p, first, flags);
-            // f(x)(y) can call what f(x) becomes.
-            p->ok &= !(at < to && eng->pp_tok_kind[p->text + at] == WF_TOK_LPAREN && p->count != first && p->kind[p->count - 1u] == WF_TOK_PP_PARAM);
+            // f(x)(y) can call what f(x) becomes. A macro in y is replaced after the call's arguments are found, so from here on none may change them.
+            const bool called = at < to && eng->pp_tok_kind[p->text + at] == WF_TOK_LPAREN && p->count != first;
+            const uint8_t left = called ? p->kind[p->count - 1u] : 0u;
+            p->ok &= left != WF_TOK_PP_PARAM;
+            p->calls |= ((left == WF_TOK_IDENT || (left >= WF_TOK_KW_FIRST && left <= WF_TOK_KW_LAST)) && wf_pp_id_is_macro_bit(eng, p->data[p->count - 1u])) ||
+                        (called && wf_pp_plan_waits(p, first));
         }
         else
         {
@@ -19832,6 +19837,10 @@ static __attribute__((noinline)) void wf_pp_plan_make_in(WfEngine* eng, uint32_t
     if (p.ok && (any != 0u || p.commas))
     {
         p.calls = wf_pp_toks_call_param(eng->pp_tok_kind + p.text, n);
+        for (uint32_t i = 0u; i + 2u < n && p.pastes; i += 1u)
+        {
+            p.calls |= eng->pp_tok_kind[p.text + i] == WF_TOK_PP_PASTE && eng->pp_tok_kind[p.text + i + 2u] == WF_TOK_LPAREN;
+        }
         uint32_t readings = 0u;
         do
         {
