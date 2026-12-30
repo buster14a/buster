@@ -658,17 +658,10 @@ static uint32_t wf_encode_flush_sib_cold(
             }
             else if ((fl & BUSTER_WF_MOP_FLAG_BRANCH) != 0u)
             {
-                if (BUSTER_LIKELY(pc < BUSTER_WF_MAX_PATCHES))
-                {
-                    const uint32_t disp_off = insn_off + emit_len - 4u;
-                    patches[pc++] = (WfBranchPatch){ .text_off = disp_off, .label_id = imm };
-                }
-                else
-                {
-                    wf_fail_cold(eng, "branch patch capacity exceeded");
-                }
+                const uint32_t disp_off = insn_off + emit_len - 4u;
+                patches[pc++] = (WfBranchPatch){ .text_off = disp_off, .label_id = imm };
             }
-            else if (BUSTER_LIKELY(rc < BUSTER_WF_MAX_RELOCS))
+            else
             {
                 const uint32_t disp_off = insn_off + emit_len - 4u;
                 const uint32_t rtype = op == WF_MOP_CALL_REL32 ? R_X86_64_PLT32 : R_X86_64_PC32;
@@ -680,11 +673,20 @@ static uint32_t wf_encode_flush_sib_cold(
                     .type = rtype,
                 };
             }
-            else
-            {
-                wf_fail_cold(eng, "relocation capacity exceeded");
-            }
         }
+    }
+    // The tables have room for 16 behind their end, which the micro-ops after these need again.
+    eng->patch_count = pc;
+    eng->reloc_count = rc;
+    if (BUSTER_UNLIKELY(pc >= eng->patch_cap && !wf_grow_cold(eng, WF_TABLE_PATCH, pc + 1u)))
+    {
+        wf_fail_cold(eng, "branch patch capacity exceeded");
+        pc = eng->patch_cap;
+    }
+    if (BUSTER_UNLIKELY(rc >= eng->reloc_cap && !wf_grow_cold(eng, WF_TABLE_RELOC, rc + 1u)))
+    {
+        wf_fail_cold(eng, "relocation capacity exceeded");
+        rc = eng->reloc_cap;
     }
     *pc_io = pc;
     *rc_io = rc;
@@ -1142,6 +1144,10 @@ static void wf_encode_flush(WfEngine* eng)
                 if (BUSTER_UNLIKELY(km_sib != 0))
                 {
                     text_pos = wf_encode_flush_sib_cold(eng, b, text_pos, km_sib, km_drop_rex, out_lo, out_hi, len_b16, &pc, &rc);
+                    patches = eng->patches;
+                    patch_cap = eng->patch_cap;
+                    relocs = eng->relocs;
+                    reloc_cap = eng->reloc_cap;
                     continue;
                 }
 
