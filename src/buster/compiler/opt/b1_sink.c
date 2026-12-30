@@ -4507,7 +4507,7 @@ static uint32_t wf_sink_asm_read_cold(WfB1SinkCtx* sink, uint32_t p, uint32_t en
             q += 1u;
         }
     }
-    *whole = clean;
+    *whole = clean && (count == 0u || !wf_asm_hides_name_cold(eng, ops[0].expr_s, ops[count - 1u].expr_e));
     return count;
 }
 

@@ -124,6 +124,7 @@ static inline bool wf_defines_first(WfEngine* eng, uint32_t p)
     return first;
 }
 
+BUSTER_WF_COLD static bool wf_tag_has_body_cold(const WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_body_is_read_again(WfEngine* eng, uint32_t id, uint32_t p);
 
 // Refuses the tag id, whose value is VAL, unless it is new or of KIND: 0, BUSTER_WF_TAG_UNION_BIT or BUSTER_WF_TAG_ENUM_BIT

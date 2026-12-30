@@ -985,8 +985,8 @@ only then:
     in a list ask for it. An enum's body that is read again gives the same type, as a structure's does.
   - The unwrapping of a string literal, which declares all that is around the literal once it has one.
   - The step of a `for`, which is declared in front of the body and forgotten behind it (`wf_forget_step`), where it is read.
-  - **Not** the operands of an `asm` statement, whose types are inferred at once and which are evaluated in another order: a name that
-    one of them declares anew is in scope in all of them.
+  - **Not** the operands of an `asm` statement, whose types are inferred at once and which are evaluated in some forty places, in orders
+    of their own. A use in front of a declaration that hides the name is refused as unsupported (`wf_asm_hides_name_cold`).
 - **A body or list that is read late** can meet a tag that the file declares behind it, of the same kind or another. That one
   isn't in scope (6.2.1p7), so a mention declares the function's own. `wf_tag_is_later` tells it from one in front, and
   `wf_tag_seen_sid` does so for the four fast readers of `struct S`. A function that is queued or held

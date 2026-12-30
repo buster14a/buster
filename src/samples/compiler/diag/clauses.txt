@@ -305,6 +305,7 @@
 6.7.2.3p1|local_struct_in_an_unread_list_twice|'S' is defined twice|int f(void) { struct S { int a; }; return sizeof((int[]){ sizeof(struct S { int a; }) }); }|int f(void) { struct S { int a; }; return sizeof((int[]){ sizeof(struct S) }); }
 6.7.2.3p3|struct_then_union|'S' is the tag of another kind of type|struct S { int a; }; union S *p;|struct S { int a; }; struct S *p;
 6.7.2.3p3|struct_then_enum|'S' is the tag of another kind of type|struct S; enum S { A };|struct S; enum E { A };
+6.7.2.3p3|struct_then_enum_in_a_size|'S' is the tag of another kind of type|struct S; int a[sizeof(enum S { A })];|struct S; int a[sizeof(enum E { A })];
 6.7.2.3p3|struct_of_a_list_then_union|'S' is the tag of another kind of type|int f(struct S { int a; } *p) { union S *q = 0; return q == 0; }|void f(struct S { int a; } *p); union S { int b; }; int g(void) { union S *q = 0; return q == 0; }
 6.7.2.3p3|local_struct_then_union|'S' is the tag of another kind of type|int f(void) { struct S { int a; }; union S { int a; }; return 0; }|int f(void) { struct S { int a; }; { union S { int a; }; } return 0; }
 6.7.2.3p3|union_used_as_struct|'U' is the tag of another kind of type|union U { int a; }; int f(void) { struct U *p = 0; return p == 0; }|union U { int a; }; int f(void) { struct U; struct U *p = 0; return p == 0; }

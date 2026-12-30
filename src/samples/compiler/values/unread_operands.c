@@ -193,6 +193,15 @@ static const unsigned long uo_file_size = sizeof(struct uo_file) * 100 + UO_FILE
 static const int uo_file_list[] = { sizeof(enum { UO_FILE_COUNT = 16 }), [UO_FILE_COUNT] = 1 };
 static const char uo_file_text[] = _Generic((int (*)[17])0, char: sizeof(enum { UO_FILE_SIZE = 17 }), int (*)[UO_FILE_SIZE]: "seventeen", default: "x");
 
+// A tag and an ordinary name are two things.
+static int uo_space = 7;
+struct uo_both
+{
+    char bytes[40];
+};
+static const int uo_spaces = _Generic((int (*)[sizeof(int)])0, char: sizeof(struct uo_space { int a; }), int (*)[sizeof(struct uo_space)]: 2, default: 3);
+static const int uo_both_list[] = { sizeof(enum { uo_both = 6 }), [uo_both] = 1 };
+
 int unread_operands_values(long *out);
 
 int unread_operands_values(long *out)
@@ -207,5 +216,6 @@ int unread_operands_values(long *out)
     PUT(sizeof uo_file_list * 10000 + sizeof uo_file_text * 100 + UO_FILE_SIZE + uo_file_list[UO_FILE_COUNT]);
     int three[3] = { 1, 2, n / 9 };
     PUT(uo_list(three, 4));
+    PUT((uo_spaces * 10 + uo_space) * 1000 + sizeof uo_both_list + sizeof(struct uo_both));
     return n;
 }

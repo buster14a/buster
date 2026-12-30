@@ -172,6 +172,16 @@ static void wf_refuse_definition_cold(WfEngine* eng, uint32_t id, const char* wh
     eng->fail_stays = eng->fail_stays || (checks && eng->failed);
 }
 
+// Whether the visible tag id has its body. A struct's may wait to be read.
+BUSTER_WF_COLD
+static bool wf_tag_has_body_cold(const WfEngine* eng, uint32_t id)
+{
+    const uint32_t val = eng->tag_struct_id[id];
+    const uint32_t sid = wf_tag_struct_sid_value(val);
+    return sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
+                     : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
+}
+
 // wf_meet_tag's rest.
 BUSTER_WF_PRESERVE_COLD
 static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t kind, bool is_known, bool defines)
@@ -179,6 +189,10 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
     const uint32_t val = eng->tag_struct_id[id];
     if (is_known && !wf_tag_is_later(eng, id, val))
     {
+        if (defines && val != 0u && (val & BUSTER_WF_TAG_KIND_MASK) != kind)
+        {
+            wf_refuse_definition_cold(eng, id, BUSTER_WF_AGAIN_TAG);
+        }
         wf_check_tag(eng, id, val, kind);
     }
     if (defines && is_known)
@@ -191,10 +205,7 @@ static void wf_meet_tag_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t ki
         }
         else
         {
-            // A struct's body may wait to be read.
-            const uint32_t sid = wf_tag_struct_sid_value(val);
-            const bool has_body = sid != 0u ? (eng->structs[sid].complete & 1u) != 0u || wf_si_is_lazy(&eng->structs[sid])
-                                            : val != 0u && eng->types->slots[wf_tag_enum_number(val)].info.word != BUSTER_WF_ENUM_OPEN;
+            const bool has_body = wf_tag_has_body_cold(eng, id);
             const bool first = wf_defines_first(eng, p);
             twice = first && has_body;
         }

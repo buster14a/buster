@@ -5799,15 +5799,15 @@ static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 // The tokens [p, end) are read ahead of what stands in front of them, whose tags and enumerators are in scope there (C17 6.2.1p7):
 // `{ sizeof(enum { K = 3 }), [K] = 1 }`, whose elements are counted first. Declares those from token *FROM on, which goes on to p. The caller
 // takes them back (wf_names_take_back), and whoever reads the text in its order declares them then. At file scope nothing is taken back, so
-// they are declared early only for a name that nothing has declared yet.
+// they are declared early only for a name that nothing has declared yet, or a tag without its body. Tags have a namespace of their own.
 BUSTER_WF_COLD
 static void wf_declare_ahead_cold(WfEngine* eng, uint32_t* from, uint32_t p, uint32_t end)
 {
     bool needed = eng->local_scope_depth != 0u;
     for (uint32_t t = p; t < end && !needed; t += 1u)
     {
-        const uint32_t id = eng->tile->data[t];
-        needed = eng->tile->kind[t] == WF_TOK_IDENT && eng->binds[id] == 0u && eng->tag_struct_id[id] == 0u;
+        const bool tag = wf_tok_is_tag_kw(eng->tile->kind[t - 1u]);
+        needed = eng->tile->kind[t] == WF_TOK_IDENT && (tag ? !wf_tag_has_body_cold(eng, eng->tile->data[t]) : eng->binds[eng->tile->data[t]] == 0u);
     }
     if (needed)
     {
@@ -10961,6 +10961,38 @@ static uint32_t wf_fail_file_scope_asm_cold(WfEngine* eng, uint32_t p, uint32_t 
     return p;
 }
 
+// Whether the tokens [p, end) have the name ID, a tag's or an ordinary one.
+BUSTER_WF_COLD
+static bool wf_has_name_cold(const WfTile* tile, uint32_t p, uint32_t end, uint32_t id, bool is_tag)
+{
+    bool found = false;
+    for (uint32_t t = p; t < end && !found; t += 1u)
+    {
+        found = tile->kind[t] == WF_TOK_IDENT && tile->data[t] == id && wf_tok_is_tag_kw(tile->kind[t - 1u]) == is_tag;
+    }
+    return found;
+}
+
+// Whether the operands of an `asm` statement, the tokens [p, end), use a name in front of a declaration that hides it: `"r"(K), "r"(sizeof(enum { K }))`.
+// The operands' types are inferred first, and they are evaluated in an order of their own, so that the first one would have the new name.
+BUSTER_WF_COLD
+static bool wf_asm_hides_name_cold(WfEngine* eng, uint32_t p, uint32_t end)
+{
+    const WfNames names = wf_names_now(eng);
+    bool hides = false;
+    wf_declare_operand(eng, p, end);
+    for (uint32_t u = names.binds; u < eng->undo_count; u += 1u)
+    {
+        hides = hides || (eng->undo[u].prev != 0u && wf_has_name_cold(eng->tile, p, (eng->undo_at[u] - 1u) & ~BUSTER_WF_UNDO_AT_ENUMERATOR, eng->undo[u].ident_id, false));
+    }
+    for (uint32_t t = names.tags; t < eng->tag_undo_count; t += 1u)
+    {
+        hides = hides || (eng->tag_undo[t].prev != 0u && wf_has_name_cold(eng->tile, p, eng->tag_undo[t].at - 1u, eng->tag_undo[t].ident_id, true));
+    }
+    wf_names_take_back(eng, names);
+    return hides;
+}
+
 #include <buster/compiler/lower_asm.c>
 
 BUSTER_WF_PRESERVE_COLD
@@ -11108,7 +11140,7 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             q += 1u;
         }
 
-        if (bad || n_total > 16u)
+        if (bad || n_total > 16u || (n_ops != 0u && wf_asm_hides_name_cold(eng, ops[0].expr_s, ops[n_ops - 1u].expr_e)))
         {
             wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");
         }
