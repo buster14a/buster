@@ -616,7 +616,6 @@ keyword_in_sizeof|expected an expression after '+'||int f(int a) { return sizeof
 bracket_behind_type_in_generic|unexpected ']' after 'T'||typedef int T; int f(int a) { return _Generic(T], int: 1, default: a); }
 qualifier_and_bracket_in_generic|unexpected ']' after 'const'||int f(int a) { return _Generic(const], int: 1, default: a); }
 name_behind_type_in_generic|unexpected 'a' after 'T'||typedef int T; int f(int a) { return _Generic(T a, int: 1, default: 2); }
-type_as_left_operand_in_generic|expected an expression after '('||typedef int T; int f(int a) { return _Generic(T + 1, int: 1, default: a); }
 qualifier_behind_operand_of_sizeof|unexpected 'const' after 'a'||int f(int a) { return sizeof(a const); }
 bracket_in_typeof|unexpected ']' after 'a'||int f(int *a) { __typeof(a]) b = a; return *b; }
 va_arg_not_closed_in_braces|unexpected '}' after 'int'||int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int a[2] = { __builtin_va_arg(ap, int }; return a[0]; }

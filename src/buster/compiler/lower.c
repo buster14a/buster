@@ -22503,9 +22503,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 else
                 {
                     uint32_t cid = id;
-                    if (BUSTER_UNLIKELY((cur_s != s || fsp != 0u) && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF))
+                    if (BUSTER_UNLIKELY(wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF && !wf_can_start_type(eng, kinds[s], datas[s])))
                     {
-                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value, but see below for the first token
+                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value, but see below
                     }
                     if (BUSTER_UNLIKELY(eng->has_overloads && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
                                         (wf_bind_fn_is_overload(eng->binds[id]) || wf_ov_is_unavailable_cold(eng, id))))
@@ -22579,12 +22579,13 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             }
             else
             {
-                // A type name comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560), and then it is the first token.
+                // A type comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560) and `_Generic(T *(T), …)`, and then the whole operand
+                // begins with it.
                 if (BUSTER_UNLIKELY(!wf_can_start_type(eng, kinds[cur_s], datas[cur_s])))
                 {
                     wf_fail_untyped_cold(eng, "the type of an expression that is not evaluated is not known");
                 }
-                else if (cur_s != s || fsp != 0u)
+                else if (!wf_can_start_type(eng, kinds[s], datas[s]))
                 {
                     wf_fail_no_operand_cold(eng, cur_s);
                 }
