@@ -2229,6 +2229,7 @@ struct WfConstLocal
     uint32_t strings;      // the string literals of its initializer, in const_images too
     uint32_t strings_size;
     uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
+    uint32_t base;         // that of its addresses if it is static, which only buster-opt notes here (BUSTER_WF_CE_SYM_IR), or 0
     uint16_t undo;         // its entry in the undo log
     uint16_t tag_undo;     // the entries that the tags' log had
     uint8_t state;

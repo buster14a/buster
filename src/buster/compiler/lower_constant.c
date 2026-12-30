@@ -19,7 +19,9 @@
 #define BUSTER_WF_CE_SYM_LOCAL UINT32_C(0x50000000)
 // That of the string literals of such an object's initializer, with its number in const_locals.
 #define BUSTER_WF_CE_SYM_STRINGS UINT32_C(0x60000000)
-// Those above are the base's upper four bits, whatever the others are: B1 has bases of its own (BUSTER_WF_B1D_LOCAL_SYM).
+// That of a static object of a function that buster-opt reads, with its symbol in the IR.
+#define BUSTER_WF_CE_SYM_IR UINT32_C(0x20000000)
+// Those above are the base's upper four bits, whatever the others are.
 static inline bool wf_ce_base_is(uint32_t base, uint32_t tag)
 {
     return (base & UINT32_C(0xf0000000)) == tag;
@@ -428,9 +430,10 @@ static void wf_rodata_rewind(WfEngine* eng, uint32_t to)
 }
 
 // Notes the object ID of type T, `const` itself, which a function has just bound: its initializer starts at token INIT, or it has none
-// (0), and its declaration ends at LIMIT. Those of scopes that have ended go. One too many isn't noted, and then has no value.
+// (0), and its declaration ends at LIMIT. BASE is a static one's, or 0. Those of scopes that have ended go. One too many isn't noted, and then
+// has no value.
 BUSTER_WF_COLD
-static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint32_t init, uint32_t limit)
+static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint32_t init, uint32_t limit, uint32_t base)
 {
     WfConstLocal* const locals = eng->constants->const_locals;
     const uint32_t undo = eng->undo_count - 1u;
@@ -447,6 +450,7 @@ static void wf_note_const_local_cold(WfEngine* eng, uint32_t id, WfType t, uint3
             .init_s = init,
             .init_e = limit,
             .strings_at = UINT32_MAX,
+            .base = base,
             .undo = (uint16_t)undo,
             .tag_undo = eng->tag_undo_count,
             .state = init != 0u && wf_type_has_value(eng, t) ? WF_CONST_LOCAL_WAITS : WF_CONST_LOCAL_NO_VALUE,
@@ -460,7 +464,7 @@ static inline __attribute__((always_inline)) void wf_note_const_local(WfEngine* 
 {
     if (BUSTER_UNLIKELY((wf_type_own_quals(eng, t.code) & BUSTER_WF_TYPE_CONST) != 0u))
     {
-        wf_note_const_local_cold(eng, id, t, init, limit);
+        wf_note_const_local_cold(eng, id, t, init, limit, 0u);
     }
 }
 
@@ -731,17 +735,19 @@ static void wf_ce_resolve_all_cold(WfEngine* eng, uint32_t p)
     eng->const_locals_wait = waits;
 }
 
-// The number from 1 on in const_locals of the function's object with entry UNDO in the undo log, or 0 if it has no value.
+// The number from 1 on in const_locals of the function's object whose addresses have BASE, or 0 if it has no value.
 BUSTER_WF_COLD
-static uint32_t wf_ce_local_value_cold(WfEngine* eng, uint32_t undo)
+static uint32_t wf_ce_local_value_cold(WfEngine* eng, uint32_t base)
 {
     WfConstLocal* const locals = eng->constants->const_locals;
+    const bool automatic = wf_ce_base_is(base, BUSTER_WF_CE_SYM_LOCAL);
     uint32_t number = 0u;
     for (uint32_t i = eng->const_local_count; i > 0u && number == 0u; i -= 1u)
     {
-        number = locals[i - 1u].undo == undo ? i : 0u;
+        number = (automatic ? BUSTER_WF_CE_SYM_LOCAL | locals[i - 1u].undo : locals[i - 1u].base) == base ? i : 0u;
     }
     WfConstLocal* const local = number != 0u ? &locals[number - 1u] : NULL;
+    const uint32_t undo = local != NULL ? local->undo : 0u;
     // Any other object is not `const`, and then an entry is one of a scope that has ended.
     // After an error the logs aren't those that it was noted with.
     const bool same = local != NULL && undo < eng->undo_count && eng->undo[undo].ident_id == local->id && local->tile == eng->tile && !eng->failed;
@@ -800,9 +806,9 @@ static bool wf_ce_find_value_cold(WfEngine* eng, const WfAddress* a, WfCePlace* 
             at->note_from = lit->notes;
         }
     }
-    else if (a->storage == WF_BASE_AUTOMATIC && wf_ce_base_is(a->base, BUSTER_WF_CE_SYM_LOCAL))
+    else if ((a->storage == WF_BASE_AUTOMATIC && wf_ce_base_is(a->base, BUSTER_WF_CE_SYM_LOCAL)) || (a->storage == WF_BASE_STATIC && wf_ce_base_is(a->base, BUSTER_WF_CE_SYM_IR)))
     {
-        const uint32_t number = wf_ce_local_value_cold(eng, a->base & ~BUSTER_WF_CE_SYM_LOCAL);
+        const uint32_t number = wf_ce_local_value_cold(eng, a->base);
         if (number != 0u)
         {
             const WfConstLocal* const local = &t->const_locals[number - 1u];
