@@ -306,7 +306,7 @@ static void wf_place_note_registers_cold(WfEngine* eng, uint32_t fn, const uint3
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn)
 {
-    return *wf_place_register_slot(eng, (uint64_t)fn << 32) != 0u ? BUSTER_WF_VAL_LVAL : 0u;
+    return *wf_place_register_slot(eng, (uint64_t)fn << 32) != 0u ? BUSTER_WF_PLACE_REGISTER : 0u;
 }
 
 // Whether the visible object ID was declared with `register`.
@@ -914,7 +914,8 @@ static bool wf_place_is_pointed_to_cold(const WfEngine* eng, uint32_t end)
         s -= 1u;
         levels -= 1u;
     }
-    return result && kinds[s - 1u] == WF_TOK_AMP;
+    // Of a group that is left it is the `&` only if it stands first in it, `(&x->y)`. That of `&(x, *&y[1])` is another one.
+    return result && kinds[s - 1u] == WF_TOK_AMP && (levels == 0u || kinds[s - 2u] == WF_TOK_LPAREN);
 }
 
 // Asks about the operand of the `&` that the walk applies (C17 6.5.3.2p1): an object or a function, or a string literal. VALUE says that what the walk has

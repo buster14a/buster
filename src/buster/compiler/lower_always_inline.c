@@ -1154,7 +1154,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
     const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
-    const uint32_t saved_asks = eng->place_asks_register;
+    const uint32_t saved_mark = eng->place_mark;
+    const uint32_t saved_start = eng->place_start;
     const uint32_t saved_place_fn = eng->place_fn;
     wf_place_begin_function(eng, d->name_id);
     eng->tile = eng->lazy_tile;
@@ -1220,7 +1221,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
     wf_const_locals_end(eng, saved_undo);
     eng->undo_base = saved_undo_base;
-    eng->place_asks_register = saved_asks;
+    eng->place_mark = saved_mark;
+    eng->place_start = saved_start;
     eng->place_fn = saved_place_fn;
     eng->statement_count = eng->statement_base;
     eng->statement_base = saved_statements;
@@ -1275,6 +1277,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         wf_call_restore_regs_cold(eng, save_mask);
     }
     wf_maybe_flush_mops(eng);
+    wf_place_mark_value(eng, result); // a structure's
     return result;
 }
 

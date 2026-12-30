@@ -496,6 +496,10 @@ static bool wf_expr_step_atomic(WfEngine* eng, WfVal* io_v, bool is_inc, bool is
     *io_v = memory    ? wf_emit_atomic_memory_update_cold(eng, is_inc ? WF_TOK_ADD_ASSIGN : WF_TOK_SUB_ASSIGN, v, one, is_post)
             : pointer ? wf_emit_atomic_pointer_step_cold(eng, v, one, !is_inc, is_post, dst)
                       : wf_emit_atomic_read_cold(eng, v);
+    if (memory || pointer)
+    {
+        wf_place_mark_value(eng, *io_v); // It may lie in a slot.
+    }
     return memory || pointer;
 }
 
