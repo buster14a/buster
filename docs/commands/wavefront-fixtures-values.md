@@ -302,6 +302,8 @@ Part of [the wavefront guide](wavefront.md).
   variables and vectors values. Members are given in and out of order, twice, by calls, and in a loop made by `goto`; lanes stand inside a structure
   with and without braces. The last functions use `const` objects in static initializers and in `__builtin_constant_p`, and
   `__builtin_types_compatible_p`, `__builtin_choose_expr`, `_Generic`, `offsetof` and `sizeof` in ordinary code.
+- `literal_place.c` ([#7010](https://github.com/buster14a/buster/issues/7010)): static objects that get a string literal's address through
+  `const` ones, in 44 forms. Each compares two ways to one literal. 128 functions add a relocation each, since one in 64 numbers of them lost an address.
 - `limits.c` ([#5607](https://github.com/buster14a/buster/issues/5607)): C17 5.2.4.1's limits. 127 parameters of ten types, among them
   structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a
   pointer, an old-style definition and `...`. The last digit of a parameter's number says its type, so a wrong value names its place. A

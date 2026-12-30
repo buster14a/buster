@@ -1345,6 +1345,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->const_local_first = 0u;
     eng->const_local_level = 0u;
     eng->const_local_count = 0u;
+    eng->const_strings = (WfConstStrings){ 0 };
     eng->const_locals_wait = false;
     wf_const_images_drop(eng);
     eng->struct_field_count = 0u;
