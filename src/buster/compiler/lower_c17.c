@@ -4031,7 +4031,7 @@ static void wf_target_probe_feats_cold(
 
 // Resolves the host CPU's 128-bit target feature mask for -march=native (#6252).
 // Any feature bit not probed in CPUID is left enabled so an unmodeled host feature never causes a false refusal.
-BUSTER_WF_COLD_END
+BUSTER_MAYBE_UNUSED BUSTER_WF_COLD_END // the fuzzer has no command line
 static WfTargetMask wf_target_host_mask_cold(void)
 {
     static const WfHostCpuidFeat l1_ecx[] = {
