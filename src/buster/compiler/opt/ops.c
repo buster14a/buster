@@ -104,33 +104,81 @@ static uint32_t wf_op_convert_cold(WfB1FnCtx* fc, uint32_t id, uint8_t from, boo
     const uint32_t none = BUSTER_WF_IR_VAL_NONE;
     const uint8_t ty = to.ir_ty;
     uint32_t out = id;
+    const bool fenv = (fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) != 0u;
     if (to.is_bool)
     {
         const bool fp = wf_ir_type_is_fp(from);
         const uint32_t zero = from == WF_IR_TY_I1 ? none : fp ? wf_b1_emit_fconst(fc, from, 0u) : wf_b1_emit_iconst(fc, from, 0u);
         const uint32_t truth = from == WF_IR_TY_I1 ? id
-                               : fp                ? wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, id, zero, none, WF_IR_FCMP_UNE, 0u, 0u)
+                               : fp                ? wf_b1_emit_fcmp(fc, WF_IR_FCMP_UNE, id, zero)
                                                    : wf_b1_emit_icmp_name(fc, WF_IR_ICMP_NE, id, zero);
         out = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I8, truth);
     }
     else if (wf_ir_type_is_fp(from) && wf_ir_type_is_fp(ty))
     {
-        const uint8_t op = wf_ir_type_bits(ty) > wf_ir_type_bits(from) ? WF_IR_OP_FPEXT : WF_IR_OP_FPTRUNC;
-        out = wf_b1_emit_checked(fc, op, ty, fc->fp_flags, id, none, none, 0u, 0u, 0u);
+        WfReal a;
+        WfRealFormat fa = WF_REAL_F64;
+        if (!fenv && wf_b1_const_fp(fc->ssa, id, &a, &fa))
+        {
+            out = wf_b1_emit_fconst_real(fc, ty, wf_real_convert(fa, wf_b1_real_format(ty), a));
+        }
+        else
+        {
+            const uint8_t op = wf_ir_type_bits(ty) > wf_ir_type_bits(from) ? WF_IR_OP_FPEXT : WF_IR_OP_FPTRUNC;
+            out = wf_b1_emit_checked(fc, op, ty, fc->fp_flags, id, none, none, 0u, 0u, 0u);
+        }
     }
     else if (wf_ir_type_is_int(from) && wf_ir_type_is_fp(ty))
     {
-        out = wf_b1_int_to_fp(fc, id, from, ty, from_unsigned);
+        uint64_t iv = 0u;
+        uint64_t lo = 0u;
+        uint64_t hi = 0u;
+        if (!fenv && wf_b1_const_int(fc->ssa, id, &iv))
+        {
+            const __int128 s = from_unsigned ? (__int128)(unsigned __int128)iv : (__int128)wf_b1_sext(iv, wf_ir_type_bits(from));
+            out = wf_b1_emit_fconst_real(fc, ty, wf_real_from_int(wf_b1_real_format(ty), s, from_unsigned));
+        }
+        else if (!fenv && from == WF_IR_TY_I128 && wf_b1_const_i128_pair(fc->ssa, id, &lo, &hi))
+        {
+            const __int128 s = (__int128)(((unsigned __int128)hi << 64) | (unsigned __int128)lo);
+            out = wf_b1_emit_fconst_real(fc, ty, wf_real_from_int(wf_b1_real_format(ty), s, from_unsigned));
+        }
+        else
+        {
+            out = wf_b1_int_to_fp(fc, id, from, ty, from_unsigned);
+        }
     }
     else if (wf_ir_type_is_fp(from) && wf_ir_type_is_int(ty))
     {
-        out = wf_b1_fp_to_int(fc, id, from, ty, to.is_unsigned);
+        WfReal a;
+        WfRealFormat fa = WF_REAL_F64;
+        __int128 iv = 0;
+        if (!fenv && wf_b1_const_fp(fc->ssa, id, &a, &fa) &&
+            wf_real_to_int(fa, a, wf_ir_type_bits(ty), to.is_unsigned, &iv))
+        {
+            const unsigned __int128 uv = (unsigned __int128)iv;
+            out = ty == WF_IR_TY_I128 ? wf_b1_emit_iconst128_pair_cold(fc, (uint64_t)uv, (uint64_t)(uv >> 64))
+                                      : wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, (uint64_t)wf_b1_sext((uint64_t)uv, wf_ir_type_bits(ty)));
+        }
+        else
+        {
+            out = wf_b1_fp_to_int(fc, id, from, ty, to.is_unsigned);
+        }
     }
     else if (from == WF_IR_TY_PTR && wf_ir_type_is_int(ty))
     {
-        const bool wide = ty == WF_IR_TY_I128;
-        out = wf_b1_emit_checked(fc, WF_IR_OP_PTRTOINT, wide ? WF_IR_TY_I64 : ty, 0u, id, none, none, 0u, 0u, 0u);
-        out = wide ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, ty, out) : out;
+        uint64_t ptr = 0u;
+        if (wf_b1_const_ptr(fc->ssa, id, &ptr))
+        {
+            out = ty == WF_IR_TY_I128 ? wf_b1_emit_iconst128_pair_cold(fc, ptr, 0u)
+                                      : wf_b1_emit_imm(fc, WF_IR_OP_ICONST, ty, (uint64_t)wf_b1_sext(ptr, wf_ir_type_bits(ty)));
+        }
+        else
+        {
+            const bool wide = ty == WF_IR_TY_I128;
+            out = wf_b1_emit_checked(fc, WF_IR_OP_PTRTOINT, wide ? WF_IR_TY_I64 : ty, 0u, id, none, none, 0u, 0u, 0u);
+            out = wide ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, ty, out) : out;
+        }
     }
     else if (wf_ir_type_bytes(from) != 0u && wf_ir_type_bytes(from) == wf_ir_type_bytes(ty))
     {
@@ -202,11 +250,27 @@ static uint32_t wf_op_binary_cold(WfB1FnCtx* fc, uint8_t tok, WfOpKind kind, uin
     uint32_t out = none;
     if (fp && wf_op_compares(tok))
     {
-        out = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, l, r, none, op, 0u, 0u);
+        const uint32_t sig = (fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) != 0u && tok >= WF_TOK_LT && tok <= WF_TOK_GE
+                                 ? BUSTER_WF_IR_FCMP_SIGNAL
+                                 : 0u;
+        out = wf_b1_emit_fcmp(fc, (uint32_t)op | sig, l, r);
     }
     else if (fp)
     {
-        out = wf_b1_emit_checked(fc, op, kind.ir_ty, fc->fp_flags, l, r, none, 0u, 0u, 0u);
+        WfReal a;
+        WfReal b;
+        WfRealFormat fa = WF_REAL_F64;
+        WfRealFormat fb = WF_REAL_F64;
+        if ((fc->fp_flags & BUSTER_WF_IR_F_FP_FENV) == 0u && wf_b1_const_fp(fc->ssa, l, &a, &fa) &&
+            wf_b1_const_fp(fc->ssa, r, &b, &fb) && fa == fb && op >= WF_IR_OP_FADD && op <= WF_IR_OP_FDIV)
+        {
+            const WfRealOp rop = (WfRealOp)(op - WF_IR_OP_FADD);
+            out = wf_b1_emit_fconst_real(fc, kind.ir_ty, wf_real_binary(fa, rop, a, b));
+        }
+        else
+        {
+            out = wf_b1_emit_checked(fc, op, kind.ir_ty, fc->fp_flags, l, r, none, 0u, 0u, 0u);
+        }
     }
     else if (kind.ir_ty == WF_IR_TY_I128 && (tok == WF_TOK_SLASH || tok == WF_TOK_PERCENT))
     {
@@ -236,8 +300,12 @@ static uint32_t wf_op_step(WfB1FnCtx* fc, uint32_t p, uint32_t index, uint32_t s
 BUSTER_WF_OPT_B1_COLD_OZ
 static uint32_t wf_op_distance(WfB1FnCtx* fc, uint32_t p, uint32_t q, uint32_t size)
 {
-    const uint32_t pi = wf_b1_emit_op1(fc, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, p);
-    const uint32_t qi = wf_b1_emit_op1(fc, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, q);
+    uint64_t pv = 0u;
+    uint64_t qv = 0u;
+    const uint32_t pi = wf_b1_const_ptr(fc->ssa, p, &pv) ? wf_b1_emit_iconst(fc, WF_IR_TY_I64, pv)
+                                                         : wf_b1_emit_op1(fc, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, p);
+    const uint32_t qi = wf_b1_const_ptr(fc->ssa, q, &qv) ? wf_b1_emit_iconst(fc, WF_IR_TY_I64, qv)
+                                                         : wf_b1_emit_op1(fc, WF_IR_OP_PTRTOINT, WF_IR_TY_I64, q);
     const uint32_t bytes = wf_b1_emit_op2(fc, WF_IR_OP_SUB, WF_IR_TY_I64, pi, qi);
     return size == 1u ? bytes : wf_b1_emit_op2(fc, WF_IR_OP_SDIV, WF_IR_TY_I64, bytes, wf_b1_emit_iconst(fc, WF_IR_TY_I64, size));
 }

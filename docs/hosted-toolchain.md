@@ -66,8 +66,9 @@ the performance readers) used to restore, hash and decompress all of LLVM's
 entry first, `hosted-tools-v1-linux-x64-…`: the same original inputs, but for
 LLVM's archive, in whose place are
 
-- `llvm-tools`, a zstd archive (237 MB) of exactly the members such an install
-  extracts, with the official archive's order, modes and times;
+- `llvm-tools`, a zstd archive (about 280 MB) of exactly the members such an install
+  extracts and of clang's C library, with the official archive's order, modes and
+  times;
 - `llvm-tools.record`, which names the official archive's SHA-256, the member
   list's and `llvm-tools`' own.
 
@@ -77,7 +78,10 @@ from inputs that verify against the lock. `verify-once` recomputes the whole
 record, so another lock, another member list or other bytes are refused, and
 it checks the other inputs against the lock as always. `verify`, `prepare` and
 `publish` take the official archive alone, and an install that asks for the
-static libraries from reduced inputs fails. The record isn't signed: as for
+static libraries from reduced inputs fails. `lib/libclang.so*` is installed only
+with `BUSTER_HOSTED_LIBCLANG=1`, from either archive: `modules.c` parses with it
+in the static analyzer's job ([modules](modules.md#the-check)), and no other job
+has to write its 207 MB. The record isn't signed: as for
 the apt closure, its trust is the cache's, where only main's runs write what
 other branches read.
 

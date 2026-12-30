@@ -21,6 +21,14 @@ extern int rd_named[4];
 rd_open rd_named = { 9, 8 };
 extern _Thread_local int rd_thread[4];
 _Thread_local int rd_thread[] = { 5 };
+// An attribute may come before the storage class.
+__attribute__((aligned(8))) _Thread_local int rd_attr_thread = 4;
+__attribute__((weak)) __thread int rd_attr_weak = 6;
+static __attribute__((unused)) _Thread_local int rd_attr_static = 7;
+int* rd_attr_static_place(void)
+{
+    return &rd_attr_static;
+}
 extern int rd_two[2];
 int rd_counted[] = { 1, 2, 3 };
 extern int rd_counted[];
@@ -240,6 +248,36 @@ static void rd_set(int a, char *b)
     *b = (char)(a + 1);
 }
 
+// A tag or an enumerator that a list declares in an array's size is no part of the parameter's type, which is a pointer. The body has it.
+static int rd_sized(int *a);
+static int rd_sized_before(int *a)
+{
+    return rd_sized(a);
+}
+
+static int rd_sized(int a[sizeof(struct rd_own { char c[3]; })])
+{
+    return a[1] * 10 + (int)sizeof(struct rd_own);
+}
+
+int rd_sized_varies(int n, int *a);
+int rd_sized_varies(int n, int a[n + sizeof(struct rd_own { char c[5]; })])
+{
+    return a[n] * 10 + (int)sizeof(struct rd_own);
+}
+
+static inline int rd_sized_inline(int *a, unsigned long b);
+static inline int rd_sized_inline(int a[sizeof(enum { rd_own_k = 4 }) + sizeof(struct rd_own { char c[7]; })], __typeof__(sizeof(int)) b)
+{
+    return (a[rd_own_k - 3] * 10 + (int)sizeof(struct rd_own)) * 10 + (int)b;
+}
+
+static int rd_sized_row(int (*a)[2], ...);
+static int rd_sized_row(int a[sizeof(struct rd_own *)][sizeof(struct rd_own { char c[2]; })], ...)
+{
+    return (int)sizeof *a * 10 + (int)sizeof(struct rd_own);
+}
+
 int redeclare_values(long *out);
 int redeclare_values(long *out)
 {
@@ -263,5 +301,7 @@ int redeclare_values(long *out)
     PUT(rd_zeros());
     PUT((unsigned long)&rd_zero_d % 64u);
     PUT((unsigned long)&rd_plain_d % 128u);
+    int sized[2] = { 0, thousand / 200 };
+    PUT(rd_sized_before(sized)), PUT(rd_sized_varies(1, sized)), PUT(rd_sized_inline(sized, 6)), PUT(rd_sized_row(0, 1));
     return n;
 }

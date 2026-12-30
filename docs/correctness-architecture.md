@@ -126,7 +126,7 @@ relocations.
 | Lexing (bytes to tokens) | Meaning | Nothing | Token-stream differential against clang on corpora and generated lexical inputs; tile-target invariance |
 | Interning, literal values | Meaning | Nothing | Literal generator (every base, suffix, exponent form, escape) against clang's values |
 | Preprocessing | Meaning | Conditional balance per file (exists, #5294) | Expanded-token differential against `clang -E` and `gcc -E`; macro-abstraction relation |
-| Header replay, preamble pool, baked predefines | Cache | Key validation (exists) | Byte-identical objects with each cache off (partly exists) |
+| Header replay, headers on demand, baked predefines | Cache | Key validation (exists) | Byte-identical objects with each cache off (`buster-wf --check-batch` for the headers) |
 | Typing, conversions, constant evaluation, layout | Meaning | Refusal discipline | Expression, conversion, layout and initializer generators against clang and gcc |
 | Lowering to mops (the fused loop) | Meaning | Refusal and token accounting, cold | The same generators; operand-form and pending-depth relations; Csmith; corpora |
 | Calls and returns (SysV) | Meaning | Nothing | Cross-compiler ABI harness, 3 × 3 callers and callees |

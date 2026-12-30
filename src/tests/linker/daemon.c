@@ -1048,6 +1048,167 @@ static void daemon_test_unwind(DaemonTest* test)
 }
 
 // One byte can split a pair of folded functions. The report goes to the client even on a repeated request.
+// A link with 64-bit far SHN_ABS symbols (#6921): editing a referencing .data atom in place must preserve checked
+// patching (far_addresses) instead of truncating ABS64 to 32 bits, and changing an SHN_ABS symbol's value must
+// invalidate and update both static and shared outputs to match a fresh link byte-for-byte.
+static void daemon_test_absolutes(DaemonTest* test)
+{
+    static const char* const asm_opts[] = { "-fPIC", "-c", NULL };
+    char abs_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char use_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_static[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_static[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_shared[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char fresh_shared[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    snprintf(abs_src, sizeof(abs_src), "%s/abs6921_def.s", test->directory);
+    snprintf(use_src, sizeof(use_src), "%s/abs6921_use.s", test->directory);
+    snprintf(out_static, sizeof(out_static), "%s/abs6921-static", test->directory);
+    snprintf(fresh_static, sizeof(fresh_static), "%s/abs6921-static-fresh", test->directory);
+    snprintf(out_shared, sizeof(out_shared), "%s/abs6921-shared.so", test->directory);
+    snprintf(fresh_shared, sizeof(fresh_shared), "%s/abs6921-shared-fresh.so", test->directory);
+    snprintf(log, sizeof(log), "%s/abs6921.log", test->directory);
+    const struct timespec tick = { .tv_nsec = 20000000 };
+    static const char abs_v1[] = ".globl d_big6921, d_neg6921\n.set d_big6921, 0x123456789abc\n.set d_neg6921, 0xfedcba9876543210\n";
+    static const char abs_v2[] = ".globl d_big6921, d_neg6921\n.set d_big6921, 0x112233445566\n.set d_neg6921, 0xfedcba9876543210\n";
+    bool ok = daemon_test_write(abs_src, abs_v1, sizeof(abs_v1) - 1) &&
+              daemon_test_build(test, "abs6921_def.s", "abs6921_def.o", asm_opts);
+    for (uint32_t step = 0; ok && step < 2; step += 1)
+    {
+        if (step != 0)
+        {
+            nanosleep(&tick, NULL);
+        }
+        char text[512];
+        const int len = snprintf(text, sizeof(text),
+                                 ".data\n.Lq_tag: .quad %u\n.Lq_big: .quad d_big6921\n.Lq_neg: .quad d_neg6921\n"
+                                 ".text\n.globl _start\n_start:\n"
+                                 "  movq .Lq_big(%%rip), %%rax\n  movabsq $0x123456789abc, %%rcx\n  cmpq %%rcx, %%rax\n  jne 1f\n"
+                                 "  movq .Lq_neg(%%rip), %%rax\n  movabsq $0xfedcba9876543210, %%rcx\n  cmpq %%rcx, %%rax\n  jne 1f\n"
+                                 "  movq .Lq_tag(%%rip), %%rdi\n  jmp 2f\n1:\n  movl $99, %%edi\n2:\n  movl $60, %%eax\n  syscall\n",
+                                 step == 0 ? 42u : 43u);
+        ok = daemon_test_write(use_src, text, (uint64_t)len) &&
+             daemon_test_build(test, "abs6921_use.s", "abs6921_use.o", asm_opts);
+        char* link_daemon[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static", NULL };
+        char* link_fresh[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static-fresh", NULL };
+        char* run[] = { out_static, NULL };
+        const bool linked = ok && daemon_test_spawn(test, link_daemon, test->client_environment, log) == 0 &&
+                            daemon_test_spawn(test, link_fresh, environ, log) == 0;
+        const int rc = linked ? daemon_test_spawn(test, run, environ, NULL) : -1;
+        daemon_test_expect(test, linked && rc == (step == 0 ? 42 : 43) && daemon_test_same_bytes(out_static, fresh_static),
+                           step == 0 ? "daemon seeds 64-bit SHN_ABS link (#6921)" : "daemon in-place .data edit keeps 64-bit ABS64 (#6921)", out_static);
+    }
+    if (ok)
+    {
+        char* sh_daemon[] = { (char*)test->ld, "-shared", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-shared.so", NULL };
+        char* sh_fresh[] = { (char*)test->ld, "-shared", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-shared-fresh.so", NULL };
+        const bool seeded_sh = daemon_test_spawn(test, sh_daemon, test->client_environment, log) == 0;
+        nanosleep(&tick, NULL);
+        const bool rebuilt = seeded_sh && daemon_test_write(abs_src, abs_v2, sizeof(abs_v2) - 1) &&
+                             daemon_test_build(test, "abs6921_def.s", "abs6921_def.o", asm_opts);
+        char* st_daemon[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static", NULL };
+        char* st_fresh[] = { (char*)test->ld, "-static", "--incremental", "abs6921_def.o", "abs6921_use.o", "-o", "abs6921-static-fresh", NULL };
+        char* run[] = { out_static, NULL };
+        const bool updated_st = rebuilt && daemon_test_spawn(test, st_daemon, test->client_environment, log) == 0 &&
+                                daemon_test_spawn(test, st_fresh, environ, log) == 0 &&
+                                daemon_test_spawn(test, run, environ, NULL) == 99 &&
+                                daemon_test_same_bytes(out_static, fresh_static);
+        daemon_test_expect(test, updated_st, "daemon SHN_ABS value edit invalidates static link (#6921)", out_static);
+        const bool updated_sh = rebuilt && daemon_test_spawn(test, sh_daemon, test->client_environment, log) == 0 &&
+                                daemon_test_spawn(test, sh_fresh, environ, log) == 0 &&
+                                daemon_test_same_bytes(out_shared, fresh_shared);
+        daemon_test_expect(test, updated_sh, "daemon SHN_ABS value edit invalidates shared link (#6921)", out_shared);
+    }
+}
+
+// A -no-pie link with a canonical PLT function and GOT reads (#6626): relinking through the daemon after editing an
+// object that keeps a GOT read, or that adds a GOT read to a direct-only canonical PLT, or that adds a direct address
+// take to a GOT-only link, must match a fresh link byte-for-byte and agree on function pointer identity.
+static void daemon_test_canonical_plt(DaemonTest* test)
+{
+    static const char* const pic_opts[] = { "-O1", "-fPIC", "-c", NULL };
+    static const char* const nopie_opts[] = { "-O1", "-fno-pie", "-c", NULL };
+    char lib_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char a_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char b_src[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_p[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char out_f[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char log[BUSTER_DAEMON_TEST_PATH_BYTES + 64];
+    char ld_path[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
+    char rpath_arg[BUSTER_DAEMON_TEST_PATH_BYTES + 16];
+    char lib_dir[BUSTER_DAEMON_TEST_PATH_BYTES + 8];
+    snprintf(lib_src, sizeof(lib_src), "%s/c6626_lib.c", test->directory);
+    snprintf(a_src, sizeof(a_src), "%s/c6626_a.c", test->directory);
+    snprintf(b_src, sizeof(b_src), "%s/c6626_b.c", test->directory);
+    snprintf(out_p, sizeof(out_p), "%s/c6626-daemon", test->directory);
+    snprintf(out_f, sizeof(out_f), "%s/c6626-fresh", test->directory);
+    snprintf(log, sizeof(log), "%s/c6626.log", test->directory);
+    snprintf(ld_path, sizeof(ld_path), "--ld-path=%s", test->ld);
+    snprintf(rpath_arg, sizeof(rpath_arg), "-Wl,-rpath,%s", test->directory);
+    snprintf(lib_dir, sizeof(lib_dir), "-L%s", test->directory);
+    const struct timespec tick = { .tv_nsec = 20000000 };
+    static const char lib_text[] =
+        "int c6626_fn(int x) { return x + 10; }\n"
+        "int (*c6626_lib_get(void))(int) { return c6626_fn; }\n";
+    static const char a_canon[] =
+        "extern int c6626_fn(int);\n"
+        "extern int (*c6626_lib_get(void))(int);\n"
+        "extern int (*c6626_other(void))(int);\n"
+        "extern int c6626_tag(void);\n"
+        "int main(void)\n"
+        "{\n"
+        "    int (*volatile v)(int) = c6626_fn;\n"
+        "    int (*own)(int) = v;\n"
+        "    int (*got)(int) = c6626_other();\n"
+        "    if (own != c6626_lib_get()) return 1;\n"
+        "    if (got != 0 && own != got) return 2;\n"
+        "    if (own(5) != 15 || c6626_fn(5) != 15) return 3;\n"
+        "    return c6626_tag();\n"
+        "}\n";
+    static const char a_nocanon[] =
+        "extern int c6626_fn(int);\n"
+        "extern int (*c6626_lib_get(void))(int);\n"
+        "extern int (*c6626_other(void))(int);\n"
+        "extern int c6626_tag(void);\n"
+        "int main(void)\n"
+        "{\n"
+        "    if (c6626_other() != c6626_lib_get() || c6626_fn(5) != 15) return 4;\n"
+        "    return c6626_tag();\n"
+        "}\n";
+    static const char* const b_variants[] = {
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return 0; }\nint c6626_tag(void) { return 41; }\n",
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return c6626_fn; }\nint c6626_tag(void) { return 42; }\n",
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return c6626_fn; }\nint c6626_tag(void) { return 43; }\n",
+        "extern int c6626_fn(int);\nint (*c6626_other(void))(int) { return c6626_fn; }\nint c6626_tag(void) { return 44; }\n",
+    };
+    char* build_lib[] = { (char*)test->clang, "-O2", "-fPIC", "-shared", "-Wl,-soname,libc6626.so", "c6626_lib.c", "-o", "libc6626.so", NULL };
+    bool ok = daemon_test_write(lib_src, lib_text, sizeof(lib_text) - 1) &&
+              daemon_test_spawn(test, build_lib, environ, log) == 0;
+    // Step 0: canonical-only (no GOT slot). Step 1: add GOT read (must invalidate and allocate GLOB_DAT).
+    // Step 2: keep GOT read and edit tag (in-place patch). Step 3: switch a.c to non-canonical then back to canonical.
+    for (uint32_t step = 0; ok && step < 4; step += 1)
+    {
+        if (step != 0)
+        {
+            nanosleep(&tick, NULL);
+        }
+        const char* const a_text = step == 3 ? a_nocanon : a_canon;
+        const char* const b_text = b_variants[step];
+        ok = daemon_test_write(a_src, a_text, strlen(a_text)) &&
+             daemon_test_write(b_src, b_text, strlen(b_text)) &&
+             daemon_test_build(test, "c6626_a.c", "c6626_a.o", nopie_opts) &&
+             daemon_test_build(test, "c6626_b.c", "c6626_b.o", pic_opts);
+        char* link_d[] = { (char*)test->clang, "-no-pie", ld_path, "c6626_a.o", "c6626_b.o", lib_dir, "-lc6626", rpath_arg, "-o", "c6626-daemon", NULL };
+        char* link_f[] = { (char*)test->clang, "-no-pie", ld_path, "c6626_a.o", "c6626_b.o", lib_dir, "-lc6626", rpath_arg, "-o", "c6626-fresh", NULL };
+        char* run[] = { out_p, NULL };
+        const bool linked = ok && daemon_test_spawn(test, link_d, test->client_environment, log) == 0 &&
+                            daemon_test_spawn(test, link_f, environ, log) == 0;
+        const int rc = linked ? daemon_test_spawn(test, run, environ, NULL) : -1;
+        daemon_test_expect(test, linked && rc == (int)(41 + step) && daemon_test_same_bytes(out_p, out_f),
+                           "daemon relink matches fresh link for canonical PLT + GOT (#6626)", out_p);
+    }
+}
+
 static void daemon_test_icf(DaemonTest* test)
 {
     static const char* const options[] = { "-c", NULL };
@@ -1399,11 +1560,13 @@ struct DaemonTestReference
 };
 
 // What `pick` does with a symbol: calls it, loads it, loads it through the GOT (by a load that relaxes, and by one that
-// doesn't), or loads a thread-local by a descriptor, with a number to add. Each of a use's texts has one size.
+// doesn't), loads it by its absolute address, or loads a thread-local by a descriptor, the last two with a number to add.
+// Each of a use's texts has one size.
 #define BUSTER_DAEMON_TEST_CALL(name) "call " name "@PLT\n"
 #define BUSTER_DAEMON_TEST_LOAD(name) "leaq " name "(%rip), %rax\nmovl (%rax), %eax\n"
 #define BUSTER_DAEMON_TEST_GOT(name) "movq " name "@GOTPCREL(%rip), %rax\nmovl (%rax), %eax\n"
 #define BUSTER_DAEMON_TEST_PUSH(name) "pushq " name "@GOTPCREL(%rip)\npopq %rax\nmovl (%rax), %eax\n"
+#define BUSTER_DAEMON_TEST_ADDRESS(name, number) "movabsq $" name ", %rax\nmovl (%rax), %eax\naddl $" number ", %eax\n"
 #define BUSTER_DAEMON_TEST_DESCRIPTOR(name, number) \
     "leaq " name "@tlsdesc(%rip), %rax\ncall *" name "@tlscall(%rax)\naddq %fs:0, %rax\nmovl (%rax), %eax\naddl $" number ", %eax\n"
 
@@ -1428,6 +1591,11 @@ static const DaemonTestReference daemon_test_references[] = {
     // A load through the GOT needs its slot, unless it relaxes.
     { "a slot of another variable", "-pie", BUSTER_DAEMON_TEST_PUSH("data_one"), BUSTER_DAEMON_TEST_PUSH("data_two"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
     { "a load that relaxes", "-pie", BUSTER_DAEMON_TEST_GOT("data_one"), BUSTER_DAEMON_TEST_GOT("data_two"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    // The address of a library's variable, in code that nothing writes, needs its copy, which a full link makes (#6147).
+    { "the address of another library's variable", "-no-pie", BUSTER_DAEMON_TEST_ADDRESS("variable_one", "0"), BUSTER_DAEMON_TEST_ADDRESS("variable_two", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "the address of a library's variable for its own", "-no-pie", BUSTER_DAEMON_TEST_ADDRESS("data_one", "0"), BUSTER_DAEMON_TEST_ADDRESS("variable_one", "0"), BUSTER_DAEMON_TEST_REFERENCE_FULL, NULL },
+    { "a number beside a library's variable", "-no-pie", BUSTER_DAEMON_TEST_ADDRESS("variable_one", "1"), BUSTER_DAEMON_TEST_ADDRESS("variable_one", "2"), BUSTER_DAEMON_TEST_REFERENCE_PATCHED, NULL },
+    { "the address of a library's variable", "-pie", BUSTER_DAEMON_TEST_GOT("data_one") "nop\nnop\nnop\nnop\n", BUSTER_DAEMON_TEST_ADDRESS("variable_one", "0"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
     // What a fresh link refuses.
     { "a direct load of a preemptible variable", "-shared", BUSTER_DAEMON_TEST_GOT("data_one"), BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
     { "a direct load of address 0", "-pie", BUSTER_DAEMON_TEST_LOAD("data_one"), BUSTER_DAEMON_TEST_LOAD("absent"), BUSTER_DAEMON_TEST_REFERENCE_REFUSED, NULL },
@@ -1460,6 +1628,7 @@ static const char daemon_test_reference_uses[] =
 
 static const char daemon_test_reference_library[] =
     "__thread int import_one = 41, import_two = 42;\n"
+    "int variable_one = 45, variable_two = 46;\n"
     "int import_used(void) { return 43; }\n"
     "int import_unused(void) { return 44; }\n";
 
@@ -1473,7 +1642,7 @@ static bool daemon_test_reference_unit(const DaemonTest* test, const char* use)
     const int length = snprintf(text, sizeof(text),
                                 ".section .note.names,\"\",@progbits\n"
                                 ".quad own_one@dtpoff, own_two@dtpoff, own_general@dtpoff, own_both@dtpoff, hidden_one@dtpoff, hidden_two@dtpoff, import_one@dtpoff, import_two@dtpoff\n"
-                                ".quad data_one, data_two, data_hidden, own_call, hidden_call, import_used, import_unused, absent\n"
+                                ".quad data_one, data_two, data_hidden, own_call, hidden_call, import_used, import_unused, absent, variable_one, variable_two\n"
                                 ".hidden hidden_one, hidden_two, data_hidden, hidden_call, absent\n.weak absent\n"
                                 ".text\n.globl pick\n.hidden pick\n.type pick, @function\npick: subq $8, %%rsp\n%saddq $8, %%rsp\nret\n.size pick, . - pick\n"
                                 ".section .note.GNU-stack,\"\",@progbits\n",
@@ -2666,6 +2835,8 @@ int main(int argc, char** argv)
             daemon_test_strings(&test);
             daemon_test_unwind(&test);
             daemon_test_icf(&test);
+            daemon_test_absolutes(&test);
+            daemon_test_canonical_plt(&test);
         }
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);

@@ -27,7 +27,10 @@
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
-#include "../dev/performance/core.c"
+#include "../../string.c"
+#include "../../sha256.c"
+#include "../../file.c"
+#include "../../os_calls.c"
 #pragma GCC diagnostic pop
 
 #define BUSTER_TOOLCHAIN_FIELD_LIMIT 256
