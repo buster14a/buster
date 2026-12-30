@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Which of the 256 token kinds the engine's quick readers and tables take: this is the engine with a main of its own that asks the functions themselves
-// about all kinds, pairs and triples, and prints those that pass. `X>` in front of a pair or triple is one that wf_pair_scan lets through, too, so that no
-// other check of the tile stands behind the reader. research/wf0c-next/kinds.md says what of it is right.
+// about all kinds, pairs and triples, and prints those that pass. `(pairs)` stands in front of an item that wf_pair_scan refuses.
+// research/wf0c-next/kinds.md says what of it is right.
 //     clang $(./build.sh print-host-flags | tr '\0' ' ') -O1 -fno-strict-aliasing -fsigned-char -w -Isrc -static -o kindplaces research/wf0c-next/tools/kindplaces.c
 #define BUSTER_WF_ENABLE_TRACE 0
 #define main wf_cc_real_main
@@ -259,7 +259,7 @@ static void items(uint8_t sep, uint8_t stop, bool closed, bool every, const char
         uint32_t near_count = 0u;
         for (uint32_t k = 0u; k < 256u; k += 1u)
         {
-            if ((length < 4u && (every || k < 160u || k == WF_FS_TAG || k == 255u)) || alone[0][k] || alone[1][k] || alone[2][k] || k == WF_TOK_COMMA || k == WF_TOK_SEMI || k == WF_TOK_RPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_COLON)
+            if ((length < 4u && (every || k < 160u || k == WF_FS_TAG)) || alone[0][k] || alone[1][k] || alone[2][k] || k == WF_TOK_COMMA || k == WF_TOK_SEMI || k == WF_TOK_RPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_COLON)
             {
                 near[near_count] = k;
                 near_count += 1u;
@@ -380,10 +380,12 @@ static void phrases(void)
                 {
                     alone[i][(w >> (8u * i)) & 0xffu] = true;
                 }
-                if (length < 3u)
+                printf("%s", name_of((uint32_t)w & 0xffu));
+                for (uint32_t i = 1u; i < length; i += 1u)
                 {
-                    printf("%s%s%s;", name_of((uint32_t)w & 0xffu), length > 1u ? " " : "", length > 1u ? name_of((uint32_t)(w >> 8) & 0xffu) : "");
+                    printf(" %s", name_of((uint32_t)(w >> (8u * i)) & 0xffu));
                 }
+                printf(";");
             }
         }
     }

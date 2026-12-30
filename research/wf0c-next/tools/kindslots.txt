@@ -177,3 +177,12 @@ enum E { $ }; int after = 1;
 int f(int a, int* p) { a = p[$]; return a; }
 === long_statements|5|a = 1 ; { } if ( )
 int f(int a) { $ return a; }
+=== types_typeof|5|a T * ( ) [ ] , +
+| typedef int T; struct S { int m; };
+int f(int a) { __typeof__($) x; return (int)sizeof x; }
+=== types_generic_words|4|a 1 T int * ( ) [ ] + const struct S { } ? :
+| typedef int T; struct S { int m; };
+int f(int a) { return _Generic($, int: 1, default: 2); }
+=== types_sizeof_words|4|a 1 T int * ( ) [ ] + const struct S { } ? :
+| typedef int T; struct S { int m; };
+int f(int a) { return (int)sizeof($); }
