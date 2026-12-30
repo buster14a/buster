@@ -2628,7 +2628,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     const uint32_t start = c->operand;
     if (frame.kind == WF_CE_FRAME_ARM)
     {
-        wf_declare_operand(eng, c->limit, frame.next - 1u); // what stands behind the one that counts
+        wf_generic_check_cold(eng, c->limit, frame.next - 1u);
     }
     c->limit = frame.limit;
     c->p = frame.next;

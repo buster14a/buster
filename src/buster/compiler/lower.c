@@ -2852,11 +2852,8 @@ BUSTER_WF_COLD static bool wf_type_runs_cold(const WfEngine* eng, uint32_t s, ui
 BUSTER_WF_COLD static uint32_t wf_first_name_cold(const uint8_t* kinds, const uint32_t* datas, uint32_t s, uint32_t e);
 BUSTER_WF_COLD static WfVal wf_release_vlas_cold(WfEngine* eng, uint32_t first, WfVal v);
 BUSTER_WF_WARM_OZ static uint32_t wf_ty_deref_ext(const WfEngine* eng, uint32_t t);
-// What wf_generic_pick_cold found.
-#define BUSTER_WF_GENERIC_NONE   0u
-#define BUSTER_WF_GENERIC_FIRST  1u // no type matches and there is no `default`: the first association
-#define BUSTER_WF_GENERIC_CHOSEN 2u
-BUSTER_WF_PRESERVE_TAIL_COLD static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType control, uint32_t* out_s, uint32_t* out_e);
+BUSTER_WF_PRESERVE_TAIL_COLD static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType control, uint32_t* out_s, uint32_t* out_e);
+BUSTER_WF_PRESERVE_TAIL_COLD static void wf_generic_check_cold(WfEngine* eng, uint32_t p, uint32_t end);
 static uint32_t wf_group_end(const uint8_t* kinds, uint32_t p, uint32_t end);
 BUSTER_WF_COLD static uint32_t wf_find_outside(const uint8_t* kinds, uint32_t p, uint32_t end, uint8_t k);
 static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end);
@@ -3875,6 +3872,7 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
             if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e) &&
                 wf_generic_const_pick_cold(eng, cur_s, cur_e, &sel_s, &sel_e, &next) && next == close && sel_e > sel_s)
             {
+                wf_generic_check_cold(eng, sel_e, close - 1u);
                 outer_end = outer ? close : outer_end;
                 outer = false;
                 cur_s = sel_s;
@@ -4462,7 +4460,7 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             {
                 gsp -= 1u;
                 p = gstack[gsp].next;
-                wf_declare_operand(eng, limit, p - 1u);
+                wf_generic_check_cold(eng, limit, p - 1u);
                 limit = gstack[gsp].limit;
             }
             else
