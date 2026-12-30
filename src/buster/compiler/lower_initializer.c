@@ -68,13 +68,21 @@ static void wf_init_zero_cold(WfEngine* eng, uint8_t use, int32_t off, uint32_t 
     {
         wf_emit_zero_member_cold(eng, off, size);
     }
+    else if (use == WF_INIT_IR)
+    {
+        wf_b1_init_zero_cold(eng, off, size);
+    }
 }
 
 // Takes back what an earlier value left in the subobject TY at OFF, of a bit-field only its own bits.
 BUSTER_WF_COLD
 static void wf_init_take_back_cold(WfEngine* eng, uint8_t use, int32_t off, uint32_t ty)
 {
-    if (!wf_ty_is_bitfield(ty))
+    if (use == WF_INIT_IR)
+    {
+        wf_b1_init_take_back_cold(eng, off, ty);
+    }
+    else if (!wf_ty_is_bitfield(ty))
     {
         wf_init_zero_cold(eng, use, off, wf_type_byte_size(eng, ty));
     }
@@ -109,6 +117,11 @@ static void wf_init_close_cold(WfEngine* eng, WfInitWalk* w)
         else if (w->use == WF_INIT_AUTO && !fr->each)
         {
             wf_emit_init_rep_cold(eng, fr->base_off, size, &rep);
+            wf_init_note_rep_cold(eng, fr->base_off, size, &rep);
+        }
+        else if (w->use == WF_INIT_IR && !fr->each)
+        {
+            wf_b1_init_copy_cold(eng, fr->base_off, size, &rep);
             wf_init_note_rep_cold(eng, fr->base_off, size, &rep);
         }
     }
@@ -160,7 +173,7 @@ static void wf_init_union_member_cold(WfEngine* eng, const WfInitWalk* w, const 
         uint32_t off = 0u;
         uint32_t size = 0u;
         at.base_off = fr->base_off - (int32_t)wf_init_rep_back(rep, k - 1u);
-        if (fr->seen_hi != 0u && wf_init_union_switch_cold(eng, &at, fi, 1u, &off, &size))
+        if (fr->seen_hi != 0u && wf_init_union_switch_cold(eng, &at, fi, &off, &size))
         {
             taken += 1u;
             wf_init_zero_cold(eng, w->use, at.base_off + (int32_t)off, size);

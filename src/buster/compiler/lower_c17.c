@@ -9095,6 +9095,19 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     }
 }
 
+// What the call of WHICH, __builtin_constant_p or __builtin_types_compatible_p, between LPAREN and RPAREN answers.
+BUSTER_WF_PRESERVE_COLD_OZ
+static int32_t wf_builtin_answer_cold(WfEngine* eng, WfNamedBuiltin which, uint32_t lparen, uint32_t rparen)
+{
+    const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
+    wf_declare_operand(eng, lparen + 1u, rparen);
+    if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
+    {
+        wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
+    }
+    return wf_const_is_integer(&c) ? (int32_t)c.integer : 0;
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_COLD_OZ
@@ -9269,16 +9282,8 @@ static bool wf_eval_named_builtin_cold(
         case WF_BUILTIN_ASSUME: wf_declare_operand(eng, lparen + 1u, rparen); break; // its argument isn't evaluated
         case WF_BUILTIN_CONSTANT_P:
         case WF_BUILTIN_TYPES_COMPATIBLE_P:
-        {
-            const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
-            wf_declare_operand(eng, lparen + 1u, rparen);
-            if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
-            {
-                wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
-            }
-            *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_const_is_integer(&c) ? (int32_t)c.integer : 0);
-        }
-        break;
+            *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_builtin_answer_cold(eng, which, lparen, rparen));
+            break;
         case WF_BUILTIN_CHOOSE_EXPR:
         {
             uint32_t s = 0u;
