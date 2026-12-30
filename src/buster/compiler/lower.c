@@ -2257,9 +2257,11 @@ static bool wf_bytes_all_zero(const uint8_t* bytes, uint32_t len)
 BUSTER_WF_COLD
 static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
 {
+    const uint32_t max_steps = eng->struct_count + eng->arr_count + 1u;
     uint32_t depth = 0u;
     bool ok = true;
-    while (ok && depth < 16u)
+    bool reached = false;
+    while (ok && !reached && depth < max_steps)
     {
         if ((ty & BUSTER_WF_TY_ARRAY) != 0u)
         {
@@ -2309,10 +2311,10 @@ static uint32_t wf_zero_init_max_depth_cold(WfEngine* eng, uint32_t ty)
         else
         {
             depth += 1u;
-            break;
+            reached = true;
         }
     }
-    return ok ? depth : 0u;
+    return ok && reached ? depth : 0u;
 }
 
 // Whether token(s) at `q` form a provably all-zero positive constant (never negative floating zero).
@@ -21908,18 +21910,16 @@ static void wf_check_inner_sizeof_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
 }
 
-// Whether the operand that starts at token S can be a variable length array's type (#5560), which wf_infer_expr_type_cold does not infer, and token
-// Q is one that such a type has behind the one before it: a word or name of a type, a `*`, or what a tag's keyword needs.
+// Whether token Q is one that a type has behind the one before it: a word or name of a type, a `*`, or what a tag's keyword needs.
 BUSTER_WF_PRESERVE_COLD_OZ
-static bool wf_untyped_type_goes_on_cold(const WfEngine* eng, uint32_t s, uint32_t q)
+static bool wf_untyped_type_goes_on_cold(const WfEngine* eng, uint32_t q)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     const uint8_t before = kinds[q - 1u];
     const bool is_tag = before == WF_TOK_KW_STRUCT || before == WF_TOK_KW_UNION || before == WF_TOK_KW_ENUM;
-    return wf_can_start_type(eng, kinds[s], datas[s]) &&
-           (wf_can_start_type(eng, kinds[q], datas[q]) || (is_tag && (kinds[q] == WF_TOK_IDENT || kinds[q] == WF_TOK_LBRACE)) ||
-            (kinds[q] == WF_TOK_STAR && wf_can_start_type(eng, before, datas[q - 1u])));
+    return wf_can_start_type(eng, kinds[q], datas[q]) || (is_tag && (kinds[q] == WF_TOK_IDENT || kinds[q] == WF_TOK_LBRACE)) ||
+           (kinds[q] == WF_TOK_STAR && wf_can_start_type(eng, before, datas[q - 1u]));
 }
 
 BUSTER_WF_COLD_OZ
@@ -21953,6 +21953,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
         fs += 1u;
         fe -= 1u;
     }
+    // A type gets to the reading below when it can't be parsed, as `int[p->n]` (#5560), and as what a _Generic in an operand selects by,
+    // `sizeof(a + _Generic(T *, …))`. Nothing below knows which of the two it is in, so from there on the words of a type may stand anywhere.
+    bool has_type = s < e && wf_can_start_type(eng, kinds[s], datas[s]);
     bool fast_done = false;
     WfExprInfo x = wf_expr_value(int_type);
     if (fs < fe)
@@ -22319,6 +22322,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
                 cur_s = ctrl_s;
                 cur_e = ctrl_e;
+                has_type = has_type || wf_can_start_type(eng, kinds[ctrl_s], datas[ctrl_s]);
                 continue;
             }
             else if (prim_call && wf_builtin_takes_object(prim))
@@ -22503,9 +22507,9 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 else
                 {
                     uint32_t cid = id;
-                    if (BUSTER_UNLIKELY((cur_s != s || fsp != 0u) && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF))
+                    if (BUSTER_UNLIKELY(wf_bind_sym_kind(eng->binds[id]) == WF_SYM_TYPEDEF && !has_type))
                     {
-                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value, but see below for the first token
+                        wf_fail_no_operand_cold(eng, cur_s); // a type's name is no value
                     }
                     if (BUSTER_UNLIKELY(eng->has_overloads && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_FUNC &&
                                         (wf_bind_fn_is_overload(eng->binds[id]) || wf_ov_is_unavailable_cold(eng, id))))
@@ -22579,12 +22583,11 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
             }
             else
             {
-                // A type name comes here only when it can't be parsed, as `sizeof(int[p->n])` (#5560), and then it is the first token.
                 if (BUSTER_UNLIKELY(!wf_can_start_type(eng, kinds[cur_s], datas[cur_s])))
                 {
                     wf_fail_untyped_cold(eng, "the type of an expression that is not evaluated is not known");
                 }
-                else if (cur_s != s || fsp != 0u)
+                else if (!has_type)
                 {
                     wf_fail_no_operand_cold(eng, cur_s);
                 }
@@ -22774,7 +22777,7 @@ static WfExprInfo wf_infer_expr_type_cold(WfEngine* eng, uint32_t s, uint32_t e,
                 }
             }
             // The operand is read to its end. A subscript goes on from its `]`.
-            wf_expect(eng, in_brackets || q >= pe || wf_untyped_type_goes_on_cold(eng, s, q), q);
+            wf_expect(eng, in_brackets || q >= pe || (has_type && wf_untyped_type_goes_on_cold(eng, q)), q);
 
             if (in_brackets)
             {

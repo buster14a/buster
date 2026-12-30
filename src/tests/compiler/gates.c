@@ -6063,6 +6063,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "union_cast",
                                 "unity",
                                 "va_opt",
+                                "va_comma_raw",
                                 "value_type",
                                 "unity_grow",
                                 "unwind",
