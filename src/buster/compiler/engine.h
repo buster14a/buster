@@ -4252,7 +4252,7 @@ struct WfEngine
     uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
 
     // The time that __DATE__ and __TIME__ have in this unit, once one of them was expanded.
-    time_t pp_unit_time;
+    WfLocalTime pp_unit_time;
     bool pp_has_unit_time;
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
