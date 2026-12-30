@@ -1463,6 +1463,11 @@ static bool wf_test_atomic_members(void)
             fits = fits && wf_test_medium_emit(dst, cap, &pos, " }; struct S%u* _Atomic p%u; int first%u(void) { return p%u->m0 + (*p%u).m15; }\n", i, i, i, i, i);
         }
         fits = fits && wf_test_medium_emit(dst, cap, &pos, "int again(void) { return p0->m3 + (++p0)->m15 + p%u->m9; }\n", STRUCTS - 1u);
+        // The members were put into the cache when each body was read. It has fewer entries than there are members, so some of these come from the table.
+        for (uint32_t i = 0u; fits && i < STRUCTS; i += 1u)
+        {
+            fits = wf_test_medium_emit(dst, cap, &pos, "int later%u(void) { return p%u->m0 + p%u->m5 + p%u->m11; }\n", i, i, i, i);
+        }
         memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
         eng.src = eng.src_arena;
         eng.src_len = pos;
