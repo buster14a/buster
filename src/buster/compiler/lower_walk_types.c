@@ -83,22 +83,17 @@ static inline bool wf_type_is_overloaded(const WfEngine* eng, uint32_t id)
     return BUSTER_UNLIKELY(eng->has_overloads) && wf_bind_sym_kind(b) == WF_SYM_FUNC && (wf_bind_fn_is_overload(b) || wf_ov_is_unavailable_cold(eng, id));
 }
 
-// The function that the overloaded name at token P means, where no `(` is behind it: `(f)(x)` and `(&f)(x)` are calls all the same.
+// The function that the name ID at token P means, where no `(` is behind it. An overloaded one is ID still, for its target to pick, or for the
+// call in `(f)(x)` and `(&f)(x)`, which reads the arguments (wf_type_call_of_cold).
 BUSTER_WF_COLD
 static uint32_t wf_type_overloaded_name_cold(WfEngine* eng, uint32_t p)
 {
     const uint32_t id = eng->tile->data[p];
-    const uint32_t lparen = wf_ov_paren_call_lparen_cold(eng, p, eng->tile->count);
-    uint32_t found = 0u;
-    if (lparen != 0u)
-    {
-        found = wf_ov_resolve_direct_call_cold(eng, id, lparen, eng->tile->count);
-    }
-    else if (!wf_bind_fn_is_overload(eng->binds[id]))
+    if (!wf_bind_fn_is_overload(eng->binds[id]))
     {
         (void)wf_ov_resolve_addr_cold(eng, id, (WfType){ 0u, 0u }); // fails
     }
-    return found != 0u ? found : id;
+    return id;
 }
 
 // The name at token P.
@@ -188,6 +183,10 @@ static WfExprInfo wf_type_arguments_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
                 (void)(wf_convert_may_fail(to, from.type.word) &&
                        wf_convert_arg_type_invalid_cold(eng, to, from.type.word, (from.flags & BUSTER_WF_EXPR_NULL_POINTER) != 0u));
             }
+        }
+        else
+        {
+            wf_check_open_arg(eng, wf_type_settled(eng, arg).type.word);
         }
         p = tw->next;
         more = kinds[p] == WF_TOK_COMMA && !eng->failed;

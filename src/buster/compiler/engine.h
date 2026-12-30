@@ -4782,7 +4782,8 @@ struct WfEngine
     void* type_log_pages; // its mapping, or NULL
     uint32_t type_answer_count;
     uint32_t type_reason_bytes;
-    uint32_t type_questions; // begun so far. These and the next three are for wf_test_type_work, too
+    uint32_t type_questions; // begun so far. These and the next four are for wf_test_type_work, too
+    uint32_t type_walks;     // of wf_type_walk_expr: the operands of these, a call's arguments and subscripts
     uint32_t type_lookups;   // for answers
     uint32_t type_probes;    // answers that these looked at
     uint32_t type_kept;      // answers

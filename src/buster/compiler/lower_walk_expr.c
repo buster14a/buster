@@ -103,6 +103,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
         sink->vstk_vsp[ed] = 0u;
         sink->expr_depth = ed + 1u;
 #elif BUSTER_WF_WALK_TYPES
+    eng->type_walks += 1u;
     const uint32_t* const restrict datas = eng->tile->data;
     const uint32_t sb = tw->top;
     const uint32_t cast_base = tw->cast_top;

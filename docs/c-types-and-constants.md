@@ -575,10 +575,13 @@ once for each emitter:
   used. Past that the unit is refused by name. A log that dropped its 8,192 answers there had 810,611 questions for 12 levels of
   `__is_constexpr` with 1,000 operands beside each; now they are 48,082. Positions are hashed by a multiplication, so that operands at
   equal distances don't share a bucket.
-- **`wf_test_type_work` counts the questions** in both engines: 13 forms, 8, 16 and 32 levels deep, with up to 70 operands beside each level,
+- **`wf_test_type_work` counts the questions and the walks** in both engines: 13 forms, 8, 16 and 32 levels deep, with up to 70 operands beside each level,
   around a constant and around an error. Each level costs the same. Only where the size is variable do they grow with the square: evaluated
   code reads such an operand once for its type and once for its value. It also passes the first room of the log, with more than 8,192 answers
   and with more messages than it has, puts operands exactly 512 tokens apart, and has at most 3 probes for each lookup.
+- **Calls inside one another ask no question,** so only the walks show what they cost: one for each argument, in every spelling of an overloaded
+  function's name. In `(f)(x)` and `(&f)(x)` the name stays undecided until the call has read its arguments. When it was decided where it
+  stands, the call read them a second time, and 48 levels took 1,225 walks instead of 49.
 - **The tokens aren't changed.** A range ends at a limit that the walk checks. The end was a `;` written over the next token at first, and
   then `const int k = (__typeof__(sizeof(struct S { int x; })))3;` had no value: reading a struct evaluates the objects that wait, `k` too,
   from the same tokens.

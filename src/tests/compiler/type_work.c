@@ -60,7 +60,13 @@ static size_t wf_type_work_text(char* text, const WfTypeWorkForm* form, const ch
     return ok ? at : 0u;
 }
 
-// Each level has to cost as many questions as every other one, around the operand CORE, which FAILS or not. Where the size of what `sizeof` asks for
+// Whether the numbers for 8, 16 and 32 levels say that each level costs the same, or, with TWICE, as much as those around it at most.
+static bool wf_type_work_even(const uint32_t* counts, bool twice)
+{
+    return twice ? counts[1] <= 6u * counts[0] && counts[2] <= 6u * counts[1] : counts[2] - counts[1] == 2u * (counts[1] - counts[0]);
+}
+
+// Each level has to cost as many questions and walks as every other one, around the operand CORE, which FAILS or not. Where the size of what `sizeof` asks for
 // varies, evaluated code reads each operand once more for its value, with all that lies inside: twice the levels cost about four times as many then,
 // where doubling at each level would make it 256 times.
 static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const char* core, bool fails)
@@ -87,6 +93,7 @@ static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const cha
         for (uint32_t k = 0u; k < sizeof(besides) / sizeof(besides[0]); k += 1u)
         {
             uint32_t counts[3] = { 0u, 0u, 0u };
+            uint32_t walks[3] = { 0u, 0u, 0u };
             bool right = true;
             for (uint32_t n = 0u; n < 3u && right; n += 1u)
             {
@@ -94,16 +101,67 @@ static bool wf_type_work_levels(char* text, WfTypeWorkCompile compile, const cha
                 const WfEngine* eng = NULL;
                 right = length != 0u && compile(text, length, &eng) != fails;
                 counts[n] = eng != NULL ? eng->type_questions : 0u;
+                walks[n] = eng != NULL ? eng->type_walks : 0u;
             }
             // An undeclared name in an extent makes it one that varies.
             const bool twice = forms[i].varies || (fails && strncmp(forms[i].name, "extents", 7u) == 0);
-            const bool even = twice ? counts[1] <= 6u * counts[0] && counts[2] <= 6u * counts[1] : counts[2] - counts[1] == 2u * (counts[1] - counts[0]);
+            const bool even = wf_type_work_even(counts, twice) && wf_type_work_even(walks, twice);
             if (!right || !even || counts[1] <= counts[0])
             {
-                fprintf(stderr, "FAIL: %s around %s with %u operands beside each: %s, %u, %u and %u questions for 8, 16 and 32 levels\n", forms[i].name, core,
-                        besides[k], right ? "as it should be" : "compiled or refused", counts[0], counts[1], counts[2]);
+                fprintf(stderr, "FAIL: %s around %s with %u operands beside each: %s, %u, %u and %u questions and %u, %u and %u walks for 8, 16 and 32 levels\n",
+                        forms[i].name, core, besides[k], right ? "as it should be" : "compiled or refused", counts[0], counts[1], counts[2], walks[0], walks[1], walks[2]);
                 ok = false;
             }
+        }
+    }
+    return ok;
+}
+
+// Calls inside one another, with no question of their own between them: each argument list is walked once, also where an overloaded name in
+// parentheses has to wait for its arguments. The function is read where it stands, or as one that waited until somebody called it.
+static bool wf_type_work_calls(char* text, WfTypeWorkCompile compile)
+{
+    static const struct
+    {
+        const char* open;
+        const char* close;
+        uint32_t walks; // for a level
+    } forms[] = {
+        { "one(", ")", 1u },       { "(one)(", ")", 1u },    { "(&one)(", ")", 1u },     { "ov(", ")", 1u },           { "(ov)(", ")", 1u },
+        { "(&ov)(", ")", 1u },     { "((ov))(", ")", 1u },   { "(ov)(0, ", ")", 2u },    { "one((ov)(", "))", 2u },    { "ov((&ov)(", "))", 2u },
+        { "any(1, (ov)(", "))", 3u }, { "(ov)(one(", "))", 2u },
+    };
+    bool ok = true;
+    for (uint32_t i = 0u; i < 2u * (sizeof(forms) / sizeof(forms[0])); i += 1u)
+    {
+        const uint32_t form = i / 2u;
+        const bool waits = (i & 1u) != 0u;
+        uint32_t walks[3] = { 0u, 0u, 0u };
+        bool right = true;
+        for (uint32_t n = 0u; n < 3u && right; n += 1u)
+        {
+            const WfEngine* eng = NULL;
+            size_t at = 0u;
+            right = wf_type_work_put(text, &at, "int ov(int) __attribute__((overloadable));\ndouble ov(double) __attribute__((overloadable));\n"
+                                                "int ov(int, int) __attribute__((overloadable));\nint one(int);\nint any(int, ...);\n") &&
+                    wf_type_work_put(text, &at, waits ? "static inline int f(int x) { return (int)sizeof(" : "int f(int x) { return (int)sizeof(");
+            for (uint32_t k = 0u; k < 8u << n; k += 1u)
+            {
+                right = right && wf_type_work_put(text, &at, forms[form].open);
+            }
+            right = right && wf_type_work_put(text, &at, "x");
+            for (uint32_t k = 0u; k < 8u << n; k += 1u)
+            {
+                right = right && wf_type_work_put(text, &at, forms[form].close);
+            }
+            right = right && wf_type_work_put(text, &at, "); }\nint g(void) { return f(1); }\n") && compile(text, at, &eng);
+            walks[n] = eng != NULL ? eng->type_walks : 0u;
+        }
+        if (!right || walks[1] - walks[0] != 8u * forms[form].walks || !wf_type_work_even(walks, false))
+        {
+            fprintf(stderr, "FAIL: 8, 16 and 32 calls %sx%s in one another%s: %s, %u, %u and %u walks\n", forms[form].open, forms[form].close,
+                    waits ? " in a function that waits" : "", right ? "compiled" : "refused", walks[0], walks[1], walks[2]);
+            ok = false;
         }
     }
     return ok;
@@ -227,11 +285,11 @@ static bool wf_test_type_work(WfTypeWorkCompile compile)
 {
     char* const text = (char*)malloc(BUSTER_WF_TYPE_WORK_TEXT);
     const bool ok = text != NULL && wf_type_work_levels(text, compile, "3", false) && wf_type_work_levels(text, compile, "nowhere", true) &&
-                    wf_type_work_wide(text, compile) && wf_type_work_reasons(text, compile) && wf_type_work_places(text, compile);
+                    wf_type_work_calls(text, compile) && wf_type_work_wide(text, compile) && wf_type_work_reasons(text, compile) && wf_type_work_places(text, compile);
     free(text);
     if (ok)
     {
-        printf("wf_test_type_work: PASS (each level of nested operands costs the same, also past the first room of the log, and bodies that wait have "
+        printf("wf_test_type_work: PASS (each level of nested operands and calls costs the same, also past the first room of the log, and bodies that wait have "
                "answers of their own)\n");
     }
     return ok;
