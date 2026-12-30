@@ -361,6 +361,25 @@ va_arg_without_comma|unexpected 'T' after 'ap'||typedef long T; long f(int n, ..
 vector_function_name_index|subscripted value is not an array, pointer or vector||typedef float V __attribute__((vector_size(32))); V r(int); float f(void) { return r[0]; }
 incomplete_assigned_from_int|an incomplete struct or union has no value||struct S; int f(struct S* s) { return *s = 0; }
 late_prototype_without_type|a function takes or returns an incomplete type||int* p(struct Nowhere s); int f(void) { p(); return 0; }
+specifier_of_declarator_1|inline or _Noreturn on something that isn't a function||static inline int (x);
+specifier_of_declarator_2|inline or _Noreturn on something that isn't a function||inline int (*(f))(int);
+specifier_of_declarator_3|inline or _Noreturn on something that isn't a function||static inline int *(f)[2];
+specifier_of_declarator_4|inline or _Noreturn on something that isn't a function||inline int x, f(void);
+specifier_of_declarator_5|inline or _Noreturn on something that isn't a function||_Noreturn void f(int), *p;
+specifier_of_declarator_6|inline or _Noreturn on something that isn't a function||static _Noreturn int *(f)(int), (*g)(int);
+specifier_of_declarator_7|_Thread_local on a function||_Thread_local int (f)(int);
+specifier_of_declarator_8|_Thread_local on a function||extern _Thread_local int *(f)(int);
+specifier_of_declarator_9|_Thread_local on a function||extern _Thread_local int x, f(int);
+specifier_of_declarator_10|a function that a block declares has a storage class other than extern||void f(void) { register int *(g)(int); }
+specifier_of_declarator_11|a storage class or function specifier where C allows none||register int f(int) __asm__("r12");
+specifier_of_declarator_right_1|ok||static inline int *(f)(int x) { return 0; } int *g(void) { return f(1); }
+specifier_of_declarator_right_2|ok||inline int *(f)(int x); int *(f)(int x) { return 0; }
+specifier_of_declarator_right_3|ok||_Noreturn void *((f))(int x);
+specifier_of_declarator_right_4|ok||static inline int *(f)(int x);
+specifier_of_declarator_right_5|ok||static inline int (*(f)(int x))(void) { return 0; } int g(void) { return f(1) == 0; }
+specifier_of_declarator_right_6|ok||inline int f(a, b) int a, b; { return a + b; } int g(void) { return f(1, 2); }
+specifier_of_declarator_right_7|ok||typedef int F(void); static inline F *(f)(void); static F *(f)(void) { return 0; } int g(void) { return f() != 0; }
+specifier_of_declarator_right_8|ok||static _Thread_local int (x), *(p), (*f)(void) = 0, y = 3; int g(void) { return x + y; }
 declaration_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int h(x); return x; }
 declaration_in_parentheses_names_parameters|a parameter list without types is only allowed in a function definition||int f(int x) { int (h(x)); return x; }
 struct_without_name_or_members|unexpected '*' after 'struct'||int f(int x) { struct *y = 0; return x; }
