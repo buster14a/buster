@@ -14,6 +14,7 @@ long vt_typedef(int n, int m);
 int vt_effects(int n);
 unsigned vt_three(int x, int y, int z, int64_t a[x][y][z], int (*p)[y][z]);
 int vt_cast(void* v, int n);
+int vt_cast_sizes(int a, int b, char* p);
 int vt_pairs(int n);
 double vt_elements(int n);
 int vt_volatile(int n);
@@ -87,6 +88,7 @@ int main(void)
     printf("effects %d\n", vt_effects(4));
     printf("three %u\n", vt_three(2, 3, 4, a, b));
     printf("cast %d\n", vt_cast(z, 4));
+    expect("a cast's sizes", vt_cast_sizes(1, 0, (char[]){ 7, 2, 3, 9 }), 5 - 2 - 300);
     printf("elements %d %f %d %d\n", vt_pairs(5), vt_elements(6), vt_volatile(4), vt_aligned(7));
     printf("sizes %d\n", vt_sizes(&three, (int[]){ 2, 5 }, 5, 200, 3, 7, 1));
     printf("typeof %d %d\n", vt_typeof(5), vt_names(3));

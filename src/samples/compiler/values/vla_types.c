@@ -139,6 +139,12 @@ int vt_cast(void* v, int n)
     return r + sizeof *(char(*)[n])v;
 }
 
+// The type's size has operators of its own, while one before the cast waits for the cast's value.
+int vt_cast_sizes(int a, int b, char* p)
+{
+    return 5 - (*(char(*)[a && b ? 3 : 4])p)[1] + 100 * -(*(char(*)[(a || b) + 2])p)[2];
+}
+
 int vt_pairs(int n)
 {
     VtPair s[n];

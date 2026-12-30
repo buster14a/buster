@@ -1454,8 +1454,8 @@ static void check_random_item(CheckRandom* r, CheckText* t, uint32_t family, uin
 
 // Writes a family of macros that hand each other pasted names and calls, some uses, and definitions between them. What a plan
 // of the engine writes out has to be what clang gets by replacing step by step (#6207). Every macro here takes any number of
-// arguments, so that a comma in a replacement is no error. No parenthesis lacks its partner (#6634) and no macro reaches itself
-// (#6635): there the engine is known to differ.
+// arguments, so that a comma in a replacement is no error. No parenthesis lacks its partner (#6634): there the engine is known
+// to differ. And no macro reaches itself.
 static void check_random_family(CheckRandom* r, CheckText* t, uint32_t family)
 {
     static const char* const targets[] = { ",", "( 1 , 2 )", "", "7", "1 , 2", "P%u", "Q%u", "A%u", "x1 y1", "P%u ( 8 , 9 )" };

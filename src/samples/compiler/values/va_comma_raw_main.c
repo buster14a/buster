@@ -11,6 +11,7 @@ extern int va_if_ok;
 int va_fast_logs(void);
 int va_rec_values(void);
 int va_counter_and_hazards(void);
+int va_kept_comma(void);
 int va_reinclude_logs(void);
 
 static int hash_vargs(int tag, va_list ap)
@@ -70,6 +71,7 @@ int main(void)
     printf("fast %d\n", va_fast_logs());
     printf("rec %d\n", va_rec_values());
     printf("ctr %d\n", va_counter_and_hazards());
+    printf("kept %d\n", va_kept_comma());
     printf("reinc %d\n", va_reinclude_logs());
     return 0;
 }
