@@ -1254,6 +1254,7 @@ src/buster/compiler/lower.c	def:wf_stmt_expr_declare_cold	decl=head
 src/buster/compiler/lower.c	def:wf_stmt_local_decl_impl_warm	decl=head
 src/buster/compiler/lower.c	def:wf_stmt_local_struct_alloc_cold	low=head
 src/buster/compiler/lower.c	def:wf_stmt_local_struct_init_cold	walk=head
+src/buster/compiler/lower.c	def:wf_str_operand_type_cold	low=head
 src/buster/compiler/lower.c	def:wf_stream_init_continue_cold	low=head
 src/buster/compiler/lower.c	def:wf_struct_frame	decl=head
 src/buster/compiler/lower.c	def:wf_structure_core	mem=head
