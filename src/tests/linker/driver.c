@@ -8,8 +8,50 @@
 // Archive winners, scoped input options, GC, string pooling and dynamic dependencies are checked in the resulting
 // programs.
 
-// foreign_driver_test_link_traced's, which stops a link at its exit.
+#include <tests/linker/driver.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <buster/linker/options.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <buster/linker/driver.h>
+#include <buster/linker/driver_internal.h>
+#include <tests/cores.h>
+#include <tests/linker/driver_symbols.h>
+#include <tests/linker/driver_versions.h>
+#include <tests/linker/driver_words.h>
+#include <tests/linker/dynamic.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/link_program.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
 #include <sys/ptrace.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 // Whether this executable is linked statically (BUSTER_HOST_STATIC, cmake/BusterSettings.cmake): then nothing is
 // preloaded into it, and the tests that count its threads read the lanes' own count alone (lane_threads_report).
@@ -19,110 +61,8 @@
 #define BUSTER_HOST_STATIC_EXECUTABLE 0
 #endif
 
-#define BUSTER_FOREIGN_DRIVER_TEST_ARGUMENTS 64
-
 #define BUSTER_FOREIGN_DRIVER_TEST_LONG_NAME "driver_long_0123456789012345678901234567890123456789012345678901234567"
 _Static_assert(sizeof(BUSTER_FOREIGN_DRIVER_TEST_LONG_NAME) == 71, "a base of 70 bytes");
-
-typedef enum ForeignDriverTestFixture
-{
-    FOREIGN_DRIVER_TEST_START,
-    FOREIGN_DRIVER_TEST_ENTRY,
-    FOREIGN_DRIVER_TEST_DEAD,
-    FOREIGN_DRIVER_TEST_CALL,
-    FOREIGN_DRIVER_TEST_SCOPED_CALL,
-    FOREIGN_DRIVER_TEST_FIRST,
-    FOREIGN_DRIVER_TEST_SECOND,
-    FOREIGN_DRIVER_TEST_POISON,
-    FOREIGN_DRIVER_TEST_UNUSED,
-    FOREIGN_DRIVER_TEST_STRINGS,
-    FOREIGN_DRIVER_TEST_STRINGS_PC,
-    FOREIGN_DRIVER_TEST_MAIN,
-    FOREIGN_DRIVER_TEST_OPTION_NAMES,
-    FOREIGN_DRIVER_TEST_ABSOLUTE,
-    FOREIGN_DRIVER_TEST_IFUNC,
-    FOREIGN_DRIVER_TEST_IFUNC_INERT,
-    FOREIGN_DRIVER_TEST_IFUNC_INERT_DYNAMIC,
-    FOREIGN_DRIVER_TEST_IFUNC_APPLIED,
-    FOREIGN_DRIVER_TEST_IFUNC_PIE_APPLIED,
-    FOREIGN_DRIVER_TEST_IFUNC_MAIN,
-    FOREIGN_DRIVER_TEST_INERT_START,
-    FOREIGN_DRIVER_TEST_INERT_START_PIE,
-    FOREIGN_DRIVER_TEST_OWN_LIBC_START,
-    FOREIGN_DRIVER_TEST_OWN_RELOCATOR,
-    FOREIGN_DRIVER_TEST_LTO,
-    FOREIGN_DRIVER_TEST_LTO_LLVM,
-    FOREIGN_DRIVER_TEST_LTO_FUNCTION,
-    FOREIGN_DRIVER_TEST_LTO_CALL,
-    FOREIGN_DRIVER_TEST_LTO_FAT,
-    FOREIGN_DRIVER_TEST_LTO_FAT_FUNCTION,
-    FOREIGN_DRIVER_TEST_SCRIPT_SORT,
-    FOREIGN_DRIVER_TEST_COVFUN,
-    FOREIGN_DRIVER_TEST_SCRIPT_CONST,
-    FOREIGN_DRIVER_TEST_SCRIPT_EXT,
-    FOREIGN_DRIVER_TEST_SCRIPT_EXPORTS,
-    FOREIGN_DRIVER_TEST_TAB_BEGIN,
-    FOREIGN_DRIVER_TEST_TAB_MID,
-    FOREIGN_DRIVER_TEST_TAB_END,
-    FOREIGN_DRIVER_TEST_TAB_MAIN,
-    FOREIGN_DRIVER_TEST_DOT_TAB_BEGIN,
-    FOREIGN_DRIVER_TEST_DOT_TAB_MID,
-    FOREIGN_DRIVER_TEST_DOT_TAB_END,
-    FOREIGN_DRIVER_TEST_DATA_A,
-    FOREIGN_DRIVER_TEST_DATA_B,
-    FOREIGN_DRIVER_TEST_DATA_MAIN,
-    FOREIGN_DRIVER_TEST_PROPERTY_CET,
-    FOREIGN_DRIVER_TEST_BIGALIGN,
-    FOREIGN_DRIVER_TEST_SYMVER_DEF,
-    FOREIGN_DRIVER_TEST_SYMVER_LONG,
-    FOREIGN_DRIVER_TEST_AWX,
-    FOREIGN_DRIVER_TEST_AT_LMA,
-    FOREIGN_DRIVER_TEST_NOTE,
-    FOREIGN_DRIVER_TEST_PREINIT,
-    FOREIGN_DRIVER_TEST_DEFSYM_MAIN,
-    FOREIGN_DRIVER_TEST_DEFSYM_LIB,
-    FOREIGN_DRIVER_TEST_TLSDEF,
-    FOREIGN_DRIVER_TEST_TLSREF_PLAIN,
-    FOREIGN_DRIVER_TEST_PLAINDEF,
-    FOREIGN_DRIVER_TEST_TLSREF,
-    FOREIGN_DRIVER_TEST_COMDAT_ONE,
-    FOREIGN_DRIVER_TEST_COMDAT_TWO,
-    FOREIGN_DRIVER_TEST_TEXTREL,
-    FOREIGN_DRIVER_TEST_IFUNC_LIB,
-    FOREIGN_DRIVER_TEST_IFUNC_LIB_MAIN,
-    FOREIGN_DRIVER_TEST_WARNING,
-    FOREIGN_DRIVER_TEST_WARNING_CALLER,
-    FOREIGN_DRIVER_TEST_EXECSTACK,
-    FOREIGN_DRIVER_TEST_EXECSTACK_PLAIN,
-    FOREIGN_DRIVER_TEST_WRAP_MAIN,
-    FOREIGN_DRIVER_TEST_WRAP_LIB,
-    FOREIGN_DRIVER_TEST_GROUP_PLAIN_A,
-    FOREIGN_DRIVER_TEST_GROUP_PLAIN_B,
-    FOREIGN_DRIVER_TEST_GROUP_CHECK,
-    FOREIGN_DRIVER_TEST_GROUP_GC,
-    FOREIGN_DRIVER_TEST_CTORS,
-    FOREIGN_DRIVER_TEST_INIT_PRIORITIES,
-    FOREIGN_DRIVER_TEST_SMALLRELOC,
-    FOREIGN_DRIVER_TEST_SMALLRELOC_END,
-    FOREIGN_DRIVER_TEST_SMALLRELOC_OVERFLOW,
-    FOREIGN_DRIVER_TEST_SMALLRELOC_MOVABLE,
-    FOREIGN_DRIVER_TEST_ABI_TAG,
-    FOREIGN_DRIVER_TEST_NOTEPKG,
-    FOREIGN_DRIVER_TEST_NOTES_START,
-    FOREIGN_DRIVER_TEST_NOTES_WORDS,
-    FOREIGN_DRIVER_TEST_NOTES_ALIGNED,
-    FOREIGN_DRIVER_TEST_NOTES_PROPERTY,
-    FOREIGN_DRIVER_TEST_EMPTY_ORPHAN,
-    FOREIGN_DRIVER_TEST_SCRIPT_UNWIND,
-    FOREIGN_DRIVER_TEST_FIXTURES,
-} ForeignDriverTestFixture;
-
-typedef struct ForeignDriverTestSource ForeignDriverTestSource;
-struct ForeignDriverTestSource
-{
-    const char* name;
-    const char* text;
-};
 
 static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_TEST_FIXTURES] = {
     [FOREIGN_DRIVER_TEST_START] = {
@@ -890,27 +830,6 @@ static const ForeignDriverTestSource foreign_driver_test_sources[FOREIGN_DRIVER_
     },
 };
 
-typedef struct ForeignDriverTestFiles ForeignDriverTestFiles;
-struct ForeignDriverTestFiles
-{
-    ForeignTestPath objects[FOREIGN_DRIVER_TEST_FIXTURES];
-    char* first;
-    char* second;
-    char* poison;
-    char* entry;
-    char* alternate;
-    char* options;
-    char* choice;
-    ForeignTestPath needed;
-    ForeignTestPath unused;
-    ForeignTestPath choice_library;
-    // Two libraries by one soname, libfdriver_clash.so, each in a directory of its own (#4194): the first exports
-    // driver_unused, the second driver_pick.
-    ForeignTestPath clash[2];
-    // An object of _start and twice BUSTER_FOREIGN_DRIVER_LANE_BYTES of data, whose bytes pay for lanes by default (#594).
-    ForeignTestPath large;
-};
-
 static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena)
 {
     bool ready = true;
@@ -1027,7 +946,7 @@ static bool foreign_driver_test_compile(ForeignTestTally* tally, const char* dir
     return ready;
 }
 
-static bool foreign_driver_test_same(String8 left, String8 right)
+bool foreign_driver_test_same(String8 left, String8 right)
 {
     return left.pointer != 0 && right.pointer != 0 && left.length == right.length && memcmp(left.pointer, right.pointer, left.length) == 0;
 }
@@ -1073,7 +992,7 @@ static int foreign_driver_test_run_status(const char* directory, const char* exe
     return result;
 }
 
-static int foreign_driver_test_run(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena)
+int foreign_driver_test_run(const char* directory, const char* executable, const char* output, const char* errors, Arena* arena)
 {
     TestRun run;
     return foreign_driver_test_run_status(directory, executable, output, errors, arena, &run);
@@ -1267,7 +1186,7 @@ static bool foreign_driver_test_eh_frame_hdr(String8 bytes, const uint64_t* loca
     return result;
 }
 
-static String8 foreign_driver_test_invoke(ForeignTestTally* tally, const char* directory, const char* name, const char* output_option, char* const* inputs, uint32_t count, bool success, int exit_status, Arena* arena)
+String8 foreign_driver_test_invoke(ForeignTestTally* tally, const char* directory, const char* name, const char* output_option, char* const* inputs, uint32_t count, bool success, int exit_status, Arena* arena)
 {
     static const char sentinel[] = "existing driver output\000must survive failed link\377";
     ForeignTestPath executable;
@@ -1351,8 +1270,6 @@ static void foreign_driver_test_structure(ForeignTestTally* tally, String8 bytes
     }
     foreign_test_expect(tally, interpreters == (interpreter.length != 0 ? 1u : 0u), "driver emits expected interpreter count", name);
 }
-
-#include <tests/linker/driver_symbols.c>
 
 // A position-dependent dynamic executable's (-no-pie) image: every PT_LOAD at BUSTER_EXECUTABLE_BASE or above, at its
 // file offset's place from it, a PT_DYNAMIC, and no DF_1_PIE, DT_RELR or RELATIVE relocation, as GNU ld writes one.
@@ -3697,13 +3614,13 @@ static void foreign_driver_test_shared(ForeignTestTally* tally, const char* dire
     }
 }
 
-static bool foreign_driver_test_contains(String8 text, const char* needle)
+bool foreign_driver_test_contains(String8 text, const char* needle)
 {
     return text.pointer != 0 && strstr(text.pointer, needle) != 0;
 }
 
 // Runs a link that must be refused and returns its diagnostics.
-static String8 foreign_driver_test_diagnostic(ForeignTestTally* tally, const char* directory, const char* name, char* const* inputs, uint32_t count, Arena* arena)
+String8 foreign_driver_test_diagnostic(ForeignTestTally* tally, const char* directory, const char* name, char* const* inputs, uint32_t count, Arena* arena)
 {
     ForeignTestPath errors;
     snprintf(errors, sizeof(errors), "%s/fdriver_%s.err", directory, name);
@@ -5526,7 +5443,7 @@ static void foreign_driver_test_gnu_property(String8 bytes, bool* has_section, u
 }
 
 // The symbol table entry of `name` in the ELF file `bytes`, zero for none.
-static Elf64_Sym foreign_driver_test_symbol(String8 bytes, const char* name)
+Elf64_Sym foreign_driver_test_symbol(String8 bytes, const char* name)
 {
     ForeignDriverSymbolsTable symbols = foreign_driver_symbols_table(bytes);
     Elf64_Sym symbol = { 0 };
@@ -10176,7 +10093,7 @@ static bool foreign_driver_test_symbol_contains(String8 bytes, uint16_t type, co
 }
 
 // Compiles `text` into `object` with clang and the `flags`, writing the source to `source`.
-static bool foreign_driver_test_compile_c(ForeignTestTally* tally, const char* what, const char* source, const char* object, const char* text,
+bool foreign_driver_test_compile_c(ForeignTestTally* tally, const char* what, const char* source, const char* object, const char* text,
                                           const char* const* flags, uint32_t flag_count)
 {
     char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
@@ -10202,7 +10119,7 @@ static bool foreign_driver_test_compile_c(ForeignTestTally* tally, const char* w
 }
 
 // Links a shared library from `inputs` with the foreign driver's raw command.
-static bool foreign_driver_test_link_shared(ForeignTestTally* tally, const char* directory, const char* name, const char* library, char* const* inputs,
+bool foreign_driver_test_link_shared(ForeignTestTally* tally, const char* directory, const char* name, const char* library, char* const* inputs,
                                             uint32_t input_count)
 {
     char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
@@ -10229,7 +10146,7 @@ static bool foreign_driver_test_link_shared(ForeignTestTally* tally, const char*
 
 // Which of `names` a library exports, in their order and each with its version, as "one@@V1 two ", from .dynsym,
 // .gnu.version and .gnu.version_d.
-static void foreign_driver_test_exports(String8 bytes, const char* const* names, uint32_t count, bool sizes, char* text, uint64_t capacity)
+void foreign_driver_test_exports(String8 bytes, const char* const* names, uint32_t count, bool sizes, char* text, uint64_t capacity)
 {
     const DynamicTestImage image = dynamic_test_image(bytes);
     const Elf64_Shdr* table = dynamic_test_section(&image, ".dynsym");
@@ -10263,8 +10180,6 @@ static void foreign_driver_test_exports(String8 bytes, const char* const* names,
         }
     }
 }
-
-#include <tests/linker/driver_versions.c>
 
 // Definitions of `f` in one object or in two, by .symver at a version or plainly, on one lane and on three. Two strong ones
 // of one version, or for the bare name, are refused as GNU ld, lld and mold refuse them, but not the plain one beside its
@@ -14503,8 +14418,6 @@ static void foreign_driver_test_shared_script_relocs_and_exprs(ForeignTestTally*
     arena_pop_to(arena, saved);
 }
 
-#include <tests/linker/driver_words.c>
-
 static void foreign_driver_test_regressions(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, const ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
@@ -14559,7 +14472,7 @@ static void foreign_driver_test_regressions(ForeignTestTally* tally, const char*
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_driver_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
+bool foreign_driver_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
     ForeignTestTally tally = {

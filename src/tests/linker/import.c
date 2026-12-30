@@ -1,78 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// The import path's tests, for the test-import command:
-//
-//   build/compiler test-import [--seed N] [--cross-check]
-//
-// main.c includes this file after import.c, runtime.c, tests/process.c and link_program.c, whose programs' objects the
-// round trips read back. The checks, in this order:
-//   - Round trips: the objects of every set of test-link's programs (link_test_program_options), with each function
-//     and variable in a section of its own and without, and a unit of 33,000 functions in sections of their own (past
-//     SHN_LORESERVE sections: e_shnum and e_shstrndx in section 0, symbols through .symtab_shndx), which clang
-//     assembles and link_program_generate imports into one link: each imports, the link passes link_check, and the
-//     many functions' sections each become an atom.
-//   - Objects made by hand (import_test_object): one with a section of every class the importer gives, sections it
-//     drops (.sframe with its relocations, .note.GNU-stack and .comment; the allocated .note.gnu.property it keeps
-//     as rodata, #4993), every kind of symbol (FILE, section
-//     symbols, among them a dropped section's and a TLS section's, locals, an unnamed one, a dropped section's local,
-//     globals of every visibility, weak ones and undefined ones) and every relocation type the representation has, its
-//     .rela.text out of order, with R_X86_64_NONE and addends that need the side table: each section, symbol and fixup
-//     imported exactly, the atoms' bytes in place in the file. The same with e_shnum and e_shstrndx in section 0, with
-//     .eh_frame as SHT_PROGBITS and with tables' sh_entsize 0. One without a symbol table, as crtn.o is. Then each check
-//     a well-formed object never trips, one change at a time, with the error and the place it reports.
-//   - Archives made by hand: a 32-bit symbol index, a 64-bit one and none, long names, an odd member's padding and a
-//     member of no bytes; then malformed ones; then ones no archiver writes (import_test_archive_orders): special
-//     members past the first ones, members before the first table of names and index entries that are no member's,
-//     each with what it reads to or reports; then 20,000 archives drawn at random, special members anywhere among
-//     them, with up to two changes each (import_test_archive_mutations).
-//   - Shared libraries made by hand: version definitions, a name at a default version and at a hidden one, IFUNC,
-//     GNU_UNIQUE, COMMON, TLS and absolute symbols, weak and protected ones, hidden and local ones and one at
-//     VER_NDX_LOCAL, which aren't exported, references, and a name exported twice; the same without .gnu.version; then
-//     malformed ones.
-//   - Linker scripts: libc.so's and GCC's _asneeded ones, commas, comments and OUTPUT_FORMAT, then each error.
-//   - Page edges: every prefix of each input made by hand, and the whole input with each byte set to 0, 0xff and a
-//     random value, ending at a PROT_NONE page, through every reader: each succeeds, or fails reporting a place within
-//     its input, without reading past the end (a read there faults; the command then names the input and exits with
-//     status 1).
-//   - Discovery: GCC's search under a directory of the test's own, whose newer version's directory has no crtbeginS.o:
-//     the search picks the older version and probes the newer one's crtbeginS.o, so that installing it leaves the
-//     probes stale (runtime_probes_current) and a fresh search picks it.
-//   - The system's libraries: libc.so.6, its loader and libgcc_s.so.1, where runtime_discover finds them, each read by
-//     import_library; and with --cross-check, which needs readelf, their exports against `readelf -W --dyn-syms`
-//     (name, version, type, binding and size; IFUNC as a function, GNU_UNIQUE as global) and their references. (The
-//     tests of the whole runtime's import went with runtime_import in #5361.)
-// An object has one reader (#3453), checked by what each fixture says its records must be, by the first thing it must
-// refuse of each malformed one and where, by what it must leave in tables without room (import_test_object_rooms), and
-// by a frozen digest of seed 1's objects changed at random (import_test_object_mutations).
-// A shared library has one reader (#3453): each read's index must find what a linear scan finds
-// (import_test_library_reads), and seed 1's libraries changed at random must read to a frozen digest. An archive has
-// one too: what each read holds must account for its file (import_test_archive_reads), and seed 1's archives drawn
-// and changed at random must read to a frozen digest. The library mutations' and page edges' streams are mixed from
-// their seeds for every seed, seed 1 included, and import_test_streams checks that seeds 1 to 64 share no draw of
-// either (#4401).
-// The exit status is 1 if the arguments are invalid or a check fails.
-//
-// Layout, in this order: the tally, the paths' comparisons, the round trips, files made by hand, objects, archives,
-// shared libraries, linker scripts, page edges, discovery, the
-// cross-check, and run_import_tests.
-
+#include <tests/linker/import.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/link_internal.h>
+#include <buster/linker/import.h>
+#include <buster/linker/import_internal.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <tests/linker/link.h>
+#include <tests/linker/link_program.h>
 #include <tests/paths.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <string.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <assert.h>
-#include <elf.h>
-
-// OS-dependent includes
-#include <signal.h>
-#include <unistd.h>
+#include <string.h>
 #include <sys/mman.h>
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include <x86intrin.h>
+
 #define BUSTER_IMPORT_TEST_REPORTED 3
 #define BUSTER_IMPORT_TEST_ROUND_TRIP_FUNCTIONS 500
 // Functions each in a section of its own with its relocations' section: more sections than SHN_LORESERVE (0xff00).
@@ -364,10 +320,8 @@ static bool import_test_round_trips(uint64_t seed, Arena* arena)
     printf("  %llu objects read back, one of %u functions in sections of their own\n", (unsigned long long)objects, BUSTER_IMPORT_TEST_MANY_FUNCTIONS);
     return import_test_report(&tally);
 }
-#endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Files made by hand
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 #define BUSTER_IMPORT_TEST_MAX_SECTIONS 48
 #define BUSTER_IMPORT_TEST_MAX_SYMBOLS 48
 #define BUSTER_IMPORT_TEST_MAX_RELOCATIONS 24
@@ -412,7 +366,6 @@ static const char* const import_test_spare_names[IMPORT_TEST_SPARE_NAMES] = {
 };
 // What a symbol made by hand imports as when it imports as none: not a valid flags value, whose binding doesn't exist.
 #define BUSTER_IMPORT_TEST_NONE 0xff
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // The readers, which import_test_read runs by number.
 typedef enum ImportTestReader
 {
@@ -491,7 +444,6 @@ static ImportResult import_test_read(ImportTestReader reader, String8 bytes, Are
     arena_pop_to(arena, length);
     return result;
 }
-#endif
 typedef struct ImportTestStrings ImportTestStrings;
 struct ImportTestStrings
 {
@@ -566,7 +518,6 @@ struct ImportTestFile
     uint64_t index_header;
     uint64_t names_header;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 static String8 import_test_bytes(const ImportTestFile* file)
 {
     String8 result = {
@@ -575,7 +526,6 @@ static String8 import_test_bytes(const ImportTestFile* file)
     };
     return result;
 }
-#endif
 // An ELF file of `type` with sections 1 to count - 1 of `sections` and a .shstrtab after them: the ELF header, each
 // section's contents at its alignment (at least 8), the names (the spare ones last), then the section headers. Its
 // bytes are pushed from `arena`.
@@ -658,7 +608,6 @@ static bool import_test_elf(ImportTestFile* file, uint16_t type, const ImportTes
     }
     return file->bytes != 0;
 }
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A copy of `base`, from `arena`, with the `width` bytes at `offset` set to `value`, a little-endian number.
 static ImportTestFile import_test_changed(const ImportTestFile* base, uint64_t offset, uint32_t width, uint64_t value, Arena* arena)
 {
@@ -752,7 +701,6 @@ typedef enum ImportTestObjectSection
 // The priorities of IMPORT_TEST_INIT_PRIORITY and IMPORT_TEST_FINI_PRIORITY, by their names.
 #define BUSTER_IMPORT_TEST_INIT_PRIORITY 101
 #define BUSTER_IMPORT_TEST_FINI_PRIORITY 42
-#endif
 typedef struct ImportTestSymbols ImportTestSymbols;
 struct ImportTestSymbols
 {
@@ -788,7 +736,6 @@ static uint32_t import_test_add_symbol(ImportTestSymbols* symbols, const char* n
     symbols->count += 1;
     return result;
 }
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 typedef struct ImportTestRelocations ImportTestRelocations;
 struct ImportTestRelocations
 {
@@ -1213,8 +1160,6 @@ static ImportTestFile import_test_sorted(const ImportTestObject* test, const Imp
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A common symbol (SHN_COMMON, #1849): the hand-made object's global_object made one of alignment 8, which the exact
 // path imports as a BUSTER_LINK_SYMBOL_COMMON symbol of its own zero-filled atom, of its size and alignment, the vector
 // path leaving the object to it.
@@ -1252,8 +1197,6 @@ static void import_test_common(ImportTestTally* tally, const ImportTestFile* bas
                        "a common past the largest alignment is unsupported before it changes the link", symbol_index);
     arena_pop_to(arena, length);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // A round trip of common symbols (#1849): a function that reads a common of 24 bytes aligned to 16, which clang
 // assembles as SHN_COMMON (its value 16) with the function's relocation against it, imports as a common of its own
 // atom, the relocation's fixup against it.
@@ -4587,8 +4530,6 @@ static bool import_test_discovery(void)
     }
     return import_test_report(&tally);
 }
-#endif
-#endif
 // The name of the library's version `index`, or an empty slice.
 static String8 import_test_version_name(const ImportLibrary* library, uint16_t index)
 {
@@ -4600,7 +4541,6 @@ static String8 import_test_version_name(const ImportLibrary* library, uint16_t i
     return result;
 }
 
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_LINK
 // ---------------------------------------------------------------------------------------------------------------------
 // The cross-check
 
@@ -4894,7 +4834,7 @@ static bool import_test_edges(uint64_t seed, Arena* arena)
     return result;
 }
 
-static int run_import_tests(int argc, char** argv)
+int run_import_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
     bool cross_check = false;
@@ -4941,4 +4881,3 @@ static int run_import_tests(int argc, char** argv)
     }
     return result;
 }
-#endif

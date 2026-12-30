@@ -8,11 +8,26 @@
 // case is a way for the records of one object to end where the next one's don't start. Then C++ exceptions through frames
 // of which the partial link dropped some. Include after tests/linker/driver_dedup.c.
 
-// `hop` is a function that calls `next`: its CIE is 24 bytes and its FDE 24 and `nops` more, so that 4 of them end the
-// section 4 bytes past a multiple of 8. `grouped` is a function of a COMDAT group, with its records, and `member` a section
-// of one that has the same name in every group, as .debug_types has. `terminator` ends the section's records, and `label`
-// is an empty section with a symbol, as crtbeginT.o's is.
-static const char foreign_relink_frames_macros[] =
+#include <tests/linker/relink_frames.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/import.h>
+#include <buster/linker/write.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/driver_dedup.h>
+#include <tests/linker/dynamic.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/unwind_runtime.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+const char foreign_relink_frames_macros[] =
     ".section .note.GNU-stack,\"\",@progbits\n"
     ".macro frames name, first, last, length, align, type\n.section .eh_frame,\"a\",\\type\n.p2align \\align\n"
     ".Lcie_\\name:\n.long 20\n.long 0\n.byte 1\n.asciz \"zR\"\n.byte 1,0x78,16,1,0x1b,12,7,8,0x90,1,0,0\n"
@@ -287,20 +302,9 @@ static const ForeignRelinkFramesCase foreign_relink_frames_cases[] = {
     },
 };
 
-// What a reader finds in an object's .eh_frame sections, each read to its first terminator or its end.
-typedef struct ForeignRelinkFramesShape ForeignRelinkFramesShape;
-struct ForeignRelinkFramesShape
-{
-    uint32_t sections;
-    uint32_t fdes;
-    uint32_t terminators;
-    // Whether every record read is whole, and every FDE points back to a CIE and has a PC32 at its function's field.
-    bool valid;
-};
-
 // How many symbols relink_label_N a file of ELF type `type` has where one of the fixtures' CIEs starts, or UINT32_MAX if one
 // is elsewhere.
-static uint32_t foreign_relink_frames_labels(String8 file, uint16_t type)
+uint32_t foreign_relink_frames_labels(String8 file, uint16_t type)
 {
     static const char prefix[] = "relink_label_";
     const ExecutableTestImage image = executable_test_image_of(file, type);
@@ -329,7 +333,7 @@ static uint32_t foreign_relink_frames_labels(String8 file, uint16_t type)
 
 // Whether an object's symbols before its table's sh_info are local and the others aren't, as every reader of one asks. A
 // C++ object has hidden weak ones (DW.ref.__gxx_personality_v0), which are global in an object.
-static bool foreign_relink_frames_locals_first(String8 file)
+bool foreign_relink_frames_locals_first(String8 file)
 {
     const ExecutableTestImage image = executable_test_image_of(file, ET_REL);
     bool found = false;
@@ -348,7 +352,7 @@ static bool foreign_relink_frames_locals_first(String8 file)
     return found && ordered;
 }
 
-static ForeignRelinkFramesShape foreign_relink_frames_shape(String8 file)
+ForeignRelinkFramesShape foreign_relink_frames_shape(String8 file)
 {
     ForeignRelinkFramesShape shape = { 0 };
     const ExecutableTestImage image = executable_test_image_of(file, ET_REL);
@@ -632,7 +636,7 @@ static void foreign_relink_frames_test_many(ForeignTestTally* tally, const char*
     foreign_test_expect(tally, ok, "-r writes valid extended section headers for 66,000+ COMDAT sections", errors);
 }
 
-static bool foreign_relink_frames_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
+bool foreign_relink_frames_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     const uint64_t saved = arena->length;
     ForeignTestTally tally = { .check = "foreign unwind through partial links" };

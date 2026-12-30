@@ -1,27 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// test-inflate [--seed N] [--directory PATH] [--keep]: inflate.c against streams of the test's own making and of
-// gzip's.
-//   - Adler-32: the known values, and inflate_adler32_vector against RFC 1950's definition (inflate_test_adler32, the
-//     sums taken modulo at every byte): random inputs, and every length to 300 and around its chunks and blocks, of
-//     random bytes and of 0xff, ending at a PROT_NONE page;
-//   - streams by hand, bit by bit: the empty stream, a stored block, fixed blocks with a literal and with a match, and
-//     each error the decoder reports: the header's (another method, a window past 32 KB, a check that fails, a preset
-//     dictionary), a block of type 3, a stored block whose lengths disagree, a dynamic block whose code length code is
-//     oversubscribed, one without an end-of-block code, a length repeat with nothing to repeat, a distance before the
-//     output's start (a block's first symbol, and one of the fast loop's steps), a stream with a byte after its data,
-//     and a checksum that differs;
-//   - gzip's DEFLATE data (its `-c -n` output without its 10-byte header and its trailer) of generated inputs, wrapped
-//     as zlib streams: random bytes, text of DWARF's strings, runs of a byte, and a mix of the three, of 0 bytes to 1
-//     MB, at levels 1, 6 and 9: each must decompress into its input, and into an output a byte short or long fail;
-//   - each stream to 4 KB cut at every length, and with each byte changed three ways, ending at a PROT_NONE page and
-//     decompressed into an output ending at one: a read or a write past either faults; a cut must fail, and a change
-//     the decoder accepts must give the input back (it changed bits the data doesn't use).
-// The files go in a directory under --directory (TMPDIR or /tmp), removed unless --keep.
-
+#include <tests/linker/inflate.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/inflate.h>
+#include <buster/linker/inflate_internal.h>
 #include <tests/paths.h>
+#include <tests/process.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 typedef struct InflateTestTally InflateTestTally;
 struct InflateTestTally
 {
@@ -585,7 +580,7 @@ static void inflate_test_streams(InflateTestTally* tally, const char* directory,
            (unsigned long long)changed, (unsigned long long)accepted);
 }
 
-static int run_inflate_tests(int argc, char** argv)
+int run_inflate_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
     bool keep = false;

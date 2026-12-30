@@ -1,6 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
+#include <tests/linker/corpus_compare.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <tests/linker/corpus.h>
+#include <tests/linker/corpus_reach.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/resolve.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 //
 // The comparison of link-foreign's output with a reference linker's for test-foreign-corpus (tests/linker/corpus.c, which
 // includes this file and says what must agree). It takes outputs of any size, as both are mapped files:
@@ -66,13 +89,6 @@ struct ForeignCorpusRow
     uint8_t place;
 };
 
-typedef struct ForeignCorpusKey ForeignCorpusKey;
-struct ForeignCorpusKey
-{
-    uint64_t hash;
-    uint64_t row;
-};
-
 // One side's rows; once they are matched, their hashes in order and the rows left, in the order of their names.
 typedef struct ForeignCorpusRows ForeignCorpusRows;
 struct ForeignCorpusRows
@@ -87,7 +103,7 @@ struct ForeignCorpusRows
 };
 
 // A hash of its own, not the linker's: a pair of names that the linker's hash confuses must not cancel here.
-static uint64_t foreign_corpus_mix(uint64_t hash, uint64_t value)
+uint64_t foreign_corpus_mix(uint64_t hash, uint64_t value)
 {
     const unsigned __int128 product = (unsigned __int128)(hash ^ value ^ 0x9e3779b97f4a7c15ull) * 0xd6e8feb86659fd93ull;
     return (uint64_t)product ^ (uint64_t)(product >> 64);
@@ -105,7 +121,7 @@ static uint64_t foreign_corpus_hash(uint64_t hash, const char* text, uint64_t le
     return result;
 }
 
-static uint64_t foreign_corpus_name_hash(const char* name)
+uint64_t foreign_corpus_name_hash(const char* name)
 {
     return foreign_corpus_hash(1, name, strlen(name));
 }
@@ -143,7 +159,7 @@ static void foreign_corpus_add(ForeignCorpusRows* rows, ForeignCorpusRow row)
 }
 
 // Sorts keys by their hashes, 16 bits at a time.
-static void foreign_corpus_sort_keys(ForeignCorpusKey* keys, ForeignCorpusKey* scratch, uint64_t count, uint64_t* counts)
+void foreign_corpus_sort_keys(ForeignCorpusKey* keys, ForeignCorpusKey* scratch, uint64_t count, uint64_t* counts)
 {
     for (uint32_t pass = 0; pass < 4; pass += 1)
     {
@@ -267,16 +283,7 @@ static const char* foreign_corpus_string(const DynamicTestImage* image, const El
     return bytes != 0 && offset < strings->sh_size ? bytes + offset : "";
 }
 
-// A symbol table of an image with its strings.
-typedef struct ForeignCorpusTable ForeignCorpusTable;
-struct ForeignCorpusTable
-{
-    const Elf64_Sym* symbols;
-    uint64_t count;
-    const Elf64_Shdr* strings;
-};
-
-static ForeignCorpusTable foreign_corpus_table(const DynamicTestImage* image, const char* name)
+ForeignCorpusTable foreign_corpus_table(const DynamicTestImage* image, const char* name)
 {
     const Elf64_Shdr* table = dynamic_test_section(image, name);
     const Elf64_Shdr* strings = table != 0 && table->sh_link < image->header->e_shnum ? &image->section_headers[table->sh_link] : 0;
@@ -288,7 +295,7 @@ static ForeignCorpusTable foreign_corpus_table(const DynamicTestImage* image, co
     };
 }
 
-static const char* foreign_corpus_symbol_name(const DynamicTestImage* image, const ForeignCorpusTable* table, uint64_t index)
+const char* foreign_corpus_symbol_name(const DynamicTestImage* image, const ForeignCorpusTable* table, uint64_t index)
 {
     return index < table->count ? foreign_corpus_string(image, table->strings, table->symbols[index].st_name) : "";
 }
@@ -320,7 +327,7 @@ static ForeignCorpusRows foreign_corpus_symbols(const DynamicTestImage* image, A
 }
 
 // An output as dynamic_test_image reads one, but a static executable (ET_EXEC) too, which it doesn't take.
-static DynamicTestImage foreign_corpus_image(String8 file)
+DynamicTestImage foreign_corpus_image(String8 file)
 {
     DynamicTestImage result = { .file = file };
     const Elf64_Ehdr* header = (const Elf64_Ehdr*)file.pointer;
@@ -340,25 +347,6 @@ static DynamicTestImage foreign_corpus_image(String8 file)
     return result;
 }
 
-// A version by its index in .gnu.version: its name, and the library that a needed one comes from ("" for one of the
-// output's own).
-typedef struct ForeignCorpusVersion ForeignCorpusVersion;
-struct ForeignCorpusVersion
-{
-    const char* name;
-    const char* library;
-};
-
-// An image's versions, from .gnu.version_r and .gnu.version_d, by index (none for the indices without one).
-typedef struct ForeignCorpusVersions ForeignCorpusVersions;
-struct ForeignCorpusVersions
-{
-    const Elf64_Half* indices;
-    uint64_t index_count;
-    ForeignCorpusVersion* versions;
-    uint32_t count;
-};
-
 static void foreign_corpus_set_version(ForeignCorpusVersions* versions, uint32_t index, const char* name, const char* library)
 {
     if (index > VER_NDX_GLOBAL && index < versions->count)
@@ -367,7 +355,7 @@ static void foreign_corpus_set_version(ForeignCorpusVersions* versions, uint32_t
     }
 }
 
-static ForeignCorpusVersions foreign_corpus_versions(const DynamicTestImage* image, Arena* arena)
+ForeignCorpusVersions foreign_corpus_versions(const DynamicTestImage* image, Arena* arena)
 {
     ForeignCorpusVersions result = { .count = 0x8000 };
     const Elf64_Shdr* indices = dynamic_test_section(image, ".gnu.version");
@@ -458,9 +446,7 @@ static ForeignCorpusRows foreign_corpus_dynamic_symbols(const DynamicTestImage* 
     return result;
 }
 
-// The sections of the dynamic relocations the comparison reads: a static executable's IRELATIVE ones are in .rela.iplt
-// (link-foreign's, as GNU ld's) or .rela.plt.
-static const char* const foreign_corpus_relocation_sections[] = { ".rela.dyn", ".rela.plt", ".rela.iplt" };
+const char* const foreign_corpus_relocation_sections[] = { ".rela.dyn", ".rela.plt", ".rela.iplt" };
 
 // An IRELATIVE relocation: the place it writes and its addend, the IFUNC's resolver.
 typedef struct ForeignCorpusIrelative ForeignCorpusIrelative;
@@ -491,7 +477,7 @@ struct ForeignCorpusResolvers
     uint64_t name_count;
 };
 
-static int foreign_corpus_compare_addresses(const void* a, const void* b)
+int foreign_corpus_compare_addresses(const void* a, const void* b)
 {
     const uint64_t left = *(const uint64_t*)a;
     const uint64_t right = *(const uint64_t*)b;
@@ -507,7 +493,7 @@ static int foreign_corpus_compare_resolvers(const void* a, const void* b)
 }
 
 // The allocated section that holds `address`, or 0.
-static const Elf64_Shdr* foreign_corpus_section_at(const DynamicTestImage* image, uint64_t address)
+const Elf64_Shdr* foreign_corpus_section_at(const DynamicTestImage* image, uint64_t address)
 {
     const Elf64_Shdr* result = 0;
     for (uint32_t i = 1; result == 0 && i < image->header->e_shnum; i += 1)
@@ -521,7 +507,7 @@ static const Elf64_Shdr* foreign_corpus_section_at(const DynamicTestImage* image
 }
 
 // Whether `address` is in a GOT section (.got or .got.plt) rather than in the image's data.
-static bool foreign_corpus_in_got(const DynamicTestImage* image, uint64_t address)
+bool foreign_corpus_in_got(const DynamicTestImage* image, uint64_t address)
 {
     const Elf64_Shdr* section = foreign_corpus_section_at(image, address);
     return section != 0 && strncmp(image->names + section->sh_name, ".got", 4) == 0;
@@ -644,7 +630,7 @@ static ForeignCorpusClass foreign_corpus_class(uint32_t type)
 
 // How many relative relocations an image has, RELATIVE entries and those RELR's words encode; and in `entries` how many
 // dynamic relocations of every kind.
-static uint64_t foreign_corpus_relative(const DynamicTestImage* image, uint64_t* entries)
+uint64_t foreign_corpus_relative(const DynamicTestImage* image, uint64_t* entries)
 {
     uint64_t result = 0;
     *entries = 0;
@@ -855,37 +841,13 @@ static ForeignCorpusRows foreign_corpus_dynamic(const DynamicTestImage* image, A
     return result;
 }
 
-// An archive's members lie at even offsets, so an object's records are read through types that take any place.
-typedef Elf64_Shdr ForeignCorpusSection __attribute__((aligned(1)));
-typedef Elf64_Sym ForeignCorpusSymbol __attribute__((aligned(1)));
-typedef Elf64_Rela ForeignCorpusRela __attribute__((aligned(1)));
-typedef Elf64_Word ForeignCorpusWord __attribute__((aligned(1)));
-
-// An object file's sections and symbols, for what the comparison reads of the inputs, apart from the linker's own reader.
-typedef struct ForeignCorpusObject ForeignCorpusObject;
-struct ForeignCorpusObject
-{
-    String8 file;
-    const ForeignCorpusSection* sections;
-    uint64_t section_count;
-    const char* section_names;
-    uint64_t section_names_size;
-    const ForeignCorpusSymbol* symbols;
-    uint64_t symbol_count;
-    uint64_t first_global;
-    const char* names;
-    uint64_t names_size;
-    const ForeignCorpusWord* extended;
-    uint64_t extended_count;
-};
-
-static bool foreign_corpus_inside(String8 file, const ForeignCorpusSection* section)
+bool foreign_corpus_inside(String8 file, const ForeignCorpusSection* section)
 {
     return section->sh_type != SHT_NOBITS && section->sh_offset <= file.length && section->sh_size <= file.length - section->sh_offset;
 }
 
 // An object file's ForeignCorpusObject, without sections if it isn't an x86-64 object.
-static ForeignCorpusObject foreign_corpus_object(String8 file)
+ForeignCorpusObject foreign_corpus_object(String8 file)
 {
     ForeignCorpusObject result = { .file = file };
     Elf64_Ehdr header = { 0 };
@@ -928,18 +890,18 @@ static ForeignCorpusObject foreign_corpus_object(String8 file)
     return result;
 }
 
-static const char* foreign_corpus_object_name(const ForeignCorpusObject* object, uint64_t symbol)
+const char* foreign_corpus_object_name(const ForeignCorpusObject* object, uint64_t symbol)
 {
     return object->symbols[symbol].st_name < object->names_size ? object->names + object->symbols[symbol].st_name : "";
 }
 
-static const char* foreign_corpus_section_name(const ForeignCorpusObject* object, uint64_t section)
+const char* foreign_corpus_section_name(const ForeignCorpusObject* object, uint64_t section)
 {
     return object->sections[section].sh_name < object->section_names_size ? object->section_names + object->sections[section].sh_name : "";
 }
 
 // The section that an object's symbol is defined in, or 0 for one that isn't in a section.
-static uint64_t foreign_corpus_object_section(const ForeignCorpusObject* object, uint64_t symbol)
+uint64_t foreign_corpus_object_section(const ForeignCorpusObject* object, uint64_t symbol)
 {
     const uint64_t index = object->symbols[symbol].st_shndx;
     const uint64_t section = index == SHN_XINDEX ? (symbol < object->extended_count ? object->extended[symbol] : 0) : index < SHN_LORESERVE ? index : 0;
@@ -947,7 +909,7 @@ static uint64_t foreign_corpus_object_section(const ForeignCorpusObject* object,
 }
 
 // A file's bytes, mapped, or none. foreign_corpus_unmap gives them back.
-static String8 foreign_corpus_map(const char* path)
+String8 foreign_corpus_map(const char* path)
 {
     String8 result = { 0 };
     struct stat status;
@@ -964,7 +926,7 @@ static String8 foreign_corpus_map(const char* path)
     return result;
 }
 
-static void foreign_corpus_unmap(String8 file)
+void foreign_corpus_unmap(String8 file)
 {
     if (file.length != 0)
     {
@@ -1032,31 +994,11 @@ static bool foreign_corpus_next_member(String8 archive, uint64_t* at, String8* l
     return found;
 }
 
-static const char* foreign_corpus_base_name(const char* path)
+const char* foreign_corpus_base_name(const char* path)
 {
     const char* slash = strrchr(path, '/');
     return slash != 0 ? slash + 1 : path;
 }
-
-// The files that one linker loaded, from its --trace: a line "path" or "archive(member)" each, with the path resolved and
-// the member's file name alone, in order. And of the line: the names that it wraps (--wrap), which change what an undefined
-// name refers to (foreign_corpus_reference), whether it collects garbage (--gc-sections), whether it leaves out debug sections (-S), and
-// whether an index takes the place of the sections with the names for a debugger (--gdb-index).
-typedef struct ForeignCorpusLoaded ForeignCorpusLoaded;
-struct ForeignCorpusLoaded
-{
-    char** files;
-    uint64_t count;
-    // Files that it may have loaded beside those, or null: nothing of them is in the output but imports that they refer to.
-    char** opened;
-    uint64_t opened_count;
-    char** wraps;
-    uint32_t wrap_count;
-    bool wraps_defined;
-    bool collects;
-    bool drops_debug;
-    bool indexes_debug;
-};
 
 static int foreign_corpus_compare_text(const void* a, const void* b)
 {
@@ -1065,7 +1007,7 @@ static int foreign_corpus_compare_text(const void* a, const void* b)
 
 // Reads the trace that a linker started in `directory` (0 for the test's own) printed into the file `log`. Lines that name
 // no file are something else that it printed.
-static ForeignCorpusLoaded foreign_corpus_loaded(const char* log, const char* directory, Arena* arena)
+ForeignCorpusLoaded foreign_corpus_loaded(const char* log, const char* directory, Arena* arena)
 {
     ForeignCorpusLoaded result = { 0 };
     const String8 text = foreign_corpus_map(log);
@@ -1227,7 +1169,7 @@ static ForeignCorpusEvidence foreign_corpus_evidence(const ForeignCorpusLoaded* 
 }
 
 // Calls `each` for every file in `loaded`, with its bytes and its name. An archive is read once for all its members.
-static void foreign_corpus_each_file(const ForeignCorpusLoaded* loaded, void (*each)(void* context, String8 file, const char* path), void* context)
+void foreign_corpus_each_file(const ForeignCorpusLoaded* loaded, void (*each)(void* context, String8 file, const char* path), void* context)
 {
     for (uint64_t i = 0; i < loaded->count;)
     {
@@ -1276,16 +1218,7 @@ static void foreign_corpus_each_file(const ForeignCorpusLoaded* loaded, void (*e
     }
 }
 
-// Hashes in a table of their own, in order once they are sorted.
-typedef struct ForeignCorpusHashes ForeignCorpusHashes;
-struct ForeignCorpusHashes
-{
-    uint64_t* values;
-    uint64_t count;
-    uint64_t capacity;
-};
-
-static void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash)
+void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash)
 {
     if (hashes->count == hashes->capacity)
     {
@@ -1301,32 +1234,8 @@ static void foreign_corpus_hashes_add(ForeignCorpusHashes* hashes, uint64_t hash
     }
 }
 
-// The COMDAT groups that several loaded files have, any of whose copies a linker may keep, and the names that these copies
-// refer to and the local ones that they define: the copies may refer to one function each in its way, by its name or by its
-// section, and only a reference by name may need a GOT slot; and a compiler gives a copy its own local parts
-// (f.isra.0, f.constprop.0) as it sees fit in that file. And the local names in mergeable sections, whose pieces garbage
-// collection may drop one by one, where a hidden name counts as local too, and those of functions' tables for unwinding (.gcc_except_table.FUNCTION), each with its
-// function's name at the same place in `owners`, until foreign_corpus_copies keeps those whose function we don't have. And every
-// definition of the files, by its name, type and size, which a symbol that only one linker's garbage collection keeps has to be.
-typedef struct ForeignCorpusCopies ForeignCorpusCopies;
-struct ForeignCorpusCopies
-{
-    ForeignCorpusHashes groups;
-    // The definitions that several files have a copy of, by a COMDAT group's signature or a weak name, and how many files do.
-    ForeignCorpusHashes twins;
-    ForeignCorpusHashes twin_counts;
-    ForeignCorpusHashes names;
-    ForeignCorpusHashes locals;
-    ForeignCorpusHashes merged;
-    ForeignCorpusHashes tables;
-    ForeignCorpusHashes owners;
-    ForeignCorpusHashes defined;
-    bool naming;
-    bool read;
-};
-
 // The signature of a COMDAT group by its section, or 0 for another section.
-static uint64_t foreign_corpus_group(const ForeignCorpusObject* object, String8 file, uint64_t at)
+uint64_t foreign_corpus_group(const ForeignCorpusObject* object, String8 file, uint64_t at)
 {
     const ForeignCorpusSection* section = &object->sections[at];
     const ForeignCorpusWord* words = (const ForeignCorpusWord*)(const void*)(file.pointer + section->sh_offset);
@@ -1430,7 +1339,7 @@ static void foreign_corpus_copies_file(void* context, String8 file, const char* 
     free(members);
 }
 
-static void foreign_corpus_hashes_sort(ForeignCorpusHashes* hashes)
+void foreign_corpus_hashes_sort(ForeignCorpusHashes* hashes)
 {
     if (hashes->count != 0)
     {
@@ -1604,7 +1513,7 @@ struct ForeignCorpusContext
     uint64_t expected;
 };
 
-static bool foreign_corpus_is_among(const uint64_t* hashes, uint64_t count, uint64_t hash)
+bool foreign_corpus_is_among(const uint64_t* hashes, uint64_t count, uint64_t hash)
 {
     return count != 0 && bsearch(&hash, hashes, count, sizeof(uint64_t), foreign_corpus_compare_addresses) != 0;
 }
@@ -1645,8 +1554,6 @@ static const ForeignCorpusCopies* foreign_corpus_copies(ForeignCorpusContext* co
     return &context->copies;
 }
 
-#include <tests/linker/corpus_reach.c>
-
 // Whether two lists of words separated by spaces have the same words, each once, in any order.
 static bool foreign_corpus_same_words(const char* a, const char* b)
 {
@@ -1667,7 +1574,7 @@ static bool foreign_corpus_same_words(const char* a, const char* b)
 }
 
 // Whether one of an output's own versions has a name.
-static bool foreign_corpus_defines_version(const ForeignCorpusVersions* versions, const char* name)
+bool foreign_corpus_defines_version(const ForeignCorpusVersions* versions, const char* name)
 {
     bool result = false;
     for (uint32_t v = 0; !result && v < versions->count; v += 1)
@@ -2220,7 +2127,7 @@ static bool foreign_corpus_plant(const DynamicTestImage* changed, ForeignCorpusF
 
 // Plants each fault into a copy of the output `file` and compares it with the original, under lld's rules: exactly what
 // the fault changes has to differ, and nothing for the copy as it is.
-static void foreign_corpus_planted(ForeignCorpus* corpus, String8 file, const char* detail)
+void foreign_corpus_planted(ForeignCorpus* corpus, String8 file, const char* detail)
 {
     Arena* arena = corpus->arena;
     const DynamicTestImage ours = foreign_corpus_image(file);
@@ -2278,7 +2185,7 @@ static Elf64_Phdr* foreign_corpus_segment_to_end(char* file, uint64_t length)
 // make of it. And a program with a symbol renamed, by leaving out its first letter, is what a wrong one may make: ours loses the old
 // name, so the new one is the only row that one side has alone. `with` is in a group with g, which _start calls. The first file's group
 // `shared` also has a section without a name, which nothing refers to, and that alone calls by_unnamed.
-static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
+void foreign_corpus_planted_collection(ForeignCorpus* corpus)
 {
     static const struct
     {
@@ -2448,7 +2355,7 @@ static void foreign_corpus_planted_collection(ForeignCorpus* corpus)
 
 // The comparison of link-foreign's file with one reference linker's (see the top of tests/linker/corpus.c), with the
 // files that each says it loaded.
-static void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage* ours, const ForeignCorpusLoaded* our_files, String8 file,
+void foreign_corpus_compare(ForeignCorpus* corpus, const DynamicTestImage* ours, const ForeignCorpusLoaded* our_files, String8 file,
                                    const ForeignCorpusLoaded* their_files, const char* linker, const char* detail)
 {
     static const struct

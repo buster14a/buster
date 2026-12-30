@@ -6,6 +6,34 @@
 // vector adapters must produce the same compact representation and executable; GNU ld and lld run the same inputs.
 // Input arena snapshots include all Link columns and input maps, and the original object is checked byte for byte.
 
+#include <tests/linker/gc_link.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/unwind.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <buster/linker/convert_internal.h>
+#include <buster/linker/gc.h>
+#include <buster/linker/gc_internal.h>
+#include <buster/linker/icf_internal.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/link.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 static const ForeignLinkTestSource foreign_gc_link_test_sources[] = {
     {
         .name = "fgc_plain",
@@ -798,7 +826,7 @@ static void foreign_gc_link_test_dead_frame(ForeignTestTally* tally)
     foreign_test_expect(tally, !foreign_gc_link_dead_frame(&frame, &marked), "a frame without a freshly parsed FDE keeps its existing plan", 0);
 }
 
-static bool foreign_gc_link_test(const char* directory, Arena* arena, bool cross_check)
+bool foreign_gc_link_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = {
         .check = "foreign section GC handoff",

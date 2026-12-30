@@ -6,8 +6,13 @@
 // already packs (round, item): foreign_parse checks each round's cumulative end below UINT32_MAX before publishing
 // it. Library-only names form a second range, never a bit stolen from that full-width ordinal.
 
+#include <buster/linker/order.h>
+#include <buster/base.h>
+#include <buster/isa.h>
+#include <string.h>
+
 // Sixteen low/high-half digits, including masked tails. Neither load forms a pointer beyond the readable range.
-static __m512i foreign_order_digits(const uint64_t* keys, uint32_t count, uint32_t shift)
+__m512i foreign_order_digits(const uint64_t* keys, uint32_t count, uint32_t shift)
 {
     const uint32_t first = count < 8 ? count : 8;
     const uint32_t second = count > 8 ? count - 8 : 0;
@@ -23,7 +28,7 @@ static __m512i foreign_order_digits(const uint64_t* keys, uint32_t count, uint32
 // Split the mask at that bit and use nonnegative offsets from each half's base. Form the upper base only when a
 // live ID proves that half belongs to the map; ordinary small maps never form an out-of-range pointer.
 // The standalone resolver benchmark includes this module without the conversion consumer.
-static BUSTER_MAYBE_UNUSED __m512i foreign_order_values(const uint64_t* keys, uint32_t count, const uint32_t* values)
+__m512i foreign_order_values(const uint64_t* keys, uint32_t count, const uint32_t* values)
 {
     __m512i result;
     const __mmask16 mask = (__mmask16)_bzhi_u32(0xffff, count);
@@ -39,7 +44,7 @@ static BUSTER_MAYBE_UNUSED __m512i foreign_order_values(const uint64_t* keys, ui
     return result;
 }
 
-static void foreign_order_histogram_direct(const uint64_t* keys, uint32_t count, uint32_t shift, uint32_t mask, uint32_t* out_histogram)
+void foreign_order_histogram_direct(const uint64_t* keys, uint32_t count, uint32_t shift, uint32_t mask, uint32_t* out_histogram)
 {
     if (mask <= 255)
     {
@@ -89,7 +94,7 @@ static void foreign_order_histogram_direct(const uint64_t* keys, uint32_t count,
     }
 }
 
-static void foreign_order_scatter_direct(const uint64_t* input, uint64_t* output, uint32_t count, uint32_t shift, uint32_t mask, uint32_t* histogram)
+void foreign_order_scatter_direct(const uint64_t* input, uint64_t* output, uint32_t count, uint32_t shift, uint32_t mask, uint32_t* histogram)
 {
     uint32_t i = 0;
     for (; i + 4 <= count; i += 4)
@@ -117,7 +122,7 @@ static void foreign_order_scatter_direct(const uint64_t* input, uint64_t* output
 // The high half is the complete checked first-record ordinal, the low half the opaque name ID. Stable LSD radix
 // count/place/fill, skipping constant digits and using 11-bit passes when keys span >= 2^16 (2 passes up to 4M
 // symbols) or 8-bit passes when < 2^16. Return the buffer holding the last completed pass.
-static uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_t count, uint32_t varying)
+uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_t count, uint32_t varying)
 {
     uint64_t* input = keys;
     uint64_t* output = temporary;
@@ -156,50 +161,4 @@ static uint64_t* foreign_order_sort(uint64_t* keys, uint64_t* temporary, uint32_
         }
     }
     return input;
-}
-
-// Lane 0 after all winners join. Replace first-record keys by the ordered (ordinal, ID) pairs in the same persistent
-// column. Temporary keys die before the next consumer, while the permutation lives with Foreign. No hash table,
-// record, symbol-name map or lookup ID changes. Allocation failure rejects resolution before conversion is allowed.
-static bool foreign_name_order(ForeignNames* names, Arena* arena)
-{
-    Scratch scratch = scratch_begin(arena);
-    uint64_t* keys = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint64_t, (uint64_t)names->count + 1);
-    bool result = keys != 0;
-    uint32_t regular = 0;
-    for (uint32_t id = 0; result && id < names->count; id += 1)
-    {
-        const uint64_t first = names->order[id];
-        result = first != 0 && first < (2ull << 32) && (uint32_t)first != 0;
-        regular += first >> 32 == 0 ? 1 : 0;
-    }
-    uint32_t cursor[2] = { 0, regular };
-    uint32_t any[2] = { 0, 0 };
-    uint32_t every[2] = { UINT32_MAX, UINT32_MAX };
-    for (uint32_t id = 0; result && id < names->count; id += 1)
-    {
-        const uint64_t first = names->order[id];
-        const uint32_t class = (uint32_t)(first >> 32);
-        const uint32_t ordinal = (uint32_t)first - 1;
-        keys[cursor[class]++] = ((uint64_t)ordinal << 32) | id;
-        any[class] |= ordinal;
-        every[class] &= ordinal;
-    }
-    // All raw keys are consumed. Each class can now alternate between its scratch and permanent ranges.
-    for (uint32_t class = 0; result && class < 2; class += 1)
-    {
-        const uint32_t begin = class == 0 ? 0 : regular;
-        const uint32_t count = class == 0 ? regular : names->count - regular;
-        if (count != 0)
-        {
-            uint64_t* order = names->order + begin;
-            const uint64_t* sorted = foreign_order_sort(keys + begin, order, count, any[class] ^ every[class]);
-            if (sorted != order)
-            {
-                memcpy(order, sorted, (uint64_t)count * sizeof(*order));
-            }
-        }
-    }
-    scratch_end(scratch);
-    return result;
 }

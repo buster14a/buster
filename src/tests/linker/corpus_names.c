@@ -12,6 +12,21 @@
 //   - each name that it leaves undefined is one that a file refers to.
 // What a file brings without a name isn't seen.
 
+#include <tests/linker/corpus_names.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <tests/linker/corpus.h>
+#include <tests/linker/corpus_compare.h>
+#include <tests/linker/corpus_contents.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/resolve.h>
+#include <elf.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 typedef struct ForeignCorpusNamed ForeignCorpusNamed;
 struct ForeignCorpusNamed
 {
@@ -145,7 +160,7 @@ static uint64_t foreign_corpus_foreign_names(const DynamicTestImage* image, cons
     return result;
 }
 
-static void foreign_corpus_expect_names(ForeignCorpus* corpus, const DynamicTestImage* image, const ForeignCorpusLoaded* loaded, const char* linker, const char* detail)
+void foreign_corpus_expect_names(ForeignCorpus* corpus, const DynamicTestImage* image, const ForeignCorpusLoaded* loaded, const char* linker, const char* detail)
 {
     const uint64_t foreign = foreign_corpus_foreign_names(image, loaded, false, corpus->arena);
     char what[BUSTER_FOREIGN_TEST_PATH_BYTES + 128];
@@ -154,7 +169,7 @@ static void foreign_corpus_expect_names(ForeignCorpus* corpus, const DynamicTest
 }
 
 // A definition and an import by other names: the first letter of one that a file has is left out. Both have to be seen.
-static void foreign_corpus_planted_names(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
+void foreign_corpus_planted_names(ForeignCorpus* corpus, String8 file, const ForeignCorpusLoaded* loaded, const char* detail)
 {
     static const char* const tables[] = { ".symtab", ".dynsym" };
     for (uint32_t c = 0; c < BUSTER_ARRAY_LENGTH(tables); c += 1)

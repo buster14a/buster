@@ -7,6 +7,24 @@
 // paths and 1/2/3/8 lanes. Grouped/excluded markers test our conservative refusal policy, not another linker's rule.
 // These are producer diagnostics and section-import checks; no executable, GC or external linker oracle is used.
 
+#include <tests/linker/stack.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert_internal.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/resolve.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 static const ForeignLinkTestSource foreign_stack_test_sources[] = {
     {
         .name = "fstack_start",
@@ -500,7 +518,7 @@ static void foreign_stack_test_retry(ForeignTestTally* tally, const char* direct
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_stack_test(const char* directory, Arena* arena)
+bool foreign_stack_test(const char* directory, Arena* arena)
 {
     const uint64_t saved = arena->length;
     ForeignTestTally tally = {

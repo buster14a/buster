@@ -14,17 +14,31 @@
 // the test reads its dynamic symbols, versions and COPY relocations. With --cross-check, lld links the same inputs:
 // its copied names (each one's version and size) and the names its COPY relocations copy must be ours.
 
-typedef struct ForeignCopyTestSource ForeignCopyTestSource;
-struct ForeignCopyTestSource
-{
-    const char* file;
-    const char* text;
-    // Compiled with -fPIC (the library, and a program that must reach its data through the GOT) or as clang compiles a
-    // PIE's code by default.
-    bool pic;
-    const char* library;
-    const char* version;
-};
+#include <tests/linker/copy.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert_internal.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/dynamic.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
 
 static const ForeignCopyTestSource foreign_copy_test_sources[] = {
     {
@@ -151,19 +165,6 @@ static const ForeignCopyTestSource foreign_copy_test_sources[] = {
     },
 };
 
-// The cases: the fixture objects each links (after the C runtime's for those with main), and what it must do.
-typedef enum ForeignCopyTestCase
-{
-    FOREIGN_COPY_TEST_DATA,
-    FOREIGN_COPY_TEST_LIBC,
-    FOREIGN_COPY_TEST_LOADER,
-    FOREIGN_COPY_TEST_FUNCTION,
-    FOREIGN_COPY_TEST_EMPTY,
-    FOREIGN_COPY_TEST_MANY,
-    FOREIGN_COPY_TEST_PROTECTED,
-    FOREIGN_COPY_TEST_CASES,
-} ForeignCopyTestCase;
-
 static const char* const foreign_copy_test_objects[FOREIGN_COPY_TEST_CASES] = {
     [FOREIGN_COPY_TEST_DATA] = "fc_main.o",
     [FOREIGN_COPY_TEST_LIBC] = "fc_libc.o",
@@ -265,7 +266,7 @@ static const char* foreign_copy_test_version(const DynamicTestImage* image, uint
 // layouts compare; and how many COPY relocations there are, each of which must be at a defined symbol's address and
 // name one of the symbols there (UINT32_MAX if one doesn't). Which alias a COPY names is the linker's choice: lld names
 // the first referenced one, GNU ld another.
-static uint32_t foreign_copy_test_copies(const DynamicTestImage* image, char* text, uint64_t capacity)
+uint32_t foreign_copy_test_copies(const DynamicTestImage* image, char* text, uint64_t capacity)
 {
     const Elf64_Shdr* table = dynamic_test_section(image, ".dynsym");
     const Elf64_Shdr* strings = dynamic_test_section(image, ".dynstr");
@@ -384,7 +385,7 @@ static void foreign_copy_test_structure(ForeignTestTally* tally, String8 file, F
     }
 }
 
-static bool foreign_copy_test_run(const char* directory, char* executable, ForeignCopyTestCase test, Arena* arena)
+bool foreign_copy_test_run(const char* directory, char* executable, ForeignCopyTestCase test, Arena* arena)
 {
     char environment[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
     char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
@@ -714,7 +715,7 @@ static void foreign_copy_test_aliases(ForeignTestTally* tally, Arena* arena)
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_copy_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
+bool foreign_copy_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
         .check = "foreign copy relocations",
