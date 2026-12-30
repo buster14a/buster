@@ -399,6 +399,8 @@ enum
     WF_B1_STRUCT_OPT_TYPES = 1u, // the optimizer's types of them
     WF_B1_STRUCT_LATE = 2u,      // to ask whether its body comes behind the function that is being read
     WF_B1_STRUCT_UNCHECKED = 4u, // its body was still tokens at module init; scan fields once when first read
+    WF_B1_STRUCT_VOL_KNOWN = 8u, // wf_b1_struct_has_volatile_cold has cached WF_B1_STRUCT_VOL_YES for this struct
+    WF_B1_STRUCT_VOL_YES = 16u,  // direct or nested volatile member present (or bounded walk hit limit)
 };
 
 #define BUSTER_WF_B1_LIBRARY 24u
@@ -5480,67 +5482,89 @@ static WfB1Val wf_b1_store_agg_split_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rh
 
 // Whether struct/union type WTY has (or may have, if the bounded walk stops early) any direct or nested volatile member.
 BUSTER_WF_OPT_B1_COLD_OZ
-static bool wf_b1_struct_has_volatile_cold(WfEngine* eng, uint32_t wty)
+static bool wf_b1_struct_has_volatile_cold(WfB1FnCtx* fc, uint32_t wty)
 {
     bool has = false;
     const uint32_t root_sid = (wty & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
     if ((wty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT &&
-        root_sid != 0u && root_sid <= eng->struct_count)
+        root_sid != 0u)
     {
-        wf_ensure_struct_parsed(eng, root_sid);
-        uint32_t stk_fi[8];
-        uint32_t sp = 1u;
-        stk_fi[0] = eng->structs[root_sid].first_field;
-        uint32_t steps = 0u;
-        while (sp != 0u && !has && steps < 128u)
+        WfB1ModuleCtx* const mc = fc->mc;
+        if (BUSTER_LIKELY(root_sid < mc->struct_meta_cap &&
+                          (mc->struct_has_opt_meta[root_sid] & WF_B1_STRUCT_VOL_KNOWN) != 0u))
         {
-            steps += 1u;
-            const uint32_t fi = stk_fi[sp - 1u];
-            if (fi == 0u || fi > eng->struct_field_count)
+            has = (mc->struct_has_opt_meta[root_sid] & WF_B1_STRUCT_VOL_YES) != 0u;
+        }
+        else if (root_sid <= fc->eng->struct_count)
+        {
+            WfEngine* const eng = fc->eng;
+            wf_ensure_struct_parsed(eng, root_sid);
+            bool any_late = root_sid >= mc->struct_meta_cap || (eng->structs[root_sid].complete & 1u) == 0u ||
+                            (mc->struct_has_opt_meta[root_sid] & WF_B1_STRUCT_LATE) != 0u;
+            uint32_t stk_fi[8];
+            uint32_t sp = 1u;
+            stk_fi[0] = eng->structs[root_sid].first_field;
+            uint32_t steps = 0u;
+            while (sp != 0u && !has && steps < 128u)
             {
-                sp -= 1u;
-                continue;
-            }
-            const WfStructField* const sf = &eng->struct_fields[fi];
-            stk_fi[sp - 1u] = sf->next_field;
-            const uint32_t fty = sf->field_type;
-            const WfTypeCode fcode = (WfTypeCode)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT);
-            if (BUSTER_UNLIKELY(fcode != 0u))
-            {
-                WfType ft = wf_type_make(fty, fcode);
-                while (wf_type_is_array(ft))
+                steps += 1u;
+                const uint32_t fi = stk_fi[sp - 1u];
+                if (fi == 0u || fi > eng->struct_field_count)
                 {
-                    ft = wf_type_element(eng, ft);
+                    sp -= 1u;
+                    continue;
                 }
-                if ((wf_type_own_quals(eng, ft.code) & BUSTER_WF_TYPE_VOLATILE) != 0u)
+                const WfStructField* const sf = &eng->struct_fields[fi];
+                stk_fi[sp - 1u] = sf->next_field;
+                const uint32_t fty = sf->field_type;
+                const WfTypeCode fcode = (WfTypeCode)(sf->bf_meta >> BUSTER_WF_FIELD_CODE_SHIFT);
+                if (BUSTER_UNLIKELY(fcode != 0u))
                 {
-                    has = true;
-                    break;
-                }
-            }
-            uint32_t inner = fty;
-            while ((inner & BUSTER_WF_TY_ARRAY) != 0u)
-            {
-                inner = wf_ty_deref_ext(eng, inner);
-            }
-            if ((inner & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
-            {
-                const uint32_t sub_sid = (inner & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
-                if (sub_sid != 0u && sub_sid <= eng->struct_count)
-                {
-                    if (sp >= 8u)
+                    WfType ft = wf_type_make(fty, fcode);
+                    while (wf_type_is_array(ft))
+                    {
+                        ft = wf_type_element(eng, ft);
+                    }
+                    if ((wf_type_own_quals(eng, ft.code) & BUSTER_WF_TYPE_VOLATILE) != 0u)
                     {
                         has = true;
                         break;
                     }
-                    wf_ensure_struct_parsed(eng, sub_sid);
-                    stk_fi[sp++] = eng->structs[sub_sid].first_field;
+                }
+                uint32_t inner = fty;
+                while ((inner & BUSTER_WF_TY_ARRAY) != 0u)
+                {
+                    inner = wf_ty_deref_ext(eng, inner);
+                }
+                if ((inner & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT)
+                {
+                    const uint32_t sub_sid = (inner & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                    if (sub_sid != 0u && sub_sid <= eng->struct_count)
+                    {
+                        if (sp >= 8u)
+                        {
+                            has = true;
+                            break;
+                        }
+                        wf_ensure_struct_parsed(eng, sub_sid);
+                        if (sub_sid >= mc->struct_meta_cap || (eng->structs[sub_sid].complete & 1u) == 0u ||
+                            (mc->struct_has_opt_meta[sub_sid] & WF_B1_STRUCT_LATE) != 0u)
+                        {
+                            any_late = true;
+                        }
+                        stk_fi[sp++] = eng->structs[sub_sid].first_field;
+                    }
                 }
             }
-        }
-        if (sp != 0u)
-        {
-            has = true;
+            if (sp != 0u)
+            {
+                has = true;
+            }
+            if (!any_late)
+            {
+                mc->struct_has_opt_meta[root_sid] |=
+                    (uint8_t)(WF_B1_STRUCT_VOL_KNOWN | (has ? WF_B1_STRUCT_VOL_YES : 0u));
+            }
         }
     }
     return has;
@@ -5628,7 +5652,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
                 const uint32_t ptr = wf_b1_addr_of(fc, v);
                 const uint16_t al = wf_b1_copy_align(fc, wty);
                 uint16_t vfl = (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE);
-                if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc->eng, wty))
+                if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc, wty))
                 {
                     vfl = BUSTER_WF_IR_F_VOLATILE;
                 }
@@ -5676,7 +5700,7 @@ static uint32_t wf_b1_materialize_rval_cold(WfB1FnCtx* fc, WfB1Val v)
             }
             const uint16_t al = wf_b1_copy_align(fc, wty);
             uint16_t vfl = (uint16_t)(mfl & BUSTER_WF_IR_F_VOLATILE);
-            if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc->eng, wty))
+            if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc, wty))
             {
                 vfl = BUSTER_WF_IR_F_VOLATILE;
             }
@@ -6269,7 +6293,7 @@ static WfB1Val wf_b1_store_agg_ssa_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs,
     const uint32_t sz = wf_type_byte_size(fc->eng, lty);
     const uint16_t al = wf_b1_copy_align(fc, lty);
     uint16_t vfl = (uint16_t)(lmfl & BUSTER_WF_IR_F_VOLATILE);
-    if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc->eng, lty))
+    if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc, lty))
     {
         vfl = BUSTER_WF_IR_F_VOLATILE;
     }
@@ -6373,7 +6397,7 @@ static WfB1Val wf_b1_store_agg_cold(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs, uin
             const uint32_t sptr = wf_b1_addr_of(fc, rhs);
             const uint32_t sz_v = wf_b1_emit_iconst(fc, WF_IR_TY_I64, (uint64_t)sz);
             uint16_t vfl = (uint16_t)((lmfl | wf_b1_v_access(rhs)) & BUSTER_WF_IR_F_VOLATILE);
-            if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc->eng, lty))
+            if (vfl == 0u && wf_b1_struct_has_volatile_cold(fc, lty))
             {
                 vfl = BUSTER_WF_IR_F_VOLATILE;
             }
