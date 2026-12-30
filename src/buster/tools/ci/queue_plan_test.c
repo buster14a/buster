@@ -1028,11 +1028,11 @@ static void qt_build_times(void)
         qt_case(qp_text("the build row %s has no result", row), qt_join(only, less), none, "refused 10 9700x");
         rows += 1u;
     }
-    qt_check(rows == 12u, "six builds by wall and CPU time", qp_text("%u", rows));
+    qt_check(rows == 14u, "seven builds by wall and CPU time", qp_text("%u", rows));
     qt_case("an open wall time before the last round", qt_join(only, qt_builds(1, heads, "unfinished\t1\t2\t0/0", "release-wall", "open 1.0210")), none, "refused 10 9700x");
     qt_case("a corpus that is open", qp_text("%s%s%s", bare, qt_needs(10, 1, "buster-cc", "buster-cc default"), qt_compared(1, "buster-cc", heads, BUSTER_QT_WHOLE, "sqlite3 open 1.0,shell within 1.0")), none, "refused 10 9700x");
-    qt_case("four of the six builds", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,release-cpu within 1.0,develop-wall within 1.0,develop-cpu within 1.0,base-wall within 1.0,base-cpu within 1.0,arena-wall within 1.0,arena-cpu within 1.0")), none, "refused 10 9700x");
-    qt_case("wall times alone", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,develop-wall within 1.0,base-wall within 1.0,arena-wall within 1.0,import-wall within 1.0,lower-wall within 1.0")), none, "refused 10 9700x");
+    qt_case("four of the seven builds", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,release-cpu within 1.0,develop-wall within 1.0,develop-cpu within 1.0,base-wall within 1.0,base-cpu within 1.0,arena-wall within 1.0,arena-cpu within 1.0")), none, "refused 10 9700x");
+    qt_case("wall times alone", qt_join(only, qt_compared(1, "builds", heads, BUSTER_QT_BUILT, "release-wall within 1.0,develop-wall within 1.0,base-wall within 1.0,system-wall within 1.0,arena-wall within 1.0,import-wall within 1.0,lower-wall within 1.0")), none, "refused 10 9700x");
     qt_case("the build times of the head before", qt_join(only, qt_builds(1, qt_heads(10, 2), BUSTER_QT_BUILT, "", "")), none, "refused 10 9700x");
     qt_case("equal programs don't carry build times over", qp_text("%s%ssame\t10\t%s\tbuilds\t%016x\t%064x\t%064x\t%064x\t%064x\n", only, qt_builds(1, qt_heads(10, 2), BUSTER_QT_BUILT, "", ""), qt_commit(10, 1), 1, 1, 2, 1, 2), none, "void");
     // As #6939 was: all 35 rows of the linker are within their limits, and one edit's build isn't.
@@ -1208,7 +1208,7 @@ static void qt_repository(const char* example)
             qt_check(qp_listed(BUSTER_QP_CLEAN, qp_text("%.*s-wall", length, name)) == clean, "only a clean build's wall time may stay open", qp_text("%.40s", name));
         }
     }
-    qt_check(scenarios == 6u, "there are six builds", qp_text("%u", scenarios));
+    qt_check(scenarios == 7u, "there are seven builds", qp_text("%u", scenarios));
     qt_check(strstr(times, "#define BUSTER_TIMES_LIMIT 1.01\n") != NULL && BUSTER_QP_LIMIT == 1010000u, "the limit of a build is this one's", "BUSTER_TIMES_LIMIT");
     // Lua's scripts are those of the optimizer's own benchmark.
     const char* const scripts = strstr(qt_file("src/buster/tools/dev/opt_bench.c"), "static const char* const scripts[5] = {");

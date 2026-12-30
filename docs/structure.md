@@ -438,7 +438,7 @@ Each of these runs the whole inventory that applies to it.
 
 ### Build times
 
-Clean Develop, clean Release and four edits are timed on the 9700X with one toolchain. **Each step is compared with its
+Clean Develop, clean Release and five edits are timed on the 9700X with one toolchain. **Each step is compared with its
 own parent,** so that other people's changes don't count.
 
 - **`wf_bench --build-times` does it** ([guide](commands/build.md#comparing-build-times)), with the C compiler's

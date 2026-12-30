@@ -274,9 +274,9 @@ static const char* const qp_noisy[] = {
 #define BUSTER_QP_RELINKS "text-synth_o,text-buster_self,text-synthcpp_g,fde-synth_o,fde-buster_self,letter-synth_o,letter-buster_self,letter-synthcpp_g,shared-synth_o," \
                           "shared-buster_self,shared-synthcpp_g,constant-buster_self,grown-synth_o,grown-buster_self,grown-synthcpp_g"
 
-// The six builds of `wf_bench --build-times`, each by its wall time and its CPU time. The wall time of a clean build may stay open: its CPU time then decides.
+// The seven builds of `wf_bench --build-times`, each by its wall time and its CPU time. The wall time of a clean build may stay open: its CPU time then decides.
 #define BUSTER_QP_CLEAN "release-wall,develop-wall"
-#define BUSTER_QP_TIMES "release-wall,release-cpu,develop-wall,develop-cpu,base-wall,base-cpu,arena-wall,arena-cpu,import-wall,import-cpu,lower-wall,lower-cpu"
+#define BUSTER_QP_TIMES "release-wall,release-cpu,develop-wall,develop-cpu,base-wall,base-cpu,system-wall,system-cpu,arena-wall,arena-cpu,import-wall,import-cpu,lower-wall,lower-cpu"
 
 // How fast the programs are that buster-opt compiles (#5520): Lua's scripts have 2% each, since placement alone moves some by more than 1%.
 #define BUSTER_QP_SCRIPTS "lua-arithmetic,lua-calls,lua-closures,lua-strings,lua-tables"

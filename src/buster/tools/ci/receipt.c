@@ -520,7 +520,7 @@ static const ShippedProgram shipped[] = {
 
 #define BUSTER_RECEIPT_PROGRAMS (sizeof(shipped) / sizeof(shipped[0]))
 
-static const char* const build_scenarios[] = { "release", "develop", "base", "arena", "import", "lower" };
+static const char* const build_scenarios[] = { "release", "develop", "base", "system", "arena", "import", "lower" };
 
 // Where the files are that the candidate's tree has, before the move and behind it.
 // Before and after Mod 2. The first ones are in two parts, so that the move leaves them as they are.
@@ -1804,7 +1804,7 @@ static bool test_record(const char* directory, const Revision revisions[3])
     lines_add(&cxx, "evidence result cxx names declarations same");
     lines_add(&cxx, "evidence result cxx refused-names tokens same");
     lines_add(&cxx, "evidence result cxx refused-names declarations same");
-    for (uint32_t i = 0u; i < 6u; i += 1u)
+    for (uint32_t i = 0u; i < sizeof(build_scenarios) / sizeof(build_scenarios[0]); i += 1u)
     {
         lines_add(&times, text_of("evidence result times %s within", build_scenarios[i]));
     }
@@ -1821,7 +1821,7 @@ static bool test_record(const char* directory, const Revision revisions[3])
     lines_add(&move, "evidence result move left pass");
     lines_add(&move, "evidence result move again pass");
     lines_add(&hand, "evidence result test a/hand pass");
-    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 37u && times.count == 7u && hot.count >= 5u;
+    const bool counted = code.count == 5u && objects.count == 24u && linked.count == 30u && speed.count == 37u && times.count == 8u && hot.count >= 5u;
     return counted && test_report(directory, "cc", &revisions[0], &revisions[2], "buster-cc", true, &spare) && rename(text_of("%s/cc.report", directory), text_of("%s/cc.spare", directory)) == 0 &&
            test_report(directory, "code", &revisions[1], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &code) &&
            test_report(directory, "hot", &revisions[0], &revisions[2], "buster-cc buster-opt buster-cxx buster-ld buster-ldc", false, &hot) &&

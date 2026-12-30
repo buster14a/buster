@@ -59,7 +59,7 @@ inventory, no C++ fixture, no hot function and no corpus. So the list can't shri
 | `objects` | Eight corpora at `-O0` and at `-O2`, with as many units as they have | the unchanged parent |
 | `linked` | Ten inputs, linked by `buster-ld`, by `buster-ldc` that has only the daemon, and by its fallback | the unchanged parent |
 | `cxx` | Tokens and declarations of each C++ fixture, and what is said of those that are refused | the unchanged parent |
-| `times` | Two clean builds and four edits | the unchanged parent |
+| `times` | Two clean builds and five edits | the unchanged parent |
 | `speed` | The full comparison of a program, if one of its hot functions isn't shown to stay where it is | the unchanged parent |
 | `test` | Each check that is run by hand and that no timing shows | |
 

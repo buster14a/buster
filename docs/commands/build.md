@@ -1600,13 +1600,19 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
 ```
 
 - **It builds everything that ships,** with the 9700X's clang: clean in Develop
-  and in Release, and in Develop after one of four edits. CMake doesn't know the
+  and in Release, and in Develop after one of five edits. CMake doesn't know the
   C compiler's programs yet, so while a tree has `drivers.flags`, the harness
   builds them beside `build.sh`, with Ninja and the same flags.
 - **The edits** are a declaration in the header that compiler and linker share,
-  one beside the arena's, a changed function of the linker and one of the C
-  compiler. Each is a text that stands once in its file and what replaces it, in
-  `times_scenarios`. If the file changes there, change the edit.
+  one beside the system's headers, one beside the arena's, a changed function of
+  the linker and one of the C compiler. Each is a text that stands once in its
+  file and what replaces it, in `times_scenarios`. If the file changes there,
+  change the edit: `wf_bench --build-times edits` fails until you do, and CI's
+  policy job runs it.
+- **The system's headers** will be precompiled from Mod 4b of
+  [the restructuring](../structure.md) on, by `system.h` in `src/buster/`. A tree without
+  that file gets this edit in `base.h`. In one that has it, a build that makes no
+  precompiled header after the edit has no time.
 - **A round is base, head, head, base,** and every other one head, base, base,
   head, so that neither has the better places. Its ratio is the head's two times
   over the base's two.
@@ -1639,7 +1645,7 @@ build/wf_bench --build-times report build/times-6269   # 0 every build passes, 1
   environment, `WF_BENCH_HOLD`. The next hold ends the processes that have it, and
   no others, and exports both trees.
 - **`BUSTER_TIMES_ONLY`** names some of the builds for `build`: `release`,
-  `develop`, `base`, `arena`, `import` and `lower`, each once. Any other name ends
+  `develop`, `base`, `system`, `arena`, `import` and `lower`, each once. Any other name ends
   the command. **`BUSTER_TIMES_BASE`** is another base.
 
 ### Versioned build scenarios

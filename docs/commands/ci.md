@@ -354,7 +354,7 @@ rows. Two halves of two comparisons are none. The profile says which rows it nee
 | `buster-cxx` | `full` | `headers` | |
 | `buster-ld` | `full` | 20 links, 15 relinks and the mean of the noisy rows | |
 | | `links` | the 20 links | only [what can't touch the relinks](linker-comparison.md) |
-| `builds` | `full` | six builds, each by wall and CPU time: `release-wall`, `release-cpu` and so on for `develop`, `base`, `arena`, `import` and `lower` | [the build or the files' structure](build.md#comparing-build-times) |
+| `builds` | `full` | seven builds, each by wall and CPU time: `release-wall`, `release-cpu` and so on for `develop`, `base`, `system`, `arena`, `import` and `lower` | [the build or the files' structure](build.md#comparing-build-times) |
 | `runtime` | `full` | `speedtest1`, `radbin`, and Lua's scripts `lua-arithmetic`, `lua-calls`, `lua-closures`, `lua-strings` and `lua-tables` | what `buster-opt` generates ([#5520](https://github.com/buster14a/buster/issues/5520)) |
 | | `same-objects` | none | a change of `buster-opt` that compiles these programs to the same objects |
 
@@ -368,7 +368,7 @@ shows it.
 **Build times are a class of their own.** They're needed for a change of `build.sh`, CMake or the flags, of where files and definitions are, or of which
 headers the units share. Such a change can leave every program as it is and still make each build slower, so equal code says nothing
 about them, and neither do the lines `Measured-Base` and `Measured-Tree`. Each statement of what a head changes says it for the builds too. For a change
-that needs [a receipt](receipt.md#when-its-needed) they're always needed. All twelve results have to be within 1% by the upper end of their interval. Only the
+that needs [a receipt](receipt.md#when-its-needed) they're always needed. All fourteen results have to be within 1% by the upper end of their interval. Only the
 wall time of the two clean builds may be `open`, once the comparison is finished. A comparison counts for the head that it built and for no other.
 
 **The 1% gate is the timing tools' own:** 1% for each corpus and row, and 2% for the linker's 18 noisy rows, which together have 1%. Without that mean a
@@ -506,7 +506,7 @@ end	queued 1	admit 2	wait 2	held 1	refused 3
 - **#105** corrects wrong code, and one corpus is 1.3% slower. It needs a fix, or the owner's exception for this result.
 - **#106** changes the same lines as #103, and **#107** stands on #102. Both wait for that one to land.
 - **#108** has the owner's priority, and its green checks are for the head before.
-- **#109** leaves all programs as they are, and one of the six builds takes longer. The open wall time of the clean one is no reason.
+- **#109** leaves all programs as they are, and one of the seven builds takes longer. The open wall time of the clean one is no reason.
 
 `queue-plan --self-test` runs in the merge queue and on pull requests that change the CI tools. It has 3,300 checks: each kind of evidence taken away or
 given to another head, comparisons that aren't whole, each directive, each way out of the queue, and 1,500 drawn scenarios. Every plan is made again from shuffled facts.

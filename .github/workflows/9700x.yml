@@ -1724,6 +1724,16 @@ jobs:
           cc -std=c17 -O0 -Wall -Wextra -Werror -o "$RUNNER_TEMP/restructure" src/buster/tools/ci/restructure.c
           "$RUNNER_TEMP/restructure" check
 
+      # `wf_bench --build-times` times the build after small edits, each a text that a file has once. A change of that text
+      # fails here, and not when somebody next times a build (docs/commands/build.md, "Comparing build times").
+      - name: Check that the edits of the build times have their places
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cc -std=c17 -O0 -Wno-format-truncation -o "$RUNNER_TEMP/wf_bench" src/buster/tools/dev/bench.c -lm
+          "$RUNNER_TEMP/wf_bench" --build-times edits
+
       # Every test, gate and check has an entry in src/tests/inventory.txt, and every entry names what there is (#6269): a
       # new row, gate, suite, fixture or step that runs a command fails here until it has one, or a line in the file's
       # list of what checks nothing (docs/commands/ci.md, "The inventory").
