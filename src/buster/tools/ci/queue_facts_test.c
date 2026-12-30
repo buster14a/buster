@@ -387,11 +387,12 @@ static void qft_reports(void)
 // The self-test's own repository: programs of five units, their sources, and the build's files.
 static void qft_repository(void)
 {
-    (void)qft_shell("mkdir -p src/buster/app src/buster/compiler/cxx src/buster/compiler/opt src/buster/linker src/buster/tools/ci cmake docs src/samples; "
+    (void)qft_shell("mkdir -p src/buster/app src/buster/unity src/buster/compiler/cxx src/buster/compiler/opt src/buster/linker src/buster/tools/ci cmake docs src/samples; "
                     "printf '#include <buster/compiler/unit.c>\\n#include \"cc_start.c\"\\n' > src/buster/app/cc.c; "
                     "printf '#include <buster/compiler/unit.c>\\n#include <buster/compiler/opt/codegen.c>\\n' > src/buster/app/opt.c; "
                     "printf '#include <buster/compiler/unit.c>\\n  #  include <buster/compiler/cxx/print.c>\\n' > src/buster/app/cxx.c; "
-                    "printf '#include <stdio.h>\\n#include <buster/linker/link.c>\\n' > src/buster/app/ld.c; "
+                    "printf '#include <stdio.h>\\n#include <buster/linker/link.c>\\n#include <buster/app/ld.c>\\n' > src/buster/unity/buster-ld.c; "
+                    "printf '#include <buster/base.h>\\n' > src/buster/app/ld.c; "
                     "printf '#include \"../linker/wire.h\"\\n' > src/buster/app/ldc.c; "
                     "printf 'int start;\\n' > src/buster/app/cc_start.c; printf '#include <buster/linker/link.c>\\n' > src/buster/app/main.c; "
                     "printf '#include <buster/compiler/engine.h>\\n#include \"lex.c\"\\n#include <buster/compiler/lower.c>\\n' > src/buster/compiler/unit.c; "
@@ -475,6 +476,9 @@ static void qft_changes(void)
         { "C++'s own", "echo x >> src/buster/compiler/cxx/print.c", "buster-cxx -; buster-cxx full" },
         { "buster-cc's start", "echo x >> src/buster/app/cc_start.c", "buster-cc -; buster-cc default" },
         { "the linker", "echo x >> src/buster/linker/link.c", "buster-ld -; buster-ld full" },
+        { "the linker's entry", "echo x >> src/buster/app/ld.c", "buster-ld -; buster-ld full" },
+        // A revision from before Mod 4 has the linker's sources behind its entry file.
+        { "the linker without its one file", "git rm -q src/buster/unity/buster-ld.c; printf '#include <buster/linker/link.c>\\n' > src/buster/app/ld.c", "buster-ld builds; buster-ld full; builds full" },
         { "the linker's client", "echo x >> src/buster/app/ldc.c", "buster-ld -; buster-ld full" },
         { "a header of both", "echo x >> src/buster/base.h", qp_text("buster-cc,buster-opt,buster-cxx,buster-ld -; buster-cc default; buster-opt default; buster-cxx full; buster-ld full; runtime full") },
         { "a new header that units share", "echo x > src/buster/os.h; echo '#include <buster/os.h>' >> src/buster/linker/link.c", "buster-ld builds; buster-ld full; builds full" },
