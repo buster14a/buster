@@ -10,13 +10,15 @@ Run commands from the repository root. Follow the [shared agent rules](../../AGE
 ```sh
 clang -O2 -o build/receipt src/buster/tools/ci/receipt.c
 build/receipt make RECORD BASE RENAMED names.patch HEAD       # writes RECORD/receipt.txt for its *.report files
+build/receipt make RECORD BASE HEAD                           # the same for a change that renames no program
 build/receipt check RECORD --base-commit COMMIT --base-tree TREE --tree TREE
 ```
 
 - **A record** is a directory of `buster-performance/docs/measurements/`, with a report from each command
   [below](#the-reports). `make` hashes them and names the revisions.
 - **BASE** is the commit of `main` that the candidate starts from. **RENAMED** is the same commit with `names.patch`, the
-  few lines of shipped files that hold a program's name, and nothing else.
+  few lines of shipped files that hold a program's name, and nothing else. Mod 4 renames no program, so there is no such
+  commit: the receipt says `renamed nothing`, and the machine code is compared with BASE itself.
 - **HEAD** is the candidate. Its tree counts and not its commit, since the commit's message names the receipt.
 - **Then the candidate's last commit gets three lines,** and is pushed:
 
@@ -54,7 +56,7 @@ inventory, no C++ fixture, no hot function and no corpus. So the list can't shri
 | Evidence | Each exactly once | Compared with |
 | --- | --- | --- |
 | `move` | Nothing is left to move, and a second run changes nothing | |
-| `code` | The machine code of five programs | the *renamed* parent |
+| `code` | The machine code of five programs | the *renamed* parent, or the unchanged one if there is none |
 | `hot` | Each hot function of each program, with its address in both | the *unchanged* parent |
 | `objects` | Eight corpora at `-O0` and at `-O2`, with as many units as they have | the unchanged parent |
 | `linked` | Ten inputs, linked by `buster-ld`, by `buster-ldc` that has only the daemon, and by its fallback | the unchanged parent |
