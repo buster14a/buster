@@ -4811,8 +4811,6 @@ struct WfEngine
     struct WfPipeF64Retire* pipe_f64_retire;
     // For each value of expr_vstk that is the first operand of a `&&`, `||` or `?:`, the token behind that operator (wf_val_folded_cold).
     uint32_t expr_at[BUSTER_WF_EXPR_STACK_CAP + 1u];
-    uint32_t cond_asked;     // one more than the operator of the last folded condition that may be no constant expression (wf_val_folded_cold)
-    uint32_t cond_asked_end; // where it ends at the latest
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
