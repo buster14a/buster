@@ -168,7 +168,7 @@ struct Runtime
     RuntimeArchive archives[BUSTER_RUNTIME_ARCHIVES];
     uint32_t archive_count;
     // When it failed: the file that wasn't found, didn't read or (libc.so's script) didn't parse, the importer's result
-    // and errno.
+    // and its error.
     char failed_file[BUSTER_RUNTIME_PATH_BYTES];
     ImportResult import;
     int system_error;
@@ -294,7 +294,7 @@ static void runtime_identify(RuntimeProbe* probe, const struct stat* status)
 static bool runtime_probe(Runtime* runtime, const char* path, bool directory)
 {
     struct stat status;
-    const bool exists = stat(path, &status) == 0;
+    const bool exists = os_stat(path, &status) == 0;
     const bool found = exists && (directory ? S_ISDIR(status.st_mode) : S_ISREG(status.st_mode));
     runtime->probes_full = runtime->probes_full || runtime->probe_count == runtime->probe_capacity;
     if (runtime->probe_count < runtime->probe_capacity)
@@ -327,7 +327,7 @@ static bool runtime_check_probes(const Runtime* runtime, bool deferred)
         RuntimeProbe now = {
             .directory = recorded->directory,
         };
-        const bool exists = recorded->path.pointer != 0 && stat(recorded->path.pointer, &status) == 0;
+        const bool exists = recorded->path.pointer != 0 && os_stat(recorded->path.pointer, &status) == 0;
         if (exists && (recorded->directory ? S_ISDIR(status.st_mode) : S_ISREG(status.st_mode)))
         {
             runtime_identify(&now, &status);
@@ -348,21 +348,22 @@ static bool runtime_probes_current(const Runtime* runtime)
 static String8 runtime_read(Runtime* runtime, String8 path, RuntimeError* error)
 {
     String8 result = { 0 };
-    const int file = open(path.pointer, O_RDONLY | O_CLOEXEC);
+    const int file = os_open(path.pointer, O_RDONLY | O_CLOEXEC, 0);
     struct stat status;
-    const bool opened = file >= 0 && fstat(file, &status) == 0 && S_ISREG(status.st_mode);
+    int read_error = file < 0 ? -file : -os_fstat(file, &status);
+    read_error = read_error == 0 && !S_ISREG(status.st_mode) ? S_ISDIR(status.st_mode) ? EISDIR : EINVAL : read_error;
+    const bool opened = read_error == 0;
     char* bytes = opened ? arena_push(&runtime->files, (uint64_t)status.st_size + 1, 64) : 0;
     uint64_t done = 0;
-    int read_error = opened ? 0 : errno;
     while (bytes != 0 && read_error == 0 && done < (uint64_t)status.st_size)
     {
-        const ssize_t count = read(file, bytes + done, (uint64_t)status.st_size - done);
-        read_error = count > 0 || (count < 0 && errno == EINTR) ? 0 : count == 0 ? EIO : errno;
+        const long count = os_read(file, bytes + done, (uint64_t)status.st_size - done);
+        read_error = count > 0 || count == -EINTR ? 0 : count == 0 ? EIO : (int)-count;
         done += count > 0 ? (uint64_t)count : 0;
     }
     if (file >= 0)
     {
-        close(file);
+        os_close(file);
     }
     if (opened && bytes == 0)
     {
@@ -560,7 +561,7 @@ static bool runtime_library_identity(const char* name, uint64_t* device, uint64_
     {
         struct stat status;
         snprintf(path, sizeof(path), "%s/%s", runtime_library_directories[d], name);
-        found = stat(path, &status) == 0 && S_ISREG(status.st_mode);
+        found = os_stat(path, &status) == 0 && S_ISREG(status.st_mode);
         *device = found ? (uint64_t)status.st_dev : 0;
         *inode = found ? (uint64_t)status.st_ino : 0;
     }

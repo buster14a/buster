@@ -51,6 +51,8 @@ on:
       - 'src/buster/string.*'
       - 'src/buster/sha256.*'
       - 'src/buster/file.*'
+      - 'src/buster/base.h'
+      - 'src/buster/os*'
       - 'src/buster/json.*'
       - 'src/tests/tools/ci/timings*'
       - 'src/tests/tools/ci/timings/**'

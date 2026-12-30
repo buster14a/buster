@@ -737,6 +737,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "redeclare", true },
     { "list_names", true },
     { "read_again", true },
+    { "unread_operands", true },
     { "hidden_scopes", true },
     { "later_tags", true },
     { "request_align", false },

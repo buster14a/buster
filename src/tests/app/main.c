@@ -2,8 +2,8 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
 // The tests of build/compiler as a program, for test-lanes. main.c includes this file in each of its units, after the base's tests:
-//   - The state that the units share (docs/modules.md, "Programs that are still one file"): every unit finds each variable of arena's and lane's at the
-//     same address and reads what the unit before it wrote, and a second thread has thread-local state of its own.
+//   - The state that the units share (docs/modules.md, "Programs that are still one file"): every unit finds each variable of os's, arena's and lane's
+//     at the same address and reads what the unit before it wrote, and a second thread has thread-local state of its own.
 //   - The start page (#2886), where the link script makes one: the small state of arena and exit_helper together in one base page of .bss.
 //   - Unwinding (#652), in a static executable: backtrace from two of the test's calls deep walks them and every frame
 //     below them to the process's start. glibc unwinds a thread for pthread_exit and pthread_cancel through libgcc,
@@ -26,20 +26,27 @@
 // ---------------------------------------------------------------------------------------------------------------------
 // The state that the units share
 
-// 17 variables, and in a sanitizer build the tests' two switches. `thread_locals` of them come first.
+// 19 variables, and in a sanitizer build the tests' two switches. `thread_locals` of them come first.
 #define BUSTER_MAIN_TEST_THREAD_LOCALS 6
-#define BUSTER_MAIN_TEST_VARIABLES 19
+#define BUSTER_MAIN_TEST_VARIABLES 21
 
 typedef struct MainTestState MainTestState;
 struct MainTestState
 {
     const void* addresses[BUSTER_MAIN_TEST_VARIABLES];
     uint32_t count;
-    // arena_small_floor as the unit found it.
+    // arena_small_floor and wf_libc_late_init as the unit found them, and what it wrote into the second one, a function of its own.
     uint64_t found;
+    void (*found_init)(void);
+    void (*init)(void);
 };
 
-// Reads arena_small_floor, writes `value` there, and says where this unit has each variable.
+static void main_test_init(void)
+{
+}
+
+// Reads arena_small_floor and wf_libc_late_init, writes `value` and this unit's function there, and says where it has each variable. The function is never
+// called: wf_libc_late, which would have it called, stays false.
 static MainTestState main_test_state(uint64_t value)
 {
     MainTestState result = {
@@ -61,15 +68,20 @@ static MainTestState main_test_state(uint64_t value)
             &arena_slots,
             &arena_regions,
             &lane_process,
+            &wf_libc_late,
+            &wf_libc_late_init,
 #if BUSTER_SANITIZER_RESOURCES
             &arena_test_resources,
             &lane_test_resources,
 #endif
         },
-        .count = BUSTER_SANITIZER_RESOURCES ? 19 : 17,
+        .count = BUSTER_SANITIZER_RESOURCES ? 21 : 19,
         .found = arena_small_floor,
+        .found_init = wf_libc_late_init,
+        .init = main_test_init,
     };
     arena_small_floor = value;
+    wf_libc_late_init = main_test_init;
     return result;
 }
 
@@ -97,6 +109,7 @@ MainTestState main_test_state_dynamic(uint64_t value)
 static MainTestState main_test_units(void)
 {
     const uint64_t kept = arena_small_floor;
+    void (*const kept_init)(void) = wf_libc_late_init;
     const MainTestState own = main_test_state(4096);
     const MainTestState units[] = {
         main_test_state_link(2 * 4096),
@@ -106,10 +119,12 @@ static MainTestState main_test_units(void)
     for (uint32_t i = 0; i < BUSTER_ARRAY_LENGTH(units); i += 1)
     {
         BUSTER_CHECK(units[i].found == (i + 1) * 4096);
+        BUSTER_CHECK(units[i].found_init == (i == 0 ? own.init : units[i - 1].init) && units[i].found_init != units[i].init);
         BUSTER_CHECK(units[i].count == own.count && memcmp(units[i].addresses, own.addresses, sizeof(own.addresses)) == 0);
     }
-    BUSTER_CHECK(arena_small_floor == 4 * 4096);
+    BUSTER_CHECK(arena_small_floor == 4 * 4096 && wf_libc_late_init == units[BUSTER_ARRAY_LENGTH(units) - 1].init);
     arena_small_floor = kept;
+    wf_libc_late_init = kept_init;
     return own;
 }
 

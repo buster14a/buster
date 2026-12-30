@@ -974,9 +974,37 @@ only then:
   type where it has been read (`wf_type_vm_param_cold`), so that `__typeof__(*a) *b` behind `int (*a)[n]` has a size. The first one
   stops computing at `f()` in `f() + sizeof(struct S { ... })`, but `wf_declare_unread_cold` still declares what stands
   behind it, for the parameters that follow.
-- **Text that is read once more** forgets its names in between, in a function as well as in a list (`wf_names_take_back`):
-  `sizeof(struct S) + sizeof(struct S { int a; }) + 1.5` has two different `struct S`. Two readers of constants take turns,
-  and the static initializers of buster-opt are read with other bindings.
+- **Text is read more than once**: for its type, as a constant, and for its code. Two rules make that harmless:
+  - **A reader never sees a name that is declared at its own first token or behind it.** In `K + sizeof(enum { K = 3 })` the first `K`
+    is the outer one, each time. The undo logs know where a name was declared, so whoever begins at a token puts the rows from
+    there on aside (`wf_hide_names`) and binds them again when it is done (`wf_show_names`). Its own declarations go
+    then. If nothing had been read before, no row is aside, and its declarations stay. The question about a type, a constant
+    expression, the code of a range of tokens and the specifiers of a further declarator all begin so. The operands of an
+    `asm`, which are evaluated in an order of their own, are declared at once and need no more than that.
+    `wf_hide_scopes`, for a declaration that is read from inside of a function, and the initializer of a `const` object that a
+    constant needs put their rows aside with the same code (`wf_hide_rows_cold`).
+  - **Text gives the same types, however often it is read.** `__auto_type s = (struct { int a; }){ 1 };` takes its type from the
+    first reading and its value from the second. The records and enums of a function are noted by the token that they come from:
+    the `{` of a body, or a tag that nothing in front of it declares, as in `(struct S *)0` (`wf_type_of_text_cold`). A body that is read
+    again starts its members anew under the same number.
+    A mention that is read again finds the type complete, so `sizeof(struct S)` in front of the body is refused only if the first
+    reading checks it, which that of a typed statement expression's earlier statements doesn't.
+
+  Two readers of constants that take turns, and a trial that failed, take their names back (`wf_names_take_back`).
+- **An operand that isn't evaluated** declares what stands in it (6.2.1p4), also in a part that has no say in its type:
+  the list of a compound literal behind `sizeof`, the associations of a `_Generic` that its control doesn't pick, the operand
+  that `__builtin_choose_expr` leaves out, those of `__builtin_constant_p` and `__builtin_assume`. Whoever steps over such a
+  part calls `wf_declare_operand` on it, in the text's order: `_Generic(1, int: K, default: sizeof(enum { K }))` has the
+  outer K in front. It is a reader, too: what the part has declared before is forgotten first.
+  A tag that a part only names is declared by that, too (6.7.2.3p8): in a block behind `sizeof((int[]){ sizeof(struct S *) })`, `struct S *p;`
+  means that `S`, and `struct S { int a; };` another one.
+- **Whoever looks ahead** needs the names that stand between, and takes them back, since the text is read in its order afterwards:
+  - The count of a list's elements for `{ sizeof(enum { K = 3 }), [K] = 1 }`, and the comparison of a `_Generic`'s types for
+    `int (*)[K]` behind such an association (`wf_declare_ahead_cold`).
+  - The type of an expression that is evaluated later (`wf_peek_expr_type_cold`), as a cast to a union, `__auto_type` and a structure
+    in a list ask for it. The arguments that choose an overloaded function are asked for alike.
+  - The unwrapping of a string literal, which declares all that is around the literal once it has one.
+  - The step of a `for`, which is declared in front of the body and forgotten behind it (`wf_forget_step`), where it is read.
 - **A body or list that is read late** can meet a tag that the file declares behind it, of the same kind or another. That one
   isn't in scope (6.2.1p7), so a mention declares the function's own. `wf_tag_is_later` tells it from one in front, and
   `wf_tag_seen_sid` does so for the four fast readers of `struct S`. A function that is queued or held
@@ -1308,7 +1336,7 @@ column adds holds.
 | **T1** | The type table and its life, the rule functions, `wf_type_complete`, 15-bit codes, the expression record | `tyex_deep`, `tyex_far`, `wf_generic_types_match_cold`, `wf_fnptr_types_compatible_cold`, the run-time `?:`'s own rule, the clamp in `wf_ty_ptr` | #6077; #6148 at `-O0`; #6153; #6156's `_Generic`; #6157; #6160; #6165; #6169; #6177; #6193; #6194; #6225 | round trips and parity pass. A build with Windows x64's constants agrees with clang for that target on units of `_Static_assert`s: `_Generic`, compatible types, `int` with `long`, `double` with `long double` |
 | **T2** | One declarator reader at `-O0`; the modes of a reading | the dimension loops, the four readers of `(*name)`, `vm_eval`, `vm_params`, `vm_types`, `last_type_code` | the rest of #5784, #5564's declarator group, #6156's two declarators, #6223, #6227 | **built.** Every local, member and file-scope name of the corpora has the type that it had, but for two fixes. Random declarators in 17 places agree with chains of typedefs |
 | **T3** | One specifier table, for the phrase reader and buster-opt too | both specifier loops at `-O0`, those of B1 and the capture | the storage classes of block functions in #5564 | **built.** every set of up to five of 25 keywords agrees with clang in 13 places, but for three differences that C17 decides and `_Complex` integers: `buster-wf --specs` |
-| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name | the rule for names without a binding | #6491; #5564's redeclaration group, #6154, #6224 | **built.** the cost on prototypes is measured |
+| **T4** | Entities and bindings; new types instead of changed ones; the queue is lowered before a prototype changes a name; the scopes of tags and enumerators | the rule for names without a binding | #6491; #5564's redeclaration group, #6154, #6224 | **built.** the cost on prototypes is measured. What a queued body sees behind it is #6172's |
 | **T5** | **built.** 127 parameters (and so more than 64 bits in the three `kr_promoted_mask` fields), nested definitions, 16 dimensions on the readers that #6647 gave one limit | | #5607's pointers, parameters and definitions | 12 levels in any mix |
 | **C1** | Constant values with their designated subobject, the three facts, the arithmetic, on `WfReal` for floating values | the four copies of a cast, `wf_float_val_*` with `wf_f80_*` and `wf_f128_*`, the arithmetic of `#if` | #6112, #6152, #6216, #6218, #6226, #6263, #6266, most of #6155 | **built.** operator × type × type agrees with clang, and so does the record's table of forms: `wf_opt_test --const`, with its inputs in `src/samples/compiler/constants` |
 | **C2** | Static initializers, those with a null pointer constant included; objects with a value | `wf_ac_*`, `wf_float_init_*`, their dispatch | #5983, #6011, #5876, #6084, #6097, #6110, #6163, #6164, item 4 of #5948 | **built.** Random initializers that read random `const` objects agree with clang |

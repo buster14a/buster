@@ -4357,7 +4357,7 @@ static WfType wf_type_vector_cold(WfEngine* eng, WfType t, uint32_t bytes)
 // of a vector_size. That one makes another type of what is declared, so only who reads a type takes it: without OUT, or with
 // BUSTER_WF_NO_VECTOR in it, it is refused. The headers' attributes come here, so all that is rare stays behind that one pointer.
 BUSTER_WF_COLD_OZ
-static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+static void wf_read_attr_ex_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out, bool allow_alignas)
 {
     uint32_t* const out_align = out != NULL ? &out->align : NULL;
     const WfTile* const tile = eng->tile;
@@ -4375,8 +4375,12 @@ static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
             p += 1u;
             continue;
         }
-        if (k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_ALIGNAS)
+        if (k == WF_TOK_KW_ATTRIBUTE || (allow_alignas && k == WF_TOK_KW_ALIGNAS))
         {
+            if (k == WF_TOK_KW_ALIGNAS)
+            {
+                eng->decl_has_alignas = true;
+            }
             p += 1u;
             if (p < limit && kinds[p] == WF_TOK_LPAREN)
             {
@@ -4424,35 +4428,55 @@ static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
                         }
                     }
                 }
-                if (k == WF_TOK_KW_ALIGNAS && inner_s < p)
+                if (k == WF_TOK_KW_ALIGNAS)
                 {
-                    // `_Alignas(type)` asks for the type's alignment, an aligned typedef's included; `_Alignas(N)`
-                    // for N, where 0 asks for nothing (C17 6.7.5).
-                    uint32_t ap = inner_s;
-                    WfType named;
-                    uint32_t want = 0u;
-                    if (wf_read_type_name_cold(eng, &ap, p, wf_walk_type(), &named))
+                    if (inner_s >= p)
                     {
-                        wf_expect(eng, ap == p, ap);
-                        want = wf_type_alignment(eng, named);
+                        wf_expect(eng, false, p);
                     }
                     else
                     {
-                        want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
-                    }
-                    if (want > eng->decl_req_align)
-                    {
-                        eng->decl_req_align = want;
-                    }
-                    if (out_align != NULL && want > *out_align)
-                    {
-                        *out_align = want;
+                        // `_Alignas(type)` asks for the type's alignment, an aligned typedef's included; `_Alignas(N)`
+                        // for N, where 0 asks for nothing (C17 6.7.5).
+                        uint32_t ap = inner_s;
+                        WfType named;
+                        uint32_t want = 0u;
+                        if (wf_read_type_name_cold(eng, &ap, p, wf_walk_type(), &named))
+                        {
+                            wf_expect(eng, ap == p, ap);
+                            if (BUSTER_UNLIKELY(named.word == wf_ty_void() || wf_ty_is_fn_type(named.word) || !wf_type_complete(eng, named)) &&
+                                wf_checks_on(eng))
+                            {
+                                wf_fail_cold(eng, "_Alignas of an incomplete or function type");
+                            }
+                            want = wf_type_alignment(eng, named);
+                        }
+                        else
+                        {
+                            want = wf_req_align_expr_cold(eng, inner_s, p, &ap);
+                        }
+                        if (want > eng->decl_alignas)
+                        {
+                            eng->decl_alignas = want;
+                        }
+                        if (want > eng->decl_req_align)
+                        {
+                            eng->decl_req_align = want;
+                        }
+                        if (out_align != NULL && want > *out_align)
+                        {
+                            *out_align = want;
+                        }
                     }
                 }
                 if (p < limit && kinds[p] == WF_TOK_RPAREN)
                 {
                     p += 1u;
                 }
+            }
+            else if (k == WF_TOK_KW_ALIGNAS)
+            {
+                wf_expect(eng, false, p);
             }
             continue;
         }
@@ -4462,6 +4486,18 @@ static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
     wf_census_skip(eng, WF_CSKIP_ATTR_TOK, p - skip_s);
 #endif
     *pos_io = p;
+}
+
+BUSTER_WF_COLD_OZ
+static void wf_read_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+{
+    wf_read_attr_ex_cold(eng, pos_io, limit, out, false);
+}
+
+BUSTER_WF_COLD_OZ
+static void wf_read_spec_attr_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, WfAttrOut* out)
+{
+    wf_read_attr_ex_cold(eng, pos_io, limit, out, true);
 }
 
 // Reads the attributes at *pos_io, which stand behind the type T or the declarator that made it, and returns what they make of T.
@@ -4868,6 +4904,8 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
     {
         // The expression may hold declarations of its own, in a statement expression.
         const uint32_t saved_req = eng->decl_req_align;
+        const uint32_t saved_alignas = eng->decl_alignas;
+        const bool saved_has_alignas = eng->decl_has_alignas;
         const uint32_t saved_cleanup = eng->decl_cleanup_fn;
         const uint16_t saved_link = eng->decl_link_attrs;
         const uint8_t saved_target = eng->decl_target_bits;
@@ -4889,6 +4927,8 @@ static uint32_t wf_vla_count_cold(WfEngine* eng, uint32_t s, uint32_t e, WfWalk 
             result = wf_count_of_slot(slot);
         }
         eng->decl_req_align = saved_req;
+        eng->decl_alignas = saved_alignas;
+        eng->decl_has_alignas = saved_has_alignas;
         eng->decl_cleanup_fn = saved_cleanup;
         eng->decl_link_attrs = saved_link;
         eng->decl_target_bits = saved_target;
@@ -5647,6 +5687,7 @@ static uint32_t wf_ty_fnptr_for_cold(WfEngine* eng, uint32_t id, uint32_t to)
 BUSTER_WF_PRESERVE_COLD
 static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_t* out_value)
 {
+    const WfHiddenRows hidden = wf_hide_names(eng, s);
     const WfFailure was = wf_failure_now(eng);
     const WfNames names = wf_names_now(eng);
     uint32_t next = s;
@@ -5658,6 +5699,7 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
     {
         wf_names_take_back(eng, names);
     }
+    wf_show_names(eng, hidden);
     *out_value = result ? (int64_t)value.integer : 0;
     return result;
 }
@@ -5736,6 +5778,7 @@ static int64_t wf_offsetof_walk_cold(
                 }
                 else if (!wf_try_const_expr_cold(eng, s, e, &idx))
                 {
+                    wf_declare_operand(eng, s, e);
                     if (*count < BUSTER_WF_OFFSETOF_INDEXES)
                     {
                         indexes[*count] = (WfOffsetofIndex){
@@ -5850,9 +5893,31 @@ static WfType wf_infer_generic_type_cold(WfEngine* eng, uint32_t s, uint32_t e)
 // expression's type.
 #define BUSTER_WF_GENERIC_COMPARED 128u
 
+// The tokens [p, end) are read ahead of what stands in front of them, whose tags and enumerators are in scope there (C17 6.2.1p7):
+// `{ sizeof(enum { K = 3 }), [K] = 1 }`, whose elements are counted first. Declares those from token *FROM on, which goes on to p. The caller
+// takes them back (wf_names_take_back), and whoever reads the text in its order declares them then. At file scope nothing is taken back, so
+// they are declared early only for a name that nothing has declared yet, or a tag without its body. Tags have a namespace of their own.
+BUSTER_WF_COLD
+static void wf_declare_ahead_cold(WfEngine* eng, uint32_t* from, uint32_t p, uint32_t end)
+{
+    bool needed = eng->local_scope_depth != 0u;
+    for (uint32_t t = p; t < end && !needed; t += 1u)
+    {
+        const bool tag = wf_tok_is_tag_kw(eng->tile->kind[t - 1u]);
+        needed = eng->tile->kind[t] == WF_TOK_IDENT && (tag ? !wf_tag_has_body_cold(eng, eng->tile->data[t]) : eng->binds[eng->tile->data[t]] == 0u);
+    }
+    if (needed)
+    {
+        wf_declare_operand(eng, *from, p);
+        *from = p;
+    }
+}
+
 // The association of `_Generic` that the converted controlling type picks from [q, end): the one whose type is compatible with
 // it, else `default`, else the first, which only BUSTER_WF_GENERIC_FIRST tells from a valid selection. An association names a
 // complete object type that isn't variably modified, and no two name compatible ones (C17 6.5.1.1p2).
+// This reads the types only. One can have a name that an association in front of it declares, as in
+// `_Generic(x, char: sizeof(enum { K = 3 }), int (*)[K]: 2)`. The caller declares them all in order, with the one that is picked.
 BUSTER_WF_PRESERVE_TAIL_COLD
 static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType control, uint32_t* out_s, uint32_t* out_e)
 {
@@ -5863,6 +5928,8 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
     WfType named[BUSTER_WF_GENERIC_COMPARED];
     uint32_t named_count = 0u;
     const uint32_t start = q;
+    const WfNames names = wf_names_now(eng);
+    uint32_t declared = q;
     wf_check_half_float(eng, control.word);
     while (q < end)
     {
@@ -5886,6 +5953,10 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
         {
             uint32_t tp = ts;
             WfType association;
+            if (te > ts + 1u)
+            {
+                wf_declare_ahead_cold(eng, &declared, ts, te);
+            }
             if (wf_read_type_name_cold(eng, &tp, te, wf_walk_type(), &association))
             {
                 wf_expect(eng, tp == te, tp);
@@ -5918,6 +5989,7 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
             first_e = ee;
         }
     }
+    wf_names_take_back(eng, names);
     // Nothing reads the associations that aren't chosen.
     wf_check_strs_cold(eng, start, end);
     const uint32_t pick_s = match_e > match_s ? match_s : (def_e > def_s ? def_s : first_s);
@@ -5929,7 +6001,8 @@ static uint32_t wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, Wf
 }
 
 // The result expression [*out_s, *out_e) of the generic selection at p in a constant expression, whose type, value and
-// kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. False when the selection is
+// kind the selection has (C17 6.5.1.1p4), and in *out_next the token after its `)`. The caller declares what the associations
+// behind the result do (wf_declare_operand). False when the selection is
 // malformed or no association is chosen. A constant expression can stand in the middle of a declaration, whose
 // specifiers' code the types read here must leave alone.
 BUSTER_WF_PRESERVE_TAIL_COLD
@@ -5947,6 +6020,7 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
             const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
             result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e) == BUSTER_WF_GENERIC_CHOSEN;
             *out_next = close;
+            wf_declare_operand(eng, ctrl_e + 1u, *out_s);
         }
     }
     return result;
@@ -5987,7 +6061,9 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         uint32_t pick_e = 0u;
         if (wf_generic_pick_cold(eng, q, end_p, control, &pick_s, &pick_e))
         {
+            wf_declare_operand(eng, q, pick_s);
             result = wf_lower_expr_complex(eng, pick_s, pick_e, dst_reg, outer_live);
+            wf_declare_operand(eng, pick_e, end_p);
         }
         else
         {
@@ -8429,6 +8505,7 @@ BUSTER_WF_PRESERVE_COLD_OZ
 static int32_t wf_builtin_answer_cold(WfEngine* eng, WfNamedBuiltin which, uint32_t lparen, uint32_t rparen)
 {
     const WfConst c = wf_const_expr_cold(eng, lparen - 1u, rparen + 1u);
+    wf_declare_operand(eng, lparen + 1u, rparen);
     if (BUSTER_UNLIKELY(which == WF_BUILTIN_TYPES_COMPATIBLE_P && !wf_const_is_integer(&c)) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, "__builtin_types_compatible_p takes two type names");
@@ -8607,7 +8684,7 @@ static bool wf_eval_named_builtin_cold(
             }
         }
         break;
-        case WF_BUILTIN_ASSUME: break; // its argument isn't evaluated
+        case WF_BUILTIN_ASSUME: wf_declare_operand(eng, lparen + 1u, rparen); break; // its argument isn't evaluated
         case WF_BUILTIN_CONSTANT_P:
         case WF_BUILTIN_TYPES_COMPATIBLE_P:
             *out_val = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), wf_builtin_answer_cold(eng, which, lparen, rparen));
@@ -11132,6 +11209,10 @@ static uint32_t wf_lower_inline_asm_cold(WfEngine* eng, uint32_t p, uint32_t bod
             q += 1u;
         }
 
+        if (n_ops != 0u)
+        {
+            wf_declare_operand(eng, ops[0].expr_s, ops[n_ops - 1u].expr_e); // they are evaluated in an order of their own
+        }
         if (bad || n_total > 16u)
         {
             wf_fail_named_cold(eng, tmpl, " unsupported inline assembly");

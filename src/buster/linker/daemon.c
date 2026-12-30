@@ -6972,7 +6972,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
         {
             ExecutableCapture new_capture = { .arena = &cap_arena };
             ForeignDriverRun run = {
-                .begin = foreign_driver_now(),
+                .begin = os_now_ns(),
                 .arena = run_arena,
                 .names = run_names,
                 .flow_override = &daemon->flow,
@@ -6997,7 +6997,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
             {
                 run.most = daemon->lane_count != 0 ? daemon->lane_count : 1u;
             }
-            run.arguments_end = foreign_driver_now();
+            run.arguments_end = os_now_ns();
             run.open_pre_end = run.arguments_end;
             run.asked_lanes = daemon->lane_count;
             run.session_lanes = daemon->lane_count;

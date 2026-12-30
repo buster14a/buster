@@ -593,6 +593,7 @@ static uint32_t wf_known_for_cold(WfEngine* eng, uint32_t p, uint32_t step_s, ui
         eng->ctrl_sp = ctrl_sp;
         if (step_s < step_e)
         {
+            wf_forget_step(eng, step_s, step_e);
             wf_lower_expr_unused(eng, step_s, step_e);
         }
         wf_dead_end_cold(eng, outermost, false);

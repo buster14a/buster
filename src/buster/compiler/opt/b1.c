@@ -696,7 +696,8 @@ struct WfB1FnCtx
     uint32_t vec_written_count;
     bool vec_scanned;
 
-    uint32_t decl_align; // the largest alignment that the attributes of the declaration being read ask for, or 0
+    uint32_t decl_align;   // the largest alignment that the attributes of the declaration being read ask for, or 0
+    uint32_t decl_alignas; // the largest nonzero `_Alignas(...)` on the declaration being read, or 0
 
     // The locals that are bound to a register, by the system call's argument that is in it (wf_sink_read_register_cold).
     uint32_t bound_var[12];
@@ -2426,6 +2427,7 @@ static bool wf_b1_fn_ctx_begin(WfB1FnCtx* fc, WfB1ModuleCtx* mc, const WfOptFnDe
     fc->vec_written_count = 0u;
     fc->vec_scanned = false;
     fc->decl_align = 0u;
+    fc->decl_alignas = 0u;
     fc->bound_count = 0u;
     fc->decl_at = 0u; // the body's `{`, for the parameters
     fc->split_fields_used = 0u;

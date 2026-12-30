@@ -21,11 +21,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/utsname.h>
 #include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
@@ -42,7 +45,11 @@
 // After every system header. What os.h declares stays inside the program, as if it were `static` (docs/modules.md, "Programs that are still one
 // file").
 #pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+// The engine has names of its own for the system's calls (os_names.h) and leaves the base's unused.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
 #include <buster/os.h>
+#pragma clang diagnostic pop
 #pragma clang attribute pop
 // Its macros carry glibc's names.
 #include <buster/compiler/os_names.h>
@@ -2127,7 +2134,8 @@ struct WfTagUndo
 {
     uint32_t ident_id;
     uint32_t prev;
-    uint32_t at;      // the token of the tag where the scope declared it, or of its body once that was read, plus one; 0 for none
+    uint32_t from;    // the token of the tag where the scope declared it, plus one; 0 for none
+    uint32_t at;      // the same, or of its body once that was read
     uint16_t scope;   // wf_tag_scope_at's
     uint16_t defined; // whether this scope has read a body for the tag: a function that is read twice completes its list's tags twice
 };
@@ -2144,18 +2152,27 @@ struct WfStatementNames
 };
 #define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
 
-// The rows of the two undo logs that wf_hide_scopes has put aside. With no_room there are none, the unit has failed, and the names of the
-// scopes are still bound, so the caller leaves the declaration as it is, unread.
-typedef struct WfHiddenScopes WfHiddenScopes;
-struct WfHiddenScopes
+// The rows of the two undo logs that wf_hide_rows_cold has put aside: how many, and where they began. With no_room there are none, the unit has
+// failed, and the names are still bound, so the caller leaves the declaration as it is, unread.
+typedef struct WfHiddenRows WfHiddenRows;
+struct WfHiddenRows
 {
     uint32_t names;
     uint32_t tags;
+    uint32_t name_mark;
+    uint32_t tag_mark;
+    uint32_t consts;  // const_local_first
+    bool consts_wait; // const_locals_wait
+    bool no_room;
+};
+
+// The same for whole scopes (wf_hide_scopes).
+typedef struct WfHiddenScopes WfHiddenScopes;
+struct WfHiddenScopes
+{
+    WfHiddenRows rows;
     uint32_t base;       // undo_base
     uint32_t statements; // statement_base
-    uint32_t consts;     // const_local_first
-    bool consts_wait;    // const_locals_wait
-    bool no_room;
 };
 
 // A tag or an enumerator that the parameter list of a definition declares, whose scope is the list and the function's body
@@ -2289,6 +2306,7 @@ struct WfConstLocal
     uint32_t strings_base; // or where they are in this object of buster-opt's (BUSTER_WF_CE_SYM_IR), if it isn't 0
     uint32_t base;         // that of its addresses if it is static, which only buster-opt notes here (BUSTER_WF_CE_SYM_IR), or 0
     uint16_t undo;         // its entry in the undo log
+    uint16_t hidden;       // which const_local_level put that aside, or 0
     uint16_t tag_undo;     // the entries that the tags' log had
     uint8_t state;
 };
@@ -2360,6 +2378,17 @@ struct WfTypeLog
 #define BUSTER_WF_TYPE_FAILED 0x02u
 
 // What constant expressions read: one allocation, of which most units use no page.
+// The records and enums that the function has got from its text, each by the token that it came from (wf_type_of_text_cold). A unit can't have more
+// records than there is room for here.
+#define BUSTER_WF_TEXT_TYPES 8192u
+typedef struct WfTextTypes WfTextTypes;
+struct WfTextTypes
+{
+    _Alignas(64) uint64_t keys[BUSTER_WF_TEXT_TYPES]; // the buffer's contents (wf_type_slice), and the token
+    uint32_t numbers[BUSTER_WF_TEXT_TYPES];
+    uint32_t count;
+};
+
 typedef struct WfConstTables WfConstTables;
 struct WfConstTables
 {
@@ -2374,10 +2403,8 @@ struct WfConstTables
     _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
     WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
     _Alignas(4096) uint8_t const_lanes[BUSTER_WF_CONST_LANE_BYTES]; // the vectors that an expression computes
+    WfTextTypes text_types;
     _Alignas(4096) uint32_t const_not_null[BUSTER_WF_MAX_CONST_NOT_NULL]; // the names whose address a constant took for one that isn't null (#6163)
-    _Alignas(4096) WfUndo const_aside[BUSTER_WF_MAX_UNDO]; // the bindings that came after an object, while its initializer is read
-    _Alignas(4096) WfTagUndo const_aside_tags[BUSTER_WF_MAX_TAG_UNDO];
-    _Alignas(4096) uint32_t const_aside_at[BUSTER_WF_MAX_UNDO]; // undo_at of const_aside
 };
 
 // An object at file scope that the end of the unit may have to place again (wf_place_late_objects_cold).
@@ -3555,7 +3582,11 @@ struct WfInitWalk
     uint32_t most; // the elements of an array that its values have reached, up to its last designator and at its end: those can have no bytes
     uint32_t raw_at; // the rest of a run of packed bytes, in eng->raw_byte_buf
     uint32_t raw_left;
-    uint32_t relocs; // data_reloc_from for a static object's value, while a compound literal in it is initialized
+    union
+    {
+        uint32_t relocs;   // data_reloc_from for a static object's value, while a compound literal in it is initialized
+        uint32_t declared; // of a count: the first token whose tags and enumerators it hasn't declared (wf_declare_ahead_cold)
+    };
     uint32_t left_at; // the value in this tile for which an element of an array without a size was opened last, or none (wf_init_elide_cold)
     uint8_t use; // WfInitUse
     bool fresh; // nothing has been read: the next value is the object's own
@@ -3608,6 +3639,8 @@ struct WfStreamInit
     WfType spec; // base type from the declaration's specifiers, kept across declarators (#6458)
     uint32_t decl_flags;
     uint32_t spec_req_align;
+    uint32_t spec_alignas;
+    uint32_t spec_words;
     uint32_t spec_attr_align;
     uint32_t spec_alias;
     uint32_t spec_section_id;
@@ -4683,6 +4716,10 @@ struct WfEngine
     // unit's realigned functions, so that .eh_frame looks for none in a unit without them.
     uint32_t decl_req_align;
     uint32_t decl_spec_req; // what the specifiers at file scope ask for, where decl_req_align isn't 0: for each of their declarators
+    uint32_t decl_alignas;  // largest nonzero `_Alignas(...)` on the current declaration (C17 6.7.5p4)
+    uint32_t decl_spec_alignas;
+    uint32_t decl_spec_words; // WfSpecWord bits of the current file-scope declaration's specifiers
+    bool decl_has_alignas;  // whether the current attribute run contained `_Alignas(...)` (including `_Alignas(0)`)
     uint32_t fn_local_align;
     // Of the function being lowered (#6029): the eightbytes its named parameters take on the stack, padding included,
     // and, when there are any, the largest alignment above 16 among those parameters (0 for none; stale without them).
@@ -4773,7 +4810,8 @@ struct WfEngine
     WfConstObject* const_objects;
     uint32_t const_leaf_count;
     uint32_t const_local_count; // each goes with its scope
-    uint32_t const_local_first; // those before are of a function whose scopes are hidden (wf_hide_scopes)
+    uint32_t const_local_first; // those before were there when rows went aside, and stay until these are back (wf_hide_rows_cold)
+    uint32_t const_local_level; // how many times rows are aside now
     uint32_t const_image_used;
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;

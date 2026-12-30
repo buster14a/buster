@@ -1499,7 +1499,7 @@ static uint32_t wf_opt_names_in_body(WfEngine* eng, uint32_t fi)
 {
     const WfHiddenScopes hidden = wf_hide_scopes(eng);
     // Without room for the scopes' names the tables stay those of the function that they are for.
-    const uint32_t was = wf_opt_names_for(eng, hidden.no_room && eng->opt != NULL ? eng->opt->store.name_fn : fi);
+    const uint32_t was = wf_opt_names_for(eng, hidden.rows.no_room && eng->opt != NULL ? eng->opt->store.name_fn : fi);
     wf_show_scopes(eng, hidden);
     return was;
 }
