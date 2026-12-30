@@ -36974,7 +36974,6 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
         }
         if (!done)
         {
-            const WfBind* const binds = eng->binds;
             eng->defs_end = 0u;
             const bool body_pragmas = BUSTER_UNLIKELY(wf_has_pragma(kinds, safe_limit)) && wf_pragma_in_braces_cold(tile, safe_limit);
             eng->tile->body_pragmas = body_pragmas;
@@ -37162,7 +37161,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                 else if (bk == WF_TOK_IDENT)
                 {
                     const uint32_t tdid = datas[q];
-                    const WfBind tb = binds[tdid];
+                    const WfBind tb = eng->binds[tdid];
                     // `__auto_type` takes the general declaration path, which deduces its type (#5576), and so does an
                     // aligned typedef, whose alignment that path reads (#5571), and `F f` through a function typedef,
                     // which declares a function there (#5740).
