@@ -291,3 +291,16 @@ At musl's price shell.c would take 10% less time, sqlite3.c and radbin 6 to 7%, 
 - **Smaller tiles** (`h53`, 24, 32 and 40 K tokens in place of 48): radbin +0.5%, lnk -0.5%, shell.c, sqlite3.c and raddbg level. It is where the tables meet borders of 2 MB.
 - **Campaign of the names session** (`campaign.md`): 466,000 programs with each of two builds, 135,000 conditions, 3,450 batches; seven faults, all fixed.
 - **Reviews under way on `ed805d24`**: the macros session reads the one planner, the declarations session goes through every mask over token kinds, the names session runs a second round. Heavy gates run in `/dev/shm/hv3`.
+
+## Notes of 01:20 UTC, 30 December
+
+- **Head** `c3925504`, main `e5cb1f1a` (#6986, #6991, #6993, #6992 and the linker's #6959 since the evening). No further main is taken before the pull request. #6976 still waits for the queue.
+- **Reviews by sessions that hadn't written the part** found, after everything had been clean: rows taken between the question for room and the write (`202a6e3d` signatures, `85738b07` the encoder behind `rsp`, wrong code from ten calls with seven
+  arguments on), a table row as long as a tile (`246b1452`), seven kinds of wrong expansion in the one planner (`84755f27`, `c240481d`), types and keywords as values (`a1ba911f`, `df8ae5e1`, `a4d0b2a5` and the one after it), and what `main`'s new
+  checks need in the quick readers after each merge (`wf_fs_record`, `wf_plain_members_warm`, `wf_params_fit_registers`). The README of the record has the table.
+- **Macros** agree with clang in 957,910 random programs (`callfuzz.py`); #6635 is fixed on the way, in the general expander.
+- **Command lines and surroundings** (`cmdfuzz.py`, `envcheck.py`, `sysfail.py`, `limits.py`): 36,000 lines, 57 surroundings, each system call failing once: as main, no crash.
+- **`h54`** (115 rounds, four placements, `vu7` = `4adc1635`): 1.277 over A, 1.287 for the state before the reviews in the same rounds; the difference is main's new checks and one page fault a process, which `own_text` caused and which is gone again.
+- **Not worth it**: the check of stored prototypes without a branch for two names (more instructions, the same mispredictions).
+- **Left before the pull request**: the last random runs (macros, names, declarations), `build/wf_layout` on the final code, `/dev/shm/full.sh` (all gates, with `versions` and `objcheck` against main), series, final hold with A, B, main and head (`tools/final_table.py`),
+  profile (`tools/profkind.py`), record, pull request.
