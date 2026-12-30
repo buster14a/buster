@@ -17,13 +17,13 @@
 # user's cache (#2628); BUSTER_TOOLCHAIN=path builds with PATH's as found.
 #
 # A build configures build/cmake/VARIANT, Ninja Multi-Config's tree for the BUSTER_* environment's host ISA,
-# runtime, sanitizer, fuzzing, debug information and Release in parts (BUSTER_RELEASE_PARTS=1), only when the settings, PATH or the toolchain changed since it
+# runtime, sanitizer, fuzzing, debug information and the form of the programs that ship (--unity), only when the settings, PATH or the toolchain changed since it
 # last did (a changed clang starts the tree afresh), then has Ninja build what changed: an unchanged build compiles
-# and links nothing. It builds Develop (Release's optimization in parts, for the edit loop; the owner's default
+# and links nothing. It builds Develop (an object for each file, for the edit loop; the owner's default
 # since #2559) unless --config says Release or Debug; Release is the configuration every timing and benchmark measures,
 # and the default of the command that exists to measure (shifts). It runs at most one compile per core of the CPUs it may run on, and when it builds the executable,
 # build/cmake/VARIANT/CONFIG/compiler, it publishes that file as build/compiler (a hard link, the same file), the
-# linker's executable built with it in Release (or by --target buster-ld), CONFIG/buster-ld, as build/buster-ld
+# linker's executable built with it, CONFIG/buster-ld, as build/buster-ld
 # (#5465), and its configuration's compile commands as build/compile_commands.json, once the build has succeeded. Builds of one tree, and publications, wait
 # for each other.
 #
@@ -474,7 +474,11 @@ if [ "$command" = configure ] || [ ! -f "$stamp" ] || [ ! -f "$tree/build.ninja"
     printf '%s\n' "$wanted" > "$stamp"
 fi
 phase configure
-[ "$command" != configure ] || exit 0
+if [ "$command" = configure ]; then
+    # An editor needs the database alone, and nothing that is built.
+    [ -f "$root/build/compile_commands.json" ] || cp -- "$tree/$config/compile_commands.json" "$root/build/compile_commands.json"
+    exit 0
+fi
 
 if [ -z "$jobs" ]; then
     jobs="$(cores)"
@@ -509,7 +513,6 @@ build()
                     [[ "$target" != /* ]] || continue
                     case "$target" in
                         *.o) trace="${target%.o}.json" ;;
-                        Develop/source-pieces/*/piece*.raw.bc) trace="$target.json" ;;
                         *) continue ;;
                     esac
                     if [ -f "$tree/$trace" ]; then
@@ -520,13 +523,12 @@ build()
             fi
         fi
         tail -c "+$((offset + 1))" "$log" | awk -F '\t' -v total="$((end - start))" -v config="$config" '
-            $4 ~ /\.c\.o$/ { name = $4; sub(/^.*\//, "", name); sub(/\.o$/, "", name); count += !(name in time); time[name] = $2 - $1 }
-            $4 ~ /^Develop\/source-pieces\/[^/]+\/piece[0-9]+\.raw\.bc$/ {
-                pieces += 1; name = $4; sub(/^Develop\/source-pieces\//, "", name); sub(/\.raw\.bc$/, "", name); time[name] = $2 - $1
-            }
+            # A file has several outputs in the log, by a relative and an absolute path. In Develop its text and its object are apart.
+            $4 ~ /\.(c|ll)\.o$/ { name = $4; sub(/^.*\/objects\//, "", name); sub(/\.(c|ll)\.o$/, ".c", name); count += !(name in time); time[name] = $2 - $1 }
+            $4 ~ /\.ll$/ { name = $4; sub(/^.*\/objects\//, "", name); read += !(name in texts); texts[name] = 1 }
             END {
-                line = sprintf("build.sh: %s: %u units compiled", config, count)
-                if (pieces > 0) { line = line sprintf(", %u source pieces compiled", pieces) }
+                line = sprintf("build.sh: %s: %u files compiled", config, count)
+                if (read > 0) { line = line sprintf(" of %u read", read) }
                 line = line sprintf(", the build took %.1f s", total / 1e6)
                 n = 0
                 for (name in time) { names[++n] = name }
@@ -546,8 +548,8 @@ build()
 
 # Publishes the configuration's executable as build/compiler, a hard link to it (or a copy where the file system has
 # none), renamed into place, its buster-ld as build/buster-ld the same way, and its compile commands as
-# build/compile_commands.json, each only when it changed. A build that didn't build buster-ld (Develop, Debug or a
-# fuzzing tree, unless --target names it: with_linker is 0) removes the published one, even where an earlier build
+# build/compile_commands.json, each only when it changed. A build that didn't build buster-ld (a fuzzing tree, or --target
+# without its name: with_linker is 0) removes the published one, even where an earlier build
 # left one in the tree, so that build/buster-ld is never another build's beside build/compiler; and a tree that has
 # no executable, where only --target buster-ld has built, removes the published build/compiler for the same reason.
 # Publications wait for each other.
@@ -557,8 +559,8 @@ publish()
     flock "$publication"
     # Both files are made first, so that a failure leaves the published ones as they were.
     local commands="$root/build/.compile_commands.json.$$" next="$root/build/.compiler.$$" next_linker="$root/build/.buster-ld.$$" changed=0
-    # Ninja updates this configuration's database when its inputs change. Copy, never hard-link: the next build
-    # may rewrite its cached database before a later compile fails, which must leave the published files intact.
+    # CMake writes this configuration's database when it configures. Copy, never hard-link: the next build
+    # may write it again before a compile fails, which must leave the published files intact.
     if ! cmp -s -- "$tree/$config/compile_commands.json" "$root/build/compile_commands.json"; then
         cp -f -- "$tree/$config/compile_commands.json" "$commands" || { rm -f -- "$commands"; return 1; }
         changed=1
@@ -592,11 +594,10 @@ publish()
     fi
 }
 
-# The default build's targets: the executable, and in Release outside a fuzzing tree buster-ld too, which CMake leaves
-# out of `all` since, one whole -O3 unit, it would slow Develop's edit loop (#5465).
+# The default build's targets: the executable, and buster-ld too but in a fuzzing tree, whose driver has the linker in it.
 products=(all)
 with_linker=0
-if [ "$config" = Release ] && [ "${BUSTER_FUZZ_AVAILABLE:-0}" != 1 ]; then
+if [ "${BUSTER_FUZZ_AVAILABLE:-0}" != 1 ]; then
     products+=(buster-ld)
     with_linker=1
 fi
