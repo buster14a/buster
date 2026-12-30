@@ -816,6 +816,7 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     char text[sizeof(eng->fail_text)];
     memcpy(text, eng->fail_text, sizeof(text));
     eng->failed = false;
+    eng->fail_stays = false;
     for (uint32_t k = 0u; k <= at && !eng->failed; k += 1u)
     {
         if (k < at || who != WF_B1_ERROR_STANDS)

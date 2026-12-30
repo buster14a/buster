@@ -38,7 +38,20 @@ do_struct|a struct or union value cannot be converted to a scalar type||struct S
 if_vector|a vector converts only to and from a vector or an integer of its size||typedef int V __attribute__((vector_size(16))); int f(V* v) { if (*v) return 1; return 2; }
 assign_struct_to_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a; a = s; return a; }
 struct_arg|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int g(double); int f(struct S s) { return g(s); }
-incomplete_param_use|a struct or union value cannot be converted to a scalar type||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
+double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(double d) { return g(d); }
+constant_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(void) { return g(1.5); }
+double_for_second_pointer|a floating value and a pointer cannot be converted to each other||int g(int, int*, int); int f(double d) { return g(1, d + 1, 2); }
+long_double_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(void*, double); int f(long double d) { return g(d, 1.0); }
+complex_for_pointer_param|a floating value and a pointer cannot be converted to each other||int g(int*); int f(_Complex double z) { return g(z); }
+complex_in_pointer|a floating value and a pointer cannot be converted to each other||int f(_Complex double z) { int* p = z; return p != 0; }
+# h's parameter stands right behind g's in the pool, since both were called: an argument too many isn't checked against it.
+too_many_doubles|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(1, d + 1); }
+too_many_doubles_first|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(d, d); }
+too_many_complex|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(_Complex double z) { return g(1, z); }
+too_many_vectors|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } typedef int V __attribute__((vector_size(16))); int f(V v) { return g(1, v); }
+too_many_structs|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } struct S { int a; }; int f(struct S s) { return g(1, s); }
+too_many_in_a_call|too many arguments to function call||int g(int); int h(int*); int b(int* p) { return g(1) + h(p); } int f(double d) { return g(g((int)d), ({ d; })); }
+incomplete_param_use|a structure, a union or a vector as the argument for a parameter that is none||struct T; int g(struct T*); int f(struct T* p) { return g(*p); }
 init_struct_in_int|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { int a = s; return a; }
 incomplete_local|a variable has an incomplete struct or union type||struct T; int f(void) { struct T t; return 0; }
 # Only wf_discard_access_cold finds these, which asks for the type of a value that nobody uses (#6230). It goes on without one where the typer just
@@ -745,6 +758,14 @@ invert_float|invalid operand of a unary operator: '~' of a pointer or a floating
 invert_pointer|invalid operand of a unary operator: '~' of a pointer or a floating value||int f(int* p) { return ~p != 0; }
 invert_floating_vector|invalid operand of a unary operator: '~' of a pointer or a floating value||typedef float V __attribute__((vector_size(16))); V f(V v) { return ~v; }
 invert_float_in_generic|invalid operand of a unary operator: '~' of a pointer or a floating value||int f(float d) { return _Generic(~d, int: 1, default: 2); }
+switch_on_a_pointer|a switch on a value that is no integer||int f(int** s) { switch (*s) { case 1: return 2; } return 0; }
+switch_on_an_array|a switch on a value that is no integer||int f(void) { int a[2] = { 0 }; switch (a) { default: return 2; } }
+switch_on_a_function|a switch on a value that is no integer||int g(void); int f(void) { switch (g) { case 1: return 2; } return 0; }
+switch_on_a_float|a switch on a value that is no integer||int f(double d) { switch (d) { case 1: return 2; } return 0; }
+switch_on_a_float_behind_a_comma|a switch on a value that is no integer||int f(int a) { switch (a, 1.5) { default: return 2; } }
+switch_on_a_vector|a switch on a value that is no integer||typedef int V __attribute__((vector_size(16))); int f(V v) { switch (v) { case 1: return 2; } return 0; }
+switch_on_a_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; }; int f(struct S s) { switch (s) { case 1: return 2; } return 0; }
+switch_on_a_void_call|a void expression cannot be used as a value||void g(void); int f(void) { switch (g()) { case 1: return 2; } return 0; }
 not_of_a_struct|a struct or union value cannot be converted to a scalar type||struct S { int n; }; int f(struct S s) { return !s; }
 not_of_a_void_call|a void expression cannot be used as a value||void g(void); int f(void) { return !g(); }
 not_of_a_vector|'!' of a vector||typedef int V __attribute__((vector_size(16))); V f(V v) { return !v; }

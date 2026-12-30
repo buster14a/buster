@@ -54,6 +54,16 @@ static inline void wf_linked_end(WfEngine* eng, const WfLinkedReading* reading, 
     }
 }
 BUSTER_WF_PRESERVE_COLD static bool wf_tag_is_later(const WfEngine* eng, uint32_t id, uint32_t val);
+BUSTER_WF_PRESERVE_COLD static uint32_t wf_tag_late_sid_cold(WfEngine* eng, uint32_t id, uint32_t sid);
+
+// The number of the struct or union that the tag id means in the text that is read now, or 0 for wf_parse_struct_spec_cold to find out: nothing
+// has declared it, it is another kind of tag, or the file may declare it behind the function or the list that is read late now.
+static inline __attribute__((always_inline)) uint32_t wf_tag_seen_sid(WfEngine* eng, uint32_t id, bool is_union)
+{
+    const uint32_t sid = wf_tag_record_sid(eng->tag_struct_id[id], is_union);
+    return BUSTER_UNLIKELY((eng->tags_known | eng->late_proto) != 0u) ? wf_tag_late_sid_cold(eng, id, sid) : sid;
+}
+
 BUSTER_WF_PRESERVE_RARE static bool wf_tag_is_here_cold(WfEngine* eng, uint32_t id, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_RARE static uint32_t wf_enter_statement_cold(WfEngine* eng, uint32_t p, uint32_t scope);
 BUSTER_WF_PRESERVE_RARE static void wf_end_statements_cold(WfEngine* eng, uint32_t p);
@@ -321,7 +331,7 @@ BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_fn_again_cold(WfEngine* eng,
 static WfFnAgain wf_declare_fn_by_tokens(WfEngine* eng, uint32_t id, uint32_t result, uint32_t p, uint32_t flags);
 BUSTER_WF_PRESERVE_COLD static WfFnAgain wf_declare_read_fn_cold(
     WfEngine* eng, uint32_t id, uint32_t result, uint32_t flags, bool old_style, const WfFnParamRes* read);
-static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count);
+static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t proto);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* types, const uint32_t* idents, uint32_t count);
 BUSTER_WF_PRESERVE_COLD static void wf_check_defined_once_cold(WfEngine* eng);

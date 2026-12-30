@@ -423,6 +423,61 @@ clang's object or stop the compile with a diagnostic naming them:
   error and leave no object. The value fixtures `attr_cleanup.c`, `attr_init.c`, `overloadable.c` and `tgmath_ctrl.c`
   print clang's values at every tile target.
 
+## GNU C vectors: `vector_size` and what a vector can be an operand of (#5573)
+
+**Where it stands decides what it applies to,** as in clang. Among the specifiers, in front of the type or behind it, it makes the
+type that every declarator starts from, so `int __attribute__((vector_size(16))) *p` is a pointer to a vector. Behind a declarator,
+or in front of a later one of a list, it belongs to that declarator alone and applies to its whole type:
+`int *p __attribute__((vector_size(16)))` asks for a vector of pointers and is refused, where gcc takes the pointer to a vector.
+
+- **Reading it.** `wf_read_attr_cold` gives the bytes that a list asks for to who passes a `WfAttrOut`, and that reader of a type gives them
+  to `wf_type_vector_cold`: the reader of specifiers (`wf_read_spec_list_cold`), the one of declarators and B1's own
+  (`wf_b1d_decl_attrs`). Everyone else calls `wf_skip_attr_cold`, which refuses it. So a new place for attributes can't lose one, as all but a typedef at file scope did.
+- **What it costs a type without one.** The loop over members runs for every structure of every header and has no register to spare, so the
+  size and the alignment that attributes in front of a member ask for are one word there, with one test. Variables of their own, there and
+  in the readers of specifiers before #6696, and a second function around the reader of attributes made `buster-opt` execute 0.4% more
+  on Lua and 0.3% more on musl.
+- **Sizes:** a positive multiple of the element's with a power of two of elements, as gcc has it, and at most 4,096 bytes, since a
+  vector's alignment is its size. The argument has to be an integer constant expression that both compilers take:
+  `(8, 16)` and `(int)(8.5 + 7.5)` are refused.
+- **Elements:** integers but `_Bool`, and real floating types. An `enum` counts as its integer type, as in gcc. Refused are pointers,
+  arrays, functions, structures, complex and `_Atomic` types and vectors.
+- **An error in a structure's body or in a prototype** that nothing uses isn't found, as every other error there, since those are read
+  when they are needed.
+
+**Operands.** `wf_vector_operands_invalid_cold` has the rule for both emitters and for the typer:
+
+| Beside the vector | Taken |
+| --- | --- |
+| another vector | one of its size, whatever its lanes, as clang does. A shift's count needs as many lanes; `%`, shifts and bitwise operators need integers |
+| an integer, for integer lanes | one that is no wider than a lane, or a constant that a lane holds, signed or not: `v + 1L`, `v & 0x80000000` |
+| a floating value, for floating lanes | one of the lanes' type or a narrower one, or a constant that a lane holds exactly: `f * 2.0`, but not `f * 0.1` |
+| an integer, for floating lanes | one whose type the significand holds, or a constant that a lane holds exactly |
+| a floating value, for integer lanes | one of a lane's size, which clang converts |
+| the count of `v << s` | any integer; and `s << v` makes every lane of any integer `s` |
+
+- **A scalar that has to be a constant** is an immediate, or its tokens are read again (`wf_check_lanes_cold`), since a floating
+  constant's value is only in the code by then. The emitter leaves a mark, and `wf_eval_expr` checks its whole expression at its end if
+  there is one: any more use of the operator's place inside that walk costs its loop a register. B1 leaves an expression that isn't an
+  immediate to `-O0`'s copy of the reader, by `unread`, and keeps its own code. An operand of `sizeof` isn't checked for this.
+- **Without a cast** a vector becomes another of its size and nothing else, in an assignment, an initializer, an argument, a result and
+  `?:` (`wf_record_value_invalid_cold`). `wf_emit_explicit_cast_cold` is the cast's own function, and the only one that makes an integer
+  of a vector: `wf_emit_cast_cold`, which every other conversion uses, refuses that. `wf_type_conditional` has the rule for `?:`, which
+  both emitters and the typer ask. clang also takes a scalar there, for every lane,
+  and a vector of one element where a scalar stands; gcc refuses both, and so do we.
+- **Refused, too:** `!v`, `v && w`, `~` of floating lanes, and a vector as a condition or in `switch`.
+- **Sizes above 16 bytes** are objects in memory for both emitters, which compute them in pieces of 16. They are passed and returned in
+  memory above 64 bytes, as clang does.
+
+**The value fixtures.** Each prints sizes, alignments or a hash of the lanes against clang; the groups `vector_places` in `gates_values.c`
+have the refusals.
+
+- `vector_places.c`: `vector_size` in every place of a declaration and of a type name, at file scope, in blocks and in
+  declarations whose initializers are longer than a tile (#6458), and the scalars that may stand beside a vector.
+- `vector_large.c`: vectors of 128, 256 and 4,096 bytes in every operator, in calls, and as aligned objects and members.
+- `complex_to_scalar.c`: complex values where 14 real types stand without a cast, in initializers, assignments and arguments.
+- `record_layout.c` also has members with an attribute in front of their declarator or behind its `*`.
+
 ## Record layout (#6117, #6118, #6119)
 
 `wf_parse_struct_body_cold` places each member as it reads it, by clang's rules (gcc's too except where noted):
@@ -430,6 +485,8 @@ clang's object or stop the compile with a diagnostic naming them:
 - **Members** (`wf_place_member_cold`): `packed` on the record or the member drops the alignment of the member's type, an aligned
   typedef's included; the member's own `_Alignas` or `aligned` raises it again; `#pragma pack(N)` caps the result. It is the same for
   scalars, for a struct or union defined inside the record and for an anonymous one.
+- **A declarator in parentheses, or with an attribute in front of it or behind its `*`** (`wf_parse_member_cold`, #5573): the
+  attribute counts for that member alone, as in `int a, __attribute__((aligned(16))) b, c;`. The usual declarators don't get there.
 - **Bit-fields** (`wf_place_bitfield_cold`): one that would cross its type's storage unit starts the next, unless it is packed or any
   `#pragma pack` is in force. A packed one has alignment 1, but under `#pragma pack(N)` its type's, at most N. An unnamed one
   doesn't align the record. A union grows by the bytes that the bits need, not by the unit.

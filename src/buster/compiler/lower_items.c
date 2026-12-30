@@ -179,6 +179,9 @@ static void wf_items_read(const WfEngine* eng, const uint8_t* kinds, const uint3
         const WfLanes is_union = (WfLanes)((item & (tag_names & (wf_items_is(k, WF_TOK_KW_UNION) << 1))) != 0u);
         const WfLanes number = (value & ~BUSTER_WF_TAG_PROTOS_MASK) ^ (is_union & BUSTER_WF_TAG_UNION_BIT);
         bad |= by_tag & (WfLanes)(number - 1u >= BUSTER_WF_TAG_SID_MASK);
+        // wf_tag_seen_sid: where a body or a list is read late, the file may declare the tag behind it. Both limits are 0 elsewhere, and nothing is above them then.
+        const WfLanes protos = (value & BUSTER_WF_TAG_PROTOS_MASK) >> BUSTER_WF_TAG_PROTOS_SHIFT;
+        bad |= by_tag & ((WfLanes)(number - 1u > ((eng->tags_known - 1u) & UINT32_C(0xffff))) | (WfLanes)(protos > eng->late_proto - 1u));
         word = wf_lanes_pick(by_tag, BUSTER_WF_TY_STRUCT | ((number & BUSTER_WF_TAG_SID_MASK) << BUSTER_WF_TY_ID_SHIFT), word);
     }
     const WfLanes base_code = extra & BUSTER_WF_TYPE_CODE_MASK;

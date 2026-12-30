@@ -688,6 +688,10 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t p, uint32_t d_osp)
     return vtop;
 }
 #else
+        if (BUSTER_UNLIKELY(eng->lane_checks != 0u))
+        {
+            wf_check_lanes_cold(eng, p);
+        }
         result = (WfExprOut){ .v = vtop, .next_p = p, .cc = cc };
     }
     return result;

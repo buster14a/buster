@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # redcall.py NEW MAINS FILE...: the smallest program of a file from callfuzz.py on which NEW prints other tokens than clang, and MAINS clang's (or `-` for any). NEW and MAINS
 # are builds with hook.py's patch.
-import os, re, subprocess, sys, itertools
+import os, re, subprocess, sys
 sys.argv,A=[sys.argv[0],sys.argv[1],'1','1'],sys.argv[1:]
 import callfuzz as c
 NEW=c.W+A[0]+'/buster-cc'; MAIN=None if A[1]=='-' else c.W+A[1]+'/buster-cc'; T='/dev/shm/callfuzz/red.%d'%os.getpid()
@@ -10,7 +10,8 @@ def bad(L):
     open(T+'.c','w').write('\n'.join(L)+'\n'); p=subprocess.run(['clang','-E','-P','-w',T+'.c'],capture_output=True)
     if p.returncode: return False
     open(T+'.e.c','wb').write(p.stdout); w=toks(NEW,T+'.e.c')
-    if w[0] or w==toks(NEW,T+'.c'): return False
+    n=toks(NEW,T+'.c')
+    if w[0] or w==n: return False
     if MAIN and w!=toks(MAIN,T+'.c'): return False
     return True
 TOK=re.compile(r'"[^"]*"|\w+|##|#|\S|\s+')
