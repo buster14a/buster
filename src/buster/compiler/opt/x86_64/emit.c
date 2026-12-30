@@ -17,7 +17,7 @@
 #define BUSTER_WF_EMIT_RBP BUSTER_WF_B2_GPR_RBP
 
 #if defined(__clang__) && defined(__x86_64__) && defined(__ELF__)
-#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold, aligned(16), section(".wf_opt_agg")))
+#define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold, minsize, aligned(16), section(".wf_opt_agg")))
 #else
 #define BUSTER_WF_EMIT_PROMO_COLD __attribute__((noinline, cold))
 #endif
@@ -255,7 +255,7 @@ struct WfEmitAt
     uint8_t base;
 };
 
-static WfEmitAt wf_ke_slot(const WfEmit* e, int32_t disp)
+static inline __attribute__((always_inline)) WfEmitAt wf_ke_slot(const WfEmit* e, int32_t disp)
 {
     const bool wide = disp >= 0;
     return (WfEmitAt){ .disp = wide ? disp + e->slots_at : disp - e->bias, .base = wide ? e->slots_base : (uint8_t)BUSTER_WF_EMIT_RBP };

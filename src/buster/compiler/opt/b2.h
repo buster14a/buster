@@ -300,23 +300,27 @@ static inline __attribute__((always_inline)) uint8_t wf_b2_abi_result_reg(uint8_
 // Whether SSA value type TY matches the register class and width of part PART of aggregate ABI class CLS.
 static inline __attribute__((always_inline)) bool wf_b2_abi_part_matches_ty(uint8_t cls, uint32_t part, uint8_t ty)
 {
-    const uint8_t kind = wf_ir_abi_part(cls, part);
-    const uint8_t rc = wf_b2_type_rclass(ty);
-    const uint8_t w = wf_b2_type_width(ty);
-    bool ok = false;
-    if (kind == 1u)
+    enum
     {
-        ok = rc == WF_B2_RC_GPR && ty != WF_IR_TY_I1 && w >= 1u && w <= 8u;
-    }
-    else if (kind == 2u)
-    {
-        ok = ty == WF_IR_TY_F32 || ty == WF_IR_TY_F64;
-    }
-    else if (kind == 3u)
-    {
-        ok = wf_ir_type_is_vec(ty) && w == wf_ir_abi_part_bytes(cls);
-    }
-    return ok;
+        WF_B2_ABI_M_INT = (1u << WF_IR_TY_I8) | (1u << WF_IR_TY_I16) | (1u << WF_IR_TY_I32) | (1u << WF_IR_TY_I64) |
+                          (1u << WF_IR_TY_PTR) | (1u << WF_IR_TY_AGG),
+        WF_B2_ABI_M_SSE = (1u << WF_IR_TY_F32) | (1u << WF_IR_TY_F64),
+    };
+    static const uint32_t masks[WF_IR_ABI_COUNT][2] = {
+        [WF_IR_ABI_INT] = { WF_B2_ABI_M_INT, 0u },
+        [WF_IR_ABI_INT_INT] = { WF_B2_ABI_M_INT, WF_B2_ABI_M_INT },
+        [WF_IR_ABI_SSE] = { WF_B2_ABI_M_SSE, 0u },
+        [WF_IR_ABI_SSE_SSE] = { WF_B2_ABI_M_SSE, WF_B2_ABI_M_SSE },
+        [WF_IR_ABI_INT_SSE] = { WF_B2_ABI_M_INT, WF_B2_ABI_M_SSE },
+        [WF_IR_ABI_SSE_INT] = { WF_B2_ABI_M_SSE, WF_B2_ABI_M_INT },
+        [WF_IR_ABI_PAD_INT] = { 0u, WF_B2_ABI_M_INT },
+        [WF_IR_ABI_PAD_SSE] = { 0u, WF_B2_ABI_M_SSE },
+        [WF_IR_ABI_VEC16] = { UINT32_C(1) << WF_IR_TY_V128, 0u },
+        [WF_IR_ABI_VEC32] = { UINT32_C(1) << WF_IR_TY_V256, 0u },
+        [WF_IR_ABI_VEC64] = { UINT32_C(1) << WF_IR_TY_V512, 0u },
+    };
+    const uint8_t base = wf_ir_abi_base(cls);
+    return base < WF_IR_ABI_COUNT && part < 2u && ty < WF_IR_TY_COUNT && ((masks[base][part] >> ty) & 1u) != 0u;
 }
 
 // Fixed operand count (0..3) in op0/op1/op2 for standard IR opcodes (PHI, CALL*, ALLOCA handled explicitly)

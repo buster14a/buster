@@ -293,7 +293,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "complex", 93u, "", 0u },
     { "complex_to_scalar", 16u, "", 0u },
     { "const_contexts", 3u, "", 0u },
-    { "const_values", 7u, "", 0u },
+    { "const_values", 8u, "", 0u },
     { "dead_code", 3u, "", 0u },
     { "deep_operand", 2u, "", 0u },
     { "dense", 1u, "", 0u },
@@ -330,7 +330,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "read_again", 4u, "", 0u }, // __builtin_choose_expr, and variable sizes
     { "later_tags", 1u, "", 0u }, // __builtin_types_compatible_p
     { "return_bounds", 58u, "", 0u },
-    { "scopes", 5u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, a size of variable length
+    { "scopes", 11u, "", 0u }, // an enumerator that hides a variable, a function that no earlier declaration has, sizes of variable length
     { "sizeof_operand", 1u, "", 0u },
     { "stmt_expr_goto", 3u, "", 0u },
     { "stmt_expr_jump", 8u, "", 0u },

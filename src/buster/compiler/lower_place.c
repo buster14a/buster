@@ -99,7 +99,7 @@ static inline bool wf_place_is_control(uint8_t k)
 static bool wf_place_is_cast(WfEngine* eng, uint32_t open, uint32_t close)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    return !(open != 0u && wf_place_is_control(kinds[open - 1u])) && wf_expr_is_cast_close(eng, open, close, kinds);
+    return !(open != 0u && wf_place_is_control(kinds[open - 1u])) && wf_holds_type_cold(eng, open, close);
 }
 
 // The first of the prefix operators and casts in front of token S, but for `++` and `--`, or S if there is none. *BINARY becomes true if a binary operator stands in
@@ -330,32 +330,11 @@ static bool wf_place_is_register_cold(WfEngine* eng, uint32_t id)
     return result;
 }
 
-// Where the operand of the `&` in front of token P ends if it is a name, a member of one, or either in parentheses. Otherwise a token that ends none.
-BUSTER_WF_PRESERVE_END_COLD_OZ
-static uint32_t wf_place_address_end_cold(const uint8_t* kinds, uint32_t p)
-{
-    uint32_t groups = 0u;
-    while (kinds[p] == WF_TOK_LPAREN)
-    {
-        p += 1u;
-        groups += 1u;
-    }
-    const bool name = kinds[p] == WF_TOK_IDENT;
-    uint32_t end = p + 1u;
-    while (name && (kinds[end] == WF_TOK_DOT || (kinds[end] == WF_TOK_RPAREN && groups != 0u)))
-    {
-        groups -= kinds[end] == WF_TOK_RPAREN ? 1u : 0u;
-        end += kinds[end] == WF_TOK_RPAREN ? 1u : 2u;
-    }
-    const uint8_t next = kinds[end];
-    return name && next != WF_TOK_ARROW && next != WF_TOK_LBRACKET && next != WF_TOK_LPAREN ? end : p;
-}
-
 // The operand of a `&` ends in front of token END. If that is a name or a member of it, `&x`, `&(x)` or `&(x.y).z`, it is no `register` variable.
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end)
 {
-    const uint8_t* const kinds = eng->tok_kind;
+    const uint8_t* const kinds = eng->tile->kind;
     uint32_t t = end - 1u;
     while (kinds[t] == WF_TOK_RPAREN || (kinds[t] == WF_TOK_IDENT && kinds[t - 1u] == WF_TOK_DOT))
     {
@@ -366,7 +345,7 @@ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end)
     {
         a -= 1u;
     }
-    if (kinds[t] == WF_TOK_IDENT && kinds[a] == WF_TOK_AMP && wf_place_is_register_cold(eng, eng->tok_data[t]) && wf_checks_on(eng))
+    if (kinds[t] == WF_TOK_IDENT && kinds[a] == WF_TOK_AMP && wf_place_is_register_cold(eng, eng->tile->data[t]) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, "the address of a 'register' variable cannot be taken");
     }
@@ -721,7 +700,7 @@ static WfExprInfo wf_place_type_cold(WfEngine* eng, uint32_t first, uint32_t bas
 {
     const uint8_t* const kinds = eng->tok_kind;
     const uint32_t* const datas = eng->tok_data;
-    WfExprInfo x = wf_expr_name_cold(eng, datas[base]);
+    WfExprInfo x = wf_expr_name_cold(eng, datas[base], false);
     uint32_t left = base; // from here on the operators have been applied, and up to
     uint32_t q = base + 1u;
     bool ok = true;
@@ -742,7 +721,7 @@ static WfExprInfo wf_place_type_cold(WfEngine* eng, uint32_t first, uint32_t bas
         }
         else if ((k | 1u) == WF_TOK_ARROW)
         {
-            x = wf_expr_member_cold(eng, k == WF_TOK_ARROW ? wf_expr_deref(eng, x) : x, datas[q + 1u]);
+            x = wf_expr_member_cold(eng, k == WF_TOK_ARROW ? wf_expr_deref(eng, x) : x, datas[q + 1u], false);
             q += 2u;
         }
         else if (before == WF_TOK_STAR)

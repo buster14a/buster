@@ -98,6 +98,7 @@ struct WfCeFrame
     uint32_t limit; // of what is around it
     uint32_t open;  // the operators on the stack with its marker
     uint32_t rest;  // a builtin's operands that come behind the one being read, up to `next`'s `)`
+    uint32_t other; // the operand behind an arm's that __builtin_choose_expr doesn't take, or 0
     uint32_t undo_mark; // of a block
     uint32_t tag_mark;
     uint8_t kind;    // WfCeFrameKind
@@ -108,6 +109,9 @@ struct WfCeFrame
 // More levels, or more operands and operators that wait, are refused by name. C17 5.2.4.1 asks for 63 levels of parentheses.
 #define BUSTER_WF_CE_STACK 1024u
 #define BUSTER_WF_CE_FRAMES 16u
+// So many of these readings stand on one another, through an extent in the operand of a `sizeof`, for example. Each has WfCeStacks, 100 KB, on
+// the thread's stack.
+#define BUSTER_WF_CE_DEPTH 48u
 
 typedef struct WfCeStacks WfCeStacks;
 struct WfCeStacks
@@ -593,6 +597,7 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
         wf_tls_init_swap_cold(eng);
     }
     const uint32_t aside = wf_ce_bind_aside_cold(eng, local->undo + 1u, local->tag_undo);
+    wf_type_answers_drop(eng); // other names are visible, and those that it reads may have got their values
     const uint32_t statements = eng->statement_base;
     eng->statement_base = eng->statement_count; // those around the current token have their marks behind the logs' ends now
     const WfConstLit marks = {
@@ -657,6 +662,7 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     eng->fn_next_callee = callee;
     wf_failure_take_back(eng, was);
     local->state = ok ? WF_CONST_LOCAL_VALUE : WF_CONST_LOCAL_NO_VALUE;
+    wf_type_answers_drop(eng);
     if (in_tls)
     {
         wf_tls_init_swap_cold(eng);
@@ -697,20 +703,32 @@ static void wf_ce_resolve_cold(WfEngine* eng, uint32_t number)
     eng->const_wanted_count = 0u;
 }
 
-// A block is about to define a tag, which can complete a type: the objects that wait are evaluated before that.
+// A block is about to define a tag, whose body has the token P: that can complete a type, so the objects that wait are evaluated before it.
+// One goes on waiting while P is in its own initializer. That is being read for the object itself then, and the end of an operand in it can be
+// marked in the tokens (wf_lower_expr_slice_ex).
 BUSTER_WF_COLD
-static void wf_ce_resolve_all_cold(WfEngine* eng)
+static void wf_ce_resolve_all_cold(WfEngine* eng, uint32_t p)
 {
     WfConstLocal* const locals = eng->constants->const_locals;
+    bool waits = false;
     for (uint32_t i = 0u; i < eng->const_local_count; i += 1u)
     {
         const bool bound = locals[i].undo < eng->undo_count && eng->undo[locals[i].undo].ident_id == locals[i].id;
         if (locals[i].state == WF_CONST_LOCAL_WAITS && bound && locals[i].tile == eng->tile)
         {
-            wf_ce_resolve_cold(eng, i);
+            // Its LIMIT can be the function's end.
+            const uint8_t* const kinds = eng->tile->kind;
+            const uint32_t start = locals[i].init_s;
+            const bool behind = p >= start && p < locals[i].init_e;
+            const bool open = behind && p < wf_find_comma(kinds, start, wf_find_outside(kinds, start, locals[i].init_e, WF_TOK_SEMI));
+            waits = waits || open;
+            if (!open)
+            {
+                wf_ce_resolve_cold(eng, i);
+            }
         }
     }
-    eng->const_locals_wait = false;
+    eng->const_locals_wait = waits;
 }
 
 // The number from 1 on in const_locals of the function's object with entry UNDO in the undo log, or 0 if it has no value.
@@ -725,7 +743,8 @@ static uint32_t wf_ce_local_value_cold(WfEngine* eng, uint32_t undo)
     }
     WfConstLocal* const local = number != 0u ? &locals[number - 1u] : NULL;
     // Any other object is not `const`, and then an entry is one of a scope that has ended.
-    const bool same = local != NULL && undo < eng->undo_count && eng->undo[undo].ident_id == local->id && local->tile == eng->tile;
+    // After an error the logs aren't those that it was noted with.
+    const bool same = local != NULL && undo < eng->undo_count && eng->undo[undo].ident_id == local->id && local->tile == eng->tile && !eng->failed;
     if (same && local->state == WF_CONST_LOCAL_WAITS && eng->const_resolving)
     {
         const uint32_t n = eng->const_wanted_count;
@@ -2614,9 +2633,12 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     {
         WfCeVal x = wf_ce_rvalue_cold(eng, wf_ce_pop_val_cold(c, s));
         x.c = wf_const_folded(x.c);
-        wf_bind_pop_to(eng, frame.undo_mark);
-        wf_tag_pop_to(eng, frame.tag_mark);
+        wf_forget_names_cold(eng, frame.undo_mark, frame.tag_mark);
         wf_ce_push_val_cold(c, s, x);
+    }
+    else if (frame.kind == WF_CE_FRAME_ARM && frame.other != 0u)
+    {
+        (void)wf_ce_opaque_cold(eng, frame.other, frame.next - 1u, WF_REASON_OPERANDS);
     }
     else if (frame.kind == WF_CE_FRAME_CHOOSE)
     {
@@ -2626,10 +2648,14 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         if (wf_const_is_integer(&condition) && wf_facts_accepted(condition.facts) == WF_ANSWER_YES)
         {
             const bool first = condition.integer != 0;
-            // The other operand isn't evaluated, but it is one: a name in it has to be declared.
-            (void)wf_ce_opaque_cold(eng, first ? comma + 1u : frame.rest, first ? end : comma, WF_REASON_OPERANDS);
+            // The other operand isn't evaluated, but it is one: a name in it has to be declared. They are read in their order.
+            if (!first)
+            {
+                (void)wf_ce_opaque_cold(eng, frame.rest, comma, WF_REASON_OPERANDS);
+            }
             c->p = start;
             frame.kind = WF_CE_FRAME_ARM;
+            frame.other = first ? comma + 1u : 0u;
             wf_ce_enter_cold(eng, c, s, frame, first ? frame.rest : comma + 1u, first ? comma : end);
             *expect = true;
         }
@@ -3030,6 +3056,13 @@ static WfCeVal wf_ce_expr_cold(WfEngine* eng, WfCe* c)
     s.fsp = 0u;
     bool expect = true;
     bool more = true;
+    eng->const_depth += 1u;
+    if (BUSTER_UNLIKELY(eng->const_depth > BUSTER_WF_CE_DEPTH))
+    {
+        wf_fail_cold(eng, "constant expressions nested too deeply");
+        eng->fail_stays = true;
+        wf_ce_syntax_cold(c, WF_REASON_TOO_DEEP);
+    }
     while (more && !c->bad && c->want == 0u)
     {
         // The end of a frame closes its marker, as the `)` would that it is read as if it had.
@@ -3104,10 +3137,10 @@ static WfCeVal wf_ce_expr_cold(WfEngine* eng, WfCe* c)
         // The names of a block whose value wasn't read to its end.
         if (s.frames[i - 1u].kind == WF_CE_FRAME_BLOCK)
         {
-            wf_bind_pop_to(eng, s.frames[i - 1u].undo_mark);
-            wf_tag_pop_to(eng, s.frames[i - 1u].tag_mark);
+            wf_forget_names_cold(eng, s.frames[i - 1u].undo_mark, s.frames[i - 1u].tag_mark);
         }
     }
+    eng->const_depth -= 1u;
     return s.vsp > 0u && !c->bad && c->want == 0u ? s.vals[s.vsp - 1u] : wf_ce_value(wf_const_truth_value(false));
 }
 
