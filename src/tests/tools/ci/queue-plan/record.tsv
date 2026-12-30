@@ -1,0 +1,5 @@
+# What the owner told the operator. Nothing else goes in here.
+queue-record	1	buster14a/buster	davidgmbb
+1	2026-12-29T08:30:00Z	davidgmbb	operator:dot-session-1	hold	104	all	-	wait for the release notes
+2	2026-12-29T11:30:00Z	davidgmbb	operator:dot-session-1	prioritize	108	-	-	needed for a demonstration
+end	2

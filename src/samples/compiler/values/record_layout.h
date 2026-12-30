@@ -154,3 +154,26 @@ struct __attribute__((packed)) RlTypedef
     char c;
     RlInt16 i;
 };
+
+// An attribute in front of a declarator or behind its `*` asks for that member alone.
+struct RlDeclarator
+{
+    char a;
+    int* __attribute__((unused)) b;
+    int c, __attribute__((aligned(16))) d, e, *__attribute__((aligned(32))) f, g;
+    char h, (__attribute__((aligned(8))) i), j;
+    int (*__attribute__((aligned(16))) k)[3], l[2], __attribute__((vector_size(16))) m;
+    struct
+    {
+        char n;
+    } o, __attribute__((aligned(4))) p, *__attribute__((aligned(16))) q[2];
+    char r;
+};
+
+struct __attribute__((packed)) RlDeclaratorPacked
+{
+    char a;
+    int* __attribute__((aligned(4))) b;
+    char c, __attribute__((aligned(2))) d[3];
+    int e;
+};

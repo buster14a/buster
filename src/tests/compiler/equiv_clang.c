@@ -16,9 +16,10 @@ typedef struct EqPlace EqPlace;
 struct EqPlace
 {
     uint32_t at; // on the stack: the distance from the first argument there
-    char kind;   // 'r' general register, 'x' vector register's low half, 'y' its high half, 's' stack
+    char kind;   // 'r' general register, 'x' vector register lane, 'y' lane 1, 's' stack
     uint8_t reg;
     uint8_t width;
+    uint8_t lane; // 64-bit lane index (0..7) in a vector register
     bool extends; // to 32 bits
     bool is_signed; // if so
     bool truth;   // it is 0 or 1
@@ -28,7 +29,7 @@ typedef struct EqSignature EqSignature;
 struct EqSignature
 {
     EqPlace args[BUSTER_EQ_ARGS];
-    EqPlace results[2];
+    EqPlace results[8];
     uint8_t arg_count;
     uint8_t result_count;
     uint8_t vectors; // the vector registers with arguments
@@ -104,6 +105,7 @@ struct EqIrFunction
     uint32_t local_first;
     uint32_t local_count;
     uint32_t labels; // whose address it takes
+    uint8_t features; // bit 0: +avx, bit 1: +avx512f
     bool noreturn;
     bool bit_fields; // it reads or writes some
     bool grows;      // its frame does, by a size that isn't known here
@@ -144,6 +146,7 @@ struct EqFacts
     WfCorpusVec types;
     WfCorpusVec objects;
     bool noreturn[BUSTER_EQ_GROUPS]; // which attribute groups say so
+    uint8_t features[BUSTER_EQ_GROUPS]; // bit 0: +avx, bit 1: +avx512f
     bool traps;                      // the unit has a __builtin_trap
     bool asks;                       // the source may ask for an alignment somewhere, as far as its text says
     bool tells;                      // the nodes have the variables and their types
@@ -400,7 +403,7 @@ static void eq_add_stack(EqSignature* sig, EqPlacing* p, uint64_t bytes, uint32_
 }
 
 // Puts one argument, as clang's IR writes it from TEXT to END, where the ABI wants it.
-static void eq_place_argument(const EqFacts* f, EqSignature* sig, EqPlacing* p, const char* text, const char* end)
+static void eq_place_argument(const EqFacts* f, EqSignature* sig, EqPlacing* p, const char* text, const char* end, uint8_t features)
 {
     static const uint8_t general[6] = { 7u, 6u, 2u, 1u, 8u, 9u };
     char type[256];
@@ -412,6 +415,7 @@ static void eq_place_argument(const EqFacts* f, EqSignature* sig, EqPlacing* p, 
     uint32_t align = 1u;
     const uint64_t bytes = eq_type_size(f, byval != NULL ? byval + 7 : type, &align);
     const uint64_t bits = type[0] == 'i' ? strtoull(type + 1, NULL, 10) : 64u;
+    const bool wide_vec = type[0] == '<' && type[1] != '{' && ((bytes == 32u && (features & 1u) != 0u) || (bytes == 64u && (features & 2u) != 0u));
     if (byval != NULL)
     {
         const char* const own = strstr(byval, ") align ");
@@ -456,21 +460,21 @@ static void eq_place_argument(const EqFacts* f, EqSignature* sig, EqPlacing* p, 
             eq_add_stack(sig, p, 16u, 16u);
         }
     }
-    else if (strncmp(type, "float", 5u) == 0 || strncmp(type, "double", 6u) == 0 || (type[0] == '<' && type[1] != '{' && (bytes == 8u || bytes == 16u)))
+    else if (strncmp(type, "float", 5u) == 0 || strncmp(type, "double", 6u) == 0 || strncmp(type, "fp128", 5u) == 0 || (type[0] == '<' && type[1] != '{' && (bytes == 8u || bytes == 16u)) || wide_vec)
     {
-        const uint8_t width = type[0] == 'f' ? 32u : 64u;
+        const uint8_t width = strncmp(type, "float", 5u) == 0 ? 32u : 64u;
         if (p->vectors < 8u)
         {
-            eq_add_place(sig, (EqPlace){ .kind = 'x', .reg = (uint8_t)p->vectors, .width = width });
-            if (bytes == 16u)
+            const uint32_t lanes = bytes >= 16u ? (uint32_t)(bytes / 8u) : 1u;
+            for (uint32_t lane = 0u; lane < lanes; lane += 1u)
             {
-                eq_add_place(sig, (EqPlace){ .kind = 'y', .reg = (uint8_t)p->vectors, .width = 64u });
+                eq_add_place(sig, (EqPlace){ .kind = lane == 1u ? 'y' : 'x', .reg = (uint8_t)p->vectors, .width = width, .lane = (uint8_t)lane });
             }
             p->vectors += 1u;
         }
-        else if (bytes == 16u)
+        else if (bytes >= 16u)
         {
-            eq_add_stack(sig, p, 16u, 16u);
+            eq_add_stack(sig, p, bytes, (uint32_t)bytes);
         }
         else
         {
@@ -498,7 +502,7 @@ static const char* eq_skip_commas(const char* at, const char* end)
     return at;
 }
 
-static void eq_place_result(EqSignature* sig, const char* type, size_t length)
+static void eq_place_result(EqSignature* sig, EqPlacing* p, const char* type, size_t length, uint8_t features)
 {
     static const uint8_t general[2] = { 0u, 2u };
     const bool group = length > 2u && type[0] == '{';
@@ -514,7 +518,11 @@ static void eq_place_result(EqSignature* sig, const char* type, size_t length)
         }
         const char* const stop = eq_skip_commas(at, end);
         const uint64_t bits = *at == 'i' ? strtoull(at + 1, NULL, 10) : 64u;
-        const bool vector = strncmp(at, "float", 5u) == 0 || strncmp(at, "double", 6u) == 0 || strncmp(at, "<2 x float>", 11u) == 0;
+        const bool is_vec = *at == '<' && at[1] != '{';
+        uint32_t vec_align = 1u;
+        const EqFacts none = { 0 };
+        const uint64_t vec_bytes = is_vec ? eq_type_size(&none, at, &vec_align) : 0u;
+        const bool scalar_vec = strncmp(at, "float", 5u) == 0 || strncmp(at, "double", 6u) == 0 || (is_vec && vec_bytes == 8u);
         if (*at == 'i' && bits == 128u)
         {
             sig->results[0] = (EqPlace){ .kind = 'r', .reg = 0u, .width = 64u };
@@ -527,20 +535,43 @@ static void eq_place_result(EqSignature* sig, const char* type, size_t length)
             sig->result_count += 1u;
             used += 1u;
         }
-        else if (sig->result_count < 2u && vector)
+        else if (sig->result_count < 2u && vectors < 2u && scalar_vec)
         {
             sig->results[sig->result_count] = (EqPlace){ .kind = 'x', .reg = (uint8_t)vectors, .width = *at == 'f' ? 32u : 64u };
             sig->result_count += 1u;
             vectors += 1u;
         }
-        else if (sig->result_count == 0u && *at == '<' && at[1] != '{')
+        else if (sig->result_count == 0u && strncmp(at, "fp128", 5u) == 0)
         {
             sig->results[0] = (EqPlace){ .kind = 'x', .reg = 0u, .width = 64u };
             sig->results[1] = (EqPlace){ .kind = 'y', .reg = 0u, .width = 64u };
             sig->result_count = 2u;
-            uint32_t align = 1u;
-            const EqFacts none = { 0 };
-            sig->problem = eq_type_size(&none, at, &align) != 16u ? "a result of a type that isn't modelled" : NULL;
+        }
+        else if (sig->result_count == 0u && is_vec && (vec_bytes == 16u || vec_bytes == 32u || vec_bytes == 64u))
+        {
+            if (vec_bytes >= 32u && memmem(at, (size_t)(stop - at), " x i128>", 8u) != NULL)
+            {
+                // Vectors of i128 of 32 bytes or more are returned through a hidden pointer in %rdi.
+                sig->returns_address = true;
+                sig->returned = (uint32_t)vec_bytes;
+                eq_add_place(sig, (EqPlace){ .kind = 'r', .reg = 7u, .width = 64u });
+                p->general += 1u;
+            }
+            else
+            {
+                // clang returns wide vectors in zmm0 (+avx512f), ymm0..ymm1 (+avx), or xmm0..xmm3 (baseline).
+                const uint32_t reg_bytes = vec_bytes == 64u && (features & 2u) != 0u ? 64u : vec_bytes >= 32u && (features & 1u) != 0u ? 32u : 16u;
+                const uint32_t regs = (uint32_t)(vec_bytes / reg_bytes);
+                const uint32_t lanes = (uint32_t)(reg_bytes / 8u);
+                for (uint32_t r = 0u; r < regs; r += 1u)
+                {
+                    for (uint32_t lane = 0u; lane < lanes; lane += 1u)
+                    {
+                        sig->results[sig->result_count] = (EqPlace){ .kind = lane == 1u ? 'y' : 'x', .reg = (uint8_t)r, .width = 64u, .lane = (uint8_t)lane };
+                        sig->result_count += 1u;
+                    }
+                }
+            }
         }
         else if (strncmp(at, "void", 4u) != 0)
         {
@@ -551,7 +582,7 @@ static void eq_place_result(EqSignature* sig, const char* type, size_t length)
 }
 
 // Reads the result's type, which ends at END, and the arguments between OPEN and CLOSE.
-static EqSignature eq_read_signature(const EqFacts* f, const char* line, const char* end, const char* open, const char* close)
+static EqSignature eq_read_signature(const EqFacts* f, const char* line, const char* end, const char* open, const char* close, uint8_t features)
 {
     EqSignature sig = { 0 };
     EqPlacing placing = { 0 };
@@ -595,7 +626,7 @@ static EqSignature eq_read_signature(const EqFacts* f, const char* line, const c
             type -= 1;
         }
     }
-    eq_place_result(&sig, type, (size_t)(end - type));
+    eq_place_result(&sig, &placing, type, (size_t)(end - type), features);
     for (const char* at = open; at < close;)
     {
         while (at < close && *at == ' ')
@@ -608,7 +639,7 @@ static EqSignature eq_read_signature(const EqFacts* f, const char* line, const c
         sig.unprototyped = sig.unprototyped || (dots && at == open);
         if (!dots && stop > at)
         {
-            eq_place_argument(f, &sig, &placing, at, stop);
+            eq_place_argument(f, &sig, &placing, at, stop, features);
         }
         at = stop + 1;
     }
@@ -656,21 +687,35 @@ static const char* eq_find_callee(const char* at, const char* end, const char** 
     return open;
 }
 
-// Notes which attribute groups say noreturn. They are at the end of the text.
+// Notes which attribute groups say noreturn or enable AVX / AVX-512. They are at the end of the text.
 static void eq_read_groups(EqFacts* f)
 {
     const char* line = strstr(f->ir, "\nattributes #");
     while (line != NULL && strncmp(line, "\nattributes #", 13u) == 0)
     {
         const char* const end = strchr(line + 1, '\n');
-        const char* const word = strstr(line, " noreturn");
+        const size_t len = end != NULL ? (size_t)(end - line) : strlen(line);
         const unsigned long group = strtoul(line + 13, NULL, 10);
-        if (group < BUSTER_EQ_GROUPS && word != NULL && (end == NULL || word < end))
+        if (group < BUSTER_EQ_GROUPS)
         {
-            f->noreturn[group] = true;
+            f->noreturn[group] = memmem(line, len, " noreturn", 9u) != NULL;
+            const bool avx512 = memmem(line, len, "+avx512f", 8u) != NULL;
+            const bool avx = avx512 || memmem(line, len, "+avx,", 5u) != NULL || memmem(line, len, "+avx\"", 5u) != NULL || memmem(line, len, "+avx2", 5u) != NULL;
+            f->features[group] = (uint8_t)((avx ? 1u : 0u) | (avx512 ? 2u : 0u));
         }
         line = end;
     }
+}
+
+static uint8_t eq_group_features(const EqFacts* f, const char* at, const char* end)
+{
+    uint8_t features = 0u;
+    for (; at < end; at += 1)
+    {
+        const unsigned long group = at[0] == '#' && at[1] >= '0' && at[1] <= '9' ? strtoul(at + 1, NULL, 10) : BUSTER_EQ_GROUPS;
+        features |= group < BUSTER_EQ_GROUPS ? f->features[group] : 0u;
+    }
+    return features;
 }
 
 // Whether one of the attribute groups that a line names from AT on says noreturn.
@@ -726,31 +771,121 @@ static uint32_t eq_add_signature(EqFacts* f, const EqSignature* sig)
 }
 
 // What the assembler statement `syscall` with the constraints from AT on takes and gives: "={ax},{ax},{di},~{memory}".
+// Resolves tied numeric inputs ("0" for "+a" or "=a":"0") and requires {ax} as an input so the syscall number is never dropped.
 static EqSignature eq_read_syscall(const char* at)
 {
     static const char* const names[] = { "{ax}", "{cx}", "{dx}", "{bx}", "", "", "{si}", "{di}", "{r8}", "{r9}", "{r10}" };
     EqSignature sig = { 0 };
+    uint8_t out_regs[8];
+    uint32_t out_count = 0u;
+    bool has_ax = false;
+    bool bad = false;
     bool more = true;
     while (more)
     {
         const size_t length = strcspn(at, ",\"");
-        const bool result = at[0] == '=';
-        for (uint8_t i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
+        if (at[0] == '~' || length == 0u)
         {
-            if (eq_same_text(at + (result ? 1 : 0), length - (result ? 1u : 0u), names[i], strlen(names[i])))
+            // clobber or empty
+        }
+        else if (at[0] == '=')
+        {
+            const size_t skip = length > 1u && at[1] == '&' ? 2u : 1u;
+            uint8_t reg = BUSTER_EQ_NO_REG;
+            for (uint8_t i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
             {
-                const EqPlace place = { .kind = 'r', .reg = i, .width = 64u };
-                sig.results[0] = result ? place : sig.results[0];
-                sig.result_count = result ? 1u : sig.result_count;
-                sig.args[sig.arg_count] = place;
-                sig.arg_count += result ? 0u : 1u;
+                if (names[i][0] != '\0' && eq_same_text(at + skip, length - skip, names[i], strlen(names[i])))
+                {
+                    reg = i;
+                }
+            }
+            if (reg == BUSTER_EQ_NO_REG || out_count >= 8u)
+            {
+                bad = true;
+            }
+            else
+            {
+                out_regs[out_count] = reg;
+                out_count += 1u;
+                sig.results[0] = (EqPlace){ .kind = 'r', .reg = reg, .width = 64u };
+                sig.result_count += 1u;
+            }
+        }
+        else
+        {
+            uint8_t reg = BUSTER_EQ_NO_REG;
+            if (at[0] >= '0' && at[0] <= '9')
+            {
+                char* end = NULL;
+                const unsigned long idx = strtoul(at, &end, 10);
+                if (end == at + length && idx < out_count)
+                {
+                    reg = out_regs[idx];
+                }
+            }
+            else
+            {
+                for (uint8_t i = 0u; i < sizeof(names) / sizeof(names[0]); i += 1u)
+                {
+                    if (names[i][0] != '\0' && eq_same_text(at, length, names[i], strlen(names[i])))
+                    {
+                        reg = i;
+                    }
+                }
+            }
+            if (reg == BUSTER_EQ_NO_REG || sig.arg_count >= BUSTER_EQ_ARGS)
+            {
+                bad = true;
+            }
+            else
+            {
+                sig.args[sig.arg_count] = (EqPlace){ .kind = 'r', .reg = reg, .width = 64u };
+                sig.arg_count += 1u;
+                has_ax = has_ax || reg == 0u;
             }
         }
         more = at[length] == ',';
         at += length + 1u;
     }
-    sig.problem = sig.result_count != 1u || sig.results[0].reg != 0u || sig.arg_count == 0u ? "a system call of another form" : NULL;
+    const bool bad_result = sig.result_count > 1u || (sig.result_count == 1u && sig.results[0].reg != 0u);
+    sig.problem = bad || bad_result || !has_ax ? "a system call of another form" : NULL;
     return sig;
+}
+
+// Finds the constraint string of an inline-asm syscall statement in LINE..END, or NULL.
+static const char* eq_find_syscall(const char* line, const char* end)
+{
+    const char* found = NULL;
+    const char* at = (const char*)memmem(line, (size_t)(end - line), " asm ", 5u);
+    if (at != NULL)
+    {
+        at += 5;
+        if (end - at >= 11 && memcmp(at, "sideeffect ", 11u) == 0)
+        {
+            at += 11;
+        }
+        if (at < end && *at == '"')
+        {
+            at += 1;
+            while (at < end && (*at == ' ' || *at == '\t' || (end - at >= 3 && at[0] == '\\' && (memcmp(at, "\\0A", 3u) == 0 || memcmp(at, "\\09", 3u) == 0 || memcmp(at, "\\0D", 3u) == 0))))
+            {
+                at += *at == '\\' ? 3 : 1;
+            }
+            if (end - at >= 7 && memcmp(at, "syscall", 7u) == 0)
+            {
+                at += 7;
+                while (at < end && (*at == ' ' || *at == '\t' || (end - at >= 3 && at[0] == '\\' && (memcmp(at, "\\0A", 3u) == 0 || memcmp(at, "\\09", 3u) == 0 || memcmp(at, "\\0D", 3u) == 0))))
+                {
+                    at += *at == '\\' ? 3 : 1;
+                }
+                if (end - at >= 4 && memcmp(at, "\", \"", 4u) == 0)
+                {
+                    found = at + 4;
+                }
+            }
+        }
+    }
+    return found;
 }
 
 // Notes what the local NAME of the type at TYPE, or an argument without a name, asks for: the alignment that the line up to END gives it. That is no
@@ -806,7 +941,7 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     const char* const call = calls != NULL ? calls + 1 : NULL;
     const char* const divide = (const char*)memmem(line, (size_t)(end - line), " sdiv ", 6u);
     const char* const rest = (const char*)memmem(line, (size_t)(end - line), " srem ", 6u);
-    const char* const syscall = (const char*)memmem(line, (size_t)(end - line), " asm sideeffect \"syscall\", \"", 28u);
+    const char* const syscall = eq_find_syscall(line, end);
     const char* const jump = (const char*)memmem(line, (size_t)(end - line), "indirectbr ", 11u);
     const char* const list = jump != NULL ? (const char*)memchr(jump, '[', (size_t)(end - jump)) : NULL;
     fn->bit_fields = fn->bit_fields || memmem(line, (size_t)(end - line), "%bf.load", 8u) != NULL;
@@ -848,7 +983,7 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
     }
     else if (syscall != NULL)
     {
-        const EqSignature sig = eq_read_syscall(syscall + 28);
+        const EqSignature sig = eq_read_syscall(syscall);
         const EqIrCall c = { .callee = "syscall", .length = 7u, .signature = eq_add_signature(f, &sig) };
         EqIrCall* const to = (EqIrCall*)wf_corpus_vec_add(&f->calls, 1u, sizeof(c));
         if (to != NULL)
@@ -870,7 +1005,7 @@ static void eq_read_body_line(EqFacts* f, EqIrFunction* fn, const char* line, co
             {
                 before -= 1;
             }
-            EqSignature sig = eq_read_signature(f, call + 5, before, open + 1, close);
+            EqSignature sig = eq_read_signature(f, call + 5, before, open + 1, close, (uint8_t)(fn->features | eq_group_features(f, close, end)));
             sig.noreturn = eq_says_noreturn(f, close, end);
             c.signature = eq_add_signature(f, &sig);
             EqIrCall* const to = (EqIrCall*)wf_corpus_vec_add(&f->calls, 1u, sizeof(c));
@@ -1047,7 +1182,8 @@ static void eq_read_ir(EqFacts* f, char* ir)
                 {
                     before -= 1;
                 }
-                const EqSignature sig = eq_read_signature(f, line, before, open + 1, close);
+                fn.features = eq_group_features(f, close, end);
+                const EqSignature sig = eq_read_signature(f, line, before, open + 1, close, fn.features);
                 fn.signature = eq_add_signature(f, &sig);
                 fn.noreturn = eq_says_noreturn(f, close, end);
                 fn.call_first = f->calls.count;

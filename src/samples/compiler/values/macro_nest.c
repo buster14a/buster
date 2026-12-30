@@ -202,6 +202,16 @@ static int mn_if_bits(void)
     return r;
 }
 
+// A body whose parentheses don't match divides the call that it is handed to (#6207). It is the only such macro in this file, and the
+// first one in a unit has its plans look for more, so pp_tmpl.c, which begins with a macro that is one parenthesis, can't show this.
+#define SPLIT 3) + (4
+#define SPLIT_CALL() 3) + (4
+#define HAND(x) C2(x)
+#define C2(x) (x * 2)
+#define FIXED() C2(SPLIT_CALL())
+
+static int mn_line_args(int* out);
+
 int macro_nest_values(int* out)
 {
     int n = 0;
@@ -220,5 +230,123 @@ int macro_nest_values(int* out)
     out[n++] = mn_c20();      // 3145706
     out[n++] = mn_cnext();    // 21
     out[n++] = mn_if_bits();  // 341
+    out[n++] = HAND(SPLIT);   // 10
+    out[n++] = FIXED();       // 11
+    n += mn_line_args(out + n);
+    return n;
+}
+
+// __LINE__ in arguments of multi-line macro calls (#6237): each __LINE__ written in the source
+// keeps its own line across simple, nested, variadic, pasted, stringified, spliced, and aliased calls.
+#define MNL_ID(x) (x)
+#define MNL_PAIR(a, b) ((a) * 1000 + (b))
+#define MNL_LOG(msg, file, line) ((int)((msg)[0]) * 1000 + (int)((file)[0]) * 10 + (line))
+#define MNL_STR(x) #x
+#define MNL_XSTR(x) MNL_STR(x)
+#define MNL_CAT(a, b) a ## b
+#define MNL_XCAT(a, b) MNL_CAT(a, b)
+#define MNL_OBJ __LINE__
+#define MNL_DROP(a) 7
+#define MNL_SECOND(a, b) (b)
+#define MNL_NEST(x) MNL_ID(x)
+#define MNL_VAR(base, ...) ((base) * 1000 + (__VA_ARGS__))
+#define MNL_DUP(x) ((x) * 1000 + (x))
+#define MNL_ALIAS MNL_ID
+#define MNL_GET(x) MNL_ID
+
+#line 1010
+static int MNL_XCAT(mnl_var_,
+    __LINE__) = 1011;
+
+static int mn_line_args(int* out)
+{
+    int n = 0;
+#line 1020
+    out[n++] = MNL_ID(
+        __LINE__);
+#line 1030
+    out[n++] = MNL_LOG("connection lost",
+        "log.c",
+        __LINE__);
+#line 1040
+    out[n++] = MNL_ID(MNL_ID(
+        MNL_ID(
+            __LINE__)));
+#line 1050
+    out[n++] = MNL_PAIR(
+        __LINE__,
+        __LINE__);
+#line 1060
+    out[n++] = MNL_PAIR(__LINE__,
+        __LINE__);
+#line 1070
+    out[n++] = MNL_SECOND(
+        1,
+        __LINE__);
+#line 1080
+    out[n++] = MNL_NEST(
+        __LINE__);
+#line 1090
+    out[n++] = MNL_VAR(1,
+        __LINE__);
+#line 1100
+    out[n++] = MNL_DUP(
+        __LINE__);
+#line 1110
+    const char* const s_exp = MNL_XSTR(
+        __LINE__);
+    out[n++] = (s_exp[0] - '0') * 1000 + (s_exp[1] - '0') * 100 + (s_exp[2] - '0') * 10 + (s_exp[3] - '0');
+#line 1120
+    const char* const s_raw = MNL_STR(
+        __LINE__);
+    out[n++] = s_raw[0] == '_' && s_raw[2] == 'L' && s_raw[7] == '_' ? 1 : 0;
+    out[n++] = mnl_var_1011;
+#line 1130
+    out[n++] = MNL_ID(
+        MNL_OBJ);
+#line 1140
+    out[n++] = MNL_ID(
+        1 +
+        __LINE__ * 1000 +
+        __LINE__);
+#line 1150
+    out[n++] = MNL_ID(
+        __LINE__
+    );
+#line 1160
+    out[n++] = MNL_ALIAS(
+        __LINE__);
+#line 1170
+    out[n++] = MNL_PAIR(
+        MNL_ID(
+            __LINE__),
+        MNL_ID(
+            __LINE__));
+#line 1190
+    out[n++] = MNL_ID(\
+        __LINE__);
+#line 1200
+    out[n++] = MNL_GET(1)(
+        __LINE__);
+#line 1210
+    out[n++] = MNL_ID
+    (
+        __LINE__);
+#line 1220
+    out[n++] = MNL_ID(__LINE__);
+#line 1230
+    out[n++] = MNL_DROP(
+        __LINE__);
+#line 1240
+    out[n++] = MNL_PAIR(
+        __COUNTER__,
+        __LINE__);
+#line 1250
+    out[n++] = MNL_PAIR(
+        __LINE__,
+        __COUNTER__);
+#line 1260
+    out[n++] = MNL_ID(__LINE__
+    );
     return n;
 }

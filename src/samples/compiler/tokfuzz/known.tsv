@@ -1,0 +1,13 @@
+# Known differences between buster-cc and buster-opt -O2 found by wf_tokfuzz (#6325).
+# Columns (tab-separated):
+#   SPEC     replay token SEED:UNIT:CASE that reproduces this difference (always checked)
+#   SCOPE    "case" (only SPEC) or "match" (any mutant matching KIND + CC_PAT + OPT_PAT)
+#   KIND     split or message-diff (crashes, timeouts and bad-outcome may never be listed)
+#   CC_PAT   accepts, or refuses:<pattern after optional :LINE: >
+#   OPT_PAT  accepts, or refuses:<pattern after optional :LINE: >
+#   ISSUE    tracking issue (#NNNN)
+#   NOTE     short explanation
+#
+# wf_tokfuzz replays every SPEC listed here; if a fix resolves or changes a row, the run fails so
+# the entry is removed or updated.
+6325:values/x86_builtins:0	case	message-diff	refuses:error: unexpected 'x' after 'l'	refuses:error: 'U32' is declared again as another kind of symbol	#6089	two-error mutant: cc reports earlier body before opt's file-scope pass

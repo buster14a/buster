@@ -2,6 +2,7 @@
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Clang-compiled harness for long_double_conv.c (#5575).
 
+#include <fenv.h>
 #include <float.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -81,6 +82,10 @@ void ldc_bf_init(int which, unsigned long long out[6]);
 int ldc_bf_bool_compound(void);
 void ldc_i128_compound(int which, LdcS128* s_out, LdcU128* u_out);
 void ldc_i128_compound_fp(int which, LdcS128* s_out, LdcU128* u_out);
+unsigned long long ldc_fenv_d_to_u64(double x);
+unsigned long long ldc_fenv_f_to_u64(float x);
+unsigned long long ldc_fenv_ld_to_u64(long double x);
+long double ldc_fenv_u64_to_ld(unsigned long long x);
 
 int main(void)
 {
@@ -289,5 +294,49 @@ int main(void)
                (unsigned long long)((LdcU128)s >> 64), (unsigned long long)s,
                (unsigned long long)(u >> 64), (unsigned long long)u);
     }
+    static const int rmodes[4] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
+    static const double fenv_ds[] = {
+        0.0, -0.0, 1.0, 42.0, 9007199254740991.0, 0x1p63 - 1024.0, 0x1p63, 0x1p63 + 2048.0,
+        0x1p64 - 2048.0, 0.5, 1.5, -0.5,
+    };
+    static const float fenv_fs[] = {
+        0.0f, -0.0f, 1.0f, 16777215.0f, 0x1p63f, 0x1p63f + 0x1p40f, 0x1p64f - 0x1p40f, 0.5f, 1.5f,
+    };
+    static const long double fenv_lds[] = {
+        0.0L, -0.0L, 1.0L, 0x1p63L - 1.0L, 0x1p63L, 0x1p63L + 1.0L, 0x1p64L - 1.0L, 0.5L, 1.5L, 0x1p63L - 0.5L,
+    };
+    static const unsigned long long fenv_u64s[] = {
+        0ULL, 1ULL, 42ULL, 0x7fffffffffffffffULL, 0x8000000000000000ULL, 0x8000000000000001ULL,
+        0xffffffffffffffffULL,
+    };
+    for (unsigned rm = 0; rm < 4; rm += 1)
+    {
+        fesetround(rmodes[rm]);
+        for (unsigned i = 0; i < sizeof(fenv_ds) / sizeof(fenv_ds[0]); i += 1)
+        {
+            feclearexcept(FE_ALL_EXCEPT);
+            const unsigned long long r = ldc_fenv_d_to_u64(fenv_ds[i]);
+            printf("fenv_d2u %u %u %llu %d\n", rm, i, r, !!fetestexcept(FE_INEXACT));
+        }
+        for (unsigned i = 0; i < sizeof(fenv_fs) / sizeof(fenv_fs[0]); i += 1)
+        {
+            feclearexcept(FE_ALL_EXCEPT);
+            const unsigned long long r = ldc_fenv_f_to_u64(fenv_fs[i]);
+            printf("fenv_f2u %u %u %llu %d\n", rm, i, r, !!fetestexcept(FE_INEXACT));
+        }
+        for (unsigned i = 0; i < sizeof(fenv_lds) / sizeof(fenv_lds[0]); i += 1)
+        {
+            feclearexcept(FE_ALL_EXCEPT);
+            const unsigned long long r = ldc_fenv_ld_to_u64(fenv_lds[i]);
+            printf("fenv_ld2u %u %u %llu %d\n", rm, i, r, !!fetestexcept(FE_INEXACT));
+        }
+        for (unsigned i = 0; i < sizeof(fenv_u64s) / sizeof(fenv_u64s[0]); i += 1)
+        {
+            feclearexcept(FE_ALL_EXCEPT);
+            const long double r = ldc_fenv_u64_to_ld(fenv_u64s[i]);
+            printf("fenv_u2ld %u %u %La %d\n", rm, i, r, !!fetestexcept(FE_INEXACT));
+        }
+    }
+    fesetround(FE_TONEAREST);
     return 0;
 }

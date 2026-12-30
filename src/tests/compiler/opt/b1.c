@@ -64,6 +64,8 @@ static const char* b1_refuse_name(uint8_t r)
     return r < WF_B1_REFUSE_COUNT ? names[r] : "unknown";
 }
 
+static uint8_t b1_level = WF_OPT_O1;
+
 // The target (-march=), by the names that the IR's text form has too: the driver's own option isn't read here.
 static uint8_t b1_arch = WF_OPT_ARCH_X86_64;
 
@@ -72,7 +74,7 @@ static WfOptCfg b1_default_opt_cfg(void)
     WfOptCfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.opt_active = true;
-    cfg.opt_level = WF_OPT_O1;
+    cfg.opt_level = b1_level;
     cfg.arch = b1_arch;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
     cfg.capture_only = true;
@@ -831,9 +833,194 @@ static bool b1_remainder_one(const WfOptModule* mod)
     return ok;
 }
 
+// Chained constant offsets in C fold into a single constant PTRADD in B1 (#6958).
+static bool b1_chained_addr_and_rot2(const WfOptModule* mod)
+{
+    static const struct
+    {
+        const char* name;
+        uint64_t want_disp;
+    } checks[] = {
+        { "member", 280u },
+        { "sum", 280u },
+        { "nested", 288u },
+        { "global_read", 280u },
+        { "add_member", 280u },
+    };
+    bool ok = true;
+    for (uint32_t c = 0u; c < sizeof(checks) / sizeof(checks[0]) && ok; c += 1u)
+    {
+        uint32_t fi = 0u;
+        if (!b1_find_func_by_name(mod, checks[c].name, &fi))
+        {
+            fprintf(stderr, "FAIL [op_families/chained_addr_and_rot2]: missing %s\n", checks[c].name);
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &mod->funcs[fi];
+            uint32_t ptradds = 0u;
+            bool saw_disp = false;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                const WfOptInst* const in = &fn->insts[i];
+                if (in->op == WF_IR_OP_PTRADD)
+                {
+                    ptradds += 1u;
+                    if (in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST &&
+                        fn->aux[in->op1].imm_u64 == checks[c].want_disp)
+                    {
+                        saw_disp = true;
+                    }
+                }
+            }
+            if (ptradds != 1u || !saw_disp)
+            {
+                fprintf(stderr,
+                        "FAIL [op_families/chained_addr_and_rot2]: %s had %u ptradds (saw disp %llu = %u)\n",
+                        checks[c].name, ptradds, (unsigned long long)checks[c].want_disp, (unsigned)saw_disp);
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
+// A structure with more members than eng->members has places to start with. 4,096 of them have a designator, the first half in order and the rest
+// backwards (#6592). The others are 0.
+#define BUSTER_B1_RECORD_FIELDS 40000u
+#define BUSTER_B1_RECORD_NAMED 4096u
+#define BUSTER_B1_RECORD_STEP 9u
+static const char* b1_record_source(void)
+{
+    static char text[1u << 20];
+    const size_t cap = sizeof(text);
+    size_t n = (size_t)snprintf(text, cap, "struct R {\n");
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_FIELDS && n < cap; i += 1u)
+    {
+        n += (size_t)snprintf(text + n, cap - n, "int f%u;\n", i);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "};\nint main(void)\n{\n    struct R r = {\n") : 0u;
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_NAMED && n < cap; i += 1u)
+    {
+        const uint32_t half = BUSTER_B1_RECORD_NAMED / 2u;
+        const uint32_t named = i < half ? i : BUSTER_B1_RECORD_NAMED + half - 1u - i;
+        n += (size_t)snprintf(text + n, cap - n, ".f%u = %u,\n", named * BUSTER_B1_RECORD_STEP, named * 3u + 1u);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "    };\n    for (int i = 0; i < %u; ++i)\n    {\n        int a;\n"
+                                                      "        __builtin_memcpy(&a, (char*)&r + i * 4, sizeof a);\n"
+                                                      "        if (a != (i %% %u == 0 && i < %u ? i / %u * 3 + 1 : 0)) return 1;\n    }\n    return sizeof r != %u;\n}\n",
+                                BUSTER_B1_RECORD_FIELDS, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_NAMED * BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_FIELDS * 4u)
+                 : 0u;
+    return n < cap ? text : "";
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            // #6958. Chained constant member/element offsets fold in B1 (respecting variable rebinds across and
+            // within blocks), and repeated loads in C rotation idioms preserve exact evaluation and barrier rules.
+            "chained_addr_and_rot2",
+            "struct S { unsigned t1, t2, W[64], A[8]; };\n"
+            "struct N { unsigned pad[2]; struct S s; };\n"
+            "struct S g;\n"
+            "__attribute__((noinline)) unsigned member(struct S *s) { return s->A[4]; }\n"
+            "__attribute__((noinline)) unsigned sum(struct S *s) { return *(s->A + 4); }\n"
+            "__attribute__((noinline)) unsigned nested(struct N *n) { return n->s.A[4]; }\n"
+            "__attribute__((noinline)) unsigned global_read(void) { return g.A[4]; }\n"
+            "__attribute__((noinline)) void add_member(struct S *s, unsigned v) { s->A[4] += v; }\n"
+            "__attribute__((noinline)) void init_s(struct S *s, unsigned seed)\n"
+            "{\n"
+            "    s->t1 = seed + 1u;\n"
+            "    s->t2 = seed + 2u;\n"
+            "    for (unsigned i = 0u; i < 64u; i += 1u) { s->W[i] = seed * 33u + i * 17u + 3u; }\n"
+            "    for (unsigned i = 0u; i < 8u; i += 1u) { s->A[i] = seed * 100u + i * 13u + 7u; }\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned local_read(unsigned seed)\n"
+            "{\n"
+            "    struct S l;\n"
+            "    init_s(&l, seed);\n"
+            "    return l.A[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned cancel_off(struct S *s)\n"
+            "{\n"
+            "    unsigned *p = s->A + 4;\n"
+            "    return p[-4] + ((s->A + 4) - 4)[0];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_same_bb(struct S *s, struct S *other)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    s = other;\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_xbb(struct S *s, struct S *other, int c)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    if (c) { s = other; }\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_mem(struct S *s)\n"
+            "{\n"
+            "    return (s->A[4] >> 6) | (s->A[4] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_idx(struct S *s, int i)\n"
+            "{\n"
+            "    return (s->W[(i - 15) & 15] >> 7) | (s->W[(i - 15) & 15] << 25);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned short rot2_u16(unsigned short *p)\n"
+            "{\n"
+            "    return (unsigned short)((p[2] << 5) | (p[2] >> 11));\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_vol(volatile unsigned *p)\n"
+            "{\n"
+            "    return (p[0] >> 6) | (p[0] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_store_mid(unsigned *a, unsigned y)\n"
+            "{\n"
+            "    unsigned hi = a[4] >> 6;\n"
+            "    a[4] = y;\n"
+            "    return hi | (a[4] << 26);\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct N n;\n"
+            "    struct S b;\n"
+            "    init_s(&n.s, 10u);\n"
+            "    init_s(&b, 20u);\n"
+            "    init_s(&g, 30u);\n"
+            "    unsigned want_a = 10u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_g = 30u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_l = 40u * 100u + 4u * 13u + 7u;\n"
+            "    int failed = 0;\n"
+            "    failed |= (member(&n.s) != want_a) << 0;\n"
+            "    failed |= (sum(&n.s) != want_a) << 1;\n"
+            "    failed |= (nested(&n) != want_a) << 2;\n"
+            "    failed |= (global_read() != want_g) << 3;\n"
+            "    failed |= (local_read(40u) != want_l) << 4;\n"
+            "    failed |= (cancel_off(&n.s) != 2u * (10u * 100u + 7u)) << 5;\n"
+            "    failed |= (rebind_same_bb(&n.s, &b) != 21u + want_a) << 6;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 1) != 21u + want_a) << 7;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 0) != 11u + want_a) << 8;\n"
+            "    add_member(&n.s, 0x12345600u);\n"
+            "    unsigned cur = want_a + 0x12345600u;\n"
+            "    failed |= (member(&n.s) != cur) << 9;\n"
+            "    failed |= (rot2_mem(&n.s) != ((cur >> 6) | (cur << 26))) << 10;\n"
+            "    unsigned wv = n.s.W[(19 - 15) & 15];\n"
+            "    failed |= (rot2_idx(&n.s, 19) != ((wv >> 7) | (wv << 25))) << 11;\n"
+            "    unsigned short sbuf[4] = { 1u, 2u, 0xA53Cu, 4u };\n"
+            "    unsigned short srot = (unsigned short)((0xA53Cu << 5) | (0xA53Cu >> 11));\n"
+            "    failed |= (rot2_u16(sbuf) != srot) << 12;\n"
+            "    volatile unsigned vx = 0xCAFEBABEu;\n"
+            "    failed |= (rot2_vol(&vx) != ((0xCAFEBABEu >> 6) | (0xCAFEBABEu << 26))) << 13;\n"
+            "    unsigned abuf[8] = { 0u, 0u, 0u, 0u, 0x80000041u, 0u, 0u, 0u };\n"
+            "    unsigned want_mid = (0x80000041u >> 6) | (0x00000015u << 26);\n"
+            "    failed |= (rot2_store_mid(abuf, 0x00000015u) != want_mid) << 14;\n"
+            "    return failed;\n"
+            "}\n",
+            0,
+            "",
+        },
         {
             // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
             // of 257 and 2^32 + 1 are one too.
@@ -1159,7 +1346,7 @@ static bool b1_run_op_families(bool dump_ir)
             "atomics_full",
             "#include <stdio.h>\n"
             "int main(void) {\n"
-            "    _Atomic int x = 10;\n"
+            "    int x = 10;\n"
             "    int a = __atomic_load_n(&x, __ATOMIC_ACQUIRE);\n"
             "    __atomic_store_n(&x, 20, __ATOMIC_RELEASE);\n"
             "    int b = __atomic_fetch_add(&x, 5, __ATOMIC_ACQ_REL);\n"
@@ -1813,6 +2000,159 @@ static bool b1_run_op_families(bool dump_ir)
             "751449 61443\n"
             "751449 81444\n",
         },
+        {
+            // A variable is known where it has a constant's value and nothing takes its address (#6123). -O0 answers 0, as clang's does.
+            "known_variables",
+            "int known(void) { int k = 4; long m = k * 2L; double d = 1.5; return __builtin_constant_p(k) + __builtin_constant_p((m)) * 2 + __builtin_constant_p(d) * 4; }\n"
+            "int unknown(int p) { int k = p, m = 4, a = 5; int* q = &a; if (p) m = 6; return __builtin_constant_p(p) + __builtin_constant_p(k) * 2 + __builtin_constant_p(m) * 4 + __builtin_constant_p(a) * 8 + *q; }\n"
+            "int main(int argc, char** argv) { return known() != 7 || unknown(argc) != 5; }\n",
+            0,
+            "",
+        },
+        {
+            // The list has no value for y, and its first value may store one: the zeros can't go. The interpreter knows a byte that nothing wrote.
+            "zeros_behind_stores",
+            "struct P { int x, y, z[2]; };\n"
+            "int pick(int c, int i) { struct P s = { ({ if (c) s.y = 1; 2; }), .z = { 3, 4 } }; return (s.x * 10 + s.y) * 10 + s.z[i]; }\n"
+            "int main(void) { return pick(0, 1) != 204; }\n",
+            0,
+            "",
+        },
+        {
+            "record_fields",
+            NULL, // b1_record_source
+            0,
+            "",
+        },
+        {
+            // The lexer packs 16 or more small numbers into one token where a round of it ends among them (#6593): here at 9, and the
+            // expression stops the run at 15, one short.
+            "before_packing",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24+k,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==24?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            // One place on, it packs exactly 16, with ordinary tokens on both sides.
+            "packed_boundary",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25+k,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==25?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            "packed_fields",
+            "struct M { unsigned char a; unsigned short b; int c; double d; _Bool e; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct M m[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,200};\n"
+            "    if (sizeof m != 9 * sizeof *m) return 1;\n"
+            "    for (int i = 0; i < 8; ++i)\n"
+            "    {\n"
+            "        int j = i * 5;\n"
+            "        if (m[i].a != j || m[i].b != j+1 || m[i].c != j+2 || m[i].d != j+3 || m[i].e != 1) return 2;\n"
+            "    }\n"
+            "    return m[8].a != 200 || m[8].b || m[8].c || m[8].d || m[8].e;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            "packed_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Bytes v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,};\n"
+            "    for (int i = 0; i < 32; ++i)\n"
+            "        if (v[i] != i) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Runs that go over from a member into a vector and from there into the next member. The lexer's rounds begin anew behind a directive.
+            "packed_member_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "struct S { int n; Bytes v; int m; };\n"
+            "#define COUNT 3\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct S s[COUNT] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102};\n"
+            "    for (int j = 0; j < 3; ++j)\n"
+            "    {\n"
+            "        for (int i = 0; i < 32; ++i)\n"
+            "            if (s[j].v[i] != j * 34 + i + 2) return 1;\n"
+            "        if (s[j].n != j * 34 + 1 || s[j].m != j * 34 + 34) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // More lanes than are values at once: a literal of this type is made in memory.
+            "packed_many_lanes",
+            "typedef unsigned short Many __attribute__((vector_size(512)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Many v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255};\n"
+            "    Many w = v + (Many){ v[7], 1 };\n"
+            "    for (int i = 0; i < 256; ++i)\n"
+            "        if (v[i] != i || w[i] != i + (i == 0 ? 7 : i == 1 ? 1 : 0)) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // A range of rows, and values that take back some of a run's.
+            "packed_rows",
+            "int main(int argc, char** argv)\n"
+            "{\n"
+            "    int t[4][40] = { [1 ... 2] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39}, [2][3] = argc + 700, 800, [3] = {50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89} };\n"
+            "    for (int i = 0; i < 40; ++i)\n"
+            "    {\n"
+            "        if (t[0][i] || t[1][i] != i || t[3][i] != i + 50) return 1;\n"
+            "        if (t[2][i] != (i == 3 ? argc + 700 : i == 4 ? 800 : i)) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // An array too large for one image of its constants.
+            "packed_large",
+            "int main(void)\n"
+            "{\n"
+            "    unsigned short t[40000] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59, [39990] = 0,1,2,3,4,5,6,7,8,9};\n"
+            "    for (int i = 0; i < 40000; ++i)\n"
+            "        if (t[i] != (i < 60 ? i : i >= 39990 ? i - 39990 : 0)) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Bit-fields, volatile elements and long double, which are stored one by one.
+            "packed_kinds",
+            "struct B { unsigned a : 3, b : 9; signed char c; float f; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct B t[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    volatile short v[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    long double x[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    for (int i = 0; i < 120; ++i)\n"
+            "        if (v[i] != i || x[i] != i) return 1;\n"
+            "    for (int i = 0; i < 30; ++i)\n"
+            "        if (t[i].a != (unsigned)(i * 4 & 7) || t[i].b != (unsigned)(i * 4 + 1) || t[i].c != i * 4 + 2 || t[i].f != i * 4 + 3) return 2;\n"
+            "    return sizeof t != 30 * sizeof *t;\n"
+            "}\n",
+            0,
+            "",
+        },
     };
 
     bool ok = true;
@@ -1836,7 +2176,7 @@ static bool b1_run_op_families(bool dump_ir)
             wf_opt_mod_reset(&mod);
             WfB1Stats st;
             memset(&st, 0, sizeof(st));
-            if (!b1_compile_and_build_mem(tc->name, tc->src, &mod, &ssa, &st))
+            if (!b1_compile_and_build_mem(tc->name, tc->src != NULL ? tc->src : b1_record_source(), &mod, &ssa, &st))
             {
                 fprintf(stderr, "FAIL [op_families/%s]: compile/build failed (%s)\n",
                         tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
@@ -1852,6 +2192,24 @@ static bool b1_run_op_families(bool dump_ir)
                     ok = false;
                     continue;
                 }
+            }
+            // Nothing here asked for members before the list did, so the table is what found them, not a walk over all for each.
+            if (strcmp(tc->name, "record_fields") == 0 && ((b1_eng.structs[b1_eng.struct_count].overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) == 0u ||
+                                                           b1_eng.memb_used < BUSTER_B1_RECORD_FIELDS || BUSTER_B1_RECORD_FIELDS <= BUSTER_WF_MEMB_START_SETS * 4u))
+            {
+                fprintf(stderr, "FAIL [op_families/record_fields]: %u of the members are in the table\n", b1_eng.memb_used);
+                ok = false;
+                continue;
+            }
+            // The packed_ cases are only of use while the lexer packs them, and before_packing while it doesn't.
+            if ((strncmp(tc->name, "packed_", 7u) == 0 && b1_eng.raw_bytes_count == 0u) ||
+                (strcmp(tc->name, "packed_boundary") == 0 && b1_eng.raw_bytes[0].length != 16u) ||
+                (strcmp(tc->name, "before_packing") == 0 && b1_eng.raw_bytes_count != 0u))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: the lexer packs %u runs, and the first has %u values\n", tc->name, b1_eng.raw_bytes_count,
+                        b1_eng.raw_bytes[0].length);
+                ok = false;
+                continue;
             }
             if (dump_ir)
             {
@@ -1889,6 +2247,11 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             if (strcmp(tc->name, "remainder_one") == 0 && !b1_remainder_one(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "chained_addr_and_rot2") == 0 && !b1_chained_addr_and_rot2(&mod))
             {
                 ok = false;
                 continue;
@@ -2068,8 +2431,6 @@ static bool b1_run_refusals(void)
         "void k_vector_asm(V* v) { V x = *v; __asm__(\"\" : \"+x\"(x)); *v = x; }\n"
         "int k_vector(V* v, V32* w, int i) { V x = *v + i; x[i & 3] = 2; w[1] = w[0] / 3 < w[1]; return (x > *v)[1] + w[1][i]; }\n"
         "V k_vector_list(int i) { return (V){ i, 2, i } << i; }\n"
-        "V r_vector_not(V* v) { return !*v; }\n"
-        "V r_vector_designated(int i) { return (V){ i, [3] = 2 }; }\n"
         "V k_vector_builtin(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n"
         "int r_builtin(double v) { return __builtin_signbit(v); }\n"
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
@@ -2084,7 +2445,11 @@ static bool b1_run_refusals(void)
         "int r_vla_computed(int n) { static void *t[] = { &&x }; int a[n]; a[0] = 0; goto *t[a[0]]; x: return a[0]; }\n"
         "int r_vla_inner(int n) { int a[2][n]; a[0][0] = n; return a[0][0]; }\n"
         "int r_vla_extents(int n) { int a[n][n]; a[0][n - 1] = n; return a[0][n - 1]; }\n"
-        "int r_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2]; }\n"
+        "int k_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2] + (int)sizeof a[0]; }\n"
+        "int k_vla_effect(int *k, int n) { int a[(*k)++ + n][3], b = *k; a[1][2] = n; return a[1][2] + b; }\n"
+        "int k_vla_parentheses(int n) { int (a)[n], (*(p))[3] = 0; a[1] = n; return a[1] + (p != 0); }\n"
+        "int r_twice(int x) { extern int again(void *) __attribute__((returns_twice)); return again(&x) ? x : 1; }\n"
+        "int k_seldom(int x) { extern int seldom(int) __attribute__((cold, noinline)); return x ? seldom(x) : 1; }\n"
         "int r_vla_block(int n) { int s = 0; for (int i = 0; i < n; i++) { int a[n]; a[0] = i; s += a[0]; } return s; }\n"
         "int r_vla_goto(int n) { int i = 0; again:; int a[n]; a[0] = i; if (i++ < n) goto again; return a[0]; }\n"
         "void *r_vla_address(int n) { int a[n]; a[0] = 1; return &a; }\n"
@@ -2096,22 +2461,19 @@ static bool b1_run_refusals(void)
         "int k_proto(void) { int k_near(struct K *); struct K k = { 1 }; return k_near(&k); }\n"
         "int k_proto_later(void) { double later(float); return later(2); }\n"
         "int r_union_cast(int x) { return ((union U)x).i; }\n"
-        "int r_member_of_pointer(struct K *k) { return k.a; }\n"
-        "int r_member_of_stored_pointer(struct P *p) { return p->k.a; }\n"
-        "void r_member_of_int(int x) { x.a = 1; }\n"
-        "int r_member_through_int_pointer(int *p) { return p->a; }\n"
+        "int r_null_by_builtin(int c, int x, int *p) { return *(c ? p : (void *)__builtin_constant_p(x)); }\n"
+        "void *k_null_by_builtin(int c, int x, void *p) { return c ? p : (void *)__builtin_constant_p(x); }\n"
         "int k_struct_cast(struct P p) { return ((struct P)p).k->a; }\n"
         "int r_quad_and(Q a, Q b) { return a && b; }\n"
         "Q r_quad_pass(Q a) { return a; }\n";
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
-                                           "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass",
-                                           "r_vector_not", "r_vector_designated", "r_builtin",
-                                           "r_union_cast", "r_member_of_pointer", "r_member_of_stored_pointer", "r_member_of_int", "r_member_through_int_pointer" };
+                                           "r_vla_extents", "r_twice", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_builtin",
+                                           "r_union_cast", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_seldom", "k_vla", "k_vla_rows", "k_vla_effect", "k_vla_parentheses", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
@@ -2173,11 +2535,31 @@ static const char b1_qualifier_objects[] =
     "struct C { volatile struct M s; struct M* p; volatile struct M* q; int* volatile r; };\n"
     "struct O { struct M in; struct { _Atomic int n; }; _Atomic double d; };\n"
     "struct P { int m; int a[3]; };\n"
+    "struct M2 { int b[2][3]; struct P s[2]; };\n"
     "const void* twice[] = { &(struct T { int w; volatile int v; }){ 1, 2 }, 0 };\n"
     "struct R { int p; volatile int a; struct { int q; volatile int u; }; struct { int i; volatile int j; } in; union { int x; volatile short y; }; };\n"
     "extern struct R r;\n"
     "typedef volatile int VI;\n"
     "typedef int AR[4];\n"
+    "typedef int AR2[2][4];\n"
+    "typedef int A64 __attribute__((aligned(64)));\n"
+    "typedef struct { int x; } __attribute__((aligned(64))) A64S;\n"
+    "#define WF_F8(p) int p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7;\n"
+    "#define WF_F32(p) WF_F8(p##a) WF_F8(p##b) WF_F8(p##c) WF_F8(p##d)\n"
+    "struct WideVol { WF_F32(w0) WF_F32(w1) WF_F32(w2) WF_F32(w3) volatile int tail; };\n"
+    "struct WidePlain { WF_F32(p0) WF_F32(p1) WF_F32(p2) WF_F32(p3) int tail; };\n"
+    "struct Deep0 { volatile int v; };\n"
+    "struct Deep1 { struct Deep0 d; };\n"
+    "struct Deep2 { struct Deep1 d; };\n"
+    "struct Deep3 { struct Deep2 d; };\n"
+    "struct Deep4 { struct Deep3 d; };\n"
+    "struct Deep5 { struct Deep4 d; };\n"
+    "struct Deep6 { struct Deep5 d; };\n"
+    "struct Deep7 { struct Deep6 d; };\n"
+    "struct Deep8 { struct Deep7 d; };\n"
+    "struct Plain0 { int x; };\n"
+    "struct Plain1 { struct Plain0 d; };\n"
+    "struct Plain2 { struct Plain1 d; };\n"
     "extern volatile int vi;\n"
     "extern int pi;\n"
     "extern _Atomic int ai;\n"
@@ -2186,12 +2568,22 @@ static const char b1_qualifier_objects[] =
     "extern volatile struct M vm;\n"
     "extern volatile short vs[4];\n"
     "extern volatile AR vr;\n"
+    "extern volatile AR2 vr2;\n"
     "extern volatile double vd;\n"
     "extern _Atomic long al;\n"
     "extern volatile unsigned char vb;\n"
     "extern _Atomic _Bool ab;\n"
     "extern _Atomic float af;\n"
-    "extern _Atomic int aa[4];\n";
+    "extern _Atomic int aa[4];\n"
+    "volatile int* vf(int);\n"
+    "volatile int* vg(int);\n"
+    "__typeof__(&vi) vf_typeof(void);\n"
+    "extern __typeof__(&vi) gp_typeof;\n"
+    "extern __typeof__(vi) gv_typeof;\n"
+    "typedef __typeof__(&vi) vp_typeof_t;\n"
+    "extern __typeof__(&vi) (*fp_typeof)(void);\n"
+    "static inline int si_vol_param(volatile int* p) { return *p + *p; }\n"
+    "static inline int si_typeof_param(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }\n";
 
 static const B1QualifierCase b1_qualifier_cases[] = {
     { "load", "int @(void) { return vi; }", "load i32 volatile", NULL },
@@ -2277,32 +2669,113 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "member_of_body_read_twice", "int @(struct T* p) { return p->v + p->w; }", "load i32 volatile, load i32", NULL },
     { "members_again", "int @(struct R* p) { return p->a + p->p + p->a + p->p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
     { "members_of_object", "int @(void) { return r.a + r.p + r.a + r.p; }", "load i32 volatile, load i32, load i32 volatile, load i32", NULL },
-    // #6229: the qualifier is lost with the optimizer's own type of the expression.
-    { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "anonymous_union", "int @(struct R* p) { return p->y + p->x + p->y; }", "load i16 volatile, load i32, load i16 volatile", "load i16, load i32, load i16" },
-    { "nested_members", "int @(struct R* p) { return p->in.j + p->in.i + p->in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "nested_members_of_object", "int @(void) { return r.in.j + r.in.i + r.in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "nested_member_store", "void @(struct R* p) { p->in.j = p->in.i = p->u = p->q; }", "load i32, store i32 volatile, store i32, store i32 volatile", "load i32, store i32, store i32, store i32" },
-    { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", "load i8" },
-    { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", "load i32" },
-    { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", "load i32" },
-    { "volatile_behind_member", "int @(struct C* p) { return p->q->m; }", "load ptr, load i32 volatile", "load ptr, load i32" },
-    { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", "load ptr, load i32" },
-    { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", "load i32" },
-    { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", "load i32" },
-    { "address_and_back", "int @(void) { return *&vi; }", "load i32 volatile", "load i32" },
-    { "address_of_member", "int @(volatile struct M* p) { return *&p->m; }", "load i32 volatile", "load i32" },
-    { "arm_volatile_first", "int @(int c) { return *(c ? &vi : &pi); }", "load i32 volatile", "load i32" },
-    { "arm_volatile_second", "int @(int c) { return *(c ? &pi : &vi); }", "load i32 volatile", "load i32" },
-    { "arm_parameters", "int @(int c, int* p, volatile int* q) { return *(c ? p : q); }", "load i32 volatile", "load i32" },
-    { "arm_null", "int @(int c, volatile int* q) { return *(c ? q : 0); }", "load i32 volatile", "load i32" },
-    { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
-    { "typeof", "int @(int* p) { __typeof__(vi)* q = p; return *q; }", "load i32 volatile", "load i32" },
-    { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
-    { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
-    { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
-    // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
+    // A `?:` with a pointer arm points to a type with the qualifiers of both arms' (C17 6.5.15p6, #6148).
+    { "address_and_back", "int @(void) { return *&vi; }", "load i32 volatile", NULL },
+    { "address_of_member", "int @(volatile struct M* p) { return *&p->m; }", "load i32 volatile", NULL },
+    { "address_stepped", "int @(int i) { return *(&vs[1] + i); }", "load i16 volatile", NULL },
+    { "address_of_field", "int @(struct M* p) { return *&p->v; }", "load i8 volatile", NULL },
+    { "address_plain", "int @(void) { return *&pi; }", "load i32", NULL },
+    { "address_of_function", "int @(int c) { return *(&vf)(c); }", "load i32 volatile", NULL },
+    { "arm_volatile_first", "int @(int c) { return *(c ? &vi : &pi); }", "load i32 volatile", NULL },
+    { "arm_volatile_second", "int @(int c) { return *(c ? &pi : &vi); }", "load i32 volatile", NULL },
+    { "arm_parameters", "int @(int c, int* p, volatile int* q) { return *(c ? p : q); }", "load i32 volatile", NULL },
+    { "arm_null", "int @(int c, volatile int* q) { return *(c ? q : 0); }", "load i32 volatile", NULL },
+    { "arm_null_first", "int @(int c, volatile int* q) { return *(c ? (void*)0 : q); }", "load i32 volatile", NULL },
+    { "arm_condition", "int @(volatile int* p, int* q) { return *(p ?: q); }", "load i32 volatile", NULL },
+    { "arm_condition_plain", "int @(int* p, volatile int* q) { return *(p ?: q); }", "load i32 volatile", NULL },
+    { "arm_known", "int @(int* p, volatile int* q) { return *(1 ? p : q) + *(0 ? q : p); }", "load i32 volatile, load i32 volatile", NULL },
+    { "arm_nested", "int @(int c, int d, int* p, volatile int* q) { return *(c ? p : d ? q : p); }", "load i32 volatile", NULL },
+    { "arm_of_arrays", "int @(int c, short* p) { return (c ? vs : p)[1]; }", "load i16 volatile", NULL },
+    { "arm_member", "int @(int c, struct M* p, volatile struct M* q) { return (c ? p : q)->m; }", "load i32 volatile", NULL },
+    { "arm_through_two", "int @(int c, volatile int** p, volatile int** q) { return **(c ? p : q); }", "load ptr, load i32 volatile", NULL },
+    { "arm_rows", "int @(int c, volatile int (*p)[3], volatile int (*q)[3]) { return (*(c ? p : q))[1]; }", "load i32 volatile", NULL },
+    { "arm_functions", "int @(int c) { return *(c ? vf : vg)(c); }", "load i32 volatile", NULL },
+    { "arm_store", "void @(int c, volatile int* q) { *(c ? q : &pi) = 1; }", "store i32 volatile", NULL },
+    { "arm_plain", "int @(int c, int* p, const int* q) { return *(c ? p : q); }", "load i32", NULL },
+    { "arm_cast_away", "int @(int c, volatile int* p) { return *(int*)(c ? p : &vi); }", "load i32", NULL },
+    { "typeof", "int @(int* p) { __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
+    { "typeof_pointer", "int @(int* p) { __typeof__(&vi) q = p; return *q; }", "load i32 volatile", NULL },
+    { "typeof_two", "int @(volatile int** p) { __typeof__(*p)* q = p; return **q; }", "load ptr, load i32 volatile", NULL },
+    { "typeof_volatile_pointer", "int @(int** p) { __typeof__(int* volatile)* q = p; return **q; }", "load ptr volatile, load i32", NULL },
+    { "typeof_array", "int @(int i) { __typeof__(vs)* q = &vs; return (*q)[i]; }", "load i16 volatile", NULL },
+    { "typeof_cast", "int @(int* p) { return *(__typeof__(vi)*)p; }", "load i32 volatile", NULL },
+    { "typeof_qualified", "int @(int* p) { const __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
+    { "typeof_plain", "int @(int* p) { __typeof__(pi)* q = p; return *q; }", "load i32", NULL },
+    // #6229: volatile qualifiers through members, arrays, compound literals, copies, atomics and __typeof__.
+    { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "anonymous_union", "int @(struct R* p) { return p->y + p->x + p->y; }", "load i16 volatile, load i32, load i16 volatile", NULL },
+    { "nested_members", "int @(struct R* p) { return p->in.j + p->in.i + p->in.j; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "nested_members_of_object", "int @(void) { return r.in.j + r.in.i + r.in.j; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "nested_member_store", "void @(struct R* p) { p->in.j = p->in.i = p->u = p->q; }", "load i32, store i32 volatile, store i32, store i32 volatile", NULL },
+    { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", NULL },
+    { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", NULL },
+    { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", NULL },
+    { "volatile_behind_member", "int @(struct C* p) { return p->q->m; }", "load ptr, load i32 volatile", NULL },
+    { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", NULL },
+    { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", NULL },
+    { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", NULL },
+    { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "builtin_volatile_store", "void @(volatile int* p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }", "atomic.store i32 volatile release", NULL },
+    { "builtin_volatile_exchange", "int @(volatile int* p, int v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }", "atomic.rmw i32 volatile acq_rel", NULL },
+    { "builtin_volatile_fetch_add", "int @(volatile int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }", "atomic.rmw i32 volatile relaxed", NULL },
+    { "builtin_volatile_cas", "int @(volatile int* p, int* e) { return __atomic_compare_exchange_n(p, e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }", "load i32, atomic.cas i32 volatile seq_cst, store i32", NULL },
+    { "builtin_volatile_array", "int @(void) { return __atomic_load_n(vr, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "builtin_volatile_generic_load", "void @(volatile int* p, int* r) { __atomic_load(p, r, __ATOMIC_ACQUIRE); }", "atomic.load i32 volatile acquire, store i32", NULL },
+    { "builtin_volatile_generic_store", "void @(volatile int* p, int* v) { __atomic_store(p, v, __ATOMIC_RELEASE); }", "load i32, atomic.store i32 volatile release", NULL },
+    { "builtin_volatile_test_and_set", "int @(volatile char* p) { return __atomic_test_and_set(p, __ATOMIC_ACQ_REL); }", "atomic.rmw i8 volatile acq_rel", NULL },
+    { "builtin_volatile_sync_add", "int @(volatile int* p) { return __sync_fetch_and_add(p, 1); }", "atomic.rmw i32 volatile seq_cst", NULL },
+    { "builtin_volatile_c11_load", "int @(volatile _Atomic int* p) { return __c11_atomic_load(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "local_pointer", "int @(int* v) { int* volatile l = v; return *l; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "local_pointer_to_volatile", "int @(int* v) { volatile int* l = v; return *l; }", "load i32 volatile", NULL },
+    { "local_pointers", "int @(int** v) { int *l = *v, *volatile *m = v, k = **m; return *l + k; }", "load ptr, load ptr volatile, load i32, load i32", NULL },
+    { "local_static_pointer", "int @(void) { static int* volatile l; return *l; }", "load ptr volatile, load i32", NULL },
+    { "parameter_in_brackets", "int @(int a[volatile 3]) { return a[1]; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "atomic_member_pointer", "int @(struct { int* _Atomic p; }* s) { return *s->p; }", "atomic.load ptr seq_cst, load i32", NULL },
+    { "atomic_pointer_stepped", "int @(volatile int* _Atomic* p) { return *(*p)++; }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "atomic_pointer_added", "int @(volatile int* _Atomic* p) { return *(*p += 2); }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "local_pointer_to_function", "void @(void (*f)(void)) { void (*volatile l)(void) = f; l(); }", "store ptr volatile, load ptr volatile", NULL },
+    { "local_pointer_to_int_function", "int @(int (*f)(int)) { int (*volatile l)(int) = f; return (*l)(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "parameter_pointer_to_function", "void @(void (*volatile f)(int)) { f(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "pointer_to_pointer_to_function", "void @(void (*volatile* p)(int, ...)) { (*p)(1, 2); }", "load ptr volatile", NULL },
+    { "function_with_volatile_result", "int @(volatile int* (*f)(void)) { return *f(); }", "load i32 volatile", NULL },
+    { "arm_integer_first", "int @(int c, volatile int* q) { return *(c ? 0 : q); }", "load i32 volatile", NULL },
+    { "typeof_param", "int @(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }", "load i32 volatile", NULL },
+    { "typeof_param_volatile", "int @(volatile __typeof__(&vi) p) { return *p; }", "store ptr volatile, load ptr volatile, load i32 volatile", NULL },
+    { "typeof_return", "int @(void) { int a = *vf_typeof(); (void)a; return 1; }", "load i32 volatile", NULL },
+    { "typeof_global_ptr", "int @(void) { return *gp_typeof; }", "load ptr, load i32 volatile", NULL },
+    { "typeof_global_obj", "int @(void) { return gv_typeof; }", "load i32 volatile", NULL },
+    { "typeof_typedef_param", "int @(vp_typeof_t p) { return *p; }", "load i32 volatile", NULL },
+    { "typeof_fnptr_return", "int @(void) { return *fp_typeof(); }", "load ptr, load i32 volatile", NULL },
+    { "static_inline_vol_param", "int @(volatile int* p) { return si_vol_param(p); }", "load i32 volatile, load i32 volatile", NULL },
+    { "static_inline_typeof_param", "int @(__typeof__(&vi) p) { return si_typeof_param(p); }", "load i32 volatile", NULL },
+    { "local_struct_members", "int @(void* raw) { struct LS { int a; volatile int b; struct { int c; volatile short d; }; }* p = raw; return p->b + p->a + p->d + p->c; }", "load i32 volatile, load i32, load i16 volatile, load i32", NULL },
+    { "local_struct_object", "int @(void) { struct LO { int a; volatile int b; } s = { 1, 2 }; return s.b + s.b; }", "store i32, store i32 volatile, load i32 volatile, load i32 volatile", NULL },
+    { "list_beside_volatile", "void @(int v) { struct M s = { .m = v, .v = 1 }; (void)s; }", "store i32, store i8 volatile", NULL },
+    { "list_volatile_vector", "void @(int v) { struct { volatile int v __attribute__((vector_size(16))); int k; } s = { v, 1, 2, 3, 4 }; (void)s.k; }", "store v128 volatile, store i32", NULL },
+    { "list_designated_again", "void @(int v) { volatile struct P s = { .a = { v, 2 }, .a[1] = v }; }", "store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_volatile_range", "void @(int v) { volatile AR s = { [0 ... 2] = v, 3 }; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_string", "void @(void) { volatile char s[4] = \"ab\"; }", "memcpy volatile", NULL },
+    { "member_2d_array_of_volatile", "int @(volatile struct M2* p, int i, int j) { return p->b[i][j]; }", "load i32 volatile", NULL },
+    { "member_struct_array_of_volatile", "int @(volatile struct M2* p, int i) { return p->s[i].m; }", "load i32 volatile", NULL },
+    { "nested_member_array", "int @(struct C* p, int i) { return p->s.a[i]; }", "load i32 volatile", NULL },
+    { "element_of_typedef_2d", "int @(int i, int j) { return vr2[i][j]; }", "load i32 volatile", NULL },
+    { "local_array_2d", "int @(int i, int j) { volatile int l[2][2]; l[0][1] = 1; return l[i][j]; }", "store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_2d", "int @(int i, int j) { return (volatile int[2][2]){ { 1, 2 }, { 3, 4 } }[i][j]; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_struct", "int @(int i) { return (volatile struct P){ 1, { 2, 3, 4 } }.a[i]; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "grouped_cast_array_ptr", "int @(int (*p)[3], int i) { volatile int (*q)[3] = (volatile int (*)[3])p; return q[0][i]; }", "load i32 volatile", NULL },
+    { "grouped_local_array", "int @(int i) { volatile int (l)[2] = { 1, 2 }; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_aligned_volatile", "int @(void) { return (volatile A64){ 1 }; }", "store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_aligned_array_volatile", "int @(int i) { return (volatile A64S[]){ { 1 }, { 2 } }[i].x; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "struct_copy_with_volatile_member", "void @(struct R* p, struct R* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_wide_step_bound", "void @(struct WideVol* p, struct WideVol* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_wide_plain_bound", "void @(struct WidePlain* p, struct WidePlain* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_deep_stack_bound", "void @(struct Deep8* p, struct Deep8* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_nested_plain", "void @(struct Plain2* p, struct Plain2* q) { *q = *p; }", "memcpy", NULL },
+    // #6230: an object is read where nobody uses its value.
     { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
     { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },
     { "volatile_atomic_statement", "void @(void) { va; }", "atomic.load i32 volatile seq_cst", NULL },
@@ -2352,7 +2825,7 @@ static void b1_accesses(const WfOptFunc* fn, char* text, size_t size)
 
 static bool b1_run_qualifiers(void)
 {
-    static char src[1u << 16];
+    static char src[1u << 17];
     const uint32_t count = (uint32_t)(sizeof(b1_qualifier_cases) / sizeof(b1_qualifier_cases[0]));
     size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
     for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
@@ -2398,13 +2871,689 @@ static bool b1_run_qualifiers(void)
         }
         if (ok)
         {
-            printf("[qualifiers] PASS (%u functions, %u of them known to be wrong)\n", count, known);
+            printf("[qualifiers] PASS (%u functions at -O%u, %u of them known to be wrong)\n", count, b1_level == WF_OPT_O1 ? 1u : 2u, known);
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
     }
     return ok;
 }
+
+// Suite 1f-asm: extended GNU asm memory-effect and volatile-template controls (#6802, #6803, #6940).
+// Verifies exact IR memory op flags/count/order, inline_asm/keep presence, B2 live_bits retention vs DCE,
+// and explicit refusal of _Atomic memory operands across volatile and ordinary non-volatile controls.
+typedef struct B1AsmEffectCase B1AsmEffectCase;
+struct B1AsmEffectCase
+{
+    const char* name;
+    const char* function; // @ is its name
+    const char* accesses;
+    uint32_t inline_asm_cnt;
+    uint32_t keep_cnt;
+    uint32_t live_loads;
+    uint32_t live_stores;
+    uint32_t live_subs;
+};
+
+static const B1AsmEffectCase b1_asm_effect_cases[] = {
+    {
+        "vol_read2",
+        "int @(volatile int* vp) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*vp) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "plain_read2",
+        "int @(int* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*p) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "asmvol_read2",
+        "int @(int* p) { int r; __asm__ volatile(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*p) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        2u,
+        2u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_member_read2",
+        "int @(volatile struct M* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(p->m) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "plain_member_read2",
+        "int @(struct M* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(p->m) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_field_read2",
+        "int @(struct M* p) { int r; __asm__(\"movzbl %[m], %[o]; addb %[m], %b[o]\" : [o] \"=&q\"(r) : [m] \"m\"(p->v) : \"cc\"); return r; }",
+        "load i8 volatile, load i8 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_elem_read2",
+        "int @(int i) { int r; __asm__(\"movzwl %[m], %[o]; addw %[m], %w[o]\" : [o] \"=&r\"(r) : [m] \"m\"(vs[i]) : \"cc\"); return r; }",
+        "load i16 volatile, load i16 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_arm_read2",
+        "int @(int c, int* p, volatile int* q) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*(c ? p : q)) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "cast_away_read2",
+        "int @(volatile int* vp) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*(int*)vp) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_write2",
+        "void @(volatile int* vp, int a, int b) { __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*vp) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32 volatile, store i32 volatile",
+        0u,
+        0u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "asmvol_write2",
+        "void @(int* p, int a, int b) { __asm__ volatile(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*p) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32 volatile, store i32 volatile",
+        2u,
+        1u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "plain_write2",
+        "void @(int* p, int a, int b) { __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*p) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32, store i32",
+        0u,
+        0u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "vol_local_write2",
+        "int @(int a, int b) { volatile int x = 0; __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(x) : [a] \"r\"(a), [b] \"r\"(b)); return x; }",
+        "store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        1u,
+        3u,
+        0u,
+    },
+    {
+        "vol_rmw2",
+        "void @(volatile int* vp, int a, int b) { __asm__(\"addl %[a], %[mo]; subl %[b], %[mo]\" : [mo] \"+m\"(*vp) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile, store i32 volatile, load i32 volatile, store i32 volatile",
+        0u,
+        0u,
+        2u,
+        2u,
+        1u,
+    },
+    {
+        "plain_rmw2",
+        "void @(int* p, int a, int b) { __asm__(\"addl %[a], %[mo]; subl %[b], %[mo]\" : [mo] \"+m\"(*p) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "load i32, store i32, load i32, store i32",
+        0u,
+        0u,
+        2u,
+        2u,
+        1u,
+    },
+    {
+        "vol_unused_reg",
+        "void @(int a, int b) { int u; __asm__ volatile(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "",
+        2u,
+        1u,
+        0u,
+        0u,
+        1u,
+    },
+    {
+        "plain_unused_reg",
+        "void @(int a, int b) { int u; __asm__(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "vol_unused_reg_plain_mem",
+        "void @(int* p, int b) { int u; __asm__ volatile(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*p), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile",
+        2u,
+        2u,
+        1u,
+        0u,
+        1u,
+    },
+    {
+        "plain_unused_reg_plain_mem",
+        "void @(int* p, int b) { int u; __asm__(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*p), [b] \"r\"(b) : \"cc\"); }",
+        "load i32",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "plain_unused_reg_vol_mem",
+        "void @(volatile int* vp, int b) { int u; __asm__(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*vp), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile",
+        0u,
+        0u,
+        1u,
+        0u,
+        0u,
+    },
+    {
+        "plain_unused_reg_vol_elem",
+        "void @(volatile int* p) { int a; __asm__(\"movl %1,%0; addl $1,%0\" : \"=&r\"(a) : \"m\"(p[9]) : \"cc\"); }",
+        "load i32 volatile",
+        0u,
+        0u,
+        1u,
+        0u,
+        0u,
+    },
+    {
+        "asmvol_local_write2",
+        "int @(int a, int b) { int x = 0; __asm__ volatile(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(x) : [a] \"r\"(a), [b] \"r\"(b)); return x; }",
+        "store i32 volatile, store i32 volatile, load i32 volatile",
+        2u,
+        1u,
+        1u,
+        2u,
+        0u,
+    },
+    {
+        "lea_vol_mem",
+        "long @(volatile int* vp) { long r; __asm__(\"leaq %[m], %[o]\" : [o] \"=r\"(r) : [m] \"m\"(*vp)); return r; }",
+        "",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "atomic_reg_in",
+        "int @(_Atomic int* ap, int b) { int r; __asm__(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(r) : [a] \"r\"(*ap), [b] \"r\"(b) : \"cc\"); return r; }",
+        "atomic.load i32 seq_cst",
+        0u,
+        0u,
+        0u,
+        0u,
+        1u,
+    },
+};
+
+static bool b1_run_asm_effects(void)
+{
+    static char src[1u << 16];
+    const uint32_t count = (uint32_t)(sizeof(b1_asm_effect_cases) / sizeof(b1_asm_effect_cases[0]));
+    size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
+    for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
+    {
+        const B1AsmEffectCase* const c = &b1_asm_effect_cases[i];
+        const char* const at = strchr(c->function, '@');
+        n += (size_t)snprintf(src + n, sizeof(src) - n, "%.*sae_%s%s\n", (int)(at - c->function), c->function, c->name, at + 1);
+    }
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    memset(&vscratch, 0, sizeof(vscratch));
+    bool ok = n < sizeof(src) && wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    if (!ok || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "FAIL [asm_effects]: no room for the unit\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        B2xCode code;
+        memset(&code, 0, sizeof(code));
+        ok = b1_compile_and_build_mem("asm_effects", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
+             wf_opt_verify_module(&vscratch, &mod).ok && wf_b2_soa_build_from_mod(&mod, &code.soa, UINT64_C(64) << 20);
+        code.soa_ok = ok;
+        ok = ok && wf_b2_work_init_ex(&code.work, UINT64_C(64) << 20, false);
+        code.work_ok = ok;
+        if (ok)
+        {
+            code.work.syms = mod.syms;
+        }
+        for (uint32_t i = 0u; ok && i < count; i += 1u)
+        {
+            const B1AsmEffectCase* const c = &b1_asm_effect_cases[i];
+            char name[64];
+            char accesses[512] = "";
+            uint32_t fi = 0u;
+            snprintf(name, sizeof(name), "ae_%s", c->name);
+            const bool built = b1_find_func_by_name(&mod, name, &fi);
+            uint32_t inline_asm_cnt = 0u;
+            uint32_t keep_cnt = 0u;
+            uint32_t live_loads = 0u;
+            uint32_t live_stores = 0u;
+            uint32_t live_subs = 0u;
+            WfOptB2VerifyErr verr;
+            memset(&verr, 0, sizeof(verr));
+            verr.ok = true;
+            bool b2_ok = false;
+            if (built)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                WfOptB2FuncOut out;
+                memset(&out, 0, sizeof(out));
+                b1_accesses(fn, accesses, sizeof(accesses));
+                const bool ran = wf_b2_soa_run_func(&code.work, &code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+                b2_ok = ran && wf_b2_verify_live_dce(&vscratch, fn, fi, &out, &verr) && wf_b2_verify_match(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_ra(&vscratch, fn, fi, &out, &verr);
+                for (uint32_t k = 0u; ran && k < fn->inst_count; k += 1u)
+                {
+                    const WfOptInst* const ins = &fn->insts[k];
+                    const bool live = out.live_bits != NULL && wf_b2_bit_get(out.live_bits, k);
+                    if (ins->op == WF_IR_OP_INLINE_ASM)
+                    {
+                        inline_asm_cnt += 1u;
+                    }
+                    else if (ins->op == WF_IR_OP_X86_SYS && wf_ir_vec_what(wf_ir_aux_lo(fn->aux[k].imm_u64)) == WF_X86_KEEP)
+                    {
+                        keep_cnt += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_LOAD)
+                    {
+                        live_loads += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_STORE)
+                    {
+                        live_stores += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_SUB)
+                    {
+                        live_subs += 1u;
+                    }
+                }
+            }
+            if (!built || !b2_ok || strcmp(accesses, c->accesses) != 0 || inline_asm_cnt != c->inline_asm_cnt || keep_cnt != c->keep_cnt ||
+                live_loads != c->live_loads || live_stores != c->live_stores || live_subs != c->live_subs)
+            {
+                fprintf(stderr,
+                        "FAIL [asm_effects]: %s: built=%u b2=%u(%s:%s) accesses=`%s` (want `%s`) iasm=%u/%u keep=%u/%u live=(ld=%u/%u st=%u/%u sub=%u/%u)\n",
+                        c->name, (unsigned)built, (unsigned)b2_ok, verr.stage != NULL ? verr.stage : "-", verr.msg != NULL ? verr.msg : "-",
+                        accesses, c->accesses, inline_asm_cnt, c->inline_asm_cnt, keep_cnt, c->keep_cnt,
+                        live_loads, c->live_loads, live_stores, c->live_stores, live_subs, c->live_subs);
+                ok = false;
+            }
+        }
+        b2x_free(&code);
+        // Also verify _Atomic memory operands are explicitly refused by B1 (never silently stripped of atomic ordering).
+        if (ok)
+        {
+            static const char atomic_mem_src[] =
+                "int ae_atomic_mem_in(_Atomic int* ap) { int r; __asm__(\"movl %[m], %[o]; addl $1, %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*ap) : \"cc\"); return r; }\n"
+                "void ae_atomic_mem_out(_Atomic int* ap, int a) { __asm__(\"movl %[a], %[mo]; addl $1, %[mo]\" : [mo] \"=m\"(*ap) : [a] \"r\"(a) : \"cc\"); }\n";
+            wf_opt_mod_reset(&mod);
+            WfB1Stats ast;
+            memset(&ast, 0, sizeof(ast));
+            if (b1_compile_and_build_mem("asm_effects_atomic_mem", atomic_mem_src, &mod, &ssa, &ast))
+            {
+                ok = ast.total_fns == 2u && ast.refused_fns == 2u;
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [asm_effects]: _Atomic memory operands were not refused (total=%u refused=%u)\n", ast.total_fns, ast.refused_fns);
+                }
+            }
+            else
+            {
+                // Front-end rejected _Atomic memory operands directly (expected when -O0 and B1 share wf_asm_ext_parse_cold).
+                ok = b1_eng.failed;
+            }
+        }
+        if (ok)
+        {
+            printf("[asm_effects] PASS (%u functions + 2 _Atomic memory refusals)\n", count);
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+typedef struct B1VolMemoCase
+{
+    const char* fn_name;
+    const char* want_accesses;
+    bool want_live_vol;
+} B1VolMemoCase;
+
+static bool b1_check_vol_memo_unit(const char* tag, const char* src, bool warm_reset,
+                                   const B1VolMemoCase* cases, uint32_t case_count)
+{
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    memset(&vscratch, 0, sizeof(vscratch));
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    if (!ok || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "FAIL [vol_memo:%s]: out of memory\n", tag);
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (warm_reset)
+        {
+            wf_engine_reset_warm(&b1_eng);
+            ok = wf_load_source_buf_into_slab(&b1_eng, tag, (const uint8_t*)src, (uint64_t)strlen(src)) &&
+                 wf_compile_memory(&b1_eng, false) && b1_build_unit(&b1_eng, &mod, &ssa, &st);
+        }
+        else
+        {
+            ok = b1_compile_and_build_mem(tag, src, &mod, &ssa, &st);
+        }
+        B2xCode code;
+        memset(&code, 0, sizeof(code));
+        ok = ok && st.refused_fns == 0u && wf_opt_verify_module(&vscratch, &mod).ok &&
+             wf_b2_soa_build_from_mod(&mod, &code.soa, UINT64_C(64) << 20);
+        code.soa_ok = ok;
+        ok = ok && wf_b2_work_init_ex(&code.work, UINT64_C(64) << 20, false);
+        code.work_ok = ok;
+        if (ok)
+        {
+            code.work.syms = mod.syms;
+        }
+        for (uint32_t i = 0u; ok && i < case_count; i += 1u)
+        {
+            const B1VolMemoCase* const c = &cases[i];
+            uint32_t fi = 0u;
+            char accesses[512] = "";
+            const bool built = b1_find_func_by_name(&mod, c->fn_name, &fi);
+            WfOptB2VerifyErr verr;
+            memset(&verr, 0, sizeof(verr));
+            verr.ok = true;
+            bool b2_ok = false;
+            uint32_t live_vol = 0u;
+            if (built)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                WfOptB2FuncOut out;
+                memset(&out, 0, sizeof(out));
+                b1_accesses(fn, accesses, sizeof(accesses));
+                const bool ran = wf_b2_soa_run_func(&code.work, &code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+                b2_ok = ran && wf_b2_verify_live_dce(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_match(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_ra(&vscratch, fn, fi, &out, &verr) && verr.ok;
+                for (uint32_t k = 0u; ran && k < fn->inst_count; k += 1u)
+                {
+                    const WfOptInst* const ins = &fn->insts[k];
+                    if ((ins->flags & BUSTER_WF_IR_F_VOLATILE) != 0u && out.live_bits != NULL &&
+                        wf_b2_bit_get(out.live_bits, k))
+                    {
+                        live_vol += 1u;
+                    }
+                }
+            }
+            const bool vol_ok = c->want_live_vol ? (live_vol > 0u) : (live_vol == 0u);
+            if (!built || !b2_ok || strcmp(accesses, c->want_accesses) != 0 || !vol_ok)
+            {
+                fprintf(stderr,
+                        "FAIL [vol_memo:%s] %s: built=%u b2=%u(%s:%s) accesses=`%s` (want `%s`) live_vol=%u (want %s)\n",
+                        tag, c->fn_name, (unsigned)built, (unsigned)b2_ok, verr.stage != NULL ? verr.stage : "-",
+                        verr.msg != NULL ? verr.msg : "-", accesses, c->want_accesses, live_vol,
+                        c->want_live_vol ? ">0" : "0");
+                ok = false;
+            }
+        }
+        b2x_free(&code);
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1f-volmemo: regression controls for module-scoped wf_b1_struct_has_volatile_cold memoization (#6523).
+// Covers nested arrays/records, repeated cached positive & negative answers across multiple functions, delayed/late
+// record definitions, function-local structs, bounded-walk conservative positives (depth>=8 and steps>=128), B2
+// volatile effect survival vs ordinary non-volatile lowering, and multi-TU batch sid reuse via wf_engine_reset_warm.
+static bool b1_run_volatile_struct_memo(void)
+{
+    static const char unit1_src[] =
+        "#define WF_M8(p) int p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7;\n"
+        "#define WF_M32(p) WF_M8(p##a) WF_M8(p##b) WF_M8(p##c) WF_M8(p##d)\n"
+        "struct MemoVolLeaf { int a; volatile int v; };\n"
+        "struct MemoVolArr { struct MemoVolLeaf items[2]; int tail; };\n"
+        "struct MemoPlainLeaf { int a; int v; };\n"
+        "struct MemoPlainArr { struct MemoPlainLeaf items[2]; int tail; };\n"
+        "struct MemoSmallArrVol { volatile short s[2]; int a; };\n"
+        "struct MemoSmallArrPlain { short s[2]; int a; };\n"
+        "struct MemoWideBound { WF_M32(a0) WF_M32(a1) WF_M32(a2) WF_M32(a3) int extra; };\n"
+        "struct MemoDeep0 { int x; };\n"
+        "struct MemoDeep1 { struct MemoDeep0 d; };\n"
+        "struct MemoDeep2 { struct MemoDeep1 d; };\n"
+        "struct MemoDeep3 { struct MemoDeep2 d; };\n"
+        "struct MemoDeep4 { struct MemoDeep3 d; };\n"
+        "struct MemoDeep5 { struct MemoDeep4 d; };\n"
+        "struct MemoDeep6 { struct MemoDeep5 d; };\n"
+        "struct MemoDeep7 { struct MemoDeep6 d; };\n"
+        "struct MemoDeep8 { struct MemoDeep7 d; };\n"
+        "struct MemoLateVol;\n"
+        "struct MemoLatePlain;\n"
+        "struct MemoPlain12 { int a; int b; int c; };\n"
+        "struct MemoVol12 { int a; volatile int b; int c; };\n"
+        "extern struct MemoVolLeaf ext_get_vol(void);\n"
+        "extern struct MemoPlainLeaf ext_get_plain(void);\n"
+        "extern struct MemoVol12 ext_get_vol12(void);\n"
+        "extern struct MemoPlain12 ext_get_plain12(void);\n"
+        "int vm_early_anchor(struct MemoLateVol* a, struct MemoLatePlain* b) { return a != 0 && b != 0; }\n"
+        "void vm_vol_arr_1(struct MemoVolArr* d, struct MemoVolArr* s) { *d = *s; }\n"
+        "void vm_vol_arr_2(struct MemoVolArr* d, struct MemoVolArr* s) { *d = *s; }\n"
+        "void vm_plain_arr_1(struct MemoPlainArr* d, struct MemoPlainArr* s) { *d = *s; }\n"
+        "void vm_plain_arr_2(struct MemoPlainArr* d, struct MemoPlainArr* s) { *d = *s; }\n"
+        "struct MemoVolLeaf vm_small_vol_ret_1(struct MemoVolLeaf* p) { return *p; }\n"
+        "struct MemoVolLeaf vm_small_vol_ret_2(struct MemoVolLeaf* p) { return *p; }\n"
+        "void vm_small_vol_store_1(struct MemoVolLeaf* p) { *p = ext_get_vol(); }\n"
+        "void vm_small_vol_store_2(struct MemoVolLeaf* p) { *p = ext_get_vol(); }\n"
+        "void vm_small_vol_discard_1(struct MemoVolLeaf* p) { struct MemoVolLeaf t = *p; (void)t; }\n"
+        "void vm_small_vol_discard_2(struct MemoVolLeaf* p) { struct MemoVolLeaf t = *p; (void)t; }\n"
+        "struct MemoPlainLeaf vm_small_plain_ret_1(struct MemoPlainLeaf* p) { return *p; }\n"
+        "struct MemoPlainLeaf vm_small_plain_ret_2(struct MemoPlainLeaf* p) { return *p; }\n"
+        "void vm_small_plain_store_1(struct MemoPlainLeaf* p) { *p = ext_get_plain(); }\n"
+        "void vm_small_plain_store_2(struct MemoPlainLeaf* p) { *p = ext_get_plain(); }\n"
+        "void vm_vol12_store_1(struct MemoVol12* p) { *p = ext_get_vol12(); }\n"
+        "void vm_vol12_store_2(struct MemoVol12* p) { *p = ext_get_vol12(); }\n"
+        "void vm_plain12_store_1(struct MemoPlain12* p) { *p = ext_get_plain12(); }\n"
+        "void vm_plain12_store_2(struct MemoPlain12* p) { *p = ext_get_plain12(); }\n"
+        "struct MemoSmallArrVol vm_arr_small_vol_1(struct MemoSmallArrVol* p) { return *p; }\n"
+        "struct MemoSmallArrVol vm_arr_small_vol_2(struct MemoSmallArrVol* p) { return *p; }\n"
+        "struct MemoSmallArrPlain vm_arr_small_plain_1(struct MemoSmallArrPlain* p) { return *p; }\n"
+        "struct MemoSmallArrPlain vm_arr_small_plain_2(struct MemoSmallArrPlain* p) { return *p; }\n"
+        "void vm_wide_bound_1(struct MemoWideBound* d, struct MemoWideBound* s) { *d = *s; }\n"
+        "void vm_wide_bound_2(struct MemoWideBound* d, struct MemoWideBound* s) { *d = *s; }\n"
+        "void vm_deep_bound_1(struct MemoDeep8* d, struct MemoDeep8* s) { *d = *s; }\n"
+        "void vm_deep_bound_2(struct MemoDeep8* d, struct MemoDeep8* s) { *d = *s; }\n"
+        "void vm_local_vol(void* d, void* s) { struct LV { int a; volatile int v; int b[4]; }; *(struct LV*)d = *(struct LV*)s; }\n"
+        "void vm_local_plain(void* d, void* s) { struct LP { int a; int v; int b[4]; }; *(struct LP*)d = *(struct LP*)s; }\n"
+        "struct MemoLateVol { int a; volatile int v; int pad[4]; };\n"
+        "struct MemoLatePlain { int a; int v; int pad[4]; };\n"
+        "struct MemoLateNestVol { struct MemoLateVol arr[2]; int z; };\n"
+        "struct MemoLateNestPlain { struct MemoLatePlain arr[2]; int z; };\n"
+        "void vm_late_vol_1(struct MemoLateVol* d, struct MemoLateVol* s) { *d = *s; }\n"
+        "void vm_late_vol_2(struct MemoLateVol* d, struct MemoLateVol* s) { *d = *s; }\n"
+        "void vm_late_plain_1(struct MemoLatePlain* d, struct MemoLatePlain* s) { *d = *s; }\n"
+        "void vm_late_plain_2(struct MemoLatePlain* d, struct MemoLatePlain* s) { *d = *s; }\n"
+        "void vm_late_nest_vol_1(struct MemoLateNestVol* d, struct MemoLateNestVol* s) { *d = *s; }\n"
+        "void vm_late_nest_vol_2(struct MemoLateNestVol* d, struct MemoLateNestVol* s) { *d = *s; }\n"
+        "void vm_late_nest_plain_1(struct MemoLateNestPlain* d, struct MemoLateNestPlain* s) { *d = *s; }\n"
+        "void vm_late_nest_plain_2(struct MemoLateNestPlain* d, struct MemoLateNestPlain* s) { *d = *s; }\n";
+    static const B1VolMemoCase unit1_cases[] = {
+        { "vm_vol_arr_1", "memcpy volatile", true },
+        { "vm_vol_arr_2", "memcpy volatile", true },
+        { "vm_plain_arr_1", "memcpy", false },
+        { "vm_plain_arr_2", "memcpy", false },
+        { "vm_small_vol_ret_1", "agg.load volatile", true },
+        { "vm_small_vol_ret_2", "agg.load volatile", true },
+        { "vm_small_vol_store_1", "agg.store volatile", true },
+        { "vm_small_vol_store_2", "agg.store volatile", true },
+        { "vm_small_vol_discard_1", "memcpy volatile", true },
+        { "vm_small_vol_discard_2", "memcpy volatile", true },
+        { "vm_small_plain_ret_1", "agg.load", false },
+        { "vm_small_plain_ret_2", "agg.load", false },
+        { "vm_small_plain_store_1", "store i64", false },
+        { "vm_small_plain_store_2", "store i64", false },
+        { "vm_vol12_store_1", "agg.store volatile", true },
+        { "vm_vol12_store_2", "agg.store volatile", true },
+        { "vm_plain12_store_1", "store i64, store i32", false },
+        { "vm_plain12_store_2", "store i64, store i32", false },
+        { "vm_arr_small_vol_1", "agg.load volatile", true },
+        { "vm_arr_small_vol_2", "agg.load volatile", true },
+        { "vm_arr_small_plain_1", "agg.load", false },
+        { "vm_arr_small_plain_2", "agg.load", false },
+        { "vm_wide_bound_1", "memcpy volatile", true },
+        { "vm_wide_bound_2", "memcpy volatile", true },
+        { "vm_deep_bound_1", "memcpy volatile", true },
+        { "vm_deep_bound_2", "memcpy volatile", true },
+        { "vm_local_vol", "memcpy volatile", true },
+        { "vm_local_plain", "memcpy", false },
+        { "vm_late_vol_1", "memcpy volatile", true },
+        { "vm_late_vol_2", "memcpy volatile", true },
+        { "vm_late_plain_1", "memcpy", false },
+        { "vm_late_plain_2", "memcpy", false },
+        { "vm_late_nest_vol_1", "memcpy volatile", true },
+        { "vm_late_nest_vol_2", "memcpy volatile", true },
+        { "vm_late_nest_plain_1", "memcpy", false },
+        { "vm_late_nest_plain_2", "memcpy", false },
+    };
+
+    // Multi-TU batch controls reusing the SAME WfEngine + WfOptCtx via wf_engine_reset_warm so sid=1..4 repeat
+    // with inverted volatility across consecutive translation units.
+    static const char batch_tu_a[] =
+        "struct S0 { int a; volatile int v; };\n"
+        "struct S1 { int a; int v; };\n"
+        "struct S2 { struct S0 arr[2]; int z; };\n"
+        "struct S3 { struct S1 arr[2]; int z; };\n"
+        "struct S0 b_s0_1(struct S0* p) { return *p; }\n"
+        "struct S0 b_s0_2(struct S0* p) { return *p; }\n"
+        "struct S1 b_s1_1(struct S1* p) { return *p; }\n"
+        "struct S1 b_s1_2(struct S1* p) { return *p; }\n"
+        "void b_s2_1(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s2_2(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s3_1(struct S3* d, struct S3* s) { *d = *s; }\n"
+        "void b_s3_2(struct S3* d, struct S3* s) { *d = *s; }\n";
+    static const B1VolMemoCase batch_a_cases[] = {
+        { "b_s0_1", "agg.load volatile", true },
+        { "b_s0_2", "agg.load volatile", true },
+        { "b_s1_1", "agg.load", false },
+        { "b_s1_2", "agg.load", false },
+        { "b_s2_1", "memcpy volatile", true },
+        { "b_s2_2", "memcpy volatile", true },
+        { "b_s3_1", "memcpy", false },
+        { "b_s3_2", "memcpy", false },
+    };
+    static const char batch_tu_b[] =
+        "struct S0 { int a; int v; };\n"
+        "struct S1 { int a; volatile int v; };\n"
+        "struct S2 { struct S0 arr[2]; int z; };\n"
+        "struct S3 { struct S1 arr[2]; int z; };\n"
+        "struct S0 b_s0_1(struct S0* p) { return *p; }\n"
+        "struct S0 b_s0_2(struct S0* p) { return *p; }\n"
+        "struct S1 b_s1_1(struct S1* p) { return *p; }\n"
+        "struct S1 b_s1_2(struct S1* p) { return *p; }\n"
+        "void b_s2_1(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s2_2(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s3_1(struct S3* d, struct S3* s) { *d = *s; }\n"
+        "void b_s3_2(struct S3* d, struct S3* s) { *d = *s; }\n";
+    static const B1VolMemoCase batch_b_cases[] = {
+        { "b_s0_1", "agg.load", false },
+        { "b_s0_2", "agg.load", false },
+        { "b_s1_1", "agg.load volatile", true },
+        { "b_s1_2", "agg.load volatile", true },
+        { "b_s2_1", "memcpy", false },
+        { "b_s2_2", "memcpy", false },
+        { "b_s3_1", "memcpy volatile", true },
+        { "b_s3_2", "memcpy volatile", true },
+    };
+
+    bool ok = b1_check_vol_memo_unit("unit1", unit1_src, false, unit1_cases,
+                                     (uint32_t)(sizeof(unit1_cases) / sizeof(unit1_cases[0])));
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_a", batch_tu_a, true, batch_a_cases,
+                                    (uint32_t)(sizeof(batch_a_cases) / sizeof(batch_a_cases[0])));
+    }
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_b", batch_tu_b, true, batch_b_cases,
+                                    (uint32_t)(sizeof(batch_b_cases) / sizeof(batch_b_cases[0])));
+    }
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_a2", batch_tu_a, true, batch_a_cases,
+                                    (uint32_t)(sizeof(batch_a_cases) / sizeof(batch_a_cases[0])));
+    }
+    if (ok)
+    {
+        printf("[vol_memo] PASS (%u single-TU + 24 warm-reset batch functions across nested/late/bounded/flipped sids)\n",
+               (unsigned)(sizeof(unit1_cases) / sizeof(unit1_cases[0])));
+    }
+    return ok;
+}
+
 
 // The records of b1_run_bit_fields: what is around a field `f` of WIDTH bits, behind LEAD bits of the same type. An even number of
 // those has no name, and an odd WIDTH makes `f` signed, whatever the bits before it are.
@@ -3047,6 +4196,787 @@ static bool b1_run_inlined_scatter(void)
     return ok;
 }
 
+// Suite 1k: global symbol span tables sort lazily on first query and stay O(N) / O(N log N) on disordered inputs (#6594).
+static bool b1_check_span_array(const WfB1DataSymSpan* spans, uint32_t count)
+{
+    bool ok = true;
+    for (uint32_t i = 1u; i < count && ok; i += 1u)
+    {
+        const WfB1DataSymSpan prev = spans[i - 1u];
+        const WfB1DataSymSpan cur = spans[i];
+        ok = prev.off < cur.off || (prev.off == cur.off && prev.ir_sym < cur.ir_sym);
+    }
+    return ok;
+}
+
+static bool b1_run_span_sort_unit(void)
+{
+    bool ok = true;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena map_ar;
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&map_ar, 0, sizeof(map_ar));
+    if (!wf_opt_ssa_init(&ssa, UINT64_C(1) << 20) || !wf_opt_ir_arena_init_ex(&map_ar, UINT64_C(1) << 20, false))
+    {
+        ok = false;
+    }
+    else
+    {
+        WfB1ModuleCtx mc;
+        memset(&mc, 0, sizeof(mc));
+        mc.ssa = &ssa;
+        mc.map_arena = map_ar;
+
+        // 1. Empty & single-element tables.
+        WfB1DataSymSpan one_buf[2];
+        WfB1SpanTable empty_tbl = {
+            .spans = one_buf,
+            .count = 0u,
+            .last_off = 0u,
+            .unsorted = false,
+        };
+        uint32_t base = 999u;
+        ok = ok && wf_b1_find_span(&mc, &empty_tbl, 0u, &base) == BUSTER_WF_IR_SYM_NONE && base == 999u;
+        wf_b1_span_push(&empty_tbl, 16u, 24u, 7u);
+        ok = ok && !empty_tbl.unsorted && wf_b1_find_span(&mc, &empty_tbl, 16u, &base) == 7u && base == 16u &&
+             wf_b1_find_span(&mc, &empty_tbl, 23u, &base) == 7u && base == 16u &&
+             wf_b1_find_span(&mc, &empty_tbl, 15u, NULL) == BUSTER_WF_IR_SYM_NONE &&
+             wf_b1_find_span(&mc, &empty_tbl, 24u, NULL) == BUSTER_WF_IR_SYM_NONE;
+
+        // 2. Already-sorted table with equal offsets stays unsorted == false and picks the last span at equal offset.
+        WfB1DataSymSpan asc_buf[64];
+        WfB1SpanTable asc_tbl = {
+            .spans = asc_buf,
+            .count = 0u,
+            .last_off = 0u,
+            .unsorted = false,
+        };
+        for (uint32_t i = 0u; i < 32u; i += 1u)
+        {
+            wf_b1_span_push(&asc_tbl, i * 16u, i * 16u + 4u, 100u + i * 2u);
+            wf_b1_span_push(&asc_tbl, i * 16u, i * 16u + 8u, 100u + i * 2u + 1u);
+        }
+        ok = ok && !asc_tbl.unsorted && wf_b1_find_span(&mc, &asc_tbl, 5u * 16u + 6u, &base) == 111u && base == 80u &&
+             wf_b1_find_span(&mc, &asc_tbl, 5u * 16u + 12u, NULL) == BUSTER_WF_IR_SYM_NONE;
+
+        // 3. Lazy sorting: unqueried section remains unsorted while queried section sorts across every scratch tier.
+        const uint32_t sizes[5] = { 20u, 128u, 1024u, 512u, 512u };
+        WfB1DataSymSpan* const bss_buf = (WfB1DataSymSpan*)malloc(1024u * sizeof(WfB1DataSymSpan));
+        WfB1DataSymSpan* const work_buf = (WfB1DataSymSpan*)malloc(1024u * sizeof(WfB1DataSymSpan));
+        WfB1DataSymSpan* const heap_buf = (WfB1DataSymSpan*)malloc(1024u * sizeof(WfB1DataSymSpan));
+        if (bss_buf == NULL || work_buf == NULL || heap_buf == NULL)
+        {
+            ok = false;
+        }
+        else
+        {
+            mc.bss_spans = (WfB1SpanTable){
+                .spans = bss_buf,
+                .count = 0u,
+                .last_off = 0u,
+                .unsorted = false,
+            };
+            for (uint32_t i = 0u; i < 512u; i += 1u)
+            {
+                const uint32_t off = (511u - i) * 8u;
+                wf_b1_span_push(&mc.bss_spans, off, off + 4u, 5000u + i);
+            }
+            ok = ok && mc.bss_spans.unsorted;
+            for (uint32_t si = 0u; si < 5u && ok; si += 1u)
+            {
+                const uint32_t n = sizes[si];
+                WfB1SpanTable tbl = {
+                    .spans = work_buf,
+                    .count = 0u,
+                    .last_off = 0u,
+                    .unsorted = false,
+                };
+                uint32_t rng = UINT32_C(0x9e3779b9) ^ (si * UINT32_C(0x85ebca6b));
+                for (uint32_t i = 0u; i < n; i += 1u)
+                {
+                    uint32_t off = 0u;
+                    if (si == 1u)
+                    {
+                        // Full 32-bit range across all 4 radix bytes with deliberate equal-offset collisions.
+                        rng = rng * UINT32_C(1664525) + UINT32_C(1013904223);
+                        off = (i & 3u) == 3u && i > 0u ? work_buf[i - 1u].off : (rng & UINT32_C(0xfffffff0));
+                    }
+                    else
+                    {
+                        const uint32_t grp = (n - 1u - i) >> 1;
+                        off = grp * 16u;
+                    }
+                    const uint32_t end = off + ((i & 1u) != 0u ? 8u : 4u);
+                    wf_b1_span_push(&tbl, off, end, 1000u + i);
+                }
+                memcpy(heap_buf, work_buf, (size_t)n * sizeof(WfB1DataSymSpan));
+                const size_t ssa_used_before = ssa.scratch.used;
+                const size_t map_used_before = mc.map_arena.used;
+                mc.ssa = si == 3u ? NULL : &ssa;
+                WfB1ModuleCtx* const sort_mc = si == 4u ? NULL : &mc;
+                ok = ok && tbl.unsorted;
+                const uint32_t q_off = heap_buf[0].off;
+                const uint32_t got = wf_b1_find_span(sort_mc, &tbl, q_off, &base);
+                ok = ok && !tbl.unsorted && got != BUSTER_WF_IR_SYM_NONE && base == q_off &&
+                     ssa.scratch.used == ssa_used_before && mc.map_arena.used == map_used_before &&
+                     b1_check_span_array(tbl.spans, n);
+                wf_b1_heapsort_spans(heap_buf, n);
+                ok = ok && memcmp(tbl.spans, heap_buf, (size_t)n * sizeof(WfB1DataSymSpan)) == 0;
+                // Unqueried bss_spans must still be untouched and unsorted.
+                ok = ok && mc.bss_spans.unsorted && mc.bss_spans.spans[0].off == 511u * 8u;
+            }
+            mc.ssa = &ssa;
+            // Now query bss_spans once and verify lazy sort resolves every element.
+            for (uint32_t i = 0u; i < 512u && ok; i += 1u)
+            {
+                const uint32_t off = (511u - i) * 8u;
+                ok = ok && wf_b1_find_span(&mc, &mc.bss_spans, off + 2u, &base) == 5000u + i && base == off;
+            }
+            ok = ok && !mc.bss_spans.unsorted;
+        }
+        free(heap_buf);
+        free(work_buf);
+        free(bss_buf);
+        map_ar = mc.map_arena;
+    }
+    wf_opt_ir_arena_destroy(&map_ar);
+    wf_opt_ssa_destroy(&ssa);
+    return ok;
+}
+
+// Local constant aggregate initializers materialize contiguous runs into .rodata + memcpy and drop redundant clears (#6600).
+static bool b1_run_const_table_init(void)
+{
+    bool ok = true;
+    char* const src = (char*)malloc(262144u);
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (src == NULL || !wf_opt_mod_init(&mod, UINT64_C(32) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20))
+    {
+        fprintf(stderr, "FAIL [const_table_init]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        size_t u = 0u;
+        u += (size_t)snprintf(src + u, 262144u - u,
+                              "enum { F_A = 1, F_B = 2, F_C = 0x3020, E_SHADOW = 99 };\n"
+                              "static int g_hits = 0;\n"
+                              "static int bump(void) { g_hits += 1; return 77; }\n"
+                              "unsigned pick_2048(unsigned k) {\n"
+                              "  unsigned char a[2048] = {");
+        for (uint32_t i = 0u; i < 2048u; i += 1u)
+        {
+            const uint32_t c = 65u + ((i * 37u + (i % 17u)) % 26u);
+            u += (size_t)snprintf(src + u, 262144u - u, "'%c'%s", (int)c, i + 1u < 2048u ? "," : "");
+        }
+        u += (size_t)snprintf(src + u, 262144u - u,
+                              "};\n  return a[k & 2047u];\n}\n"
+                              "int pick_cfg(unsigned k) {\n"
+                              "  int cfg[19] = { F_C, F_A | F_B, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, -1 };\n"
+                              "  return cfg[k];\n}\n"
+                              "unsigned pick_partial(unsigned k) {\n"
+                              "  unsigned char p[256] = {");
+        for (uint32_t i = 0u; i < 64u; i += 1u)
+        {
+            u += (size_t)snprintf(src + u, 262144u - u, "%u%s", (i * 3u + 1u) & 255u, i + 1u < 64u ? "," : "");
+        }
+        u += (size_t)snprintf(src + u, 262144u - u, "%s",
+                              "};\n  return p[k & 255u];\n}\n"
+                              "unsigned pick_edge(unsigned k, int E_SHADOW, int rt) {\n"
+                              "  int mix[24] = { rt, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, E_SHADOW, rt + 1 };\n"
+                              "  int rep[20] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, [0] = 42, [19] = 99 };\n"
+                              "  int side[20] = { [0] = bump(), [1] = 1, [2] = 2, [3] = 3, [4] = 4, [5] = 5, [6] = 6, [7] = 7, [0] = 55 };\n"
+                              "  int selfr[20] = { 10, 20, 30, 40, 50, 60, 70, 80, [8] = selfr[0] + selfr[1], 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };\n"
+                              "  _Bool flags[20] = { 0, 1, 2, -5, 0, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0 };\n"
+                              "  unsigned char rng[32] = { [0 ... 15] = 'X', [16 ... 31] = 'Y' };\n"
+                              "  return (unsigned)(mix[k] + rep[k % 20u] + side[k % 20u] + selfr[k % 20u] + flags[k % 20u] + rng[k % 32u]);\n}\n"
+                              "unsigned pick_vol(unsigned k) {\n"
+                              "  volatile unsigned char v[24] = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24 };\n"
+                              "  return v[k % 24u];\n}\n"
+                              "unsigned pick_vol_elided(unsigned k) {\n"
+                              "  struct { volatile unsigned char a[24]; } s = { 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24 };\n"
+                              "  return s.a[k % 24u];\n}\n"
+                              "int pick_struct_pad(unsigned k) {\n"
+                              "  struct { char c; int v; } s[8] = { {'A',1},{'B',2},{'C',3},{'D',4},{'E',5},{'F',6},{'G',7},{'H',8} };\n"
+                              "  return s[k & 7u].c + s[k & 7u].v;\n}\n"
+                              "int check_byte_boundaries(unsigned char rt) {\n"
+                              "  unsigned char l5[2][8] = { 11, 22, 33, 44, 55 };\n"
+                              "  unsigned char l6[2][8] = { 11, 22, 33, 44, 55, 66 };\n"
+                              "  unsigned char l7[2][8] = { 11, 22, 33, 44, 55, 66, 77 };\n"
+                              "  unsigned char l8[2][8] = { 11, 22, 33, 44, 55, 66, 77, 88 };\n"
+                              "  unsigned char l9[2][8] = { 11, 22, 33, 44, 55, 66, 77, 88, 99 };\n"
+                              "  unsigned char l7_big[64] = { 3, 5, 7, 11, 13, 17, 19 };\n"
+                              "  unsigned char m5[16] = { 1, 2, 3, 4, 5, rt };\n"
+                              "  unsigned char m6[16] = { 1, 2, 3, 4, 5, 6, rt };\n"
+                              "  unsigned char m7[16] = { 1, 2, 3, 4, 5, 6, 7, rt };\n"
+                              "  unsigned char m8[16] = { 1, 2, 3, 4, 5, 6, 7, 8, rt };\n"
+                              "  unsigned char m9[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, rt };\n"
+                              "  unsigned char r5[16] = { [0 ... 4] = 0x51 };\n"
+                              "  unsigned char r6[16] = { [0 ... 5] = 0x52 };\n"
+                              "  unsigned char r7[16] = { [0 ... 6] = 0x53 };\n"
+                              "  unsigned char r8[16] = { [0 ... 7] = 0x54 };\n"
+                              "  unsigned char r9[16] = { [0 ... 8] = 0x55 };\n"
+                              "  unsigned char r7_off[16] = { [1 ... 7] = 0x5a, [8] = rt };\n"
+                              "  _Bool b7[16] = { 2, -5, 1, 0, 7, 9, 3 };\n"
+                              "  _Bool br7[16] = { [1 ... 7] = 4 };\n"
+                              "  for (unsigned i = 0u; i < 16u; i += 1u) {\n"
+                              "    unsigned char v = (unsigned char)((i + 1u) * 11u);\n"
+                              "    if (l5[i >> 3][i & 7u] != (i < 5u ? v : 0u)) return 101;\n"
+                              "    if (l6[i >> 3][i & 7u] != (i < 6u ? v : 0u)) return 102;\n"
+                              "    if (l7[i >> 3][i & 7u] != (i < 7u ? v : 0u)) return 103;\n"
+                              "    if (l8[i >> 3][i & 7u] != (i < 8u ? v : 0u)) return 104;\n"
+                              "    if (l9[i >> 3][i & 7u] != (i < 9u ? v : 0u)) return 105;\n"
+                              "    if (m5[i] != (i < 5u ? i + 1u : i == 5u ? rt : 0u)) return 106;\n"
+                              "    if (m6[i] != (i < 6u ? i + 1u : i == 6u ? rt : 0u)) return 107;\n"
+                              "    if (m7[i] != (i < 7u ? i + 1u : i == 7u ? rt : 0u)) return 108;\n"
+                              "    if (m8[i] != (i < 8u ? i + 1u : i == 8u ? rt : 0u)) return 109;\n"
+                              "    if (m9[i] != (i < 9u ? i + 1u : i == 9u ? rt : 0u)) return 110;\n"
+                              "    if (r5[i] != (i < 5u ? 0x51u : 0u)) return 111;\n"
+                              "    if (r6[i] != (i < 6u ? 0x52u : 0u)) return 112;\n"
+                              "    if (r7[i] != (i < 7u ? 0x53u : 0u)) return 113;\n"
+                              "    if (r8[i] != (i < 8u ? 0x54u : 0u)) return 114;\n"
+                              "    if (r9[i] != (i < 9u ? 0x55u : 0u)) return 115;\n"
+                              "    if (r7_off[i] != (i >= 1u && i <= 7u ? 0x5au : i == 8u ? rt : 0u)) return 116;\n"
+                              "    if (b7[i] != (i < 7u && i != 3u)) return 117;\n"
+                              "    if (br7[i] != (i >= 1u && i <= 7u)) return 118;\n"
+                              "  }\n"
+                              "  static const unsigned char want7[7] = { 3, 5, 7, 11, 13, 17, 19 };\n"
+                              "  for (unsigned i = 0u; i < 64u; i += 1u) {\n"
+                              "    if (l7_big[i] != (i < 7u ? want7[i] : 0u)) return 119;\n"
+                              "  }\n"
+                              "  return 0;\n}\n"
+                              "typedef int v2 __attribute__((vector_size(8)));\n"
+                              "int check_vec_casts(void) {\n"
+                              "  v2 o[2] = { (v2)0x200000001LL, (v2)0x400000003LL };\n"
+                              "  v2 op[2] = { ((v2)0x200000001LL), ((v2)0x400000003LL) };\n"
+                              "  v2 vb[2] = { { 11, 22 }, { 33, 44 } };\n"
+                              "  v2 ve[2] = { 51, 52, 53, 54 };\n"
+                              "  struct { int a; v2 v; int b; } s = { 1, (v2)0x400000003LL, 8 };\n"
+                              "  struct { int a; v2 v; int b; } sp = { 1, ((v2)0x400000003LL), 8 };\n"
+                              "  struct { int a; v2 v; int b; } sb = { 1, { 3, 4 }, 8 };\n"
+                              "  struct { int a; v2 v; int b; } se = { 1, 3, 4, 8 };\n"
+                              "  struct { v2 v; int k; } sn[2] = { (v2)0x200000001LL, 9, ((v2)0x400000003LL), 10 };\n"
+                              "  if (o[0][0] != 1 || o[0][1] != 2 || o[1][0] != 3 || o[1][1] != 4) return 120;\n"
+                              "  if (op[0][0] != 1 || op[0][1] != 2 || op[1][0] != 3 || op[1][1] != 4) return 121;\n"
+                              "  if (vb[0][0] != 11 || vb[0][1] != 22 || vb[1][0] != 33 || vb[1][1] != 44) return 122;\n"
+                              "  if (ve[0][0] != 51 || ve[0][1] != 52 || ve[1][0] != 53 || ve[1][1] != 54) return 123;\n"
+                              "  if (s.a != 1 || s.v[0] != 3 || s.v[1] != 4 || s.b != 8) return 124;\n"
+                              "  if (sp.a != 1 || sp.v[0] != 3 || sp.v[1] != 4 || sp.b != 8) return 125;\n"
+                              "  if (sb.a != 1 || sb.v[0] != 3 || sb.v[1] != 4 || sb.b != 8) return 126;\n"
+                              "  if (se.a != 1 || se.v[0] != 3 || se.v[1] != 4 || se.b != 8) return 127;\n"
+                              "  if (sn[0].v[0] != 1 || sn[0].v[1] != 2 || sn[0].k != 9 || sn[1].v[0] != 3 || sn[1].v[1] != 4 || sn[1].k != 10) return 128;\n"
+                              "  return 0;\n}\n"
+                              "int main(void) {\n"
+                              "  for (unsigned i = 0; i < 2048u; i += 1u) {\n"
+                              "    if (pick_2048(i) != 65u + ((i * 37u + (i % 17u)) % 26u)) return 1;\n"
+                              "  }\n"
+                              "  if (pick_cfg(0) != 0x3020 || pick_cfg(1) != 3 || pick_cfg(18) != -1) return 2;\n"
+                              "  for (unsigned i = 0; i < 256u; i += 1u) {\n"
+                              "    unsigned want = i < 64u ? ((i * 3u + 1u) & 255u) : 0u;\n"
+                              "    if (pick_partial(i) != want) return 3;\n"
+                              "  }\n"
+                              "  if (pick_edge(0, 7, 100) != (unsigned)(100 + 42 + 55 + 10 + 0 + 'X')) return 4;\n"
+                              "  if (pick_edge(22, 7, 100) != (unsigned)(7 + 3 + 2 + 30 + 1 + 'Y')) return 5;\n"
+                              "  if (pick_edge(8, 7, 100) != (unsigned)(8 + 9 + 0 + 30 + 0 + 'X')) return 6;\n"
+                              "  if (pick_edge(3, 7, 100) != (unsigned)(3 + 4 + 3 + 40 + 1 + 'X')) return 7;\n"
+                              "  if (g_hits != 4) return 8;\n"
+                              "  if (pick_vol(0) != 1 || pick_vol(23) != 24) return 9;\n"
+                              "  if (pick_vol_elided(0) != 1 || pick_vol_elided(23) != 24) return 10;\n"
+                              "  if (pick_struct_pad(0) != 'A' + 1 || pick_struct_pad(7) != 'H' + 8) return 11;\n"
+                              "  int brc = check_byte_boundaries(0x7du);\n"
+                              "  if (brc != 0) return brc;\n"
+                              "  int vrc = check_vec_casts();\n"
+                              "  if (vrc != 0) return vrc;\n"
+                              "  return 0;\n}\n");
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("const_table_init", src, &mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &mod).ok)
+        {
+            fprintf(stderr, "FAIL [const_table_init]: build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            // Check IR shapes: pick_2048, pick_cfg, pick_struct_pad must use one memcpy with no memset or scalar stores;
+            // pick_partial must use one memcpy and one tail memset with no scalar stores;
+            // pick_vol and pick_vol_elided must keep scalar stores and emit no memcpy.
+            const char* const names[6] = { "pick_2048", "pick_cfg", "pick_struct_pad", "pick_partial", "pick_vol", "pick_vol_elided" };
+            uint32_t found = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count; fi += 1u)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                const char* const nm = fn->sym_id < mod.sym_count ? mod.str_pool + mod.syms[fn->sym_id].name_off : "";
+                for (uint32_t t = 0u; t < 6u; t += 1u)
+                {
+                    if (strcmp(nm, names[t]) != 0)
+                    {
+                        continue;
+                    }
+                    found |= 1u << t;
+                    uint32_t mcp = 0u;
+                    uint32_t mset = 0u;
+                    uint32_t stores = 0u;
+                    for (uint32_t k = 0u; k < fn->inst_count; k += 1u)
+                    {
+                        const uint8_t op = fn->insts[k].op;
+                        mcp += op == WF_IR_OP_MEMCPY ? 1u : 0u;
+                        mset += op == WF_IR_OP_MEMSET ? 1u : 0u;
+                        stores += op == WF_IR_OP_STORE ? 1u : 0u;
+                    }
+                    const bool shape_ok = t < 3u    ? (mcp == 1u && mset == 0u && stores == 0u)
+                                          : t == 3u ? (mcp == 1u && mset == 1u && stores == 0u)
+                                                    : (mcp == 0u && stores == 24u);
+                    if (!shape_ok)
+                    {
+                        fprintf(stderr, "FAIL [const_table_init]: %s got memcpy=%u memset=%u stores=%u\n",
+                                nm, mcp, mset, stores);
+                        ok = false;
+                    }
+                }
+            }
+            if (found != 63u)
+            {
+                fprintf(stderr, "FAIL [const_table_init]: missing expected functions (mask=0x%x)\n", found);
+                ok = false;
+            }
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (ok && (!b1_run_interp_main(&mod, "const_table_init", &r) || r.exit_code != 0))
+            {
+                fprintf(stderr, "FAIL [const_table_init]: interp exit=%d (want 0)\n", r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+            // A list of GNU union casts must not be mistaken for scalar integer constants: B1 refuses it cleanly to -O0.
+            if (ok)
+            {
+                static const char* const union_src =
+                    "union U { long l; int p[2]; };\n"
+                    "long check_union_list(void) {\n"
+                    "  union U ua[4] = { (union U)5L, (union U)6L, ((union U)7L), (union U)0x200000008L };\n"
+                    "  return ua[0].l + ua[1].l + ua[2].l + ua[3].p[0] + ua[3].p[1];\n"
+                    "}\n";
+                WfB1Stats ust;
+                memset(&ust, 0, sizeof(ust));
+                wf_opt_mod_reset(&mod);
+                if (!b1_compile_and_build_mem("const_table_union_cast", union_src, &mod, &ssa, &ust) || ust.refused_fns != 1u)
+                {
+                    fprintf(stderr, "FAIL [const_table_init]: union cast list must refuse cleanly (refused=%u)\n", ust.refused_fns);
+                    ok = false;
+                }
+            }
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(src);
+    if (ok)
+    {
+        printf("[const_table_init] PASS: local constant tables materialize to .rodata + memcpy and preserve edge semantics\n");
+    }
+    return ok;
+}
+
+// Unsigned 64-bit FP<->int conversions must select a safe subtrahend/addend before FSUB/FADD so small exact
+// inputs do not execute out-of-range arithmetic and spuriously raise FE_INEXACT under FENV_ACCESS ON (#6579).
+static bool b1_run_fp_int_fenv(void)
+{
+    static const char* const src =
+        "#pragma STDC FENV_ACCESS ON\n"
+        "unsigned long d_to_u64(double x) { return (unsigned long)x; }\n"
+        "unsigned long f_to_u64(float x) { return (unsigned long)x; }\n"
+        "unsigned long ld_to_u64(long double x) { return (unsigned long)x; }\n"
+        "long double u64_to_ld(unsigned long x) { return (long double)x; }\n"
+        "int main(void) {\n"
+        "  if (d_to_u64(0.0) != 0ul || d_to_u64(-0.0) != 0ul || d_to_u64(1.0) != 1ul) return 1;\n"
+        "  if (d_to_u64(1.5) != 1ul || d_to_u64(0x1p63) != (1ul << 63)) return 2;\n"
+        "  if (d_to_u64(0x1p63 + 2048.0) != (1ul << 63) + 2048ul) return 3;\n"
+        "  if (f_to_u64(1.0f) != 1ul || f_to_u64(0x1p63f) != (1ul << 63)) return 4;\n"
+        "  if (ld_to_u64(1.0L) != 1ul || ld_to_u64(0x1p63L) != (1ul << 63)) return 5;\n"
+        "  if (ld_to_u64(0x1p64L - 1.0L) != ~0ul) return 6;\n"
+        "  if (u64_to_ld(0ul) != 0.0L || u64_to_ld(1ul) != 1.0L) return 7;\n"
+        "  if (u64_to_ld(1ul << 63) != 0x1p63L || u64_to_ld(~0ul) != 0x1p64L - 1.0L) return 8;\n"
+        "  return 0;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&mod, 0, sizeof(mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
+    {
+        fprintf(stderr, "FAIL [fp_int_fenv]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("fp_int_fenv", src, &mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &mod).ok)
+        {
+            fprintf(stderr, "FAIL [fp_int_fenv]: build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            static const char* const names[4] = { "d_to_u64", "f_to_u64", "ld_to_u64", "u64_to_ld" };
+            uint32_t found = 0u;
+            for (uint32_t fi = 0u; fi < mod.func_count; fi += 1u)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                const char* const nm = fn->sym_id < mod.sym_count ? mod.str_pool + mod.syms[fn->sym_id].name_off : "";
+                for (uint32_t t = 0u; t < 4u; t += 1u)
+                {
+                    if (strcmp(nm, names[t]) != 0)
+                    {
+                        continue;
+                    }
+                    found |= 1u << t;
+                    const uint8_t want_op = t < 3u ? WF_IR_OP_FSUB : WF_IR_OP_FADD;
+                    bool saw_selected_rhs = false;
+                    for (uint32_t k = 0u; k < fn->inst_count; k += 1u)
+                    {
+                        const WfOptInst ins = fn->insts[k];
+                        if (ins.op == want_op && ins.op1 < fn->inst_count &&
+                            fn->insts[ins.op1].op == WF_IR_OP_SELECT)
+                        {
+                            saw_selected_rhs = true;
+                        }
+                    }
+                    if (!saw_selected_rhs)
+                    {
+                        fprintf(stderr, "FAIL [fp_int_fenv]: %s must select subtrahend/addend before FSUB/FADD\n", nm);
+                        ok = false;
+                    }
+                }
+            }
+            if (found != 15u)
+            {
+                fprintf(stderr, "FAIL [fp_int_fenv]: missing expected functions (mask=0x%x)\n", found);
+                ok = false;
+            }
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (ok && (!b1_run_interp_main(&mod, "fp_int_fenv", &r) || r.exit_code != 0))
+            {
+                fprintf(stderr, "FAIL [fp_int_fenv]: interp exit=%d (want 0)\n", r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    if (ok)
+    {
+        printf("[fp_int_fenv] PASS: fp<->u64 selects safe subtrahend/addend before FSUB/FADD (#6579)\n");
+    }
+    return ok;
+}
+
+// Streaming/codegen modules (all == false) leave file-scope globals in WfEngine's output object instead of copying
+// their bytes and relocations into the IR module, while standalone IR builds (all == true) still copy everything (#6596).
+static bool b1_run_in_place_globals(void)
+{
+    static const char* const src =
+        "static unsigned char big[65536] = { 1, 2, 3 };\n"
+        "int* anon_p = &(int){ 9 };\n"
+        "static const char* const ro_ptr = \"hello world\";\n"
+        "static const char ro[] = \"world\";\n"
+        "static const int rtab[4] = { 10, 20, 30, 40 };\n"
+        "static int zero_arr[128];\n"
+        "static int regular_x = 13;\n"
+        "static _Thread_local int tls_x = 42;\n"
+        "static _Thread_local int* tls_p = &regular_x;\n"
+        "int f(int i) {\n"
+        "    static const void* const refs[3] = { ro, big + 1, zero_arr + 2 };\n"
+        "    const unsigned char* const bp = (const unsigned char*)refs[1];\n"
+        "    const char* const rp = (const char*)refs[0];\n"
+        "    const int* const zp = (const int*)refs[2];\n"
+        "    return (int)big[i] + *anon_p + (int)rp[0] + (int)ro_ptr[0] + rtab[i & 3] + *bp + *zp + tls_x + *tls_p;\n"
+        "}\n"
+        "int main(void) {\n"
+        "    zero_arr[2] = 7;\n"
+        "    const int v = f(0);\n"
+        "    return v == (1 + 9 + 'w' + 'h' + 10 + 2 + 7 + 42 + 13) ? 0 : 1;\n"
+        "}\n";
+    bool ok = true;
+    WfOptModule full_mod;
+    WfOptModule in_place_mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    memset(&full_mod, 0, sizeof(full_mod));
+    memset(&in_place_mod, 0, sizeof(in_place_mod));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&scratch, 0, sizeof(scratch));
+    if (!wf_opt_mod_init(&full_mod, UINT64_C(16) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(8) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(8) << 20))
+    {
+        fprintf(stderr, "FAIL [in_place_globals]: arena init failed\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (!b1_compile_and_build_mem("in_place_globals", src, &full_mod, &ssa, &st) || st.refused_fns != 0u ||
+            !wf_opt_verify_module(&scratch, &full_mod).ok)
+        {
+            fprintf(stderr, "FAIL [in_place_globals]: standalone build/verify failed\n");
+            ok = false;
+        }
+        else
+        {
+            WfOptInterpResult r;
+            memset(&r, 0, sizeof(r));
+            if (full_mod.data_used < 65536u || full_mod.reloc_count == 0u ||
+                !b1_run_interp_main(&full_mod, "in_place_globals", &r) || r.exit_code != 0)
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: standalone IR data=%u relocs=%u exit=%d\n",
+                        full_mod.data_used, full_mod.reloc_count, r.exit_code);
+                ok = false;
+            }
+            wf_opt_interp_result_destroy(&r);
+        }
+
+        if (ok)
+        {
+            WfB1ModuleCtx mc;
+            memset(&mc, 0, sizeof(mc));
+            if (!wf_opt_mod_init_for_engine(&in_place_mod, &b1_eng, UINT64_C(16) << 20, false) ||
+                !wf_b1_mod_ctx_init(&mc, &b1_eng, &in_place_mod, &ssa) || !wf_b1_import_unit_globals(&mc))
+            {
+                fprintf(stderr, "FAIL [in_place_globals]: in-place import failed\n");
+                ok = false;
+            }
+            else
+            {
+                if (in_place_mod.data_used != 0u || in_place_mod.reloc_count != 0u ||
+                    mc.sym_data_anon != BUSTER_WF_IR_SYM_NONE || mc.sym_bss_anon != BUSTER_WF_IR_SYM_NONE)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: copied globals into IR (data_used=%u relocs=%u data_anon=%u bss_anon=%u)\n",
+                            in_place_mod.data_used, in_place_mod.reloc_count, mc.sym_data_anon, mc.sym_bss_anon);
+                    ok = false;
+                }
+                if (mc.sym_rodata == BUSTER_WF_IR_SYM_NONE || in_place_mod.syms[mc.sym_rodata].data_off != UINT32_MAX ||
+                    mc.data_spans.count == 0u || mc.bss_spans.count == 0u)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: missing rodata/span metadata (sym_rodata=%u data_spans=%u bss_spans=%u)\n",
+                            mc.sym_rodata, mc.data_spans.count, mc.bss_spans.count);
+                    ok = false;
+                }
+                for (uint32_t si = 0u; si < in_place_mod.sym_count && ok; si += 1u)
+                {
+                    const WfOptSymbol* const s = &in_place_mod.syms[si];
+                    if (s->data_off != UINT32_MAX || s->reloc_count != 0u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: imported sym %u has data_off=%u reloc_count=%u\n",
+                                si, s->data_off, s->reloc_count);
+                        ok = false;
+                    }
+                }
+                if (ok && wf_inl_begin(&mc) && mc.inl.fns != NULL)
+                {
+                    for (uint32_t fi = 0u; fi < b1_eng.opt->store.fn_count; fi += 1u)
+                    {
+                        wf_b1_enqueue_fn_desc(&mc, fi);
+                    }
+                    while (mc.fn_work_head < mc.fn_work_tail)
+                    {
+                        const uint32_t fi = mc.fn_worklist[mc.fn_work_head++];
+                        wf_inl_prepare(&mc, fi, wf_inl_read_only, &mc);
+                    }
+                    if (mc.stats.refused_fns != 0u || !wf_opt_verify_module(&scratch, &in_place_mod).ok ||
+                        in_place_mod.data_used == 0u || in_place_mod.data_used >= 1024u || in_place_mod.reloc_count != 3u)
+                    {
+                        fprintf(stderr, "FAIL [in_place_globals]: lowered in-place module refused=%u data=%u relocs=%u\n",
+                                mc.stats.refused_fns, in_place_mod.data_used, in_place_mod.reloc_count);
+                        ok = false;
+                    }
+                }
+                else if (ok)
+                {
+                    fprintf(stderr, "FAIL [in_place_globals]: wf_inl_begin failed\n");
+                    ok = false;
+                }
+                wf_b1_mod_ctx_destroy(&mc);
+            }
+            wf_opt_mod_destroy(&in_place_mod);
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&full_mod);
+    }
+    if (ok)
+    {
+        printf("[in_place_globals] PASS: streaming mode skips global/reloc copies while static locals still resolve (#6596)\n");
+    }
+    return ok;
+}
+
+static bool b1_run_span_sort(void)
+{
+    bool ok = b1_run_span_sort_unit();
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena scratch;
+    char* const src = (char*)malloc(262144u);
+    if (src == NULL || !wf_opt_mod_init(&mod, UINT64_C(32) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(16) << 20) ||
+        !wf_opt_ir_arena_init(&scratch, UINT64_C(16) << 20))
+    {
+        fprintf(stderr, "FAIL [span_sort]: allocation failed\n");
+        ok = false;
+    }
+    else
+    {
+        // End-to-end forward and reverse cases for .bss, .data (with section-relative addends), static locals, and .tdata TLS relocs.
+        for (uint32_t kind = 0u; kind < 4u && ok; kind += 1u)
+        {
+            for (uint32_t rev = 0u; rev < 2u && ok; rev += 1u)
+            {
+                size_t used = 0u;
+                const uint32_t n = kind == 3u ? 128u : 512u;
+                if (kind == 0u || kind == 1u)
+                {
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "extern int a%u[2];\n", i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "int* ptrs[] = {\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "&a%u[1],\n", i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "};\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        if (kind == 0u)
+                        {
+                            used += (size_t)snprintf(src + used, 262144u - used, "int a%u[2];\n", k);
+                        }
+                        else
+                        {
+                            used += (size_t)snprintf(src + used, 262144u - used, "int a%u[2] = { %u, %u };\n", k, k, k + 3u);
+                        }
+                    }
+                    if (kind == 0u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used,
+                                                 "int main(void) { for (int i = 0; i < %u; i += 1) { if (*ptrs[i] != 0) return 1; } return 0; }\n",
+                                                 n);
+                    }
+                    else
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used,
+                                                 "int main(void) { for (int i = 0; i < %u; i += 1) { if (*ptrs[i] != i + 3) return 1; } return 0; }\n",
+                                                 n);
+                    }
+                }
+                else if (kind == 2u)
+                {
+                    // Static-local initializers referencing reversed static .data and .bss arrays with zero file-scope relocations.
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "static int sd%u[2];\nstatic int sb%u[2];\n", i, i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used,
+                                             "int check(void) { static int* pd = &sd0[1]; static int* pb = &sb0[1]; return *pd + *pb; }\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        used += (size_t)snprintf(src + used, 262144u - used, "static int sd%u[2] = { %u, %u };\n", k, k + 1u, k + 5u);
+                    }
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        used += (size_t)snprintf(src + used, 262144u - used, "static int sb%u[2];\n", k);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "int main(void) { sb0[1] = 11; return check() != 16; }\n");
+                }
+                else
+                {
+                    // Reversed _Thread_local .tdata variables with .tdata relocations.
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "int g%u = %u;\nextern _Thread_local int* tp%u;\n", i, i + 1u, i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "int sum_tp(void) { int s = 0; ");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        used += (size_t)snprintf(src + used, 262144u - used, "s += *tp%u; ", i);
+                    }
+                    used += (size_t)snprintf(src + used, 262144u - used, "return s; }\n");
+                    for (uint32_t i = 0u; i < n; i += 1u)
+                    {
+                        const uint32_t k = rev != 0u ? (n - 1u - i) : i;
+                        used += (size_t)snprintf(src + used, 262144u - used, "_Thread_local int* tp%u = &g%u;\n", k, k);
+                    }
+                }
+                wf_opt_mod_reset(&mod);
+                WfB1Stats st;
+                memset(&st, 0, sizeof(st));
+                const bool built = b1_compile_and_build_mem("span_sort", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
+                                   wf_opt_verify_module(&scratch, &mod).ok;
+                if (!built)
+                {
+                    fprintf(stderr, "FAIL [span_sort]: kind=%u rev=%u failed build/verify\n", kind, rev);
+                    ok = false;
+                }
+                else if (kind < 3u)
+                {
+                    WfOptInterpResult r;
+                    memset(&r, 0, sizeof(r));
+                    if (!b1_run_interp_main(&mod, "span_sort", &r) || r.exit_code != 0)
+                    {
+                        fprintf(stderr, "FAIL [span_sort]: kind=%u rev=%u interp exit=%d (want 0)\n", kind, rev, r.exit_code);
+                        ok = false;
+                    }
+                    wf_opt_interp_result_destroy(&r);
+                }
+                else
+                {
+                    uint32_t tls_relocs = 0u;
+                    for (uint32_t s = 0u; s < mod.sym_count; s += 1u)
+                    {
+                        if ((mod.syms[s].flags & BUSTER_WF_IR_SYM_TLS) != 0u)
+                        {
+                            tls_relocs += mod.syms[s].reloc_count;
+                        }
+                    }
+                    if (tls_relocs != n)
+                    {
+                        fprintf(stderr, "FAIL [span_sort]: tls kind=3 rev=%u relocs=%u (want %u)\n", rev, tls_relocs, n);
+                        ok = false;
+                    }
+                }
+            }
+        }
+        wf_opt_ir_arena_destroy(&scratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    free(src);
+    if (ok)
+    {
+        printf("[span_sort] PASS (lazy sort, equal-offset stability, radix/heapsort parity, and .bss/.data/static-local/.tdata forward+reverse)\n");
+    }
+    return ok;
+}
+
 // Suite 1j: T3's census takes no loop for a scan that loads, stores, gathers or scatters under a mask (#6125). Its list has the rows with an
 // effect by name, and what isn't there counts as none. No C source makes these rows yet, so the loops are written as IR.
 static bool b1_run_scan_effects(void)
@@ -3096,6 +5026,131 @@ static bool b1_run_scan_effects(void)
     if (room)
     {
         wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+static bool b1_run_scope_addr_scan(void)
+{
+    const size_t tile_sz = (sizeof(WfTileMemory) + 63u) & ~(size_t)63u;
+    const size_t eng_sz = (sizeof(WfEngine) + 63u) & ~(size_t)63u;
+    WfTileMemory* const memory = (WfTileMemory*)aligned_alloc(64u, tile_sz);
+    bool ok = memory != NULL;
+    if (ok)
+    {
+        memset(memory, 0, sizeof(WfTileMemory));
+        WfTile* const tile = wf_tile_of(memory);
+        tile->kind = tile->kind_buf0;
+        tile->data = tile->base_data;
+        tile->brace_depth = tile->tok_len_buf0;
+        WfEngine* const eng = (WfEngine*)aligned_alloc(64u, eng_sz);
+        ok = eng != NULL;
+        if (ok)
+        {
+            memset(eng, 0, sizeof(WfEngine));
+            eng->tile = tile;
+            WfOptFnDesc fd;
+            memset(&fd, 0, sizeof(fd));
+            WfB1FnCtx fc;
+            memset(&fc, 0, sizeof(fc));
+            fc.eng = eng;
+            fc.fn_desc = &fd;
+            const uint32_t target_id = 42u;
+
+            // 1. Clean nested scope (d=2, ends at tok 30), &x only outside at tok 40 -> false.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            tile->kind[40] = WF_TOK_AMP;
+            tile->kind[41] = WF_TOK_IDENT;
+            tile->data[41] = target_id;
+            const bool c1 = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 2. Outer local (d=2) addressed inside a deeper nested block (bd=3) -> true.
+            memset(tile->brace_depth + 12u, 3, 10u);
+            tile->kind[16] = WF_TOK_AMP;
+            tile->kind[17] = WF_TOK_IDENT;
+            tile->data[17] = target_id;
+            const bool c2 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            // 3. Bounded scan overflow (!found_end past max_scan=1024): &x at tok 1100 -> true.
+            fd.tok_count = 1200u;
+            memset(tile->brace_depth, 2, 1200u);
+            tile->brace_depth[1150] = 1u;
+            memset(tile->kind, WF_TOK_SEMI, 1200u);
+            memset(tile->data, 0, 1200u * sizeof(uint32_t));
+            tile->kind[1100] = WF_TOK_AMP;
+            tile->kind[1101] = WF_TOK_IDENT;
+            tile->data[1101] = target_id;
+            const bool c3 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 1200u);
+
+            // 4. Brace-depth wraparound hazard (bd hits 250 then wraps to 0 < d before &x) -> true.
+            fd.tok_count = 128u;
+            memset(tile->brace_depth, 2, 128u);
+            tile->brace_depth[20] = 250u;
+            tile->brace_depth[21] = 0u;
+            memset(tile->kind, WF_TOK_SEMI, 128u);
+            memset(tile->data, 0, 128u * sizeof(uint32_t));
+            tile->kind[30] = WF_TOK_AMP;
+            tile->kind[31] = WF_TOK_IDENT;
+            tile->data[31] = target_id;
+            const bool c4 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 5. Declaration itself at brace_depth >= 250 -> true.
+            tile->brace_depth[5] = 250u;
+            tile->brace_depth[20] = 250u;
+            tile->kind[30] = WF_TOK_SEMI;
+            const bool c5 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
+
+            // 6. Big function (tok_count=3000 > 2048, max_scan=256): deeper &x inside 256 -> true,
+            //    scope ending past 256 (!found_end) -> true, short clean scope ending at 80 -> false.
+            fd.tok_count = 3000u;
+            memset(tile->brace_depth, 2, 400u);
+            tile->brace_depth[320] = 1u;
+            memset(tile->brace_depth + 100u, 3, 120u);
+            memset(tile->kind, WF_TOK_SEMI, 400u);
+            memset(tile->data, 0, 400u * sizeof(uint32_t));
+            tile->kind[200] = WF_TOK_AMP;
+            tile->kind[201] = WF_TOK_IDENT;
+            tile->data[201] = target_id;
+            const bool c6a = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->kind[200] = WF_TOK_SEMI;
+            const bool c6b = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+            tile->brace_depth[80] = 1u;
+            const bool c6c = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
+
+            // 7. &__extension__ x and &_Generic(0, int: x) inside nested scope -> true.
+            fd.tok_count = 64u;
+            memset(tile->brace_depth, 1, 64u);
+            memset(tile->brace_depth + 4u, 2, 26u);
+            memset(tile->kind, WF_TOK_SEMI, 64u);
+            memset(tile->data, 0, 64u * sizeof(uint32_t));
+            tile->kind[10] = WF_TOK_AMP;
+            tile->kind[11] = WF_TOK_KW_EXTENSION;
+            tile->kind[12] = WF_TOK_IDENT;
+            tile->data[12] = target_id;
+            const bool c7 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            tile->kind[11] = WF_TOK_KW_GENERIC;
+            tile->kind[12] = WF_TOK_LPAREN;
+            tile->data[12] = 0u;
+            const bool c8 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
+
+            ok = c1 && c2 && c3 && c4 && c5 && c6a && c6b && c6c && c7 && c8;
+            if (ok)
+            {
+                printf("[scope_addr_scan] PASS (10/10 nested, bounded-scan, wraparound, big-fn, __extension__ and _Generic controls)\n");
+            }
+            else
+            {
+                fprintf(stderr, "FAIL [scope_addr_scan]: c1=%d c2=%d c3=%d c4=%d c5=%d c6a=%d c6b=%d c6c=%d c7=%d c8=%d\n",
+                        c1, c2, c3, c4, c5, c6a, c6b, c6c, c7, c8);
+            }
+            free(eng);
+        }
+        free(memory);
     }
     return ok;
 }
@@ -3157,10 +5212,10 @@ static bool b1_run_label_diff_refusal(void)
     return ok;
 }
 
-// Suite 1i: a compare-exchange ends its block and needs two more (#6259). 300 in a function are more than the 512 that one is given at
-// first, so B1 gives up in the middle and lowers it again with more room. In the first unit the second of an exchange's two blocks is
-// the one that is missing, and in the other, whose `?:` makes three, the first. Each has builders of its own: they keep what they get.
-static bool b1_run_exchange_room(void)
+// Suite 1i: retries with more room. Each compare-exchange needs two more blocks (#6259), so 300 exceed the initial 512.
+// The first unit runs out on the second block of an exchange. In the next, the three blocks of `?:` shift that to the first.
+// Give each unit its own builders since they keep their enlarged buffers.
+static bool b1_run_capacity_retries(void)
 {
 #define BUSTER_B1_EXCHANGES(BEFORE)                                                                          \
     "#define E __atomic_compare_exchange_n(p, p, *p + 1, 0, 5, 5),\n"                                        \
@@ -3169,17 +5224,54 @@ static bool b1_run_exchange_room(void)
     "int many(int* p) { return " BEFORE " E100 E100 E100 *p; }\n"                                            \
     "int main(void) { int x = 5; int was = 4; int n = many(&x) + x; /* 610 */\n"                             \
     "                 n += __atomic_compare_exchange_n(&x, &was, 1, 0, 5, 5) * 1000; return n * 1000 + was; }\n"
-    static const char* const src[2] = { BUSTER_B1_EXCHANGES(""), BUSTER_B1_EXCHANGES("*p ? 1 : 2,") };
+    // Each ++*p takes eight instructions. The address of p in the final *p needs the first slot beyond the initial 8192.
+    static const char load[] =
+        "short g, *p = &g;\n"
+        "#define X ++*p,\n"
+        "#define X4 X X X X\n"
+        "#define X16 X4 X4 X4 X4\n"
+        "#define X64 X16 X16 X16 X16\n"
+        "#define X256 X64 X64 X64 X64\n"
+        "int main(void) { return X256 X256 X256 X256 *p; }\n";
+    // 480 increments of a bit-field, then loads of a field that isn't at its object's start. PAD moves where the draft ends:
+    // with two adds, at the address of g.b (the case of #6606's fix), and with none or one, at another instruction.
+    // The increments add up to 29232 and the loads to 18.
+#define BUSTER_B1_FIELD_LOADS(PAD)                                                                           \
+    "struct S { unsigned f : 7; unsigned b : 7; };\n"                                                        \
+    "struct G { int a; int b; };\n"                                                                          \
+    "static struct G g = { 1, 3 };\n"                                                                        \
+    "#define B r += ++s->b;\n"                                                                               \
+    "#define B10 B B B B B B B B B B\n"                                                                      \
+    "#define B80 B10 B10 B10 B10 B10 B10 B10 B10\n"                                                          \
+    "int many(struct S* s) { int r = 0; B80 B80 B80 B80 B80 B80 " PAD                                        \
+    " r += g.b + g.b + g.b + g.b + g.b + g.b; return r; }\n"                                                 \
+    "int main(void) { struct S s = { 1, 2 }; return many(&s); }\n"
+    static const struct
+    {
+        const char* name;
+        const char* src;
+        uint32_t functions;
+        int result;
+    } cases[] = {
+        { "exchange_second_block", BUSTER_B1_EXCHANGES(""), 2u, 610305 },
+        { "exchange_first_block", BUSTER_B1_EXCHANGES("*p ? 1 : 2,"), 2u, 610305 },
+        { "load_after_full_draft", load, 1u, 1024 },
+        { "field_load_after_full_draft", BUSTER_B1_FIELD_LOADS(""), 2u, 29250 },
+        { "field_load_one_add_later", BUSTER_B1_FIELD_LOADS("r = r + 1;"), 2u, 29251 },
+        { "field_load_two_adds_later", BUSTER_B1_FIELD_LOADS("r = r + 1; r = r + 1;"), 2u, 29252 },
+    };
+#undef BUSTER_B1_FIELD_LOADS
 #undef BUSTER_B1_EXCHANGES
     bool ok = true;
-    for (uint32_t u = 0u; u < 2u && ok; u += 1u)
+    for (uint32_t u = 0u; u < sizeof(cases) / sizeof(cases[0]) && ok; u += 1u)
     {
+        const char* const name = cases[u].name;
         WfOptModule mod;
         WfOptSsaBuilder ssa;
         WfOptIrArena scratch;
         if (!wf_opt_mod_init(&mod, UINT64_C(8) << 20) || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&scratch, UINT64_C(4) << 20))
         {
-            fprintf(stderr, "FAIL [exchange_room]: allocation failed\n");
+            fprintf(stderr, "FAIL [%s]: allocation failed\n", name);
             ok = false;
         }
         else
@@ -3188,13 +5280,14 @@ static bool b1_run_exchange_room(void)
             WfOptInterpResult r;
             memset(&st, 0, sizeof(st));
             memset(&r, 0, sizeof(r));
-            const bool built = b1_compile_and_build_mem("exchange_room", src[u], &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
-            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == 2u &&
-                 b1_run_interp_main(&mod, "exchange_room", &r) && r.exit_code == 610305;
+            const bool built = b1_compile_and_build_mem(name, cases[u].src, &mod, &ssa, &st) && wf_opt_verify_module(&scratch, &mod).ok;
+            ok = built && st.refused_fns == 1u && st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED] == 1u && mod.func_count == cases[u].functions &&
+                 b1_run_interp_main(&mod, name, &r) && r.exit_code == cases[u].result;
             if (!ok)
             {
-                fprintf(stderr, "FAIL [exchange_room]: unit %u: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, 2, 610305)%s\n", u, st.refused_fns,
-                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, built ? "" : ", and the unit isn't built or verified");
+                fprintf(stderr, "FAIL [%s]: %u refusals, %u of them for room, %u functions, main returns %d (want 1, 1, %u, %d)%s\n", name, st.refused_fns,
+                        st.refusal_counts[WF_B1_REFUSE_CAP_EXCEEDED], mod.func_count, r.exit_code, cases[u].functions, cases[u].result,
+                        built ? "" : ", and the unit isn't built or verified");
             }
             wf_opt_interp_result_destroy(&r);
             wf_opt_ir_arena_destroy(&scratch);
@@ -3204,7 +5297,7 @@ static bool b1_run_exchange_room(void)
     }
     if (ok)
     {
-        printf("[exchange_room] PASS (300 exchanges, refused at the first and at the second of an exchange's blocks, are lowered again and right)\n");
+        printf("[capacity_retries] PASS (both exchange blocks, and loads of a global and of its field with a full instruction buffer)\n");
     }
     return ok;
 }
@@ -4128,7 +6221,17 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_qualifiers())
+        // -O1 and -O2 once read local declarations in two ways.
+        for (b1_level = WF_OPT_O2; b1_level >= WF_OPT_O1; b1_level -= 1u)
+        {
+            all_ok = b1_run_qualifiers() && all_ok;
+        }
+        b1_level = WF_OPT_O1;
+        if (!b1_run_asm_effects())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_volatile_struct_memo())
         {
             all_ok = false;
         }
@@ -4156,7 +6259,7 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_exchange_room())
+        if (!b1_run_capacity_retries())
         {
             all_ok = false;
         }
@@ -4173,6 +6276,26 @@ int main(int argc, char** argv)
             all_ok = false;
         }
         if (!b1_run_scan_effects())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_scope_addr_scan())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_span_sort())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_const_table_init())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_fp_int_fenv())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_in_place_globals())
         {
             all_ok = false;
         }

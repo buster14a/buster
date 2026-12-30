@@ -195,8 +195,9 @@ enum WfOptEncF
     X(SX16, WF_EA_0F | WF_EA_W8, 0xBF, WF_ES_R_D | WF_ES_M_S0, 0, WF_EF_RM) \
     X(SX32, WF_EA_W, 0x63, WF_ES_R_D | WF_ES_M_S0, 0, WF_EF_RM) \
     /* SSE scalar; the pairs are by a width of 4 or 8 bytes, the source's for a conversion */ \
-    X(UCOMISS, WF_EA_0F, 0x2E, WF_ES_R_S0 | WF_ES_M_S1 | WF_ES_XX, 0, WF_EF_RM) \
-    X(UCOMISD, WF_EA_66 | WF_EA_0F, 0x2E, WF_ES_R_S0 | WF_ES_M_S1 | WF_ES_XX, 0, WF_EF_RM) \
+    /* cc_scale & 0x0F is 0 for ucomis* (0x2E) and 1 for comis* (0x2F; #6796). */ \
+    X(UCOMISS, WF_EA_0F | WF_EA_CC, 0x2E, WF_ES_R_S0 | WF_ES_M_S1 | WF_ES_XX, 0, WF_EF_RM) \
+    X(UCOMISD, WF_EA_66 | WF_EA_0F | WF_EA_CC, 0x2E, WF_ES_R_S0 | WF_ES_M_S1 | WF_ES_XX, 0, WF_EF_RM) \
     X(FADD, WF_EA_FP | WF_EA_0F, 0x58, WF_ES_R_D | WF_ES_M_S1 | WF_ES_XX, WF_ED_TIED, WF_EF_RM) \
     X(FMUL, WF_EA_FP | WF_EA_0F, 0x59, WF_ES_R_D | WF_ES_M_S1 | WF_ES_XX, WF_ED_TIED, WF_EF_RM) \
     X(FSUB, WF_EA_FP | WF_EA_0F, 0x5C, WF_ES_R_D | WF_ES_M_S1 | WF_ES_XX, WF_ED_TIED, WF_EF_RM) \

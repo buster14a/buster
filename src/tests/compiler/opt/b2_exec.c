@@ -55,6 +55,7 @@ static bool b2x_compile_func(B2xCode* code, const WfOptModule* mod, uint32_t fi,
         WfOptIrArena* const a = &code->arena;
         *kept = out;
         kept->live_bits = (uint64_t*)b2x_copy(a, out.live_bits, (out.val_count + 63u) / 64u, 8u, &ok);
+        kept->alloca_off = out.alloca_off != NULL ? (uint32_t*)b2x_copy(a, out.alloca_off, fn->inst_count, 4u, &ok) : NULL;
         kept->vmops = (WfOptMop*)b2x_copy(a, out.vmops, out.vmop_count, sizeof(WfOptMop), &ok);
         kept->bb_pmop_off = (uint32_t*)b2x_copy(a, out.bb_pmop_off, nb, 4u, &ok);
         kept->bb_pmop_cnt = (uint32_t*)b2x_copy(a, out.bb_pmop_cnt, nb, 4u, &ok);

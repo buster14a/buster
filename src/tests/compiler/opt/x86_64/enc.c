@@ -545,7 +545,8 @@ static EncText enc_print(const WfOptPhysMop* m, uint32_t chunk, bool evex)
             break;
         case WF_MOP2_UCOMIS_RR:
         case WF_MOP2_UCOMIS_RM:
-            t = enc_fmt("ucomis%c %s, %s", m->width == 4u ? 's' : 'd', enc_rm(m, m->src1_reg, m->idx_reg, 16u).s, enc_reg(m->src0_reg, 16u).s);
+            t = enc_fmt("%scomis%c %s, %s", (m->cc_scale & 0x0Fu) != 0u ? "" : "u", m->width == 4u ? 's' : 'd',
+                        enc_rm(m, m->src1_reg, m->idx_reg, 16u).s, enc_reg(m->src0_reg, 16u).s);
             break;
         case WF_MOP2_SETCC:
             t = enc_fmt("set%s %s", enc_cc[sw], enc_reg(m->dst_reg, 1u).s);
@@ -1571,6 +1572,10 @@ static WfOptPhysMop enc_make(EncRandom* r, const EncRule* rule)
     m.op = rule->op;
     m.width = (uint8_t)enc_pick_width(r, rule->widths);
     m.cc_scale = rule->cc ? (uint8_t)enc_random(r, 16u) : (rule->sources != 0u ? (uint8_t)enc_pick_width(r, rule->sources) : 0u);
+    if (rule->op == WF_MOP2_UCOMIS_RR || rule->op == WF_MOP2_UCOMIS_RM)
+    {
+        m.cc_scale = (uint8_t)enc_random(r, 2u);
+    }
     m.dst_reg = BUSTER_WF_ENC_TEST_NONE;
     m.src0_reg = BUSTER_WF_ENC_TEST_NONE;
     m.src1_reg = BUSTER_WF_ENC_TEST_NONE;

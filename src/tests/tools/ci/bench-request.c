@@ -910,8 +910,9 @@ static void setup_api(void)
     must(sh("cp \"$R/src/buster/tools/ci/bench_test.c\" \"$CTRL/src/buster/tools/ci/bench_test.c\""), "copy bench_test.c");
     must(sh("cp \"$R\"/.github/workflows/bench-*.yml \"$CTRL/.github/workflows/\""), "copy bench workflows");
     must(sh("cp \"$R/src/buster/tools/ci/changes.c\" \"$CTRL/src/buster/tools/ci/changes.c\""), "copy changes.c");
+    must(sh("cp \"$R/src/buster/tools/ci/moves.h\" \"$CTRL/src/buster/tools/ci/moves.h\""), "copy moves.h");
     must(sh("cp \"$R/.github/workflows/9700x.yml\" \"$CTRL/.github/workflows/9700x.yml\""), "copy 9700x workflow");
-    must(sh("git -C \"$CTRL\" add src/buster/tools/ci/bench.c src/buster/tools/ci/bench_test.c src/buster/tools/ci/bench-request-worker.c src/buster/tools/ci/bench-run.c src/buster/tools/ci/bench-run-worker.c src/buster/tools/ci/changes.c .github/workflows/bench-*.yml .github/workflows/9700x.yml"), "add controller files");
+    must(sh("git -C \"$CTRL\" add src/buster/tools/ci/bench.c src/buster/tools/ci/bench_test.c src/buster/tools/ci/bench-request-worker.c src/buster/tools/ci/bench-run.c src/buster/tools/ci/bench-run-worker.c src/buster/tools/ci/changes.c src/buster/tools/ci/moves.h .github/workflows/bench-*.yml .github/workflows/9700x.yml"), "add controller files");
     char* controller_tree = cap("git -C \"$CTRL\" write-tree");
     char* committed = cap("GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_AUTHOR_DATE=\"@%ld +0000\" GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid GIT_COMMITTER_DATE=\"@%ld +0000\" git -C \"$CTRL\" commit-tree %s -p %s -m 'Offline pinned controller fixture'", policy_reviewed, policy_reviewed, controller_tree, controller);
     free(controller_tree);
@@ -2647,6 +2648,8 @@ static void run_qualification_checks(void)
         const char* event = events[i];
         const char* fuzz = strcmp(event, "merge_group") == 0 ? "success" : "skipped";
         const char* coverage = strcmp(event, "merge_group") == 0 ? "success" : "skipped";
+        // The other hosts' jobs run on a candidate and must be skipped on a pull request.
+        const char* hosts = strcmp(event, "merge_group") == 0 ? "success" : "skipped";
         export_env("EVENT_NAME", event);
         export_env("PR_DRAFT", "false");
         export_env("CODE_CHANGED", "true");
@@ -2663,7 +2666,7 @@ static void run_qualification_checks(void)
         export_env("ANALYZER_RESULT", "success");
         export_env("TEST_RESULT", "success");
         export_env("WAVEFRONT_RESULT", "success");
-        export_env("HOSTS_RESULT", "success");
+        export_env("HOSTS_RESULT", hosts);
         export_env("FUZZ_RESULT", fuzz);
         export_env("BENCHMARK_RESULT", "skipped");
         export_env("COVERAGE_RESULT", coverage);
@@ -2690,16 +2693,17 @@ static void run_qualification_checks(void)
             checked();
         }
         export_env("WAVEFRONT_RESULT", "success");
+        const char* hosts_results[] = { "failure", strcmp(event, "merge_group") == 0 ? "skipped" : "success" };
         for (size_t j = 0; j < 2; j += 1)
         {
-            export_env("HOSTS_RESULT", wavefront_results[j]);
+            export_env("HOSTS_RESULT", hosts_results[j]);
             if (sh("\"%s\" > \"%s/qualification.log\" 2>&1", qualification, work) == 0)
             {
-                fail_fixture("%s: other hosts %s were excused", event, wavefront_results[j]);
+                fail_fixture("%s: other hosts %s passed for it", event, hosts_results[j]);
             }
             checked();
         }
-        export_env("HOSTS_RESULT", "success");
+        export_env("HOSTS_RESULT", hosts);
     }
 }
 

@@ -4035,7 +4035,8 @@ static bool daemon_validate_one_symbol(const Link* link, const ExecutableCapture
         const bool owned_by_this_sec = lsym != 0 && satom != 0 && lsym < link->symbols.count && link->symbols.atom[lsym] == satom;
         // A symbol of a merged string is in the pool, by a map of the section's bytes, and a pooled frame is written by its records.
         const bool merged = satom != 0 && (daemon_literal_section(literals, satom) != 0 || (cap->atom_kept_sizes != 0 && link->atoms.class[satom] == BUSTER_LINK_CLASS_EH_FRAME));
-        if (osec == SHN_COMMON || merged)
+        const bool abs_sym = (osym.st_shndx != SHN_XINDEX && osec == SHN_ABS) || (lsym != 0 && lsym < link->symbols.count && link->symbols.source[lsym] == BUSTER_LINK_SOURCE_ABSOLUTE);
+        if (osec == SHN_COMMON || abs_sym || merged)
         {
             valid = false;
         }
@@ -5115,6 +5116,8 @@ static bool daemon_try_patch(DaemonState* daemon, DaemonLinkEntry* entry, Daemon
         .scope = cap->scope_imports ? BUSTER_EXECUTABLE_SCOPE_IMPORTS : cap->scope_static ? BUSTER_EXECUTABLE_SCOPE_STATIC : BUSTER_EXECUTABLE_SCOPE_SHARED,
         .pie = cap->pie,
         .symbolic_mode = cap->symbolic_mode,
+        .dynamic_list_bits = cap->dynamic_list_bits,
+        .dynamic_list_words = cap->dynamic_list_words,
         .relaxes_tls = cap->scope_static || cap->relaxed_symbol != 0,
         .dynamic_bits = cap->dynamic_bits,
         .tlsgd_slots = cap->tlsgd_slots,
@@ -6969,7 +6972,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
         {
             ExecutableCapture new_capture = { .arena = &cap_arena };
             ForeignDriverRun run = {
-                .begin = foreign_driver_now(),
+                .begin = os_now_ns(),
                 .arena = run_arena,
                 .names = run_names,
                 .flow_override = &daemon->flow,
@@ -6994,7 +6997,7 @@ static int daemon_execute_link(DaemonState* daemon, const DaemonClient* client, 
             {
                 run.most = daemon->lane_count != 0 ? daemon->lane_count : 1u;
             }
-            run.arguments_end = foreign_driver_now();
+            run.arguments_end = os_now_ns();
             run.open_pre_end = run.arguments_end;
             run.asked_lanes = daemon->lane_count;
             run.session_lanes = daemon->lane_count;
