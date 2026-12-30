@@ -18183,21 +18183,25 @@ static inline bool wf_may_start_constant(const WfEngine* eng, uint32_t p)
 }
 
 // Whether the right operand of a `,`, which starts at token P, can be a constant: it has no object's or function's name, and no block, whose value is marked by itself. No constant
-// expression has a `,` (C17 6.6p3), so the value is none then.
+// expression has a `,` (C17 6.6p3), so the value is none then. A wrong yes costs time only.
 BUSTER_WF_COLD
 static bool wf_comma_right_is_constant_cold(const WfEngine* eng, uint32_t p, uint32_t end)
 {
-    const uint8_t* const kinds = eng->tok_kind;
-    bool constant = true;
-    bool more = true;
-    uint32_t depth = 0u;
-    for (uint32_t q = p; q < end && more && constant; q += 1u)
+    const __m512i depth = _mm512_set1_epi8((char)eng->tile->paren_depth[p - 1u]);
+    const __mmask64 here = _bzhi_u64(~UINT64_C(0), end - p < 64u ? end - p : 64u);
+    const __m512i k = _mm512_maskz_loadu_epi8(here, eng->tile->kind + p);
+    const __m512i depths = _mm512_maskz_loadu_epi8(here, eng->tile->paren_depth + p);
+    const uint64_t beside = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACKET));
+    // The operand of a `sizeof` may have names.
+    const uint64_t words = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_SIZEOF)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_ALIGNOF)) |
+                           _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_GENERIC)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_SEMI));
+    const uint64_t ends = ~here | words | _mm512_cmplt_epu8_mask(depths, depth) | (beside & _mm512_cmpeq_epi8_mask(depths, depth));
+    const uint64_t in = _blsmsk_u64(ends);
+    const uint64_t others = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STR)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
+    bool constant = (others & in) == 0u;
+    for (uint64_t names = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) & in; names != 0u && constant; names = _blsr_u64(names))
     {
-        const uint8_t k = kinds[q];
-        constant = k != WF_TOK_STR && k != WF_TOK_LBRACE && (k != WF_TOK_IDENT || wf_may_start_constant(eng, q));
-        // The operand of a `sizeof` may have names.
-        more = k != WF_TOK_KW_SIZEOF && k != WF_TOK_KW_ALIGNOF && k != WF_TOK_KW_GENERIC && k != WF_TOK_SEMI && !(depth == 0u && (k == WF_TOK_COMMA || k == WF_TOK_RPAREN));
-        depth += (k == WF_TOK_LPAREN ? 1u : 0u) - (k == WF_TOK_RPAREN && more ? 1u : 0u);
+        constant = wf_may_start_constant(eng, p + (uint32_t)_tzcnt_u64(names));
     }
     return constant;
 }
@@ -18238,6 +18242,62 @@ static uint32_t wf_cond_start_cold(const WfTile* tile, uint32_t op)
     return start;
 }
 
+#define BUSTER_WF_PLAIN 1u // in an integer constant expression, whatever stands beside it
+#define BUSTER_WF_BEGINS 2u // an operand may begin behind it, at its depth of parentheses
+#define BUSTER_WF_ENDS 4u   // or end in front of it
+static const uint8_t wf_plain_kinds[128] __attribute__((aligned(64))) = {
+    [WF_TOK_INT] = BUSTER_WF_PLAIN,
+    [WF_TOK_CHAR] = BUSTER_WF_PLAIN,
+    [WF_TOK_INT64] = BUSTER_WF_PLAIN,
+    [WF_TOK_LPAREN] = BUSTER_WF_PLAIN | BUSTER_WF_BEGINS,
+    [WF_TOK_RPAREN] = BUSTER_WF_PLAIN,
+    [WF_TOK_LBRACE] = BUSTER_WF_BEGINS,
+    [WF_TOK_RBRACE] = BUSTER_WF_ENDS,
+    [WF_TOK_LBRACKET] = BUSTER_WF_BEGINS,
+    [WF_TOK_RBRACKET] = BUSTER_WF_ENDS,
+    [WF_TOK_SEMI] = BUSTER_WF_BEGINS | BUSTER_WF_ENDS,
+    [WF_TOK_COMMA] = BUSTER_WF_BEGINS | BUSTER_WF_ENDS,
+    [WF_TOK_COLON] = BUSTER_WF_PLAIN,
+    [WF_TOK_QUESTION] = BUSTER_WF_PLAIN,
+    [WF_TOK_BITNOT] = BUSTER_WF_PLAIN,
+    [WF_TOK_ASSIGN ... WF_TOK_SHR_ASSIGN] = BUSTER_WF_BEGINS,
+    [WF_TOK_LOR ... WF_TOK_MINUS] = BUSTER_WF_PLAIN,
+    [WF_TOK_LNOT] = BUSTER_WF_PLAIN,
+    [WF_TOK_KW_CHAR ... WF_TOK_KW_SIGNED] = BUSTER_WF_PLAIN,
+    [WF_TOK_KW_BOOL] = BUSTER_WF_PLAIN,
+    [WF_TOK_KW_INT128] = BUSTER_WF_PLAIN,
+    [WF_TOK_KW_RETURN] = BUSTER_WF_BEGINS,
+    [WF_TOK_KW_CASE] = BUSTER_WF_BEGINS,
+};
+
+// Whether only numbers, casts between integers and operators stand in the operands of the `&&`, `||`, `?` or `:` at token OP, as in most that are folded, and nothing
+// is divided: up to 64 tokens on each side of it. Then it is an integer constant expression.
+BUSTER_WF_COLD
+static bool wf_cond_is_plain_cold(const WfEngine* eng, uint32_t op)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint8_t* const depths = eng->tile->paren_depth;
+    const __m512i depth = _mm512_set1_epi8((char)depths[op]);
+    const __m512i low = _mm512_load_si512(wf_plain_kinds);
+    const __m512i high = _mm512_load_si512(wf_plain_kinds + 64);
+    const __mmask64 before = op >= 64u ? ~UINT64_C(0) : ~(~UINT64_C(0) >> op);
+    const __mmask64 behind = _bzhi_u64(~UINT64_C(0), eng->expr_end - op < 64u ? eng->expr_end - op : 64u);
+    const __m512i left = _mm512_maskz_loadu_epi8(before, kinds + (int64_t)op - 64);
+    const __m512i right = _mm512_maskz_loadu_epi8(behind, kinds + op);
+    const __m512i left_depths = _mm512_maskz_loadu_epi8(before, depths + (int64_t)op - 64);
+    const __m512i right_depths = _mm512_maskz_loadu_epi8(behind, depths + op);
+    const __m512i left_marks = _mm512_permutex2var_epi8(low, left, high);
+    const __m512i right_marks = _mm512_permutex2var_epi8(low, right, high);
+    const uint64_t begins = ~before | _mm512_cmplt_epu8_mask(left_depths, depth) |
+                            _mm512_mask_test_epi8_mask(_mm512_cmpeq_epi8_mask(left_depths, depth), left_marks, _mm512_set1_epi8(BUSTER_WF_BEGINS));
+    const uint64_t ends = ~behind | _mm512_cmplt_epu8_mask(right_depths, depth) |
+                          _mm512_mask_test_epi8_mask(_mm512_cmpeq_epi8_mask(right_depths, depth), right_marks, _mm512_set1_epi8(BUSTER_WF_ENDS));
+    const uint64_t left_odd = _mm512_testn_epi8_mask(left_marks, _mm512_set1_epi8(BUSTER_WF_PLAIN)) | _mm512_movepi8_mask(left);
+    const uint64_t right_odd = _mm512_testn_epi8_mask(right_marks, _mm512_set1_epi8(BUSTER_WF_PLAIN)) | _mm512_movepi8_mask(right);
+    // The tokens behind the last that begins it, and in front of the first that ends it.
+    return begins != 0u && ends != 0u && left_odd >> 1u >> (63u - (uint32_t)__builtin_clzll(begins)) == 0u && (right_odd & (_blsi_u64(ends) - 1u)) == 0u;
+}
+
 // V, the constant that a `&&`, `||` or `?:` whose operands start in slot VSP was folded to: an integer constant expression only if all of it is one,
 // which `0 && i` and `1 ? 0 : i` aren't. What stands behind it in the same expression may be read, too: that is none either if this isn't.
 BUSTER_WF_COLD
@@ -18247,10 +18307,15 @@ static WfVal wf_val_folded_cold(WfEngine* eng, WfVal v, uint32_t vsp)
     {
         const uint8_t* const kinds = eng->tile->kind;
         const uint32_t op = eng->expr_at[eng->expr_stk_top + vsp] - 1u;
-        const uint32_t s = wf_cond_start_cold(eng->tile, op);
-        const bool whole = wf_const_end_cold(kinds, s, eng->expr_end) > op;
-        const WfConst c = whole ? wf_const_from_cold(eng, s, eng->expr_end) : wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
-        v = wf_const_is_integer(&c) && wf_facts_accepted(c.facts) == WF_ANSWER_YES ? v : wf_val_no_constant(v);
+        bool constant = wf_cond_is_plain_cold(eng, op);
+        if (!constant)
+        {
+            const uint32_t s = wf_cond_start_cold(eng->tile, op);
+            const bool whole = wf_const_end_cold(kinds, s, eng->expr_end) > op;
+            const WfConst c = whole ? wf_const_from_cold(eng, s, eng->expr_end) : wf_const_unknown(wf_type_of_word(wf_ty_void()), WF_REASON_NONE);
+            constant = wf_const_is_integer(&c) && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+        }
+        v = constant ? v : wf_val_no_constant(v);
     }
     return v;
 }
