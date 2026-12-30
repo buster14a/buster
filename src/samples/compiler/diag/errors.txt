@@ -2061,6 +2061,12 @@ zero_statement_5|a value that is neither a pointer nor the constant 0 converts t
 zero_statement_right_1|ok||int* q; int y; void f(int i) { y = 1; for (; i; (i, 0)) if (i) y = 1; else y = 2; q = 0; }
 zero_statement_right_2|ok||int* q; int y; void f(int i) { (i, 0); q = 0; q = 1 ? 0 : 1; }
 zero_statement_right_3|ok||int* q; int y; void f(int i) { q = ({ (i, 0); q; }) ? 0 : q; }
+zero_of_sizes_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||typedef int T; struct S { int m; }; int* p; void f(int n) { typedef int V[n]; p = 1 ? 0 : sizeof(V); }
+zero_of_sizes_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||typedef int T; struct S { int m; }; int* p; void f(int n) { p = 1 ? 0 : sizeof(T) + n; }
+zero_of_sizes_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||typedef int T; struct S { int m; }; int* p; void f(int n) { p = 0 && _Alignof(int[n]) + n; }
+zero_of_sizes_right_1|ok||typedef int T; struct S { int m; }; int* p; void f(void) { p = 8 > _Alignof(T) ? 0 : _Alignof(T); }
+zero_of_sizes_right_2|ok||typedef int T; struct S { int m; }; int* p; void f(void) { p = 8 > sizeof(struct S*) ? 0 : 0 && sizeof(unsigned long); }
+zero_of_sizes_right_3|ok||typedef int T; struct S { int m; }; int* p; void f(int n) { typedef int V[n]; p = 1 ? 0 : sizeof(V*); }
 
 # `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
 types_compatible_1|__builtin_types_compatible_p takes two type names||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }

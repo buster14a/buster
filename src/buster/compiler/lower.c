@@ -18992,21 +18992,25 @@ static inline bool wf_may_start_constant(const WfEngine* eng, uint32_t p)
 BUSTER_WF_COLD
 static bool wf_comma_right_is_constant_cold(const WfEngine* eng, uint32_t p, uint32_t end)
 {
-    const __m512i depth = _mm512_set1_epi8((char)eng->tile->paren_depth[p - 1u]);
-    const __mmask64 here = _bzhi_u64(~UINT64_C(0), end - p < 64u ? end - p : 64u);
-    const __m512i k = _mm512_maskz_loadu_epi8(here, eng->tile->kind + p);
-    const __m512i depths = _mm512_maskz_loadu_epi8(here, eng->tile->paren_depth + p);
-    const uint64_t beside = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACKET));
-    // The operand of a `sizeof` may have names.
-    const uint64_t words = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_SIZEOF)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_ALIGNOF)) |
-                           _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_GENERIC)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_SEMI));
-    const uint64_t ends = ~here | words | _mm512_cmplt_epu8_mask(depths, depth) | (beside & _mm512_cmpeq_epi8_mask(depths, depth));
-    const uint64_t in = _blsmsk_u64(ends);
-    const uint64_t others = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STR)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
-    bool constant = (others & in) == 0u;
-    for (uint64_t names = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) & in; names != 0u && constant; names = _blsr_u64(names))
+    bool constant = wf_may_start_constant(eng, p); // which most don't
+    if (constant)
     {
-        constant = wf_may_start_constant(eng, p + (uint32_t)_tzcnt_u64(names));
+        const __m512i depth = _mm512_set1_epi8((char)eng->tile->paren_depth[p - 1u]);
+        const __mmask64 here = _bzhi_u64(~UINT64_C(0), end - p < 64u ? end - p : 64u);
+        const __m512i k = _mm512_maskz_loadu_epi8(here, eng->tile->kind + p);
+        const __m512i depths = _mm512_maskz_loadu_epi8(here, eng->tile->paren_depth + p);
+        const uint64_t beside = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_COMMA)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_RBRACKET));
+        // The operand of a `sizeof` may have names.
+        const uint64_t words = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_SIZEOF)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_ALIGNOF)) |
+                               _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_KW_GENERIC)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_SEMI));
+        const uint64_t ends = ~here | words | _mm512_cmplt_epu8_mask(depths, depth) | (beside & _mm512_cmpeq_epi8_mask(depths, depth));
+        const uint64_t in = _blsmsk_u64(ends);
+        const uint64_t others = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_STR)) | _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_LBRACE));
+        constant = (others & in) == 0u;
+        for (uint64_t names = _mm512_cmpeq_epi8_mask(k, _mm512_set1_epi8(WF_TOK_IDENT)) & in; names != 0u && constant; names = _blsr_u64(names))
+        {
+            constant = wf_may_start_constant(eng, p + (uint32_t)_tzcnt_u64(names));
+        }
     }
     return constant;
 }
@@ -19127,15 +19131,49 @@ typedef enum WfCondLook
     WF_COND_NO_CONSTANT,
 } WfCondLook;
 
-// Whether an object's or a function's name is among the tokens LEFT of the 64 in front of OP and RIGHT of those from OP on, and nothing that leaves open what a name means.
+// The bits of those of the 64 tokens at FIRST, which can be in front of the tile's where SIZES has no bits, that are a `sizeof` or `_Alignof`, SIZES, with a type's name in the parentheses behind it: a typedef's, a tag or keywords, and
+// stars. Such a size is a constant, but not that of an array's typedef, which can have a variable length.
 BUSTER_WF_COLD
-static bool wf_cond_names_object_cold(const WfEngine* eng, uint32_t op, uint64_t left, uint64_t right)
+static uint64_t wf_sizes_of_types_cold(const WfEngine* eng, int64_t first, uint64_t sizes)
+{
+    const uint8_t* const kinds = eng->tile->kind + first;
+    const uint32_t* const datas = eng->tile->data + first;
+    uint64_t found = 0u;
+    for (; sizes != 0u; sizes = _blsr_u64(sizes))
+    {
+        const uint32_t from = (uint32_t)_tzcnt_u64(sizes);
+        uint32_t q = from + 2u;
+        const bool opens = kinds[from + 1u] == WF_TOK_LPAREN;
+        const bool tag = opens && kinds[q] >= WF_TOK_KW_STRUCT && kinds[q] <= WF_TOK_KW_ENUM && kinds[q + 1u] == WF_TOK_IDENT;
+        const WfBind b = opens && kinds[q] == WF_TOK_IDENT ? eng->binds[datas[q]] : 0u;
+        const bool named = wf_bind_sym_kind(b) == WF_SYM_TYPEDEF && (wf_val_type(b) & BUSTER_WF_TY_ARRAY) == 0u;
+        const uint32_t name = q;
+        q += tag ? 2u : named ? 1u : 0u;
+        while (opens && !tag && !named && q < 64u && ((kinds[q] >= WF_TOK_KW_CHAR && kinds[q] <= WF_TOK_KW_SIGNED) || kinds[q] == WF_TOK_KW_FLOAT || kinds[q] == WF_TOK_KW_DOUBLE))
+        {
+            q += 1u;
+        }
+        const bool type = q != name;
+        while (type && q < 64u && kinds[q] == WF_TOK_STAR)
+        {
+            q += 1u;
+        }
+        found |= type && q < 64u && kinds[q] == WF_TOK_RPAREN ? _bzhi_u64(~UINT64_C(0), q) & ~_bzhi_u64(~UINT64_C(0), from) : 0u;
+    }
+    return found;
+}
+
+// Where not all tokens LEFT of the 64 in front of OP and RIGHT of those from OP on are plain: the condition is constant if the others are sizes of types, and none if an object's
+// or a function's name is among them and nothing that leaves open what a name means.
+BUSTER_WF_COLD
+static WfCondLook wf_cond_look_at_names_cold(const WfEngine* eng, uint32_t op, uint64_t left, uint64_t right)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const __mmask64 used[2] = { left, right };
     uint64_t names[2];
     uint64_t sizes[2];
     uint64_t others = 0u;
+    uint64_t open = 0u; // no constant's, but for the sizes of types
     for (uint32_t side = 0u; side < 2u; side += 1u)
     {
         const __m512i k = _mm512_maskz_loadu_epi8(used[side], kinds + (int64_t)op - 64 + 64 * (int64_t)side);
@@ -19143,8 +19181,12 @@ static bool wf_cond_names_object_cold(const WfEngine* eng, uint32_t op, uint64_t
         others |= _mm512_mask_testn_epi8_mask(used[side], marks, _mm512_set1_epi8(BUSTER_WF_PLAIN | BUSTER_WF_KNOWN));
         names[side] = _mm512_mask_cmpeq_epi8_mask(used[side], k, _mm512_set1_epi8(WF_TOK_IDENT));
         sizes[side] = _mm512_mask_cmpeq_epi8_mask(used[side], k, _mm512_set1_epi8(WF_TOK_KW_SIZEOF)) | _mm512_mask_cmpeq_epi8_mask(used[side], k, _mm512_set1_epi8(WF_TOK_KW_ALIGNOF));
+        const uint64_t rest = _mm512_mask_testn_epi8_mask(used[side], marks, _mm512_set1_epi8(BUSTER_WF_PLAIN));
+        open |= rest != 0u && sizes[side] != 0u ? rest & ~wf_sizes_of_types_cold(eng, (int64_t)op - 64 + 64 * (int64_t)side, sizes[side]) : rest;
     }
-    return others == 0u && ((op >= 64u && wf_names_no_constant_cold(eng, op - 64u, names[0], sizes[0])) || wf_names_no_constant_cold(eng, op, names[1], sizes[1]));
+    const bool object = others == 0u && open != 0u &&
+                        ((op >= 64u && wf_names_no_constant_cold(eng, op - 64u, names[0], sizes[0])) || wf_names_no_constant_cold(eng, op, names[1], sizes[1]));
+    return open == 0u ? WF_COND_CONSTANT : object ? WF_COND_NO_CONSTANT : WF_COND_ASK;
 }
 
 // What 64 tokens beside an operator say of the condition that it is in, a bit for each.
@@ -19203,9 +19245,9 @@ static WfCondLook wf_cond_look_cold(const WfEngine* eng, uint32_t op)
         {
             result = WF_COND_CONSTANT;
         }
-        else if (wf_cond_names_object_cold(eng, op, left, right))
+        else
         {
-            result = WF_COND_NO_CONSTANT;
+            result = wf_cond_look_at_names_cold(eng, op, left, right);
         }
     }
     return result;

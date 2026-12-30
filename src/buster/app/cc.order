@@ -1038,10 +1038,11 @@ wf_cond_look_cold
 wf_const_from_cold
 wf_cond_start_cold
 wf_names_no_constant_cold
+wf_sizes_of_types_cold
 wf_skip_hash_name_cold
+wf_cond_look_at_names_cold
 wf_const_expr_cold
 wf_skip_outside_comment_cold
-wf_cond_names_object_cold
 wf_pp_if_live_tok
 wf_type_composite_at
 wf_cond_is_constant_cold
@@ -1403,8 +1404,8 @@ wf_init_flat_struct_bitor_scalar_row_cold
 wf_real_to_int
 wf_lower_block_fn_cold
 wf_discard_cast_cold
-wf_declare_vla_cold
 wf_struct_cast_invalid_cold
+wf_declare_vla_cold
 wf_literal_type_cold
 wf_note_linked_cold
 wf_named_builtin_find_cold
@@ -1444,10 +1445,10 @@ wf_bind_block_proto_cold
 wf_tag_is_here_cold
 wf_slice_switch_cold
 wf_dm_new_names_cold.wf_dm_quoting
+wf_call_arg_narrow_cold
 wf_ce_opaque_cold
 wf_init_flat_2d_struct_array_cold
 wf_peek_expr_type_cold
-wf_call_arg_narrow_cold
 wf_pp_handle_line_cold
 wf_end_for_names_cold
 wf_leave_list_cold
@@ -1502,8 +1503,8 @@ wf_member_lookup_l2_fi
 wf_emit_floor_ceil_cold
 wf_tile_grow_cold
 wf_type_array_remake
-wf_req_align_expr_cold
 wf_call_reg_coerce_gp_slow_cold
+wf_req_align_expr_cold
 wf_ai_read_fn
 wf_emit_clz_ctz_bswap_cold
 wf_grow_str_pool_cold
