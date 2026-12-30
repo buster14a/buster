@@ -1210,7 +1210,7 @@ src/buster/compiler/lower.c	def:wf_lower_function	name=bridge decl=head
 src/buster/compiler/lower.c	def:wf_lower_global_decl	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_lower_global_decl_slow_ex	low=head
 src/buster/compiler/lower.c	def:wf_lower_global_fn_proto_cold	decl=head
-src/buster/compiler/lower.c	def:wf_lower_local_decl_cold	walk=bridge low=bridge decl=head
+src/buster/compiler/lower.c	def:wf_lower_local_decl_cold	walk=bridge decl=head
 src/buster/compiler/lower.c	def:wf_lower_local_decl_loop_cold	walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_lower_stmt_other_cold	mem=bridge walk=bridge low=head
 src/buster/compiler/lower.c	def:wf_lower_tile	mem=bridge decl=head
@@ -1375,6 +1375,7 @@ src/buster/compiler/lower_c17.c	def:wf_offsetof_walk_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_read_attr_cold	low=head
 src/buster/compiler/lower_c17.c	def:wf_read_type_name_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_register_fn_sig_cold	mem=bridge walk=head
+src/buster/compiler/lower_c17.c	def:wf_sysv_classify_struct_cold	low=head
 src/buster/compiler/lower_c17.c	def:wf_ty_fnptr_fn_bind_cold	walk=head
 src/buster/compiler/lower_c17.c	def:wf_ty_fnptr_from_params_cold	mem=bridge walk=head
 src/buster/compiler/lower_c17.c	def:wf_ty_fnptr_sig_cold	mem=bridge walk=head
@@ -2301,6 +2302,8 @@ src/samples/compiler/values/pp_replaced.c	file	mac=head
 src/samples/compiler/values/pp_replaced_main.c	file	mac=head
 src/samples/compiler/values/pp_tmpl.c	file	mac=head
 src/samples/compiler/values/pp_tmpl_main.c	file	mac=head
+src/samples/compiler/values/pp_unused_counter.c	file	mac=head
+src/samples/compiler/values/pp_unused_counter_main.c	file	mac=head
 src/samples/compiler/values/pp_waiting_operand.c	file	mac=head
 src/samples/compiler/values/pp_waiting_operand_main.c	file	mac=head
 src/samples/compiler/values/stack_args_dense.c	file	mem=head
@@ -2346,7 +2349,7 @@ src/tests/compiler/gates_driver.c	def:wf_dr_unity_names	mem=head
 src/tests/compiler/gates_driver.c	def:wf_dr_waiting_macros	bat=head
 src/tests/compiler/gates_driver.c	def:wf_dr_write_large_header	mem=head
 src/tests/compiler/gates_fixtures.c	data:wf_fx_batches	name=bridge bat=head
-src/tests/compiler/gates_opt.c	data:wf_opt_fallbacks	walk=bridge low=head
+src/tests/compiler/gates_opt.c	data:wf_opt_fallbacks	walk=head
 src/tests/compiler/gates_values.c	data:wf_vl_units	mem=bridge mac=bridge late=bridge low=bridge decl=head
 src/tests/compiler/gates_values.c	def:wf_vl_depths	low=head
 src/tests/compiler/mops.c	def:wf_mop_rec_sink	mem=head

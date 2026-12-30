@@ -38,6 +38,8 @@ The expansion differs from main's in these cases, and clang agrees with it:
   two of them.
 - What a call drops is still expanded, for its mistakes and for a `)` that it
   brings. main refuses the second.
+- An argument that a text doesn't use takes no number of `__COUNTER__`
+  (values/pp_unused_counter.c).
 - A name at the end of a pasted argument isn't replaced again: with
   `#define a one a`, `J(to, a)` gives `toone a`, and gave `toone one a`.
 - An `#if` doesn't move the `__LINE__` of the tokens in front of it.
