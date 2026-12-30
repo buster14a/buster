@@ -12230,6 +12230,12 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                     }
                 }
             }
+            if (!done && BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
+            {
+                wf_fail_cold(eng, "include nesting depth exceeded");
+                result = resume_pos;
+                done = true;
+            }
             if (!done)
             {
                 if (eng->hdr_rec_active && ce->src_start < BUSTER_WF_VFS_BASE(eng))
