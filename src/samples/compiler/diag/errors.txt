@@ -171,7 +171,7 @@ atomic_exchange_of_struct|a struct or union value cannot be converted to a scala
 atomic_add_of_void|a void expression cannot be used as a value||void g(void); int f(int* p) { return __atomic_add_fetch(p, g(), 5); }
 compare_exchange_of_struct|a struct or union value cannot be converted to a scalar type||struct S { int a; } s; int f(int* p, int* q) { return __atomic_compare_exchange_n(p, q, s, 0, 5, 5); }
 fence_with_two|use of undeclared identifier 'nope'||void f(void) { __atomic_thread_fence(5, nope); }
-va_copy_with_one|expected an expression after 'q'||void f(__builtin_va_list q) { __builtin_va_copy(q); }
+va_copy_with_one|too few arguments to function call||void f(__builtin_va_list q) { __builtin_va_copy(q); }
 if_without_statement|unexpected '}' after ')'||void f(int i) { if (i) }
 while_without_statement|unexpected '}' after ')'||void f(int i) { while (i) }
 for_without_statement|unexpected '}' after ')'||void f(int i) { for (; i;) }
@@ -651,8 +651,8 @@ typedef_as_value|expected an expression after '='||typedef int T; int f(int a) {
 typedef_as_argument|expected an expression after '('||typedef int T; int h(int, int); int f(int a) { return h(T, a); }
 typedef_as_operand|expected an expression after '*'||typedef int T; int f(int a) { return a * T; }
 keyword_in_sizeof|expected an expression after '+'||int f(int a) { return sizeof(a + auto); }
-bracket_behind_type_in_generic|unexpected ']' after 'T'||typedef int T; int f(int a) { return _Generic(T], int: 1, default: a); }
-name_behind_type_in_generic|unexpected 'a' after 'T'||typedef int T; int f(int a) { return _Generic(T a, int: 1, default: 2); }
+bracket_behind_type_in_generic|an expression is needed where there is the type name 'T'||typedef int T; int f(int a) { return _Generic(T], int: 1, default: a); }
+name_behind_type_in_generic|an expression is needed where there is the type name 'T'||typedef int T; int f(int a) { return _Generic(T a, int: 1, default: 2); }
 qualifier_behind_operand_of_sizeof|unexpected 'const' after 'a'||int f(int a) { return sizeof(a const); }
 typedef_hidden_by_a_variable|ok||typedef int T; int f(int a) { int T = a; return a * T + (T) + a + sizeof(T) + sizeof(a * T) + _Generic(T + 1, int: T, default: 2); }
 typedef_hidden_by_a_member|ok||typedef int T; struct S { T T; }; int f(struct S *p) { return p->T + sizeof(p->T + 1) + _Generic(1 * p->T, T: 1, default: 2); }
@@ -1957,6 +1957,121 @@ sizeof_operand_17|unexpected 'x' after 'int'||int g(int x) { return sizeof(int x
 sizeof_operand_21|unexpected 'P' after 'P'||struct P { int n; }; int g(void) { return sizeof(struct P P); }
 
 sizeof_operand_25|unexpected 'x' after 'int'||int g(int x) { return _Alignof(int x); }
+sizeof_operand_18|unexpected '1' after 'x'||int g(int x) { return sizeof(x 1); }
+sizeof_operand_19|unexpected 'x' after 'x'||int g(int x) { return sizeof(x) + sizeof x x; }
+sizeof_operand_20|unexpected 'x' after ')'||int g(int x) { return sizeof((x) x); }
+# only an integer constant expression with the value 0 is a null pointer constant, not a 0 that an operator gives that has no place in one (C17 6.3.2.3p3, 6.6p3, #6907)
+zero_constant_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return (i, 0); }
+zero_constant_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, E0); (void)p; }
+zero_constant_4|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = ((0, E0)); }
+zero_constant_5|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return ({ 0; }); }
+zero_constant_6|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = ({ i; 0; }); (void)p; }
+zero_constant_8|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (0 && i); }
+zero_constant_9|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return i || 0 && i; }
+zero_constant_10|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, 0) && 1; (void)p; }
+zero_constant_12|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (1 ? 0 : i); }
+zero_constant_13|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return 0 ? i : 0; }
+zero_constant_14|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (int)(i, 0); (void)p; }
+zero_constant_16|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (-(i, 0)); }
+zero_constant_17|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return !(i || 1); }
+zero_constant_18|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, 0) + 0; (void)p; }
+zero_constant_20|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (i = 0); }
+zero_constant_21|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return __extension__ (i, 0); }
+zero_constant_22|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (i, (1 ? 0 : 1)); (void)p; }
+zero_constant_right_1|ok||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return 1 - 1; }
+zero_constant_right_2|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (1 - 1)); }
+zero_constant_right_3|ok||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = 0 && 1; (void)p; }
+zero_constant_right_4|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (0 && 1)); }
+zero_constant_right_5|ok||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((1 && 0)); }
+zero_constant_right_6|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (1 && 0)); }
+zero_constant_right_7|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (1 ? 0 : 1); }
+zero_constant_right_8|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (1 ? 0 : 1)); }
+zero_constant_right_9|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (E0)); }
+zero_constant_right_10|ok||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return (char)0; }
+zero_constant_right_11|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((char)0)); }
+zero_constant_right_12|ok||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = (int)0.0; (void)p; }
+zero_constant_right_13|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((int)0.0)); }
+zero_constant_right_14|ok||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((!1)); }
+zero_constant_right_15|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (!1)); }
+zero_constant_right_16|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = (sizeof(int) - 4); }
+zero_constant_right_17|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (sizeof(int) - 4)); }
+zero_constant_right_18|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (__builtin_constant_p(i) && 0)); }
+zero_constant_23|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return 0 && 1.0 == 1.0; }
+zero_constant_24|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (0 && 1.0 == 1.0)); }
+zero_constant_right_19|ok||enum { E0, E1 }; struct S { int b : 3; }; void g(int i, struct S* s) { int* p = __extension__ 0; (void)p; }
+zero_constant_right_20|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (__extension__ 0)); }
+zero_constant_right_21|ok||enum { E0, E1 }; struct S { int b : 3; }; void f(int*); void g(int i, struct S* s) { f((0 ? 1 / 0 : 0)); }
+zero_constant_right_22|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (0 ? 1 / 0 : 0)); }
+zero_constant_right_23|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; void g(int i, struct S* s) { p = ((i, (int*)0)); }
+zero_constant_right_24|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((i, (int*)0))); }
+zero_constant_right_25|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = ((i, (void*)0))); }
+zero_constant_right_26|ok||enum { E0, E1 }; struct S { int b : 3; }; int* g(int i, struct S* s) { return ({ (int*)0; }); }
+zero_constant_right_27|ok||enum { E0, E1 }; struct S { int b : 3; }; int* p; unsigned long g(int i, struct S* s) { return sizeof(p = (({ (int*)0; }))); }
+zero_constant_25|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = (1, 0); int* g(void) { return p; }
+zero_constant_26|statement expression not allowed at file scope||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = ({ 0; }); int* g(void) { return p; }
+zero_constant_27|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = 0 && f(); int* g(void) { return p; }
+zero_constant_28|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = (char)5; int* g(void) { return p; }
+zero_constant_29|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||enum { E0, E1 }; struct S { int b : 3; }; int f(void); static int* p = (1, (char)0); int* g(void) { return p; }
+zero_constant_right_28|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = 1 - 1; int* g(void) { return p; }
+zero_constant_right_29|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = (char)0; int* g(void) { return p; }
+zero_constant_right_30|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = E0; int* g(void) { return p; }
+zero_constant_right_31|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = 0 && 1; int* g(void) { return p; }
+zero_constant_right_32|ok||enum { E0, E1 }; struct S { int b : 3; }; static int* p = (char)(1 - 1); int* g(void) { return p; }
+zero_folded_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 1 ? 0, 0 : 1; }
+zero_folded_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 0 ? 1 : (0, 0); }
+zero_folded_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 1 ? i, 0 : 1; }
+zero_folded_4|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 1 ? 1 ? 0, 0 : 1 : 1; }
+zero_folded_5|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 0 * (1 ? 1, (_Bool)1 : (_Bool)1); }
+zero_folded_6|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = (0 && i) + (0 && 1); }
+zero_folded_7|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = (0 && 1) + (0 && i); }
+zero_folded_8|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = (char)(0 && i) * 3; }
+zero_folded_9|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = (0 && 1, 0 && 1); }
+zero_folded_10|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { i = 0 && 1; p = 0 && i; }
+zero_folded_11|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = (sizeof(i) > 9 || 0) + ({ int y = 0 && 1; y; }); }
+zero_folded_12|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = (1 || i) - 1 + (1 ? 0 : sizeof(int)); }
+zero_folded_13|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = -(_Bool)({ 0; }); }
+zero_folded_14|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 1 ? sizeof i > 9 && i : 1; }
+zero_folded_15|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = i ? p : 0; p = !(1 || h(0 && 1)); }
+zero_folded_16|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); static inline __attribute__((always_inline)) int* e(int i) { i = 0 && 1; return 0 && i; } int* g(int i) { p = 0 && 1; return e(0 && i); }
+zero_folded_17|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 0 && (int){ 1 ? 0 : 1 }; }
+zero_folded_18|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = 0 && i[p ? p : p]; }
+zero_folded_19|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* p; int** q; int h(int); void g(int i) { p = i ? 0 && i : 0; }
+zero_folded_right_1|ok||int* p; int** q; int h(int); void g(int i) { p = 0 ? 1, 0 : 0; }
+zero_folded_right_2|ok||int* p; int** q; int h(int); void g(int i) { p = 0 ? 1 / 0, 0 : 0 && 1; }
+zero_folded_right_3|ok||int* p; int** q; int h(int); void g(int i) { p = 0 ? sizeof q[1] : 0; }
+zero_folded_right_4|ok||int* p; int** q; int h(int); void g(int i) { p = (0 && 1) + (1 && 0); }
+zero_folded_right_5|ok||int* p; int** q; int h(int); void g(int i) { p = (char)(0 && 1) * 3; }
+zero_folded_right_6|ok||int* p; int** q; int h(int); void g(int i) { i = 0 && i; p = 0 && 1; }
+zero_folded_right_7|ok||int* p; int** q; int h(int); void g(int i) { p = i ? 0 && 1 : p; }
+zero_folded_right_8|ok||int* p; int** q; int h(int); void g(int i) { p = i ? 1 ? 0 : 1 : p; }
+zero_folded_right_9|ok||int* p; int** q; int h(int); void g(int i) { p = (0 || 1) - 1; }
+zero_folded_right_10|ok||int* p; int** q; int h(int); void g(int i) { p = (1 ? sizeof i : 0) - 4; }
+zero_folded_right_11|ok||int* p; int** q; int h(int); void g(int i) { p = i ? p : 1 ? 0 : 1; if (0 && i) p = 0; }
+zero_folded_right_12|ok||int* p; int** q; int h(int); static inline __attribute__((always_inline)) int* e(int i) { i = 0 && i; return 0 && 1; } int* g(int i) { p = 0 && 1; return e(0 && i); }
+zero_folded_right_13|ok||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, struct S* s, int* q) { return s->a * (g | (a & (*m == (s[((q = (0 && !1)) != 0)].a)))); }
+zero_folded_right_14|ok||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return a + (a - (m[(((char)(p == (0 && 0))) + m[m[0]]) & 1])); }
+zero_folded_right_15|ok||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return a - o(*m, a + *m, m[2] * (p == (1 ? 0 : a)), 2); }
+zero_folded_right_16|ok||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return g + (*fp)(m[1] + (p != (a ? 1 ? 0 : 1 : p)), *m); }
+zero_folded_inside_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return a + m[a * ((p = (0 && a)) != 0)]; }
+zero_folded_inside_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return a - o(*m, m[2] * ((p = (1 ? 0 : (a, 0))) != 0) + ((p = (a, 0)) != 0)); }
+zero_folded_inside_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int g; int o(); int (*fp)(int, int); struct S { int a; }; int f(int a, int* m, int* p) { return g + (*fp)(m[1] + ((p = (1 ? a : 0)) != 0), *m); }
+zero_statement_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { for (; i; q = (i, 0)) if (i) y = 1; else y = 2; }
+zero_statement_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { for (; i; q = i && 0) if (i) y = 1; else { y = 2; y = 3; } }
+zero_statement_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { int* r[2] = { ({ (i, 0); y = 1; q; }), (i, 0) }; }
+zero_statement_4|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { q = _Generic(0, int: (i, 0)); }
+zero_statement_5|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||int* q; int y; void f(int i) { (i, 0), ({ y = 1; }), q = (i, 0); }
+zero_statement_right_1|ok||int* q; int y; void f(int i) { y = 1; for (; i; (i, 0)) if (i) y = 1; else y = 2; q = 0; }
+zero_statement_right_2|ok||int* q; int y; void f(int i) { (i, 0); q = 0; q = 1 ? 0 : 1; }
+zero_statement_right_3|ok||int* q; int y; void f(int i) { q = ({ (i, 0); q; }) ? 0 : q; }
+zero_of_sizes_1|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||typedef int T; struct S { int m; }; int* p; void f(int n) { typedef int V[n]; p = 1 ? 0 : sizeof(V); }
+zero_of_sizes_2|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||typedef int T; struct S { int m; }; int* p; void f(int n) { p = 1 ? 0 : sizeof(T) + n; }
+zero_of_sizes_3|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||typedef int T; struct S { int m; }; int* p; void f(int n) { p = 0 && _Alignof(int[n]) + n; }
+zero_of_sizes_right_1|ok||typedef int T; struct S { int m; }; int* p; void f(void) { p = 8 > _Alignof(T) ? 0 : _Alignof(T); }
+zero_of_sizes_right_2|ok||typedef int T; struct S { int m; }; int* p; void f(void) { p = 8 > sizeof(struct S*) ? 0 : 0 && sizeof(unsigned long); }
+zero_of_sizes_right_3|ok||typedef int T; struct S { int m; }; int* p; void f(int n) { typedef int V[n]; p = 1 ? 0 : sizeof(V*); }
+zero_of_a_range|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(int n) { int* p[4] = { [0 ... 2] = (n, 0) }; (void)p; }
+zero_of_a_range_of_ints|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast||void f(void) { int* p[4] = { [0 ... 2] = 1 }; (void)p; }
+zero_of_a_range_right|ok||int b; int f(int** o) { int* r[8] = { [0 ... 7] = &b, [2 ... 5] = 0, [6 ... 7] = 1 ? 0 : 1 }; o[0] = r[1]; return r[3] == 0; }
 
 # `__builtin_types_compatible_p` takes two type names, also where it isn't evaluated
 types_compatible_1|__builtin_types_compatible_p takes two type names||typedef int P; int f(int x) { return __builtin_types_compatible_p(P x, int); }

@@ -261,7 +261,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     }
                     const uint32_t is_int = (uint32_t)k - WF_TOK_IDENT;
                     const WfBind bv = eng->binds[d & (is_int - 1u)];
-                    eng->place_mark |= eng->ident_ty_extra[d & (is_int - 1u)];
                     const WfVal imm_v = wf_val_pack(0u, BUSTER_WF_VAL_IMM, 2u, (int32_t)d);
                     vtop = is_int != 0u ? imm_v : bv;
                     if (BUSTER_UNLIKELY((((uint32_t)bv & BUSTER_WF_VAL_FAST_LOCAL) | is_int) == 0u))
@@ -697,7 +696,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     // An array decays and a constant has no register yet: those, and what has no members, go out of line.
                     if (BUSTER_LIKELY((ik | 1u) == WF_TOK_ARROW && ((uint32_t)vtop & wf_member_of[is_arrow].mask) == wf_member_of[is_arrow].shape))
                     {
-                        const WfVal mf = wf_member_lookup_marked(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
+                        const WfVal mf = wf_member_lookup(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
                         const uint32_t loads = ((uint32_t)vtop >> 4) & is_arrow; // BUSTER_WF_VAL_LVAL: the pointer is in memory
                         const uint32_t mc = eng->mop_count;
                         wf_store_mop_at(eng, mc, wf_load_ptr_mop[slot] | (((uint32_t)vtop & 15u) << 12), vtop);
@@ -831,17 +830,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     }
                     continue;
                 }
-                // An assignment, whose right side hasn't been read: the marks are of its left side, and that has to be an object. This nearly never holds, whatever the
-                // operator is. A test that asked first whether it assigns was mispredicted for every eighth operator.
-                const uint64_t odd = (eng->place_mark & BUSTER_WF_PLACE_MARKS) | ((uint64_t)((uint32_t)vtop & (uint32_t)(BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_FAST_LOCAL)) - 1u) >> 32;
-                _Static_assert((0x40u & 63u) == 0u, "the mark of an assignment is the 64 bits that bzhi keeps");
-                if (BUSTER_UNLIKELY(_bzhi_u64(odd, push_op & 0x40u) != 0u))
-                {
-                    eng->expr_io[0] = vtop;
-                    eng->expr_io[1] = p - 1u;
-                    wf_place_check_store_warm(eng);
-                }
-                eng->place_mark = 0u; // The next operand has marks of its own.
                 // A left operand waits in its slot's register: not in rax, rcx or rdx, and not in r11, which is the scratch
                 // register of the right operand's code (#5751).
                 if (BUSTER_UNLIKELY(((BUSTER_WF_PUSH_MOVE_REGS >> ((uint32_t)vtop & 0x2fu)) & 1u) != 0u && slot < 5u))
@@ -855,7 +843,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                 {
                     eng->expr_io[0] = vtop;
                     eng->expr_io[1] = (uint64_t)push_op;
-                    eng->expr_io[2] = p - 1u;
                     vtop = wf_expr_spill_vtop_io_cold(eng);
                 }
                 // No value waits without its operator, so neither stack is full below this many operators.
@@ -865,6 +852,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     done = true;
                     break;
                 }
+                // For wf_place_check_store: where the operand ends. This is WfEngine.expr_at's entry for the same slot.
+                memcpy((uint8_t*)&waits[slot] + (offsetof(WfEngine, expr_at) - offsetof(WfEngine, expr_vstk)), &p, sizeof(p));
                 waits[slot++] = vtop;
                 eng->expr_ostk[os++] = otop;
                 otop = push_op ^ BUSTER_WF_OP_FLIP;

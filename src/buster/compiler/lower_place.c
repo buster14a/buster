@@ -6,9 +6,9 @@
 //   - a store to a name alone needs one whose type is `const`;
 //   - a store that goes through something, `*x = `, `x[i] = ` or `x->y = `, needs a name in its operand whose type mentions `const`;
 //   - behind a `)` stand most of the values that aren't lvalues.
-// A name's type has its code in WfEngine.ident_ty_extra, and place_member says which members have a `const` in theirs. -O0's walk collects the codes of what it reads
-// (WfEngine.place_mark). A store without a mark is right. For another one it looks at the last tokens of the operand (wf_place_check_store_warm), follows the types where
-// only names make it up, and asks the typer about the rest.
+// A name's type has its code in WfEngine.ident_ty_extra, and place_member says which members have a `const` in theirs. The walk says where the operand ends when it applies the
+// assignment, and the last four tokens settle most (wf_place_is_plain). For the others it follows the types where only names make up the operand (wf_place_check_store_warm), and
+// asks the typer about the rest.
 // Whole records and arrays aren't in it: the emitters of an assignment treat them apart, and call wf_place_check_whole_cold.
 // Both drivers walk the same text (compiler/lower_walk_expr.c), so they refuse alike. What isn't evaluated is the typer's own.
 // compiler/lower.c includes this file behind the typer.

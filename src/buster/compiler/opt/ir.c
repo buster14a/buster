@@ -43,6 +43,7 @@ struct WfOptWorkMetrics
     uint64_t verify_home_writes_checked;
     uint64_t ssa_scratch_peak_bytes;
     uint64_t verify_scratch_peak_bytes;
+    uint64_t statement_looks; // how often 64 tokens were searched for a statement's end (wf_sink_no_constant_cold)
 };
 static WfOptWorkMetrics wf_opt_test_metrics;
 static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)

@@ -761,6 +761,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "open_string_blank", true },
     { "dollar_names", true },
     { "condition_groups", true },
+    { "constant_arm", false },
     { "operand_blanks", true },
     { "pp_number", true },
     { "splice_comment", true },

@@ -637,8 +637,6 @@ typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_MARK 0x0100u
 #define BUSTER_WF_TYPE_RESTRICT 0x0200u // to 0x0800
 #define BUSTER_WF_TYPE_ATOMIC 0x2000u   // among the qualifiers that wf_type_qualify adds, and in no code
-#define BUSTER_WF_PLACE_MARK_MEMBER UINT32_C(0x80000000) // in WfMemberCache.field_idx, and so in WfEngine.place_mark
-#define BUSTER_WF_PLACE_MARK_CAST UINT32_C(0x40000000)   // in WfEngine.place_mark, whose lower bits are these codes': there was a cast
 #define BUSTER_WF_TYPE_ROW 0x4000u
 #define BUSTER_WF_TYPE_OWN (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)
 #define BUSTER_WF_TYPE_BELOW 0x0ceeu // the qualifiers of levels 1 to 3, which are the target's from level 0 on
@@ -1812,16 +1810,10 @@ typedef struct WfMemberCache WfMemberCache;
 struct WfMemberCache
 {
     uint32_t full_key;
-    uint32_t field_idx; // with BUSTER_WF_PLACE_MARK_MEMBER for one whose type mentions a `const`: wf_member_cache_field
+    uint32_t field_idx;
     WfVal packed_val;
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
-
-// The member's number in WfEngine.struct_fields.
-static inline uint32_t wf_member_cache_field(const WfMemberCache* c)
-{
-    return c->field_idx & ~BUSTER_WF_PLACE_MARK_MEMBER;
-}
 
 // 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
@@ -5016,6 +5008,8 @@ struct WfEngine
     // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506).
     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
     uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    // For each value of expr_vstk that is the first operand of a `&&`, `||` or `?:`, the token behind that operator (wf_val_folded_cold).
+    uint64_t expr_at[BUSTER_WF_EXPR_STACK_CAP + 1u];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
@@ -5083,13 +5077,10 @@ struct WfEngine
     uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
     uint32_t pp_allowed_sp;
     // Which operand a store changes (compiler/lower_place.c). At the tail so no hot field moves.
-    // What the walk has read since the last binary operator, `(` of a call or beginning of a statement says of a store: a name or a member whose type mentions a `const`, or a value
-    // (BUSTER_WF_PLACE_MARKS). And with BUSTER_WF_VAL_LVAL that there was a struct in the statement that lies somewhere and is no object, a call's or a `?:`'s, whose address
-    // `&` can't take.
-    uint32_t place_mark __attribute__((aligned(8)));
+    // BUSTER_WF_VAL_LVAL once there was a struct in the statement that lies somewhere and is no object, a call's or a `?:`'s, whose address `&` can't take.
     uint32_t place_value;
     uint32_t place_value_end; // how far the walk had read when it applied the last cast or sign: a `&` that it applies there takes that value's address
-    uint32_t place_registers; // the flags of all locals by their names, taken together, that something was assigned to: one with BUSTER_WF_VAL_IMM is an enumeration constant
+    bool place_cast;          // the statement had a cast or a sign: the `)` in front of an operand can be a cast's
     uint32_t place_end;      // how far the walk has read where it applies a prefix operator or a cast
     uint32_t place_asks_register; // BUSTER_WF_VAL_LVAL once a declaration of the function had a `register`: each `&` asks whether its operand has one
     // The parameters with it of functions that have a body: a set of their names behind their functions', and of each such function's name alone (wf_place_register_slot).
