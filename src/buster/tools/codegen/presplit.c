@@ -2137,7 +2137,7 @@ static uint32_t presplit_constant_arguments(LLVMModuleRef module, LLVMTargetMach
     return written;
 }
 
-// --first LIST, the start's order (#1444, cmake/BusterStartOrder.cmake), as split.c's: each function LIST names that the
+// --first LIST, a start's order (#1444), as split.c's, which no build passes any more: each function LIST names that the
 // module defines in a named section (main.c's .text.buster_checker, one section of each unit, inside which no link
 // script can reorder functions) goes first in that section of the joined object, in LIST's order. The parts are dealt by
 // file, not in the module's order, so such a function keeps its part and takes a section of its own,
