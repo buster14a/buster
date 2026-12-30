@@ -5822,6 +5822,34 @@ static inline uint32_t wf_pp_get_quoted_file(WfEngine* eng, uint32_t depth, uint
     return fr->quoted_file_off;
 }
 
+// The local time at NOW: glibc is asked only for what isn't in the zone's table, since its start-up costs more than most headers.
+BUSTER_WF_COLD
+static WfLocalTime wf_pp_local_time_cold(int64_t now)
+{
+    WfLocalTime local;
+    if (!wf_os_local_time(now, &local))
+    {
+        const time_t seconds = now;
+        struct tm parts = { 0 };
+        (void)localtime_r(&seconds, &parts);
+        local = (WfLocalTime){
+            .year = parts.tm_year + 1900,
+            .month = (uint32_t)parts.tm_mon,
+            .day = (uint32_t)parts.tm_mday,
+            .hour = (uint32_t)parts.tm_hour,
+            .minute = (uint32_t)parts.tm_min,
+            .second = (uint32_t)parts.tm_sec,
+        };
+    }
+    return local;
+}
+
+static inline void wf_pp_put_two(uint8_t* at, uint32_t number)
+{
+    at[0] = (uint8_t)('0' + number / 10u % 10u);
+    at[1] = (uint8_t)('0' + number % 10u);
+}
+
 BUSTER_WF_WARM_FE
 static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const WfPpTok* inv)
 {
@@ -5875,40 +5903,42 @@ static WfPpTok wf_pp_eval_dynamic_cold(WfEngine* eng, const WfMacro* m, const Wf
         out.data = eng->pp_counter++;
         out.len = 4u;
     }
-    else if (m->dyn_kind == 4u)
-    {
-        if (!eng->pp_has_unit_time)
-        {
-            eng->pp_unit_time = time(NULL);
-            eng->pp_has_unit_time = true;
-        }
-        static const char* const mon[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-        const time_t now = eng->pp_unit_time;
-        struct tm tmv;
-        localtime_r(&now, &tmv);
-        char dbuf[32];
-        const int dlen = snprintf(dbuf, sizeof(dbuf), "\"%s %2d %04d\"", mon[(unsigned)tmv.tm_mon % 12u], tmv.tm_mday, tmv.tm_year + 1900);
-        const uint32_t ulen = dlen > 0 ? (uint32_t)dlen : 13u;
-        out.kind = WF_TOK_STR;
-        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)dbuf, ulen, 0u);
-        out.len = (uint8_t)ulen;
-    }
     else
     {
+        // __DATE__ (4) or __TIME__, the same in a whole unit.
         if (!eng->pp_has_unit_time)
         {
-            eng->pp_unit_time = time(NULL);
+            eng->pp_unit_time = wf_pp_local_time_cold(wf_os_now());
             eng->pp_has_unit_time = true;
         }
-        const time_t now = eng->pp_unit_time;
-        struct tm tmv;
-        localtime_r(&now, &tmv);
-        char tbuf[32];
-        const int tlen = snprintf(tbuf, sizeof(tbuf), "\"%02d:%02d:%02d\"", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-        const uint32_t ulen = tlen > 0 ? (uint32_t)tlen : 10u;
+        const WfLocalTime now = eng->pp_unit_time;
+        uint8_t text[16];
+        uint32_t len = 0u;
+        text[len++] = '"';
+        if (m->dyn_kind == 4u)
+        {
+            memcpy(text + len, &"JanFebMarAprMayJunJulAugSepOctNovDec"[now.month * 3u], 3u);
+            text[4] = ' ';
+            text[5] = now.day < 10u ? ' ' : (uint8_t)('0' + now.day / 10u);
+            text[6] = (uint8_t)('0' + now.day % 10u);
+            text[7] = ' ';
+            wf_pp_put_two(text + 8, (uint32_t)now.year / 100u);
+            wf_pp_put_two(text + 10, (uint32_t)now.year % 100u);
+            len = 12u;
+        }
+        else
+        {
+            wf_pp_put_two(text + 1, now.hour);
+            text[3] = ':';
+            wf_pp_put_two(text + 4, now.minute);
+            text[6] = ':';
+            wf_pp_put_two(text + 7, now.second);
+            len = 9u;
+        }
+        text[len++] = '"';
         out.kind = WF_TOK_STR;
-        out.data = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)tbuf, ulen, 0u);
-        out.len = (uint8_t)ulen;
+        out.data = wf_src_arena_copy_literal_cold(eng, text, len, 0u);
+        out.len = (uint8_t)len;
     }
     return out;
 }

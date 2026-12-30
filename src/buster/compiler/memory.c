@@ -376,6 +376,32 @@ static void* wf_grow_alloc_cold(WfEngine* eng, uint64_t bytes)
     return result;
 }
 
+// A table that few units have, with room for NEED entries of SIZE bytes: TABLE, or twice as much as *CAP says or FIRST with its entries. The engine's own
+// memory: an allocator would start glibc for it (os.h). NULL without room.
+BUSTER_WF_COLD
+static void* wf_grow_rare_cold(WfEngine* eng, void* table, uint32_t* cap, uint32_t need, uint32_t first, uint32_t size)
+{
+    void* result = table;
+    if (need > *cap)
+    {
+        uint64_t room = *cap != 0u ? *cap : first;
+        while (room < need)
+        {
+            room *= 2u;
+        }
+        result = room <= UINT32_MAX ? wf_grow_alloc_cold(eng, room * size) : NULL;
+        if (result != NULL)
+        {
+            if (table != NULL)
+            {
+                memcpy(result, table, (size_t)*cap * size);
+            }
+            *cap = (uint32_t)room;
+        }
+    }
+    return result;
+}
+
 // What nobody may write behind a column (BUSTER_WF_CHECK_TABLES).
 #define BUSTER_WF_TABLE_ZONE (BUSTER_WF_CHECK_TABLES ? 64u : 0u)
 #define BUSTER_WF_TABLE_MARK 0xdb
