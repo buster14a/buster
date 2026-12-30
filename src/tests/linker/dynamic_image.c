@@ -5,24 +5,14 @@
 // driver's): its headers, its sections by name, its .dynamic tags, its DT_NEEDED names, its version needs and its
 // relocations of a type. They were dynamic_test.c's, whose direct path's tests went with the direct path (#5001).
 
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
+#include <tests/linker/dynamic_image.h>
+#include <buster/base.h>
+#include <buster/string.h>
 #include <elf.h>
+#include <stdio.h>
+#include <string.h>
 
-typedef struct DynamicTestImage DynamicTestImage;
-struct DynamicTestImage
-{
-    String8 file;
-    const Elf64_Ehdr* header;
-    const Elf64_Phdr* program_headers;
-    const Elf64_Shdr* section_headers;
-    const char* names;
-    bool valid;
-};
-
-static DynamicTestImage dynamic_test_image_of(String8 file, uint16_t type)
+DynamicTestImage dynamic_test_image_of(String8 file, uint16_t type)
 {
     DynamicTestImage result = {
         .file = file,
@@ -43,13 +33,13 @@ static DynamicTestImage dynamic_test_image_of(String8 file, uint16_t type)
     return result;
 }
 
-static DynamicTestImage dynamic_test_image(String8 file)
+DynamicTestImage dynamic_test_image(String8 file)
 {
     return dynamic_test_image_of(file, ET_DYN);
 }
 
 // A section by name with its bytes in the file (NOBITS sections have none), or null.
-static const Elf64_Shdr* dynamic_test_section(const DynamicTestImage* image, const char* name)
+const Elf64_Shdr* dynamic_test_section(const DynamicTestImage* image, const char* name)
 {
     const Elf64_Shdr* result = 0;
     for (uint32_t i = 1; image->valid && i < image->header->e_shnum; i += 1)
@@ -61,12 +51,11 @@ static const Elf64_Shdr* dynamic_test_section(const DynamicTestImage* image, con
     return result;
 }
 
-static const uint8_t* dynamic_test_bytes(const DynamicTestImage* image, const Elf64_Shdr* section)
+const uint8_t* dynamic_test_bytes(const DynamicTestImage* image, const Elf64_Shdr* section)
 {
     return section != 0 ? (const uint8_t*)image->file.pointer + section->sh_offset : 0;
 }
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static const Elf64_Phdr* dynamic_test_segment(const DynamicTestImage* image, uint32_t type)
+const Elf64_Phdr* dynamic_test_segment(const DynamicTestImage* image, uint32_t type)
 {
     const Elf64_Phdr* result = 0;
     for (uint32_t i = 0; image->valid && i < image->header->e_phnum; i += 1)
@@ -75,9 +64,8 @@ static const Elf64_Phdr* dynamic_test_segment(const DynamicTestImage* image, uin
     }
     return result;
 }
-#endif
 // The value of a .dynamic tag, and whether it is there.
-static bool dynamic_test_tag(const DynamicTestImage* image, int64_t tag, uint64_t* value)
+bool dynamic_test_tag(const DynamicTestImage* image, int64_t tag, uint64_t* value)
 {
     const Elf64_Shdr* section = dynamic_test_section(image, ".dynamic");
     const Elf64_Dyn* entries = (const Elf64_Dyn*)dynamic_test_bytes(image, section);
@@ -90,9 +78,8 @@ static bool dynamic_test_tag(const DynamicTestImage* image, int64_t tag, uint64_
     }
     return found;
 }
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The names of .dynamic's DT_NEEDED entries, in order, up to `capacity` of them: how many there are.
-static uint32_t dynamic_test_needed(const DynamicTestImage* image, const char** names, uint32_t capacity)
+uint32_t dynamic_test_needed(const DynamicTestImage* image, const char** names, uint32_t capacity)
 {
     const Elf64_Shdr* section = dynamic_test_section(image, ".dynamic");
     const Elf64_Shdr* dynstr = dynamic_test_section(image, ".dynstr");
@@ -111,12 +98,10 @@ static uint32_t dynamic_test_needed(const DynamicTestImage* image, const char** 
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // .gnu.version_r as text, to compare two files': each entry's library and its needed versions' names, sorted (GNU ld
 // and lld order them differently), as "library:version,version;", into `text` of `capacity` bytes. False if it doesn't
 // fit or the section is malformed.
-static bool dynamic_test_version_needs(const DynamicTestImage* image, char* text, uint64_t capacity)
+bool dynamic_test_version_needs(const DynamicTestImage* image, char* text, uint64_t capacity)
 {
     const Elf64_Shdr* section = dynamic_test_section(image, ".gnu.version_r");
     const Elf64_Shdr* dynstr = dynamic_test_section(image, ".dynstr");
@@ -176,10 +161,8 @@ static bool dynamic_test_version_needs(const DynamicTestImage* image, char* text
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // How many of a file's .rela.dyn and .rela.plt relocations are of `type`.
-static uint64_t dynamic_test_count_relocations(const DynamicTestImage* image, uint32_t type)
+uint64_t dynamic_test_count_relocations(const DynamicTestImage* image, uint32_t type)
 {
     static const char* const sections[] = {
         ".rela.dyn",
@@ -198,4 +181,3 @@ static uint64_t dynamic_test_count_relocations(const DynamicTestImage* image, ui
     }
     return result;
 }
-#endif

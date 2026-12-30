@@ -6,6 +6,22 @@
 // bracket, and the symbols' order by address is the one written down here. With --cross-check lld links the same lines
 // and must give the same orders. Include after tests/linker/driver.c, whose helpers it uses.
 
+#include <tests/linker/place.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/driver_symbols.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
 // The program: functions and data in sections of their own, most of which no code refers to. _start exits with 42 if
 // the labels bracket what the script put between them.
 static const char foreign_place_test_text[] =
@@ -186,7 +202,7 @@ static void foreign_place_test_files(const char* directory, Arena* arena, Foreig
 #define BUSTER_FOREIGN_PLACE_TEST_FUNCTIONS "place_begin hot_a hot_b _start first second third"
 #define BUSTER_FOREIGN_PLACE_TEST_DATA "data_one data_two placed_data big placed_bss"
 
-static bool foreign_place_test(const char* directory, Arena* arena, bool cross_check)
+bool foreign_place_test(const char* directory, Arena* arena, bool cross_check)
 {
     const uint64_t saved = arena->length;
     ForeignTestTally tally = { .check = "foreign placements" };

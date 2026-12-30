@@ -24,23 +24,24 @@
 // .text, before or after .data and after .bss, of `label = .;`, `. += NUMBER;` and input descriptions without a SORT,
 // an ALIGN(NUMBER), and ASSERTs that compare numbers and SIZEOFs of the inserted sections. Anything else is refused by
 // name. linker/driver.c includes this file.
-#pragma once
 
-// What an option asks to be placed: the INSERT scripts, in the order given, and the ordering file's names.
-#define BUSTER_FOREIGN_PLACE_SCRIPTS 8
-
-typedef struct ForeignPlaceRequest ForeignPlaceRequest;
-struct ForeignPlaceRequest
-{
-    const LinkerScript* scripts[BUSTER_FOREIGN_PLACE_SCRIPTS];
-    const char* paths[BUSTER_FOREIGN_PLACE_SCRIPTS];
-    uint32_t script_count;
-    // --symbol-ordering-file's names, in its order, and whether to warn of one the link can't order.
-    String8* order;
-    uint32_t order_count;
-    bool ordered;
-    bool quiet_order;
-};
+#include <buster/linker/place.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/script.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+#include <x86intrin.h>
 
 static bool foreign_place_is_label(const LinkerScriptContent* content)
 {
@@ -118,7 +119,7 @@ static bool foreign_place_operand_valid(const LinkerScript* script, const Linker
 }
 
 // Whether every item of an INSERT script is a form foreign_place takes; the first that isn't is reported.
-static bool foreign_place_script_valid(const LinkerScript* script, const char* path)
+bool foreign_place_script_valid(const LinkerScript* script, const char* path)
 {
     bool result = true;
     for (uint32_t i = 0; result && i < script->item_count; i += 1)
@@ -185,7 +186,7 @@ static bool foreign_place_script_valid(const LinkerScript* script, const char* p
 }
 
 // Whether an INSERT script keeps a section from --gc-sections (KEEP), which this link's roots don't read.
-static bool foreign_place_keeps(const LinkerScript* script)
+bool foreign_place_keeps(const LinkerScript* script)
 {
     bool result = false;
     for (uint32_t i = 0; i < script->item_count; i += 1)
@@ -846,7 +847,7 @@ static void foreign_place_check(ForeignPlacing* place)
 // Fills `placement`, which borrows `arena`'s columns, for `converted`'s atoms, to which it adds the scripts' gaps. False,
 // with the reason on standard error, for a section that can't go where a script puts it, a failed ASSERT and memory.
 // Out of line, or its 20 KB are in the middle of foreign_driver_link, where few links run them.
-static __attribute__((noinline)) bool foreign_place(const ForeignPlaceRequest* request, const Foreign* foreign, ForeignLink* converted, Arena* arena, ExecutablePlacement* placement)
+__attribute__((noinline)) bool foreign_place(const ForeignPlaceRequest* request, const Foreign* foreign, ForeignLink* converted, Arena* arena, ExecutablePlacement* placement)
 {
     Scratch scratch = scratch_begin(arena);
     ForeignPlacing place = {

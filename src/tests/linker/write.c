@@ -1,105 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// The direct path's executable tests, for the test-executable command:
-//
-//   build/compiler test-executable [--seed N] [--functions N] [--directory PATH] [--keep]
-//
-// main.c includes this file after linker/write.c and calls run_executable_tests for the command. Executables are
-// written into a directory of their own under --directory (TMPDIR, or /tmp, by default), which the tests remove unless
-// --keep says to leave it and the executed fixtures there. The checks, in this order:
-//   - Programs: link_program_generate with the sets of options test-link uses (link_test_program_options), and one of
-//     50,000 workers in 38 chunks, several for each of 8 lanes to write. Each is written by executable_write with
-//     groups of 1, 2, 3 and 8 lanes (lane_run), each time from zeroed fields over the last file scribbled over
-//     (executable_test_reset), so that every write has all of it to do: the files must be byte-identical, and run, each
-//     must exit with status 0 having written LinkProgram.output; must write the same file with 1
-//     and 8 lanes. A copy with one fixup 8 bytes off must write something else. The sets that call libc, step 5's, must
-//     fail with an import named, without creating the output.
-//   - Fields: in each program's file, every fixup's field against a scalar reference of its kind's arithmetic
-//     (executable_test_expected), from the atoms' addresses and the symbols' definitions, with the TLS segment and the
-//     linker's sections read back from the file's headers; the GOT, a slot for each GOT kind's target, numbered from 1
-//     in symbol order and holding its value; and the headers themselves: the segments in lld's order, 4 KB-congruent,
-//     with one mapping base and zero-filled file gaps; and .eh_frame_hdr read back as an unwinder reads it against the
-//     test's own walk of .eh_frame (executable_test_unwind), which test-dynamic shares.
-//   - Chunks: every chunk boundary of every program, and of programs built to put 4-byte fields (a call's rel32) and
-//     8-byte fields (an ABS64 at an odd offset) across each place around a nominal boundary
-//     (executable_test_straddle): no boundary splits a field, the lanes write the same file (each from zeroed fields
-//     over a scribbled file, as above) and the program runs.
-//   - Files: in place (a smaller program after a larger one, then a file whose mode was changed), created, and written
-//     beside the output and renamed over it when a process runs it, when it has another link, when it is a symbolic
-//     link, when it is someone else's (as root), past a file a killed link left, and with a name of NAME_MAX bytes;
-//     written in order into a FIFO, opened once for writing (inotify counts the closes after writing), for a reader
-//     that opens it and one that holds the read end of a FIFO that may be written but not read; a directory and a path
-//     under a regular file refused; a link that fails before opening the output leaves it alone, one whose fixup
-//     doesn't fit removes it, one that fails beside it leaves it and nothing beside it, and one into a FIFO leaves the
-//     FIFO.
-//   - Limits: a weak thread-local symbol defined nowhere, TLS blocks and atoms past 2 GB, refusals reported alike with
-//     every lane count (among them the first of two symbols defined nowhere in different lanes' ranges), and a lane
-//     short of scratch memory at every amount from none up (executable_test_limits).
-//   - Build IDs: the lanes' (the files are identical), another program's, and the tree's root recomputed from the file.
-//   - Unwind tables: the scanner against its twin and what the test knows of .eh_frame atoms built here, the sort
-//     against a stable sort, and links whose tables must come out sorted, or are refused (see "Unwind tables").
-//   - Blocks: random links for the vector passes over blocks of 16 atoms and symbols, from the seed and from seed 116,
-//     written by every lane count into the same file, which runs and whose table and GOT slots hold what each symbol
-//     means; atom tables of two to eight atoms; symbols past 2 GiB in a block with others; an absolute symbol's
-//     bounds; the first of a block's symbols without a reference, refused; a shared library's absolute definition
-//     and a defined __tls_get_addr, each as any other symbol; a thread-local reference to one of the linker's names;
-//     and the linker's names, each found among them and none near one (executable_test_blocks).
-//   - The patch kernel: the fast path against the checked one (executable_test_kernel).
-// The exit status is 1 if the arguments are invalid or a check fails.
-//
-// Layout, in this order: the tally, running and reading files, writing with lanes, the fields and headers, the unwind
-// tables read back, the build IDs, the programs, hand-made links, the chunks, the files, the limits, the unwind tables,
-// the blocks, the patch kernel, and run_executable_tests.
-
+#include <tests/linker/write.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/link_x86.h>
+#include <buster/linker/link_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <tests/linker/link.h>
+#include <tests/linker/link_order.h>
+#include <tests/linker/link_program.h>
+#include <tests/linker/write_symbols.h>
 #include <tests/paths.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <limits.h>
+#include <dirent.h>
 #include <elf.h>
-
-// OS-dependent includes
 #include <errno.h>
 #include <fcntl.h>
-#include <signal.h>
-#include <unistd.h>
-#include <dirent.h>
+#include <limits.h>
 #include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 #include <sys/sendfile.h>
-#endif
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/types.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
 
 #define BUSTER_EXECUTABLE_TEST_REPORTED 3
 #define BUSTER_EXECUTABLE_TEST_RUN_SECONDS 20
-#define BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES 256
+
 #define BUSTER_EXECUTABLE_TEST_DEFAULT_FUNCTIONS 2000
-#define BUSTER_EXECUTABLE_TEST_PATH_BYTES 512
-#define BUSTER_EXECUTABLE_TEST_MAX_BOUNDARIES 4096
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+
 // Workers enough for 38 chunks, several for each of 8 lanes.
 #define BUSTER_EXECUTABLE_TEST_MANY_CHUNKS_FUNCTIONS 50000
-#endif
-static const uint32_t executable_test_lane_counts[] = { 1, 2, 3, 8 };
+const uint32_t executable_test_lane_counts[] = { 1, 2, 3, 8 };
 
-typedef struct ExecutableTestTally ExecutableTestTally;
-struct ExecutableTestTally
-{
-    const char* check;
-    uint64_t checked;
-    uint64_t failures;
-};
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static void executable_test_expect(ExecutableTestTally* tally, bool condition, const char* what, uint64_t index)
+void executable_test_expect(ExecutableTestTally* tally, bool condition, const char* what, uint64_t index)
 {
     tally->checked += 1;
     if (!condition)
@@ -111,15 +60,11 @@ static void executable_test_expect(ExecutableTestTally* tally, bool condition, c
         tally->failures += 1;
     }
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static bool executable_test_report(const ExecutableTestTally* tally)
+bool executable_test_report(const ExecutableTestTally* tally)
 {
     printf("%s: %llu checks, %llu failed\n", tally->check, (unsigned long long)tally->checked, (unsigned long long)tally->failures);
     return tally->failures == 0;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // splitmix64.
 static uint64_t executable_test_random(uint64_t* state)
 {
@@ -129,19 +74,7 @@ static uint64_t executable_test_random(uint64_t* state)
     x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
     return x ^ (x >> 31);
 }
-#endif
-// ---------------------------------------------------------------------------------------------------------------------
-// Running and reading files
 
-// The test directory, and paths in it.
-typedef struct ExecutableTestDirectory ExecutableTestDirectory;
-struct ExecutableTestDirectory
-{
-    uint64_t id_order;
-    char path[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
-    bool keep;
-};
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static String8 executable_test_path(const ExecutableTestDirectory* directory, const char* name, char* buffer)
 {
     const int length = snprintf(buffer, BUSTER_EXECUTABLE_TEST_PATH_BYTES, "%s/%s", directory->path, name);
@@ -151,12 +84,10 @@ static String8 executable_test_path(const ExecutableTestDirectory* directory, co
     };
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable `arguments` name first with them (a null-terminated list), in `environment`: what it writes to
 // standard output, and how it ended. What it writes past BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES is read and dropped, so
 // that it ends as it would have, not by SIGPIPE.
-static bool executable_test_run_arguments(char** arguments, char** environment, uint8_t* output, uint64_t* output_length, int* status)
+bool executable_test_run_arguments(char** arguments, char** environment, uint8_t* output, uint64_t* output_length, int* status)
 {
     int ends[2];
     bool result = pipe(ends) == 0;
@@ -191,8 +122,6 @@ static bool executable_test_run_arguments(char** arguments, char** environment, 
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable at `path` without arguments, in `environment`: what it writes to standard output, and how it
 // ended.
 static bool executable_test_run_with(const char* path, char** environment, uint8_t* output, uint64_t* output_length, int* status)
@@ -200,8 +129,6 @@ static bool executable_test_run_with(const char* path, char** environment, uint8
     char* arguments[] = { (char*)path, 0 };
     return executable_test_run_arguments(arguments, environment, output, output_length, status);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Runs the executable at `path` without arguments, in an environment of its own: what it writes to standard output, and
 // how it ended.
 static bool executable_test_run(const char* path, uint8_t* output, uint64_t* output_length, int* status)
@@ -209,10 +136,8 @@ static bool executable_test_run(const char* path, uint8_t* output, uint64_t* out
     char* environment[] = { "BUSTER=1", 0 };
     return executable_test_run_with(path, environment, output, output_length, status);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether the executable at `path` exits with status 0 having written exactly `expected`.
-static bool executable_test_runs(const char* path, const uint8_t* expected, uint64_t expected_length)
+bool executable_test_runs(const char* path, const uint8_t* expected, uint64_t expected_length)
 {
     uint8_t output[BUSTER_EXECUTABLE_TEST_OUTPUT_BYTES];
     uint64_t length = 0;
@@ -220,11 +145,9 @@ static bool executable_test_runs(const char* path, const uint8_t* expected, uint
     const bool ran = executable_test_run(path, output, &length, &status);
     return ran && WIFEXITED(status) && WEXITSTATUS(status) == 0 && length == expected_length && memcmp(output, expected, length) == 0;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // With --keep, run a private copy. The working output can then be overwritten or removed without changing the image
 // that a profiler reads by pathname. Use a different inode because some writer tests require a singly linked output.
-static const char* executable_test_fixture_path(const ExecutableTestDirectory* directory, const char* path, char* copy)
+const char* executable_test_fixture_path(const ExecutableTestDirectory* directory, const char* path, char* copy)
 {
     const char* result = path;
     if (directory->keep)
@@ -268,16 +191,14 @@ static const char* executable_test_fixture_path(const ExecutableTestDirectory* d
     return result;
 }
 
-static bool executable_test_runs_fixture(const ExecutableTestDirectory* directory, const char* path, const uint8_t* expected, uint64_t expected_length)
+bool executable_test_runs_fixture(const ExecutableTestDirectory* directory, const char* path, const uint8_t* expected, uint64_t expected_length)
 {
     char copy[BUSTER_EXECUTABLE_TEST_PATH_BYTES];
     const char* image = executable_test_fixture_path(directory, path, copy);
     return image != 0 && executable_test_runs(image, expected, expected_length);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The file at `path`, read whole into `arena`: its bytes, or a null pointer.
-static String8 executable_test_read(Arena* arena, const char* path)
+String8 executable_test_read(Arena* arena, const char* path)
 {
     String8 result = { 0 };
     const int file = open(path, O_RDONLY | O_CLOEXEC);
@@ -304,24 +225,8 @@ static String8 executable_test_read(Arena* arena, const char* path)
     }
     return result;
 }
-#endif
-// ---------------------------------------------------------------------------------------------------------------------
-// Writing with lanes
 
-typedef struct ExecutableTestWrite ExecutableTestWrite;
-struct ExecutableTestWrite
-{
-    Link* link;
-    ExecutableOptions options;
-    ExecutableResult result;
-    // With `starve`, lane `starved_lane` leaves executable_write only `room` bytes of its scratch arena.
-    bool starve;
-    uint32_t starved_lane;
-    uint64_t room;
-    bool succeeded;
-};
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static void executable_test_lane_main(void* argument)
+void executable_test_lane_main(void* argument)
 {
     ExecutableTestWrite* write = argument;
     Scratch scratch = scratch_begin(0);
@@ -345,8 +250,6 @@ static void executable_test_lane_main(void* argument)
         write->succeeded = succeeded;
     }
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Writes the link to `path` with a group of `lanes` lanes, lane `starved_lane` having only `room` bytes of scratch
 // memory: whether executable_write succeeded, and its result.
 static bool executable_test_write_starved(Link* link, SymbolId entry, String8 path, uint32_t lanes, uint32_t starved_lane, uint64_t room, ExecutableResult* result)
@@ -366,10 +269,8 @@ static bool executable_test_write_starved(Link* link, SymbolId entry, String8 pa
     *result = write.result;
     return ran && write.succeeded;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Writes the link to `path` with a group of `lanes` lanes: whether executable_write succeeded, and its result.
-static bool executable_test_write(Link* link, SymbolId entry, String8 path, uint32_t lanes, ExecutableResult* result, uint64_t* boundaries, uint64_t boundary_capacity)
+bool executable_test_write(Link* link, SymbolId entry, String8 path, uint32_t lanes, ExecutableResult* result, uint64_t* boundaries, uint64_t boundary_capacity)
 {
     ExecutableTestWrite write = {
         .link = link,
@@ -385,8 +286,6 @@ static bool executable_test_write(Link* link, SymbolId entry, String8 path, uint
     *result = write.result;
     return ran && write.succeeded;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Writes the link to `path` with a group of `lanes` lanes, each chunk staged in a lane's buffer (ExecutableOptions.stage):
 // whether executable_write succeeded, and its result.
 static bool executable_test_write_staged(Link* link, SymbolId entry, String8 path, uint32_t lanes, ExecutableResult* result)
@@ -404,12 +303,10 @@ static bool executable_test_write_staged(Link* link, SymbolId entry, String8 pat
     *result = write.result;
     return ran && write.succeeded;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Undoes what a write left, so that the next write has all of it to do again: every fixup's field in the atoms' bytes
 // back to zeros, as the generator leaves them, and the output, if it exists, overwritten with 0x5a over its whole
 // length, so that a write in place over it must write every byte. Returns whether the output could be overwritten.
-static bool executable_test_reset(Link* link, const char* path)
+bool executable_test_reset(Link* link, const char* path)
 {
     for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
     {
@@ -437,13 +334,11 @@ static bool executable_test_reset(Link* link, const char* path)
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The atoms' bytes as the link's maker left them, all in one copy on `arena`, or null if it has no room. A write
 // patches them in place, and its relaxations rewrite instructions (a TLS access's sequence, a load's or a call's
 // through the GOT), which a TLS access's next write would no longer find, and which an object written from the link
 // must not have: executable_test_restore puts them back.
-static uint8_t* executable_test_save(const Link* link, Arena* arena)
+uint8_t* executable_test_save(const Link* link, Arena* arena)
 {
     uint64_t total = 0;
     for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
@@ -463,9 +358,7 @@ static uint8_t* executable_test_save(const Link* link, Arena* arena)
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static void executable_test_restore(Link* link, const uint8_t* saved)
+void executable_test_restore(Link* link, const uint8_t* saved)
 {
     uint64_t at = 0;
     for (AtomId atom = 1; atom < link->atoms.count; atom += 1)
@@ -478,7 +371,6 @@ static void executable_test_restore(Link* link, const uint8_t* saved)
         at += size;
     }
 }
-#endif
 static const char* const executable_test_error_names[] = {
     [EXECUTABLE_ERROR_NONE] = "none",
     [EXECUTABLE_ERROR_MEMORY] = "memory",
@@ -492,31 +384,14 @@ static const char* const executable_test_error_names[] = {
     [EXECUTABLE_ERROR_UNWIND] = "unwind",
 };
 _Static_assert(BUSTER_ARRAY_LENGTH(executable_test_error_names) == EXECUTABLE_ERROR_UNWIND + 1, "every error has a name");
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static void executable_test_print_failure(const char* what, const ExecutableResult* result)
+void executable_test_print_failure(const char* what, const ExecutableResult* result)
 {
     printf("  %s: %s error, atom %u, symbol %u, fixup %u, %s: %s\n", what, executable_test_error_names[result->error], result->atom, result->symbol, result->fixup,
            result->call != 0 ? result->call : "-", result->system_error != 0 ? strerror(result->system_error) : "-");
 }
-#endif
-// ---------------------------------------------------------------------------------------------------------------------
-// Fields and headers
-//
-// What the file says about its own layout, read back from its headers: the program headers' segments and the section
-// headers' sections, by name.
 
-typedef struct ExecutableTestImage ExecutableTestImage;
-struct ExecutableTestImage
-{
-    const Elf64_Ehdr* header;
-    const Elf64_Phdr* program_headers;
-    const Elf64_Shdr* section_headers;
-    const char* names;
-    bool valid;
-};
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The file read as an executable of ELF type `type` (ET_EXEC, or ET_DYN for a PIE): valid if its headers are within it.
-static ExecutableTestImage executable_test_image_of(String8 file, uint16_t type)
+ExecutableTestImage executable_test_image_of(String8 file, uint16_t type)
 {
     ExecutableTestImage result = { 0 };
     const Elf64_Ehdr* header = (const Elf64_Ehdr*)file.pointer;
@@ -534,16 +409,12 @@ static ExecutableTestImage executable_test_image_of(String8 file, uint16_t type)
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static ExecutableTestImage executable_test_image(String8 file)
+ExecutableTestImage executable_test_image(String8 file)
 {
     return executable_test_image_of(file, ET_EXEC);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // A section by name, or null.
-static const Elf64_Shdr* executable_test_section(const ExecutableTestImage* image, const char* name)
+const Elf64_Shdr* executable_test_section(const ExecutableTestImage* image, const char* name)
 {
     const Elf64_Shdr* result = 0;
     for (uint32_t i = 1; image->valid && i < image->header->e_shnum; i += 1)
@@ -552,10 +423,8 @@ static const Elf64_Shdr* executable_test_section(const ExecutableTestImage* imag
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // A program header by type, or null.
-static const Elf64_Phdr* executable_test_segment(const ExecutableTestImage* image, uint32_t type)
+const Elf64_Phdr* executable_test_segment(const ExecutableTestImage* image, uint32_t type)
 {
     const Elf64_Phdr* result = 0;
     for (uint32_t i = 0; image->valid && i < image->header->e_phnum; i += 1)
@@ -564,7 +433,6 @@ static const Elf64_Phdr* executable_test_segment(const ExecutableTestImage* imag
     }
     return result;
 }
-#endif
 // What fills an executable's GOT, ours or another linker's, read from its sections: its slots, .got's entries and the
 // entries of .got.plt that IRELATIVE relocations fill (lld's IFUNCs' slots: its header and its PLT's slots aren't the
 // GOT's), and of .got's entries, those that relocations fill, RELATIVE ones (.rela.dyn's and .relr.dyn's), IRELATIVE
@@ -580,7 +448,6 @@ struct ExecutableTestGot
     uint64_t plain;
     bool valid;
 };
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The file offset of an address, from the PT_LOAD that has it in its file bytes: UINT64_MAX if none does.
 static uint64_t executable_test_file_offset(const ExecutableTestImage* image, uint64_t address)
 {
@@ -595,8 +462,6 @@ static uint64_t executable_test_file_offset(const ExecutableTestImage* image, ui
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Native LOADs share one mapping base, even without intermediate segments. Gaps between their file bytes are zero, but
 // for int3 after the code's segment.
 static bool executable_test_load_gaps(String8 file, uint64_t base)
@@ -624,8 +489,6 @@ static bool executable_test_load_gaps(String8 file, uint64_t base)
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The headers: PT_PHDR first and loaded; PT_LOADs in lld's order (R, RX, RW, RW), their offsets nonoverlapping and
 // 4 KB-congruent with their addresses, each from a page after the last's end; PT_TLS within the RELRO segment;
 // PT_GNU_RELRO the RELRO segment to its page's end; PT_GNU_STACK not executable; and the build ID's note.
@@ -687,8 +550,6 @@ typedef enum ExecutableTestField
     // executable_test_fields checks that its start and end are the same instead.
     EXECUTABLE_TEST_FIELD_UNKNOWN,
 } ExecutableTestField;
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // A symbol's value as the program sees it, from its atom's address and the file's headers: its address, or a TLS
 // symbol's offset from the thread pointer (in the TLS segment, less align_up(p_memsz + f, p_align) - f, f being
 // p_vaddr modulo p_align, as glibc places the block and GNU ld and lld compute TPOFF), or 0 for a weak symbol defined
@@ -725,8 +586,6 @@ static bool executable_test_symbol_value(const Link* link, const ExecutableTestI
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether a symbol's value is an address in the image, by the test's own rule: one defined in an atom that isn't
 // thread-local, or one of the linker's names. A thread-local symbol's offset, an absolute symbol's value, an import and
 // a weak symbol defined nowhere (0) aren't.
@@ -735,15 +594,11 @@ static bool executable_test_in_image(const Link* link, SymbolId symbol)
     const AtomId atom = link->symbols.atom[symbol];
     return (atom != 0 && !link_class_is_tls(link->atoms.class[atom])) || link->symbols.source[symbol] == BUSTER_LINK_SOURCE_LINKER;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether a symbol is an IFUNC with a resolver, the code at it.
 static bool executable_test_is_ifunc(const Link* link, SymbolId symbol)
 {
     return link->symbols.atom[symbol] != 0 && (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_TYPE) == BUSTER_LINK_SYMBOL_IFUNC;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether a fixup reaches its target directly, as GNU ld and lld relax it in an executable of any kind, by the test's
 // own rule: a CALL_GOT or LOAD_GOT with the addend -4 to a symbol of the image's (executable_test_in_image) that isn't
 // an IFUNC.
@@ -758,8 +613,6 @@ static bool executable_test_far_possible(const Link* link)
     }
     return total > BUSTER_EXECUTABLE_MAX_ADDRESS - BUSTER_EXECUTABLE_BASE - BUSTER_EXECUTABLE_FAR_SLACK;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static bool executable_test_relaxes(const Link* link, FixupId fixup)
 {
     const uint8_t kind = link->fixups.kind[fixup] & BUSTER_LINK_FIXUP_KIND;
@@ -769,8 +622,6 @@ static bool executable_test_relaxes(const Link* link, FixupId fixup)
     const bool far = atom != 0 && link->atoms.address[atom] + link->symbols.value[target] > (uint64_t)INT32_MAX;
     return loads && link_fixup_addend(link, fixup) == -4 && !far && executable_test_in_image(link, target) && !executable_test_is_ifunc(link, target);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The 6 bytes that a relaxed load or call (executable_test_relaxes), fixup `fixup` of `holder`, leaves from 2 bytes
 // before its field, for its target at address `symbol` and its field at `place`: for a mov, lea's 8d and its ModRM;
 // for a call, addr32 call's 67 e8; for a jmp, e9 and its rel32 a byte earlier, measured from its end, and a nop; and the
@@ -795,8 +646,6 @@ static bool executable_test_relaxed(const Link* link, AtomId holder, FixupId fix
     expected[5] = jump ? 0x90 : expected[5];
     return offset >= 2 && distance == field && (load ? opcode == 0x8b || opcode == 0x8d : jump || call);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether a load or call through the GOT that doesn't relax keeps its instruction in `bytes`, its field at `offset`: a
 // CALL_GOT its call or jmp [rip + slot] (ff 15 or ff 25), a LOAD_GOT its mov (8b). Every other kind keeps its own.
 static bool executable_test_unrelaxed(uint8_t kind, const uint8_t* bytes, uint64_t offset)
@@ -805,8 +654,6 @@ static bool executable_test_unrelaxed(uint8_t kind, const uint8_t* bytes, uint64
     const bool load = kind == BUSTER_LINK_FIXUP_LOAD_GOT;
     return (!call && !load) || (offset >= 2 && (call ? bytes[offset - 2] == 0xff && (bytes[offset - 1] == 0x15 || bytes[offset - 1] == 0x25) : bytes[offset - 2] == 0x8b));
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The value a fixup's field must hold, from the reference arithmetic of its kind (link_test_load's), with its target's
 // value from executable_test_symbol_value. `holder` is the atom whose fixup it is, and width gets the field's width. A
 // value that can't fit is a failure: a generated program never has one.
@@ -976,23 +823,7 @@ static uint64_t executable_test_fields(ExecutableTestTally* tally, const Link* l
     }
     return relaxed_count;
 }
-#endif
-// ---------------------------------------------------------------------------------------------------------------------
-// Unwind tables, read back
-//
-// A file's .eh_frame_hdr read as an unwinder reads it, against the test's own walk of .eh_frame (executable_test_unwind),
-// which test-dynamic's checks of its PIEs share.
 
-// An FDE that the test's walk of .eh_frame finds: its address, and the initial location and range that its pc_begin and
-// pc_range give.
-typedef struct ExecutableTestFde ExecutableTestFde;
-struct ExecutableTestFde
-{
-    uint64_t address;
-    int64_t initial;
-    uint64_t range;
-};
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Reads the LEB128 at *at, before `end`, past it, as unsigned. False if it runs past `end`.
 static bool executable_test_leb128(const uint8_t* bytes, uint64_t end, uint64_t* at, uint64_t* value)
 {
@@ -1009,8 +840,6 @@ static bool executable_test_leb128(const uint8_t* bytes, uint64_t end, uint64_t*
     *value = result;
     return !more;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The FDE pointers' encoding of the CIE at `cie` among .eh_frame's `size` bytes, from its augmentation's 'R', or 0xff
 // if it isn't a CIE the test reads: version 1 or 3, and an augmentation of 'z' then 'R', 'P', 'L' and 'S'.
 static uint8_t executable_test_cie_encoding(const uint8_t* bytes, uint64_t size, uint64_t cie)
@@ -1080,13 +909,11 @@ static uint8_t executable_test_cie_encoding(const uint8_t* bytes, uint64_t size,
     }
     return valid && at <= data_end ? result : 0xff;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Walks .eh_frame's records, `size` bytes at `address`, one after another: each FDE into `fdes` (room for `capacity`),
 // which must point back to a CIE met before it with pc-relative sdata4 pointers. A zero length is a terminator, which
 // must be the last record, as it is where an unwinder that walks the records stops. Returns how many FDEs, or
 // UINT64_MAX if a record isn't one the test reads.
-static uint64_t executable_test_walk_frames(const uint8_t* bytes, uint64_t size, uint64_t address, uint64_t* cies, ExecutableTestFde* fdes, uint64_t capacity)
+uint64_t executable_test_walk_frames(const uint8_t* bytes, uint64_t size, uint64_t address, uint64_t* cies, ExecutableTestFde* fdes, uint64_t capacity)
 {
     uint64_t cie_count = 0;
     uint64_t count = 0;
@@ -1144,11 +971,9 @@ static uint64_t executable_test_walk_frames(const uint8_t* bytes, uint64_t size,
     }
     return valid ? count : UINT64_MAX;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The table's entry for `pc`, as libgcc's unwinder looks it up: a binary search for the last initial location at or
 // before it. Returns its index, or UINT64_MAX if every one is after it.
-static uint64_t executable_test_lookup(const uint8_t* table, uint64_t count, uint64_t header, int64_t pc)
+uint64_t executable_test_lookup(const uint8_t* table, uint64_t count, uint64_t header, int64_t pc)
 {
     uint64_t low = 0;
     uint64_t high = count;
@@ -1163,10 +988,8 @@ static uint64_t executable_test_lookup(const uint8_t* table, uint64_t count, uin
     }
     return low == 0 ? UINT64_MAX : low - 1;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The walked FDE at `address`, by a binary search of `fdes` (in address order), or UINT64_MAX.
-static uint64_t executable_test_fde_at(const ExecutableTestFde* fdes, uint64_t count, uint64_t address)
+uint64_t executable_test_fde_at(const ExecutableTestFde* fdes, uint64_t count, uint64_t address)
 {
     uint64_t low = 0;
     uint64_t high = count;
@@ -1178,8 +1001,6 @@ static uint64_t executable_test_fde_at(const ExecutableTestFde* fdes, uint64_t c
     }
     return low < count && fdes[low].address == address ? low : UINT64_MAX;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The first rule that `file`'s unwind tables break, or 0 if they keep them all. The file is an executable of `link`
 // whose image starts at `base` (BUSTER_EXECUTABLE_BASE, or 0 for a PIE); the program's own atoms are its units' below
 // `units`; `result` is its write's, or null.
@@ -1194,7 +1015,7 @@ static uint64_t executable_test_fde_at(const ExecutableTestFde* fdes, uint64_t c
 //     range is the size of the function that the atom starts with (not its section's symbol, which an imported object's
 //     atom starts with too).
 //   - The result's count, and whether the initial locations go up in .eh_frame's order, as fdes_in_order says.
-static const char* executable_test_unwind(const Link* link, String8 file, uint64_t base, uint32_t units, const ExecutableResult* result)
+const char* executable_test_unwind(const Link* link, String8 file, uint64_t base, uint32_t units, const ExecutableResult* result)
 {
     const Elf64_Ehdr* elf = (const Elf64_Ehdr*)file.pointer;
     bool valid = file.length >= sizeof(Elf64_Ehdr) && elf->e_shoff + (uint64_t)elf->e_shnum * sizeof(Elf64_Shdr) <= file.length &&
@@ -1371,12 +1192,10 @@ static const char* executable_test_unwind(const Link* link, String8 file, uint64
     scratch_end(scratch);
     return failed;
 }
-#endif
 // ---------------------------------------------------------------------------------------------------------------------
 // Build IDs
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Whether the file's build ID is the hash of its chunks' hashes, each chunk hashed with the note's hash zeroed.
-static bool executable_test_build_id(Arena* arena, String8 file, const uint64_t* boundaries, uint64_t chunks)
+bool executable_test_build_id(Arena* arena, String8 file, const uint64_t* boundaries, uint64_t chunks)
 {
     const ExecutableTestImage image = executable_test_image(file);
     const Elf64_Shdr* note = executable_test_section(&image, ".note.gnu.build-id");
@@ -1404,8 +1223,6 @@ static bool executable_test_build_id(Arena* arena, String8 file, const uint64_t*
     }
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The chunk hash of every length from 0 to BUSTER_EXECUTABLE_TEST_HASH_LENGTHS bytes, cut into pieces at random places,
 // against the same bytes whole; and runs of zeros of every length up to a page, whose hashes must all differ from the
 // next length's.
@@ -1666,16 +1483,7 @@ static bool executable_test_programs(const ExecutableTestDirectory* directory, u
 // wait for a signal, or fail.
 
 #define BUSTER_EXECUTABLE_TEST_MAX_CODE 16
-#endif
-typedef struct ExecutableTestLink ExecutableTestLink;
-struct ExecutableTestLink
-{
-    Link link;
-    Arena tables;
-    Arena names;
-    Arena bytes;
-};
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
+
 static bool executable_test_link_begin_with(ExecutableTestLink* test, uint64_t bytes, LinkCapacity capacity)
 {
     test->tables = arena_reserve(link_capacity_bytes(capacity));
@@ -1683,9 +1491,7 @@ static bool executable_test_link_begin_with(ExecutableTestLink* test, uint64_t b
     test->bytes = arena_reserve(bytes);
     return link_initialize(&test->link, &test->tables, &test->names, capacity) && test->names.base != 0 && test->bytes.base != 0;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static bool executable_test_link_begin(ExecutableTestLink* test, uint64_t bytes)
+bool executable_test_link_begin(ExecutableTestLink* test, uint64_t bytes)
 {
     const LinkCapacity capacity = {
         .names = 16,
@@ -1696,16 +1502,12 @@ static bool executable_test_link_begin(ExecutableTestLink* test, uint64_t bytes)
     };
     return executable_test_link_begin_with(test, bytes, capacity);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-static void executable_test_link_end(ExecutableTestLink* test)
+void executable_test_link_end(ExecutableTestLink* test)
 {
     arena_release(&test->tables);
     arena_release(&test->names);
     arena_release(&test->bytes);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // A symbol of the program named `name`, to be defined later.
 static SymbolId executable_test_symbol(Link* link, const char* name, uint8_t flags)
 {
@@ -2082,15 +1884,11 @@ static bool executable_test_failing(ExecutableTestLink* test, SymbolId* start, u
     result = result && table != 0 && link_add_fixup(link, table, 0, kind, *start, addend) != 0;
     return result && link_check(link) == LINK_ERROR_NONE;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static bool executable_test_same_file(Arena* arena, const char* path, String8 bytes)
 {
     const String8 file = executable_test_read(arena, path);
     return file.pointer != 0 && bytes.pointer != 0 && file.length == bytes.length && memcmp(file.pointer, bytes.pointer, bytes.length) == 0;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Waits up to 5 s until this child runs the file. Opening the file for writing to probe ETXTBSY can itself make the
 // child's execve fail with ETXTBSY. Observe its executable's inode instead, without taking a writable descriptor.
 static bool executable_test_running(const char* path, pid_t child)
@@ -2132,7 +1930,7 @@ static bool executable_test_leftover(const char* directory, const char* prefix)
 // from before, once a writer has written or closed the FIFO (a read with no writer ends at once), or if `input` is -1,
 // from the FIFO at `fifo`, which it opens after the copy, so that it reads as soon as a writer opens the FIFO. Returns
 // its id, or -1.
-static pid_t executable_test_read_fifo(const char* fifo, int input, const char* copy)
+pid_t executable_test_read_fifo(const char* fifo, int input, const char* copy)
 {
     fflush(stdout);
     const pid_t child = fork();
@@ -2158,7 +1956,7 @@ static pid_t executable_test_read_fifo(const char* fifo, int input, const char* 
 }
 
 // Whether the process `child` exited with status 0.
-static bool executable_test_succeeded(pid_t child)
+bool executable_test_succeeded(pid_t child)
 {
     int status = -1;
     return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
@@ -5442,12 +5240,6 @@ static bool executable_test_kernel(uint64_t seed)
     return executable_test_report(&tally);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The command
-
-#include <tests/linker/write_symbols.c>
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 static bool executable_test_parse_u64(const char* text, uint64_t* value)
 {
     char* end = 0;
@@ -5456,8 +5248,6 @@ static bool executable_test_parse_u64(const char* text, uint64_t* value)
     *value = result ? parsed : *value;
     return result;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // #5843: slots (ExecutableOptions.slot_sizes) in a link-order link, whose atoms are all in runs, and in one that isn't,
 // where only `mytab`'s are: every atom gets its slot, the unnamed ones of a class lie a slot and an alignment gap apart
 // in link order, and what the capture says each may fill in place overlaps no other atom and stays in its section. The
@@ -5588,8 +5378,6 @@ static bool executable_test_section_span(const Link* link, String8 section, uint
     }
     return *start != UINT64_MAX;
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Checks that every SHF_ALLOC section header is disjoint and in ascending address (and file-offset) order before all
 // non-alloc sections, that SHF_TLS sections are disjoint inside PT_TLS, and that every SHF_INFO_LINK SHT_RELA section
 // targets a real section with sorted offsets in bounds and valid symtab indices.
@@ -5669,7 +5457,7 @@ static bool executable_test_alloc_sections_ordered(const ExecutableTestImage* im
 }
 
 // Finds `name` in `.symtab` or `.dynsym` of `image` and stores it in `*out`.
-static bool executable_test_find_sym(const ExecutableTestImage* image, String8 file, const char* table_name, const char* name, Elf64_Sym* out)
+bool executable_test_find_sym(const ExecutableTestImage* image, String8 file, const char* table_name, const char* name, Elf64_Sym* out)
 {
     bool found = false;
     const Elf64_Shdr* table = executable_test_section(image, table_name);
@@ -5817,8 +5605,6 @@ static bool executable_test_bound_sections(const ExecutableTestDirectory* direct
     executable_test_link_end(&test);
     return executable_test_report(&tally);
 }
-#endif
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // #6760: __start_/__stop_ sets in read-only, writable (.data and .bss), RELRO, code, and TLS classes across static,
 // PIE, shared, and --emit-relocs (both alongside plain class sections and with empty parents), across 1/2/3/8 lanes:
 // allocated section headers must stay disjoint and address-ordered, RELRO named sets must remain inside PT_GNU_RELRO,
@@ -6354,7 +6140,7 @@ static bool executable_test_benchmark_ramp(void)
     return executable_test_report(&tally);
 }
 
-static int run_executable_tests(int argc, char** argv)
+int run_executable_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
     uint64_t id_order = 153;
@@ -6447,4 +6233,3 @@ static int run_executable_tests(int argc, char** argv)
     }
     return result;
 }
-#endif

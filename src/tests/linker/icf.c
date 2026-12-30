@@ -4,6 +4,26 @@
 // Included by tests/linker/resolve.c. Exercise the collective directly (the driver caps lanes at the CPU count),
 // then check the ELF output, report and exit status through the driver.
 
+#include <tests/linker/icf.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/gc.h>
+#include <buster/linker/icf.h>
+#include <buster/linker/icf_internal.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 static void foreign_icf_test_rings(ForeignTestTally* tally, Arena* arena)
 {
     // Three 23-node rings. Only the last byte of the last node of the third ring differs. Each pair
@@ -178,7 +198,7 @@ static void foreign_icf_test_exports(ForeignTestTally* tally, const char* direct
     }
 }
 
-static bool foreign_icf_test(const char* directory, Arena* arena, bool cross_check)
+bool foreign_icf_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = { .check = "foreign identical code folding" };
     const uint64_t mark = arena->length;
