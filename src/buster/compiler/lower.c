@@ -33407,7 +33407,7 @@ static uint32_t wf_lower_global_decl_slow_ex(WfEngine* eng, uint32_t p, uint32_t
         }
         if (BUSTER_UNLIKELY(unsized_init && !is_static))
         {
-            wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+            wf_note_counted_cold(eng, cur_name);
         }
         if (BUSTER_UNLIKELY(unsized_init && !unsized_str && !unsized_brace && !wf_type_array_is_counted(eng, declared)))
         {
@@ -33891,7 +33891,7 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                 wf_set_ident_sym_idx(eng, name_id, sym_idx);
                 if (arr_n == 0u && sbind != STB_LOCAL)
                 {
-                    wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                    wf_note_counted_cold(eng, name_id);
                 }
                 wf_set_bind(eng, name_id, wf_bind_sym(WF_SYM_GLOBAL_BSS, aty));
                 wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
@@ -34100,7 +34100,7 @@ static uint32_t wf_lower_global_decl(WfEngine* eng, uint32_t p, uint32_t count, 
                     wf_set_ident_sym_idx(eng, name_id, sym_idx);
                     if (arr_n == 0u && sbind != STB_LOCAL)
                     {
-                        wf_note_ident_link(eng, name_id, BUSTER_WF_LINK_LOG_COUNTED);
+                        wf_note_counted_cold(eng, name_id);
                     }
                     wf_note_const_object(eng, sym_idx, wf_type_make(aty, wf_ident_code(eng, name_id)));
                     if (p < count && kinds[p] == WF_TOK_SEMI)
@@ -34965,6 +34965,7 @@ static bool wf_defer_static_inline_store_cold(
                     .pack = body_pack,
                     .tags_known = eng->tags_known != 0u ? eng->tags_known : wf_tags_known(eng), // of a queued function, those of its place
                     .protos_known = wf_protos_known(eng),
+                    .places_known = wf_places_known(eng),
                     .ov_limit = wf_ov_capture_limit(eng),
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
@@ -35237,6 +35238,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .pack = body_pack,
                         .tags_known = wf_tags_known(eng),
                         .protos_known = wf_protos_known(eng),
+                        .places_known = wf_places_known(eng),
                         .ov_limit = wf_ov_capture_limit(eng),
                     };
                     eng->inl_names[di] = name_id;
@@ -35596,7 +35598,7 @@ static bool wf_stream_init_start_obj_cold(WfEngine* eng, uint32_t p, uint32_t co
             const bool is_static = (si->decl_flags & 1u) != 0u;
             if (unsized_brace && !is_static)
             {
-                wf_note_ident_link(eng, cur_name, BUSTER_WF_LINK_LOG_COUNTED);
+                wf_note_counted_cold(eng, cur_name);
             }
             si->state = WF_STREAM_INIT;
             si->unsized_brace = unsized_brace;
@@ -37016,6 +37018,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
             const WfFnJob job = qfn[i];
             eng->tags_known = job.tags_known; // a function that is held back here keeps it, too
             eng->protos_known = job.protos_known;
+            eng->places_known = job.places_known;
             if (BUSTER_UNLIKELY(lazy))
             {
                 eng->decl_keep_fn = false;
@@ -37043,6 +37046,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         }
         eng->tags_known = 0u;
         eng->protos_known = 0u;
+        eng->places_known = 0u;
         wf_perf_pop(eng, prev_stg);
         eng->decl_is_weak = saved_weak;
         eng->diag_decl_extension = saved_decl_ext;
@@ -39042,6 +39046,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .keep = eng->decl_keep_fn,
                             .tags_known = wf_tags_known(eng),
                             .protos_known = wf_protos_known(eng),
+                            .places_known = wf_places_known(eng),
                             .is_extension = eng->diag_decl_extension,
                             .kr_promoted_mask = kr_promoted_mask,
                         };
@@ -39308,6 +39313,7 @@ static void wf_emit_one_deferred_inline_cold(
     eng->late_clock = di + 1u;
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
+    eng->places_known = d->places_known;
     if (BUSTER_UNLIKELY(names_pos != NULL))
     {
         wf_names_move_cold(eng, names_pos, di + 1u);
@@ -40106,6 +40112,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         eng->late_clock = 0u;
         eng->tags_known = 0u;
         eng->protos_known = 0u;
+        eng->places_known = 0u;
     }
 }
 

@@ -461,10 +461,91 @@ static void wf_keep_old_style_cold(WfEngine* eng, uint32_t id, const uint32_t* t
     }
 }
 
+// The number of the place that the file's definition of the name id has (wf_note_place_cold), or 0. Each place is indexed once, by the first question
+// behind it, so that a unit's questions take the time of its places and one step each.
+BUSTER_WF_PRESERVE_COLD
+static uint32_t wf_place_of_cold(WfEngine* eng, uint32_t id)
+{
+    uint32_t number = 0u;
+    if (eng->place_count <= BUSTER_WF_FEW_PLACES)
+    {
+        const __mmask16 in = (__mmask16)_bzhi_u32(0xffffu, eng->place_count);
+        const uint32_t hit = _mm512_mask_cmpeq_epi32_mask(in, _mm512_loadu_si512((const void*)eng->few_places), _mm512_set1_epi32((int)id));
+        number = hit != 0u ? _tzcnt_u32(hit) + 1u : 0u;
+    }
+    else if (eng->places != NULL)
+    {
+        WfPlaces* const places = eng->places;
+        for (uint32_t i = eng->places_indexed; i < eng->place_count; i += 1u)
+        {
+            uint32_t* const first = &places->number_of[places->ids[i]];
+            *first = *first != 0u ? *first : i + 1u;
+        }
+        eng->places_indexed = eng->place_count;
+        number = places->number_of[id];
+    }
+    return number;
+}
+
+// Notes where the definition of the name id stands that is being read. Bodies that are read late compare it with their own place (wf_note_linked_cold).
+// A name comes here at most twice, as a function and as an array, of which one is refused.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_place_cold(WfEngine* eng, uint32_t id)
+{
+    const uint32_t count = eng->place_count;
+    if (count == BUSTER_WF_FEW_PLACES && eng->places == NULL)
+    {
+        void* const m = mmap(NULL, sizeof(WfPlaces), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        eng->places = m != MAP_FAILED ? (WfPlaces*)m : NULL;
+    }
+    if (count < BUSTER_WF_FEW_PLACES)
+    {
+        eng->few_places[count] = id;
+        eng->place_count = count + 1u;
+    }
+    else if (eng->places == NULL || count == BUSTER_WF_MAX_IDENTS)
+    {
+        wf_fail_cold(eng, "out of memory for the places of definitions");
+    }
+    else
+    {
+        if (count == BUSTER_WF_FEW_PLACES)
+        {
+            memcpy(eng->places->ids, eng->few_places, sizeof(eng->few_places));
+        }
+        eng->places->ids[count] = id;
+        eng->place_count = count + 1u;
+    }
+}
+
+// Forgets the places, for a new unit.
+BUSTER_WF_PRESERVE_COLD
+static void wf_forget_places_cold(WfEngine* eng)
+{
+    for (uint32_t i = 0u; i < eng->places_indexed; i += 1u)
+    {
+        eng->places->number_of[eng->places->ids[i]] = 0u;
+    }
+    eng->places_indexed = 0u;
+    eng->place_count = 0u;
+}
+
+// The array id with external linkage gets its size from its initializer. Its place counts only if a body waits.
+BUSTER_WF_PRESERVE_COLD
+static void wf_note_counted_cold(WfEngine* eng, uint32_t id)
+{
+    wf_note_ident_link(eng, id, BUSTER_WF_LINK_LOG_COUNTED);
+    if ((eng->qfn_count | eng->inl_def_count) != 0u)
+    {
+        wf_note_place_cold(eng, id);
+    }
+}
+
 // The function id, which nothing has declared before, was defined with an empty list. If that is `()`, the binding says so.
 BUSTER_WF_PRESERVE_COLD
 static void wf_keep_no_params_cold(WfEngine* eng, uint32_t id)
 {
+    wf_note_place_cold(eng, id);
     const WfBind b = eng->binds[id];
     if (wf_bind_fn_call_sig(b) == BUSTER_WF_FUNC_OPEN_SIG)
     {
@@ -1829,8 +1910,7 @@ static bool wf_proto_is_later(const WfEngine* eng, uint32_t id)
 }
 
 // Whether two types of the array id differ in its size alone, which only its initializer gives in the file: `extern int x[4];` in a block in front
-// of `int x[] = { 1, 2, 3 };`. clang and gcc compare the block's declaration with `int x[]` there. C17 leaves the difference undefined
-// (6.2.7p2). A function that is read late can't tell on which side of the initializer it stands, so none is refused.
+// of `int x[] = { 1, 2, 3 };`. clang and gcc compare the block's declaration with `int x[]` there. C17 leaves the difference undefined (6.2.7p2).
 BUSTER_WF_PRESERVE_COLD
 static bool wf_only_count_differs_cold(WfEngine* eng, uint32_t id, WfType a, WfType b)
 {
@@ -1839,9 +1919,10 @@ static bool wf_only_count_differs_cold(WfEngine* eng, uint32_t id, WfType a, WfT
 }
 
 // What is wrong if a and b are two declarations of the name in a->id, an object or a function, or NULL: every one with linkage means the
-// same thing, with a compatible type (C17 6.2.2p2, 6.2.7p2, 6.7.1p3). a's type becomes the composite one (C17 6.2.7p3).
+// same thing, with a compatible type (C17 6.2.2p2, 6.2.7p2, 6.7.1p3). a's type becomes the composite one (C17 6.2.7p3). COUNTS says that the
+// size counts, too, which only an initializer behind one of them gives the array (wf_only_count_differs_cold).
 BUSTER_WF_PRESERVE_COLD
-static const char* wf_join_linked_cold(WfEngine* eng, WfLinkedName* a, WfBind b, WfTypeCode code)
+static const char* wf_join_linked_cold(WfEngine* eng, WfLinkedName* a, WfBind b, WfTypeCode code, bool counts)
 {
     const char* why = NULL;
     const uint32_t kind_a = wf_bind_sym_kind(a->bind);
@@ -1862,7 +1943,7 @@ static const char* wf_join_linked_cold(WfEngine* eng, WfLinkedName* a, WfBind b,
     }
     else if (!one && !wf_type_compatible(eng, ta, tb))
     {
-        why = wf_only_count_differs_cold(eng, a->id, ta, tb) ? NULL : BUSTER_WF_AGAIN_TYPE;
+        why = !counts && wf_only_count_differs_cold(eng, a->id, ta, tb) ? NULL : BUSTER_WF_AGAIN_TYPE;
     }
     else if (function)
     {
@@ -2044,11 +2125,23 @@ static void wf_note_linked_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeC
     // gcc takes any such function, and clang one of the same type.
     const bool apart = linked && is_static && wf_bind_sym_kind(file) == WF_SYM_FUNC && wf_file_is_hidden_cold(eng, id, u);
     const uint16_t flags = (uint16_t)((is_static ? 0u : BUSTER_WF_LINKED_EXTERNAL) | (is_open ? BUSTER_WF_LINKED_OPEN : 0u) | (apart ? 0u : BUSTER_WF_LINKED_FILES));
+    // A body that is read late sees a definition behind it already, but knows its own place.
+    const bool is_early = linked && eng->places_known != 0u && eng->places_known <= wf_place_of_cold(eng, id);
+    const WfType declared = wf_type_make(wf_val_type(file), file_code);
+    const bool has_no_size = linked && wf_type_is_array(declared) && !wf_type_array_is_counted(eng, declared); // `extern int x[];`
+    bool in_front = !linked || is_early || has_no_size;
+    if (in_front && wf_bind_sym_kind(bind) == WF_SYM_FUNC)
+    {
+        // In front of `int f() { ... }`, as the file's first declaration, a prototype can't have parameters (C17 6.7.6.3p15).
+        WfFnParams params;
+        wf_fn_params_of_bind_cold(eng, bind, &params);
+        in_front = !is_open && params.count != 0u;
+    }
     const char* why = NULL;
     if (linked && !apart)
     {
         WfLinkedName joined = { .id = id, .code = code, .bind = bind };
-        why = wf_join_linked_cold(eng, &joined, file, file_code);
+        why = wf_join_linked_cold(eng, &joined, file, file_code, !is_early);
     }
     const uint32_t count = eng->linked_count;
     WfLinkedName* const row = wf_linked_row_cold(eng, id, bind, code);
@@ -2067,8 +2160,20 @@ static void wf_note_linked_cold(WfEngine* eng, uint32_t id, WfBind bind, WfTypeC
             };
             eng->linked_changes += 1u;
         }
-        const char* const other = wf_join_linked_cold(eng, row, bind, code);
-        row->flags |= flags;
+        // The blocks in front of the initializer that gives an array its size have to agree with each other, and those behind it with the file alone.
+        const bool is_counted = (wf_ident_link(eng, id) & BUSTER_WF_LINK_LOG_COUNTED) != 0u;
+        const bool was_front = (row->flags & BUSTER_WF_LINKED_FRONT) != 0u;
+        const char* other = NULL;
+        if (is_counted && in_front && !was_front)
+        {
+            row->bind = bind;
+            row->code = code;
+        }
+        else if (!is_counted || in_front)
+        {
+            other = wf_join_linked_cold(eng, row, bind, code, true);
+        }
+        row->flags |= flags | (in_front ? BUSTER_WF_LINKED_FRONT : 0u);
         why = why != NULL ? why : other;
     }
     if (why != NULL)
@@ -2112,11 +2217,12 @@ static void wf_check_linked_cold(WfEngine* eng)
             {
                 wf_materialize_fn_proto_cold(eng, id);
             }
-            const char* const why = wf_join_linked_cold(eng, at, eng->binds[id], wf_ident_code(eng, id));
+            const char* const why = wf_join_linked_cold(eng, at, eng->binds[id], wf_ident_code(eng, id), false);
             const bool is_empty = (at->flags & (BUSTER_WF_LINKED_EMPTY | BUSTER_WF_LINKED_OPEN)) == BUSTER_WF_LINKED_EMPTY && !wf_some_fn_is_unread_cold(eng, id);
-            if (why != NULL || is_empty || (is_static && (at->flags & BUSTER_WF_LINKED_EXTERNAL) != 0u))
+            const bool in_front = wf_bind_sym_kind(at->bind) == WF_SYM_FUNC && (at->flags & BUSTER_WF_LINKED_FRONT) != 0u && wf_place_of_cold(eng, id) != 0u;
+            if (why != NULL || is_empty || in_front || (is_static && (at->flags & BUSTER_WF_LINKED_EXTERNAL) != 0u))
             {
-                wf_refuse_again_cold(eng, id, why != NULL ? why : (is_empty ? BUSTER_WF_AGAIN_TYPE : BUSTER_WF_AGAIN_STATIC));
+                wf_refuse_again_cold(eng, id, why != NULL ? why : (is_empty || in_front ? BUSTER_WF_AGAIN_TYPE : BUSTER_WF_AGAIN_STATIC));
             }
         }
     }
@@ -2157,7 +2263,7 @@ static void wf_declare_block_fn_cold(WfEngine* eng, uint32_t id, WfBind own, WfT
         wf_note_linked_cold(eng, id, own, code);
     }
     WfLinkedName both = { .id = id, .code = wf_ident_code(eng, id), .bind = eng->binds[id] };
-    if (visible && wf_join_linked_cold(eng, &both, own, code) == NULL)
+    if (visible && wf_join_linked_cold(eng, &both, own, code, true) == NULL)
     {
         const uint64_t linkage = eng->binds[id] & BUSTER_WF_FUNC_LINKAGE_MASK;
         wf_declare_local(eng, id, both.bind | linkage, both.code, at);
