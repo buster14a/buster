@@ -64,6 +64,8 @@ static const char* b1_refuse_name(uint8_t r)
     return r < WF_B1_REFUSE_COUNT ? names[r] : "unknown";
 }
 
+static uint8_t b1_level = WF_OPT_O1;
+
 // The target (-march=), by the names that the IR's text form has too: the driver's own option isn't read here.
 static uint8_t b1_arch = WF_OPT_ARCH_X86_64;
 
@@ -72,7 +74,7 @@ static WfOptCfg b1_default_opt_cfg(void)
     WfOptCfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.opt_active = true;
-    cfg.opt_level = WF_OPT_O1;
+    cfg.opt_level = b1_level;
     cfg.arch = b1_arch;
     cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
     cfg.capture_only = true;
@@ -831,9 +833,194 @@ static bool b1_remainder_one(const WfOptModule* mod)
     return ok;
 }
 
+// Chained constant offsets in C fold into a single constant PTRADD in B1 (#6958).
+static bool b1_chained_addr_and_rot2(const WfOptModule* mod)
+{
+    static const struct
+    {
+        const char* name;
+        uint64_t want_disp;
+    } checks[] = {
+        { "member", 280u },
+        { "sum", 280u },
+        { "nested", 288u },
+        { "global_read", 280u },
+        { "add_member", 280u },
+    };
+    bool ok = true;
+    for (uint32_t c = 0u; c < sizeof(checks) / sizeof(checks[0]) && ok; c += 1u)
+    {
+        uint32_t fi = 0u;
+        if (!b1_find_func_by_name(mod, checks[c].name, &fi))
+        {
+            fprintf(stderr, "FAIL [op_families/chained_addr_and_rot2]: missing %s\n", checks[c].name);
+            ok = false;
+        }
+        else
+        {
+            const WfOptFunc* const fn = &mod->funcs[fi];
+            uint32_t ptradds = 0u;
+            bool saw_disp = false;
+            for (uint32_t i = 0u; i < fn->inst_count; i += 1u)
+            {
+                const WfOptInst* const in = &fn->insts[i];
+                if (in->op == WF_IR_OP_PTRADD)
+                {
+                    ptradds += 1u;
+                    if (in->op1 < fn->inst_count && fn->insts[in->op1].op == WF_IR_OP_ICONST &&
+                        fn->aux[in->op1].imm_u64 == checks[c].want_disp)
+                    {
+                        saw_disp = true;
+                    }
+                }
+            }
+            if (ptradds != 1u || !saw_disp)
+            {
+                fprintf(stderr,
+                        "FAIL [op_families/chained_addr_and_rot2]: %s had %u ptradds (saw disp %llu = %u)\n",
+                        checks[c].name, ptradds, (unsigned long long)checks[c].want_disp, (unsigned)saw_disp);
+                ok = false;
+            }
+        }
+    }
+    return ok;
+}
+
+// A structure with more members than eng->members has places to start with. 4,096 of them have a designator, the first half in order and the rest
+// backwards (#6592). The others are 0.
+#define BUSTER_B1_RECORD_FIELDS 40000u
+#define BUSTER_B1_RECORD_NAMED 4096u
+#define BUSTER_B1_RECORD_STEP 9u
+static const char* b1_record_source(void)
+{
+    static char text[1u << 20];
+    const size_t cap = sizeof(text);
+    size_t n = (size_t)snprintf(text, cap, "struct R {\n");
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_FIELDS && n < cap; i += 1u)
+    {
+        n += (size_t)snprintf(text + n, cap - n, "int f%u;\n", i);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "};\nint main(void)\n{\n    struct R r = {\n") : 0u;
+    for (uint32_t i = 0u; i < BUSTER_B1_RECORD_NAMED && n < cap; i += 1u)
+    {
+        const uint32_t half = BUSTER_B1_RECORD_NAMED / 2u;
+        const uint32_t named = i < half ? i : BUSTER_B1_RECORD_NAMED + half - 1u - i;
+        n += (size_t)snprintf(text + n, cap - n, ".f%u = %u,\n", named * BUSTER_B1_RECORD_STEP, named * 3u + 1u);
+    }
+    n += n < cap ? (size_t)snprintf(text + n, cap - n, "    };\n    for (int i = 0; i < %u; ++i)\n    {\n        int a;\n"
+                                                      "        __builtin_memcpy(&a, (char*)&r + i * 4, sizeof a);\n"
+                                                      "        if (a != (i %% %u == 0 && i < %u ? i / %u * 3 + 1 : 0)) return 1;\n    }\n    return sizeof r != %u;\n}\n",
+                                BUSTER_B1_RECORD_FIELDS, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_NAMED * BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_STEP, BUSTER_B1_RECORD_FIELDS * 4u)
+                 : 0u;
+    return n < cap ? text : "";
+}
+
 static bool b1_run_op_families(bool dump_ir)
 {
     static const B1OpFamCase cases[] = {
+        {
+            // #6958. Chained constant member/element offsets fold in B1 (respecting variable rebinds across and
+            // within blocks), and repeated loads in C rotation idioms preserve exact evaluation and barrier rules.
+            "chained_addr_and_rot2",
+            "struct S { unsigned t1, t2, W[64], A[8]; };\n"
+            "struct N { unsigned pad[2]; struct S s; };\n"
+            "struct S g;\n"
+            "__attribute__((noinline)) unsigned member(struct S *s) { return s->A[4]; }\n"
+            "__attribute__((noinline)) unsigned sum(struct S *s) { return *(s->A + 4); }\n"
+            "__attribute__((noinline)) unsigned nested(struct N *n) { return n->s.A[4]; }\n"
+            "__attribute__((noinline)) unsigned global_read(void) { return g.A[4]; }\n"
+            "__attribute__((noinline)) void add_member(struct S *s, unsigned v) { s->A[4] += v; }\n"
+            "__attribute__((noinline)) void init_s(struct S *s, unsigned seed)\n"
+            "{\n"
+            "    s->t1 = seed + 1u;\n"
+            "    s->t2 = seed + 2u;\n"
+            "    for (unsigned i = 0u; i < 64u; i += 1u) { s->W[i] = seed * 33u + i * 17u + 3u; }\n"
+            "    for (unsigned i = 0u; i < 8u; i += 1u) { s->A[i] = seed * 100u + i * 13u + 7u; }\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned local_read(unsigned seed)\n"
+            "{\n"
+            "    struct S l;\n"
+            "    init_s(&l, seed);\n"
+            "    return l.A[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned cancel_off(struct S *s)\n"
+            "{\n"
+            "    unsigned *p = s->A + 4;\n"
+            "    return p[-4] + ((s->A + 4) - 4)[0];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_same_bb(struct S *s, struct S *other)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    s = other;\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rebind_xbb(struct S *s, struct S *other, int c)\n"
+            "{\n"
+            "    unsigned *p = s->A;\n"
+            "    if (c) { s = other; }\n"
+            "    return s->t1 + p[4];\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_mem(struct S *s)\n"
+            "{\n"
+            "    return (s->A[4] >> 6) | (s->A[4] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_idx(struct S *s, int i)\n"
+            "{\n"
+            "    return (s->W[(i - 15) & 15] >> 7) | (s->W[(i - 15) & 15] << 25);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned short rot2_u16(unsigned short *p)\n"
+            "{\n"
+            "    return (unsigned short)((p[2] << 5) | (p[2] >> 11));\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_vol(volatile unsigned *p)\n"
+            "{\n"
+            "    return (p[0] >> 6) | (p[0] << 26);\n"
+            "}\n"
+            "__attribute__((noinline)) unsigned rot2_store_mid(unsigned *a, unsigned y)\n"
+            "{\n"
+            "    unsigned hi = a[4] >> 6;\n"
+            "    a[4] = y;\n"
+            "    return hi | (a[4] << 26);\n"
+            "}\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct N n;\n"
+            "    struct S b;\n"
+            "    init_s(&n.s, 10u);\n"
+            "    init_s(&b, 20u);\n"
+            "    init_s(&g, 30u);\n"
+            "    unsigned want_a = 10u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_g = 30u * 100u + 4u * 13u + 7u;\n"
+            "    unsigned want_l = 40u * 100u + 4u * 13u + 7u;\n"
+            "    int failed = 0;\n"
+            "    failed |= (member(&n.s) != want_a) << 0;\n"
+            "    failed |= (sum(&n.s) != want_a) << 1;\n"
+            "    failed |= (nested(&n) != want_a) << 2;\n"
+            "    failed |= (global_read() != want_g) << 3;\n"
+            "    failed |= (local_read(40u) != want_l) << 4;\n"
+            "    failed |= (cancel_off(&n.s) != 2u * (10u * 100u + 7u)) << 5;\n"
+            "    failed |= (rebind_same_bb(&n.s, &b) != 21u + want_a) << 6;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 1) != 21u + want_a) << 7;\n"
+            "    failed |= (rebind_xbb(&n.s, &b, 0) != 11u + want_a) << 8;\n"
+            "    add_member(&n.s, 0x12345600u);\n"
+            "    unsigned cur = want_a + 0x12345600u;\n"
+            "    failed |= (member(&n.s) != cur) << 9;\n"
+            "    failed |= (rot2_mem(&n.s) != ((cur >> 6) | (cur << 26))) << 10;\n"
+            "    unsigned wv = n.s.W[(19 - 15) & 15];\n"
+            "    failed |= (rot2_idx(&n.s, 19) != ((wv >> 7) | (wv << 25))) << 11;\n"
+            "    unsigned short sbuf[4] = { 1u, 2u, 0xA53Cu, 4u };\n"
+            "    unsigned short srot = (unsigned short)((0xA53Cu << 5) | (0xA53Cu >> 11));\n"
+            "    failed |= (rot2_u16(sbuf) != srot) << 12;\n"
+            "    volatile unsigned vx = 0xCAFEBABEu;\n"
+            "    failed |= (rot2_vol(&vx) != ((0xCAFEBABEu >> 6) | (0xCAFEBABEu << 26))) << 13;\n"
+            "    unsigned abuf[8] = { 0u, 0u, 0u, 0u, 0x80000041u, 0u, 0u, 0u };\n"
+            "    unsigned want_mid = (0x80000041u >> 6) | (0x00000015u << 26);\n"
+            "    failed |= (rot2_store_mid(abuf, 0x00000015u) != want_mid) << 14;\n"
+            "    return failed;\n"
+            "}\n",
+            0,
+            "",
+        },
         {
             // #5520. A remainder by one is 0 and its first operand still runs: b1_remainder_one looks for what is left. The low bytes
             // of 257 and 2^32 + 1 are one too.
@@ -1159,7 +1346,7 @@ static bool b1_run_op_families(bool dump_ir)
             "atomics_full",
             "#include <stdio.h>\n"
             "int main(void) {\n"
-            "    _Atomic int x = 10;\n"
+            "    int x = 10;\n"
             "    int a = __atomic_load_n(&x, __ATOMIC_ACQUIRE);\n"
             "    __atomic_store_n(&x, 20, __ATOMIC_RELEASE);\n"
             "    int b = __atomic_fetch_add(&x, 5, __ATOMIC_ACQ_REL);\n"
@@ -1813,6 +2000,159 @@ static bool b1_run_op_families(bool dump_ir)
             "751449 61443\n"
             "751449 81444\n",
         },
+        {
+            // A variable is known where it has a constant's value and nothing takes its address (#6123). -O0 answers 0, as clang's does.
+            "known_variables",
+            "int known(void) { int k = 4; long m = k * 2L; double d = 1.5; return __builtin_constant_p(k) + __builtin_constant_p((m)) * 2 + __builtin_constant_p(d) * 4; }\n"
+            "int unknown(int p) { int k = p, m = 4, a = 5; int* q = &a; if (p) m = 6; return __builtin_constant_p(p) + __builtin_constant_p(k) * 2 + __builtin_constant_p(m) * 4 + __builtin_constant_p(a) * 8 + *q; }\n"
+            "int main(int argc, char** argv) { return known() != 7 || unknown(argc) != 5; }\n",
+            0,
+            "",
+        },
+        {
+            // The list has no value for y, and its first value may store one: the zeros can't go. The interpreter knows a byte that nothing wrote.
+            "zeros_behind_stores",
+            "struct P { int x, y, z[2]; };\n"
+            "int pick(int c, int i) { struct P s = { ({ if (c) s.y = 1; 2; }), .z = { 3, 4 } }; return (s.x * 10 + s.y) * 10 + s.z[i]; }\n"
+            "int main(void) { return pick(0, 1) != 204; }\n",
+            0,
+            "",
+        },
+        {
+            "record_fields",
+            NULL, // b1_record_source
+            0,
+            "",
+        },
+        {
+            // The lexer packs 16 or more small numbers into one token where a round of it ends among them (#6593): here at 9, and the
+            // expression stops the run at 15, one short.
+            "before_packing",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24+k,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==24?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            // One place on, it packs exactly 16, with ordinary tokens on both sides.
+            "packed_boundary",
+            "unsigned pick(unsigned k) {unsigned char a[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25+k,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,};return sizeof(a)==41?a[k%41]:256;}\n"
+            "int main(void){for(unsigned j=0;j<41;j++)if(pick(j)!=j+(j==25?j:0))return 1;return 0;}\n",
+            0,
+            "",
+        },
+        {
+            "packed_fields",
+            "struct M { unsigned char a; unsigned short b; int c; double d; _Bool e; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct M m[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,200};\n"
+            "    if (sizeof m != 9 * sizeof *m) return 1;\n"
+            "    for (int i = 0; i < 8; ++i)\n"
+            "    {\n"
+            "        int j = i * 5;\n"
+            "        if (m[i].a != j || m[i].b != j+1 || m[i].c != j+2 || m[i].d != j+3 || m[i].e != 1) return 2;\n"
+            "    }\n"
+            "    return m[8].a != 200 || m[8].b || m[8].c || m[8].d || m[8].e;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            "packed_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Bytes v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,};\n"
+            "    for (int i = 0; i < 32; ++i)\n"
+            "        if (v[i] != i) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Runs that go over from a member into a vector and from there into the next member. The lexer's rounds begin anew behind a directive.
+            "packed_member_lanes",
+            "typedef unsigned char Bytes __attribute__((vector_size(32)));\n"
+            "struct S { int n; Bytes v; int m; };\n"
+            "#define COUNT 3\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct S s[COUNT] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102};\n"
+            "    for (int j = 0; j < 3; ++j)\n"
+            "    {\n"
+            "        for (int i = 0; i < 32; ++i)\n"
+            "            if (s[j].v[i] != j * 34 + i + 2) return 1;\n"
+            "        if (s[j].n != j * 34 + 1 || s[j].m != j * 34 + 34) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // More lanes than are values at once: a literal of this type is made in memory.
+            "packed_many_lanes",
+            "typedef unsigned short Many __attribute__((vector_size(512)));\n"
+            "int main(void)\n"
+            "{\n"
+            "    Many v = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119,120,121,122,123,124,125,126,127,128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,160,161,162,163,164,165,166,167,168,169,170,171,172,173,174,175,176,177,178,179,180,181,182,183,184,185,186,187,188,189,190,191,192,193,194,195,196,197,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,213,214,215,216,217,218,219,220,221,222,223,224,225,226,227,228,229,230,231,232,233,234,235,236,237,238,239,240,241,242,243,244,245,246,247,248,249,250,251,252,253,254,255};\n"
+            "    Many w = v + (Many){ v[7], 1 };\n"
+            "    for (int i = 0; i < 256; ++i)\n"
+            "        if (v[i] != i || w[i] != i + (i == 0 ? 7 : i == 1 ? 1 : 0)) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // A range of rows, and values that take back some of a run's.
+            "packed_rows",
+            "int main(int argc, char** argv)\n"
+            "{\n"
+            "    int t[4][40] = { [1 ... 2] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39}, [2][3] = argc + 700, 800, [3] = {50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89} };\n"
+            "    for (int i = 0; i < 40; ++i)\n"
+            "    {\n"
+            "        if (t[0][i] || t[1][i] != i || t[3][i] != i + 50) return 1;\n"
+            "        if (t[2][i] != (i == 3 ? argc + 700 : i == 4 ? 800 : i)) return 2;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // An array too large for one image of its constants.
+            "packed_large",
+            "int main(void)\n"
+            "{\n"
+            "    unsigned short t[40000] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59, [39990] = 0,1,2,3,4,5,6,7,8,9};\n"
+            "    for (int i = 0; i < 40000; ++i)\n"
+            "        if (t[i] != (i < 60 ? i : i >= 39990 ? i - 39990 : 0)) return 1;\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "",
+        },
+        {
+            // Bit-fields, volatile elements and long double, which are stored one by one.
+            "packed_kinds",
+            "struct B { unsigned a : 3, b : 9; signed char c; float f; };\n"
+            "int main(void)\n"
+            "{\n"
+            "    struct B t[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    volatile short v[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    long double x[] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117,118,119};\n"
+            "    for (int i = 0; i < 120; ++i)\n"
+            "        if (v[i] != i || x[i] != i) return 1;\n"
+            "    for (int i = 0; i < 30; ++i)\n"
+            "        if (t[i].a != (unsigned)(i * 4 & 7) || t[i].b != (unsigned)(i * 4 + 1) || t[i].c != i * 4 + 2 || t[i].f != i * 4 + 3) return 2;\n"
+            "    return sizeof t != 30 * sizeof *t;\n"
+            "}\n",
+            0,
+            "",
+        },
     };
 
     bool ok = true;
@@ -1836,7 +2176,7 @@ static bool b1_run_op_families(bool dump_ir)
             wf_opt_mod_reset(&mod);
             WfB1Stats st;
             memset(&st, 0, sizeof(st));
-            if (!b1_compile_and_build_mem(tc->name, tc->src, &mod, &ssa, &st))
+            if (!b1_compile_and_build_mem(tc->name, tc->src != NULL ? tc->src : b1_record_source(), &mod, &ssa, &st))
             {
                 fprintf(stderr, "FAIL [op_families/%s]: compile/build failed (%s)\n",
                         tc->name, b1_eng.fail_reason != NULL ? b1_eng.fail_reason : "err");
@@ -1852,6 +2192,24 @@ static bool b1_run_op_families(bool dump_ir)
                     ok = false;
                     continue;
                 }
+            }
+            // Nothing here asked for members before the list did, so the table is what found them, not a walk over all for each.
+            if (strcmp(tc->name, "record_fields") == 0 && ((b1_eng.structs[b1_eng.struct_count].overlap_flags & BUSTER_WF_STRUCT_MEMBERS_INDEXED) == 0u ||
+                                                           b1_eng.memb_used < BUSTER_B1_RECORD_FIELDS || BUSTER_B1_RECORD_FIELDS <= BUSTER_WF_MEMB_START_SETS * 4u))
+            {
+                fprintf(stderr, "FAIL [op_families/record_fields]: %u of the members are in the table\n", b1_eng.memb_used);
+                ok = false;
+                continue;
+            }
+            // The packed_ cases are only of use while the lexer packs them, and before_packing while it doesn't.
+            if ((strncmp(tc->name, "packed_", 7u) == 0 && b1_eng.raw_bytes_count == 0u) ||
+                (strcmp(tc->name, "packed_boundary") == 0 && b1_eng.raw_bytes[0].length != 16u) ||
+                (strcmp(tc->name, "before_packing") == 0 && b1_eng.raw_bytes_count != 0u))
+            {
+                fprintf(stderr, "FAIL [op_families/%s]: the lexer packs %u runs, and the first has %u values\n", tc->name, b1_eng.raw_bytes_count,
+                        b1_eng.raw_bytes[0].length);
+                ok = false;
+                continue;
             }
             if (dump_ir)
             {
@@ -1889,6 +2247,11 @@ static bool b1_run_op_families(bool dump_ir)
                 continue;
             }
             if (strcmp(tc->name, "remainder_one") == 0 && !b1_remainder_one(&mod))
+            {
+                ok = false;
+                continue;
+            }
+            if (strcmp(tc->name, "chained_addr_and_rot2") == 0 && !b1_chained_addr_and_rot2(&mod))
             {
                 ok = false;
                 continue;
@@ -2068,7 +2431,6 @@ static bool b1_run_refusals(void)
         "void k_vector_asm(V* v) { V x = *v; __asm__(\"\" : \"+x\"(x)); *v = x; }\n"
         "int k_vector(V* v, V32* w, int i) { V x = *v + i; x[i & 3] = 2; w[1] = w[0] / 3 < w[1]; return (x > *v)[1] + w[1][i]; }\n"
         "V k_vector_list(int i) { return (V){ i, 2, i } << i; }\n"
-        "V r_vector_designated(int i) { return (V){ i, [3] = 2 }; }\n"
         "V k_vector_builtin(V v) { return __builtin_shufflevector(v, v, 3, 2, 1, 0); }\n"
         "int r_builtin(double v) { return __builtin_signbit(v); }\n"
         "int r_register(int v) { register int x __asm__(\"r12\") = v; return x; }\n"
@@ -2083,7 +2445,11 @@ static bool b1_run_refusals(void)
         "int r_vla_computed(int n) { static void *t[] = { &&x }; int a[n]; a[0] = 0; goto *t[a[0]]; x: return a[0]; }\n"
         "int r_vla_inner(int n) { int a[2][n]; a[0][0] = n; return a[0][0]; }\n"
         "int r_vla_extents(int n) { int a[n][n]; a[0][n - 1] = n; return a[0][n - 1]; }\n"
-        "int r_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2]; }\n"
+        "int k_vla_rows(int n) { int a[n][3]; a[1][2] = n; return a[1][2] + (int)sizeof a[0]; }\n"
+        "int k_vla_effect(int *k, int n) { int a[(*k)++ + n][3], b = *k; a[1][2] = n; return a[1][2] + b; }\n"
+        "int k_vla_parentheses(int n) { int (a)[n], (*(p))[3] = 0; a[1] = n; return a[1] + (p != 0); }\n"
+        "int r_twice(int x) { extern int again(void *) __attribute__((returns_twice)); return again(&x) ? x : 1; }\n"
+        "int k_seldom(int x) { extern int seldom(int) __attribute__((cold, noinline)); return x ? seldom(x) : 1; }\n"
         "int r_vla_block(int n) { int s = 0; for (int i = 0; i < n; i++) { int a[n]; a[0] = i; s += a[0]; } return s; }\n"
         "int r_vla_goto(int n) { int i = 0; again:; int a[n]; a[0] = i; if (i++ < n) goto again; return a[0]; }\n"
         "void *r_vla_address(int n) { int a[n]; a[0] = 1; return &a; }\n"
@@ -2103,11 +2469,11 @@ static bool b1_run_refusals(void)
     static const char* const refused[] = { "r_atomic_mul", "r_atomic_shift", "r_atomic_double", "r_mode",       "r_cleanup",
                                            "r_atomic_bool_add", "r_atomic_bool_and", "r_atomic_bool_decrement",
                                            "r_auto_type",  "r_asm",          "r_register",   "r_vla_inner",
-                                           "r_vla_extents", "r_vla_rows", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
-                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_vector_designated", "r_builtin",
+                                           "r_vla_extents", "r_twice", "r_vla_block", "r_vla_goto", "r_vla_computed", "r_vla_clause", "r_vla_do", "r_vla_while", "r_vla_else", "r_vla_address", "r_vla_typeof", "r_vla_parameter", "r_vla_entry",
+                                           "r_vla_sizeof", "r_vla_pointer",  "r_quad_and",   "r_quad_pass", "r_builtin",
                                            "r_union_cast", "r_null_by_builtin" };
     static const char* const built[] = { "k_near",      "k_straddles", "k_straddling_store", "k_atomic", "k_atomic_bool", "k_attribute", "k_aligned", "k_alignas",
-                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_vla", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
+                                         "k_aligned_typedef", "k_empty_asm", "k_builtin", "k_seldom", "k_vla", "k_vla_rows", "k_vla_effect", "k_vla_parentheses", "k_vla_goto", "k_vla_block", "k_proto", "k_proto_later", "k_vector", "k_vector_list", "k_vector_asm", "k_vector_builtin", "k_struct_cast", "k_null_by_builtin" };
     const uint32_t refused_count = (uint32_t)(sizeof(refused) / sizeof(refused[0]));
     const uint32_t built_count = (uint32_t)(sizeof(built) / sizeof(built[0]));
     bool ok = true;
@@ -2169,11 +2535,31 @@ static const char b1_qualifier_objects[] =
     "struct C { volatile struct M s; struct M* p; volatile struct M* q; int* volatile r; };\n"
     "struct O { struct M in; struct { _Atomic int n; }; _Atomic double d; };\n"
     "struct P { int m; int a[3]; };\n"
+    "struct M2 { int b[2][3]; struct P s[2]; };\n"
     "const void* twice[] = { &(struct T { int w; volatile int v; }){ 1, 2 }, 0 };\n"
     "struct R { int p; volatile int a; struct { int q; volatile int u; }; struct { int i; volatile int j; } in; union { int x; volatile short y; }; };\n"
     "extern struct R r;\n"
     "typedef volatile int VI;\n"
     "typedef int AR[4];\n"
+    "typedef int AR2[2][4];\n"
+    "typedef int A64 __attribute__((aligned(64)));\n"
+    "typedef struct { int x; } __attribute__((aligned(64))) A64S;\n"
+    "#define WF_F8(p) int p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7;\n"
+    "#define WF_F32(p) WF_F8(p##a) WF_F8(p##b) WF_F8(p##c) WF_F8(p##d)\n"
+    "struct WideVol { WF_F32(w0) WF_F32(w1) WF_F32(w2) WF_F32(w3) volatile int tail; };\n"
+    "struct WidePlain { WF_F32(p0) WF_F32(p1) WF_F32(p2) WF_F32(p3) int tail; };\n"
+    "struct Deep0 { volatile int v; };\n"
+    "struct Deep1 { struct Deep0 d; };\n"
+    "struct Deep2 { struct Deep1 d; };\n"
+    "struct Deep3 { struct Deep2 d; };\n"
+    "struct Deep4 { struct Deep3 d; };\n"
+    "struct Deep5 { struct Deep4 d; };\n"
+    "struct Deep6 { struct Deep5 d; };\n"
+    "struct Deep7 { struct Deep6 d; };\n"
+    "struct Deep8 { struct Deep7 d; };\n"
+    "struct Plain0 { int x; };\n"
+    "struct Plain1 { struct Plain0 d; };\n"
+    "struct Plain2 { struct Plain1 d; };\n"
     "extern volatile int vi;\n"
     "extern int pi;\n"
     "extern _Atomic int ai;\n"
@@ -2182,6 +2568,7 @@ static const char b1_qualifier_objects[] =
     "extern volatile struct M vm;\n"
     "extern volatile short vs[4];\n"
     "extern volatile AR vr;\n"
+    "extern volatile AR2 vr2;\n"
     "extern volatile double vd;\n"
     "extern _Atomic long al;\n"
     "extern volatile unsigned char vb;\n"
@@ -2189,7 +2576,14 @@ static const char b1_qualifier_objects[] =
     "extern _Atomic float af;\n"
     "extern _Atomic int aa[4];\n"
     "volatile int* vf(int);\n"
-    "volatile int* vg(int);\n";
+    "volatile int* vg(int);\n"
+    "__typeof__(&vi) vf_typeof(void);\n"
+    "extern __typeof__(&vi) gp_typeof;\n"
+    "extern __typeof__(vi) gv_typeof;\n"
+    "typedef __typeof__(&vi) vp_typeof_t;\n"
+    "extern __typeof__(&vi) (*fp_typeof)(void);\n"
+    "static inline int si_vol_param(volatile int* p) { return *p + *p; }\n"
+    "static inline int si_typeof_param(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }\n";
 
 static const B1QualifierCase b1_qualifier_cases[] = {
     { "load", "int @(void) { return vi; }", "load i32 volatile", NULL },
@@ -2308,25 +2702,81 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "typeof_qualified", "int @(int* p) { const __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
     { "typeof_plain", "int @(int* p) { __typeof__(pi)* q = p; return *q; }", "load i32", NULL },
     { "typeof_volatile_llong", "long long @(long long* p) { __typeof__(volatile long long)* q = p; return *q; }", "load i64 volatile", NULL },
-    // #6229: the qualifier is lost with the optimizer's own type of the expression.
-    { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "anonymous_union", "int @(struct R* p) { return p->y + p->x + p->y; }", "load i16 volatile, load i32, load i16 volatile", "load i16, load i32, load i16" },
-    { "nested_members", "int @(struct R* p) { return p->in.j + p->in.i + p->in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "nested_members_of_object", "int @(void) { return r.in.j + r.in.i + r.in.j; }", "load i32 volatile, load i32, load i32 volatile", "load i32, load i32, load i32" },
-    { "nested_member_store", "void @(struct R* p) { p->in.j = p->in.i = p->u = p->q; }", "load i32, store i32 volatile, store i32, store i32 volatile", "load i32, store i32, store i32, store i32" },
-    { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", "load i8" },
-    { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", "load i32" },
-    { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", "load i32" },
-    { "volatile_behind_member", "int @(struct C* p) { return p->q->m; }", "load ptr, load i32 volatile", "load ptr, load i32" },
-    { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", "load ptr, load i32" },
-    { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", "load i32" },
-    { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", "load i32" },
-    { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
-    { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", "store i32, store i32, load i32" },
-    { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", "memcpy" },
-    { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", "atomic.load i32 relaxed" },
-    // #6230: an object is read where nobody uses its value. The qualifiers are the engine's own there, also where the rows above lose them.
+    // #6229: volatile qualifiers through members, arrays, compound literals, copies, atomics and __typeof__.
+    { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "anonymous_union", "int @(struct R* p) { return p->y + p->x + p->y; }", "load i16 volatile, load i32, load i16 volatile", NULL },
+    { "nested_members", "int @(struct R* p) { return p->in.j + p->in.i + p->in.j; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "nested_members_of_object", "int @(void) { return r.in.j + r.in.i + r.in.j; }", "load i32 volatile, load i32, load i32 volatile", NULL },
+    { "nested_member_store", "void @(struct R* p) { p->in.j = p->in.i = p->u = p->q; }", "load i32, store i32 volatile, store i32, store i32 volatile", NULL },
+    { "member_of_unparsed", "int @(struct N* p) { return p->v; }", "load i8 volatile", NULL },
+    { "member_array_of_volatile", "int @(volatile struct M* p, int i) { return p->a[i]; }", "load i32 volatile", NULL },
+    { "nested_member", "int @(struct C* p) { return p->s.m; }", "load i32 volatile", NULL },
+    { "volatile_behind_member", "int @(struct C* p) { return p->q->m; }", "load ptr, load i32 volatile", NULL },
+    { "volatile_member_pointer", "int @(struct C* p) { return *p->r; }", "load ptr volatile, load i32", NULL },
+    { "object_member_array", "int @(int i) { return vm.a[i]; }", "load i32 volatile", NULL },
+    { "element_of_typedef", "int @(int i) { return vr[i]; }", "load i32 volatile", NULL },
+    { "local_array", "int @(int i) { volatile int l[2]; l[0] = 1; l[1] = 2; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal", "int @(int i) { return (volatile int[]){ 1, 2 }[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "struct_copy_from", "void @(volatile struct P* p, struct P* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "builtin_volatile", "int @(volatile int* p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "builtin_volatile_store", "void @(volatile int* p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }", "atomic.store i32 volatile release", NULL },
+    { "builtin_volatile_exchange", "int @(volatile int* p, int v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }", "atomic.rmw i32 volatile acq_rel", NULL },
+    { "builtin_volatile_fetch_add", "int @(volatile int* p) { return __atomic_fetch_add(p, 1, __ATOMIC_RELAXED); }", "atomic.rmw i32 volatile relaxed", NULL },
+    { "builtin_volatile_cas", "int @(volatile int* p, int* e) { return __atomic_compare_exchange_n(p, e, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED); }", "load i32, atomic.cas i32 volatile seq_cst, store i32", NULL },
+    { "builtin_volatile_array", "int @(void) { return __atomic_load_n(vr, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "builtin_volatile_generic_load", "void @(volatile int* p, int* r) { __atomic_load(p, r, __ATOMIC_ACQUIRE); }", "atomic.load i32 volatile acquire, store i32", NULL },
+    { "builtin_volatile_generic_store", "void @(volatile int* p, int* v) { __atomic_store(p, v, __ATOMIC_RELEASE); }", "load i32, atomic.store i32 volatile release", NULL },
+    { "builtin_volatile_test_and_set", "int @(volatile char* p) { return __atomic_test_and_set(p, __ATOMIC_ACQ_REL); }", "atomic.rmw i8 volatile acq_rel", NULL },
+    { "builtin_volatile_sync_add", "int @(volatile int* p) { return __sync_fetch_and_add(p, 1); }", "atomic.rmw i32 volatile seq_cst", NULL },
+    { "builtin_volatile_c11_load", "int @(volatile _Atomic int* p) { return __c11_atomic_load(p, __ATOMIC_RELAXED); }", "atomic.load i32 volatile relaxed", NULL },
+    { "local_pointer", "int @(int* v) { int* volatile l = v; return *l; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "local_pointer_to_volatile", "int @(int* v) { volatile int* l = v; return *l; }", "load i32 volatile", NULL },
+    { "local_pointers", "int @(int** v) { int *l = *v, *volatile *m = v, k = **m; return *l + k; }", "load ptr, load ptr volatile, load i32, load i32", NULL },
+    { "local_static_pointer", "int @(void) { static int* volatile l; return *l; }", "load ptr volatile, load i32", NULL },
+    { "parameter_in_brackets", "int @(int a[volatile 3]) { return a[1]; }", "store ptr volatile, load ptr volatile, load i32", NULL },
+    { "atomic_member_pointer", "int @(struct { int* _Atomic p; }* s) { return *s->p; }", "atomic.load ptr seq_cst, load i32", NULL },
+    { "atomic_pointer_stepped", "int @(volatile int* _Atomic* p) { return *(*p)++; }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "atomic_pointer_added", "int @(volatile int* _Atomic* p) { return *(*p += 2); }", "atomic.rmw i64 seq_cst, load i32 volatile", NULL },
+    { "local_pointer_to_function", "void @(void (*f)(void)) { void (*volatile l)(void) = f; l(); }", "store ptr volatile, load ptr volatile", NULL },
+    { "local_pointer_to_int_function", "int @(int (*f)(int)) { int (*volatile l)(int) = f; return (*l)(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "parameter_pointer_to_function", "void @(void (*volatile f)(int)) { f(1); }", "store ptr volatile, load ptr volatile", NULL },
+    { "pointer_to_pointer_to_function", "void @(void (*volatile* p)(int, ...)) { (*p)(1, 2); }", "load ptr volatile", NULL },
+    { "function_with_volatile_result", "int @(volatile int* (*f)(void)) { return *f(); }", "load i32 volatile", NULL },
+    { "arm_integer_first", "int @(int c, volatile int* q) { return *(c ? 0 : q); }", "load i32 volatile", NULL },
+    { "typeof_param", "int @(__typeof__(&vi) p) { int a = *p; (void)a; return 1; }", "load i32 volatile", NULL },
+    { "typeof_param_volatile", "int @(volatile __typeof__(&vi) p) { return *p; }", "store ptr volatile, load ptr volatile, load i32 volatile", NULL },
+    { "typeof_return", "int @(void) { int a = *vf_typeof(); (void)a; return 1; }", "load i32 volatile", NULL },
+    { "typeof_global_ptr", "int @(void) { return *gp_typeof; }", "load ptr, load i32 volatile", NULL },
+    { "typeof_global_obj", "int @(void) { return gv_typeof; }", "load i32 volatile", NULL },
+    { "typeof_typedef_param", "int @(vp_typeof_t p) { return *p; }", "load i32 volatile", NULL },
+    { "typeof_fnptr_return", "int @(void) { return *fp_typeof(); }", "load ptr, load i32 volatile", NULL },
+    { "static_inline_vol_param", "int @(volatile int* p) { return si_vol_param(p); }", "load i32 volatile, load i32 volatile", NULL },
+    { "static_inline_typeof_param", "int @(__typeof__(&vi) p) { return si_typeof_param(p); }", "load i32 volatile", NULL },
+    { "local_struct_members", "int @(void* raw) { struct LS { int a; volatile int b; struct { int c; volatile short d; }; }* p = raw; return p->b + p->a + p->d + p->c; }", "load i32 volatile, load i32, load i16 volatile, load i32", NULL },
+    { "local_struct_object", "int @(void) { struct LO { int a; volatile int b; } s = { 1, 2 }; return s.b + s.b; }", "store i32, store i32 volatile, load i32 volatile, load i32 volatile", NULL },
+    { "list_beside_volatile", "void @(int v) { struct M s = { .m = v, .v = 1 }; (void)s; }", "store i32, store i8 volatile", NULL },
+    { "list_volatile_vector", "void @(int v) { struct { volatile int v __attribute__((vector_size(16))); int k; } s = { v, 1, 2, 3, 4 }; (void)s.k; }", "store v128 volatile, store i32", NULL },
+    { "list_designated_again", "void @(int v) { volatile struct P s = { .a = { v, 2 }, .a[1] = v }; }", "store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_volatile_range", "void @(int v) { volatile AR s = { [0 ... 2] = v, 3 }; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile", NULL },
+    { "list_string", "void @(void) { volatile char s[4] = \"ab\"; }", "memcpy volatile", NULL },
+    { "member_2d_array_of_volatile", "int @(volatile struct M2* p, int i, int j) { return p->b[i][j]; }", "load i32 volatile", NULL },
+    { "member_struct_array_of_volatile", "int @(volatile struct M2* p, int i) { return p->s[i].m; }", "load i32 volatile", NULL },
+    { "nested_member_array", "int @(struct C* p, int i) { return p->s.a[i]; }", "load i32 volatile", NULL },
+    { "element_of_typedef_2d", "int @(int i, int j) { return vr2[i][j]; }", "load i32 volatile", NULL },
+    { "local_array_2d", "int @(int i, int j) { volatile int l[2][2]; l[0][1] = 1; return l[i][j]; }", "store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_2d", "int @(int i, int j) { return (volatile int[2][2]){ { 1, 2 }, { 3, 4 } }[i][j]; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_struct", "int @(int i) { return (volatile struct P){ 1, { 2, 3, 4 } }.a[i]; }", "store i32 volatile, store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "grouped_cast_array_ptr", "int @(int (*p)[3], int i) { volatile int (*q)[3] = (volatile int (*)[3])p; return q[0][i]; }", "load i32 volatile", NULL },
+    { "grouped_local_array", "int @(int i) { volatile int (l)[2] = { 1, 2 }; return l[i]; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_aligned_volatile", "int @(void) { return (volatile A64){ 1 }; }", "store i32 volatile, load i32 volatile", NULL },
+    { "compound_literal_aligned_array_volatile", "int @(int i) { return (volatile A64S[]){ { 1 }, { 2 } }[i].x; }", "store i32 volatile, store i32 volatile, load i32 volatile", NULL },
+    { "struct_copy_with_volatile_member", "void @(struct R* p, struct R* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_wide_step_bound", "void @(struct WideVol* p, struct WideVol* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_wide_plain_bound", "void @(struct WidePlain* p, struct WidePlain* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_deep_stack_bound", "void @(struct Deep8* p, struct Deep8* q) { *q = *p; }", "memcpy volatile", NULL },
+    { "struct_copy_nested_plain", "void @(struct Plain2* p, struct Plain2* q) { *q = *p; }", "memcpy", NULL },
+    // #6230: an object is read where nobody uses its value.
     { "statement", "void @(void) { vi; }", "load i32 volatile", NULL },
     { "atomic_statement", "void @(void) { ai; }", "atomic.load i32 seq_cst", NULL },
     { "volatile_atomic_statement", "void @(void) { va; }", "atomic.load i32 volatile seq_cst", NULL },
@@ -2376,7 +2826,7 @@ static void b1_accesses(const WfOptFunc* fn, char* text, size_t size)
 
 static bool b1_run_qualifiers(void)
 {
-    static char src[1u << 16];
+    static char src[1u << 17];
     const uint32_t count = (uint32_t)(sizeof(b1_qualifier_cases) / sizeof(b1_qualifier_cases[0]));
     size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
     for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
@@ -2441,13 +2891,689 @@ static bool b1_run_qualifiers(void)
         }
         if (ok)
         {
-            printf("[qualifiers] PASS (%u functions, %u of them known to be wrong)\n", count, known);
+            printf("[qualifiers] PASS (%u functions at -O%u, %u of them known to be wrong)\n", count, b1_level == WF_OPT_O1 ? 1u : 2u, known);
         }
         wf_opt_ssa_destroy(&ssa);
         wf_opt_mod_destroy(&mod);
     }
     return ok;
 }
+
+// Suite 1f-asm: extended GNU asm memory-effect and volatile-template controls (#6802, #6803, #6940).
+// Verifies exact IR memory op flags/count/order, inline_asm/keep presence, B2 live_bits retention vs DCE,
+// and explicit refusal of _Atomic memory operands across volatile and ordinary non-volatile controls.
+typedef struct B1AsmEffectCase B1AsmEffectCase;
+struct B1AsmEffectCase
+{
+    const char* name;
+    const char* function; // @ is its name
+    const char* accesses;
+    uint32_t inline_asm_cnt;
+    uint32_t keep_cnt;
+    uint32_t live_loads;
+    uint32_t live_stores;
+    uint32_t live_subs;
+};
+
+static const B1AsmEffectCase b1_asm_effect_cases[] = {
+    {
+        "vol_read2",
+        "int @(volatile int* vp) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*vp) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "plain_read2",
+        "int @(int* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*p) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "asmvol_read2",
+        "int @(int* p) { int r; __asm__ volatile(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*p) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        2u,
+        2u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_member_read2",
+        "int @(volatile struct M* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(p->m) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "plain_member_read2",
+        "int @(struct M* p) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(p->m) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_field_read2",
+        "int @(struct M* p) { int r; __asm__(\"movzbl %[m], %[o]; addb %[m], %b[o]\" : [o] \"=&q\"(r) : [m] \"m\"(p->v) : \"cc\"); return r; }",
+        "load i8 volatile, load i8 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_elem_read2",
+        "int @(int i) { int r; __asm__(\"movzwl %[m], %[o]; addw %[m], %w[o]\" : [o] \"=&r\"(r) : [m] \"m\"(vs[i]) : \"cc\"); return r; }",
+        "load i16 volatile, load i16 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_arm_read2",
+        "int @(int c, int* p, volatile int* q) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*(c ? p : q)) : \"cc\"); return r; }",
+        "load i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "cast_away_read2",
+        "int @(volatile int* vp) { int r; __asm__(\"movl %[m], %[o]; addl %[m], %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*(int*)vp) : \"cc\"); return r; }",
+        "load i32, load i32",
+        0u,
+        0u,
+        2u,
+        0u,
+        0u,
+    },
+    {
+        "vol_write2",
+        "void @(volatile int* vp, int a, int b) { __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*vp) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32 volatile, store i32 volatile",
+        0u,
+        0u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "asmvol_write2",
+        "void @(int* p, int a, int b) { __asm__ volatile(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*p) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32 volatile, store i32 volatile",
+        2u,
+        1u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "plain_write2",
+        "void @(int* p, int a, int b) { __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(*p) : [a] \"r\"(a), [b] \"r\"(b)); }",
+        "store i32, store i32",
+        0u,
+        0u,
+        0u,
+        2u,
+        0u,
+    },
+    {
+        "vol_local_write2",
+        "int @(int a, int b) { volatile int x = 0; __asm__(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(x) : [a] \"r\"(a), [b] \"r\"(b)); return x; }",
+        "store i32 volatile, store i32 volatile, store i32 volatile, load i32 volatile",
+        0u,
+        0u,
+        1u,
+        3u,
+        0u,
+    },
+    {
+        "vol_rmw2",
+        "void @(volatile int* vp, int a, int b) { __asm__(\"addl %[a], %[mo]; subl %[b], %[mo]\" : [mo] \"+m\"(*vp) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile, store i32 volatile, load i32 volatile, store i32 volatile",
+        0u,
+        0u,
+        2u,
+        2u,
+        1u,
+    },
+    {
+        "plain_rmw2",
+        "void @(int* p, int a, int b) { __asm__(\"addl %[a], %[mo]; subl %[b], %[mo]\" : [mo] \"+m\"(*p) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "load i32, store i32, load i32, store i32",
+        0u,
+        0u,
+        2u,
+        2u,
+        1u,
+    },
+    {
+        "vol_unused_reg",
+        "void @(int a, int b) { int u; __asm__ volatile(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "",
+        2u,
+        1u,
+        0u,
+        0u,
+        1u,
+    },
+    {
+        "plain_unused_reg",
+        "void @(int a, int b) { int u; __asm__(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [a] \"r\"(a), [b] \"r\"(b) : \"cc\"); }",
+        "",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "vol_unused_reg_plain_mem",
+        "void @(int* p, int b) { int u; __asm__ volatile(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*p), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile",
+        2u,
+        2u,
+        1u,
+        0u,
+        1u,
+    },
+    {
+        "plain_unused_reg_plain_mem",
+        "void @(int* p, int b) { int u; __asm__(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*p), [b] \"r\"(b) : \"cc\"); }",
+        "load i32",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "plain_unused_reg_vol_mem",
+        "void @(volatile int* vp, int b) { int u; __asm__(\"movl %[m], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(u) : [m] \"m\"(*vp), [b] \"r\"(b) : \"cc\"); }",
+        "load i32 volatile",
+        0u,
+        0u,
+        1u,
+        0u,
+        0u,
+    },
+    {
+        "plain_unused_reg_vol_elem",
+        "void @(volatile int* p) { int a; __asm__(\"movl %1,%0; addl $1,%0\" : \"=&r\"(a) : \"m\"(p[9]) : \"cc\"); }",
+        "load i32 volatile",
+        0u,
+        0u,
+        1u,
+        0u,
+        0u,
+    },
+    {
+        "asmvol_local_write2",
+        "int @(int a, int b) { int x = 0; __asm__ volatile(\"movl %[a], %[mo]; movl %[b], %[mo]\" : [mo] \"=m\"(x) : [a] \"r\"(a), [b] \"r\"(b)); return x; }",
+        "store i32 volatile, store i32 volatile, load i32 volatile",
+        2u,
+        1u,
+        1u,
+        2u,
+        0u,
+    },
+    {
+        "lea_vol_mem",
+        "long @(volatile int* vp) { long r; __asm__(\"leaq %[m], %[o]\" : [o] \"=r\"(r) : [m] \"m\"(*vp)); return r; }",
+        "",
+        0u,
+        0u,
+        0u,
+        0u,
+        0u,
+    },
+    {
+        "atomic_reg_in",
+        "int @(_Atomic int* ap, int b) { int r; __asm__(\"movl %[a], %[o]; subl %[b], %[o]\" : [o] \"=&r\"(r) : [a] \"r\"(*ap), [b] \"r\"(b) : \"cc\"); return r; }",
+        "atomic.load i32 seq_cst",
+        0u,
+        0u,
+        0u,
+        0u,
+        1u,
+    },
+};
+
+static bool b1_run_asm_effects(void)
+{
+    static char src[1u << 16];
+    const uint32_t count = (uint32_t)(sizeof(b1_asm_effect_cases) / sizeof(b1_asm_effect_cases[0]));
+    size_t n = (size_t)snprintf(src, sizeof(src), "%s", b1_qualifier_objects);
+    for (uint32_t i = 0u; i < count && n < sizeof(src); i += 1u)
+    {
+        const B1AsmEffectCase* const c = &b1_asm_effect_cases[i];
+        const char* const at = strchr(c->function, '@');
+        n += (size_t)snprintf(src + n, sizeof(src) - n, "%.*sae_%s%s\n", (int)(at - c->function), c->function, c->name, at + 1);
+    }
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    memset(&vscratch, 0, sizeof(vscratch));
+    bool ok = n < sizeof(src) && wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    if (!ok || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "FAIL [asm_effects]: no room for the unit\n");
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        B2xCode code;
+        memset(&code, 0, sizeof(code));
+        ok = b1_compile_and_build_mem("asm_effects", src, &mod, &ssa, &st) && st.refused_fns == 0u &&
+             wf_opt_verify_module(&vscratch, &mod).ok && wf_b2_soa_build_from_mod(&mod, &code.soa, UINT64_C(64) << 20);
+        code.soa_ok = ok;
+        ok = ok && wf_b2_work_init_ex(&code.work, UINT64_C(64) << 20, false);
+        code.work_ok = ok;
+        if (ok)
+        {
+            code.work.syms = mod.syms;
+        }
+        for (uint32_t i = 0u; ok && i < count; i += 1u)
+        {
+            const B1AsmEffectCase* const c = &b1_asm_effect_cases[i];
+            char name[64];
+            char accesses[512] = "";
+            uint32_t fi = 0u;
+            snprintf(name, sizeof(name), "ae_%s", c->name);
+            const bool built = b1_find_func_by_name(&mod, name, &fi);
+            uint32_t inline_asm_cnt = 0u;
+            uint32_t keep_cnt = 0u;
+            uint32_t live_loads = 0u;
+            uint32_t live_stores = 0u;
+            uint32_t live_subs = 0u;
+            WfOptB2VerifyErr verr;
+            memset(&verr, 0, sizeof(verr));
+            verr.ok = true;
+            bool b2_ok = false;
+            if (built)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                WfOptB2FuncOut out;
+                memset(&out, 0, sizeof(out));
+                b1_accesses(fn, accesses, sizeof(accesses));
+                const bool ran = wf_b2_soa_run_func(&code.work, &code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+                b2_ok = ran && wf_b2_verify_live_dce(&vscratch, fn, fi, &out, &verr) && wf_b2_verify_match(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_ra(&vscratch, fn, fi, &out, &verr);
+                for (uint32_t k = 0u; ran && k < fn->inst_count; k += 1u)
+                {
+                    const WfOptInst* const ins = &fn->insts[k];
+                    const bool live = out.live_bits != NULL && wf_b2_bit_get(out.live_bits, k);
+                    if (ins->op == WF_IR_OP_INLINE_ASM)
+                    {
+                        inline_asm_cnt += 1u;
+                    }
+                    else if (ins->op == WF_IR_OP_X86_SYS && wf_ir_vec_what(wf_ir_aux_lo(fn->aux[k].imm_u64)) == WF_X86_KEEP)
+                    {
+                        keep_cnt += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_LOAD)
+                    {
+                        live_loads += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_STORE)
+                    {
+                        live_stores += 1u;
+                    }
+                    else if (live && ins->op == WF_IR_OP_SUB)
+                    {
+                        live_subs += 1u;
+                    }
+                }
+            }
+            if (!built || !b2_ok || strcmp(accesses, c->accesses) != 0 || inline_asm_cnt != c->inline_asm_cnt || keep_cnt != c->keep_cnt ||
+                live_loads != c->live_loads || live_stores != c->live_stores || live_subs != c->live_subs)
+            {
+                fprintf(stderr,
+                        "FAIL [asm_effects]: %s: built=%u b2=%u(%s:%s) accesses=`%s` (want `%s`) iasm=%u/%u keep=%u/%u live=(ld=%u/%u st=%u/%u sub=%u/%u)\n",
+                        c->name, (unsigned)built, (unsigned)b2_ok, verr.stage != NULL ? verr.stage : "-", verr.msg != NULL ? verr.msg : "-",
+                        accesses, c->accesses, inline_asm_cnt, c->inline_asm_cnt, keep_cnt, c->keep_cnt,
+                        live_loads, c->live_loads, live_stores, c->live_stores, live_subs, c->live_subs);
+                ok = false;
+            }
+        }
+        b2x_free(&code);
+        // Also verify _Atomic memory operands are explicitly refused by B1 (never silently stripped of atomic ordering).
+        if (ok)
+        {
+            static const char atomic_mem_src[] =
+                "int ae_atomic_mem_in(_Atomic int* ap) { int r; __asm__(\"movl %[m], %[o]; addl $1, %[o]\" : [o] \"=&r\"(r) : [m] \"m\"(*ap) : \"cc\"); return r; }\n"
+                "void ae_atomic_mem_out(_Atomic int* ap, int a) { __asm__(\"movl %[a], %[mo]; addl $1, %[mo]\" : [mo] \"=m\"(*ap) : [a] \"r\"(a) : \"cc\"); }\n";
+            wf_opt_mod_reset(&mod);
+            WfB1Stats ast;
+            memset(&ast, 0, sizeof(ast));
+            if (b1_compile_and_build_mem("asm_effects_atomic_mem", atomic_mem_src, &mod, &ssa, &ast))
+            {
+                ok = ast.total_fns == 2u && ast.refused_fns == 2u;
+                if (!ok)
+                {
+                    fprintf(stderr, "FAIL [asm_effects]: _Atomic memory operands were not refused (total=%u refused=%u)\n", ast.total_fns, ast.refused_fns);
+                }
+            }
+            else
+            {
+                // Front-end rejected _Atomic memory operands directly (expected when -O0 and B1 share wf_asm_ext_parse_cold).
+                ok = b1_eng.failed;
+            }
+        }
+        if (ok)
+        {
+            printf("[asm_effects] PASS (%u functions + 2 _Atomic memory refusals)\n", count);
+        }
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+typedef struct B1VolMemoCase
+{
+    const char* fn_name;
+    const char* want_accesses;
+    bool want_live_vol;
+} B1VolMemoCase;
+
+static bool b1_check_vol_memo_unit(const char* tag, const char* src, bool warm_reset,
+                                   const B1VolMemoCase* cases, uint32_t case_count)
+{
+    WfOptModule mod;
+    WfOptSsaBuilder ssa;
+    WfOptIrArena vscratch;
+    memset(&vscratch, 0, sizeof(vscratch));
+    bool ok = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+    if (!ok || !wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) || !wf_opt_ir_arena_init(&vscratch, UINT64_C(64) << 20))
+    {
+        fprintf(stderr, "FAIL [vol_memo:%s]: out of memory\n", tag);
+        ok = false;
+    }
+    else
+    {
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        if (warm_reset)
+        {
+            wf_engine_reset_warm(&b1_eng);
+            ok = wf_load_source_buf_into_slab(&b1_eng, tag, (const uint8_t*)src, (uint64_t)strlen(src)) &&
+                 wf_compile_memory(&b1_eng, false) && b1_build_unit(&b1_eng, &mod, &ssa, &st);
+        }
+        else
+        {
+            ok = b1_compile_and_build_mem(tag, src, &mod, &ssa, &st);
+        }
+        B2xCode code;
+        memset(&code, 0, sizeof(code));
+        ok = ok && st.refused_fns == 0u && wf_opt_verify_module(&vscratch, &mod).ok &&
+             wf_b2_soa_build_from_mod(&mod, &code.soa, UINT64_C(64) << 20);
+        code.soa_ok = ok;
+        ok = ok && wf_b2_work_init_ex(&code.work, UINT64_C(64) << 20, false);
+        code.work_ok = ok;
+        if (ok)
+        {
+            code.work.syms = mod.syms;
+        }
+        for (uint32_t i = 0u; ok && i < case_count; i += 1u)
+        {
+            const B1VolMemoCase* const c = &cases[i];
+            uint32_t fi = 0u;
+            char accesses[512] = "";
+            const bool built = b1_find_func_by_name(&mod, c->fn_name, &fi);
+            WfOptB2VerifyErr verr;
+            memset(&verr, 0, sizeof(verr));
+            verr.ok = true;
+            bool b2_ok = false;
+            uint32_t live_vol = 0u;
+            if (built)
+            {
+                const WfOptFunc* const fn = &mod.funcs[fi];
+                WfOptB2FuncOut out;
+                memset(&out, 0, sizeof(out));
+                b1_accesses(fn, accesses, sizeof(accesses));
+                const bool ran = wf_b2_soa_run_func(&code.work, &code.soa.funcs[fi], fi, WF_B2_K_ALL, true, &out);
+                b2_ok = ran && wf_b2_verify_live_dce(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_match(&vscratch, fn, fi, &out, &verr) &&
+                        wf_b2_verify_ra(&vscratch, fn, fi, &out, &verr) && verr.ok;
+                for (uint32_t k = 0u; ran && k < fn->inst_count; k += 1u)
+                {
+                    const WfOptInst* const ins = &fn->insts[k];
+                    if ((ins->flags & BUSTER_WF_IR_F_VOLATILE) != 0u && out.live_bits != NULL &&
+                        wf_b2_bit_get(out.live_bits, k))
+                    {
+                        live_vol += 1u;
+                    }
+                }
+            }
+            const bool vol_ok = c->want_live_vol ? (live_vol > 0u) : (live_vol == 0u);
+            if (!built || !b2_ok || strcmp(accesses, c->want_accesses) != 0 || !vol_ok)
+            {
+                fprintf(stderr,
+                        "FAIL [vol_memo:%s] %s: built=%u b2=%u(%s:%s) accesses=`%s` (want `%s`) live_vol=%u (want %s)\n",
+                        tag, c->fn_name, (unsigned)built, (unsigned)b2_ok, verr.stage != NULL ? verr.stage : "-",
+                        verr.msg != NULL ? verr.msg : "-", accesses, c->want_accesses, live_vol,
+                        c->want_live_vol ? ">0" : "0");
+                ok = false;
+            }
+        }
+        b2x_free(&code);
+        wf_opt_ir_arena_destroy(&vscratch);
+        wf_opt_ssa_destroy(&ssa);
+        wf_opt_mod_destroy(&mod);
+    }
+    return ok;
+}
+
+// Suite 1f-volmemo: regression controls for module-scoped wf_b1_struct_has_volatile_cold memoization (#6523).
+// Covers nested arrays/records, repeated cached positive & negative answers across multiple functions, delayed/late
+// record definitions, function-local structs, bounded-walk conservative positives (depth>=8 and steps>=128), B2
+// volatile effect survival vs ordinary non-volatile lowering, and multi-TU batch sid reuse via wf_engine_reset_warm.
+static bool b1_run_volatile_struct_memo(void)
+{
+    static const char unit1_src[] =
+        "#define WF_M8(p) int p##0, p##1, p##2, p##3, p##4, p##5, p##6, p##7;\n"
+        "#define WF_M32(p) WF_M8(p##a) WF_M8(p##b) WF_M8(p##c) WF_M8(p##d)\n"
+        "struct MemoVolLeaf { int a; volatile int v; };\n"
+        "struct MemoVolArr { struct MemoVolLeaf items[2]; int tail; };\n"
+        "struct MemoPlainLeaf { int a; int v; };\n"
+        "struct MemoPlainArr { struct MemoPlainLeaf items[2]; int tail; };\n"
+        "struct MemoSmallArrVol { volatile short s[2]; int a; };\n"
+        "struct MemoSmallArrPlain { short s[2]; int a; };\n"
+        "struct MemoWideBound { WF_M32(a0) WF_M32(a1) WF_M32(a2) WF_M32(a3) int extra; };\n"
+        "struct MemoDeep0 { int x; };\n"
+        "struct MemoDeep1 { struct MemoDeep0 d; };\n"
+        "struct MemoDeep2 { struct MemoDeep1 d; };\n"
+        "struct MemoDeep3 { struct MemoDeep2 d; };\n"
+        "struct MemoDeep4 { struct MemoDeep3 d; };\n"
+        "struct MemoDeep5 { struct MemoDeep4 d; };\n"
+        "struct MemoDeep6 { struct MemoDeep5 d; };\n"
+        "struct MemoDeep7 { struct MemoDeep6 d; };\n"
+        "struct MemoDeep8 { struct MemoDeep7 d; };\n"
+        "struct MemoLateVol;\n"
+        "struct MemoLatePlain;\n"
+        "struct MemoPlain12 { int a; int b; int c; };\n"
+        "struct MemoVol12 { int a; volatile int b; int c; };\n"
+        "extern struct MemoVolLeaf ext_get_vol(void);\n"
+        "extern struct MemoPlainLeaf ext_get_plain(void);\n"
+        "extern struct MemoVol12 ext_get_vol12(void);\n"
+        "extern struct MemoPlain12 ext_get_plain12(void);\n"
+        "int vm_early_anchor(struct MemoLateVol* a, struct MemoLatePlain* b) { return a != 0 && b != 0; }\n"
+        "void vm_vol_arr_1(struct MemoVolArr* d, struct MemoVolArr* s) { *d = *s; }\n"
+        "void vm_vol_arr_2(struct MemoVolArr* d, struct MemoVolArr* s) { *d = *s; }\n"
+        "void vm_plain_arr_1(struct MemoPlainArr* d, struct MemoPlainArr* s) { *d = *s; }\n"
+        "void vm_plain_arr_2(struct MemoPlainArr* d, struct MemoPlainArr* s) { *d = *s; }\n"
+        "struct MemoVolLeaf vm_small_vol_ret_1(struct MemoVolLeaf* p) { return *p; }\n"
+        "struct MemoVolLeaf vm_small_vol_ret_2(struct MemoVolLeaf* p) { return *p; }\n"
+        "void vm_small_vol_store_1(struct MemoVolLeaf* p) { *p = ext_get_vol(); }\n"
+        "void vm_small_vol_store_2(struct MemoVolLeaf* p) { *p = ext_get_vol(); }\n"
+        "void vm_small_vol_discard_1(struct MemoVolLeaf* p) { struct MemoVolLeaf t = *p; (void)t; }\n"
+        "void vm_small_vol_discard_2(struct MemoVolLeaf* p) { struct MemoVolLeaf t = *p; (void)t; }\n"
+        "struct MemoPlainLeaf vm_small_plain_ret_1(struct MemoPlainLeaf* p) { return *p; }\n"
+        "struct MemoPlainLeaf vm_small_plain_ret_2(struct MemoPlainLeaf* p) { return *p; }\n"
+        "void vm_small_plain_store_1(struct MemoPlainLeaf* p) { *p = ext_get_plain(); }\n"
+        "void vm_small_plain_store_2(struct MemoPlainLeaf* p) { *p = ext_get_plain(); }\n"
+        "void vm_vol12_store_1(struct MemoVol12* p) { *p = ext_get_vol12(); }\n"
+        "void vm_vol12_store_2(struct MemoVol12* p) { *p = ext_get_vol12(); }\n"
+        "void vm_plain12_store_1(struct MemoPlain12* p) { *p = ext_get_plain12(); }\n"
+        "void vm_plain12_store_2(struct MemoPlain12* p) { *p = ext_get_plain12(); }\n"
+        "struct MemoSmallArrVol vm_arr_small_vol_1(struct MemoSmallArrVol* p) { return *p; }\n"
+        "struct MemoSmallArrVol vm_arr_small_vol_2(struct MemoSmallArrVol* p) { return *p; }\n"
+        "struct MemoSmallArrPlain vm_arr_small_plain_1(struct MemoSmallArrPlain* p) { return *p; }\n"
+        "struct MemoSmallArrPlain vm_arr_small_plain_2(struct MemoSmallArrPlain* p) { return *p; }\n"
+        "void vm_wide_bound_1(struct MemoWideBound* d, struct MemoWideBound* s) { *d = *s; }\n"
+        "void vm_wide_bound_2(struct MemoWideBound* d, struct MemoWideBound* s) { *d = *s; }\n"
+        "void vm_deep_bound_1(struct MemoDeep8* d, struct MemoDeep8* s) { *d = *s; }\n"
+        "void vm_deep_bound_2(struct MemoDeep8* d, struct MemoDeep8* s) { *d = *s; }\n"
+        "void vm_local_vol(void* d, void* s) { struct LV { int a; volatile int v; int b[4]; }; *(struct LV*)d = *(struct LV*)s; }\n"
+        "void vm_local_plain(void* d, void* s) { struct LP { int a; int v; int b[4]; }; *(struct LP*)d = *(struct LP*)s; }\n"
+        "struct MemoLateVol { int a; volatile int v; int pad[4]; };\n"
+        "struct MemoLatePlain { int a; int v; int pad[4]; };\n"
+        "struct MemoLateNestVol { struct MemoLateVol arr[2]; int z; };\n"
+        "struct MemoLateNestPlain { struct MemoLatePlain arr[2]; int z; };\n"
+        "void vm_late_vol_1(struct MemoLateVol* d, struct MemoLateVol* s) { *d = *s; }\n"
+        "void vm_late_vol_2(struct MemoLateVol* d, struct MemoLateVol* s) { *d = *s; }\n"
+        "void vm_late_plain_1(struct MemoLatePlain* d, struct MemoLatePlain* s) { *d = *s; }\n"
+        "void vm_late_plain_2(struct MemoLatePlain* d, struct MemoLatePlain* s) { *d = *s; }\n"
+        "void vm_late_nest_vol_1(struct MemoLateNestVol* d, struct MemoLateNestVol* s) { *d = *s; }\n"
+        "void vm_late_nest_vol_2(struct MemoLateNestVol* d, struct MemoLateNestVol* s) { *d = *s; }\n"
+        "void vm_late_nest_plain_1(struct MemoLateNestPlain* d, struct MemoLateNestPlain* s) { *d = *s; }\n"
+        "void vm_late_nest_plain_2(struct MemoLateNestPlain* d, struct MemoLateNestPlain* s) { *d = *s; }\n";
+    static const B1VolMemoCase unit1_cases[] = {
+        { "vm_vol_arr_1", "memcpy volatile", true },
+        { "vm_vol_arr_2", "memcpy volatile", true },
+        { "vm_plain_arr_1", "memcpy", false },
+        { "vm_plain_arr_2", "memcpy", false },
+        { "vm_small_vol_ret_1", "agg.load volatile", true },
+        { "vm_small_vol_ret_2", "agg.load volatile", true },
+        { "vm_small_vol_store_1", "agg.store volatile", true },
+        { "vm_small_vol_store_2", "agg.store volatile", true },
+        { "vm_small_vol_discard_1", "memcpy volatile", true },
+        { "vm_small_vol_discard_2", "memcpy volatile", true },
+        { "vm_small_plain_ret_1", "agg.load", false },
+        { "vm_small_plain_ret_2", "agg.load", false },
+        { "vm_small_plain_store_1", "store i64", false },
+        { "vm_small_plain_store_2", "store i64", false },
+        { "vm_vol12_store_1", "agg.store volatile", true },
+        { "vm_vol12_store_2", "agg.store volatile", true },
+        { "vm_plain12_store_1", "store i64, store i32", false },
+        { "vm_plain12_store_2", "store i64, store i32", false },
+        { "vm_arr_small_vol_1", "agg.load volatile", true },
+        { "vm_arr_small_vol_2", "agg.load volatile", true },
+        { "vm_arr_small_plain_1", "agg.load", false },
+        { "vm_arr_small_plain_2", "agg.load", false },
+        { "vm_wide_bound_1", "memcpy volatile", true },
+        { "vm_wide_bound_2", "memcpy volatile", true },
+        { "vm_deep_bound_1", "memcpy volatile", true },
+        { "vm_deep_bound_2", "memcpy volatile", true },
+        { "vm_local_vol", "memcpy volatile", true },
+        { "vm_local_plain", "memcpy", false },
+        { "vm_late_vol_1", "memcpy volatile", true },
+        { "vm_late_vol_2", "memcpy volatile", true },
+        { "vm_late_plain_1", "memcpy", false },
+        { "vm_late_plain_2", "memcpy", false },
+        { "vm_late_nest_vol_1", "memcpy volatile", true },
+        { "vm_late_nest_vol_2", "memcpy volatile", true },
+        { "vm_late_nest_plain_1", "memcpy", false },
+        { "vm_late_nest_plain_2", "memcpy", false },
+    };
+
+    // Multi-TU batch controls reusing the SAME WfEngine + WfOptCtx via wf_engine_reset_warm so sid=1..4 repeat
+    // with inverted volatility across consecutive translation units.
+    static const char batch_tu_a[] =
+        "struct S0 { int a; volatile int v; };\n"
+        "struct S1 { int a; int v; };\n"
+        "struct S2 { struct S0 arr[2]; int z; };\n"
+        "struct S3 { struct S1 arr[2]; int z; };\n"
+        "struct S0 b_s0_1(struct S0* p) { return *p; }\n"
+        "struct S0 b_s0_2(struct S0* p) { return *p; }\n"
+        "struct S1 b_s1_1(struct S1* p) { return *p; }\n"
+        "struct S1 b_s1_2(struct S1* p) { return *p; }\n"
+        "void b_s2_1(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s2_2(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s3_1(struct S3* d, struct S3* s) { *d = *s; }\n"
+        "void b_s3_2(struct S3* d, struct S3* s) { *d = *s; }\n";
+    static const B1VolMemoCase batch_a_cases[] = {
+        { "b_s0_1", "agg.load volatile", true },
+        { "b_s0_2", "agg.load volatile", true },
+        { "b_s1_1", "agg.load", false },
+        { "b_s1_2", "agg.load", false },
+        { "b_s2_1", "memcpy volatile", true },
+        { "b_s2_2", "memcpy volatile", true },
+        { "b_s3_1", "memcpy", false },
+        { "b_s3_2", "memcpy", false },
+    };
+    static const char batch_tu_b[] =
+        "struct S0 { int a; int v; };\n"
+        "struct S1 { int a; volatile int v; };\n"
+        "struct S2 { struct S0 arr[2]; int z; };\n"
+        "struct S3 { struct S1 arr[2]; int z; };\n"
+        "struct S0 b_s0_1(struct S0* p) { return *p; }\n"
+        "struct S0 b_s0_2(struct S0* p) { return *p; }\n"
+        "struct S1 b_s1_1(struct S1* p) { return *p; }\n"
+        "struct S1 b_s1_2(struct S1* p) { return *p; }\n"
+        "void b_s2_1(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s2_2(struct S2* d, struct S2* s) { *d = *s; }\n"
+        "void b_s3_1(struct S3* d, struct S3* s) { *d = *s; }\n"
+        "void b_s3_2(struct S3* d, struct S3* s) { *d = *s; }\n";
+    static const B1VolMemoCase batch_b_cases[] = {
+        { "b_s0_1", "agg.load", false },
+        { "b_s0_2", "agg.load", false },
+        { "b_s1_1", "agg.load volatile", true },
+        { "b_s1_2", "agg.load volatile", true },
+        { "b_s2_1", "memcpy", false },
+        { "b_s2_2", "memcpy", false },
+        { "b_s3_1", "memcpy volatile", true },
+        { "b_s3_2", "memcpy volatile", true },
+    };
+
+    bool ok = b1_check_vol_memo_unit("unit1", unit1_src, false, unit1_cases,
+                                     (uint32_t)(sizeof(unit1_cases) / sizeof(unit1_cases[0])));
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_a", batch_tu_a, true, batch_a_cases,
+                                    (uint32_t)(sizeof(batch_a_cases) / sizeof(batch_a_cases[0])));
+    }
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_b", batch_tu_b, true, batch_b_cases,
+                                    (uint32_t)(sizeof(batch_b_cases) / sizeof(batch_b_cases[0])));
+    }
+    if (ok)
+    {
+        ok = b1_check_vol_memo_unit("batch_a2", batch_tu_a, true, batch_a_cases,
+                                    (uint32_t)(sizeof(batch_a_cases) / sizeof(batch_a_cases[0])));
+    }
+    if (ok)
+    {
+        printf("[vol_memo] PASS (%u single-TU + 24 warm-reset batch functions across nested/late/bounded/flipped sids)\n",
+               (unsigned)(sizeof(unit1_cases) / sizeof(unit1_cases[0])));
+    }
+    return ok;
+}
+
 
 // The records of b1_run_bit_fields: what is around a field `f` of WIDTH bits, behind LEAD bits of the same type. An even number of
 // those has no name, and an odd WIDTH makes `f` signed, whatever the bits before it are.
@@ -3926,15 +5052,17 @@ static bool b1_run_scan_effects(void)
 
 static bool b1_run_scope_addr_scan(void)
 {
-    const size_t tile_sz = (sizeof(WfTile) + 63u) & ~(size_t)63u;
+    const size_t tile_sz = (sizeof(WfTileMemory) + 63u) & ~(size_t)63u;
     const size_t eng_sz = (sizeof(WfEngine) + 63u) & ~(size_t)63u;
-    WfTile* const tile = (WfTile*)aligned_alloc(64u, tile_sz);
-    bool ok = tile != NULL;
+    WfTileMemory* const memory = (WfTileMemory*)aligned_alloc(64u, tile_sz);
+    bool ok = memory != NULL;
     if (ok)
     {
-        memset(tile, 0, sizeof(WfTile));
+        memset(memory, 0, sizeof(WfTileMemory));
+        WfTile* const tile = wf_tile_of(memory);
         tile->kind = tile->kind_buf0;
-        tile->data = tile->data_buf0;
+        tile->data = tile->base_data;
+        tile->brace_depth = tile->tok_len_buf0;
         WfEngine* const eng = (WfEngine*)aligned_alloc(64u, eng_sz);
         ok = eng != NULL;
         if (ok)
@@ -3955,11 +5083,9 @@ static bool b1_run_scope_addr_scan(void)
             memset(tile->brace_depth + 4u, 2, 26u);
             memset(tile->kind, WF_TOK_SEMI, 64u);
             memset(tile->data, 0, 64u * sizeof(uint32_t));
-            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
             tile->kind[40] = WF_TOK_AMP;
             tile->kind[41] = WF_TOK_IDENT;
             tile->data[41] = target_id;
-            tile->amp_mask[0] = UINT64_C(1) << 40;
             const bool c1 = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
 
             // 2. Outer local (d=2) addressed inside a deeper nested block (bd=3) -> true.
@@ -3967,7 +5093,6 @@ static bool b1_run_scope_addr_scan(void)
             tile->kind[16] = WF_TOK_AMP;
             tile->kind[17] = WF_TOK_IDENT;
             tile->data[17] = target_id;
-            tile->amp_mask[0] = (UINT64_C(1) << 16) | (UINT64_C(1) << 40);
             const bool c2 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
 
             // 3. Bounded scan overflow (!found_end past max_scan=1024): &x at tok 1100 -> true.
@@ -3976,11 +5101,9 @@ static bool b1_run_scope_addr_scan(void)
             tile->brace_depth[1150] = 1u;
             memset(tile->kind, WF_TOK_SEMI, 1200u);
             memset(tile->data, 0, 1200u * sizeof(uint32_t));
-            memset(tile->amp_mask, 0, 20u * sizeof(uint64_t));
             tile->kind[1100] = WF_TOK_AMP;
             tile->kind[1101] = WF_TOK_IDENT;
             tile->data[1101] = target_id;
-            tile->amp_mask[1100u >> 6] = UINT64_C(1) << (1100u & 63u);
             const bool c3 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 1200u);
 
             // 4. Brace-depth wraparound hazard (bd hits 250 then wraps to 0 < d before &x) -> true.
@@ -3990,17 +5113,15 @@ static bool b1_run_scope_addr_scan(void)
             tile->brace_depth[21] = 0u;
             memset(tile->kind, WF_TOK_SEMI, 128u);
             memset(tile->data, 0, 128u * sizeof(uint32_t));
-            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
             tile->kind[30] = WF_TOK_AMP;
             tile->kind[31] = WF_TOK_IDENT;
             tile->data[31] = target_id;
-            tile->amp_mask[0] = UINT64_C(1) << 30;
             const bool c4 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
 
             // 5. Declaration itself at brace_depth >= 250 -> true.
             tile->brace_depth[5] = 250u;
             tile->brace_depth[20] = 250u;
-            tile->amp_mask[0] = 0u;
+            tile->kind[30] = WF_TOK_SEMI;
             const bool c5 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 128u);
 
             // 6. Big function (tok_count=3000 > 2048, max_scan=256): deeper &x inside 256 -> true,
@@ -4011,13 +5132,11 @@ static bool b1_run_scope_addr_scan(void)
             memset(tile->brace_depth + 100u, 3, 120u);
             memset(tile->kind, WF_TOK_SEMI, 400u);
             memset(tile->data, 0, 400u * sizeof(uint32_t));
-            memset(tile->amp_mask, 0, 8u * sizeof(uint64_t));
             tile->kind[200] = WF_TOK_AMP;
             tile->kind[201] = WF_TOK_IDENT;
             tile->data[201] = target_id;
-            tile->amp_mask[200u >> 6] = UINT64_C(1) << (200u & 63u);
             const bool c6a = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
-            tile->amp_mask[200u >> 6] = 0u;
+            tile->kind[200] = WF_TOK_SEMI;
             const bool c6b = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
             tile->brace_depth[80] = 1u;
             const bool c6c = !wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 400u);
@@ -4028,12 +5147,10 @@ static bool b1_run_scope_addr_scan(void)
             memset(tile->brace_depth + 4u, 2, 26u);
             memset(tile->kind, WF_TOK_SEMI, 64u);
             memset(tile->data, 0, 64u * sizeof(uint32_t));
-            memset(tile->amp_mask, 0, 4u * sizeof(uint64_t));
             tile->kind[10] = WF_TOK_AMP;
             tile->kind[11] = WF_TOK_KW_EXTENSION;
             tile->kind[12] = WF_TOK_IDENT;
             tile->data[12] = target_id;
-            tile->amp_mask[0] = UINT64_C(1) << 10;
             const bool c7 = wf_b1_is_addr_taken_in_scope_cold(&fc, target_id, 5u, 64u);
 
             tile->kind[11] = WF_TOK_KW_GENERIC;
@@ -4053,7 +5170,7 @@ static bool b1_run_scope_addr_scan(void)
             }
             free(eng);
         }
-        free(tile);
+        free(memory);
     }
     return ok;
 }
@@ -5124,7 +6241,17 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_qualifiers())
+        // -O1 and -O2 once read local declarations in two ways.
+        for (b1_level = WF_OPT_O2; b1_level >= WF_OPT_O1; b1_level -= 1u)
+        {
+            all_ok = b1_run_qualifiers() && all_ok;
+        }
+        b1_level = WF_OPT_O1;
+        if (!b1_run_asm_effects())
+        {
+            all_ok = false;
+        }
+        if (!b1_run_volatile_struct_memo())
         {
             all_ok = false;
         }
