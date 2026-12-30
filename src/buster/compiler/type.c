@@ -456,6 +456,48 @@ static WfType wf_type_plain(WfEngine* eng, WfType t)
 
 BUSTER_WF_PRESERVE_COLD static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32_t word);
 
+// The type with this code and word, its rows restamped for word. An evaluated typeof operand gives its type a word whose
+// variable sizes carry the slots that code computed, where the rows of wf_walk_type still have BUSTER_WF_VLA_UNKNOWN.
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_type_reword_cold(WfEngine* eng, WfTypeCode code, uint32_t word)
+{
+    WfType result = wf_type_make(word, code);
+    if (BUSTER_UNLIKELY((code & BUSTER_WF_TYPE_ROW) != 0u))
+    {
+        const WfTypeRow old = *wf_type_row_of(eng, code);
+        if (old.kind != WF_ROW_ENUM && old.word != word)
+        {
+            WfTypeRow row = old;
+            uint32_t child_word = word;
+            if (old.kind == WF_ROW_ARRAY || old.kind == WF_ROW_FUNCTION)
+            {
+                const uint32_t id = old.kind == WF_ROW_ARRAY ? wf_ty_arr_id(word) : (word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+                const bool found = id != 0u && id <= eng->arr_count;
+                row.number = found ? id : old.number;
+                child_word = wf_ty_fresh(eng, found ? eng->arr_info[id].elem_type : old.of_word);
+            }
+            else if (old.kind == WF_ROW_ATOMIC)
+            {
+                child_word = wf_ty_unatomic(eng, word);
+            }
+            else if (old.kind == WF_ROW_POINTER)
+            {
+                child_word = wf_ty_is_fnptr(word) && (word & BUSTER_WF_TY_SIZE_MASK) == 3u ? wf_ty_fn_type_of_fnptr(word) : wf_ty_deref_ext(eng, word);
+            }
+            else if (old.kind == WF_ROW_ALIGNED && old.word != old.of_word)
+            {
+                child_word = old.of_word;
+            }
+            const WfType child = wf_type_reword_cold(eng, old.of_code, child_word);
+            row.word = word;
+            row.of_word = child.word;
+            row.of_code = (uint16_t)child.code;
+            result = wf_type_row_cold(eng, row);
+        }
+    }
+    return result;
+}
+
 // The unqualified, non-atomic version of t for C23 typeof_unqual (6.7.2.5p4): strips top-level const,
 // volatile, restrict (recursively from array element types per 6.7.3p10) and, for non-array types,
 // top-level _Atomic. Nested qualifiers (pointee qualifiers, element _Atomic, member qualifiers) and

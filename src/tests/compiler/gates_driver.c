@@ -1742,6 +1742,20 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "    u[0] = 7;\n"
           "    return i == 1 && (int)sizeof(u) == n * (int)sizeof(int) && u[0] == 7;\n"
           "}\n"
+          "static int vm_unqual_atomic_vla(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    _Atomic(int (*)[n]) storage = 0;\n"
+          "    typeof_unqual(*(_Atomic(int (*)[n + i++]) *)&storage) p = 0;\n"
+          "    return i == 1 && p == 0 && (int)sizeof(*p) == n * (int)sizeof(int);\n"
+          "}\n"
+          "static int vm_unqual_qualified_vla(int n)\n"
+          "{\n"
+          "    int i = 0;\n"
+          "    _Atomic(int *) storage[n];\n"
+          "    typeof_unqual(*(const _Atomic(int *) (*)[n + i++])&storage) a;\n"
+          "    return i == 1 && (int)sizeof(a) == n * (int)sizeof(int *);\n"
+          "}\n"
           "int get(void)\n"
           "{\n"
           "    return helper_vm(4) + vm_no_vla_sizeof_cast(4) + vm_no_vla_sizeof_type(4) +\n"
@@ -1752,7 +1766,8 @@ static void wf_dr_c23_typeof(WfFx* fx)
           "           vm_expr_cast(4) + vm_expr_clit(4) +\n"
           "           vm_expr_atomic_cast(4) + vm_expr_atomic_ptr_cast(4) +\n"
           "           vm_expr_va_arg(4, (void *)0) + vm_expr_nested_typeof(4) +\n"
-          "           vm_expr_unqual_side_effect(4);\n"
+          "           vm_expr_unqual_side_effect(4) + vm_unqual_atomic_vla(4) +\n"
+          "           vm_unqual_qualified_vla(4);\n"
           "}\n" },
         { "c23_typeof/gnu_vm_agg_init.c",
           "static int vm_agg_clit(int n)\n"
@@ -1924,7 +1939,7 @@ static void wf_dr_c23_typeof(WfFx* fx)
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/atomic_rec.c", c23_modes[m]);
         wf_dr_c23_typeof_both(fx, opt_driver, arguments, "5", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/non_eval_vm.c", c23_modes[m]);
-        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "24", false);
+        wf_dr_c23_typeof_both(fx, opt_driver, arguments, "26", false);
         snprintf(arguments, sizeof(arguments), "%s c23_typeof/gnu_vm_agg_init.c", c23_modes[m]);
         if (strcmp(wf_dr_value(fx, fx->cc, arguments), "7") != 0)
         {

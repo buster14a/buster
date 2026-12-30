@@ -9169,7 +9169,15 @@ static WfType wf_parse_typeof_cold(WfEngine* eng, uint32_t* pos_io, uint32_t lim
                                 const uint8_t saved_link = eng->decl_link_attrs;
                                 const uint32_t saved_mode = eng->decl_attr_mode;
                                 const bool saved_tls = eng->decl_is_tls;
-                                result.word = wf_val_type(wf_lower_expr_slice_ex(eng, inner_s, end_p, WF_REG_RAX, walk.live));
+                                const uint32_t evaluated = wf_val_type(wf_lower_expr_slice_ex(eng, inner_s, end_p, WF_REG_RAX, walk.live));
+                                if ((result.code & BUSTER_WF_TYPE_ROW) != 0u && evaluated != result.word)
+                                {
+                                    result = wf_type_reword_cold(eng, result.code, evaluated);
+                                }
+                                else
+                                {
+                                    result.word = evaluated;
+                                }
                                 eng->decl_req_align = saved_req;
                                 eng->decl_cleanup_fn = saved_cleanup;
                                 eng->decl_link_attrs = saved_link;
