@@ -3027,7 +3027,7 @@ static const WfHdrVariant* wf_hdr_try_match_cold(WfEngine* eng, uint64_t dev, ui
         const WfHdrVariant* const v = &pool->vars[next - 1u];
         next = v->next_var;
         if (wf_hdr_fits(eng, v, dir_idx, path) && eng->i64_count + v->i64_count < BUSTER_WF_MAX_I64_POOL &&
-            eng->f64_count + v->f64_count < BUSTER_WF_MAX_F64_POOL && wf_hdr_seg_ok(eng, v, 0u))
+            eng->f64_count + v->f64_count <= BUSTER_WF_F64_POOL_MAX && wf_hdr_seg_ok(eng, v, 0u))
         {
             result = v;
         }
@@ -3976,7 +3976,7 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
                                                                   buf[consumed] == 'l' || buf[consumed] == 'L')));
         if (valid_flt_suffix)
         {
-            if (BUSTER_UNLIKELY(eng->f64_count >= BUSTER_WF_MAX_F64_POOL))
+            if (BUSTER_UNLIKELY(eng->f64_count >= eng->f64_cap) && !wf_grow_f64_pool_cold(eng, eng->f64_count + 1u))
             {
                 wf_fail_cold(eng, "floating-point literal pool exhausted");
                 result = t;
@@ -21674,9 +21674,13 @@ static bool wf_pp_batch_tmpl_lookup_cold(WfEngine* eng, uint32_t mid, WfMacro* m
                     {
                         (void)wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_len);
                     }
+                    if (BUSTER_UNLIKELY(eng->f64_count + nf64 > eng->f64_cap))
+                    {
+                        (void)wf_grow_f64_pool_cold(eng, eng->f64_count + nf64);
+                    }
                     const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                           (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
-                                          (eng->f64_count + nf64 < BUSTER_WF_MAX_F64_POOL) &&
+                                          (eng->f64_count + nf64 <= eng->f64_cap) &&
                                           (cm != 7u || (eng->pp_tmpl_used < eng->pp_tmpl_cap && eng->pp_bc_used + bc_len <= eng->pp_bc_cap));
                     if (space_ok && wf_pp_save_plan_deps_cold(eng, mid, dep_ids, ndep, false, bt->set_dep_bits != 0u))
                     {
@@ -22079,9 +22083,13 @@ static bool wf_pp_batch_va_lookup_cold(
                         {
                             (void)wf_grow_pp_bc_cold(eng, eng->pp_bc_used + bc_len);
                         }
+                        if (BUSTER_UNLIKELY(eng->f64_count + nf64 > eng->f64_cap))
+                        {
+                            (void)wf_grow_f64_pool_cold(eng, eng->f64_count + nf64);
+                        }
                         const bool space_ok = (eng->pp_tok_used + lit_len + 32u <= eng->pp_tok_cap) &&
                                               (eng->i64_count + ni64 < BUSTER_WF_MAX_I64_POOL) &&
-                                              (eng->f64_count + nf64 < BUSTER_WF_MAX_F64_POOL) &&
+                                              (eng->f64_count + nf64 <= eng->f64_cap) &&
                                               (eng->pp_tmpl_used < eng->pp_tmpl_cap) &&
                                               (eng->pp_tmpl_used < 0xfffeu) &&
                                               (eng->pp_bc_used + bc_len <= eng->pp_bc_cap);

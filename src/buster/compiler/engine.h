@@ -266,13 +266,15 @@ __asm__(
 #define BUSTER_WF_MAX_ARRAYS 2048u
 #define BUSTER_WF_MAX_SYMS 65536u
 #define BUSTER_WF_MAX_RELOCS 524288u
-#define BUSTER_WF_MAX_DATA_RELOCS 131072u
 #define BUSTER_WF_DATA_CAP (UINT32_C(16) << 20)
+#define BUSTER_WF_DATA_RELOC_SLAB_CAP 131072u
+#define BUSTER_WF_DATA_RELOC_MAX (BUSTER_WF_DATA_CAP / 4u)
 #define BUSTER_WF_DATA_RELOC_WORDS (BUSTER_WF_DATA_CAP / 8u)
 #define BUSTER_WF_DATA_RELOC_LOOKS 65536u // that a unit makes before it pays for data_reloc_index: sqlite3.c makes 270,000
 #define BUSTER_WF_MAX_I64_POOL 131072u
 #define BUSTER_WF_MAX_ENUM_POOL BUSTER_WF_MAX_IDENTS
-#define BUSTER_WF_MAX_F64_POOL 32768u
+#define BUSTER_WF_F64_POOL_INIT 32768u
+#define BUSTER_WF_F64_POOL_MAX (UINT32_C(1) << 24)
 #define BUSTER_WF_MAX_LABELS 32768u
 // Free labels a function of up to 4,096 tokens starts with. The always_inline bodies in it have labels too (#5830).
 #define BUSTER_WF_FN_LABEL_ROOM 16384u
@@ -2804,6 +2806,7 @@ struct WfInitSection
 {
     uint8_t* sec;
     WfObjReloc* relocs;
+    uint64_t reloc_heap_bytes;
     uint32_t used;
     uint32_t cap;
     uint32_t reloc_count;
@@ -3874,6 +3877,7 @@ struct WfEngine
     uint64_t* f64_pool;
     uint8_t* f64_kind;
     uint32_t f64_count;
+    uint32_t f64_cap;
     uint16_t* ident_ty_extra; // the type's code, and BUSTER_WF_IDENT_LINK_BIT
     WfMacro* macros;
     struct WfMacFast* mac_fast;
@@ -4649,6 +4653,11 @@ struct WfEngine
     bool has_overloads;
     uint32_t sizeof_depth; // of those that wf_check_inner_sizeof_cold is reading.
     WfOwnText own_text;
+    // Heap-grown floating-point literal pool and data relocation backing (#6966); NULL/0 for ordinary units.
+    uint8_t* f64_heap_raw;
+    uint64_t f64_heap_bytes;
+    uint64_t data_reloc_heap_bytes;
+    struct WfPipeF64Retire* pipe_f64_retire;
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif

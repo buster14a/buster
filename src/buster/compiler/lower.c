@@ -2495,6 +2495,7 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     eng->init_other = (WfInitSection){
         .sec = eng->data_sec,
         .relocs = eng->data_relocs,
+        .reloc_heap_bytes = eng->data_reloc_heap_bytes,
         .used = eng->data_used,
         .cap = eng->data_cap,
         .reloc_count = eng->data_reloc_count,
@@ -2503,6 +2504,7 @@ static void wf_tls_init_swap_cold(WfEngine* eng)
     };
     eng->data_sec = next.sec;
     eng->data_relocs = next.relocs;
+    eng->data_reloc_heap_bytes = next.reloc_heap_bytes;
     eng->data_used = next.used;
     eng->data_cap = next.cap;
     eng->data_reloc_count = next.reloc_count;
@@ -16346,6 +16348,11 @@ static WfVal wf_expr_postfix_rare_cold(WfEngine* eng, WfVal vtop, uint32_t p, ui
             {
                 result = mf | (uint64_t)base_reg;
             }
+            else if (pk == WF_TOK_ARROW && (wf_val_type(vtop) & BUSTER_WF_TY_ARRAY) == 0u)
+            {
+                wf_em_d(eng, WF_MOP_LOAD_DISP | (3u << 6), sreg_v, base_reg, wf_val_disp(vtop));
+                result = mf | (uint64_t)sreg_v;
+            }
             else
             {
                 const uint64_t disp = (uint64_t)(int64_t)wf_val_disp(mf) + (uint64_t)(int64_t)wf_val_disp(vtop);
@@ -16510,6 +16517,7 @@ BUSTER_WF_WARM_OZ
 static WfVal wf_expr_postfix_slow_io_cold(WfEngine* eng)
 {
     WfVal result;
+    wf_maybe_flush_mops(eng);
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
     const uint32_t* const datas = tile->data;
@@ -16703,6 +16711,7 @@ BUSTER_WF_WARM_OZ
 static WfVal wf_expr_binop_io_cold(WfEngine* eng)
 {
     WfVal result;
+    wf_maybe_flush_mops(eng);
     bool done = BUSTER_UNLIKELY(wf_has_atomic_objects(eng)) && wf_expr_binop_atomic_cold(eng, &result);
     WfVal lv = eng->expr_io[0];
     const uint32_t info = (uint32_t)eng->expr_io[1];
@@ -17598,6 +17607,7 @@ static WfVal wf_expr_sc_reduce_io_cold(WfEngine* eng)
         eng->expr_io[2] = (uint64_t)vsp;
         result = res;
     }
+    wf_maybe_flush_mops(eng);
     return result;
 }
 
@@ -26554,6 +26564,7 @@ static uint32_t wf_emit_cleanup_top_cold(WfEngine* eng, uint32_t k)
     // Skip a run of arrays in one step. Restore at the original place among the calls.
     for (uint32_t i = n; i > n - k;)
     {
+        wf_maybe_flush_mops(eng);
         BUSTER_WF_JUMP_COUNT(eng, jump_steps, 1u);
         const WfCleanup c = eng->cleanups[i - 1u];
         if (c.fn_id == 0u)

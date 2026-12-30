@@ -2570,7 +2570,7 @@ static bool wf_gate_build(const WfGateCfg* cfg)
 }
 
 // ---------------------------------------------------------------------------
-// Gate 2: Self-tests (--test: oracle + >32,768 FP cap + __LINE__ tile straddle)
+// Gate 2: Self-tests (--test: oracle + >65,536 FP / >131,072 data relocs + __LINE__ tile straddle)
 // ---------------------------------------------------------------------------
 // Whether the file holds `text` with its terminating NUL right after a NUL: a symbol name in an object's string table.
 static bool wf_file_has_symbol_name(const char* path, const char* text)
