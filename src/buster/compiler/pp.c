@@ -1412,11 +1412,19 @@ static void wf_pp_undef_id(WfEngine* eng, uint32_t id)
 BUSTER_WF_WARM_FE static void wf_pp_parse_macro_body_cold(WfEngine* eng, uint32_t mid, bool allow_work_in);
 BUSTER_WF_WARM_FE static void wf_pp_materialize_macro_cold(WfEngine* eng, uint32_t mid);
 
+// The N dependencies of a plan that has them in SLOT: none if that is UINT32_MAX, which says that they aren't known.
+static inline __attribute__((always_inline)) const WfPlanDep* wf_pp_deps_of(const WfEngine* eng, uint32_t slot, uint32_t* n)
+{
+    const uint32_t known = slot != UINT32_MAX ? slot : 0u;
+    *n = known & 0xffu;
+    return eng->pp_plan_deps + (known >> 8);
+}
+
 // Whether the names in these dependencies of a plan are what they were when it was made.
 static bool wf_pp_deps_hold(const WfEngine* eng, uint32_t slot)
 {
-    const WfPlanDep* const deps = eng->pp_plan_deps + (slot >> 8);
-    const uint32_t n = slot & 0xffu;
+    uint32_t n;
+    const WfPlanDep* const deps = wf_pp_deps_of(eng, slot, &n);
     bool hold = slot != UINT32_MAX;
     for (uint32_t i = 0u; i < n && hold; i += 1u)
     {
@@ -1428,8 +1436,8 @@ static bool wf_pp_deps_hold(const WfEngine* eng, uint32_t slot)
 // Whether none of these names is in the dependencies.
 static bool wf_pp_deps_spare(const WfEngine* eng, uint32_t slot, const uint32_t* ids, uint32_t count)
 {
-    const WfPlanDep* const deps = eng->pp_plan_deps + (slot >> 8);
-    const uint32_t n = slot & 0xffu;
+    uint32_t n;
+    const WfPlanDep* const deps = wf_pp_deps_of(eng, slot, &n);
     bool spare = slot != UINT32_MAX;
     for (uint32_t k = 0u; k < count && spare; k += 1u)
     {
@@ -19008,8 +19016,8 @@ BUSTER_WF_WARM_FE
 static __attribute__((noinline)) void wf_pp_plan_settle(WfPpPlan* p, uint32_t first, uint32_t id, uint32_t slot, bool argument)
 {
     const WfEngine* const eng = p->eng;
-    const uint32_t n = slot != UINT32_MAX ? slot & 0xffu : 0u;
-    const WfPlanDep* const deps = eng->pp_plan_deps + (n != 0u ? slot >> 8 : 0u);
+    uint32_t n;
+    const WfPlanDep* const deps = wf_pp_deps_of(eng, slot, &n);
     bool calls = false; // a call that is complete in the argument, which is replaced before it gets there
     bool hides = false; // and a name that isn't replaced there, or may not be
     for (uint32_t block = first; block < p->count; block += 64u)
@@ -22187,10 +22195,10 @@ static __attribute__((noinline)) bool wf_pp_plans_share_macro(const WfEngine* en
     const uint32_t plan = exact ? eng->macro_pdep[mid] : 0u;
     const uint32_t other = eng->macro_pdep[fmid];
     bool share = plan == UINT32_MAX || other == UINT32_MAX;
-    const WfPlanDep* const deps = eng->pp_plan_deps + (plan >> 8);
-    const WfPlanDep* const names = eng->pp_plan_deps + (other >> 8);
-    const uint32_t count = share ? 0u : plan & 0xffu;
-    const uint32_t others = share ? 0u : other & 0xffu;
+    uint32_t count;
+    uint32_t others;
+    const WfPlanDep* const deps = wf_pp_deps_of(eng, plan, &count);
+    const WfPlanDep* const names = wf_pp_deps_of(eng, other, &others);
     for (uint32_t i = 0u; i <= others && !share && tmpl->dep_bloom != 0u; i += 1u)
     {
         const uint32_t id = i == others ? fid : names[i].id;
