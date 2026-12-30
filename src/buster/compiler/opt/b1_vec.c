@@ -722,7 +722,7 @@ static WfB1Val wf_b1_vec_unary(WfB1FnCtx* fc, uint8_t tok, WfB1Val v)
 
 // A cast that keeps the bits, between two vectors or a vector and a scalar of its size (GCC's vector extensions).
 BUSTER_WF_COLD
-static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uint32_t dst_opt_ty)
+static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, WfTypeCode dst_code)
 {
     WfEngine* const eng = fc->eng;
     const uint32_t from = wf_ty_strip_bitfield(src.wf_ty);
@@ -744,27 +744,27 @@ static WfB1Val wf_b1_vec_cast(WfB1FnCtx* fc, WfB1Val src, uint32_t dst_wty, uint
     }
     else if (to_vector && wf_ty_is_vector(eng, from))
     {
-        res = size == 16u ? wf_b1_make_rval(wf_b1_materialize_rval(fc, src), dst_wty, dst_opt_ty) : src;
+        res = size == 16u ? wf_b1_make_rval(wf_b1_materialize_rval(fc, src), dst_wty, dst_code) : src;
         res.wf_ty = dst_wty;
-        res.meta = (res.meta & 0xFFu) | (dst_opt_ty << 8);
+        res.meta = (res.meta & 0xFFu) | (dst_code << BUSTER_WF_B1_CODE_SHIFT);
     }
     else if (size == 16u)
     {
         // The scalar is an __int128: a long double has another size of value than of object.
         const uint32_t v = wf_b1_materialize_rval(fc, src);
-        res = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, to_vector ? WF_IR_TY_V128 : wf_b1_ir_ty_from_wfty(eng, dst_wty), v), dst_wty, dst_opt_ty);
+        res = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, to_vector ? WF_IR_TY_V128 : wf_b1_ir_ty_from_wfty(eng, dst_wty), v), dst_wty, dst_code);
     }
     else if (to_vector)
     {
         const uint32_t ptr = wf_b1_vec_temp(fc, &t);
         (void)wf_b1_store_to_lval(fc, wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, from, 0u, 0u), src);
-        res = wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, dst_wty, dst_opt_ty, 0u);
+        res = wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, dst_wty, dst_code, 0u);
     }
     else
     {
         const uint32_t ptr = wf_b1_vec_address(fc, &t, src);
         const WfB1Val at = wf_b1_v_make_addr(WF_B1_V_ADDR, ptr, 0, dst_wty, 0u, wf_b1_v_mfl(src));
-        res = wf_b1_make_rval(wf_b1_materialize_rval(fc, at), dst_wty, dst_opt_ty);
+        res = wf_b1_make_rval(wf_b1_materialize_rval(fc, at), dst_wty, dst_code);
     }
     return res;
 }
