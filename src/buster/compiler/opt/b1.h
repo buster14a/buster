@@ -7,6 +7,8 @@
 #include <buster/compiler/engine.h>
 #include <buster/compiler/opt/ir.h>
 
+_Static_assert(BUSTER_WF_IR_MAX_ARGS == BUSTER_WF_MAX_PARAMS, "the IR takes every call and function that the engine does");
+
 #ifndef BUSTER_WF_B1_LOC_HAS_MFL
 #define BUSTER_WF_B1_LOC_VLA 1u
 #define BUSTER_WF_B1_LOC_STATIC 2u
@@ -48,6 +50,14 @@ struct WfB1Val
 _Static_assert(sizeof(WfB1Val) == 16u, "WfB1Val must be 16 bytes for SysV 2-register return/pass");
 #endif
 
+// Whether an arm of a `?:` is a null pointer constant of type `void *` (wf_sink_null_constant).
+typedef enum WfB1Null
+{
+    WF_B1_NULL_NO,
+    WF_B1_NULL_YES,
+    WF_B1_NULL_UNSURE, // it is 0 and calls a builtin, which can be a constant: `(void *)__builtin_constant_p(x)`
+} WfB1Null;
+
 typedef struct WfB1SinkScEntry WfB1SinkScEntry;
 struct WfB1SinkScEntry
 {
@@ -56,17 +66,23 @@ struct WfB1SinkScEntry
     uint8_t is_gnu_elvis;
     uint8_t dead;      // the arm of a `?:` that a constant condition leaves out: 1 = the first, 2 = the second
     uint8_t known;     // enum WfB1Known, of the left operand of `&&` and `||`
-    uint32_t bb_lhs_exit;
+    uint8_t true_null; // enum WfB1Null, of the first arm of a `?:`
+    union
+    {
+        uint32_t bb_lhs_exit; // of `&&` and `||`
+        uint32_t arm;         // of `?:`: the first token of the arm that is being read
+    };
     uint32_t bb_rhs;
     uint32_t bb_end;
     uint32_t short_head; // the open edges of `&&` or `||` that decide it (wf_sink_edge)
     uint32_t cond_row;   // the branch of a `?:` between its arms, if it is the only one that leads there, or else UINT32_MAX
     uint32_t true_val_id;
     uint32_t true_wty;
-    uint32_t true_oty;
+    WfTypeCode true_code;
     uint32_t true_exit_bb;
     WfB1Val true_val;    // the first arm's value for a reader that only branches on it (wf_sink_side)
 };
+_Static_assert(sizeof(WfB1SinkScEntry) == 64u, "an entry of the operators that wait is one cache line");
 
 // The join of two sides that `&&`, `||` or `?:` made of its value, for a reader that turns out to branch on it (wf_sink_decide). Either
 // the first side is EDGE_COUNT edges that all mean TRUTH, or it ends with the jump LEFT_ROW and has the value LEFT there.
@@ -131,7 +147,7 @@ typedef struct WfB1SinkSwitchRec WfB1SinkSwitchRec;
 struct WfB1SinkSwitchRec
 {
     uint32_t cond_id;
-    uint32_t cond_bb;
+    uint32_t cond_bb; // dispatch_bb when is_i128
     uint32_t default_bb;
     uint32_t case_head;
     uint32_t case_count;
@@ -139,12 +155,22 @@ struct WfB1SinkSwitchRec
     uint32_t cond_ty; // the controlling expression's, promoted
     int64_t value;    // and its value, if it is known
     bool known;
+    bool is_i128;
 };
 
 typedef struct WfB1SinkCaseNode WfB1SinkCaseNode;
 struct WfB1SinkCaseNode
 {
     int64_t val;
+    uint32_t target_bb;
+    uint32_t next;
+};
+
+typedef struct WfB1SinkI128Case WfB1SinkI128Case;
+struct WfB1SinkI128Case
+{
+    __int128 lo;
+    __int128 hi;
     uint32_t target_bb;
     uint32_t next;
 };
@@ -164,8 +190,8 @@ struct WfB1LocFast
 {
     uint32_t var_id;     // local var_id (if HAS_VAR) or local sym_id (if HAS_SYM)
     uint32_t wf_ty;
-    uint32_t meta_fast;  // (opt_ty << 8) | WF_B1_V_VAR when HAS_VAR && !HAS_MFL, else 0
-    uint32_t aux;        // bits [0:7] = BUSTER_WF_B1_LOC_* flags, bits [8:31] = opt_ty
+    uint32_t meta_fast;  // aux without its flags | WF_B1_V_VAR when HAS_VAR && !HAS_MFL, else 0
+    uint32_t aux;        // bits [0:7] = BUSTER_WF_B1_LOC_* flags, bits [8:22] = the type's code, bit [31] = BUSTER_WF_B1_SPLIT
 };
 _Static_assert(sizeof(WfB1LocFast) == 16u, "WfB1LocFast must be 16 bytes for single-cache-line local lookup");
 
@@ -181,25 +207,25 @@ struct WfB1SinkCtx
     uint32_t ident_cap;
     uint32_t body_limit;
     uint32_t stmt_ctrl_base;
+    uint32_t ctrl_sp;
     uint32_t expr_depth;
     uint32_t live_depth;
     uint32_t stmt_depth;
     uint32_t sw_count;
     uint32_t case_used;
+    uint32_t i128_case_used;
     uint32_t expr_next_p;
     uint32_t loops; // those around the statement that is being lowered
-    bool structured;
     bool failed;
     WfB1LiveFrame* live_head;
 
     WfB1Val pre_vtop;
-    WfB1Val stmt_last_val;
     WfB1Val vstk[BUSTER_WF_EXPR_STACK_CAP];
     uint16_t vstk_sb[128];
     uint16_t vstk_vsp[128];
     uint32_t expression[128]; // full expression of a floating operation, for contraction
     uint32_t cast_wty[BUSTER_WF_SINK_MAX_CAST];
-    uint32_t cast_oty[BUSTER_WF_SINK_MAX_CAST];
+    uint32_t cast_code[BUSTER_WF_SINK_MAX_CAST]; // the type's code, or for a cast to void the operand's first token
     uint32_t cast_top;
     WfB1SinkScEntry sc_stk[BUSTER_WF_SINK_MAX_SC];
     uint32_t sc_top;
@@ -238,7 +264,7 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs);
 static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32_t* p_io);
 static WfB1Val wf_b1_emit_assign(WfB1FnCtx* fc, uint8_t tok_op, WfB1Val lhs, WfB1Val rhs);
 static WfB1Val wf_b1_emit_binop(WfB1FnCtx* fc, uint8_t tok, WfB1Val lhs, WfB1Val rhs);
-static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Val v, uint32_t cty, uint32_t coty);
+static WfB1Val wf_sink_eval_unary_or_cast(WfB1SinkCtx* sink, uint8_t uop, WfB1Val v, uint32_t cty, uint32_t ccode);
 static void wf_sink_discard_cold(WfB1SinkCtx* sink, WfB1Val v, uint32_t s, uint32_t e);
 static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io, uint32_t* d_osp_io, uint32_t* otop_io,
                             uint32_t sb, WfB1Val vtop, uint32_t push_op);
@@ -251,22 +277,5 @@ static inline __attribute__((always_inline)) void wf_sink_discard(WfB1SinkCtx* s
     if (BUSTER_UNLIKELY((v.meta & 0x0Fu) - WF_B1_V_VAR <= WF_B1_V_BF_VAR - WF_B1_V_VAR))
     {
         wf_sink_discard_cold(sink, v, s, e);
-    }
-}
-
-// The value V of the expression statement [s, semi) in a body that ends at BODY_END. The last one of a statement expression's block has that one's
-// value, unless it is the body of an `if` or a loop.
-static inline __attribute__((always_inline)) void wf_sink_stmt_value(WfB1SinkCtx* sink, const uint8_t* kinds, WfB1Val v, uint32_t s, uint32_t semi, uint32_t body_end)
-{
-    bool last = false;
-    if (BUSTER_UNLIKELY(sink->stmt_depth != 0u))
-    {
-        const uint8_t before = kinds[s - 1u];
-        sink->stmt_last_val = v;
-        last = semi + 1u == body_end && before != WF_TOK_RPAREN && before != WF_TOK_KW_ELSE && before != WF_TOK_KW_DO;
-    }
-    if (!last)
-    {
-        wf_sink_discard(sink, v, s, semi);
     }
 }

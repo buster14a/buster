@@ -1270,14 +1270,14 @@ static NightlyHosted nightly_hosted(const NightlyFacts* facts, const char* commi
 // linker and Wavefront fuzzers, #4616, #5468) and the vector pool's configurations (the test job's one call of the row
 // workflow for the vector row, where the sanitizer rows run).
 #define BUSTER_NIGHTLY_FUZZ_VERDICT "libFuzzer (ASan + UBSan + leaks) / Vector row verdict (fuzz)"
-// The wavefront gates' verdict (9700x.yml's wavefront job, a call of drawn.yml whose items w1 and w2 share
-// src/tests/compiler/gates.c's fourteen gates, #5466, #5966).
+// The wavefront gates' verdict (9700x.yml's wavefront job, a call of drawn.yml whose items w1 to w3 share
+// src/tests/compiler/gates.c's fifteen gates, #5466, #5966).
 #define BUSTER_NIGHTLY_WAVEFRONT_VERDICT "Wavefront gates / Vector row verdict (wavefront)"
-// Other hosts (9700x.yml's hosts job, a call of hosts.yml on any ubuntu-26.04 runner, #6270, #5672): its v3-1 and v3-2
-// items share the AVX2 wavefront gates, v3-3 and v3-4 have the gates of the wavefront row's m1 and t1 for
-// AVX2, and v3-5 has the campaign of the fuzz row's fw1.
+// Other hosts (9700x.yml's hosts job, a call of hosts.yml on any ubuntu-26.04 runner, #6270, #5672): its v3-1, v3-2 and v3-6
+// items share the AVX2 wavefront gates, v3-3 has msan and calls, v3-4 the gates of the wavefront row's
+// t1 but kernels, and v3-5 has the campaign of the fuzz row's fw1.
 #define BUSTER_NIGHTLY_HOSTS_JOB "Other hosts / Linux x86-64 AVX2 (%s)"
-static const char* const nightly_hosts_items[] = { "v3-1", "v3-2", "v3-3", "v3-4", "v3-5" };
+static const char* const nightly_hosts_items[] = { "v3-1", "v3-2", "v3-3", "v3-4", "v3-5", "v3-6" };
 // The performance readers' one job (9700x.yml's `performance`, #5464; the plain rows' shard 1 ran them before).
 #define BUSTER_NIGHTLY_PERFORMANCE_JOB "First-party performance readers"
 #define BUSTER_NIGHTLY_ROWS_FULL (2u * BUSTER_NIGHTLY_SANITIZERS)
@@ -7337,6 +7337,8 @@ static void nightly_test_queue(NightlyTest* test)
         { "hosts-v3-4", "skipped", "other hosts' v3-4 job skipped" },
         { "hosts-v3-5", NULL, "other hosts' v3-5 job missing" },
         { "hosts-v3-5", "failure", "other hosts' v3-5 job failed" },
+        { "hosts-v3-6", NULL, "other hosts' v3-6 job missing" },
+        { "hosts-v3-6", "failure", "other hosts' v3-6 job failed" },
     };
     for (uint32_t i = 0; i < BUSTER_NIGHTLY_COUNT(short_of); i += 1)
     {

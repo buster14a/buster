@@ -312,11 +312,64 @@ static void wf_opt_forget_function_cold(uint32_t id)
 // Symbols and data
 // ---------------------------------------------------------------------------
 
-static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len)
+// Whether eng->syms already holds an asm-labeled object whose ELF linker name matches NAME[0..len) (#6659).
+BUSTER_WF_COLD
+static bool wf_has_asm_named_object_cold(const WfEngine* eng, const char* name, uint32_t len)
 {
-    const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
-    const uint32_t known = eng->ident_sym_idx[id];
-    return known != 0u ? known : wf_intern_undef_sym_cold(eng, id);
+    bool found = false;
+    for (uint32_t si = 1u; !found && si < eng->sym_count; si += 1u)
+    {
+        const WfObjSym* const s = &eng->syms[si];
+        const uint8_t stype = wf_sym_type(s);
+        if ((stype == STT_OBJECT || stype == STT_TLS) && s->name_off != 0u && (s->name_off & BUSTER_WF_IDENT_SRC_BIT) == 0u)
+        {
+            uint32_t slen = 0u;
+            const char* const sname = wf_sym_name_cold(eng, si, &slen);
+            found = sname != NULL && slen == len && memcmp(sname, name, len) == 0;
+        }
+    }
+    return found;
+}
+
+static uint32_t wf_opt_codegen_named(WfEngine* eng, const char* name, uint32_t len, bool is_library)
+{
+    uint32_t sym = is_library ? wf_atomic_symbol_named_cold(eng, name, len) : 0u;
+    if (sym == 0u)
+    {
+        const uint32_t id = wf_pp_intern_raw(eng, (const uint8_t*)name, len);
+        sym = eng->ident_sym_idx[id];
+        const bool renamed = is_library && eng->ident_asm_off[id] != 0u &&
+                             (strlen((const char*)eng->str_pool + eng->ident_asm_off[id]) != len ||
+                              memcmp(eng->str_pool + eng->ident_asm_off[id], name, len) != 0);
+        const uint8_t known = sym != 0u ? wf_sym_type(&eng->syms[sym]) : STT_NOTYPE;
+        // wf_sym_is_object_cold fails the unit for an object with external linkage, so only a library function's name may get to it.
+        const bool beside_obj = (known == STT_OBJECT || known == STT_TLS) && wf_library_function_find_cold(name, len) != NULL &&
+                                wf_sym_is_object_cold(eng, &eng->syms[sym]);
+        const bool asm_shared_lib = is_library && sym == 0u && eng->has_asm_renames &&
+                                    wf_library_function_find_cold(name, len) != NULL && wf_has_asm_named_object_cold(eng, name, len);
+        if (BUSTER_UNLIKELY(renamed || beside_obj || asm_shared_lib))
+        {
+            // The library's own symbol, beside a static object (#6555) or an asm-renamed declaration (#6659).
+            sym = wf_add_sym_id(eng, id, SHN_UNDEF, 0u, 0u, STB_GLOBAL, STT_NOTYPE);
+            if (sym != 0u)
+            {
+                eng->syms[sym].type = wf_sym_type_vis(STT_NOTYPE, STV_DEFAULT);
+            }
+            uint8_t bname[48];
+            if (sym != 0u && len + 10u <= sizeof(bname))
+            {
+                memcpy(bname, "__builtin_", 10u);
+                memcpy(bname + 10u, name, len);
+                const uint32_t label = wf_pool_label_cold(eng, bname, len + 10u);
+                if (label != 0u)
+                {
+                    eng->syms[sym].name_off = label + 10u;
+                }
+            }
+        }
+        sym = sym != 0u ? sym : wf_intern_undef_sym_cold(eng, id);
+    }
+    return sym;
 }
 
 // A section of the object that globals go to: its bytes, or NULL where it has only a size, and how far it goes.
@@ -413,7 +466,7 @@ static WfOptHome wf_opt_codegen_home(WfOptCodegen* cg, WfEngine* eng, uint32_t i
             WfOptHome home = { 0 };
             if (s->kind == WF_IR_SYM_FUNC_DEF || s->kind == WF_IR_SYM_FUNC_EXTERN || s->kind == WF_IR_SYM_GLOBAL_EXTERN)
             {
-                home.sym = wf_opt_codegen_named(eng, name, s->name_len);
+                home.sym = wf_opt_codegen_named(eng, name, s->name_len, (s->flags & BUSTER_WF_IR_SYM_LIBRARY) != 0u);
                 if (by_thread)
                 {
                     wf_sym_set_type(&eng->syms[home.sym], STT_TLS);
@@ -516,7 +569,7 @@ static WfOptHome wf_opt_codegen_operand(WfOptCodegen* cg, WfEngine* eng, uint32_
         const uint32_t k = sym - BUSTER_WF_EMIT_SYM_HELPER;
         if (cg->helpers[k] == 0u)
         {
-            cg->helpers[k] = wf_opt_codegen_named(eng, names[k], (uint32_t)strlen(names[k]));
+            cg->helpers[k] = wf_opt_codegen_named(eng, names[k], (uint32_t)strlen(names[k]), true);
         }
         home.sym = cg->helpers[k];
     }
@@ -567,11 +620,60 @@ static bool wf_opt_codegen_grow_homes_cold(WfOptCodegen* cg)
     return room != NULL;
 }
 
+// Appends K-Emit's resolved per-instruction unwind transitions to eng->eh_events (#6568).
+__attribute__((noinline, section(".text.wf_eh")))
+static void wf_opt_codegen_record_eh(WfEngine* eng, const WfOptEmitOut* emit, const WfOptEncJob* job, const WfOptEncWork* enc,
+                                     uint32_t long_branches, bool has_align, uint32_t start, uint32_t bytes)
+{
+    static const uint8_t gpr_to_dwarf[16] __attribute__((section(".rodata.wf_eh"))) = {
+        0u, 2u, 1u, BUSTER_WF_TARGET_DWARF_RBX, BUSTER_WF_TARGET_DWARF_RSP, BUSTER_WF_TARGET_DWARF_RBP, 4u, 5u,
+        8u, BUSTER_WF_TARGET_DWARF_R9, 10u, 11u, BUSTER_WF_TARGET_DWARF_R12, BUSTER_WF_TARGET_DWARF_R13,
+        BUSTER_WF_TARGET_DWARF_R14, BUSTER_WF_TARGET_DWARF_R15,
+    };
+    WfEhEvent buf[16];
+    uint32_t n = 0u;
+    if (emit->no_end_ret)
+    {
+        buf[n++] = (WfEhEvent){ .text_off = start, .kind = (uint8_t)WF_EH_EV_NO_END_RET, .reg = 0u, .src_reg = 0u, .pad = 0u };
+    }
+    for (uint32_t i = 0u; i < emit->eh_event_count; i += 1u)
+    {
+        const WfOptEmitEh ev = emit->eh_events[i];
+        const uint32_t off = wf_opt_enc_offset(job, enc, ev.op_idx, long_branches, has_align);
+        if (ev.kind == WF_EMIT_EH_RET)
+        {
+            const uint8_t kind = off + 1u == bytes ? (uint8_t)WF_EH_EV_RET_END : (uint8_t)WF_EH_EV_RET_MID;
+            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .reg = 0u, .src_reg = 0u, .pad = 0u };
+        }
+        else if (off < bytes)
+        {
+            const uint8_t kind = ev.kind == WF_EMIT_EH_REG_AT_RSP ? (uint8_t)WF_EH_EV_REG_AT_RSP
+                                 : ev.kind == WF_EMIT_EH_REG_IN_REG ? (uint8_t)WF_EH_EV_REG_IN_REG
+                                                                    : (uint8_t)WF_EH_EV_REG_RESTORE;
+            const uint8_t dreg = gpr_to_dwarf[ev.reg & 15u];
+            const uint8_t dsrc = ev.kind == WF_EMIT_EH_REG_IN_REG ? gpr_to_dwarf[ev.src_reg & 15u] : 0u;
+            buf[n++] = (WfEhEvent){ .text_off = start + off, .kind = kind, .reg = dreg, .src_reg = dsrc, .pad = 0u };
+        }
+        if (BUSTER_UNLIKELY(n == 16u))
+        {
+            wf_eh_append_events(eng, buf, n);
+            n = 0u;
+        }
+    }
+    if (n != 0u)
+    {
+        wf_eh_append_events(eng, buf, n);
+    }
+}
+
 // Appends the encoded function, whose code already lies past .text's end, with its constants, relocations and symbol. All of
 // it or nothing: a refusal takes back the data placed, its relocations, the symbols added, and what is known of their homes.
 static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFnDesc* fn, const WfOptEmitOut* emit,
-                                  const WfOptEncReloc* relocs, uint32_t reloc_count, uint32_t start, uint32_t bytes)
+                                  const WfOptEncJob* job, const WfOptEncWork* enc, const WfOptEncResult* r,
+                                  const WfOptEncReloc* relocs, uint32_t start)
 {
+    const uint32_t reloc_count = r->reloc_count;
+    const uint32_t bytes = r->bytes;
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
     uint32_t helpers[WF_EMIT_FN_COUNT];
     memcpy(helpers, cg->helpers, sizeof(helpers));
@@ -589,10 +691,10 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
     }
     for (uint32_t i = 0u; i < reloc_count && cg->why == NULL; i += 1u)
     {
-        const WfObjReloc r = wf_opt_codegen_reloc(cg, eng, &relocs[i], consts);
+        const WfObjReloc r_out = wf_opt_codegen_reloc(cg, eng, &relocs[i], consts);
         if (eng->reloc_count >= eng->reloc_cap)
         {
-            (void)wf_grow_relocs_cold(eng);
+            (void)wf_grow_cold(eng, WF_TABLE_RELOC, eng->reloc_count + 1u);
         }
         if (eng->reloc_count >= eng->reloc_cap)
         {
@@ -600,7 +702,7 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         }
         else
         {
-            eng->relocs[eng->reloc_count] = r;
+            eng->relocs[eng->reloc_count] = r_out;
             eng->reloc_count += 1u;
         }
     }
@@ -624,9 +726,13 @@ static void wf_opt_codegen_append(WfOptCodegen* cg, WfEngine* eng, const WfOptFn
         eng->decl_is_weak = false;
         // The labels it was given are -O0's; the function's place is known here.
         eng->fn_fixup_count -= 1u;
-        WfObjSym* const s = &eng->syms[eng->fn_fixups[eng->fn_fixup_count].sym_idx];
+        WfObjSym* const s = &eng->syms[wf_fn_fixup(eng, eng->fn_fixup_count)->sym_idx];
         s->value = start;
         s->size = bytes;
+        if (BUSTER_UNLIKELY(emit->no_end_ret || emit->eh_event_count != 0u))
+        {
+            wf_opt_codegen_record_eh(eng, emit, job, enc, r->long_branches, r->align_pad_bytes != 0u, start, bytes);
+        }
 #if BUSTER_WF_CHECK_LABELS
         wf_eh_note_optimized(start);
 #endif
@@ -711,6 +817,7 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     char text[sizeof(eng->fail_text)];
     memcpy(text, eng->fail_text, sizeof(text));
     eng->failed = false;
+    eng->fail_stays = false;
     for (uint32_t k = 0u; k <= at && !eng->failed; k += 1u)
     {
         if (k < at || who != WF_B1_ERROR_STANDS)
@@ -923,7 +1030,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                 .text_base = start,
                 .relocs = relocs,
                 .reloc_cap = emit.op_count + 1u,
-                .isa = eng->opt->cfg.isa_mask,
+                .isa = cg->mod.funcs[built].isa,
             };
             const WfOptEncResult r = wf_opt_enc_job(&job, &enc);
             if (r.status != WF_ENC_OK)
@@ -944,7 +1051,7 @@ static bool wf_opt_codegen_fn(WfOptCodegen* cg, WfEngine* eng, uint32_t fi)
                     sites = (WfOptBlockSites){ &cg->mod.funcs[built], &b2, &emit, label_off, start };
                     cg->sites = &sites;
                 }
-                wf_opt_codegen_append(cg, eng, fn, &emit, relocs, r.reloc_count, start, r.bytes);
+                wf_opt_codegen_append(cg, eng, fn, &emit, &job, &enc, &r, relocs, start);
                 cg->sites = NULL;
             }
         }

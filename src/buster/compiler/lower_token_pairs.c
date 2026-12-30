@@ -70,6 +70,13 @@ enum WfPairSet : uint32_t
                            WF_PAIR_S_STMTS,
 };
 
+// What never follows `__extension__` (#6422), which has no left class of its own: the table is full, and these are valid
+// after it in some places, so the rules can't hold them: `__extension__;` at file scope, a `)` or `,` in an attribute's
+// list, `_Static_assert` among the statements' keywords and `*` among the openers. wf_pair_loose_cold tells those apart.
+#define BUSTER_WF_PAIR_AFTER_EXTENSION                                                                                                                      \
+    (WF_PAIR_S_ENDS | WF_PAIR_S_STMTS | BUSTER_WF_PAIR_S(LBRACE) | BUSTER_WF_PAIR_S(BINARY) | BUSTER_WF_PAIR_S(DOT) | BUSTER_WF_PAIR_S(OPEN) |             \
+     BUSTER_WF_PAIR_S(DEFAULT))
+
 // What a token is to the one after it: X(class, the right classes that never follow it).
 #define BUSTER_WF_PAIR_LEFTS(X) \
     X(FREE, 0u) \
@@ -283,7 +290,11 @@ static inline __attribute__((always_inline)) uint64_t wf_pair_scan(__m512i vk, _
     const __m512i never = _mm512_permutex2var_epi8(_mm512_load_si512(wf_pair_never), cell, _mm512_load_si512(wf_pair_never + 64));
     const uint64_t names = (uint64_t)_mm512_mask_cmpeq_epi8_mask(_mm512_cmpeq_epi8_mask(vk, v_id), vn, v_id);
     const uint64_t no_type = (uint64_t)_mm512_movepi8_mask(left) | names;
-    const uint64_t result = (uint64_t)_mm512_test_epi8_mask(never, _mm512_shuffle_epi8(v_bits, right)) | (names & ((no_type << 1) | *io_before));
+    const __m512i right_bit = _mm512_shuffle_epi8(v_bits, right);
+    // The set's four bytes, by the right class's top two bits: the only bits of the shifted index that vary in eight.
+    const __m512i after_extension = _mm512_permutexvar_epi8(_mm512_srli_epi16(right, 5), _mm512_set1_epi64((long long)(uint64_t)(uint32_t)BUSTER_WF_PAIR_AFTER_EXTENSION));
+    const uint64_t extension = (uint64_t)_mm512_mask_test_epi8_mask(_mm512_cmpeq_epi8_mask(vk, _mm512_set1_epi8(WF_TOK_KW_EXTENSION)), after_extension, right_bit);
+    const uint64_t result = (uint64_t)_mm512_test_epi8_mask(never, right_bit) | extension | (names & ((no_type << 1) | *io_before));
     *io_before = no_type >> 63;
     return result;
 }
@@ -528,14 +539,17 @@ static void wf_fail_unexpected_cold(WfEngine* eng, uint32_t p)
     wf_fail_after_cold(eng, p, what);
 }
 
-// Whether the pair at p and p + 1 is an empty item of an attribute's list, `__attribute__((a,))`, which is valid.
+// Whether the pair at p and p + 1 is one of the valid ones that the scan reports: an empty item of an attribute's list,
+// `__attribute__((a,))` or `((__extension__))`, or one of the others after `__extension__` (#6422).
 BUSTER_WF_COLD
-static bool wf_pair_loose_cold(const uint8_t* kinds, uint32_t p)
+static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
 {
-    bool result = false;
+    const uint8_t* const kinds = tile->kind;
     const uint8_t a = kinds[p];
     const uint8_t b = kinds[p + 1u];
-    if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
+    bool result = a == WF_TOK_KW_EXTENSION && (b == WF_TOK_KW_STATIC_ASSERT || b == WF_TOK_STAR ||
+                                               (b == WF_TOK_SEMI && tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u));
+    if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
     {
         // Out through the parentheses around p, to one that `__attribute__` opens.
         uint32_t closed = 0u;
@@ -596,7 +610,7 @@ static void wf_pair_fail_cold(WfEngine* eng, uint32_t count)
                 }
             }
 #endif
-            if (!wf_pair_loose_cold(kinds, p))
+            if (!wf_pair_loose_cold(eng->tile, p))
             {
                 found = true;
                 // `1e+;` is a malformed number before it is a broken pair.

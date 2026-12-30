@@ -3,13 +3,13 @@
 // buster-cc's start-up (#4961): the driver runs before glibc has initialised, and glibc starts late, in place, the
 // first time something needs it.
 //
-// Linked with -Wl,-e,wf_cc_start, the kernel enters wf_cc_start instead of crt1's _start. It moves the stack pointer
-// down and runs the driver there. The engine reaches the kernel by itself (os.h) and the memory and
-// string functions below need no start-up, so an ordinary compile ends in exit_group having run none of glibc. The
-// first call of a gated glibc function (a diagnostic, the allocator, threads) saves the compile's registers
-// and jumps to crt1's _start with the kernel's stack pointer, exactly as the kernel would have: glibc initialises,
-// calls main, and main returns to the saved compile, which carries on with glibc ready. Without the linker flag the
-// program starts as any other does and main runs the driver.
+// Linked with -Wl,-e,wf_cc_start, the kernel enters wf_cc_start instead of crt1's _start, which runs the driver. The
+// engine reaches the kernel by itself (os.h) and the memory and string functions below need no start-up, so an ordinary
+// compile ends in exit_group having run none of glibc. The first call of a gated glibc function (a diagnostic, the
+// allocator, threads) saves the compile's registers and calls __libc_start_main, as crt1's _start does, with the kernel's
+// arguments but on the stack in use, below the compile's frames: glibc initialises, calls main, and main returns to the
+// saved compile, which carries on with glibc ready, over the frames of __libc_start_main, to which nothing returns.
+// Without the linker flag the program starts as any other does and main runs the driver.
 //
 // On the 9700X a static glibc program that only returns costs 0.168 M cycles and 26 page faults a process, and one
 // that enters at its own symbol and exits 0.029 M and 1.
@@ -18,15 +18,23 @@
 // of the engine it runs before any of the engine's code does (#5672): a CPU or OS without this build's AVX-512 gets a
 // line on standard error and exit status 1, not SIGILL. The including driver names itself in BUSTER_WF_CC_TOOL.
 
-#include <buster/cpu.h>
+#include <cpuid.h>
+// cpu's functions stay inside the program, as `static` ones do (docs/modules.md, "Programs that are still one file").
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
+#include <buster/cpu.c>
+#pragma clang attribute pop
 
 static int wf_cc_main(int argc, char** argv);
 
 // The kernel's stack pointer at entry (argc, then argv, envp and the auxiliary vector), and the compile's while glibc
 // starts.
+#ifndef BUSTER_WF_USE_STATIC_FRONT // a driver with a front defines it before that
 __attribute__((used)) static uintptr_t* wf_cc_entry_sp;
+#endif
 __attribute__((used)) static uintptr_t wf_cc_resume_sp;
 
+// __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), the last of them on the stack. glibc finds the
+// environment and the auxiliary vector behind argv.
 __attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
 {
     __asm__("pushq %rbx\n"
@@ -36,9 +44,19 @@ __attribute__((naked, noinline, used)) static void wf_cc_enter_glibc(void)
             "pushq %r14\n"
             "pushq %r15\n"
             "movq %rsp, wf_cc_resume_sp(%rip)\n"
-            "movq wf_cc_entry_sp(%rip), %rsp\n"
-            "xorl %edx, %edx\n"
-            "jmp _start\n");
+            "movq wf_cc_entry_sp(%rip), %rax\n"
+            "leaq main(%rip), %rdi\n"
+            "movl (%rax), %esi\n"
+            "leaq 8(%rax), %rdx\n"
+            "xorl %ecx, %ecx\n"
+            "xorl %r8d, %r8d\n"
+            "xorl %r9d, %r9d\n"
+            "xorl %ebp, %ebp\n"
+            "andq $-16, %rsp\n"
+            "pushq %rax\n"
+            "pushq %rax\n"
+            "call __libc_start_main\n"
+            "hlt\n");
 }
 
 __attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
@@ -53,6 +71,20 @@ __attribute__((naked, noinline, noreturn, used)) static void wf_cc_resume(void)
             "ret\n");
 }
 
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+// Runs a function on another stack, which starts below TOP, and returns what it returns.
+__attribute__((naked, noinline)) static int wf_cc_call_on(const void* argument, int (*function)(const void*), void* top)
+{
+    __asm__("pushq %rbx\n"
+            "movq %rsp, %rbx\n"
+            "movq %rdx, %rsp\n"
+            "callq *%rsi\n"
+            "movq %rbx, %rsp\n"
+            "popq %rbx\n"
+            "ret\n");
+}
+#endif
+
 // Returns once main has come back here with glibc initialised.
 BUSTER_WF_COLD static void wf_cc_start_glibc(void)
 {
@@ -63,13 +95,68 @@ BUSTER_WF_COLD static void wf_cc_start_glibc(void)
     wf_libc_late = false;
 }
 
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+// Mark the .bss PT_LOAD segment holding wf_cc_front MADV_NOHUGEPAGE from the kernel's auxv before touching any .bss
+// byte, so THP=always hosts do not auto-promote unused 2 MiB slots on small units (#5349).
+static void wf_cc_nohuge_bss(const uintptr_t* entry_sp, uintptr_t target)
+{
+    const uintptr_t* sp = entry_sp + 2u + entry_sp[0];
+    while (*sp != 0u)
+    {
+        sp += 1u;
+    }
+    sp += 1u;
+    uintptr_t phdr_addr = 0u;
+    uintptr_t phnum = 0u;
+    while (sp[0] != 0u)
+    {
+        if (sp[0] == 3u)
+        {
+            phdr_addr = sp[1];
+        }
+        else if (sp[0] == 5u)
+        {
+            phnum = sp[1];
+        }
+        sp += 2u;
+    }
+    const Elf64_Phdr* const phdrs = (const Elf64_Phdr*)phdr_addr;
+    uintptr_t bias = 0u;
+    for (uintptr_t i = 0u; phdrs != NULL && i < phnum; i += 1u)
+    {
+        if (phdrs[i].p_type == PT_PHDR)
+        {
+            bias = phdr_addr - (uintptr_t)phdrs[i].p_vaddr;
+        }
+    }
+    for (uintptr_t i = 0u; phdrs != NULL && i < phnum; i += 1u)
+    {
+        const uintptr_t seg_lo = bias + (uintptr_t)phdrs[i].p_vaddr;
+        const uintptr_t seg_hi = seg_lo + (uintptr_t)phdrs[i].p_memsz;
+        if (phdrs[i].p_type == PT_LOAD && seg_lo <= target && target < seg_hi)
+        {
+            const uintptr_t bss_lo = (seg_lo + (uintptr_t)phdrs[i].p_filesz) & ~(uintptr_t)4095u;
+            const uintptr_t bss_hi = (seg_hi + 4095u) & ~(uintptr_t)4095u;
+            if (bss_hi > bss_lo)
+            {
+                (void)wf_sys_call3(SYS_madvise, (long)bss_lo, (long)(bss_hi - bss_lo), MADV_NOHUGEPAGE);
+            }
+        }
+    }
+}
+#endif
+
 // The driver on this build's version of the engine, once wf_cc_start_c has found that the CPU runs it. wf_cc_start
 // calls it on the stack it aligned, not under wf_cc_start_c's frame: the driver's locals keep their place in their
 // 64-byte lines whatever the check's code is.
 __attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr_t* entry_sp)
 {
+#ifdef BUSTER_WF_USE_STATIC_FRONT
+    wf_cc_nohuge_bss(entry_sp, (uintptr_t)&wf_cc_front);
+#endif
     wf_cc_entry_sp = entry_sp;
     wf_libc_late = true;
+    wf_libc_late_environment = (char**)(entry_sp + 1u + entry_sp[0] + 1u);
     wf_libc_late_init = wf_cc_start_glibc;
     const int code = wf_cc_main((int)entry_sp[0], (char**)(entry_sp + 1));
     if (wf_libc_late)
@@ -116,13 +203,11 @@ BUSTER_HOST_BASELINE __attribute__((used)) static uintptr_t* wf_cc_start_c(uintp
     return entry_sp;
 }
 
-// glibc's start-up, entered later at the kernel's stack pointer, runs in the 256 KiB this leaves above the compile.
 __attribute__((naked, noreturn, used)) void wf_cc_start(void);
 void wf_cc_start(void)
 {
     __asm__("xorl %ebp, %ebp\n"
             "movq %rsp, %rdi\n"
-            "subq $262144, %rsp\n"
             "andq $-64, %rsp\n"
             "call wf_cc_start_c\n"
             "movq %rax, %rdi\n"
@@ -166,12 +251,30 @@ BUSTER_HOST_BASELINE __attribute__((noinline)) static int wf_cc_main_checked(int
     return result;
 }
 
+// The pages that app/cc.ld has around what glibc's start writes and nothing changes afterwards. Other links have none.
+__attribute__((weak)) extern char wf_cc_protected[];
+__attribute__((weak)) extern char wf_cc_protected_end[];
+
+// Makes them read-only, as glibc's start does in a program that is linked with `-z relro`, or ends the process, as that does. lld gives those pages a
+// segment of their own then, for which every process pays, also one that never starts glibc.
+BUSTER_HOST_BASELINE __attribute__((noinline)) static void wf_cc_protect(void)
+{
+    const uintptr_t start = (uintptr_t)wf_cc_protected;
+    const uintptr_t end = (uintptr_t)wf_cc_protected_end;
+    if (start != end && wf_sys_call3(SYS_mprotect, (long)start, (long)(end - start), PROT_READ) != 0)
+    {
+        host_tier_error(BUSTER_WF_CC_TOOL, "what glibc's start has written can't be made read-only");
+        host_tier_exit(1);
+    }
+}
+
 // Entered by glibc: at its late start, to return into the compile that started it, or as any program's main when the
 // link has no -Wl,-e,wf_cc_start. Baseline code as the rest of the start is, but in .text, at the size it had before
 // the check: the memory functions below keep their addresses.
 BUSTER_HOST_BASELINE_CODE int main(int argc, char** argv)
 {
     int result = 0;
+    wf_cc_protect();
     if (wf_cc_resume_sp != 0u)
     {
         wf_cc_resume();
@@ -376,6 +479,14 @@ BUSTER_WF_CC_LIBC void* memchr(const void* memory, int value, size_t count)
     {
         uint64_t hits = wf_cc_block_equal(block, needle) >> skew << skew;
         size_t scanned = 64u - skew;
+        bool near = hits != 0u; // it is in the next four blocks: a header's whole text may be searched for what it doesn't have
+        while (!near && scanned < count && count - scanned >= 256u)
+        {
+            const uint64_t first = wf_cc_block_equal(block + 64u, needle) | wf_cc_block_equal(block + 128u, needle);
+            near = (first | wf_cc_block_equal(block + 192u, needle) | wf_cc_block_equal(block + 256u, needle)) != 0u;
+            block += near ? 0u : 256u;
+            scanned += near ? 0u : 256u;
+        }
         while (hits == 0u && scanned < count)
         {
             block += 64u;
@@ -436,20 +547,35 @@ BUSTER_WF_CC_LIBC char* strrchr(const char* text, int value)
     return (char*)(uintptr_t)last;
 }
 
+// The difference of the first bytes that differ, up to the first terminator and the COUNT-th byte, or 0: 64 bytes at a time, and one where a
+// string is near the end of a page, as the next page may not be there. A process compares its options with some 500 names.
+static inline int wf_cc_compare(const char* left, const char* right, size_t count)
+{
+    const uint8_t* const a = (const uint8_t*)left;
+    const uint8_t* const b = (const uint8_t*)right;
+    size_t at = 0u;
+    uint64_t stops = 0u;
+    while (stops == 0u && at < count)
+    {
+        const bool near_end = ((uintptr_t)(a + at) & 4095u) > 4032u || ((uintptr_t)(b + at) & 4095u) > 4032u;
+        const uint64_t keep = near_end ? 1u : ~UINT64_C(0);
+        const __m512i x = _mm512_maskz_loadu_epi8(_cvtu64_mask64(keep), a + at);
+        const __m512i y = _mm512_maskz_loadu_epi8(_cvtu64_mask64(keep), b + at);
+        const __mmask64 same = _mm512_mask_cmpeq_epi8_mask(_mm512_test_epi8_mask(x, x), x, y); // and no terminator
+        stops = ~_cvtmask64_u64(same) & keep;
+        at += stops != 0u ? _tzcnt_u64(stops) : _mm_popcnt_u64(keep);
+    }
+    return stops != 0u && at < count ? (int)a[at] - (int)b[at] : 0;
+}
+
 BUSTER_WF_CC_LIBC int strcmp(const char* left, const char* right)
 {
-    const size_t left_length = strlen(left);
-    const size_t right_length = strlen(right);
-    return memcmp(left, right, (left_length < right_length ? left_length : right_length) + 1u);
+    return wf_cc_compare(left, right, SIZE_MAX);
 }
 
 BUSTER_WF_CC_LIBC int strncmp(const char* left, const char* right, size_t count)
 {
-    const char* const left_end = (const char*)memchr(left, 0, count);
-    const char* const right_end = (const char*)memchr(right, 0, count);
-    const size_t left_length = left_end != NULL ? (size_t)(left_end - left) + 1u : count;
-    const size_t right_length = right_end != NULL ? (size_t)(right_end - right) + 1u : count;
-    return memcmp(left, right, left_length < right_length ? left_length : right_length);
+    return wf_cc_compare(left, right, count);
 }
 
 BUSTER_WF_CC_LIBC char* strstr(const char* text, const char* pattern)

@@ -27,6 +27,12 @@ correctness policy and do not queue hardware jobs.
    lock through the runner hook, checks the Madrid window before setup,
    verifies the prepared inputs, runs its selected cases and retains evidence.
    Completing the job lets other existing lock users run before the next item.
+   A block of a backlog's run whose cases have nothing to measure isn't among
+   them: the preparation, which has the machine, seals it with its cases
+   skipped, and `idle-blocks` hands that evidence on from a hosted runner under
+   the block's usual job name. On December 28 and 29, 2026, 82 of 108 block
+   jobs had nothing to measure. They waited 147 minutes in all for the machine
+   and held it for 19.
 3. `benchmarks` is the hosted collector. Its historical job name remains
    `Native tests and benchmarks on Benchpress (Ryzen 7 9700X)` for the coverage
    interface. It verifies all required block receipts. If preparation
@@ -78,7 +84,10 @@ An exhausted campaign remains incomplete. Starting a distinct request
 creates separately identified evidence and does not erase the old campaign.
 
 All four blocks are represented, including blocks whose cases the existing
-selector skips. A skipped case has no execution receipt. A failed or
+selector skips. The preparation asks for each case by the condition of its own
+step (`BUSTER_CAMPAIGN_CASE_c013` and so on, which `changes --self-test`
+compares), and only a plain `false` counts, so a case that nothing is said of is
+measured. A snapshot's blocks all run on the 9700X. A skipped case has no execution receipt. A failed or
 partially executed case cannot be relabeled as skipped. An already accepted
 block is verified and returns `run=false`; it is not measured again. Such a
 verification job still incurs the runner hook and setup costs.

@@ -121,9 +121,9 @@ static void wf_spmd_memory(WfB1FnCtx* fc, uint32_t body)
     }
 }
 
-static bool wf_spmd_forbidden(const WfEngine* eng, uint8_t t, uint32_t data)
+static bool wf_spmd_forbidden(uint8_t t, uint32_t data)
 {
-    return wf_opt_is_atomic_tok(eng, t, data) || t == WF_TOK_KW_ASM || t == WF_TOK_KW_VOLATILE || t == WF_TOK_KW_STATIC ||
+    return wf_tok_is_atomic_kw(t, data) || t == WF_TOK_KW_ASM || t == WF_TOK_KW_VOLATILE || t == WF_TOK_KW_STATIC ||
            (t >= WF_TOK_KW_ATOMIC_LOAD_N && t <= WF_TOK_KW_SYNC_SYNCHRONIZE) ||
            (t >= WF_TOK_KW_ATOMIC_EXCHANGE_N && t <= WF_TOK_KW_ATOMIC_FETCH_XOR);
 }
@@ -169,7 +169,7 @@ static bool wf_spmd_address(const WfB1FnCtx* fc, uint32_t i)
     if (address && prev == WF_TOK_RPAREN)
     {
         const uint32_t open = wf_group_start(k, i - 2u);
-        address = wf_b1d_is_type_start_tok(fc, k, fc->eng->tok_data, open + 1u, i - 2u) ||
+        address = wf_b1d_is_decl_stmt_start(fc, k, fc->eng->tok_data, open + 1u, i - 2u) ||
                   (open > 0u && k[open - 1u] == WF_TOK_KW_IF);
     }
     return address;
@@ -254,7 +254,7 @@ static bool wf_spmd_reads_update(const uint8_t* k, WfSpmdUse use, uint32_t body)
 static bool wf_spmd_known_call(const WfEngine* eng, uint32_t id)
 {
     const uint32_t attrs = id < eng->opt->ident_meta_cap ? eng->opt->ident_meta[id].attr_flags : 0u;
-    bool ok = (attrs & (BUSTER_WF_OPT_ATTR_CONST | BUSTER_WF_OPT_ATTR_PURE)) != 0u;
+    bool ok = (attrs & BUSTER_WF_LINK_SIDE_EFFECT_FREE) != 0u;
     if (!ok)
     {
         static const char* const names[] = {
@@ -1058,7 +1058,7 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
             {
                 before -= 1u;
             }
-            bool decl = wf_b1d_is_type_start_tok(fc, k, d, before, i);
+            bool decl = wf_b1d_is_decl_stmt_start(fc, k, d, before, i);
             if (k[before] == WF_TOK_COMMA)
             {
                 // Look for the preceding declarator in the same list. A
@@ -1186,7 +1186,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         {
             wf_spmd_error(eng, loop, 0u, t == WF_TOK_KW_BREAK ? "break leaves the loop" : "return leaves the loop");
         }
-        else if (wf_spmd_forbidden(eng, t, d[i]))
+        else if (wf_spmd_forbidden(t, d[i]))
         {
             wf_spmd_error(eng, loop, body->helper ? fc->fn_desc->name_id : 0u, "asm, volatile, atomic or static in the body");
         }
@@ -1211,7 +1211,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
                 const WfSpmdAccess dst = { .id = id, .base = wf_spmd_base(body, id) };
                 wf_spmd_bound(body, &dst, 0, true);
             }
-            if (id == eng->opt->id_atomic || wf_spmd_word(eng, id, "__builtin_alloca") || wf_spmd_word(eng, id, "alloca") ||
+            if (wf_spmd_word(eng, id, "__builtin_alloca") || wf_spmd_word(eng, id, "alloca") ||
                 (loc.aux & BUSTER_WF_B1_LOC_HAS_MFL) != 0u)
             {
                 wf_spmd_error(eng, loop, id, "atomic, volatile or alloca in the body");

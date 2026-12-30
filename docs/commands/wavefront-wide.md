@@ -300,5 +300,5 @@ and the other compiler's fails there, as one between clang's and gcc's does:
 | a 64-byte vector returned without AVX-512, or any wide one without AVX | memory | clang: two or more registers |
 | a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
 
-`opt/exec/wide_abi.c` passes 38 types between every two of clang, gcc and both of `buster-opt`'s paths, and what the first
+`opt/exec/wide_abi.c` passes 43 types, five of them in 40 more structures (#6956), between every two of clang, gcc and both of `buster-opt`'s paths, and what the first
 three rows name between gcc and `buster-opt` alone.

@@ -9,12 +9,15 @@ The optimizing driver: its code, its encoder, the checks on B1 and B2, and the d
   ```sh
   clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/opt_bench.c -o build/wf_opt_bench -lm
   ./build/wf_opt_bench --self-test
-  ./build/wf_opt_bench --check-m0 --repo . --clang clang --wf-cc build/buster-cc --host-arch znver5 \
+  ./build/wf_opt_bench --check-m0 --profile full --repo . --clang clang --wf-cc build/buster-cc --host-arch znver5 \
       --sqlite /var/lib/buster-9700x/corpora/preprocessor-391e729af658/sqlite \
       --speedtest /path/to/speedtest1.c --lua /path/to/lua-5.4.8/src
   ```
-  Covers the restored 28-kernel array/numeric loop suite (`samples/compiler/opt/bench/array_loops.c`, `samples/compiler/opt/bench/array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`samples/compiler/opt/bench/track2_plain.c`, `samples/compiler/opt/bench/track2_legality.c`, `samples/compiler/opt/bench/track2_c17_static.c`, `samples/compiler/opt/bench/track2_hand.c`, `samples/compiler/opt/bench/track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5
+  Covers the 28-kernel array/numeric loop suite (`array_loops.c`, `array_loops_harness.c`), Track-2 plain + legality + guard-page + C17 `[static N]` + AVX-512 hand ceilings (`track2_plain.c`, `track2_legality.c`, `track2_c17_static.c`, `track2_hand.c`, `track2_harness.c`), Lua 5.4.8 (33 units x 3 link orders x 5
   scripts), and `speedtest1` (`--verify`).
+  - Half of a suite's inputs, an unknown option and one without its operand fail (#5633). `--tmp` is a new directory.
+  - The last line names what passed, failed and didn't run. `--profile full` needs all four. No workflow has
+    `speedtest1.c`, which is SQLite 3.53.2's.
 
 - **The run time of one build says little on Zen 5.** With one store more or less in it, a small loop can take 8% longer. So compare two
   versions of generated code over many builds, as [the register design](../wavefront-registers.md#timing-generated-code-on-zen-5) does.
@@ -390,7 +393,7 @@ full section say, has its constants, data, relocations and symbols taken back (`
 
 **What falls back:** complex and binary128 values, aggregates passed at an alignment above 64 bytes or returned at one above
 16 (vectors are not), [two rare shapes of arguments](https://github.com/buster14a/buster/issues/6352), inline assembly but for the forms below, atomic updates that need a
-compare-exchange loop, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
+compare-exchange loop, `_Atomic` structs and types over 8 bytes, variably modified types but for the arrays that `wf_b1_lowers_vla` names, tables of label differences
 and thread-local ones of labels, `__builtin_signbit`, and calls of an `always_inline` function that nothing defines but inline
 and that [can't be inlined](wavefront-inlining.md). The report names the assembly's template and
 the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none of these (#5994).
@@ -399,18 +402,16 @@ needs more again with eight times as much.
 
 **The unit's tables (#6396).** The module's symbols, their names, the data that functions bring, its relocations and its parameters are in tables that
 start with an estimate for the unit (`wf_opt_mod_set_caps_for_engine`). One that is full moves to one of twice the size at the top of the module's
-arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. A better estimate isn't needed for that, and
-larger ones cost small units pages. A unit whose names, strings or addresses didn't fit took `-O0`'s code before without a word: preprocessed ones,
-since the engine counts the names from headers but not the main file's, and those with some 14,000 functions or a local table of 1,033 addresses.
-These limits stay, and both drivers have them: 65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the
-kernel gives the optimizer no memory, under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
+arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. Both drivers have these limits:
+65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the kernel gives the optimizer no memory,
+under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
 `warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`. It is the only warning of the driver, which takes `-w` and
 the `-W` options and ignores them, so they don't change it. `--opt-strict` fails instead.
 
 **Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
 function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
 a plain branch (`wf_b1_known_cond`), and ends the block behind a call that doesn't return (`wf_b1_end_no_return`). An `if` that
-guards only `__builtin_unreachable()` is left out with its test. Null pointers and floating-point constants aren't known here.
+guards only `__builtin_unreachable()` is left out with its test. Constant pointers, floats and 128-bit ints fold too (#6454).
 Until B2 drops them the blocks are in the IR, and a loop there may lead into one that runs: `wf_opt_scc_is_irreducible` doesn't take
 that for a second entry, which would cost the function the faster interval builder.
 [`-O0`'s rules](wavefront-codegen.md#code-that-cant-run-leaves-nothing-in-the-object-6319) say what a call that doesn't return is.
@@ -420,6 +421,10 @@ it finds an error, `-O0`'s copy of the reader reads the function again and words
 function's code, and the report says `B1 alone finds an error`. It also checks what B1 hasn't read to its end: a function
 that B1 refuses, and one with tokens that it stepped over. A static or inline function that only `-O0`'s code or dead code
 called is checked at the end.
+
+**B1 asks the engine what C's rules alone decide** ([how](../c-types-and-constants.md#buster-opts-constants-and-initializers), #6202): sizes and
+offsets, what `_Generic` chooses, constants, and where each value of an initializer goes. A rule about these belongs in the engine's reader,
+never in a second one here.
 
 **B1 folds constants** as it emits (`wf_b1_fold`): integer operations and conversions of up to 64 bits on constants, and
 operations that a constant leaves without effect. A multiplication by a power of two is a shift, which an address can hold. A
@@ -463,7 +468,7 @@ division by zero, one that overflows, and a shift past the width stay as they ar
     constant.
   - A subscript with a constant reads a lane from the register. A variable whose lanes the function assigns to by subscript has
     an object, in parentheses or not, and so has one whose address is taken. A lane that a `_Generic` list with a comma after
-    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized: that function falls back.
+    it chooses, `_Generic(0, int: v[0], default: w[0]) = x`, isn't recognized, nor is one that `__builtin_choose_expr` does: that function falls back.
   - A cast between a vector and a scalar of its size keeps the bits. `-O0`'s code gets that wrong (#6038).
   - **Builtins:** every one that `-O0`'s lowering knows, from [the same table](wavefront-language.md#builtins). One of 16 bytes is an operation of `vec.un` or `vec.bin`, which names an
     instruction outside baseline x86-64 only when the source does (`pshufb128`, `palignr128`, the `sha` ones). One of 32 bytes
@@ -512,8 +517,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   that are another level's byte for byte aren't run again.
 - RAD's five programs with `--opt-strict`, so that no function takes `-O0`'s code, on the eight official tests, whose files must
   be those of clang's build.
-- musl's 1,336 units, and its run set against clang's build. About 200 of their functions take `-O0`'s code, mostly for atomic
-  operations by inline assembly and for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
+- musl's 1,336 units, and its run set against clang's build. 83 of their functions take `-O0`'s code, most of them
+  for complex values, and `BUSTER_WF_OPT_MUSL_FALLBACKS` has the number.
 - `samples/compiler/opt/exec/verified.c`: valid functions that a verifier once rejected.
 - `samples/compiler/opt/exec/builtins.c`: every vector builtin and shuffles of each kind, at `-march=x86-64` and
   `-v4`, and
@@ -571,8 +576,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   the object.
 - A `double` without an initializer in one case of a loop's `switch`: only that case moves it to and from the frame, and a
   `volatile` one has just the program's accesses, read back from the object (`wf_opt_dead_locals`, #6074).
-- The locks and fences of `_Atomic` scalars, which threads miss only by luck, read back from `values/atomic_paths.c`'s object at
-  three settings and from `buster-cc` (`wf_opt_atomic`, #6229). Atomic pointers and wider types are still plain (#5754).
+- The locks and fences of `_Atomic` objects, which threads miss only by luck, read back from three value fixtures' objects at
+  three settings and from `buster-cc` (`wf_opt_atomic`, #6229, #5754).
 - Every error that `buster-cc` finds in the invalid units of the other suites and of `samples/compiler/diag/errors.txt`,
   with
   its message, and what else is held to both drivers
@@ -616,9 +621,9 @@ build/wf_opt_diff self-test --wf-opt build/buster-opt
   whose optimized code is wrong, or, when the program is right only with everything optimized, whose code from `-O0` is. The
   report says whether that function alone makes the difference.
 - **`--known FILE`** lists failures that have an issue: `CASE TAB COMPILER TAB RESULT TAB #ISSUE`, the result being how the
-  report's text begins (`wrong: it prints something else`, `malformed: callee-saved: func_1`). A failure that isn't listed
-  fails the run. So does a listed one that is right, that fails in another way, or whose program is left out or isn't in the
-  run. A fix removes its lines.
+  report's text begins (`wrong: it prints something else`, `malformed: callee-saved: func_1`). A refusal is
+  `refused:` and its reason, without the source location. Unlisted failures fail the run, as do listed cases
+  that pass, fail differently or don't run. A fix removes its lines.
 - **Csmith's options** go by the seed (`diff_csmith_sets`), so that a range of seeds covers floats, deep expressions, many
   inline functions, builtins and programs without volatile objects.
 - **YARPGen** (#6036) is pinned at `1adb290f453505838f3aa33dc571f292b0c1810f` of `intel/yarpgen`, the revision of the

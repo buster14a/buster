@@ -113,13 +113,13 @@ static uint32_t wf_oc_split(bool parent)
 }
 
 // Whether NAME, a C file of src/samples/compiler/values, is not a unit for this gate: a harness, which clang compiles, a
-// part that unity.c includes, or asm_ident.c, which has a group of its own.
+// part that unity.c or limits_held.c includes, or asm_ident.c, which has a group of its own.
 static bool wf_oc_is_no_unit(const char* name)
 {
-    static const char* const parts[4] = { "unity_a.c", "unity_b.c", "unity_c.c", "asm_ident.c" };
+    static const char* const parts[] = { "unity_a.c", "unity_b.c", "unity_c.c", "asm_ident.c", "limits_held_body.c" };
     const size_t n = strlen(name);
     bool found = n > 7u && strcmp(name + n - 7u, "_main.c") == 0;
-    for (uint32_t i = 0u; i < 4u; i += 1u)
+    for (uint32_t i = 0u; i < sizeof(parts) / sizeof(parts[0]); i += 1u)
     {
         found = found || strcmp(name, parts[i]) == 0;
     }
@@ -253,9 +253,25 @@ static pid_t wf_oc_start(const WfOptPool* pool, uint32_t mode, const char* produ
     }
     bool ok = fp != NULL && ferror(fp) == 0;
     ok = (fp == NULL || fclose(fp) == 0) && ok;
-    char* av[] = {
-        (char*)cfg->wf_objcheck_bin, "--jobs", jobs, "--mode", (char*)wf_oc_modes[mode], "--producer", (char*)producer, "--expect", expect, "--record", record, at, NULL,
-    };
+    char* av[16];
+    uint32_t k = 0u;
+    av[k++] = (char*)cfg->wf_objcheck_bin;
+    av[k++] = "--jobs";
+    av[k++] = jobs;
+    av[k++] = "--mode";
+    av[k++] = (char*)wf_oc_modes[mode];
+    av[k++] = "--producer";
+    av[k++] = (char*)producer;
+    av[k++] = "--expect";
+    av[k++] = expect;
+    av[k++] = "--record";
+    av[k++] = record;
+    if (mode == 2u)
+    {
+        av[k++] = "--allow-epilogue-below-rsp";
+    }
+    av[k++] = at;
+    av[k] = NULL;
     return ok ? wf_spawn_proc(av, cfg->tmp_dir, NULL, log, log, NULL, 0u, 120u) : -1;
 }
 

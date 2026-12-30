@@ -196,7 +196,7 @@ static BUSTER_WF_COLD void wf_spmd_capture(WfEngine* eng, WfOptFnDesc* fn, uint3
         {
             const uint32_t open = i + 1u;
             const uint32_t off = d[open];
-            const uint32_t number = off <= eng->src_len ? 1u + wf_pp_count_newlines_avx512(eng->src, off) : 1u;
+            const uint32_t number = off <= eng->src_len ? 1u + wf_pp_count_newlines_avx512(eng->src, off, eng->cur_cr_end >= off) : 1u;
             WfSpmdLoop* const loop = wf_grow_alloc_cold(eng, sizeof(*loop));
             if (loop == NULL)
             {

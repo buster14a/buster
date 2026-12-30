@@ -103,7 +103,7 @@ label_out:
 #elif BUSTER_CASE == 22 // body limit: variable length array
     BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int vla[n]; vla[0] = in[i]; out[i] = vla[0];)
 #elif BUSTER_CASE == 23 // body limit: alloca
-    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int* const p = __builtin_alloca(sizeof(int)); *p = in[i]; out[i] = *p;)
+    BUSTER_BAD_LOOP((int i = 0; i < n; ++i), int* const p = (int*)__builtin_alloca(sizeof(int)); *p = in[i]; out[i] = *p;)
 #elif BUSTER_CASE == 24 // carried variable: last is read in the body
     BUSTER_BAD_LOOP((int i = 0; i < n; ++i), last = in[i]; out[i] = last;)
 #elif BUSTER_CASE == 25 // carried variable: sum address escapes to a pointer

@@ -66,8 +66,7 @@ C's lexer, interner and preprocessor do the work. The C++ mode adds:
 C's mode still has some of this wrong: `defined` from a macro ([#6197](https://github.com/buster14a/buster/issues/6197)),
 `__has_include(MACRO)` ([#6208](https://github.com/buster14a/buster/issues/6208)), a `__LINE__` on a later line of a macro call
 ([#6237](https://github.com/buster14a/buster/issues/6237)), and expansions that only the C++ mode gets right
-([#6207](https://github.com/buster14a/buster/issues/6207), [#6212](https://github.com/buster14a/buster/issues/6212),
-[#6213](https://github.com/buster14a/buster/issues/6213)). Once C has the fixes, the C++ mode's own code for them can go.
+([#6213](https://github.com/buster14a/buster/issues/6213)). Once C has the fixes, the C++ mode's own code for them can go.
 
 **Known differences from clang:**
 
@@ -111,13 +110,16 @@ clang -std=gnu17 -O2 -Isrc src/tests/compiler/cxx/check.c -o build/wf_cxx_check
 build/wf_cxx_check --self-test
 build/wf_cxx_check --facts build/buster-cxx clang        # keywords, predefined macros and queries in 12 dialects
 build/wf_cxx_check --places build/buster-cxx clang       # 264 spellings in every place a macro can put them, and #if
-build/wf_cxx_check --generate build/buster-cxx clang 1 1000   # random units from a seed, with macro calls over lines
+build/wf_cxx_check --generate build/buster-cxx clang 1 1000   # random units from a seed: calls over lines, and macros that hand on pasted names
 build/wf_cxx_check --fixtures build/buster-cxx clang src/samples/compiler/cxx
 build/wf_cxx_check --same BUILT src/samples/compiler/cxx   # two revisions' drivers, as same-code has built them ([guide](receipt.md))
 build/wf_cxx_check --unit build/buster-cxx clang FLAGS... unit.cpp    # any unit, against `clang -E -P`
 ```
 
 - **Tokens** are compared with clang's own, one by one, with their values, types and spellings. No difference is accepted.
+- **Generated units** also check C's macro expansion, whose code is the same. Each ends with six families of macros
+  (`check_random_family`) that hand each other pasted names, calls and commas, with definitions between their uses. That is how the
+  faults of [a macro's plan](wavefront-preprocessor.md#calls-written-out-in-a-macros-plan-6207) beside #6207's own were found.
 - **Declarations** of the fixtures named `decls-*` are compared with the frozen lists beside them, which come from clang's
   syntax tree. A fixture whose list is missing, empty or cut short fails. Only `decls-circles.decls` is the index's own: that
   program isn't valid, and the test is that the index gets through it. The plugin that prints the lists, and the scripts that

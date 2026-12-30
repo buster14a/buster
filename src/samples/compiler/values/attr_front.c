@@ -35,6 +35,23 @@ int af_two(void)
     return (AF_REST(p, 32) + AF_REST(q, 32)) * 100 + a + b;
 }
 
+// Behind a name it is that declarator's alone: neither the ones before it nor those behind it have it.
+int af_each(void)
+{
+    int a __attribute__((aligned(32))) = 1, b = 2;
+    char c = 3, d __attribute__((aligned(64))) = 4, e = 5;
+    __attribute__((aligned(16))) char f = 6, g __attribute__((aligned(128))) = 7, h = 8;
+    int *i __attribute__((aligned(16))) = &a, j = 9, k[2] __attribute__((aligned(32))) = { 10, 11 }, *l = &b;
+    int* volatile places[] = { &a, k };
+    char* volatile bytes[] = { &d, &f, &g, &h };
+    int** volatile pointer = &i;
+    const int rest = AF_REST(places[0], 32) + AF_REST(places[1], 32) + AF_REST(bytes[0], 64) + AF_REST(bytes[1], 16) + AF_REST(bytes[2], 128) +
+                     AF_REST(bytes[3], 16) + AF_REST(pointer, 16);
+    const int own = _Alignof(a) + _Alignof(d) + _Alignof(f) + _Alignof(g) + _Alignof(h) + _Alignof(i) + _Alignof(k);
+    const int natural = _Alignof(b) + _Alignof(c) + _Alignof(e) + _Alignof(j) + _Alignof(l);
+    return rest * 1000000 + own * 1000 + natural * 10 + *i + *l + c + d + e + f + g + h + j + k[1];
+}
+
 int af_lists(void)
 {
     __attribute__((unused)) __attribute__((aligned(128), unused)) struct AfPair s = { 3, 4 };

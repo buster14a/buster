@@ -18,7 +18,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   ```sh
   ./build/buster-wf --census --census-json /dev/shm/census.json --census-fns /dev/shm/fns.tsv --census-skip-tsv /dev/shm/skip.tsv --record /dev/shm/trace.wfr --no-write -c [flags...] input.c ...
   ```
-  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `src/samples/compiler/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 4 since #6202, which gave symbols, parameters and members their type's code and the recording a section of the units' type rows, which those codes number. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-cc`
+  Counts all nine M0 categories (statements by kind/length and `<= 64`-token slice coverage, records by operator/form/type class and cold rate, calls by arity and argument forms, member accesses and offsets/bit-fields, macro stops by plan kind, directive lines and skipped groups, file-scope declarations vs used symbols, locals/shadows per function, body tokens, and C17/GNU idioms), category 10 (`#5521` M0.3 CFG acyclicity, structured loops, forward/backward/computed `goto`, Duff's-device / jump-into-loop / Tarjan multi-entry SCC irreducibility, and true explicit+implicit leaf counts, with optional per-function TSV via `--census-fns`), and category 11, the C3 skip census (`#5715`): 34 named lowerer arms that consume tokens without emitting, by arm tokens and hits. `--census-skip-tsv` writes `arm<TAB>tokens<TAB>hits` per arm; `--census-skip-expect` requires a reviewed TSV with all 34 arms exactly once as `arm<TAB>tokens<TAB>decision<TAB>reason` (`inert`, `handled`, `fix` or `refuse`), including zero-count arms, and fails on any unknown, duplicate, missing or changed arm, so a new skip arm or count differs in review. The reviewed corpus lists live under `src/samples/compiler/skip_census/`; the `skip` gate checks SQLite, Lua, musl and c-testsuite against them. The run also writes a binary `WFR1` recording with `--record`, which the M1 kernel prototypes read (`wf_kernels.c`, deleted in #5358; [their record](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-m1-2026-12-12) pins the commits that hold it). A recording is the `WfRec*` structures as they stand, so a reader refuses a `version` it was not written for; `BUSTER_WF_REC_VERSION` changes with them and is 5. Version 4 (#6202) gave symbols, parameters and members their type's code and the recording a section of the units' type rows, which those codes number, and version 5 gives a function room for 128 parameters. `buster-wf --test` (`wf_test_record_format`) reads one back. All census hooks sit under `#if BUSTER_WF_ENABLE_TRACE`, leaving `buster-cc`
   bit-identical.
 
 ## Timing and code placement (`wf_bench`, `tools/dev/pad.c`)
@@ -28,20 +28,64 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   to the machine, takes the lock for holds of under two minutes with pauses between them, and prints the table for the pull
   request.
 
-  **Waiting for a turn.** Each driver (`buster-cc`, `buster-opt`) has one queue for all eight corpora and one
-  for subsets. One controller per queue can request time on the 9700X. Others in that queue wait until the controller
-  finishes or exits. Between holds it gives up the machine and pauses for 1 s after success or 30 s after failure.
-  Only `exclusive.sh` grants machine time. CI, older sweeps and other measurements still use the same machine lock.
+  <a id="when"></a>**When: once, after the review.** Open the pull request with its gates passed and say in the body that the timing
+  comes after the review. When a review has cleared the code, sweep that head once, put the table in the body, and queue
+  the pull request if it is within 1%. A review that finds something changes the code, and a sweep from before it is lost.
+  On December 28, 2026 the 27 sweeps sent by noon were for 13 issues, and the 17 that had been admitted by then had waited
+  a median of 37 minutes for it. The linker's `wf_bench --linker` follows the same rule.
+  - **A reviewer** reads the code and the tests. A sweep that is still to come is no finding, and REVIEW CLEAR doesn't wait for it.
+  - **Over 1%:** fix it, have the fix reviewed, and sweep again.
+  - **To tune, or where speed is the point of the change,** count instructions in your own container and time a cell or
+    two on the 9700X while you work. The sweep still comes once, at the end.
+  - **No more corpora than the change needs:** `sqlite3,shell`, and what **Inputs** below adds for the lexer, the
+    preprocessor and large changes. The first two take 31 s of the machine for `buster-cc` and 112 s for `buster-opt`, the five for the
+    lexer 2 and 5.6 minutes, and all eight 4.4 and 12.6 minutes.
 
-  The runner logs its admission delay separately from the machine wait. Each queue uses a file lock under
-  `~/buster-fast-bench/` named `.wf-sweep-{cc,opt}-{full,subset}`. Leave these files in place. The kernel releases
-  the lock when the controller exits. A hold already sent to `exclusive.sh` can still run to completion. The file
-  locks give no guarantee of arrival order or a maximum wait. Older controllers bypass admission until they finish,
-  so more than four sweeps can still be waiting for machine time during the transition.
+  <a id="shared"></a>**Which programs: each one that compiles the changed code.** The [queue's planner](ci.md#profiles) refuses a head that lacks one.
+  - **`compiler/opt/`** is only `buster-opt`'s, `compiler/cxx/` only `buster-cxx`'s, and `predefs.h` only the two C drivers'. All other files of
+    `compiler/` are shared: a change there needs a sweep of `buster-cc`, one of `buster-opt` and one of `buster-cxx`, which takes 22 s, in one hold.
+  - **Each change of `buster-opt`** also needs what it generates compared. If speedtest1, radbin and Lua compile to the same
+    objects with both builds, that is enough and takes nothing of the 9700X. `runtime/samerun.sh` in the record
+    [wavefront-vector-size-places-5573](https://github.com/buster14a/buster-performance/tree/main/docs/measurements/wavefront-vector-size-places-5573-2026-12-28)
+    compares them. Otherwise they are timed: 25 pairs at three placements, about 95 s of runs. The limits are [#5520](https://github.com/buster14a/buster/issues/5520)'s.
+  - The owner kept this rule on December 30, 2026, with these times known. Without it a shared change could slow the C++ driver or the generated
+    code unseen.
+
+  <a id="line"></a>**Waiting for a turn.** `--sweep`, `--linker` and `--build-times` stand in one line for the 9700X
+  (`src/buster/tools/dev/bench_line.c`). Each of them always has one request at `exclusive.sh`, and whoever's request is
+  granted does the hold of the one that is first in the line:
+
+  - **The comparison with the least time left goes first.** So a sweep of a minute goes between two holds of a linker
+    comparison of a hundred minutes. `run.log` says at each turn how long it waited and about how much is left.
+  - **Every fourth turn goes to the one that joined the line first,** until that is finished. So the oldest always gets on, and each
+    one is the oldest some day. Until then a long one can go for hours without a turn while shorter ones come.
+  - **`exclusive.sh` still grants the machine alone,** one hold at a time. Everything else asks there as before, and can have one hold of
+    each comparison in front of it.
+  - **A job of CI goes before all comparisons** (the owner's decision of December 29, 2026). If one waits when a comparison's request is
+    granted, that does no hold, gives the machine back and asks again. `line.log` says so. A job is known by its runner's hook,
+    which waits as `flock LOCK bash ...`. One that is stuck and doesn't take the machine 60 times in a row holds nobody up any longer. In the
+    night before, CI had waited five hours for 13 minutes of work, and two of its eight nightly runs were completed.
+    A comparison sent from a checkout without this rule doesn't give way, and neither does a command that a session runs under
+    `exclusive.sh` by itself. The 60 times are a count, not a time: `exclusive.sh` settles the machine before each.
+  - **Who asked isn't who is timed.** `exclusive.sh` names the comparison whose request it was. The one that has the hold says so in its
+    own `run.log`, with the name of the one that asked. What `exclusive.sh` said to a request is in `line.log`.
+  - **A hold is its comparison's own, whoever asked:** it has its controller's environment, directory, CPUs, limits, priority and
+    output, and otherwise doesn't start, which is a failed hold. Whatever `exclusive.sh` sets for what it runs stays as it has set it:
+    today that is `BUSTER_9700X_HELD` alone.
+  - **A failed hold** pauses for 30 s, and others go meanwhile. A controller that ends or is stopped (`SIGSTOP`) keeps nobody. A
+    stopped one gets one more hold at most until it goes on.
+  - **A comparison that is finished ends at once.** Its last request stays at `exclusive.sh` and serves somebody else. So a
+    `wf_bench --line serve` whose comparison is over is no mistake. If its directory is gone by then, it serves nobody.
+
+  The line is `~/buster-fast-bench/.wf-turns`, with a ticket for each controller and the count of the turns. A ticket has a command
+  that others run, so the directory belongs to one user (mode 0700), and `wf_bench` refuses any other. Leave its files alone: a
+  dead controller's ticket is removed by the next one that looks. A `wf_bench` from before the line asks `exclusive.sh` for
+  itself, and those of December 28, 2026 have a line of their own (`.wf-line`), of which only one asks at a time. That one place
+  is all they have, so merge `main` before you send a comparison.
 
   Leave `BUSTER_SWEEP_LOCK` unset on the 9700X. Any nonempty value selects trial mode, even a wrapper around
-  `exclusive.sh`. Trial controllers share admission files only when their sweep directories have the same parent.
-  `BUSTER_SWEEP_PAUSE` overrides both pauses in a trial.
+  `exclusive.sh`. A trial has a line beside its directory, which it shares with trials that have the same parent.
+  `BUSTER_SWEEP_PAUSE` is the pause after a failed hold in a trial.
 
   ```sh
   clang -O2 src/buster/tools/dev/bench.c -o build/wf_bench -lm
@@ -55,18 +99,21 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   the tab-separated clock rows. The rest of the log can name other sessions.
 
   ```sh
-  awk -F '\t' '$1=="sweep-clock-v1" && NF==8' run.log >clocks.tsv
+  awk -F '\t' '$1=="sweep-clock-v2" && NF==8' run.log >clocks.tsv
   ```
 
-  The columns are `sweep-clock-v1`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
+  The columns are `sweep-clock-v2`, manifest ID, `run.turn` (16 and 8 hex digits, turn zero for the controller),
   event, begin and end in `CLOCK_MONOTONIC_RAW` nanoseconds on this boot, index and status. A point repeats its
   time. Join on machine, boot, manifest and run, then turn. Keep a missing end or a mismatched key separate.
 
-  - `start`, `queue`, `admit` (the existing admission interval) and `end` cover the controller.
-    `request` to `return` covers the wrapper call. `pause` to `resume` measures the sleep after it.
-    `return` and `pause` carry the call's status. Three consecutive failures still stop the run.
-  - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both
-    and process startup. A true lock wait needs an independent observation of blocking and acquisition.
+  - `start`, `queue`, `admit` and `end` cover the controller. `queue` and `admit` are the same moment.
+    `request` to `return` is from asking for a turn until the controller hears of the hold's end, so it includes the wait in the line.
+    `pause` to `resume` is the sleep after a failed hold, or nothing. In `sweep-clock-v1` the wait in the line was between
+    `queue` and `admit` and between `pause` and `resume`, and `request` to `return` was the call of `exclusive.sh` alone. So don't
+    compare the spans of the two.
+    `return` and `pause` carry the hold's status. Three consecutive failures still stop the run.
+  - `entry` begins the inner command **after** the lock and any settling. Request to entry includes both, the wait in
+    the line and process startup. A true lock wait needs an independent observation of blocking and acquisition.
     Never subtract the time printed for another holder.
   - `verify`, each `cell` and `held` reuse the holder's clocks and include status. Their rows are written
     after the hold timer stops. Cell indices start at zero in pad then corpus order, with the retest indices
@@ -111,7 +158,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
-    Its last line in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
+    Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
+    descriptor uses the same implementation as `fetch-suite` on x86-64 with SHA, SSSE3 and SSE4.1, and
+    the portable object-record implementation elsewhere. No digest is cached across cells.
+    The last line of a hold in `run.log` says what its time went on. Put the manifest in the record beside `raw/`.
   - **After a failure.** A hold that is cut short costs one corpus at one pad: the next one goes on from there. Three failed
     holds in a row stop the sweep, and `report` shows the end of its log. Once the cause is gone, `./wf_bench --sweep run .` in
     its directory there goes on.
@@ -156,12 +206,56 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     warm-up (printed as `warmup`, not counted); `--reps N` counts the rounds after it. Every sample
     line carries the arm that ran before it (`prev=`) and its state (`state=self` or `state=other`).
   - The summary gives each arm's median after itself and after another arm, with quartiles and
-    counts, and each arm's ratio to the first arm's median in both states. **A gate uses the
-    after-itself ratio**, the state a build is in: it starts the same compiler again and again. The
-    after-other ratio is printed beside it. `--pair` before #5266 printed the median of per-round
-    ratios; with two arms its rounds alternated between the two states and the median landed on round
-    0, so #5212's cells read up to 3 points off its after-itself ratios. `--self-test` checks that
-    pattern.
+    counts, and each arm's ratio to the first arm's median in both states. **Ordinary `--sweep`
+    gates keep those exact ratios and verdicts** (the after-itself ratio of copy means, the state a
+    build is in: it starts the same compiler again and again). The after-other ratio is printed
+    beside it. `--pair` before #5266 printed the median of per-round ratios; with two arms its
+    rounds alternated between the two states and the median landed on round 0, so #5212's cells
+    read up to 3 points off its after-itself ratios. `--self-test` checks that pattern.
+  - **Output file state, whole-core cycles and matched 95% intervals (#6180 M0).**
+    - `--out-state new` preflights every arm and any `--raw` path read-only before opening `--raw`
+      or spawning any child: it rejects `--raw` aliasing any arm's output (exit 2) and refuses
+      (exit 1) if any arm's output path already exists, leaving pre-existing files untouched
+      (never truncated, unlinked or modified). Before each run (warm-ups included), it re-verifies
+      the path is absent with `lstat`; after each successful run, it verifies with `lstat` that a
+      regular nonempty file (never a symlink) was written and unlinks it outside the timer. Use
+      `{out}` for harness-owned private `mkdtemp` outputs (which cleanup also removes on child
+      failure); explicit `-o` paths assume caller-owned isolated paths on successful runs and are
+      left untouched if a child fails rather than deleting an ambiguous file.
+    - `--out-state existing` preflights every arm and any `--raw` path read-only before opening
+      `--raw` or pre-creating outputs: it canonicalizes each parent directory (`realpath`) and
+      basename, resolves existing symlinks (refusing dangling or non-regular targets), and checks
+      both canonical paths and `(st_dev, st_ino)` across arms and against `--raw` both before
+      pre-creation and by re-resolving all final outputs and `--raw` after the complete pre-creation
+      pass. When opening `--raw`, `wf_bench` opens without `O_TRUNC`, validates the opened file
+      descriptor's `(st_dev, st_ino)` against every arm's current output inode, and truncates a
+      regular log only after that check passes, so aliases (`foo.o` vs `./foo.o`, symlinks, hard
+      links, including aliases created during pre-creation) exit 2 without truncating pre-existing
+      or pre-created targets. It pre-creates each arm's output once and checks that regular file's
+      size before and after every run. Explicit `-o` outputs stay on disk; `{out}` placeholders live
+      inside a fresh private `mkdtemp` subdirectory of `--copy-dir` with uniform-length names and
+      are removed on exit.
+    - `--core-cycles` opens a CPU-wide `cycles:u` + `cycles:k` perf group on `--cpu` across
+      `posix_spawnp`..`wait4` (accounting for all user and kernel cycles on that pinned logical CPU
+      including spawn/exit and interrupts), rejects multiplexing (`< 99.5%`), appends
+      `cycles=... cycles_u=... cycles_k=...` to raw lines, and prints whole-core cycle summaries
+      beside time.
+    - **Matched fixed-round 95% intervals.** On fixed-round `--pair` runs (suppressed on shortened
+      `--sweep` passes with `--sweep-receipt`, where early stopping uses the exact 25-round
+      order-statistic bounds instead of fixed-sample Student-t intervals), `--pair` prints each 95%
+      CI separately beside its own matching point estimate so no interval is attached to an
+      unrelated marginal ratio:
+      - Single-file (`--copies 0`): `paired-trim R [lo, hi]` — 20% trimmed mean of paired-round
+        after-itself log-ratios with Winsorized variance and exact Student-$t$ (matching
+        `wf_bench --linker`).
+      - Multi-copy (`--copies >= 2`): `copy-gmean R [lo, hi]` — ratio of geometric means of copies'
+        after-itself medians with two-sample log-scale Welch Student-$t$ (capturing `#5789`
+        physical page-cache placement variance across copies) and `round-trim R [lo, hi]` — 20%
+        trimmed mean of paired-round log-ratios of round copy geometric means (capturing
+        round-to-round variance). `--copies 1` prints `round-trim` only.
+      - The `#6180` M0–M5 gate uses fixed-round `--pair --core-cycles --out-state` and checks the
+        upper 95% bound of `paired-trim` (single-file) or both `copy-gmean` and `round-trim`
+        (multi-copy) on wall time and whole-core cycles.
 
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
@@ -238,6 +332,11 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     link `wf_pad.o` (`-DWF_PAD_BYTES=N`) first as well when you also want to shift `.text` and
     non-page-aligned warm sections.
 
+  Within one section the compiler emits functions in the order of its call graph's cycles, so one new call can turn that
+  around. `wf_lower_function` is page-aligned and has to come first: it once came last, behind a hole of 3.4 KB. So it and
+  the walk have sections of their own, `.text.wf_hot_be_head` and `.text.wf_hot_be_walk`, and `lower.c` lists them all in
+  order. After a change of L1I misses with equal instructions, compare `nm -n` of both drivers first.
+
   The standard sweep has eight pads, `0 528 1056 1584 2112 2640 3168 3696`: steps of 528 bytes visit the four 16-byte
   positions of a 64-byte line twice each and spread over the page. Give both pads the same value, so that the hot
   sections and the ordinary `.text` move together.
@@ -275,6 +374,46 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   and head, with `--copies`). Pad `0` is the shipping layout. Report the ratio at each pad rather than a single mean,
   and require the sign to hold at every pad; a difference smaller than an arm's own placement spread is decided on
   `--perf-stages` cycles and instructions, with an untouched stage as the control.
+
+## Code layout (`wf_layout`)
+
+Two files that a tool writes lay out `buster-cc`'s image, in every build that uses `src/buster/app/drivers.flags`.
+
+`src/buster/app/cc.layout` says how often each block of the hot functions runs. clang reads it just before it places a
+function's blocks, when inlining, instruction selection and register allocation are done, so the instructions are those of a
+build without it: only the order of the blocks and the branches between them differ. It is a text sample profile of LLVM's: a
+function, a line counted from the function's first, a discriminator, which tells blocks on one line apart, and a count. It
+has the functions with 99% of the counts.
+
+`src/buster/app/cc.order` names the functions and constants in the order that lld gives them: first what most small processes
+use, then what only larger inputs use, hottest first. A process maps its image in parts of 64 KiB, a page fault each, and a
+file of c-testsuite needs about 130 functions, which used to lie in all twenty parts of the code. `BUSTER_WF_ORDERED` leaves
+every function in a section of its own for that; the drivers that aren't ordered keep the sections that
+`src/buster/compiler/engine.h` names. `src/buster/app/cc.ld` and the other link options save the faults of the data segments.
+What `-z relro` protects lies on pages of its own among the data, and `wf_cc_protect` makes them read-only once glibc has started.
+
+```sh
+clang -O2 -Wall -Wextra -Werror src/buster/tools/dev/layout.c -o build/wf_layout
+build/fetch-pinned wavefront build/wavefront-inputs   # once; src/buster/tools/ci/fetch-pinned.c
+build/wf_layout                                       # writes both files, in half a minute
+```
+
+- It needs the pinned toolchain on `PATH` (or `--clang DIR`) and a CPU that runs `buster-cc`; no Pin, no counters of the
+  CPU. It counts with code of its own in front of each block, and reads the counts out of the process as it exits.
+- It trains on c-testsuite, musl, Lua and SQLite's two files. The RAD Debugger's programs are left out, to show what the
+  layout is worth on other code. Two runs on one tree and one directory of inputs write the same files.
+- **Old files lose their worth, and do no harm.** Lines that have moved within their function find no count or a neighbour's,
+  and a name that is gone is skipped. In a cloud container the counts alone gave 1.6% when new, 1.2% after 5 hours of `main`'s
+  merges, 0.6% after 14 hours to three days and 0.3% after five days. Names last longer. Make the files again when the
+  engine's hot code has changed much, and before a release. After a conflict take either side's and run the tool.
+- A comparison of two trees with one file can charge the head up to 0.4% for lines that it moved. If a result hangs on that,
+  make each side's own files, or build both with `-g0 -Wno-backend-plugin` behind the flags, which leaves the counts out.
+- Without `-disable-ra-fsprofile-loader`, register allocation reads the counts too. A new file is then worth a little more,
+  and one of three days adds 1% to the instructions.
+- The shipped file has the names of its functions, for `perf` and `gdb`, but no line numbers. Leave `-Wl,--strip-debug` out of the
+  link for those: the code and its places are the same.
+- `tools/dev/pad.c`'s padding is the first name of the order, so it moves all of the code, and `BUSTER_WF_HOT_PAD_BYTES` adds
+  only its part of a cache line.
 
 ## Data movement by stage and buffer (`wf_memtrace`, #5687)
 
