@@ -598,6 +598,8 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     }
     const uint32_t aside = wf_ce_bind_aside_cold(eng, local->undo + 1u, local->tag_undo);
     wf_type_answers_drop(eng); // other names are visible, and those that it reads may have got their values
+    const uint32_t statements = eng->statement_base;
+    eng->statement_base = eng->statement_count; // those around the current token have their marks behind the logs' ends now
     const WfConstLit marks = {
         .data_used = eng->data_used,
         .data_align = eng->data_align,
@@ -655,6 +657,8 @@ static void wf_ce_evaluate_local_cold(WfEngine* eng, WfConstLocal* local)
     wf_bind_pop_to(eng, local->undo + 1u);
     wf_tag_pop_to(eng, local->tag_undo);
     wf_ce_bind_again_cold(eng, aside);
+    eng->statement_count = eng->statement_base;
+    eng->statement_base = statements;
     eng->fn_next_callee = callee;
     wf_failure_take_back(eng, was);
     local->state = ok ? WF_CONST_LOCAL_VALUE : WF_CONST_LOCAL_NO_VALUE;

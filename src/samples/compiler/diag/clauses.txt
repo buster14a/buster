@@ -273,6 +273,10 @@
 6.8.4p1|if_empty_condition|expected an expression after '('|int f(int a) { if () return 1; return a; }|int f(int a) { if (a) return 1; return a; }
 6.8.4p1|else_without_if|unexpected 'else' after '{'|int f(int a) { else return 1; return a; }|int f(int a) { if (a) ; else return 1; return a; }
 6.8.4p1|switch_no_parenthesis|unexpected 'a' after 'switch'|int f(int a) { switch a { default: return 1; } }|int f(int a) { switch (a) { default: return 1; } }
+6.8.4p3|if_enumerator_behind|use of undeclared identifier 'K'|int f(int a) { if (a > sizeof(enum { K = 1 })) a = K; return K; }|int f(int a) { if (a > sizeof(enum { K = 1 })) a = K; return a; }
+6.8.4p3|else_enumerator_of_if|use of undeclared identifier 'K'|int f(int a) { if (a) a = sizeof(enum { K = 1 }); else a = K; return a; }|int f(int a) { if (a) a = 0; else a = sizeof(enum { K = 1 }) + K; return a; }
+6.8.4p3|switch_tag_behind|an object of incomplete type|int f(int a) { switch (a + sizeof(struct S { int x; })) { default: a = 1; } struct S s; return a; }|int f(int a) { switch (a + sizeof(struct S { int x; })) { default: a = sizeof(struct S); } return a; }
+6.8.4p3|if_tag_behind_braces|an object of incomplete type|int f(int a) { if (a > sizeof(struct S { int x; })) { a--; } struct S s; return a; }|int f(int a) { if (a > sizeof(struct S { int x; })) { struct S s = { a }; a = s.x; } return a; }
 6.8.4.1p1|if_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s a) { if (a) return 1; return 0; }|struct s { int a; }; int f(struct s a) { if (a.a) return 1; return 0; }
 6.8.4.1p1|if_void|a void expression cannot be used as a value|void g(void); void f(void) { if (g()) { } }|int g(void); void f(void) { if (g()) { } }
 6.8.4.2p2|switch_into_vla|a jump into the scope of a variably modified declaration|int f(int n) { switch (n) { int a[n]; case 1: return sizeof a; } return 0; }|int f(int n) { switch (n) { case 1: { int a[n]; return sizeof a; } } return 0; }
@@ -285,6 +289,14 @@
 6.8.5p2|do_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { do a.a--; while (a); }|struct s { int a; }; void f(struct s a) { do a.a--; while (a.a); }
 6.8.5p2|for_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; void f(struct s a) { for (; a;) a.a--; }|struct s { int a; }; void f(struct s a) { for (; a.a;) a.a--; }
 6.8.5p2|while_void|a void expression cannot be used as a value|void g(void); void f(void) { while (g()) { } }|int g(void); void f(void) { while (g()) { } }
+6.8.5p5|while_enumerator_behind|use of undeclared identifier 'K'|int f(int a) { while (a > sizeof(enum { K = 1 })) a--; return K; }|int f(int a) { while (a > sizeof(enum { K = 1 })) a -= K; return a; }
+6.8.5p5|do_condition_of_body|use of undeclared identifier 'K'|int f(int a) { do a -= sizeof(enum { K = 1 }); while (a > K); return a; }|int f(int a) { enum { K = 1 }; do a -= sizeof(enum { K = 1 }); while (a > K); return a; }
+6.8.5p5|for_step_of_body|use of undeclared identifier 'K'|int f(int a) { for (; a > 9; a -= K) a -= sizeof(enum { K = 1 }); return a; }|int f(int a) { for (; a > sizeof(enum { K = 9 }); a -= K) a--; return a; }
+6.2.1p4|list_enumerator_again|'K' is declared twice in one scope|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; enum { K = 2 }; return v[0]; }|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; { enum { K = 2 }; v[0] = K; } return v[0]; }
+6.2.1p4|list_enumerator_and_object|'K' is declared twice in one scope|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; int K = v[0]; return K; }|int f(void) { int v[] = { sizeof(enum { K = 1 }) }; { int K = v[0]; return K; } }
+6.2.1p4|literal_tag_again|'S' is defined twice|int f(void) { int v = ((int[]){ sizeof(struct S { int a; }) })[0]; struct S { int b; }; return v; }|int f(void) { int v = ((int[]){ sizeof(struct S { int a; }) })[0]; struct S s = { v }; return s.a; }
+6.8.4p3|if_literal_tag_behind|an object of incomplete type|int f(int a) { if (((int[]){ sizeof(struct S { int x; }) })[0]) a = 1; struct S s; return a; }|int f(int a) { if (((int[]){ sizeof(struct S { int x; }) })[0]) { struct S s = { 1 }; struct S { int y; } t = { s.x }; a = t.y; } return a; }
+6.8.5p5|while_tag_behind_braces|sizeof or _Alignof of an incomplete struct or union type|int f(int a) { while (a > sizeof(struct S { int x; })) { a--; } return sizeof(struct S); }|int f(int a) { while (a > sizeof(struct S { int x; })) { a -= sizeof(struct S); } return a; }
 6.8.6p1|goto_number|unexpected '1' after 'goto'|void f(void) { goto 1; }|void f(void) { goto l; l: ; }
 6.8.6p1|goto_nothing|unexpected ';' after 'goto'|void f(void) { goto ; }|void f(void) { goto l; l: ; }
 6.8.6p1|break_value|unexpected '1' after 'break'|void f(void) { while (1) { break 1; } }|void f(void) { while (1) { break; } }

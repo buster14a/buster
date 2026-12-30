@@ -1137,7 +1137,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const WfLinkedReading reading = wf_linked_begin(eng, d->name_id);
     // The body's own names stand in a tile of their own.
     const uint32_t saved_undo_base = eng->undo_base;
+    const uint32_t saved_statements = eng->statement_base;
     eng->undo_base = eng->undo_count;
+    eng->statement_base = eng->statement_count;
     st->active[st->depth] = fi;
     st->call_tokens = st->depth == 0u ? d->tok_count : st->call_tokens + d->tok_count;
     st->fn_tokens = st->fn_name == eng->cur_fn_name_id ? st->fn_tokens + d->tok_count : d->tok_count;
@@ -1206,6 +1208,8 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         (void)wf_swap_local_ex(eng, u.ident_id, u.prev_code);
     }
     eng->undo_base = saved_undo_base;
+    eng->statement_count = eng->statement_base;
+    eng->statement_base = saved_statements;
     wf_linked_end(eng, &reading, true);
     if (saved_tag_undo < eng->tag_undo_count)
     {
