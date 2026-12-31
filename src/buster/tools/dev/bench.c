@@ -22,6 +22,13 @@
 //     length (wfb_make_copies, wfb_copy_file), every copy is a unit of the rounds, and each arm is reported as the
 //     mean of its copies' medians with the copies' spread, the first arm's being the run's control
 //     (wfb_copies_summarize, wfb_self_test_copies). The copies are removed at the end (wfb_remove_copies).
+//   - --pair --both-orders (#7191): four arms A1 B1 B2 A2 (A1==A2 and B1==B2 on original argv; all four may be plain),
+//     two runs per file (--repeat 2), 2..8 sets (--copies N, at most 32 files) and 2..1024 counted rounds. Each counted
+//     round runs every set i in increasing order as F (A1 A1 B1 B1 B2 B2 A2 A2) then R (B2 B2 A2 A2 A1 A1 B1 B1) on even
+//     zero-based rounds and R then F on odd rounds, using the same four files within each set. Only the second run of
+//     each pair counts. Produces one combined B/A comparison per metric (time and optional --core-cycles) with
+//     between-files Student-t CI over the n sets (df = n - 1) and between-rounds 20% trimmed Student-t CI over the R
+//     rounds, plus strict raw-file readback and validation (--read-raw FILE).
 //   - --check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]: reads ELF64 .symtab from each linked executable or PIE
 //     (ET_EXEC/ET_DYN; rejects relocatable objects ET_REL) and fails unless every hot function (WfbHotSet) has pairwise
 //     distinct (addr & 0xfff) within each arm and, given two arms, equal ones between them at each pad (#5237). In front
@@ -1058,11 +1065,16 @@ static bool wfb_sibling_ok(double pct, double max_pct, int sibling)
 // --copies: fresh files of each arm's executable, at most this many an arm and BUSTER_WFB_MAX_UNITS in all.
 #define BUSTER_WFB_MAX_COPIES 8
 #define BUSTER_WFB_MAX_UNITS 32
+// --both-orders (#7191): 4 arms (A1 B1 B2 A2), 2 orders (F and R), 2 runs per file in a row, at least 2 sets and 2 rounds.
+#define BUSTER_WFB_BOTH_ARMS 4
+#define BUSTER_WFB_MAX_ORDERS 2
+#define BUSTER_WFB_BOTH_MIN_SETS 2
+#define BUSTER_WFB_BOTH_MIN_ROUNDS 2
 #define BUSTER_WFB_COPY_BYTES (UINT64_C(1) << 20)
 // Arguments --self-test forwards through a copy: past the 254 an earlier draft kept, as musl's 1,336 sources are.
 #define BUSTER_WFB_SELF_TEST_ARGS 1500u
-#define BUSTER_WFB_MAX_STATE_SAMPLES (BUSTER_WFB_MAX_REPS * BUSTER_WFB_MAX_REPEAT)
-#define BUSTER_WFB_MAX_PAIR_SAMPLES ((BUSTER_WFB_MAX_REPS + 1) * BUSTER_WFB_MAX_REPEAT * BUSTER_WFB_MAX_UNITS)
+#define BUSTER_WFB_MAX_STATE_SAMPLES (BUSTER_WFB_MAX_REPS * BUSTER_WFB_MAX_REPEAT * BUSTER_WFB_MAX_ORDERS)
+#define BUSTER_WFB_MAX_PAIR_SAMPLES ((BUSTER_WFB_MAX_REPS + 1) * BUSTER_WFB_MAX_REPEAT * BUSTER_WFB_MAX_UNITS * BUSTER_WFB_MAX_ORDERS)
 // The predecessor of the first run of a --pair invocation: no arm of ours ran before it.
 #define BUSTER_WFB_PREV_NONE 255u
 
@@ -1075,7 +1087,7 @@ typedef enum WfbOutState
 } WfbOutState;
 
 // One timed run of --pair, in run order. `arm` is the unit that ran (an arm, or with --copies one copy of an arm) and
-// `prev` the unit whose process ran just before this one.
+// `prev` the unit whose process ran just before this one. `order` is 0 (F) or 1 (R) in --both-orders mode.
 typedef struct WfbPairSample WfbPairSample;
 struct WfbPairSample
 {
@@ -1086,6 +1098,7 @@ struct WfbPairSample
     uint32_t round;
     uint8_t arm;
     uint8_t prev;
+    uint8_t order;
 };
 
 // The counted samples of one unit in one state (after itself, or after another unit).
@@ -1148,6 +1161,7 @@ struct WfbPairConfig
     WfbOutState out_state;
     bool core_cycles;
     bool equalize_stack;
+    bool both_orders;
 };
 
 // The unit at `position` of a --pair round: units run in the order given, each `repeat` times in a row
@@ -2677,6 +2691,931 @@ static void wfb_pair_print(const WfbPairConfig* config, const char* const* label
     }
 }
 
+// Counted second-run values for one metric in --both-orders mode (#7191), indexed as [order][set][arm][round],
+// where order 0 is F (A1 B1 B2 A2), order 1 is R (B2 A2 A1 B1), arm 0..3 is A1, B1, B2, A2, and round is 0..rounds-1.
+typedef struct WfbBothOrdersMetric WfbBothOrdersMetric;
+struct WfbBothOrdersMetric
+{
+    uint64_t values[BUSTER_WFB_MAX_ORDERS][BUSTER_WFB_MAX_COPIES][BUSTER_WFB_BOTH_ARMS][BUSTER_WFB_MAX_REPS];
+};
+
+typedef struct WfbBothOrdersData WfbBothOrdersData;
+struct WfbBothOrdersData
+{
+    uint32_t sets;
+    uint32_t rounds;
+    bool has_cycles;
+    char labels[BUSTER_WFB_BOTH_ARMS][64];
+    WfbBothOrdersMetric wall;
+    WfbBothOrdersMetric cycles;
+    WfbBothOrdersMetric cycles_u;
+    WfbBothOrdersMetric cycles_k;
+};
+
+typedef struct WfbBothOrdersCI WfbBothOrdersCI;
+struct WfbBothOrdersCI
+{
+    WfbRatioCI files;
+    WfbRatioCI rounds;
+    bool ok;
+};
+
+typedef struct WfbBothOrdersStep WfbBothOrdersStep;
+struct WfbBothOrdersStep
+{
+    uint32_t set;
+    uint32_t order;
+    uint32_t k0;
+    uint32_t arm;
+    uint32_t unit;
+    uint32_t rep;
+    uint32_t pos;
+};
+
+static const char* const wfb_both_arm_names[BUSTER_WFB_BOTH_ARMS] = {
+    "A1",
+    "B1",
+    "B2",
+    "A2",
+};
+
+// Maps raw round (0 = warmup, 1..R = counted rounds) and 0-based slot (0..16*sets-1) in --both-orders mode to the
+// scheduled set, order (0=F, 1=R), position k0 within the order, logical arm (0=A1, 1=B1, 2=B2, 3=A2), unit
+// (set*4 + arm), repetition (0=other, 1=self), and chronological paired position pos = 8*set + 4*(order XOR (r%2)) + k0.
+static WfbBothOrdersStep wfb_both_orders_step(uint32_t raw_round, uint32_t slot)
+{
+    const uint32_t set = slot / 16u;
+    const uint32_t in_set = slot % 16u;
+    const uint32_t half = in_set / 8u;
+    const uint32_t parity = (raw_round > 0u) ? ((raw_round - 1u) & 1u) : 0u;
+    const uint32_t order = half ^ parity;
+    const uint32_t in_order = in_set % 8u;
+    const uint32_t k0 = in_order / 2u;
+    const uint32_t rep = in_order & 1u;
+    const uint32_t arm = (order == 0u) ? k0 : ((k0 + 2u) & 3u);
+    const WfbBothOrdersStep step = {
+        .set = set,
+        .order = order,
+        .k0 = k0,
+        .arm = arm,
+        .unit = set * (uint32_t)BUSTER_WFB_BOTH_ARMS + arm,
+        .rep = rep,
+        .pos = slot / 2u,
+    };
+    return step;
+}
+
+static bool wfb_argv_equal(char* const* a, char* const* b)
+{
+    size_t i = 0u;
+    bool equal = a != NULL && b != NULL;
+    while (equal && a[i] != NULL && b[i] != NULL)
+    {
+        equal = strcmp(a[i], b[i]) == 0;
+        i += 1u;
+    }
+    if (equal)
+    {
+        equal = a[i] == NULL && b[i] == NULL;
+    }
+    return equal;
+}
+
+static bool wfb_label_valid(const char* label)
+{
+    bool ok = label != NULL && label[0] != '\0';
+    size_t len = 0u;
+    while (ok && label[len] != '\0')
+    {
+        const unsigned char ch = (unsigned char)label[len];
+        ok = ch > 0x20u && ch < 0x7fu && len + 1u < 64u;
+        len += 1u;
+    }
+    return ok;
+}
+
+static bool wfb_both_orders_validate_args(int nv, const char* const* var_label, char** const* var_argv, const WfbPairConfig* config)
+{
+    bool ok = false;
+    if (config->sweep_receipt != NULL)
+    {
+        fprintf(stderr, "wf_bench: --both-orders cannot be used with --sweep-receipt\n");
+    }
+    else if (config->repeat != 2)
+    {
+        fprintf(stderr, "wf_bench: --both-orders requires --repeat 2, got %d\n", config->repeat);
+    }
+    else if (config->copies < BUSTER_WFB_BOTH_MIN_SETS || config->copies > BUSTER_WFB_MAX_COPIES)
+    {
+        fprintf(stderr, "wf_bench: --both-orders requires --copies N from %d to %d (sets of 4 files, at most %d files), got %d\n",
+                BUSTER_WFB_BOTH_MIN_SETS, BUSTER_WFB_MAX_COPIES, BUSTER_WFB_MAX_UNITS, config->copies);
+    }
+    else if (config->reps < BUSTER_WFB_BOTH_MIN_ROUNDS || config->reps > BUSTER_WFB_MAX_REPS)
+    {
+        fprintf(stderr, "wf_bench: --both-orders requires --reps R from %d to %d, got %d\n",
+                BUSTER_WFB_BOTH_MIN_ROUNDS, BUSTER_WFB_MAX_REPS, config->reps);
+    }
+    else if (nv != BUSTER_WFB_BOTH_ARMS)
+    {
+        fprintf(stderr, "wf_bench: --both-orders requires exactly 4 arms (A1 B1 B2 A2), got %d\n", nv);
+    }
+    else
+    {
+        bool cmds_ok = true;
+        for (int v = 0; cmds_ok && v < BUSTER_WFB_BOTH_ARMS; v += 1)
+        {
+            if (!wfb_label_valid(var_label[v]))
+            {
+                fprintf(stderr, "wf_bench: --both-orders: invalid label for arm %s\n", wfb_both_arm_names[v]);
+                cmds_ok = false;
+            }
+            else if (var_argv[v][0] == NULL)
+            {
+                fprintf(stderr, "wf_bench: --both-orders: empty command for arm %s\n", wfb_both_arm_names[v]);
+                cmds_ok = false;
+            }
+        }
+        if (cmds_ok)
+        {
+            const bool a_match = wfb_argv_equal(var_argv[0], var_argv[3]);
+            const bool b_match = wfb_argv_equal(var_argv[1], var_argv[2]);
+            if (!a_match && !b_match)
+            {
+                fprintf(stderr, "wf_bench: --both-orders requires arms in A1 B1 B2 A2 order (A1 must match A2 and B1 must match B2)\n");
+            }
+            else if (!a_match)
+            {
+                fprintf(stderr, "wf_bench: --both-orders requires A1 and A2 to run the exact same command\n");
+            }
+            else if (!b_match)
+            {
+                fprintf(stderr, "wf_bench: --both-orders requires B1 and B2 to run the exact same command\n");
+            }
+            else
+            {
+                ok = true;
+            }
+        }
+    }
+    return ok;
+}
+
+static double wfb_both_orders_contrast(double a1, double b1, double b2, double a2)
+{
+    const double result = 0.5 * (log(b1) + log(b2) - log(a1) - log(a2));
+    return result;
+}
+
+static double wfb_median_u64_exact(const uint64_t* values, uint32_t count)
+{
+    double med = NAN;
+    if (count > 0u && count <= (uint32_t)BUSTER_WFB_MAX_REPS)
+    {
+        uint64_t sorted[BUSTER_WFB_MAX_REPS];
+        memcpy(sorted, values, (size_t)count * sizeof(uint64_t));
+        qsort(sorted, (size_t)count, sizeof(uint64_t), wfb_cmp_u64);
+        const uint32_t mid = count / 2u;
+        med = (count % 2u == 1u) ? (double)sorted[mid] : 0.5 * ((double)sorted[mid - 1u] + (double)sorted[mid]);
+    }
+    return med;
+}
+
+// Per-set median contrasts (set_y[0..sets-1]) and per-round mean contrasts (round_y[0..rounds-1]) for one order's
+// counted second-run matrix values[set][arm][round].
+static bool wfb_both_orders_order_contrasts(const uint64_t values[BUSTER_WFB_MAX_COPIES][BUSTER_WFB_BOTH_ARMS][BUSTER_WFB_MAX_REPS],
+                                            uint32_t sets, uint32_t rounds, double set_y[BUSTER_WFB_MAX_COPIES], double round_y[BUSTER_WFB_MAX_REPS])
+{
+    bool ok = sets >= (uint32_t)BUSTER_WFB_BOTH_MIN_SETS && sets <= (uint32_t)BUSTER_WFB_MAX_COPIES &&
+              rounds >= (uint32_t)BUSTER_WFB_BOTH_MIN_ROUNDS && rounds <= (uint32_t)BUSTER_WFB_MAX_REPS;
+    for (uint32_t i = 0u; ok && i < sets; i += 1u)
+    {
+        double med[BUSTER_WFB_BOTH_ARMS];
+        for (uint32_t f = 0u; ok && f < (uint32_t)BUSTER_WFB_BOTH_ARMS; f += 1u)
+        {
+            for (uint32_t r = 0u; ok && r < rounds; r += 1u)
+            {
+                ok = values[i][f][r] > 0u;
+            }
+            if (ok)
+            {
+                med[f] = wfb_median_u64_exact(values[i][f], rounds);
+                ok = isfinite(med[f]) && med[f] > 0.0;
+            }
+        }
+        if (ok)
+        {
+            set_y[i] = wfb_both_orders_contrast(med[0], med[1], med[2], med[3]);
+            ok = isfinite(set_y[i]);
+        }
+    }
+    for (uint32_t r = 0u; ok && r < rounds; r += 1u)
+    {
+        double sum = 0.0;
+        for (uint32_t i = 0u; i < sets; i += 1u)
+        {
+            sum += wfb_both_orders_contrast((double)values[i][0][r], (double)values[i][1][r], (double)values[i][2][r], (double)values[i][3][r]);
+        }
+        round_y[r] = sum / (double)sets;
+        ok = isfinite(round_y[r]);
+    }
+    return ok;
+}
+
+// One-sample 95% Student-t interval over the n set contrasts z[0..sets-1] with df = sets - 1.
+static WfbRatioCI wfb_both_orders_files_ci(const double* z, uint32_t sets)
+{
+    WfbRatioCI ci = { .ratio = NAN, .low = NAN, .high = NAN, .ok = false };
+    if (sets >= (uint32_t)BUSTER_WFB_BOTH_MIN_SETS)
+    {
+        double sum = 0.0;
+        for (uint32_t i = 0u; i < sets; i += 1u)
+        {
+            sum += z[i];
+        }
+        const double zbar = sum / (double)sets;
+        double ss = 0.0;
+        for (uint32_t i = 0u; i < sets; i += 1u)
+        {
+            const double diff = z[i] - zbar;
+            ss += diff * diff;
+        }
+        const double se = sqrt(ss / ((double)sets * (double)(sets - 1u)));
+        const double radius = wfb_student_t975((double)(sets - 1u)) * se;
+        ci.ratio = exp(zbar);
+        ci.low = exp(zbar - radius);
+        ci.high = exp(zbar + radius);
+        ci.ok = isfinite(ci.ratio) && isfinite(ci.low) && isfinite(ci.high);
+    }
+    return ci;
+}
+
+// Combined two-order B/A estimator (equal weight on F and R): between-files Student-t over the n sets (df = n - 1)
+// and between-rounds 20% trimmed Student-t over the R counted rounds (wfb_trimmed_log_ci).
+static WfbBothOrdersCI wfb_both_orders_estimate_metric(const WfbBothOrdersMetric* metric, uint32_t sets, uint32_t rounds)
+{
+    WfbBothOrdersCI res;
+    memset(&res, 0, sizeof(res));
+    res.files = (WfbRatioCI){ .ratio = NAN, .low = NAN, .high = NAN, .ok = false };
+    res.rounds = (WfbRatioCI){ .ratio = NAN, .low = NAN, .high = NAN, .ok = false };
+    double set_f[BUSTER_WFB_MAX_COPIES];
+    double set_r[BUSTER_WFB_MAX_COPIES];
+    double round_f[BUSTER_WFB_MAX_REPS];
+    double round_r[BUSTER_WFB_MAX_REPS];
+    if (wfb_both_orders_order_contrasts(metric->values[0], sets, rounds, set_f, round_f) &&
+        wfb_both_orders_order_contrasts(metric->values[1], sets, rounds, set_r, round_r))
+    {
+        double z[BUSTER_WFB_MAX_COPIES];
+        for (uint32_t i = 0u; i < sets; i += 1u)
+        {
+            z[i] = 0.5 * (set_f[i] + set_r[i]);
+        }
+        double d[BUSTER_WFB_MAX_REPS];
+        for (uint32_t r = 0u; r < rounds; r += 1u)
+        {
+            d[r] = 0.5 * (round_f[r] + round_r[r]);
+        }
+        res.files = wfb_both_orders_files_ci(z, sets);
+        res.rounds = wfb_trimmed_log_ci(d, rounds);
+        res.ok = res.files.ok && res.rounds.ok;
+    }
+    return res;
+}
+
+static int wfb_format_both_orders_first(char* out, size_t cap, uint32_t set, uint32_t arm, const char* label, const WfbRun* run)
+{
+    int length = snprintf(out, cap, "first set=%u arm=%s label=%s wall_ns=%llu faults=%ld rss_kb=%ld",
+                          set, wfb_both_arm_names[arm], label, (unsigned long long)run->wall_ns, run->faults, run->maxrss_kb);
+    if (run->has_cycles && length > 0 && (size_t)length < cap)
+    {
+        length += snprintf(out + length, cap - (size_t)length, " cycles=%llu cycles_u=%llu cycles_k=%llu",
+                           (unsigned long long)run->cycles, (unsigned long long)run->cycles_u, (unsigned long long)run->cycles_k);
+    }
+    return length;
+}
+
+static int wfb_format_both_orders_sample(char* out, size_t cap, const char* kind, uint32_t round, uint32_t slot, const WfbBothOrdersStep* step,
+                                         const char* label, uint32_t prev_set, uint32_t prev_arm, const char* prev_label, bool self, const WfbRun* run)
+{
+    const char order_ch = (step->order == 0u) ? 'F' : 'R';
+    int length = snprintf(out, cap, "%s round=%u order=%c set=%u slot=%u arm=%s label=%s prev_set=%u prev_arm=%s prev=%s state=%s wall_ns=%llu faults=%ld rss_kb=%ld",
+                          kind, round, order_ch, step->set, slot, wfb_both_arm_names[step->arm], label, prev_set, wfb_both_arm_names[prev_arm], prev_label,
+                          self ? "self" : "other", (unsigned long long)run->wall_ns, run->faults, run->maxrss_kb);
+    if (run->has_cycles && length > 0 && (size_t)length < cap)
+    {
+        length += snprintf(out + length, cap - (size_t)length, " cycles=%llu cycles_u=%llu cycles_k=%llu",
+                           (unsigned long long)run->cycles, (unsigned long long)run->cycles_u, (unsigned long long)run->cycles_k);
+    }
+    return length;
+}
+
+static bool wfb_parse_u64_exact(const char* s, uint64_t* out)
+{
+    bool ok = s != NULL && s[0] >= '0' && s[0] <= '9';
+    if (ok)
+    {
+        for (size_t i = 0u; ok && s[i] != '\0'; i += 1u)
+        {
+            ok = s[i] >= '0' && s[i] <= '9';
+        }
+        if (ok)
+        {
+            char* end = NULL;
+            errno = 0;
+            const unsigned long long v = strtoull(s, &end, 10);
+            ok = errno == 0 && end != s && *end == '\0';
+            if (ok)
+            {
+                *out = (uint64_t)v;
+            }
+        }
+    }
+    return ok;
+}
+
+static bool wfb_parse_u32_exact(const char* s, uint32_t* out)
+{
+    uint64_t v = 0u;
+    const bool ok = wfb_parse_u64_exact(s, &v) && v <= (uint64_t)UINT32_MAX;
+    if (ok)
+    {
+        *out = (uint32_t)v;
+    }
+    return ok;
+}
+
+static bool wfb_parse_nonneg_long_exact(const char* s, long* out)
+{
+    uint64_t v = 0u;
+    const bool ok = wfb_parse_u64_exact(s, &v) && v <= (uint64_t)LONG_MAX;
+    if (ok)
+    {
+        *out = (long)v;
+    }
+    return ok;
+}
+
+static bool wfb_parse_kv(const char* tok, const char* key, const char** val_out)
+{
+    const size_t klen = strlen(key);
+    const bool ok = tok != NULL && strncmp(tok, key, klen) == 0 && tok[klen] == '=' && tok[klen + 1u] != '\0';
+    if (ok)
+    {
+        *val_out = tok + klen + 1u;
+    }
+    return ok;
+}
+
+static bool wfb_parse_arm_name(const char* s, uint32_t* out)
+{
+    bool ok = false;
+    for (uint32_t a = 0u; !ok && a < (uint32_t)BUSTER_WFB_BOTH_ARMS; a += 1u)
+    {
+        if (strcmp(s, wfb_both_arm_names[a]) == 0)
+        {
+            *out = a;
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+// Splits one raw line on single ASCII spaces after stripping at most one trailing newline.
+// Rejects empty lines, tabs, CR, leading/trailing/consecutive spaces, control characters, or extra tokens.
+static int wfb_split_spaces(char* line, char** toks, int max_toks)
+{
+    int count = -1;
+    size_t len = strlen(line);
+    if (len > 0u && line[len - 1u] == '\n')
+    {
+        line[len - 1u] = '\0';
+        len -= 1u;
+    }
+    bool valid = len > 0u && line[0] != ' ' && line[len - 1u] != ' ';
+    int n = 0;
+    size_t i = 0u;
+    while (valid && i < len)
+    {
+        if (n >= max_toks)
+        {
+            valid = false;
+        }
+        else
+        {
+            toks[n] = line + i;
+            n += 1;
+            while (valid && i < len && line[i] != ' ')
+            {
+                const unsigned char ch = (unsigned char)line[i];
+                valid = ch > 0x20u && ch < 0x7fu;
+                i += 1u;
+            }
+            if (valid && i < len)
+            {
+                line[i] = '\0';
+                i += 1u;
+                valid = i < len && line[i] != ' ';
+            }
+        }
+    }
+    if (valid)
+    {
+        count = n;
+    }
+    return count;
+}
+
+static bool wfb_both_orders_read_line(FILE* f, char* buf, size_t cap, uint32_t* line_no, bool* eof_out, char* err, size_t err_cap)
+{
+    bool ok = false;
+    *eof_out = false;
+    if (fgets(buf, (int)cap, f) == NULL)
+    {
+        if (ferror(f))
+        {
+            snprintf(err, err_cap, "I/O error reading raw file after line %u", *line_no);
+        }
+        else
+        {
+            *eof_out = true;
+            ok = true;
+        }
+    }
+    else
+    {
+        *line_no += 1u;
+        const size_t len = strlen(buf);
+        if (len + 1u >= cap && (len == 0u || buf[len - 1u] != '\n'))
+        {
+            snprintf(err, err_cap, "line %u: line exceeds %zu bytes", *line_no, cap - 1u);
+        }
+        else
+        {
+            ok = true;
+        }
+    }
+    return ok;
+}
+
+static bool wfb_parse_cycles_tokens(char* const* toks, int base_idx, uint64_t* cyc_out, uint64_t* u_out, uint64_t* k_out)
+{
+    const char* v_c = NULL;
+    const char* v_u = NULL;
+    const char* v_k = NULL;
+    uint64_t c = 0u;
+    uint64_t u = 0u;
+    uint64_t k = 0u;
+    const bool ok = wfb_parse_kv(toks[base_idx], "cycles", &v_c) && wfb_parse_kv(toks[base_idx + 1], "cycles_u", &v_u) &&
+                    wfb_parse_kv(toks[base_idx + 2], "cycles_k", &v_k) && wfb_parse_u64_exact(v_c, &c) &&
+                    wfb_parse_u64_exact(v_u, &u) && wfb_parse_u64_exact(v_k, &k) && c > 0u && u <= c && (c - u) == k;
+    if (ok)
+    {
+        *cyc_out = c;
+        *u_out = u;
+        *k_out = k;
+    }
+    return ok;
+}
+
+// Strictly parses and validates a --both-orders raw stream line by line: header, 4*sets first lines, 16*sets warmup
+// lines (round 0), rounds*16*sets sample lines in exact alternating F/R order with verified predecessor and self/other
+// state, and the closing both-orders-end footer at EOF. Populates `data` with counted second-run values only.
+static bool wfb_both_orders_read_raw_stream(FILE* f, uint32_t want_sets, uint32_t want_rounds, bool require_cycles,
+                                            WfbBothOrdersData* data, char* err, size_t err_cap)
+{
+    bool ok = true;
+    memset(data, 0, sizeof(*data));
+    err[0] = '\0';
+    char line[1024];
+    char* toks[24];
+    uint32_t line_no = 0u;
+    bool eof = false;
+
+    // 1. Header line.
+    ok = wfb_both_orders_read_line(f, line, sizeof(line), &line_no, &eof, err, err_cap);
+    if (ok && eof)
+    {
+        snprintf(err, err_cap, "empty raw file: missing both-orders header");
+        ok = false;
+    }
+    if (ok)
+    {
+        const int nt = wfb_split_spaces(line, toks, 24);
+        const char* v_sets = NULL;
+        const char* v_rounds = NULL;
+        const char* v_rep = NULL;
+        const char* v_cyc = NULL;
+        const char* v_lbl[BUSTER_WFB_BOTH_ARMS] = { NULL, NULL, NULL, NULL };
+        uint32_t sets = 0u;
+        uint32_t rounds = 0u;
+        uint32_t rep = 0u;
+        uint32_t cyc_flag = 0u;
+        const bool hdr_ok = nt == 9 && strcmp(toks[0], "both-orders") == 0 &&
+                            wfb_parse_kv(toks[1], "sets", &v_sets) && wfb_parse_u32_exact(v_sets, &sets) &&
+                            wfb_parse_kv(toks[2], "rounds", &v_rounds) && wfb_parse_u32_exact(v_rounds, &rounds) &&
+                            wfb_parse_kv(toks[3], "repeat", &v_rep) && wfb_parse_u32_exact(v_rep, &rep) &&
+                            wfb_parse_kv(toks[4], "core_cycles", &v_cyc) && wfb_parse_u32_exact(v_cyc, &cyc_flag) &&
+                            wfb_parse_kv(toks[5], "a1", &v_lbl[0]) && wfb_parse_kv(toks[6], "b1", &v_lbl[1]) &&
+                            wfb_parse_kv(toks[7], "b2", &v_lbl[2]) && wfb_parse_kv(toks[8], "a2", &v_lbl[3]) &&
+                            rep == 2u && (cyc_flag == 0u || cyc_flag == 1u) &&
+                            sets >= (uint32_t)BUSTER_WFB_BOTH_MIN_SETS && sets <= (uint32_t)BUSTER_WFB_MAX_COPIES &&
+                            rounds >= (uint32_t)BUSTER_WFB_BOTH_MIN_ROUNDS && rounds <= (uint32_t)BUSTER_WFB_MAX_REPS &&
+                            wfb_label_valid(v_lbl[0]) && wfb_label_valid(v_lbl[1]) && wfb_label_valid(v_lbl[2]) && wfb_label_valid(v_lbl[3]);
+        if (!hdr_ok)
+        {
+            snprintf(err, err_cap, "line %u: invalid both-orders header", line_no);
+            ok = false;
+        }
+        else if (want_sets != 0u && sets != want_sets)
+        {
+            snprintf(err, err_cap, "line %u: header declares sets=%u, expected %u", line_no, sets, want_sets);
+            ok = false;
+        }
+        else if (want_rounds != 0u && rounds != want_rounds)
+        {
+            snprintf(err, err_cap, "line %u: header declares rounds=%u, expected %u", line_no, rounds, want_rounds);
+            ok = false;
+        }
+        else if (require_cycles && cyc_flag == 0u)
+        {
+            snprintf(err, err_cap, "line %u: raw file has core_cycles=0, but --core-cycles was requested", line_no);
+            ok = false;
+        }
+        else
+        {
+            data->sets = sets;
+            data->rounds = rounds;
+            data->has_cycles = cyc_flag == 1u;
+            for (uint32_t a = 0u; a < (uint32_t)BUSTER_WFB_BOTH_ARMS; a += 1u)
+            {
+                snprintf(data->labels[a], sizeof(data->labels[a]), "%s", v_lbl[a]);
+            }
+        }
+    }
+
+    // 2. Initial untimed `first` lines: 4*sets lines, one per file in set then arm order.
+    const uint32_t sets = data->sets;
+    const uint32_t rounds = data->rounds;
+    const bool has_cycles = data->has_cycles;
+    uint32_t prev_set = 0u;
+    uint32_t prev_arm = 0u;
+    const uint32_t first_count = sets * (uint32_t)BUSTER_WFB_BOTH_ARMS;
+    const int want_first_toks = has_cycles ? 10 : 7;
+    for (uint32_t u = 0u; ok && u < first_count; u += 1u)
+    {
+        const uint32_t exp_set = u / (uint32_t)BUSTER_WFB_BOTH_ARMS;
+        const uint32_t exp_arm = u % (uint32_t)BUSTER_WFB_BOTH_ARMS;
+        ok = wfb_both_orders_read_line(f, line, sizeof(line), &line_no, &eof, err, err_cap);
+        if (ok && eof)
+        {
+            snprintf(err, err_cap, "truncated raw file: missing first line for set=%u arm=%s", exp_set, wfb_both_arm_names[exp_arm]);
+            ok = false;
+        }
+        if (ok)
+        {
+            const int nt = wfb_split_spaces(line, toks, 24);
+            const char* v_set = NULL;
+            const char* v_arm = NULL;
+            const char* v_lbl = NULL;
+            const char* v_wall = NULL;
+            const char* v_flt = NULL;
+            const char* v_rss = NULL;
+            uint32_t got_set = 0u;
+            uint32_t got_arm = 0u;
+            uint64_t wall_ns = 0u;
+            long faults = 0;
+            long rss_kb = 0;
+            uint64_t cyc = 0u;
+            uint64_t cyc_u = 0u;
+            uint64_t cyc_k = 0u;
+            const bool base_ok = nt == want_first_toks && strcmp(toks[0], "first") == 0 &&
+                                 wfb_parse_kv(toks[1], "set", &v_set) && wfb_parse_u32_exact(v_set, &got_set) && got_set == exp_set &&
+                                 wfb_parse_kv(toks[2], "arm", &v_arm) && wfb_parse_arm_name(v_arm, &got_arm) && got_arm == exp_arm &&
+                                 wfb_parse_kv(toks[3], "label", &v_lbl) && strcmp(v_lbl, data->labels[exp_arm]) == 0 &&
+                                 wfb_parse_kv(toks[4], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns > 0u &&
+                                 wfb_parse_kv(toks[5], "faults", &v_flt) && wfb_parse_nonneg_long_exact(v_flt, &faults) &&
+                                 wfb_parse_kv(toks[6], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb);
+            const bool cyc_ok = !has_cycles || wfb_parse_cycles_tokens(toks, 7, &cyc, &cyc_u, &cyc_k);
+            if (!base_ok || !cyc_ok)
+            {
+                snprintf(err, err_cap, "line %u: malformed or misplaced first line (expected set=%u arm=%s)", line_no, exp_set, wfb_both_arm_names[exp_arm]);
+                ok = false;
+            }
+            else
+            {
+                prev_set = exp_set;
+                prev_arm = exp_arm;
+            }
+        }
+    }
+
+    // 3. Warmup (round 0) and counted rounds (1..rounds), 16*sets runs per round.
+    const uint32_t round_runs = sets * 16u;
+    const int want_sample_toks = has_cycles ? 17 : 14;
+    for (uint32_t raw_r = 0u; ok && raw_r <= rounds; raw_r += 1u)
+    {
+        const char* const exp_kind = (raw_r == 0u) ? "warmup" : "sample";
+        for (uint32_t slot = 0u; ok && slot < round_runs; slot += 1u)
+        {
+            const WfbBothOrdersStep step = wfb_both_orders_step(raw_r, slot);
+            const char exp_order = (step.order == 0u) ? 'F' : 'R';
+            const char* const exp_state = (step.rep == 1u) ? "self" : "other";
+            ok = wfb_both_orders_read_line(f, line, sizeof(line), &line_no, &eof, err, err_cap);
+            if (ok && eof)
+            {
+                snprintf(err, err_cap, "truncated raw file: missing %s round=%u slot=%u (order=%c set=%u arm=%s, declared rounds=%u)",
+                         exp_kind, raw_r, slot, exp_order, step.set, wfb_both_arm_names[step.arm], rounds);
+                ok = false;
+            }
+            if (ok)
+            {
+                const int nt = wfb_split_spaces(line, toks, 24);
+                const char* v_round = NULL;
+                const char* v_order = NULL;
+                const char* v_set = NULL;
+                const char* v_slot = NULL;
+                const char* v_arm = NULL;
+                const char* v_lbl = NULL;
+                const char* v_pset = NULL;
+                const char* v_parm = NULL;
+                const char* v_plbl = NULL;
+                const char* v_state = NULL;
+                const char* v_wall = NULL;
+                const char* v_flt = NULL;
+                const char* v_rss = NULL;
+                uint32_t got_round = 0u;
+                uint32_t got_set = 0u;
+                uint32_t got_slot = 0u;
+                uint32_t got_arm = 0u;
+                uint32_t got_pset = 0u;
+                uint32_t got_parm = 0u;
+                uint64_t wall_ns = 0u;
+                long faults = 0;
+                long rss_kb = 0;
+                uint64_t cyc = 0u;
+                uint64_t cyc_u = 0u;
+                uint64_t cyc_k = 0u;
+                const bool pred_self = prev_set == step.set && prev_arm == step.arm;
+                const bool fields_ok = nt == want_sample_toks && strcmp(toks[0], exp_kind) == 0 &&
+                                       wfb_parse_kv(toks[1], "round", &v_round) && wfb_parse_u32_exact(v_round, &got_round) && got_round == raw_r &&
+                                       wfb_parse_kv(toks[2], "order", &v_order) && v_order[0] == exp_order && v_order[1] == '\0' &&
+                                       wfb_parse_kv(toks[3], "set", &v_set) && wfb_parse_u32_exact(v_set, &got_set) && got_set == step.set &&
+                                       wfb_parse_kv(toks[4], "slot", &v_slot) && wfb_parse_u32_exact(v_slot, &got_slot) && got_slot == slot &&
+                                       wfb_parse_kv(toks[5], "arm", &v_arm) && wfb_parse_arm_name(v_arm, &got_arm) && got_arm == step.arm &&
+                                       wfb_parse_kv(toks[6], "label", &v_lbl) && strcmp(v_lbl, data->labels[step.arm]) == 0 &&
+                                       wfb_parse_kv(toks[7], "prev_set", &v_pset) && wfb_parse_u32_exact(v_pset, &got_pset) && got_pset == prev_set &&
+                                       wfb_parse_kv(toks[8], "prev_arm", &v_parm) && wfb_parse_arm_name(v_parm, &got_parm) && got_parm == prev_arm &&
+                                       wfb_parse_kv(toks[9], "prev", &v_plbl) && strcmp(v_plbl, data->labels[prev_arm]) == 0 &&
+                                       wfb_parse_kv(toks[10], "state", &v_state) && strcmp(v_state, exp_state) == 0 && pred_self == (step.rep == 1u) &&
+                                       wfb_parse_kv(toks[11], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns > 0u &&
+                                       wfb_parse_kv(toks[12], "faults", &v_flt) && wfb_parse_nonneg_long_exact(v_flt, &faults) &&
+                                       wfb_parse_kv(toks[13], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb);
+                const bool cyc_ok = !has_cycles || wfb_parse_cycles_tokens(toks, 14, &cyc, &cyc_u, &cyc_k);
+                if (!fields_ok || !cyc_ok)
+                {
+                    snprintf(err, err_cap, "line %u: invalid, missing, duplicate or misplaced %s (expected round=%u order=%c set=%u slot=%u arm=%s prev_set=%u prev_arm=%s state=%s)",
+                             line_no, exp_kind, raw_r, exp_order, step.set, slot, wfb_both_arm_names[step.arm], prev_set, wfb_both_arm_names[prev_arm], exp_state);
+                    ok = false;
+                }
+                else
+                {
+                    if (raw_r > 0u && step.rep == 1u)
+                    {
+                        const uint32_t r0 = raw_r - 1u;
+                        data->wall.values[step.order][step.set][step.arm][r0] = wall_ns;
+                        if (has_cycles)
+                        {
+                            data->cycles.values[step.order][step.set][step.arm][r0] = cyc;
+                            data->cycles_u.values[step.order][step.set][step.arm][r0] = cyc_u;
+                            data->cycles_k.values[step.order][step.set][step.arm][r0] = cyc_k;
+                        }
+                    }
+                    prev_set = step.set;
+                    prev_arm = step.arm;
+                }
+            }
+        }
+    }
+
+    // 4. Closing footer line followed immediately by EOF.
+    if (ok)
+    {
+        ok = wfb_both_orders_read_line(f, line, sizeof(line), &line_no, &eof, err, err_cap);
+        if (ok && eof)
+        {
+            snprintf(err, err_cap, "truncated raw file: missing both-orders-end footer after line %u", line_no);
+            ok = false;
+        }
+        if (ok)
+        {
+            const int nt = wfb_split_spaces(line, toks, 24);
+            const char* v_sets = NULL;
+            const char* v_rounds = NULL;
+            const char* v_warm = NULL;
+            const char* v_samp = NULL;
+            uint32_t end_sets = 0u;
+            uint32_t end_rounds = 0u;
+            uint32_t end_warm = 0u;
+            uint32_t end_samp = 0u;
+            const uint32_t exp_warm = sets * 16u;
+            const uint32_t exp_samp = rounds * sets * 16u;
+            const bool end_ok = nt == 5 && strcmp(toks[0], "both-orders-end") == 0 &&
+                                wfb_parse_kv(toks[1], "sets", &v_sets) && wfb_parse_u32_exact(v_sets, &end_sets) && end_sets == sets &&
+                                wfb_parse_kv(toks[2], "rounds", &v_rounds) && wfb_parse_u32_exact(v_rounds, &end_rounds) && end_rounds == rounds &&
+                                wfb_parse_kv(toks[3], "warmup", &v_warm) && wfb_parse_u32_exact(v_warm, &end_warm) && end_warm == exp_warm &&
+                                wfb_parse_kv(toks[4], "samples", &v_samp) && wfb_parse_u32_exact(v_samp, &end_samp) && end_samp == exp_samp;
+            if (!end_ok)
+            {
+                snprintf(err, err_cap, "line %u: invalid or mismatched both-orders-end footer (expected sets=%u rounds=%u warmup=%u samples=%u)",
+                         line_no, sets, rounds, exp_warm, exp_samp);
+                ok = false;
+            }
+        }
+    }
+    if (ok)
+    {
+        ok = wfb_both_orders_read_line(f, line, sizeof(line), &line_no, &eof, err, err_cap);
+        if (ok && !eof)
+        {
+            snprintf(err, err_cap, "line %u: unexpected trailing content after both-orders-end footer", line_no);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+static bool wfb_both_orders_read_raw_file(const char* path, uint32_t want_sets, uint32_t want_rounds, bool require_cycles,
+                                          WfbBothOrdersData* data, char* err, size_t err_cap)
+{
+    bool ok = false;
+    FILE* f = fopen(path, "r");
+    if (f == NULL)
+    {
+        snprintf(err, err_cap, "cannot open '%s': %s", path, strerror(errno));
+    }
+    else
+    {
+        ok = wfb_both_orders_read_raw_stream(f, want_sets, want_rounds, require_cycles, data, err, err_cap);
+        if (fclose(f) != 0 && ok)
+        {
+            snprintf(err, err_cap, "error closing '%s': %s", path, strerror(errno));
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Prints one combined B/A comparison per metric (time, and whole-core cycles when present), with each interval's own
+// matching point estimate beside its [low, high] bounds. No per-B-arm comparison against the first arm is printed.
+static void wfb_both_orders_print(const WfbBothOrdersData* data, const WfbBothOrdersCI* wall_ci, const WfbBothOrdersCI* cyc_ci,
+                                  const WfbPairConfig* config, double sib_pct, const char* source_path)
+{
+    const uint32_t sets = data->sets;
+    const uint32_t rounds = data->rounds;
+    const uint32_t cut = rounds >= 5u ? rounds / 5u : 0u;
+    const uint32_t retained = rounds - 2u * cut;
+    const uint32_t files = sets * (uint32_t)BUSTER_WFB_BOTH_ARMS;
+    printf("pair | both-orders (F=A1,B1,B2,A2 R=B2,A2,A1,B1) | rounds=%u after warm-up round 0 | sets=%u (%u files) | 2 runs in a row",
+           rounds, sets, files);
+    if (source_path != NULL)
+    {
+        printf(" | read-raw=%s", source_path);
+    }
+    else if (config != NULL)
+    {
+        printf(" | copy-dir=%s", config->copy_dir);
+        if (config->out_state == WFB_OUT_NEW)
+        {
+            printf(" | out=new");
+        }
+        else if (config->out_state == WFB_OUT_EXISTING)
+        {
+            printf(" | out=existing");
+        }
+    }
+    if (data->has_cycles)
+    {
+        printf(" | core-cycles=on");
+    }
+    if (source_path == NULL && config != NULL)
+    {
+        if (config->sibling >= 0)
+        {
+            printf(" | sibling cpu%d busy %.2f%%", config->sibling, sib_pct);
+        }
+        else
+        {
+            printf(" | no SMT sibling online");
+        }
+    }
+    printf("\n");
+    const uint64_t src_bytes = (config != NULL) ? config->src_bytes : 0u;
+    for (uint32_t arm = 0u; arm < (uint32_t)BUSTER_WFB_BOTH_ARMS; arm += 1u)
+    {
+        double f_sum = 0.0;
+        double r_sum = 0.0;
+        double f_min = 0.0;
+        double f_max = 0.0;
+        double r_min = 0.0;
+        double r_max = 0.0;
+        for (uint32_t i = 0u; i < sets; i += 1u)
+        {
+            const double mf = wfb_median_u64_exact(data->wall.values[0][i][arm], rounds);
+            const double mr = wfb_median_u64_exact(data->wall.values[1][i][arm], rounds);
+            f_sum += mf;
+            r_sum += mr;
+            f_min = (i == 0u || mf < f_min) ? mf : f_min;
+            f_max = (i == 0u || mf > f_max) ? mf : f_max;
+            r_min = (i == 0u || mr < r_min) ? mr : r_min;
+            r_max = (i == 0u || mr > r_max) ? mr : r_max;
+        }
+        const double f_mean = f_sum / (double)sets;
+        const double r_mean = r_sum / (double)sets;
+        const double f_spread = f_min > 0.0 ? (f_max / f_min - 1.0) * 100.0 : NAN;
+        const double r_spread = r_min > 0.0 ? (r_max / r_min - 1.0) * 100.0 : NAN;
+        char name[80];
+        snprintf(name, sizeof(name), "%s (%s)", wfb_both_arm_names[arm], data->labels[arm]);
+        printf("  %-24s F mean=%8.3f ms (spread %.2f%%) | R mean=%8.3f ms (spread %.2f%%)",
+               name, f_mean * 1e-6, f_spread, r_mean * 1e-6, r_spread);
+        if (src_bytes > 0u && f_mean > 0.0 && r_mean > 0.0)
+        {
+            printf(" | %5.3f GB/s", (double)src_bytes / (0.5 * (f_mean + r_mean)));
+        }
+        printf("\n");
+    }
+    printf("both-orders | time   | B/A | between-files %.4f [%.4f, %.4f] (n=%u sets, df=%u) | between-rounds %.4f [%.4f, %.4f] (R=%u rounds, k=%u, df=%u)\n",
+           wall_ci->files.ratio, wall_ci->files.low, wall_ci->files.high, sets, sets - 1u,
+           wall_ci->rounds.ratio, wall_ci->rounds.low, wall_ci->rounds.high, rounds, cut, retained - 1u);
+    if (data->has_cycles && cyc_ci != NULL && cyc_ci->ok)
+    {
+        for (uint32_t arm = 0u; arm < (uint32_t)BUSTER_WFB_BOTH_ARMS; arm += 1u)
+        {
+            double f_sum = 0.0;
+            double r_sum = 0.0;
+            double u_sum = 0.0;
+            double k_sum = 0.0;
+            for (uint32_t i = 0u; i < sets; i += 1u)
+            {
+                f_sum += wfb_median_u64_exact(data->cycles.values[0][i][arm], rounds);
+                r_sum += wfb_median_u64_exact(data->cycles.values[1][i][arm], rounds);
+                u_sum += 0.5 * (wfb_median_u64_exact(data->cycles_u.values[0][i][arm], rounds) + wfb_median_u64_exact(data->cycles_u.values[1][i][arm], rounds));
+                k_sum += 0.5 * (wfb_median_u64_exact(data->cycles_k.values[0][i][arm], rounds) + wfb_median_u64_exact(data->cycles_k.values[1][i][arm], rounds));
+            }
+            char name[80];
+            snprintf(name, sizeof(name), "%s (%s)", wfb_both_arm_names[arm], data->labels[arm]);
+            printf("  %-24s F mean=%8.3fM | R mean=%8.3fM (u=%7.3fM k=%6.3fM)\n",
+                   name, (f_sum / (double)sets) * 1e-6, (r_sum / (double)sets) * 1e-6, (u_sum / (double)sets) * 1e-6, (k_sum / (double)sets) * 1e-6);
+        }
+        printf("both-orders | cycles | B/A | between-files %.4f [%.4f, %.4f] (n=%u sets, df=%u) | between-rounds %.4f [%.4f, %.4f] (R=%u rounds, k=%u, df=%u)\n",
+               cyc_ci->files.ratio, cyc_ci->files.low, cyc_ci->files.high, sets, sets - 1u,
+               cyc_ci->rounds.ratio, cyc_ci->rounds.low, cyc_ci->rounds.high, rounds, cut, retained - 1u);
+    }
+}
+
+static int wfb_both_orders_read_cmd(const char* path, uint32_t want_sets, uint32_t want_rounds, bool require_cycles, uint64_t src_bytes)
+{
+    int result = 1;
+    WfbBothOrdersData* data = (WfbBothOrdersData*)calloc(1u, sizeof(WfbBothOrdersData));
+    if (data == NULL)
+    {
+        fprintf(stderr, "wf_bench: --read-raw: out of memory\n");
+    }
+    else
+    {
+        char err[512];
+        if (!wfb_both_orders_read_raw_file(path, want_sets, want_rounds, require_cycles, data, err, sizeof(err)))
+        {
+            fprintf(stderr, "wf_bench: --both-orders --read-raw REJECTED (%s): %s\n", path, err);
+        }
+        else
+        {
+            const WfbBothOrdersCI wall_ci = wfb_both_orders_estimate_metric(&data->wall, data->sets, data->rounds);
+            WfbBothOrdersCI cyc_ci;
+            memset(&cyc_ci, 0, sizeof(cyc_ci));
+            if (data->has_cycles)
+            {
+                cyc_ci = wfb_both_orders_estimate_metric(&data->cycles, data->sets, data->rounds);
+            }
+            if (!wall_ci.ok || (data->has_cycles && !cyc_ci.ok))
+            {
+                fprintf(stderr, "wf_bench: --both-orders --read-raw: failed to compute intervals for '%s'\n", path);
+            }
+            else
+            {
+                const WfbPairConfig cfg = {
+                    .src_bytes = src_bytes,
+                    .sibling = -1,
+                    .core_cycles = data->has_cycles,
+                    .both_orders = true,
+                };
+                wfb_both_orders_print(data, &wall_ci, data->has_cycles ? &cyc_ci : NULL, &cfg, 0.0, path);
+                result = 0;
+            }
+        }
+        free(data);
+    }
+    return result;
+}
+
 // Splits --pair's arguments into arms at each ":::", which becomes the NULL that ends the arm's argv. Returns how many
 // arms the arguments hold and keeps the first BUSTER_WFB_MAX_VARIANTS of them: the caller refuses a larger count (#5929).
 static int wfb_pair_split(char** groups, int ngroups_args, const char** labels, char*** argvs)
@@ -2943,13 +3882,22 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
     {
         arms_ok = arms_ok && var_argv[v][0] != NULL;
     }
-    if (!arms_ok || config->reps < 1 || config->repeat < 1 || config->repeat > BUSTER_WFB_MAX_REPEAT || copies < 0 || copies > BUSTER_WFB_MAX_COPIES ||
-        unit_count > BUSTER_WFB_MAX_UNITS)
+    if (config->both_orders)
+    {
+        if (!wfb_both_orders_validate_args(nv, var_label, var_argv, config))
+        {
+            result = 2;
+            done = true;
+        }
+    }
+    else if (!arms_ok || config->reps < 1 || config->reps > BUSTER_WFB_MAX_REPS || config->repeat < 1 || config->repeat > BUSTER_WFB_MAX_REPEAT ||
+             copies < 0 || copies > BUSTER_WFB_MAX_COPIES || unit_count > BUSTER_WFB_MAX_UNITS)
     {
         fprintf(stderr, "wf_bench: --pair takes 1 to %d arms of LABEL cmd..., and with --copies N at most %d copies in all\n", BUSTER_WFB_MAX_VARIANTS, BUSTER_WFB_MAX_UNITS);
         result = 2;
+        done = true;
     }
-    else
+    if (!done)
     {
         WfbPairOut pair_out;
         memset(&pair_out, 0, sizeof(pair_out));
@@ -3054,6 +4002,34 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 raw = stdout;
             }
         }
+        WfbBothOrdersData* bo_data = NULL;
+        if (!done && config->both_orders)
+        {
+            bo_data = (WfbBothOrdersData*)calloc(1u, sizeof(WfbBothOrdersData));
+            if (bo_data == NULL)
+            {
+                fprintf(stderr, "wf_bench: --both-orders: out of memory\n");
+                result = 1;
+                done = true;
+            }
+            else
+            {
+                bo_data->sets = (uint32_t)copies;
+                bo_data->rounds = (uint32_t)config->reps;
+                bo_data->has_cycles = cc.active;
+                for (uint32_t a = 0u; a < (uint32_t)BUSTER_WFB_BOTH_ARMS; a += 1u)
+                {
+                    snprintf(bo_data->labels[a], sizeof(bo_data->labels[a]), "%s", var_label[a]);
+                }
+                if (fprintf(raw, "both-orders sets=%u rounds=%u repeat=2 core_cycles=%u a1=%s b1=%s b2=%s a2=%s\n",
+                            bo_data->sets, bo_data->rounds, bo_data->has_cycles ? 1u : 0u,
+                            bo_data->labels[0], bo_data->labels[1], bo_data->labels[2], bo_data->labels[3]) < 0)
+                {
+                    result = 1;
+                    done = true;
+                }
+            }
+        }
         static WfbPairSample samples[BUSTER_WFB_MAX_PAIR_SAMPLES];
         uint32_t sample_count = 0u;
         uint32_t prev = BUSTER_WFB_PREV_NONE;
@@ -3068,20 +4044,135 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 done = true;
                 break;
             }
-            fprintf(raw, "first label=%s wall_ns=%llu faults=%ld", var_label[arm_idx], (unsigned long long)first.wall_ns, first.faults);
-            if (copies > 0)
+            if (config->both_orders)
             {
-                fprintf(raw, " copy=%u", unit / (uint32_t)nv);
+                if (first.wall_ns == 0u || (cc.active && (!first.has_cycles || first.cycles == 0u)))
+                {
+                    fprintf(stderr, "wf_bench: --both-orders: zero timing or cycle sample on first run\n");
+                    result = 1;
+                    done = true;
+                    break;
+                }
+                char line[512];
+                wfb_format_both_orders_first(line, sizeof(line), unit / (uint32_t)BUSTER_WFB_BOTH_ARMS, arm_idx, var_label[arm_idx], &first);
+                if (fprintf(raw, "%s\n", line) < 0)
+                {
+                    result = 1;
+                    done = true;
+                    break;
+                }
             }
-            if (first.has_cycles)
+            else
             {
-                fprintf(raw, " cycles=%llu cycles_u=%llu cycles_k=%llu",
-                        (unsigned long long)first.cycles, (unsigned long long)first.cycles_u, (unsigned long long)first.cycles_k);
+                fprintf(raw, "first label=%s wall_ns=%llu faults=%ld", var_label[arm_idx], (unsigned long long)first.wall_ns, first.faults);
+                if (copies > 0)
+                {
+                    fprintf(raw, " copy=%u", unit / (uint32_t)nv);
+                }
+                if (first.has_cycles)
+                {
+                    fprintf(raw, " cycles=%llu cycles_u=%llu cycles_k=%llu",
+                            (unsigned long long)first.cycles, (unsigned long long)first.cycles_u, (unsigned long long)first.cycles_k);
+                }
+                fprintf(raw, "\n");
             }
-            fprintf(raw, "\n");
             prev = unit;
         }
-        if (!done)
+        if (!done && config->both_orders)
+        {
+            const uint32_t round_runs = bo_data->sets * 16u;
+            WfbSibling sw;
+            wfb_sibling_begin(&sw, config->sibling);
+            for (uint32_t r = 0u; !done && r <= bo_data->rounds; r += 1u)
+            {
+                for (uint32_t slot = 0u; slot < round_runs; slot += 1u)
+                {
+                    const WfbBothOrdersStep step = wfb_both_orders_step(r, slot);
+                    WfbRun cur;
+                    if (!wfb_pair_out_before(&pair_out, step.arm) || !wfb_spawn_wait4_env(unit_argv[step.unit], pair_env.envps[step.unit], cc.active ? &cc : NULL, &cur) ||
+                        !wfb_pair_out_after(&pair_out, step.arm))
+                    {
+                        result = 1;
+                        done = true;
+                        break;
+                    }
+                    const bool self = prev == step.unit;
+                    if (cur.wall_ns == 0u || (cc.active && (!cur.has_cycles || cur.cycles == 0u)) || sample_count >= (uint32_t)BUSTER_WFB_MAX_PAIR_SAMPLES ||
+                        prev == BUSTER_WFB_PREV_NONE || self != (step.rep == 1u))
+                    {
+                        fprintf(stderr, "wf_bench: --both-orders: sample invariant or capacity check failed at round=%u slot=%u\n", r, slot);
+                        result = 1;
+                        done = true;
+                        break;
+                    }
+                    WfbPairSample* sample = &samples[sample_count];
+                    sample->wall_ns = cur.wall_ns;
+                    sample->cycles = cur.cycles;
+                    sample->cycles_u = cur.cycles_u;
+                    sample->cycles_k = cur.cycles_k;
+                    sample->round = r;
+                    sample->arm = (uint8_t)step.unit;
+                    sample->prev = (uint8_t)prev;
+                    sample->order = (uint8_t)step.order;
+                    sample_count += 1u;
+                    if (r > 0u && step.rep == 1u)
+                    {
+                        const uint32_t r0 = r - 1u;
+                        bo_data->wall.values[step.order][step.set][step.arm][r0] = cur.wall_ns;
+                        if (cc.active)
+                        {
+                            bo_data->cycles.values[step.order][step.set][step.arm][r0] = cur.cycles;
+                            bo_data->cycles_u.values[step.order][step.set][step.arm][r0] = cur.cycles_u;
+                            bo_data->cycles_k.values[step.order][step.set][step.arm][r0] = cur.cycles_k;
+                        }
+                    }
+                    const uint32_t prev_set = prev / (uint32_t)BUSTER_WFB_BOTH_ARMS;
+                    const uint32_t prev_arm = prev % (uint32_t)BUSTER_WFB_BOTH_ARMS;
+                    char line[512];
+                    wfb_format_both_orders_sample(line, sizeof(line), (r == 0u) ? "warmup" : "sample", r, slot, &step,
+                                                  var_label[step.arm], prev_set, prev_arm, var_label[prev_arm], self, &cur);
+                    if (fprintf(raw, "%s\n", line) < 0)
+                    {
+                        result = 1;
+                        done = true;
+                        break;
+                    }
+                    prev = step.unit;
+                }
+            }
+            if (!done)
+            {
+                const uint32_t exp_warm = bo_data->sets * 16u;
+                const uint32_t exp_samp = bo_data->rounds * bo_data->sets * 16u;
+                if (fprintf(raw, "both-orders-end sets=%u rounds=%u warmup=%u samples=%u\n", bo_data->sets, bo_data->rounds, exp_warm, exp_samp) < 0 ||
+                    fflush(raw) != 0 || ferror(raw))
+                {
+                    result = 1;
+                }
+                else
+                {
+                    const double sib_pct = wfb_sibling_end(&sw);
+                    const WfbBothOrdersCI wall_ci = wfb_both_orders_estimate_metric(&bo_data->wall, bo_data->sets, bo_data->rounds);
+                    WfbBothOrdersCI cyc_ci;
+                    memset(&cyc_ci, 0, sizeof(cyc_ci));
+                    if (bo_data->has_cycles)
+                    {
+                        cyc_ci = wfb_both_orders_estimate_metric(&bo_data->cycles, bo_data->sets, bo_data->rounds);
+                    }
+                    if (!wall_ci.ok || (bo_data->has_cycles && !cyc_ci.ok))
+                    {
+                        fprintf(stderr, "wf_bench: --both-orders: failed to compute intervals\n");
+                        result = 1;
+                    }
+                    else
+                    {
+                        wfb_both_orders_print(bo_data, &wall_ci, bo_data->has_cycles ? &cyc_ci : NULL, config, sib_pct, NULL);
+                        result = wfb_sibling_ok(sib_pct, config->sib_max, config->sibling) ? 0 : 3;
+                    }
+                }
+            }
+        }
+        else if (!done)
         {
             const uint32_t round_runs = unit_count * (uint32_t)config->repeat;
             WfbSibling sw;
@@ -3109,6 +4200,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                     sample->round = (uint32_t)r;
                     sample->arm = (uint8_t)v;
                     sample->prev = (uint8_t)prev;
+                    sample->order = 0u;
                     sample_count += 1u;
                     const char* prev_label = (prev == BUSTER_WFB_PREV_NONE) ? "-" : var_label[prev % (uint32_t)nv];
                     const int copy = (copies > 0) ? (int)(v / (uint32_t)nv) : -1;
@@ -3146,6 +4238,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                 }
             }
         }
+        free(bo_data);
         if (own_raw && fclose(raw) != 0 && result == 0)
         {
             result = 1;
@@ -5374,13 +6467,18 @@ int main(int argc, char** argv)
     bool done = false;
     int cpu = 2;
     int reps = 11;
+    bool reps_set = false;
+    bool reps_ok = true;
     int perf_reps = 0;
     int repeat = BUSTER_WFB_DEFAULT_REPEAT;
+    bool repeat_set = false;
     int copies = 0;
+    bool copies_set = false;
     const char* copy_dir = NULL;
     uint64_t src_bytes = 0u;
     double sib_max = 2.0;
     bool pair = false;
+    bool both_orders = false;
     WfbOutState out_state = WFB_OUT_NONE;
     bool core_cycles = false;
     bool equalize_stack = false;
@@ -5394,6 +6492,7 @@ int main(int argc, char** argv)
     const char* run_list_once = NULL;
     const char* perf_raw_path = NULL;
     const char* raw_path = NULL;
+    const char* read_raw_path = NULL;
     const char* sweep_receipt = NULL;
     int cmd_idx = -1;
 
@@ -5503,7 +6602,13 @@ int main(int argc, char** argv)
         }
         else if (strcmp(argv[i], "--reps") == 0 && i + 1 < argc)
         {
-            reps = atoi(argv[++i]);
+            const char* text = argv[++i];
+            char* end = NULL;
+            errno = 0;
+            const long value = strtol(text, &end, 10);
+            reps_set = true;
+            reps_ok = errno == 0 && end != text && *end == '\0' && value >= 1 && value <= BUSTER_WFB_MAX_REPS;
+            reps = (int)atoi(text);
         }
         else if (strcmp(argv[i], "--repeat") == 0 && i + 1 < argc)
         {
@@ -5518,6 +6623,7 @@ int main(int argc, char** argv)
                 break;
             }
             repeat = (int)value;
+            repeat_set = true;
         }
         else if (strcmp(argv[i], "--copies") == 0 && i + 1 < argc)
         {
@@ -5532,6 +6638,7 @@ int main(int argc, char** argv)
                 break;
             }
             copies = (int)value;
+            copies_set = true;
         }
         else if (strcmp(argv[i], "--copy-dir") == 0 && i + 1 < argc)
         {
@@ -5568,6 +6675,17 @@ int main(int argc, char** argv)
         else if (strcmp(argv[i], "--raw") == 0 && i + 1 < argc)
         {
             raw_path = argv[++i];
+        }
+        else if (strcmp(argv[i], "--read-raw") == 0)
+        {
+            if (i + 1 >= argc)
+            {
+                fprintf(stderr, "wf_bench: --read-raw requires a file path\n");
+                result = 2;
+                done = true;
+                break;
+            }
+            read_raw_path = argv[++i];
         }
         else if (strcmp(argv[i], "--sibling-max") == 0 && i + 1 < argc)
         {
@@ -5608,6 +6726,10 @@ int main(int argc, char** argv)
         {
             pair = true;
         }
+        else if (strcmp(argv[i], "--both-orders") == 0)
+        {
+            both_orders = true;
+        }
         else if (strcmp(argv[i], "--") == 0)
         {
             cmd_idx = i + 1;
@@ -5616,13 +6738,16 @@ int main(int argc, char** argv)
     }
     if (!done)
     {
-        if (reps < 1)
+        if (!both_orders)
         {
-            reps = 1;
-        }
-        if (reps > BUSTER_WFB_MAX_REPS)
-        {
-            reps = BUSTER_WFB_MAX_REPS;
+            if (reps < 1)
+            {
+                reps = 1;
+            }
+            if (reps > BUSTER_WFB_MAX_REPS)
+            {
+                reps = BUSTER_WFB_MAX_REPS;
+            }
         }
         if (copy_dir == NULL)
         {
@@ -5645,6 +6770,40 @@ int main(int argc, char** argv)
             fprintf(stderr, "wf_bench: --equalize-stack needs --pair\n");
             result = 2;
         }
+        else if (both_orders && !pair)
+        {
+            fprintf(stderr, "wf_bench: --both-orders needs --pair\n");
+            result = 2;
+        }
+        else if (read_raw_path != NULL && (!pair || !both_orders))
+        {
+            fprintf(stderr, "wf_bench: --read-raw needs --pair --both-orders\n");
+            result = 2;
+        }
+        else if (both_orders && reps_set && (!reps_ok || reps < BUSTER_WFB_BOTH_MIN_ROUNDS || reps > BUSTER_WFB_MAX_REPS))
+        {
+            fprintf(stderr, "wf_bench: --both-orders requires --reps R from %d to %d\n", BUSTER_WFB_BOTH_MIN_ROUNDS, BUSTER_WFB_MAX_REPS);
+            result = 2;
+        }
+        else if (read_raw_path != NULL && (raw_path != NULL || out_state != WFB_OUT_NONE || sweep_receipt != NULL || equalize_stack || cmd_idx >= 0))
+        {
+            fprintf(stderr, "wf_bench: --read-raw reads a saved raw file and cannot be combined with commands, --raw, --out-state, --equalize-stack or --sweep-receipt\n");
+            result = 2;
+        }
+        else if (read_raw_path != NULL && ((copies_set && (copies < BUSTER_WFB_BOTH_MIN_SETS || copies > BUSTER_WFB_MAX_COPIES)) || (repeat_set && repeat != 2)))
+        {
+            fprintf(stderr, "wf_bench: --both-orders --read-raw requires --copies in %d..%d and --repeat 2 when specified\n",
+                    BUSTER_WFB_BOTH_MIN_SETS, BUSTER_WFB_MAX_COPIES);
+            result = 2;
+        }
+        else if (both_orders && read_raw_path == NULL &&
+                 (sweep_receipt != NULL || repeat != 2 || copies < BUSTER_WFB_BOTH_MIN_SETS || copies > BUSTER_WFB_MAX_COPIES ||
+                  reps < BUSTER_WFB_BOTH_MIN_ROUNDS || reps > BUSTER_WFB_MAX_REPS || cmd_idx < 0 || cmd_idx >= argc))
+        {
+            fprintf(stderr, "wf_bench: --pair --both-orders requires --repeat 2, --copies %d..%d, --reps %d..%d, no --sweep-receipt, and -- A1 cmd... ::: B1 cmd... ::: B2 cmd... ::: A2 cmd...\n",
+                    BUSTER_WFB_BOTH_MIN_SETS, BUSTER_WFB_MAX_COPIES, BUSTER_WFB_BOTH_MIN_ROUNDS, BUSTER_WFB_MAX_REPS);
+            result = 2;
+        }
         else if (cwd != NULL && chdir(cwd) != 0)
         {
             perror("chdir");
@@ -5653,7 +6812,11 @@ int main(int argc, char** argv)
         else
         {
             // Internal: run a command list once, unpinned and untimed (the child of list mode's perf stat).
-            if (check_placements)
+            if (read_raw_path != NULL)
+            {
+                result = wfb_both_orders_read_cmd(read_raw_path, copies_set ? (uint32_t)copies : 0u, reps_set ? (uint32_t)reps : 0u, core_cycles, src_bytes);
+            }
+            else if (check_placements)
             {
                 result = wfb_check_placements_cmd((const char* const*)(argv + check_idx), (uint32_t)(argc - check_idx), check_set != NULL ? check_set : wfb_hot_set_of((const char* const*)(argv + check_idx), (uint32_t)(argc - check_idx)), check_line_places);
             }
@@ -5709,6 +6872,7 @@ int main(int argc, char** argv)
                                     .out_state = out_state,
                                     .core_cycles = core_cycles,
                                     .equalize_stack = equalize_stack,
+                                    .both_orders = both_orders,
                                 };
                                 result = wfb_pair_main(argv + cmd_idx, argc - cmd_idx, &config);
                             }
@@ -5741,7 +6905,7 @@ int main(int argc, char** argv)
                             {
                                 if (cmd_idx < 0 || cmd_idx >= argc)
                                 {
-                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora [check]] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--linker, with the same steps] [--build-times, with them too but without INPUTS] [--check-builds DIR [REV]] [--check-placements [--linker] [--line-places N] BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--repeat N] [--copies N] [--copy-dir DIR] [--out-state new|existing] [--core-cycles] -- LABEL cmd... ::: LABEL cmd...]\n");
+                                    fprintf(stderr, "usage: wf_bench [--self-test] [--corpora [check]] [--sweep build DIR INPUTS [REV] | send DIR OWNER TITLE LINK | report DIR] [--linker, with the same steps] [--build-times, with them too but without INPUTS] [--check-builds DIR [REV]] [--check-placements [--linker] [--line-places N] BIN1 BIN2... [::: HEAD1 HEAD2...]] [--cpu N] [--reps N] [--perf-reps K] [--bytes B] [--label S] [-C dir] [--raw FILE] [--sibling-max PCT] [--perproc-list file | -- cmd... | --pair [--both-orders [--read-raw FILE]] [--repeat N] [--copies N] [--copy-dir DIR] [--out-state new|existing] [--core-cycles] -- LABEL cmd... ::: LABEL cmd...]\n");
                                     result = 2;
                                     done = true;
                                 }
