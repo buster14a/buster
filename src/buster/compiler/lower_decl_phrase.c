@@ -80,6 +80,12 @@ static void wf_attr_memo_learn_cold(WfEngine* eng, uint32_t q, uint32_t count, W
             {
                 const uint32_t kind = kinds[i] == WF_TOK_IDENT ? wf_attr_kind(wf_ident_ptr(eng, datas[i]), eng->ident_str_len[datas[i]])
                                                                : (uint32_t)WF_ATTR_NONE;
+#if BUSTER_WF_OPT
+                if (kinds[i] == WF_TOK_KW_CONST && pdepths[i] == item_pd)
+                {
+                    effect |= WF_AMEMO_REFUSE;
+                }
+#endif
                 if (kind != WF_ATTR_NONE && pdepths[i] == item_pd)
                 {
                     if (kind == WF_ATTR_ALWAYS_INLINE)
@@ -602,12 +608,12 @@ static inline bool wf_fs_takes_bodies(const WfEngine* eng)
 static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     WfEngine* eng, const WfTile* tile, const uint8_t* kinds, const uint32_t* datas, uint32_t id, uint32_t ty,
     uint16_t code, uint64_t bind0, uint64_t bind1, uint16_t kept1, uint32_t ps, uint32_t np, uint32_t tail,
-    uint32_t body, bool made_inline)
+    uint32_t body, bool made_inline, bool is_ext)
 {
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
     uint32_t data_off = 0u;
     uint32_t tok_off;
-    uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
+    uint8_t base_inl = (made_inline ? BUSTER_WF_INL_ALWAYS : 0u);
     if (eng->in_tile_lazy)
     {
         tok_off = tail;
@@ -618,7 +624,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     else
     {
         tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off);
-        base_inl |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
+        base_inl |= wf_inl_pack_data(eng) ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
     eng->inl_names[eng->inl_def_count] = id;
@@ -636,6 +642,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .data_off = data_off,
             .tok_count = body,
             .body_src_off = datas[tail],
+            .is_extension = is_ext,
             .inl_flags = base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
@@ -680,6 +687,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .data_off = data_off,
             .tok_count = body,
             .body_src_off = datas[tail],
+            .is_extension = is_ext,
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
@@ -830,13 +838,14 @@ static uint32_t wf_fs_listed_decl(WfEngine* eng, uint32_t p, uint32_t count, WfF
                     const uint64_t extra_link = (made_inline ? BUSTER_WF_FUNC_ALWAYS_INLINE_BIT : 0u) | link;
                     const uint64_t bind0 = f->bind[0] | extra_link;
                     const uint64_t bind1 = f->bind[1] | extra_link;
+                    const bool is_ext = _mm_cmpeq_epi8_mask(_mm_cvtsi64_si128((long long)key), _mm_set1_epi8((char)WF_TOK_KW_EXTENSION)) != 0u;
                     (void)wf_fs_store_inline(eng, tile, kinds, datas, id, f->ty, f->code, bind0, bind1, f->kept[1], ps, np, tail, end + 1u - tail,
-                                             made_inline);
+                                             made_inline, is_ext);
                     if (BUSTER_UNLIKELY(target_bits != 0u || target_idx != 0u))
                     {
                         wf_note_fn_target_cold(eng, id, target_bits, target_idx);
                     }
-                    if (out_prefix != NULL && f->around_mask == 0u && name > p && name - p <= 32u)
+                    if (out_prefix != NULL && !is_ext && f->around_mask == 0u && name > p && name - p <= 32u)
                     {
                         const uint32_t plen = name - p;
                         const __mmask32 km = _bzhi_u32(~UINT32_C(0), plen);
@@ -922,7 +931,7 @@ static bool wf_fs_inline_run(WfEngine* eng, uint32_t* io_p, uint32_t limit, uint
                                           np != 0u && (!is_void || c->kept1 == 0u || c->code == 0u)))
                         {
                             room -= wf_fs_store_inline(eng, tile, kinds, datas, id, c->ty, c->code, c->bind[0], c->bind[1], c->kept1, ps, np, tail,
-                                                       body, c->made_inline != 0u);
+                                                       body, c->made_inline != 0u, false);
                             if (BUSTER_UNLIKELY(c->target_bits != 0u || c->target_idx != 0u))
                             {
                                 wf_note_fn_target_cold(eng, id, c->target_bits, c->target_idx);

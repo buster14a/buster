@@ -110,7 +110,8 @@ Both drivers read their gcc/clang options through `src/buster/compiler/cli.c` (`
 | --- | --- | --- |
 | Supported | `-c`, `-o FILE`/`-oFILE`, `-I`, `-D`, `-U`, `-include`, `-iquote`, `-isystem`, `-idirafter` (joined and separate), `-nostdinc`, `-pthread` (`_REENTRANT`), `-ansi`, `-std=` C90, C95, C99, C11, C17/18 and C23 aliases (GNU17 default, C23 inference pending #6763), `-ffreestanding`/`-fhosted` (`__STDC_HOSTED__`), `-mcx16`/`-mno-cx16` and `-march=` (`x86-64`, `x86-64-v2/v3/v4`, `znver5`, `native`, for 16-byte `__sync_*` and `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`), `-x c`, `-MD`, `-MMD`, `-MF`, `-MT`, `-MQ`, `-MP`, `@manifest`/`--manifest FILE`, `--manifest-report FILE` | As clang; manifest entries and reports in [batch manifest](#batch-manifest-5307) |
 | Conversions (#6497) | `-Wno-incompatible-pointer-types`, `-Wno-incompatible-function-pointer-types`, `-Wno-int-conversion`, `-Wno-conversion`, `-Wno-everything`, `-Wno-error=` and `-Werror=` with the names; [`#pragma GCC diagnostic`](wavefront-language.md#diagnostic-pragmas) | Conversions without a cast between pointers to incompatible types, or a pointer and an integer, compile. By default they are errors, as with clang |
-| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, every other `-W*` (but `-Wp,` and `-Wa,`), `-w`, `-pedantic`, `-pipe`, `-m64`, `-mtune=`, and the `-f` flags in `wf_cli_ignored_exact`/`wf_cli_ignored_prefix` | The object is byte-identical |
+| Diagnostics | `-pedantic`, `-pedantic-errors` | [Void operands](wavefront-checks.md#pedantic) |
+| Ignored | `-O`, `-O0`..`-O3`, `-Os`, `-Oz`, `-Og`, `-g*`, other `-W*` (bar `-Wp,`/`-Wa,`), `-w`, `-pipe`, `-m64`, `-mtune=`, `-f` flags in `wf_cli_ignored_*` | Byte-identical object |
 | Rejected | everything else: `-E`, `-S`, `-M`, `-MM`, `-m32`, `-mx32`, `-funsigned-char`, `-fshort-enums`, `-fshort-wchar`, `-fpack-struct*`, `-fPIC`/`-fpic`, `-fcommon`, `-Ofast`, ... | Exit 1, a diagnostic naming the option, no object or depfile |
 
 An option that takes an operand (`-imacros`, `-isysroot`, `--sysroot`, `-iprefix`, `-iwithprefix`, `-Xclang`,
@@ -380,11 +381,12 @@ the linker and the order apart.
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
   `libraries`, `skip`, `tokfuzz`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
+  `--candidate-cc PATH` with `--candidate-opt PATH` (`objcheck` with a parent),
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
-  A run's directory is `/dev/shm/wf_gates_PID_XXXXXX`, a new one, which is memory. It goes when the run ends, also when a signal or a
-  `timeout` ends it. When a gate fails, the logs and the files made since that gate began stay there, and the
-  run's last lines name it. `--keep-tmp` keeps everything; a directory given by `--tmp` is removed only after a pass.
+  Each run creates `/dev/shm/wf_gates_PID_XXXXXX` in memory and removes it on success, signal or `timeout`. On failure
+  it prints the directory and keeps the logs and files made since the failed gate began. `--keep-tmp` keeps everything.
+  A directory given by `--tmp` is removed only after a pass.
 
   <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1` to `w3`,
   `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):

@@ -242,6 +242,7 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
             {
                 built = wf_compile_unit(eng, in_files[fi], false);
             }
+            wf_cli_publish_warnings(eng, in_files[fi], NULL);
             if (!built || (cli->dep_write && !wf_cli_write_depfile(cli, eng, in_files[fi], dst_o)) || !wf_write_elf_file(eng, dst_o))
             {
                 if (eng->elf_map != NULL)

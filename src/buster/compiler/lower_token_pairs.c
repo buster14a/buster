@@ -616,6 +616,17 @@ static void wf_pair_fail_cold(WfEngine* eng, uint32_t count)
         {
             const uint32_t p = i + (uint32_t)__builtin_ctzll(bad);
             bad &= bad - 1u;
+#if BUSTER_WF_OPT
+            // In the operator slot of _Reduce(op : names), the colon follows an operator.
+            if (kinds[p + 1u] == WF_TOK_COLON && p >= 2u && kinds[p - 1u] == WF_TOK_LPAREN && kinds[p - 2u] == WF_TOK_IDENT)
+            {
+                const uint32_t id = eng->tile->data[p - 2u];
+                if (eng->ident_str_len[id] == 7u && memcmp(wf_ident_ptr(eng, id), "_Reduce", 7u) == 0)
+                {
+                    continue;
+                }
+            }
+#endif
             if (!wf_pair_loose_cold(eng->tile, p))
             {
                 found = true;

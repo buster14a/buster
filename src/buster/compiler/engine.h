@@ -2393,9 +2393,36 @@ struct WfInitNote
 };
 
 // Whether and how the unit has failed, for one who reads an expression that another reader may take (wf_failure_now).
+typedef struct WfDiagErrSite WfDiagErrSite;
+struct WfDiagErrSite
+{
+    const char* message;
+    int32_t file_hdr;
+    uint32_t report_off;
+    uint32_t line;
+    uint16_t rule;
+    bool valid;
+    uint8_t pad;
+};
+
+// Lazily mapped pending diagnostic buffer (NULL on every zero-diagnostic compile).
+// Uses an open-addressed dedup hash table with backward-shift deletion for O(1) speculative rewind.
+#define BUSTER_WF_DIAG_INIT_CAP 64u
+#define BUSTER_WF_DIAG_MAX_CAP 65536u
+
+typedef struct WfDiagMark WfDiagMark;
+struct WfDiagMark
+{
+    uint32_t count;
+    uint32_t overflow_count;
+    WfDiagErrSite err;
+};
+
 typedef struct WfFailure WfFailure;
 struct WfFailure
 {
+    WfDiagMark diag_mark;
+    bool from_diag;
     const char* reason;
     bool failed;
     bool untyped;
@@ -3215,6 +3242,7 @@ struct WfSymAlias
 #define BUSTER_WF_LINK_NOINLINE 0x800u
 #define BUSTER_WF_LINK_COLD 0x1000u
 #define BUSTER_WF_LINK_RETURNS_TWICE 0x2000u
+#define BUSTER_WF_LINK_SIDE_EFFECT_FREE 0x4000u // pure or const, for calls from _Foreach (#6126)
 #endif
 // Per-function target(...) AVX / AVX-512F state bits (#6793).
 #define BUSTER_WF_TGT_AVX_ON 0x01u
@@ -3863,7 +3891,8 @@ struct WfFnJob
     uint8_t nparams;
     uint8_t is_variadic;
     uint8_t is_weak;
-    uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
+    uint8_t is_extension : 1; // Pedantic suppression at the declaration (#6493).
+    uint8_t keep : 1; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
     uint32_t places_known; // WfEngine's
@@ -5194,6 +5223,16 @@ struct WfEngine
     uint8_t pp_allowed;
     uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
     uint32_t pp_allowed_sp;
+    // Shared diagnostic policy and lazy pending-warning buffer (#6493). At the tail so no hot field moves.
+    struct WfDiagBuf* diag_buf;
+    struct WfDiagSrcMap* diag_src;
+    uint8_t diag_pedantic;
+    uint8_t diag_uneval_depth;
+    bool fail_from_diag;
+    bool diag_decl_extension;
+    bool diag_fn_extension;
+    bool diag_fail_alloc;
+    uint32_t diag_fn_floor; // enclosing function body's '{' + 1, or 0 at file scope
     // Which operand a store changes (compiler/lower_place.c). At the tail so no hot field moves.
     // What the statement has had so far that a store or a `&` asks about: the codes of its names' and members' types taken together, and BUSTER_WF_PLACE_ODD to _REGISTER.
     uint32_t place_mark;
@@ -6787,7 +6826,8 @@ struct WfDeferredInline
     bool emitted;
     uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
     uint8_t vis : 3; // `#pragma GCC visibility` at the definition (#6378)
-    uint8_t pad_vis : 4;
+    uint8_t is_extension : 1;
+    uint8_t pad_vis : 3;
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
@@ -6853,6 +6893,491 @@ static WfDepBuf* wf_dep_ensure_cold(WfEngine* eng)
         }
     }
     return eng->dep;
+}
+
+// Bit 10 of a function's flags notes a leading GNU `__extension__` on its definition (#6493), surviving optimizer
+// capture inside `wf_fn_flags` without adding a cross-area opt_state hook.
+#define BUSTER_WF_FN_EXTENSION_BIT (UINT32_C(1) << 10)
+
+// Pedantic diagnostic policy (separate from language edition, GNU/ISO strict_ansi, and --opt-strict; #6493).
+typedef enum WfDiagPedantic
+{
+    WF_DIAG_PEDANTIC_NONE = 0u,
+    WF_DIAG_PEDANTIC_WARN = 1u,
+    WF_DIAG_PEDANTIC_ERROR = 2u,
+} WfDiagPedantic;
+
+// Broad diagnostic category so severity policy is decided once in cold code.
+typedef enum WfDiagClass
+{
+    WF_DIAG_CLASS_INVALID_C = 0u,
+    WF_DIAG_CLASS_EXTENSION = 1u,
+    WF_DIAG_CLASS_UNSUPPORTED = 2u,
+    WF_DIAG_CLASS_INTERNAL = 3u,
+} WfDiagClass;
+
+// Stable diagnostic rule identifiers for shared policy, deduplication, and tests.
+typedef enum WfDiagRule
+{
+    WF_DIAG_RULE_NONE = 0u,
+    WF_DIAG_RULE_SIZEOF_VOID = 1u,
+} WfDiagRule;
+
+// Resolved diagnostic action applied once by wf_diag_report_cold.
+typedef enum WfDiagSeverity
+{
+    WF_DIAG_SEV_IGNORE = 0u,
+    WF_DIAG_SEV_WARN = 1u,
+    WF_DIAG_SEV_ERROR = 2u,
+} WfDiagSeverity;
+
+typedef struct WfDiagFinding WfDiagFinding;
+struct WfDiagFinding
+{
+    uint32_t tok;
+    uint32_t prior_tok;
+    const char* message;
+    uint16_t rule;
+    uint8_t cls;
+    uint8_t pad;
+};
+
+typedef struct WfDiagMsg WfDiagMsg;
+struct WfDiagMsg
+{
+    const char* message;
+    int32_t file_hdr;      // -1 for main input file, >= 0 for eng->diag_src->spans[file_hdr]
+    uint32_t report_off;   // eng->src byte offset of reported site
+    uint32_t spell_off;    // eng->src byte offset of token spelling (part of dedup identity)
+    uint32_t ctx_prev_off; // nearest preceding punctuator src_off (distinguishes repeated macro calls)
+    uint32_t ctx_next_off; // nearest following punctuator src_off
+    uint32_t file_rank;    // deterministic order key (0 for main file, 1 + file_hdr for headers)
+    uint16_t rule;
+    uint8_t severity;
+    uint8_t pad;
+};
+
+typedef struct WfDiagBuf WfDiagBuf;
+struct WfDiagBuf
+{
+    WfDiagMsg* msgs;
+    uint32_t* ht;
+    uint32_t count;
+    uint32_t cap;
+    uint32_t cap_limit;
+    uint32_t ht_mask;
+    uint32_t overflow_count;
+    size_t msgs_map_bytes;
+    size_t ht_map_bytes;
+    WfDiagErrSite err;
+};
+
+// Lazily mapped immutable per-occurrence header source map for a unit (NULL when diag_pedantic == 0 or no headers).
+// Each span freezes [src_start, src_end), occurrence path, and user/system classification so late reads and
+// mixed user/system includes of one physical file never share or mutate one classification (#6493).
+#define BUSTER_WF_DIAG_SRC_INIT_CAP 64u
+#define BUSTER_WF_DIAG_SRC_MAX_CAP 65536u
+
+typedef struct WfDiagSrcSpan WfDiagSrcSpan;
+struct WfDiagSrcSpan
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t src_start;
+    uint32_t src_end;
+    uint32_t path_off;
+    uint32_t path_len;
+    int32_t parent_span;
+    bool is_sys;
+    bool local_sys;
+    uint8_t pad[2];
+};
+
+typedef struct WfDiagSrcMap WfDiagSrcMap;
+struct WfDiagSrcMap
+{
+    WfDiagSrcSpan* spans;
+    uint32_t count;
+    uint32_t cap;
+    uint32_t cap_limit;
+    size_t spans_map_bytes;
+    int32_t frame_span[BUSTER_WF_MAX_INC_DEPTH];
+    bool has_mixed;
+    uint8_t pad[7];
+};
+
+static inline uint32_t wf_diag_msg_hash(const WfDiagMsg* m)
+{
+    uint64_t h = (uint64_t)m->rule * UINT64_C(0x9e3779b97f4a7c15);
+    h = (h ^ (uint64_t)(uint32_t)m->file_hdr) * UINT64_C(0xbf58476d1ce4e5b9);
+    h = (h ^ (uint64_t)m->report_off) * UINT64_C(0x94d049bb133111eb);
+    h = (h ^ (uint64_t)m->spell_off) * UINT64_C(0x9e3779b97f4a7c15);
+    h = (h ^ (uint64_t)m->ctx_prev_off) * UINT64_C(0xbf58476d1ce4e5b9);
+    h = (h ^ (uint64_t)m->ctx_next_off) * UINT64_C(0x94d049bb133111eb);
+    return (uint32_t)(h ^ (h >> 32));
+}
+
+static inline bool wf_diag_msg_same_key(const WfDiagMsg* a, const WfDiagMsg* b)
+{
+    return a->rule == b->rule && a->file_hdr == b->file_hdr && a->report_off == b->report_off &&
+           a->spell_off == b->spell_off && a->ctx_prev_off == b->ctx_prev_off && a->ctx_next_off == b->ctx_next_off;
+}
+
+BUSTER_WF_COLD
+static WfDiagBuf* wf_diag_buf_ensure_cold(WfEngine* eng)
+{
+    WfDiagBuf* buf = eng->diag_buf;
+    if (buf == NULL && !eng->diag_fail_alloc)
+    {
+        void* const raw = mmap(NULL, sizeof(WfDiagBuf), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (raw != MAP_FAILED)
+        {
+            const uint32_t cap = BUSTER_WF_DIAG_INIT_CAP;
+            const uint32_t ht_cap = cap * 4u;
+            const size_t msgs_bytes = (size_t)cap * sizeof(WfDiagMsg);
+            const size_t ht_bytes = (size_t)ht_cap * sizeof(uint32_t);
+            void* const mraw = mmap(NULL, msgs_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            void* const hraw = mmap(NULL, ht_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mraw != MAP_FAILED && hraw != MAP_FAILED)
+            {
+                buf = (WfDiagBuf*)raw;
+                buf->msgs = (WfDiagMsg*)mraw;
+                buf->ht = (uint32_t*)hraw;
+                buf->cap = cap;
+                buf->ht_mask = ht_cap - 1u;
+                buf->msgs_map_bytes = msgs_bytes;
+                buf->ht_map_bytes = ht_bytes;
+                eng->diag_buf = buf;
+            }
+            else
+            {
+                if (mraw != MAP_FAILED)
+                {
+                    (void)munmap(mraw, msgs_bytes);
+                }
+                if (hraw != MAP_FAILED)
+                {
+                    (void)munmap(hraw, ht_bytes);
+                }
+                (void)munmap(raw, sizeof(WfDiagBuf));
+            }
+        }
+    }
+    return buf;
+}
+
+BUSTER_WF_COLD
+static bool wf_diag_buf_grow_cold(const WfEngine* eng, WfDiagBuf* buf, const char** out_reason)
+{
+    bool ok = false;
+    const char* reason = "diagnostic buffer capacity exceeded";
+    const uint32_t max_cap = buf->cap_limit != 0u && buf->cap_limit < BUSTER_WF_DIAG_MAX_CAP
+                                 ? buf->cap_limit
+                                 : BUSTER_WF_DIAG_MAX_CAP;
+    if (buf->cap < max_cap)
+    {
+        reason = "diagnostic buffer allocation failed";
+        if (!eng->diag_fail_alloc)
+        {
+            const uint32_t ncap = buf->cap * 2u;
+            const uint32_t nht_cap = ncap * 4u;
+            const size_t nmsgs_bytes = (size_t)ncap * sizeof(WfDiagMsg);
+            const size_t nht_bytes = (size_t)nht_cap * sizeof(uint32_t);
+            void* const mraw = mmap(NULL, nmsgs_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            void* const hraw = mmap(NULL, nht_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mraw != MAP_FAILED && hraw != MAP_FAILED)
+            {
+                WfDiagMsg* const nmsgs = (WfDiagMsg*)mraw;
+                uint32_t* const nht = (uint32_t*)hraw;
+                const uint32_t nmask = nht_cap - 1u;
+                memcpy(nmsgs, buf->msgs, (size_t)buf->count * sizeof(WfDiagMsg));
+                for (uint32_t i = 0u; i < buf->count; i += 1u)
+                {
+                    uint32_t slot = wf_diag_msg_hash(&nmsgs[i]) & nmask;
+                    while (nht[slot] != 0u)
+                    {
+                        slot = (slot + 1u) & nmask;
+                    }
+                    nht[slot] = i + 1u;
+                }
+                (void)munmap(buf->msgs, buf->msgs_map_bytes);
+                (void)munmap(buf->ht, buf->ht_map_bytes);
+                buf->msgs = nmsgs;
+                buf->ht = nht;
+                buf->cap = ncap;
+                buf->ht_mask = nmask;
+                buf->msgs_map_bytes = nmsgs_bytes;
+                buf->ht_map_bytes = nht_bytes;
+                ok = true;
+            }
+            else
+            {
+                if (mraw != MAP_FAILED)
+                {
+                    (void)munmap(mraw, nmsgs_bytes);
+                }
+                if (hraw != MAP_FAILED)
+                {
+                    (void)munmap(hraw, nht_bytes);
+                }
+            }
+        }
+    }
+    if (!ok && out_reason != NULL)
+    {
+        *out_reason = reason;
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD
+static WfDiagSrcMap* wf_diag_src_ensure_cold(WfEngine* eng)
+{
+    WfDiagSrcMap* sm = eng->diag_src;
+    if (sm == NULL)
+    {
+        if (!eng->diag_fail_alloc)
+        {
+            void* const raw = mmap(NULL, sizeof(WfDiagSrcMap), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (raw != MAP_FAILED)
+            {
+                const uint32_t cap = BUSTER_WF_DIAG_SRC_INIT_CAP;
+                const size_t bytes = (size_t)cap * sizeof(WfDiagSrcSpan);
+                void* const sraw = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (sraw != MAP_FAILED)
+                {
+                    sm = (WfDiagSrcMap*)raw;
+                    sm->spans = (WfDiagSrcSpan*)sraw;
+                    sm->cap = cap;
+                    sm->spans_map_bytes = bytes;
+                    for (uint32_t i = 0u; i < BUSTER_WF_MAX_INC_DEPTH; i += 1u)
+                    {
+                        sm->frame_span[i] = -1;
+                    }
+                    eng->diag_src = sm;
+                }
+                else
+                {
+                    (void)munmap(raw, sizeof(WfDiagSrcMap));
+                }
+            }
+        }
+        if (sm == NULL)
+        {
+            eng->fail_from_diag = true;
+            wf_fail_cold(eng, "diagnostic source map allocation failed");
+        }
+    }
+    return sm;
+}
+
+BUSTER_WF_COLD
+static int32_t wf_diag_src_add_cold(WfEngine* eng, const WfDiagSrcSpan* span)
+{
+    int32_t idx = -1;
+    WfDiagSrcMap* const sm = wf_diag_src_ensure_cold(eng);
+    if (sm != NULL)
+    {
+        const uint32_t max_cap = sm->cap_limit != 0u && sm->cap_limit < BUSTER_WF_DIAG_SRC_MAX_CAP
+                                     ? sm->cap_limit
+                                     : BUSTER_WF_DIAG_SRC_MAX_CAP;
+        if (sm->count >= max_cap)
+        {
+            eng->fail_from_diag = true;
+            wf_fail_cold(eng, "diagnostic source map capacity exceeded");
+        }
+        else
+        {
+            bool room = sm->count < sm->cap;
+            if (!room)
+            {
+                if (!eng->diag_fail_alloc && sm->cap < BUSTER_WF_DIAG_SRC_MAX_CAP)
+                {
+                    const uint32_t ncap = sm->cap * 2u;
+                    const size_t nbytes = (size_t)ncap * sizeof(WfDiagSrcSpan);
+                    void* const nraw = mmap(NULL, nbytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (nraw != MAP_FAILED)
+                    {
+                        memcpy(nraw, sm->spans, (size_t)sm->count * sizeof(WfDiagSrcSpan));
+                        (void)munmap(sm->spans, sm->spans_map_bytes);
+                        sm->spans = (WfDiagSrcSpan*)nraw;
+                        sm->cap = ncap;
+                        sm->spans_map_bytes = nbytes;
+                        room = true;
+                    }
+                }
+                if (!room)
+                {
+                    eng->fail_from_diag = true;
+                    wf_fail_cold(eng, "diagnostic source map allocation failed");
+                }
+            }
+            if (room)
+            {
+                idx = (int32_t)sm->count;
+                sm->spans[sm->count] = *span;
+                sm->count += 1u;
+            }
+        }
+    }
+    return idx;
+}
+
+static inline WfDiagMark wf_diag_mark(const WfEngine* eng)
+{
+    WfDiagMark m = { 0 };
+    const WfDiagBuf* const buf = eng->diag_buf;
+    if (BUSTER_UNLIKELY(buf != NULL))
+    {
+        m.count = buf->count;
+        m.overflow_count = buf->overflow_count;
+        m.err = buf->err;
+    }
+    return m;
+}
+
+BUSTER_WF_COLD
+static void wf_diag_rewind_cold(WfEngine* eng, uint32_t mark_count)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (buf != NULL && mark_count < buf->count)
+    {
+        const uint32_t mask = buf->ht_mask;
+        while (buf->count > mark_count)
+        {
+            buf->count -= 1u;
+            const uint32_t target = buf->count + 1u;
+            const WfDiagMsg* const m = &buf->msgs[buf->count];
+            uint32_t slot = wf_diag_msg_hash(m) & mask;
+            bool found = false;
+            for (uint32_t pr = 0u; !found && pr <= mask; pr += 1u)
+            {
+                const uint32_t e = buf->ht[slot];
+                if (e == 0u)
+                {
+                    break;
+                }
+                if (e == target)
+                {
+                    found = true;
+                    break;
+                }
+                slot = (slot + 1u) & mask;
+            }
+            if (found)
+            {
+                uint32_t hole = slot;
+                uint32_t cur = (hole + 1u) & mask;
+                while (buf->ht[cur] != 0u)
+                {
+                    const uint32_t entry = buf->ht[cur];
+                    const uint32_t home = wf_diag_msg_hash(&buf->msgs[entry - 1u]) & mask;
+                    const uint32_t dist_cur = (cur - home) & mask;
+                    const uint32_t dist_hole = (hole - home) & mask;
+                    if (dist_hole < dist_cur)
+                    {
+                        buf->ht[hole] = entry;
+                        hole = cur;
+                    }
+                    cur = (cur + 1u) & mask;
+                }
+                buf->ht[hole] = 0u;
+            }
+        }
+    }
+}
+
+static inline void wf_diag_rewind(WfEngine* eng, WfDiagMark mark)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (BUSTER_UNLIKELY(buf != NULL))
+    {
+        if (mark.count < buf->count)
+        {
+            wf_diag_rewind_cold(eng, mark.count);
+        }
+        buf->overflow_count = mark.overflow_count;
+        buf->err = mark.err;
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_diag_reset_cold(WfEngine* eng)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (buf != NULL)
+    {
+        if (buf->count != 0u && buf->ht != NULL)
+        {
+            memset(buf->ht, 0, (size_t)(buf->ht_mask + 1u) * sizeof(uint32_t));
+        }
+        buf->count = 0u;
+        buf->cap_limit = 0u;
+        buf->overflow_count = 0u;
+        buf->err.valid = false;
+    }
+    WfDiagSrcMap* const sm = eng->diag_src;
+    if (sm != NULL)
+    {
+        sm->count = 0u;
+        sm->cap_limit = 0u;
+        sm->has_mixed = false;
+        for (uint32_t i = 0u; i < BUSTER_WF_MAX_INC_DEPTH; i += 1u)
+        {
+            sm->frame_span[i] = -1;
+        }
+    }
+}
+
+static inline void wf_diag_reset(WfEngine* eng)
+{
+    eng->diag_uneval_depth = 0u;
+    eng->fail_from_diag = false;
+    eng->diag_decl_extension = false;
+    eng->diag_fn_extension = false;
+    eng->diag_fail_alloc = false;
+    eng->diag_fn_floor = 0u;
+    if (BUSTER_UNLIKELY(eng->diag_buf != NULL || eng->diag_src != NULL))
+    {
+        wf_diag_reset_cold(eng);
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_diag_destroy_cold(WfEngine* eng)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (buf != NULL)
+    {
+        if (buf->msgs != NULL)
+        {
+            (void)munmap(buf->msgs, buf->msgs_map_bytes);
+        }
+        if (buf->ht != NULL)
+        {
+            (void)munmap(buf->ht, buf->ht_map_bytes);
+        }
+        (void)munmap(buf, sizeof(WfDiagBuf));
+        eng->diag_buf = NULL;
+    }
+    WfDiagSrcMap* const sm = eng->diag_src;
+    if (sm != NULL)
+    {
+        if (sm->spans != NULL)
+        {
+            (void)munmap(sm->spans, sm->spans_map_bytes);
+        }
+        (void)munmap(sm, sizeof(WfDiagSrcMap));
+        eng->diag_src = NULL;
+    }
+}
+
+static inline void wf_diag_destroy(WfEngine* eng)
+{
+    if (BUSTER_UNLIKELY(eng->diag_buf != NULL || eng->diag_src != NULL))
+    {
+        wf_diag_destroy_cold(eng);
+    }
 }
 
 // IEEE binary128 (__float128/_Float128) has no supported representation or operation lowering in the

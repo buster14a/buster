@@ -493,6 +493,26 @@ static const uint32_t wf_ir_op_traits[WF_IR_OP_COUNT] = {
 #undef BUSTER_WF_IR_OP
 };
 
+// Operations which can affect the floating-point environment. A comparison's result is a mask,
+// and a conversion may have no floating-point result. Classify the operation, never its result.
+static inline bool wf_ir_fp_row(uint8_t op, uint64_t imm)
+{
+    bool fp = op < WF_IR_OP_COUNT && (wf_ir_op_traits[op] & WF_IR_TR_FP_FLAGS) != 0u;
+    if (op == WF_IR_OP_X86_UN)
+    {
+        const uint32_t insn = wf_ir_vec_what((uint32_t)imm);
+        fp = insn > WF_X86_LAST_ASM && insn < WF_X86_COUNT;
+    }
+    else if (op >= WF_IR_OP_VEC_UN && op <= WF_IR_OP_VEC_TER)
+    {
+        const uint32_t v = wf_ir_vec_what((uint32_t)imm);
+        fp = (v >= WF_VEC_ADDPS && v <= WF_VEC_CMPPD) || v == WF_VEC_CMPF32 || v == WF_VEC_CMPF64 ||
+             (v >= WF_VEC_CVTI32F32 && v <= WF_VEC_CVTF64F32) || v == WF_VEC_MINF32 || v == WF_VEC_MINF64 ||
+             (v >= WF_VEC_MAXF32 && v <= WF_VEC_ROUNDF64);
+    }
+    return fp;
+}
+
 static const uint8_t wf_ir_op_result_tbl[WF_IR_OP_COUNT] = {
 #define BUSTER_WF_IR_OP(name, text, nops, rt, ot, traits) [WF_IR_OP_##name] = (uint8_t)(rt),
     BUSTER_WF_IR_OP_LIST
@@ -2970,6 +2990,7 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_begin_func(WfOptSsaBuilder* b, uint
 {
     bool ok = true;
     b->var_count = 0u;
+    b->home_requests = NULL;
     b->draft_count = 0u;
     b->block_count = 0u;
     b->emit_order_cnt = 0u;
@@ -7028,6 +7049,13 @@ static BUSTER_WF_OPT_SSA_HOT bool wf_opt_ssa_finalize(WfOptSsaBuilder* b, WfOptM
 
             if (ok)
             {
+                for (WfOptHomeRequest* r = b->home_requests; r != NULL; r = r->next)
+                {
+                    if (r->var < b->var_count && var_kind != NULL && var_kind[r->var] == 3u)
+                    {
+                        *r->result = var_home[r->var];
+                    }
+                }
                 BUSTER_WF_OPT_METRIC_ADD(home_count, fn->home_count);
                 BUSTER_WF_OPT_METRIC_ADD(home_writes_emitted, fn->home_write_count);
                 mod->func_count += 1u;
@@ -7098,11 +7126,11 @@ struct WfOptBinFuncHdr
 
 // All that a dump stores as it is in memory. A structure that changes here makes another format: raise the version with it. So does an
 // operation or an x86-64 instruction whose number means another one than before; new ones at the end of their list need no new version.
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 5u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 6u && sizeof(WfOptBinHdr) == 48u && sizeof(WfOptBinFuncHdr) == 88u && sizeof(WfOptSymbol) == 44u &&
                    sizeof(WfOptGlobalReloc) == 16u && sizeof(WfOptBlock) == 48u && sizeof(WfOptInst) == 16u && sizeof(WfOptInstAux) == 16u &&
                    sizeof(WfOptSwitchCase) == 16u && sizeof(WfOptIndTarget) == 8u && sizeof(WfOptConst128) == 16u && sizeof(WfOptHomeWrite) == 8u,
                "a structure of the binary IR has another size: raise BUSTER_WF_IR_BIN_VERSION");
-_Static_assert(BUSTER_WF_IR_BIN_VERSION == 5u && BUSTER_WF_IR_SYM_NONE == UINT32_MAX && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 &&
+_Static_assert(BUSTER_WF_IR_BIN_VERSION == 6u && BUSTER_WF_IR_FN_FENV == 1024u && BUSTER_WF_IR_SYM_NONE == UINT32_MAX && WF_IR_OP_SYSCALL == 69 && WF_IR_OP_X86_NUL == 94 &&
                    WF_X86_LAST_UN == 5 && WF_X86_LAST_BIN == 6 &&
                    WF_X86_LAST_SYS == 18 && WF_X86_FS0 == 19,
                "a number of the binary IR means something else: raise BUSTER_WF_IR_BIN_VERSION");

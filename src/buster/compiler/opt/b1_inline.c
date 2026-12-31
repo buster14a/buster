@@ -250,7 +250,7 @@ static void wf_inl_look(WfB1ModuleCtx* mc, uint32_t fi)
     // An ordinary function with far more tokens than its rows may be isn't lowered early only to find that out.
     const WfInlRule* const rule = wf_inl_rule_of(mc, fi);
     const bool ordinary = rule != NULL && fn->tok_count <= 3u * rule->few + 64u;
-    const bool may = (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
+    const bool may = fn->spmd == NULL && (always || ordinary) && (fn->flags & (BUSTER_WF_OPT_FN_VARIADIC | BUSTER_WF_OPT_FN_WEAK)) == 0u && (fn->flags & BUSTER_WF_OPT_FN_OPT_ELIGIBLE) != 0u &&
                      (attrs & (BUSTER_WF_LINK_NOINLINE | BUSTER_WF_LINK_RETURNS_TWICE)) == 0u;
     f->func = UINT32_MAX;
     f->flags = (uint16_t)((may ? WF_INL_MAY : 0u) | (needed ? WF_INL_NEEDED : 0u) | (always ? WF_INL_ALWAYS : 0u));
@@ -488,7 +488,7 @@ static const uint8_t wf_inl_ops[128] __attribute__((aligned(64))) = {
 _Static_assert(WF_IR_OP_COUNT <= 128u, "wf_inl_ops has a place for each operation");
 
 // The answers for the 16 rows of G from I on, a byte for each row, 0 for those behind the last. *HEADS is their operations, types and flags.
-static inline __m128i wf_inl_ask(const WfOptFunc* g, uint32_t i, __m512i* heads)
+static inline __m512i wf_ir_heads16(const WfOptFunc* g, uint32_t i)
 {
     const uint32_t left = g->inst_count - i;
     const uint64_t dwords = left < 16u ? _bzhi_u64(UINT64_MAX, 4u * left) : UINT64_MAX;
@@ -499,8 +499,13 @@ static inline __m128i wf_inl_ask(const WfOptFunc* g, uint32_t i, __m512i* heads)
     const __m512i high = _mm512_permutex2var_epi32(_mm512_maskz_loadu_epi32((__mmask16)(dwords >> 32), (const void*)(in + 8u)), firsts,
                                                    _mm512_maskz_loadu_epi32((__mmask16)(dwords >> 48), (const void*)(in + 12u)));
     const __m512i all = _mm512_mask_mov_epi64(low, 0xF0u, high);
-    const __m512i ops = _mm512_castsi128_si512(_mm512_cvtepi32_epi8(all));
-    *heads = all;
+    return all;
+}
+
+static inline __m128i wf_inl_ask(const WfOptFunc* g, uint32_t i, __m512i* heads)
+{
+    *heads = wf_ir_heads16(g, i);
+    const __m512i ops = _mm512_castsi128_si512(_mm512_cvtepi32_epi8(*heads));
     return _mm512_castsi512_si128(_mm512_permutex2var_epi8(_mm512_load_si512((const void*)wf_inl_ops), ops, _mm512_load_si512((const void*)(wf_inl_ops + 64))));
 }
 
@@ -4132,11 +4137,13 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     const uint32_t lists = inl->list_count;
     const uint32_t lanes = inl->lane_count;
     const uint32_t funcs = mc->mod->func_count;
+    const WfDiagMark diag_mark = wf_diag_mark(mc->eng);
     bool built = wf_b1_sink_lower_fn(mc, fi);
     if (!built && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !mc->eng->failed)
     {
         inl->list_count = lists;
         inl->lane_count = lanes;
+        wf_diag_rewind(mc->eng, diag_mark);
         wf_b1_drop_rows(mc);
         mc->roomy = true;
         built = wf_b1_sink_lower_fn(mc, fi);

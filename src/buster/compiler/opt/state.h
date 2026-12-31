@@ -61,6 +61,8 @@ struct WfOptCfg
     bool debug_info;
     bool opt_strict;
     bool opt_report; // name each function that takes -O0's code, and why
+    bool spmd_report;
+    uint8_t spmd_lanes;
     bool opt_list;   // name every captured function, with the index that --bisect-fn takes and whose code it has
     bool opt_verify;
     bool periodic_loops; // -fperiodic-loops: skip proven periods of counted integer loops
@@ -162,6 +164,7 @@ struct WfOptLineSpan
 #define BUSTER_WF_OPT_FN_GNU_INLINE UINT16_C(0x8000) // `gnu_inline`: not a definition that another one may not stand beside
 #define BUSTER_WF_OPT_FN_VERIFIED UINT16_C(0x2000)  // --opt-verify's checkers accepted its IR, selection and allocation
 
+typedef struct WfSpmdLoop WfSpmdLoop;
 typedef struct WfOptFnDesc WfOptFnDesc;
 struct WfOptFnDesc
 {
@@ -184,9 +187,11 @@ struct WfOptFnDesc
     uint8_t pragma_visibility;
     uint8_t fp_contract;
     uint8_t fenv_access;
+    uint8_t spmd_calls; // unseen, on the path from a region, or checked
     uint8_t pad0[2];
     WfParamMask kr_promoted_mask; // WfFnJob's (#5882)
     uint32_t ov_limit; // overload candidate count at capture time (#6927)
+    WfSpmdLoop* spmd;
 };
 
 typedef struct WfOptCaptureStats WfOptCaptureStats;
@@ -251,6 +256,7 @@ struct WfOptUnitStore
     uint32_t name_stored; // name_count when the last function was stored: a name is logged once between two functions
     uint32_t name_max;    // the highest identifier that a stored function names. Only a change of one up to it can matter
     uint32_t name_top;    // the highest one that the last function names, until wf_opt_store_names
+    uint32_t foreach_id;
     uint32_t name_most;   // the highest one that any names
     uint8_t* name_is;     // 1 for each identifier above name_floor that the first name_marked functions name
     uint32_t name_marked;
