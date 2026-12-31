@@ -1803,8 +1803,12 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    _Atomic long al = 123L;\n"
           "    auto from_al = al;\n"
           "    _Atomic auto to_al = 45L;\n"
+          "    auto px = sizeof(int (*)(int px, int a[sizeof px]));\n"
+          "    auto py = sizeof(int (*)(int py, int a[sizeof(py)]));\n"
+          "    auto pz = _Generic(0, int: 1L, double: sizeof(int (*)(int pz, int a[sizeof pz])));\n"
           "    if (sizeof(aml) != sizeof(long) || sizeof(mla) != sizeof(long) || aml + mla != 11L) { bad |= 1; }\n"
           "    if (_Generic(&from_al, long*: 0, default: 1) || from_al != 123L || sizeof(to_al) != sizeof(long)) { bad |= 2; }\n"
+          "    if (px != sizeof(void *) || py != sizeof(void *) || sizeof(pz) != sizeof(long) || pz != 1L) { bad |= 4; }\n"
           "    return bad;\n"
           "}\n" },
         { "auto_gnu23.c",
@@ -2024,6 +2028,10 @@ static void wf_dr_c23_auto(WfFx* fx)
         { "stmt_expr_for_lbl_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) lbl: { x += 1; } int y = x; y; }); return x; } }\n" },
         { "stmt_expr_for_nested_if_use", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ for (int x = 0; x < 1; x += 1) if (1) if (1) { x += 1; } else { x += 2; } else { x += 3; } int y = x; y; }); return x; } }\n" },
         { "stmt_expr_nested_comma_self", "-std=gnu23", "cannot appear in its own initializer", "int f(void) { int x = 10; { auto x = ({ int a = ({ int x = 1; x; }), b = x; b; }); return x; } }\n" },
+        { "proto_param_renamed", "-std=c23", "cannot appear in its own initializer", "int f(void) { auto x = sizeof(int (*)(int y, int a[sizeof x])); return (int)x; }\n" },
+        { "proto_param_trailing", "-std=c23", "cannot appear in its own initializer", "int f(void) { auto x = sizeof(int (*)(int x, int a[sizeof x])) + sizeof x; return (int)x; }\n" },
+        { "proto_param_self_bound", "-std=c23", "cannot appear in its own initializer", "int f(void) { auto x = sizeof(int (*)(int x[sizeof x], int a[sizeof x])); return (int)x; }\n" },
+        { "proto_param_inner_only", "-std=c23", "cannot appear in its own initializer", "int f(void) { auto x = sizeof(int (*)(int (*g)(int x), int a[sizeof x])); return (int)x; }\n" },
         { "stmt_expr_void_auto", "-std=gnu23", "cannot deduce 'auto' from an initializer of type 'void'", "int f(void) { auto x = ({ int a = 1; (void)a; }); return 0; }\n" },
         { "tls_auto_int", "-std=c23", "storage classes or function specifiers that don't go together", "int f(void) { _Thread_local auto int x = 1; return x; }\n" },
         { "for_static_auto", "-std=c23", "a declaration in a for statement that declares no automatic object", "int f(void) { for (static auto j = 1L; j <= 3L; j += 1L) {} return 0; }\n" },

@@ -23316,13 +23316,18 @@ static uint32_t wf_c23_auto_match_lparen_cold(const uint8_t* kinds, uint32_t ini
 }
 
 // Whether token `i` inside `[init_s, init_e)` names a function-prototype parameter inside a type name (e.g.
-// `sizeof(int (*)(int x))`) rather than referencing an ordinary identifier in scope (#6763).
+// `sizeof(int (*)(int x, int a[sizeof x]))`) rather than referencing an ordinary identifier in scope (#6763).
+// When true, writes the declarator completion token (`*out_decl_end`) and the enclosing prototype's exclusive
+// end token (`*out_proto_end`) so later parameters in the same prototype see the parameter's prototype scope.
 BUSTER_WF_PRESERVE_COLD
-static bool wf_c23_auto_is_param_name_cold(const WfEngine* eng, uint32_t init_s, uint32_t init_e, uint32_t i)
+static bool wf_c23_auto_is_param_name_cold(
+    const WfEngine* eng, uint32_t init_s, uint32_t init_e, uint32_t i, uint32_t* out_decl_end, uint32_t* out_proto_end)
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     bool result = false;
+    *out_decl_end = UINT32_MAX;
+    *out_proto_end = 0u;
     if (i > init_s && i + 1u < init_e &&
         (kinds[i + 1u] == WF_TOK_RPAREN || kinds[i + 1u] == WF_TOK_COMMA ||
          kinds[i + 1u] == WF_TOK_LBRACKET || kinds[i + 1u] == WF_TOK_LPAREN ||
@@ -23406,6 +23411,61 @@ static bool wf_c23_auto_is_param_name_cold(const WfEngine* eng, uint32_t init_s,
             }
         }
         result = has_spec && q > init_s && (kinds[q - 1u] == WF_TOK_LPAREN || kinds[q - 1u] == WF_TOK_COMMA);
+        if (result)
+        {
+            uint32_t proto_lp = q - 1u;
+            if (kinds[proto_lp] == WF_TOK_COMMA)
+            {
+                uint32_t depth = 1u;
+                uint32_t cur = proto_lp;
+                proto_lp = UINT32_MAX;
+                while (cur > init_s)
+                {
+                    cur -= 1u;
+                    if (kinds[cur] == WF_TOK_RPAREN)
+                    {
+                        depth += 1u;
+                    }
+                    else if (kinds[cur] == WF_TOK_LPAREN)
+                    {
+                        depth -= 1u;
+                        if (depth == 0u)
+                        {
+                            proto_lp = cur;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (proto_lp != UINT32_MAX)
+            {
+                const uint32_t proto_end = wf_group_end(kinds, proto_lp, init_e);
+                const uint8_t target_pd = eng->tile->paren_depth[proto_lp];
+                const uint8_t target_bd = eng->tile->brace_depth[proto_lp];
+                uint32_t brack = 0u;
+                uint32_t d_end = i + 1u;
+                while (d_end + 1u < proto_end)
+                {
+                    const uint8_t dk = kinds[d_end];
+                    if (dk == WF_TOK_LBRACKET)
+                    {
+                        brack += 1u;
+                    }
+                    else if (dk == WF_TOK_RBRACKET && brack > 0u)
+                    {
+                        brack -= 1u;
+                    }
+                    else if (dk == WF_TOK_COMMA && brack == 0u &&
+                             eng->tile->paren_depth[d_end] == target_pd && eng->tile->brace_depth[d_end] == target_bd)
+                    {
+                        break;
+                    }
+                    d_end += 1u;
+                }
+                *out_decl_end = d_end;
+                *out_proto_end = proto_end;
+            }
+        }
     }
     return result;
 }
@@ -23642,10 +23702,35 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
         uint32_t pend_n = 0u;
         uint32_t skip_tok[16];
         uint32_t skip_n = 0u;
+        uint32_t param_shadow_end = 0u;
+        uint32_t param_pend_at[16];
+        uint32_t param_pend_end[16];
+        uint32_t param_pend_n = 0u;
         uint32_t offsetof_member = UINT32_MAX;
         for (uint32_t i = init_s; i < init_e && !eng->failed; i += 1u)
         {
             const uint8_t k = kinds[i];
+            if (param_shadow_end != 0u && i >= param_shadow_end)
+            {
+                param_shadow_end = 0u;
+            }
+            for (uint32_t pk = 0u; pk < param_pend_n;)
+            {
+                if (i >= param_pend_at[pk])
+                {
+                    if (param_pend_end[pk] > param_shadow_end)
+                    {
+                        param_shadow_end = param_pend_end[pk];
+                    }
+                    param_pend_n -= 1u;
+                    param_pend_at[pk] = param_pend_at[param_pend_n];
+                    param_pend_end[pk] = param_pend_end[param_pend_n];
+                }
+                else
+                {
+                    pk += 1u;
+                }
+            }
             if (k == WF_TOK_RBRACE)
             {
                 while (local_td_n > 0u && local_td_bd[local_td_n - 1u] > bdepths[i])
@@ -23891,7 +23976,7 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                 }
             }
             const bool is_skip_decl = skip_n > 0u && skip_tok[skip_n - 1u] == i;
-            if (has_name && shadow_bd == 0u && k == WF_TOK_IDENT && datas[i] == name_id && !is_skip_decl)
+            if (has_name && shadow_bd == 0u && i >= param_shadow_end && k == WF_TOK_IDENT && datas[i] == name_id && !is_skip_decl)
             {
                 const bool is_member = i > init_s && (kinds[i - 1u] == WF_TOK_DOT || kinds[i - 1u] == WF_TOK_ARROW);
                 const bool is_tag = i > init_s && (kinds[i - 1u] == WF_TOK_KW_STRUCT || kinds[i - 1u] == WF_TOK_KW_UNION ||
@@ -23905,11 +23990,25 @@ static void wf_c23_auto_check_init_cold(WfEngine* eng, uint32_t name_id, uint32_
                 const bool is_label_def = bdepths[i] > decl_bd && i + 1u < init_e && kinds[i + 1u] == WF_TOK_COLON &&
                                           i > init_s && (kinds[i - 1u] == WF_TOK_LBRACE || kinds[i - 1u] == WF_TOK_RBRACE ||
                                                          kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_COLON);
-                if (!is_member && !is_tag && !is_label_ref && !is_label_def && i != offsetof_member &&
-                    !wf_c23_auto_is_param_name_cold(eng, init_s, init_e, i))
+                if (!is_member && !is_tag && !is_label_ref && !is_label_def && i != offsetof_member)
                 {
-                    wf_fail_cold(eng, "variable declared with 'auto' cannot appear in its own initializer");
-                    break;
+                    uint32_t p_decl_end = UINT32_MAX;
+                    uint32_t p_proto_end = 0u;
+                    if (wf_c23_auto_is_param_name_cold(eng, init_s, init_e, i, &p_decl_end, &p_proto_end))
+                    {
+                        if (p_proto_end > p_decl_end &&
+                            param_pend_n < (uint32_t)(sizeof(param_pend_at) / sizeof(param_pend_at[0])))
+                        {
+                            param_pend_at[param_pend_n] = p_decl_end;
+                            param_pend_end[param_pend_n] = p_proto_end;
+                            param_pend_n += 1u;
+                        }
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "variable declared with 'auto' cannot appear in its own initializer");
+                        break;
+                    }
                 }
             }
         }
