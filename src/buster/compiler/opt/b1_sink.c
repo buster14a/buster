@@ -6913,7 +6913,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         }
     }
     const uint32_t own_align = wf_align_code(fc->decl_align);
-    if (has_init && (ds->is_typedef || ds->is_extern || d->is_fn_proto || d->is_vla))
+    if (has_init && (ds->is_typedef || ds->is_extern || d->is_fn_proto || wf_ty_is_fn_type(v_wty) || d->is_vla))
     {
         wf_expect(eng, false, p - 1u);
     }
@@ -6939,9 +6939,28 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                            0u, BUSTER_WF_B1_LOC_TYPEDEF);
         }
     }
-    else if (wf_ty_is_fn_type(v_wty))
+    else if (wf_ty_is_fn_type(v_wty) && v_id != 0u)
     {
-        wf_b1_refuse(fc, WF_B1_REFUSE_UNSUPPORTED_STMT, "a local function declaration through a typedef");
+        // The typedef's parameters were resolved where it was declared, before any local shadowing.
+        const WfBind bind = wf_bind_block_fn_type_cold(eng, v_id, v_wty);
+        const WfType result = wf_type_result(eng, wf_type_make(v_wty, d->code));
+        wf_declare_block_fn_cold(eng, v_id, bind, result.code, fc->decl_at);
+        if (wf_b1_ok(fc))
+        {
+            const uint8_t visibility = wf_decl_vis_explicit(eng);
+            if (visibility != 0u)
+            {
+                wf_note_vis_decl_cold(eng, v_id, visibility);
+            }
+            wf_note_local_fn(eng, v_id, req_align);
+            // Both direct calls and function designators must see the block's binding until the scope pops.
+            WfB1ModuleCtx* const mc = fc->mc;
+            mc->ident_fn_cache[v_id] = 0u;
+            if ((mc->loc_fast[v_id].aux & BUSTER_WF_B1_LOC_ANY_MASK) != 0u && wf_b1_loc_save(fc, v_id))
+            {
+                mc->loc_fast[v_id] = (WfB1LocFast){ .aux = BUSTER_WF_B1_LOC_DIRTY };
+            }
+        }
     }
     else if (d->is_fn_proto && d->params != 0u && v_id != 0u && v_id <= eng->ident_count && !wf_b1d_is_local_ident(fc->mc, v_id) && eng->binds[v_id] == 0u)
     {

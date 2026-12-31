@@ -2523,6 +2523,32 @@ static void wf_b1_declare_again_cold(WfB1FnCtx* fc, uint32_t id, WfBind bind, Wf
     }
 }
 
+// Save the local lookup independently of the engine's binding. A block function can hide a local
+// even though wf_declare_block_fn_cold already keeps the engine's own undo entry.
+static inline bool wf_b1_loc_save(WfB1FnCtx* fc, uint32_t id)
+{
+    const WfB1LocFast slot = fc->mc->loc_fast[id];
+    const bool first = (slot.aux & BUSTER_WF_B1_LOC_DIRTY) == 0u;
+    const bool room = fc->loc_undo_count < fc->loc_undo_cap && (!first || fc->loc_dirty_count < fc->loc_dirty_cap);
+    if (room)
+    {
+        if (first)
+        {
+            fc->loc_dirty[fc->loc_dirty_count++] = id;
+        }
+        WfB1LocUndo* const u = &fc->loc_undo[fc->loc_undo_count++];
+        u->ident_id = id;
+        u->entered = 0u;
+        u->prev = slot;
+        u->prev.aux &= ~BUSTER_WF_B1_LOC_DIRTY;
+    }
+    else
+    {
+        wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
+    }
+    return room;
+}
+
 // Declares a name in the function: a local variable, or a typedef, whose var_id and sym_id are UINT32_MAX and whose flags
 // have BUSTER_WF_B1_LOC_TYPEDEF. The engine's own evaluators and parsers, which constant expressions, typeof and local types
 // go through, find it in binds as bind; wf_bind_pop_to takes it back where wf_b1_loc_pop_to does.
@@ -2537,46 +2563,9 @@ static void wf_b1_loc_push(WfB1FnCtx* fc, uint32_t ident_id, WfBind bind, WfType
                            uint32_t wf_ty, uint32_t split, uint8_t flags)
 {
     WfB1ModuleCtx* const mc = fc->mc;
-    if (BUSTER_LIKELY(ident_id != 0u && ident_id < mc->ident_cap))
+    if (BUSTER_LIKELY(ident_id != 0u && ident_id < mc->ident_cap) && wf_b1_loc_save(fc, ident_id))
     {
         WfB1LocFast* const slot = &mc->loc_fast[ident_id];
-        const uint32_t paux = slot->aux;
-        const bool is_dirty = (paux & BUSTER_WF_B1_LOC_DIRTY) != 0u;
-        if (BUSTER_LIKELY(!is_dirty))
-        {
-            if (BUSTER_LIKELY(fc->loc_dirty_count < fc->loc_dirty_cap))
-            {
-                fc->loc_dirty[fc->loc_dirty_count++] = ident_id;
-            }
-            if (BUSTER_LIKELY(fc->loc_undo_count < fc->loc_undo_cap))
-            {
-                WfB1LocUndo* const u = &fc->loc_undo[fc->loc_undo_count++];
-                u->ident_id = ident_id;
-                u->entered = 0u;
-                u->prev.var_id = 0u;
-                u->prev.wf_ty = 0u;
-                u->prev.meta_fast = 0u;
-                u->prev.aux = 0u;
-            }
-            else
-            {
-                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
-            }
-        }
-        else if (BUSTER_LIKELY(fc->loc_undo_count < fc->loc_undo_cap))
-        {
-            WfB1LocUndo* const u = &fc->loc_undo[fc->loc_undo_count++];
-            u->ident_id = ident_id;
-            u->entered = 0u;
-            u->prev.var_id = slot->var_id;
-            u->prev.wf_ty = slot->wf_ty;
-            u->prev.meta_fast = slot->meta_fast;
-            u->prev.aux = paux & ~BUSTER_WF_B1_LOC_DIRTY;
-        }
-        else
-        {
-            wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "too many locals");
-        }
         if (BUSTER_UNLIKELY(mc->eng->binds[ident_id] != 0u))
         {
             wf_b1_declare_again_cold(fc, ident_id, bind, code);

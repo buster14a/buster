@@ -298,8 +298,6 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "empty_asm", 3u, "", 0u },
     { "expr_types", 1u, "", 0u },
     { "float128", 63u, "", 0u },
-    { "fn_declarators", 1u, "", 0u },
-    { "fn_typedef_decl", 4u, "", 0u },
     { "gnu_asm", 9u, "", 0u },
     { "half_float_fn_type", 1u, "", 0u },
     { "hidden_scopes", 2u, "", 0u }, // a function that a block declares where its name is a variable or a parameter
@@ -313,13 +311,13 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "literal_init", 1u, "", 0u }, // li_unoptimized
     { "many_waiting", 80u, "", 0u }, // sizes of variable length
     { "kept_sizes", 8u, "", 0u }, // sizes of variable length
-    { "one_reader", 15u, "", 0u },
+    { "one_reader", 14u, "", 0u },
     { "overloadable", 9u, "", 0u },
     { "own_align", 3u, "", 0u },
     { "paren_str", 1u, "", 0u },
     { "pointee_addr", 1u, "", 0u }, // `__real__` of a double
     { "pragma_in_body", 1u, "", 0u },
-    { "prototypes", 4u, "", 0u },
+    { "prototypes", 3u, "", 0u },
     { "read_again", 3u, "", 0u }, // variable sizes
     { "unread_operands", 3u, "", 0u }, // __auto_type, and a size that varies
     { "return_bounds", 58u, "", 0u },

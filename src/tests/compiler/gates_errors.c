@@ -1236,6 +1236,65 @@ static uint64_t wf_er_distant(WfFx* fx, uint32_t n, bool behind, bool refused)
     return swaps;
 }
 
+// A function declared through a typedef has the parameters of the typedef's scope (#7189).
+// Exercise the two cfuncproto90 cases, then make the block the only source of the prototype at the call.
+static void wf_er_block_function_types(WfFx* fx)
+{
+    static const WfFxUnit units[] = {
+        { "hidden object", NULL,
+          "typedef int Fn(double);\n"
+          "int f(double x) { return (int)(2.0 * x); }\n"
+          "int main(void) { int f = 3; int r; { Fn f; r = f(3); } return r != 6 || f != 3; }\n" },
+        { "hidden parameter typedef", NULL,
+          "typedef unsigned char byte; typedef int Fn(byte);\n"
+          "int f(byte x) { return x; }\n"
+          "int main(void) { { typedef double byte; Fn f; byte x = 44.75; if (f(x) != 44) return 1; } return f(44) != 44; }\n" },
+        { "first declaration and address", NULL,
+          "typedef int Fn(double);\n"
+          "int main(void) { int f = 7; int r; { extern Fn f; Fn *p = &f; r = f(4) + p(3); } return r != 14 || f != 7; }\n"
+          "int f(double x) { return (int)(2.0 * x); }\n" },
+        { "object in the same scope", "'f' is declared twice in one scope",
+          "typedef int Fn(double); int main(void) { int f = 3; Fn f; return 0; }\n" },
+        { "incompatible prototypes", "'f' is declared again with another type",
+          "typedef int Fn(double); typedef int Other(int); int main(void) { Fn f; Other f; return 0; }\n" },
+        { "initialized function", "unexpected '='",
+          "typedef int Fn(double); int main(void) { Fn f = 0; return 0; }\n" },
+    };
+    static const char* const modes[] = { "-std=c90", "-std=gnu90" };
+    char src[BUSTER_WF_FX_PATH], obj[BUSTER_WF_FX_PATH], exe[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, src, "block_fn.c");
+    wf_fx_out(fx, obj, "block_fn.o");
+    wf_fx_out(fx, exe, "block_fn");
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(units); i += 1u)
+    {
+        const WfFxUnit* const unit = &units[i];
+        const WfErUnit check = { "block function", unit->name, unit->message != NULL ? unit->message : "0", "", NULL, unit->text, true, NULL, NULL, NULL };
+        wf_er_add(fx, check);
+        if (fx->extra[0] == '\0' || !wf_fx_need(fx, wf_write_text(src, unit->text) ? 0 : 1, unit->name))
+        {
+            continue;
+        }
+        for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(modes); m += 1u)
+        {
+            (void)unlink(obj);
+            const int rc = BUSTER_WF_FX_RUN(NULL, fx->log, fx->extra, modes[m], "-O2", "--opt-strict", "--opt-verify", "--opt-list",
+                                            "-c", src, "-o", obj, m == 0u ? "-pedantic-errors" : NULL);
+            const bool right = unit->message != NULL
+                                   ? rc == 1 && !wf_path_exists(obj) && wf_file_has(fx->log, unit->message)
+                                   : rc == 0 && wf_file_has(fx->log, " f optimized verified\n") && wf_file_has(fx->log, " main optimized verified\n");
+            if (!right)
+            {
+                wf_fx_fail(fx, "%s %s: exit %d, expected %s", modes[m], unit->name, rc, unit->message != NULL ? unit->message : "verified code for f and main");
+                wf_fx_print_file(fx->log);
+            }
+            else if (unit->message == NULL && wf_er_link(fx, &check, modes[m], obj, exe))
+            {
+                wf_er_program(fx, &check, modes[m], exe);
+            }
+        }
+    }
+}
+
 static void wf_er_names(WfFx* fx)
 {
     // That grows with the unit and not with its square, whoever reads the callee: B1 for a caller of its own, -O0's copy for a refused one.
@@ -1251,6 +1310,7 @@ static void wf_er_names(WfFx* fx)
                        (unsigned long long)small, (unsigned long long)large);
         }
     }
+    wf_er_block_function_types(fx);
     wf_er_add_file(fx, "names", "names/names.txt", NULL);
     wf_er_run(fx, "names");
 }
