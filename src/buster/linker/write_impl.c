@@ -19511,34 +19511,37 @@ static bool executable_script_segments(ExecutableScriptLayout* layout)
         }
     }
     uint32_t emitted_segments = 0;
-    for (uint32_t s = 0; s < layout->segment_count; s += 1)
+    if (result)
     {
-        // PT_GNU_STACK is empty by design (it names no sections) yet GNU ld emits it as declared.
-        if (vend[s] == 0 && layout->segments[s].type != PT_PHDR && layout->segments[s].type != PT_GNU_STACK)
+        for (uint32_t s = 0; s < layout->segment_count; s += 1)
         {
-            layout->segments[s].type = 0;
-        }
-        else
-        {
-            emitted_segments += 1;
-            if (layout->segments[s].type == PT_GNU_STACK)
+            // PT_GNU_STACK is empty by design (it names no sections) yet GNU ld emits it as declared.
+            if (vend[s] == 0 && layout->segments[s].type != PT_PHDR && layout->segments[s].type != PT_GNU_STACK)
             {
-                layout->segments[s].vaddr = 0;
-                layout->segments[s].paddr = 0;
-                layout->segments[s].offset = 0;
-                layout->segments[s].filesz = 0;
-                layout->segments[s].memsz = layout->options->stack_size;
-                layout->segments[s].align = layout->options->elf32 ? 4 : 16;
-            }
-            else if (vend[s] == 0)
-            {
-                layout->segments[s].vaddr = 0;
-                layout->segments[s].paddr = 0;
-                layout->segments[s].memsz = 0;
+                layout->segments[s].type = 0;
             }
             else
             {
-                layout->segments[s].memsz = vend[s] - layout->segments[s].vaddr;
+                emitted_segments += 1;
+                if (layout->segments[s].type == PT_GNU_STACK)
+                {
+                    layout->segments[s].vaddr = 0;
+                    layout->segments[s].paddr = 0;
+                    layout->segments[s].offset = 0;
+                    layout->segments[s].filesz = 0;
+                    layout->segments[s].memsz = layout->options->stack_size;
+                    layout->segments[s].align = layout->options->elf32 ? 4 : 16;
+                }
+                else if (vend[s] == 0)
+                {
+                    layout->segments[s].vaddr = 0;
+                    layout->segments[s].paddr = 0;
+                    layout->segments[s].memsz = 0;
+                }
+                else
+                {
+                    layout->segments[s].memsz = vend[s] - layout->segments[s].vaddr;
+                }
             }
         }
     }
