@@ -1411,6 +1411,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->cleanup_save_slot = 0;
     eng->cleanup_fn_active = false;
     eng->cleanup_base = 0u;
+    eng->auto_infer_depth = 0u;
     eng->inl_param_used = 0u;
     eng->inl_tok_used = 0u;
     eng->inl_data_used = 0u;

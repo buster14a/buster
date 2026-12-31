@@ -1649,6 +1649,10 @@ static WfCeVal wf_ce_name_cold(WfEngine* eng, WfCe* c, uint32_t id)
     }
     const uint32_t kind = wf_bind_sym_kind(b);
     const uint32_t no_symbol = BUSTER_WF_CE_SYM_DEAD | id;
+    if (BUSTER_UNLIKELY(kind == WF_SYM_AUTO_SELF))
+    {
+        wf_fail_cold(eng, "variable declared with 'auto' cannot appear in its own initializer");
+    }
     if (id == eng->init_self_id)
     {
         // The object being initialized: a static local by its offset in .data, which has no symbol yet; a

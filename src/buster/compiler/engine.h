@@ -1839,6 +1839,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
+    WF_SYM_AUTO_SELF = 12, // C23 `auto` object while parsing its own initializer (6.2.1p7, #6763)
     WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local or parameter in a 16-aligned frame (#6098, #6624): [32:59]=top>>4, [60:63]=log2(align)
 };
 
@@ -4854,6 +4855,7 @@ _Static_assert(((BUSTER_WF_PRAGMA_PACK_VAL_MASK |
     uint32_t init_self_ty;
     uint32_t init_self_off;
     bool init_self_local;
+    uint8_t auto_infer_depth;
     // Requested alignment (#5571). decl_req_align is the largest `_Alignas` or
     // `aligned` value among a declaration's specifiers and declarators; each consumer clears it before it parses a
     // declaration's specifiers. An aligned typedef's alignment is the type's (wf_type_alignment). fn_local_align is the largest alignment above 16 a local of the function being
@@ -5333,6 +5335,12 @@ static inline uint8_t wf_c_std_effective(uint8_t c_std)
 static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
 {
     return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
+}
+
+// C23 single-declarator `auto` object type inference (ISO/IEC 9899:2024 6.7.9) applies in ISO and GNU C23 modes (#6763).
+static inline bool wf_c23_auto_enabled(const WfEngine* eng)
+{
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
 }
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
