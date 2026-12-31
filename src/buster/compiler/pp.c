@@ -6259,9 +6259,8 @@ static inline __attribute__((always_inline)) uint32_t wf_pp_expand_stream_run(
                             const bool is_gnu_va_comma = (m->flags & BUSTER_WF_MAC_VARIADIC) != 0u &&
                                                          m->param_count > 0u &&
                                                          pi == (uint32_t)m->param_count - 1u &&
-                                                         bi >= 2u &&
+                                                         bi >= 1u &&
                                                          bks[bi - 1u] == WF_TOK_PP_PASTE &&
-                                                         bks[bi - 2u] == WF_TOK_COMMA &&
                                                          su >= fr->subst_base + 2u &&
                                                          scratch[su - 1u].kind == WF_TOK_PP_PASTE &&
                                                          scratch[su - 2u].kind == WF_TOK_COMMA;

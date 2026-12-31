@@ -373,6 +373,26 @@ const char* const gvc_counter_mix2 = GVC_SHOW_VA(GVC_DUP2(7, __COUNTER__));
 const char* const gvc_counter_vo = GVC_SHOW_VA(GVC_REV_VO(7, __COUNTER__));
 const int gvc_counter_after = __COUNTER__;
 
+// A comma produced by __VA_OPT__ or an earlier parameter can reach
+// the paste too. Check the contents as well as the number of elements.
+#define GVC_OPT_COMMA(...) __VA_OPT__(,) ## __VA_ARGS__
+#define GVC_DUP_RAW(...) __VA_ARGS__ ## __VA_ARGS__
+#define GVC_OPT_TAIL(h, ...) h __VA_OPT__(,) ## __VA_ARGS__
+
+static const int gvc_opt_comma[] = { 1 GVC_OPT_COMMA(2) };
+static const int gvc_dup_raw[] = { GVC_DUP_RAW(7,) };
+static const int gvc_opt_tail[] = { GVC_OPT_TAIL(5), GVC_OPT_TAIL(6,), GVC_OPT_TAIL(7,8) };
+
+_Static_assert(sizeof gvc_opt_comma == 2 * sizeof(int), "lost populated argument");
+_Static_assert(sizeof gvc_dup_raw == 2 * sizeof(int), "lost duplicate argument");
+_Static_assert(sizeof gvc_opt_tail == 4 * sizeof(int), "lost optional tail");
+
+int gvc_emitted_commas(void)
+{
+    return gvc_opt_comma[0] == 1 && gvc_opt_comma[1] == 2 && gvc_dup_raw[0] == 7 && gvc_dup_raw[1] == 7 &&
+           gvc_opt_tail[0] == 5 && gvc_opt_tail[1] == 6 && gvc_opt_tail[2] == 7 && gvc_opt_tail[3] == 8;
+}
+
 unsigned long gvc_checksum(void)
 {
     unsigned long h = 1469598103934665603ul;

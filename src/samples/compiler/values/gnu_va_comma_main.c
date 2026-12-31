@@ -19,6 +19,7 @@ extern const char* const gvc_counter_mix2;
 extern const char* const gvc_counter_vo;
 extern const int gvc_counter_after;
 unsigned long gvc_checksum(void);
+int gvc_emitted_commas(void);
 
 static void print_group(const char* name, const char* const* items, int count)
 {
@@ -36,5 +37,5 @@ int main(void)
     print_group("prescan", gvc_prescan, gvc_prescan_count);
     printf("counter %s %s %s %s %s %d\n", gvc_counter_dup_sp, gvc_counter_dup_no, gvc_counter_mix1, gvc_counter_mix2, gvc_counter_vo, gvc_counter_after);
     printf("checksum %lu\n", gvc_checksum());
-    return 0;
+    return !gvc_emitted_commas();
 }
