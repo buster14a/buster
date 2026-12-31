@@ -3297,6 +3297,7 @@ static bool wf_warp_eval_elif_cold(WfEngine* eng, uint64_t q, uint64_t len, uint
 
 BUSTER_WF_WARM_FE static uint64_t wf_scan_ident_end(const uint8_t* src, uint64_t p, uint64_t limit);
 BUSTER_WF_PRESERVE_COLD static uint64_t wf_pp_macro_name_cold(WfEngine* eng, uint64_t q, uint64_t next);
+BUSTER_WF_PRESERVE_COLD static void wf_pp_cond_tail_cold(WfEngine* eng, uint64_t ns, uint64_t p, uint64_t next, const char* message);
 
 // Evaluates a C23 #elifdef (is_ndef == false) or #elifndef (is_ndef == true) at level 0 of a false conditional (#6741).
 BUSTER_WF_COLD
@@ -3327,6 +3328,11 @@ static bool wf_warp_eval_elifdef_cold(WfEngine* eng, uint64_t q, uint64_t len, b
             }
             const uint64_t ms = wf_pp_macro_name_cold(eng, ns, el_end);
             const uint64_t mp = wf_scan_ident_end(eng->src, ms, el_end);
+            if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->failed))
+            {
+                wf_pp_cond_tail_cold(eng, ms, mp, el_end, is_ndef ? "extra tokens at end of #elifndef directive"
+                                                                : "extra tokens at end of #elifdef directive");
+            }
             if (!eng->failed)
             {
                 const bool def = wf_is_macro_defined_src(eng, eng->src + ms, (uint32_t)(mp - ms));
@@ -4067,11 +4073,11 @@ static uint64_t wf_pp_name_over_cold(const uint8_t* src, uint64_t p, uint64_t ne
     return p;
 }
 
-// Checks for trailing tokens after an active #ifdef or #ifndef macro name (#6761).
+// Checks for trailing tokens after an evaluated conditional macro name (#6761).
 // Keeps ordinary GNU mode permissive and refuses in strict ANSI mode outside system headers,
 // matching clang -std=c17 -pedantic-errors while accepting legal whitespace, comments and line splices.
 BUSTER_WF_PRESERVE_COLD
-static void wf_pp_cond_tail_cold(WfEngine* eng, uint64_t ns, uint64_t p, uint64_t next, bool is_ndef)
+static void wf_pp_cond_tail_cold(WfEngine* eng, uint64_t ns, uint64_t p, uint64_t next, const char* message)
 {
     const uint8_t* const src = eng->src;
     const uint64_t name_end = (p < next && (src[p] >= 0x80u || src[p] == '\\')) ? wf_pp_name_over_cold(src, ns, next) : p;
@@ -4103,7 +4109,7 @@ static void wf_pp_cond_tail_cold(WfEngine* eng, uint64_t ns, uint64_t p, uint64_
             }
             else
             {
-                wf_fail_cold(eng, is_ndef ? "extra tokens at end of #ifndef directive" : "extra tokens at end of #ifdef directive");
+                wf_fail_cold(eng, message);
             }
         }
     }
@@ -4853,7 +4859,8 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 const uint64_t p = wf_scan_ident_end(src, ns, next);
                 if (BUSTER_UNLIKELY(eng->pp_strict_ansi && !eng->failed))
                 {
-                    wf_pp_cond_tail_cold(eng, ns, p, next, kind == DIR_IFNDEF);
+                    wf_pp_cond_tail_cold(eng, ns, p, next, kind == DIR_IFNDEF ? "extra tokens at end of #ifndef directive"
+                                                                             : "extra tokens at end of #ifdef directive");
                 }
                 if (BUSTER_UNLIKELY(eng->failed))
                 {
