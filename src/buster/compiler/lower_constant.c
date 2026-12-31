@@ -2224,6 +2224,7 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_CLRSB,
     WF_CE_BUILTIN_ABS,
     WF_CE_BUILTIN_BSWAP,
+    WF_CE_BUILTIN_BITREVERSE,
     WF_CE_BUILTIN_ROTATE_LEFT,
     WF_CE_BUILTIN_ROTATE_RIGHT,
     WF_CE_BUILTIN_EXPECT,
@@ -2287,6 +2288,10 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "rotateleft64", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_ULONG, WF_BT_ULONG, 2u },
     { "rotateright32", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateright64", WF_CE_BUILTIN_ROTATE_RIGHT, WF_BT_ULONG, WF_BT_ULONG, 2u },
+    { "bitreverse8", WF_CE_BUILTIN_BITREVERSE, WF_BT_UCHAR, WF_BT_UCHAR, 1u },
+    { "bitreverse16", WF_CE_BUILTIN_BITREVERSE, WF_BT_USHORT, WF_BT_USHORT, 1u },
+    { "bitreverse32", WF_CE_BUILTIN_BITREVERSE, WF_BT_UINT, WF_BT_UINT, 1u },
+    { "bitreverse64", WF_CE_BUILTIN_BITREVERSE, WF_BT_ULONG, WF_BT_ULONG, 1u },
     { "strlen", WF_CE_BUILTIN_STRLEN, WF_BT_NONE, WF_BT_ULONG, 1u },
 };
 
@@ -2480,6 +2485,7 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
             case WF_CE_BUILTIN_CLRSB: value = (__int128)(_lzcnt_u64(same) - (64u - bits)) - 1; break;
             case WF_CE_BUILTIN_ABS: value = a.integer < 0 ? -a.integer : a.integer; break;
             case WF_CE_BUILTIN_BSWAP: value = (__int128)(__builtin_bswap64(x) >> (64u - bits)); break;
+            case WF_CE_BUILTIN_BITREVERSE: value = (__int128)wf_bitreverse_u64(x, bits); break;
             case WF_CE_BUILTIN_ROTATE_LEFT: value = (__int128)(x << count | (count != 0u ? x >> (bits - count) : 0u)); break;
             case WF_CE_BUILTIN_ROTATE_RIGHT: value = (__int128)(x >> count | (count != 0u ? x << (bits - count) : 0u)); break;
             case WF_CE_BUILTIN_EXPECT: value = a.integer; break;
@@ -2814,7 +2820,18 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
         {
             wf_fail_cold(eng, "incompatible argument type for atomic builtin");
         }
-        x = row->builtin == WF_CE_BUILTIN_STRLEN || row->builtin == WF_CE_BUILTIN_COMPLEX ? x : wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        if (row->builtin == WF_CE_BUILTIN_BITREVERSE && wf_ty_is_vector(eng, x.c.type.word))
+        {
+            if (wf_checks_on(eng))
+            {
+                wf_fail_cold(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+            x = wf_ce_value(wf_const_lose(x.c, wf_ce_builtin_type(eng, row->param), WF_REASON_OPERANDS));
+        }
+        else if (row->builtin != WF_CE_BUILTIN_STRLEN && row->builtin != WF_CE_BUILTIN_COMPLEX)
+        {
+            x = wf_ce_cast_cold(eng, x, wf_ce_builtin_type(eng, row->param).word);
+        }
         frame.args += 1u;
         if (frame.args < row->args)
         {

@@ -3329,6 +3329,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_NONE,
     WF_BT_VOID,
     WF_BT_BOOL,
+    WF_BT_UCHAR,
     WF_BT_USHORT,
     WF_BT_INT,
     WF_BT_UINT,
@@ -3395,6 +3396,10 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ROTATELEFT64,
     WF_BUILTIN_ROTATERIGHT32,
     WF_BUILTIN_ROTATERIGHT64,
+    WF_BUILTIN_BITREVERSE8,
+    WF_BUILTIN_BITREVERSE16,
+    WF_BUILTIN_BITREVERSE32,
+    WF_BUILTIN_BITREVERSE64,
     WF_BUILTIN_SHUFFLEVECTOR,
     WF_BUILTIN_NONDETERMINISTIC,
     WF_BUILTIN_XGETBV,
@@ -3470,6 +3475,10 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_ROTATERIGHT32] = { "rotateright32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATERIGHT64] = { "rotateright64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
+    [WF_BUILTIN_BITREVERSE8] = { "bitreverse8", { WF_BT_UCHAR, 1u, 1u, { WF_BT_UCHAR } }, 0u },
+    [WF_BUILTIN_BITREVERSE16] = { "bitreverse16", { WF_BT_USHORT, 1u, 1u, { WF_BT_USHORT } }, 0u },
+    [WF_BUILTIN_BITREVERSE32] = { "bitreverse32", { WF_BT_UINT, 1u, 1u, { WF_BT_UINT } }, 0u },
+    [WF_BUILTIN_BITREVERSE64] = { "bitreverse64", { WF_BT_ULONG, 1u, 1u, { WF_BT_ULONG } }, 0u },
     [WF_BUILTIN_SHUFFLEVECTOR] = { "shufflevector", { WF_BT_SHUFFLE, 3u, BUSTER_WF_BUILTIN_MANY, { WF_BT_ANY, WF_BT_ANY, WF_BT_CONSTANT, WF_BT_CONSTANT } }, 0u },
     [WF_BUILTIN_NONDETERMINISTIC] = { "nondeterministic_value", { WF_BT_SAME, 1u, 1u, { WF_BT_TYPED } }, 0u },
     [WF_BUILTIN_XGETBV] = { "ia32_xgetbv", { WF_BT_ULLONG, 1u, 1u, { WF_BT_UINT } }, 0u },
@@ -3683,6 +3692,7 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
         {
             case WF_BT_VOID: result = wf_type_make(wf_ty_void(), 0u); break;
             case WF_BT_BOOL: result = wf_type_int(WF_RANK_BOOL, false); break;
+            case WF_BT_UCHAR: result = wf_type_int(WF_RANK_CHAR, true); break;
             case WF_BT_USHORT: result = wf_type_int(WF_RANK_SHORT, true); break;
             case WF_BT_INT: break;
             case WF_BT_UINT: result = wf_type_int(WF_RANK_INT, true); break;
@@ -4427,6 +4437,38 @@ static inline bool wf_const_is_integer(const WfConst* c)
     return wf_const_known(c) && c->kind == WF_CONST_INT;
 }
 
+// Reverses the low BITS (8, 16, 32 or 64) bits of X, zero-extending above BITS.
+static inline uint64_t wf_bitreverse_u64(uint64_t x, uint32_t bits)
+{
+    x = ((x >> 1) & UINT64_C(0x5555555555555555)) | ((x & UINT64_C(0x5555555555555555)) << 1);
+    x = ((x >> 2) & UINT64_C(0x3333333333333333)) | ((x & UINT64_C(0x3333333333333333)) << 2);
+    x = ((x >> 4) & UINT64_C(0x0F0F0F0F0F0F0F0F)) | ((x & UINT64_C(0x0F0F0F0F0F0F0F0F)) << 4);
+    return __builtin_bswap64(x) >> (64u - bits);
+}
+
+// Constant fold for __builtin_bitreverse{8,16,32,64} on the operand A, converted to PARAM_BT's unsigned type.
+BUSTER_WF_COLD
+static WfConst wf_const_bitreverse_cold(WfEngine* eng, WfConst a, uint8_t param_bt)
+{
+    const WfType type = wf_builtin_type_cold(eng, param_bt);
+    WfConst r = a;
+    if (wf_const_known(&a))
+    {
+        const WfConst cast = wf_const_cast_word(eng, a, type.word);
+        if (wf_const_is_integer(&cast))
+        {
+            const uint32_t bits = wf_type_int_bits(type);
+            const uint64_t x = (uint64_t)cast.integer & _bzhi_u64(UINT64_MAX, bits);
+            r = wf_const_builtin((__int128)wf_bitreverse_u64(x, bits), type, cast.facts);
+        }
+        else
+        {
+            r = wf_const_lose(cast, type, WF_REASON_OPERANDS);
+        }
+    }
+    return r;
+}
+
 BUSTER_WF_PRESERVE_COLD static WfConst wf_eval_always_lock_free_const_cold(WfEngine* eng, uint32_t from, uint32_t end);
 #define BUSTER_WF_CONST_INTS 16u
 
@@ -4596,7 +4638,30 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             }
             if (k == WF_TOK_IDENT)
             {
-                const uint32_t id = datas[p++];
+                const uint32_t id = datas[p];
+                const WfNamedBuiltinRow* const brow = p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN && eng->binds[id] == 0u
+                                                          ? wf_named_builtin_find_cold(eng, id)
+                                                          : NULL;
+                const uint32_t bwhich = brow != NULL ? (uint32_t)(brow - wf_named_builtins) : (uint32_t)WF_BUILTIN_COUNT;
+                if (BUSTER_UNLIKELY(bwhich >= WF_BUILTIN_BITREVERSE8 && bwhich <= WF_BUILTIN_BITREVERSE64))
+                {
+                    const uint32_t close = wf_group_end(kinds, p + 1u, limit);
+                    if (close >= p + 3u && kinds[close - 1u] == WF_TOK_RPAREN)
+                    {
+                        const uint32_t args = wf_count_args_cold(kinds, p + 2u, close - 1u);
+                        if (args == 1u)
+                        {
+                            depth += 1u;
+                            cstack[osp & (BUSTER_WF_CONST_STACK - 1u)] = brow->sig.params[0];
+                            osp = wf_const_push_op_cold(eng, ostack, osp, (depth << 20) | 0x00100u | (uint32_t)WF_TOK_RPAREN);
+                            p += 2u;
+                            continue;
+                        }
+                        wf_builtin_check_count_cold(eng, &brow->sig, args);
+                    }
+                    break;
+                }
+                p += 1u;
                 bool is_known_call = false;
                 if (p < limit && kinds[p] == WF_TOK_LPAREN && eng->binds[id] == 0u)
                 {
@@ -4836,7 +4901,9 @@ static WfConst wf_eval_const_expr_named_cold(WfEngine* eng, uint32_t p, uint32_t
             if ((op & 0x100u) != 0u)
             {
                 const uint8_t uk = (uint8_t)(op & 0xffu);
-                top = uk == WF_TOK_LPAREN ? wf_const_cast_word(eng, top, cstack[osp]) : wf_const_unary(eng, uk, top);
+                top = uk == WF_TOK_LPAREN   ? wf_const_cast_word(eng, top, cstack[osp])
+                      : uk == WF_TOK_RPAREN ? wf_const_bitreverse_cold(eng, top, (uint8_t)cstack[osp])
+                                            : wf_const_unary(eng, uk, top);
             }
             else if (bk == WF_TOK_COLON)
             {

@@ -572,6 +572,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "bitfield_promote", true },
     { "bool_conversion", false },
     { "builtins", false },
+    { "builtin_bitreverse", true },
     { "builtin_convert", true },
     { "overflow", true },
     { "one_reader", true },

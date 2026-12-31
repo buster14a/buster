@@ -10058,6 +10058,53 @@ static WfB1Val wf_b1_emit_bswap(WfB1FnCtx* fc, uint8_t kw, WfB1Val arg)
     return res;
 }
 
+// Reverses all BITS (8, 16, 32 or 64) bits of X, which has already been converted to RTY's unsigned type.
+// Uses baseline x86-64 byte swaps and three SWAR bit/crumb/nibble swap steps, folding constants directly.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_bitreverse(WfB1FnCtx* fc, uint32_t x, uint32_t bits, uint32_t rty)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        const uint8_t dst_ty = bits == 8u ? WF_IR_TY_I8 : bits == 16u ? WF_IR_TY_I16 : bits == 32u ? WF_IR_TY_I32 : WF_IR_TY_I64;
+        uint64_t val = 0u;
+        if (wf_b1_const_int(fc->ssa, x, &val))
+        {
+            res = wf_b1_make_rval(wf_b1_emit_iconst(fc, dst_ty, wf_bitreverse_u64(val, bits)), rty, 0u);
+        }
+        else
+        {
+            const bool is64 = bits == 64u;
+            const uint8_t ty = is64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+            uint32_t v = bits < 32u ? wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, x) : x;
+            if (bits >= 16u)
+            {
+                v = wf_b1_emit_x86(fc, WF_X86_BSWAP, v, BUSTER_WF_IR_VAL_NONE);
+                if (bits == 16u)
+                {
+                    v = wf_b1_emit_op2(fc, WF_IR_OP_LSHR, WF_IR_TY_I32, v, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 16u));
+                }
+            }
+            static const uint64_t low[3] = { UINT64_C(0x5555555555555555), UINT64_C(0x3333333333333333), UINT64_C(0x0F0F0F0F0F0F0F0F) };
+            const uint64_t wmask = _bzhi_u64(UINT64_MAX, bits);
+            for (uint32_t i = 0u; i < 3u; i += 1u)
+            {
+                const uint32_t mask = wf_b1_emit_iconst(fc, ty, low[i] & wmask);
+                const uint32_t by = wf_b1_emit_iconst(fc, ty, UINT64_C(1) << i);
+                const uint32_t dn = wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, wf_b1_emit_op2(fc, WF_IR_OP_LSHR, ty, v, by), mask);
+                const uint32_t up = wf_b1_emit_op2(fc, WF_IR_OP_SHL, ty, wf_b1_emit_op2(fc, WF_IR_OP_AND, ty, v, mask), by);
+                v = wf_b1_emit_op2(fc, WF_IR_OP_OR, ty, dn, up);
+            }
+            if (bits < 32u)
+            {
+                v = wf_b1_emit_op1(fc, WF_IR_OP_TRUNC, dst_ty, v);
+            }
+            res = wf_b1_make_rval(v, rty, 0u);
+        }
+    }
+    return res;
+}
+
 // __builtin_clz and __builtin_ctz, which leave a zero undefined, as bsr and bsf do.
 BUSTER_WF_COLD
 static WfB1Val wf_b1_emit_bitscan(WfB1FnCtx* fc, uint8_t kw, WfB1Val arg)
