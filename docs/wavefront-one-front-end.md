@@ -553,7 +553,8 @@ reference, a lost `volatile`, a kind of state left out of the log.
 
 ## Left open
 
-- `buster-cc` also lets a function see some names that come after it (#6172), if both are in the same tile. It has no
-  log and must not get slower, so it needs an answer of its own.
+- `buster-cc` hides the names that come after a function when it reads the body
+  ([how](commands/wavefront-language.md#late-names)). Only a function that it holds back still sees the body of a structure, a
+  union or an enumeration that comes after it (#6172).
 - **Errors don't always come in the file's order.** One outside the functions hides an earlier one in a function, always
   in `buster-opt`, and in `buster-cc` if both are in the same tile. The program is refused either way.

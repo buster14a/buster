@@ -1375,6 +1375,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;
+    eng->late_name_count = 0u;
+    eng->late_name_moves += 1u;
+    eng->held_ident = 0u;
+    eng->late_watch = 0u;
     eng->label_count = 0u;
     eng->patch_count = 0u;
     eng->fn_fixup_count = 0u;

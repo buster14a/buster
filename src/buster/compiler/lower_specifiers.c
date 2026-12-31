@@ -652,44 +652,76 @@ static uint32_t wf_read_specs(WfEngine* eng, uint32_t* pos_io, uint32_t limit, W
     return words;
 }
 
+// Where the declarator ends whose tokens behind the name, or behind a FUNCTION's parameters, begin at p: at a `,` if another one follows. An old-style definition's
+// declarations have some, too, but stand right behind the parameters.
+static uint32_t wf_spec_declarator_end(const uint8_t* kinds, uint32_t p, uint32_t limit, bool function)
+{
+    bool more = p < limit;
+    while (more)
+    {
+        const uint8_t k = kinds[p];
+        const bool open = k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET || k == WF_TOK_LBRACE; // a result's parameters or size, or an operand
+        more = k == WF_TOK_KW_ASM || k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_EXTENSION || (open && k != WF_TOK_LBRACE) || (!function && k != WF_TOK_COMMA && k != WF_TOK_SEMI);
+        p = !more ? p : open ? wf_group_end(kinds, p, limit) : p + 1u;
+        more = more && p < limit;
+    }
+    return p;
+}
+
 // Refuses words that what the declaration declares can't have: `inline` and `_Noreturn` are a function's (C17 6.7.4p1), and
 // `_Thread_local` an object's (6.7.1p4). In a block a function has no storage class but `extern` (6.7.1p7), and at file scope
 // nothing has `register` (6.9p2). Two errors have messages of their own later: a function's body in a block, and an `asm` that
-// names a register at file scope. type is the
-// specifiers', and the first declarator starts at p. One that isn't `name`, `*name` or `(*name)` is taken for right.
+// names a register at file scope. type is the specifiers', and the first of the declarators starts at p.
 BUSTER_WF_PRESERVE_COLD
 static void wf_spec_check_declarator_cold(WfEngine* eng, uint32_t words, uint32_t p, uint32_t limit, uint32_t type, WfSpecPlace place)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    bool pointer = false;
-    bool group = false;
-    bool more = true;
-    while (more && p < limit)
+    const char* fail = NULL;
+    bool next = (words & (WF_SPEC_FUNCTION | WF_SPEC_THREAD_LOCAL | WF_SPEC_REGISTER | WF_SPEC_AUTO | WF_SPEC_ALIGNAS)) != 0u;
+    while (next)
     {
-        const uint8_t k = kinds[p];
-        const bool open = k == WF_TOK_LPAREN && !group;
-        group = group || open;
-        pointer = pointer || k == WF_TOK_STAR;
-        more = open || k == WF_TOK_STAR || (wf_role_lut[k] & BUSTER_WF_ROLE_QUAL) != 0u || k == WF_TOK_KW_ATTRIBUTE || wf_tok_is_atomic_kw(k, eng->tile->data[p]);
-        p = !more ? p : k == WF_TOK_KW_ATTRIBUTE ? wf_group_end(kinds, p + 1u, limit) : p + 1u;
-    }
-    const bool named = p + 1u < limit && kinds[p] == WF_TOK_IDENT;
-    const bool called = named && kinds[p + 1u] == WF_TOK_LPAREN;
-    const bool of_function = wf_ty_is_fn_type(type) && !pointer;
-    const bool function = named && !group && (called || of_function);
-    const bool object = named && !called && (group ? pointer : !of_function);
-    const char* fail = object && (words & WF_SPEC_FUNCTION) != 0u ? "inline or _Noreturn on something that isn't a function" : NULL;
-    fail = function && (words & WF_SPEC_THREAD_LOCAL) != 0u ? "_Thread_local on a function" : fail;
-    fail = function && (words & WF_SPEC_ALIGNAS) != 0u ? "_Alignas cannot be applied to a function" : fail;
-    const uint32_t behind = called ? wf_group_end(kinds, p + 1u, limit) : p + 1u;
-    const uint8_t next = behind < limit ? kinds[behind] : WF_TOK_EOF;
-    if (place == WF_SPEC_IN_FILE)
-    {
-        fail = (words & WF_SPEC_REGISTER) != 0u && next != WF_TOK_KW_ASM ? "a storage class or function specifier where C allows none" : fail;
-    }
-    else if (function && next != WF_TOK_LBRACE && (words & (WF_SPEC_AUTO | WF_SPEC_REGISTER)) != 0u)
-    {
-        fail = "a function that a block declares has a storage class other than extern";
+        uint32_t groups = 0u; // the parentheses around the name
+        uint64_t stars = 0u;  // a bit for each, the innermost lowest, and above them one for what stands in front of all: whether it has a `*`
+        bool more = true;
+        while (more && p < limit)
+        {
+            const uint8_t k = kinds[p];
+            const bool open = k == WF_TOK_LPAREN && groups < 63u;
+            groups += open ? 1u : 0u;
+            stars = open ? stars << 1 : stars | (k == WF_TOK_STAR ? 1u : 0u);
+            more = open || k == WF_TOK_STAR || (wf_role_lut[k] & BUSTER_WF_ROLE_QUAL) != 0u || k == WF_TOK_KW_ATTRIBUTE || wf_tok_is_atomic_kw(k, eng->tile->data[p]);
+            p = !more ? p : k == WF_TOK_KW_ATTRIBUTE ? wf_group_end(kinds, p + 1u, limit) : p + 1u;
+        }
+        const bool named = p + 1u < limit && kinds[p] == WF_TOK_IDENT;
+        const bool of_function = wf_ty_is_fn_type(type) && stars == 0u;
+        // `(f)(int)` and `*(f)(int)` are functions, `(*f)(int)` is a pointer to one.
+        uint32_t behind = p + 1u;
+        while (groups != 0u && (stars & 1u) == 0u && behind < limit && kinds[behind] == WF_TOK_RPAREN)
+        {
+            groups -= 1u;
+            stars >>= 1;
+            behind += 1u;
+        }
+        const bool called = named && behind < limit && kinds[behind] == WF_TOK_LPAREN;
+        const bool function = named && (called || of_function);
+        behind = called ? wf_group_end(kinds, behind, limit) : behind;
+        while (groups != 0u && behind < limit && kinds[behind] == WF_TOK_RPAREN)
+        {
+            groups -= 1u;
+            behind += 1u;
+        }
+        const uint8_t after = behind < limit ? kinds[behind] : WF_TOK_EOF;
+        const char* const own = named && !function && (words & WF_SPEC_FUNCTION) != 0u                                       ? "inline or _Noreturn on something that isn't a function"
+                                : function && (words & WF_SPEC_THREAD_LOCAL) != 0u                                            ? "_Thread_local on a function"
+                                : function && (words & WF_SPEC_ALIGNAS) != 0u ? "_Alignas cannot be applied to a function"
+                                : place == WF_SPEC_IN_FILE && (words & WF_SPEC_REGISTER) != 0u && (after != WF_TOK_KW_ASM || function) ? "a storage class or function specifier where C allows none"
+                                : place != WF_SPEC_IN_FILE && function && after != WF_TOK_LBRACE && (words & (WF_SPEC_AUTO | WF_SPEC_REGISTER)) != 0u
+                                    ? "a function that a block declares has a storage class other than extern"
+                                    : NULL;
+        fail = fail != NULL ? fail : own;
+        p = named ? wf_spec_declarator_end(kinds, behind, limit, function) : limit;
+        next = fail == NULL && p < limit && kinds[p] == WF_TOK_COMMA;
+        p += 1u;
     }
     if (fail != NULL && wf_checks_on(eng))
     {

@@ -32,6 +32,7 @@ typedef enum WfTableId
     WF_TABLE_ENUM_CONST,
     WF_TABLE_QFN,
     WF_TABLE_QFN_PARAM,
+    WF_TABLE_LATE_NAME,
     WF_TABLE_VFS,
     WF_TABLE_HDR,
     WF_TABLE_LINK_LOG,

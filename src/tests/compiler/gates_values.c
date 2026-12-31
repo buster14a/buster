@@ -389,6 +389,7 @@ struct WfVlUnit
 // programs link only if every call is expanded, as do always_inline_paren.c (parenthesised/dereferenced/address-of
 // calls `(f)(x)`, `(*f)(x)`, `(&f)(x)`, #6151) and always_inline_scope.c, whose bodies close blocks in the scope of the
 // caller's cleanup variables and tags (#6199) and have arrays of variable length (#5560). All at every tile target.
+// inline_waiting.c has C17 inline definitions that a later declaration gives an external one, among functions that wait (#6172); at every tile target too.
 // dead_code.c has code that can't run (#6319) before and between code that uses the same strings, constants, static objects and
 // tables, and around the ends of such code, which is longer than the buffer of micro-ops; at every tile target too. What it
 // leaves in the object is checked by references/dead_code.txt.
@@ -665,6 +666,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "i128_array", true },
     { "if_depth", false },
     { "index_first", true },
+    { "inline_waiting", true },
     { "init_addr", true },
     { "empty_init", true },
     { "open_array_len", true },

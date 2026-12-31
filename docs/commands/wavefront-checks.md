@@ -452,8 +452,8 @@ placements read 0.999 to 1.003 on SQLite and 0.999 to 1.005 on `lvm.c`.
 - **Incomplete types** (`wf_ty_is_incomplete`, C17 6.2.5p22): a struct or union without a body can't be the type of a
   member, an element, an object, a value that is copied, passed or returned, or of a definition's parameter or result,
   and nothing steps over it, asks for its size or takes a member of it. `void` can't be the type of an object, a
-  member, an element or a parameter, but alone it says that there are none, also through a typedef. `buster-cc`
-  compiles functions in batches, so a type that gets its body in the same batch counts as complete (#6172). An object
+  member, an element or a parameter, but alone it says that there are none, also through a typedef. In a function that
+  `buster-cc` holds back, a type that gets its body behind it still counts as complete (#6172). An object
   at file scope may get its type later: it has its place at the unit's end (`wf_place_late_objects_cold`, 6.9.2p2),
   and an array that never gets a size has one element. Not refused yet: an incomplete `enum`, a call that returns an
   incomplete type, and an array without a size in `sizeof`, as an element, or as a member that isn't last, since its

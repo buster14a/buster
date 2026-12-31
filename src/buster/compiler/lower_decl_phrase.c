@@ -449,6 +449,7 @@ static inline __attribute__((always_inline)) void wf_fs_bind_new(WfEngine* eng, 
         eng->link_log_count += 1u;
         eng->ident_link[id] = (uint16_t)(bits >> BUSTER_WF_LINK_LOG_VIS_SHIFT);
     }
+    wf_note_late_name(eng, id, true);
     wf_fs_note_dirty(eng->bind_dirty_ids, &eng->bind_dirty_count, id, 1u);
     wf_fs_note_dirty(eng->ty_extra_dirty_ids, &eng->ty_extra_dirty_count, id, extra != 0u ? 1u : 0u);
 #if BUSTER_WF_OPT
@@ -618,12 +619,13 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     {
         tok_off = tail;
         data_off = tail;
+        wf_note_held_body(eng, tile, tail, body, tail - ps);
         base_inl |= BUSTER_WF_INL_IN_TILE;
         eng->has_in_tile_lazy = true;
     }
     else
     {
-        tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off);
+        tok_off = wf_inl_store_body(eng, tile, tail, body, tail - ps, &data_off);
         base_inl |= wf_inl_pack_data(eng) ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
@@ -652,6 +654,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .protos_known = wf_protos_known(eng),
             .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
+            .last_name = eng->last_held,
         };
         eng->inl_def_count += 1u;
         if (kept1 != 0u || hf_ret)
@@ -697,6 +700,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .protos_known = wf_protos_known(eng),
             .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
+            .last_name = eng->last_held,
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){
@@ -1062,6 +1066,7 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
                 .places_known = wf_places_known(eng),
             };
             eng->qfn_count += 1u;
+            eng->late_watch = UINT32_MAX;
             next = end < count ? end + 1u : count;
         }
     }

@@ -3908,6 +3908,17 @@ struct WfFnJob
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
+// A name that the file declared while a function's body waited to be read. The first FNS of the queued functions and the first HELD of the held-back ones stand in front of it and
+// don't see it (C17 6.2.1p7).
+typedef struct WfLateName WfLateName;
+struct WfLateName
+{
+    WfBind bind; // what it is, while a body that doesn't see it is read
+    uint32_t proto;  // its number in fn_proto_idx, as BIND
+};
+#define BUSTER_WF_LATE_FNS_BITS 10u
+_Static_assert(BUSTER_WF_MAX_QFN < 1u << BUSTER_WF_LATE_FNS_BITS, "the number of queued functions fits");
+
 #define BUSTER_WF_ATTR_MEMOS 32u
 #define BUSTER_WF_TAIL_MEMOS 64u
 
@@ -5112,6 +5123,8 @@ struct WfEngine
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
     uint32_t dm_fill; // the tile's tokens before the ones that are being lexed
     struct WfDemand* dm;
+    uint32_t late_name_count; // of late_names. A table's are in the first 256 KiB, and here is room.
+    uint32_t late_name_cap;
     uint32_t addr_taken_ids[64 + 16] __attribute__((aligned(64))); // whole rows of 16 are written, the last one with names too many
     WfSwitchFrame switch_stack[16];
     // Static-initializer string-literal storage reuse pool (#6591).
@@ -5159,6 +5172,12 @@ struct WfEngine
     uint64_t inc_dir_bloom[BUSTER_WF_MAX_INC_DIRS][16];
     uint64_t inc_dir_absent[BUSTER_WF_MAX_INC_DIRS]; // a first part of headers' paths that isn't there (wf_pp_path_part)
     uint64_t inc_dir_missed[BUSTER_WF_MAX_INC_DIRS]; // the first part of the last header missed there, UINT64_MAX when one was found to exist
+    // The names behind waiting functions: the table's columns, where there is room.
+    WfLateName* late_names; // in the file's order
+    uint32_t* late_ids;     // whose names they are
+    uint32_t* late_behind;  // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
+    uint32_t* late_hidden;  // the rows that the body being read hides
+    uint32_t* late_least;   // of each 64 of late_ids, the least, while the held-back bodies are read. It has a byte for each row.
     WfAttrMemo attr_memos[BUSTER_WF_ATTR_MEMOS];
     WfAttrMemo tail_memos[BUSTER_WF_TAIL_MEMOS]; // the same for all the lists behind a function's parameters
     WfPhraseMemo phrase_memos[BUSTER_WF_PHRASE_MEMOS]; // what the tokens before a declared name mean, in any unit
@@ -5227,7 +5246,7 @@ struct WfEngine
     uint32_t type_probes;    // answers that these looked at
     uint32_t type_kept;      // answers
     uint32_t type_slices;    // how often the buffer for bodies that wait has got other tokens
-    // The names whose definitions have a place, in the text's order: `int f() { ... }`, and `int x[] = { 1, 2 };` (wf_note_place_cold). The first
+    // The names whose definitions have a place, in the text's order: `int f() { ... }` (wf_note_place_cold). The first
     // BUSTER_WF_FEW_PLACES are here, and with more of them all are in places.
     uint32_t place_count;
     uint32_t places_indexed; // of those in places
@@ -5268,6 +5287,11 @@ struct WfEngine
     uint32_t place_whole[BUSTER_WF_PLACE_WHOLES]; // structs and unions that are known to have no `const` member, by the last bits of their numbers
     uint32_t place_fields; // so many of struct_fields have been looked at for it
     uint32_t place_member[BUSTER_WF_PLACE_MEMBERS / 16u] __attribute__((aligned(64))); // BUSTER_WF_PLACE_OWN and _BELOW, two bits for each name (wf_place_member_bits)
+    // The names behind waiting functions (late_names), at the tail so that no other field moves.
+    uint32_t late_watch __attribute__((aligned(64))); // the names up to this identifier are noted when they are declared: all while functions are queued, else those up to held_ident, and none of a body's
+    uint32_t late_name_moves; // how often rows have got other places, or the names of a unit began
+    uint32_t held_ident; // the last identifier, by number, in the held-back functions: they are numbered as they appear, so what appears behind those bodies has a higher number
+    uint32_t last_held;  // the last identifier, by number, in the function that was held back last
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -5745,9 +5769,22 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t ta
     tags[tid] = val;
 }
 
+BUSTER_WF_PRESERVE_WARM_FE static void wf_note_late_name_warm(WfEngine* eng, uint32_t id);
+BUSTER_WF_COLD_OZ static void wf_place_late_name_cold(WfEngine* eng, uint32_t proto);
+
+// The name ID gets a binding, its first one if IS_NEW.
+static inline __attribute__((always_inline)) void wf_note_late_name(WfEngine* eng, uint32_t id, bool is_new)
+{
+    if (BUSTER_UNLIKELY(id <= eng->late_watch) && is_new)
+    {
+        wf_note_late_name_warm(eng, id);
+    }
+}
+
 static inline void wf_set_bind(WfEngine* eng, uint32_t id, WfBind val)
 {
     WfBind* const binds = eng->binds;
+    wf_note_late_name(eng, id, binds[id] == 0u && val != 0u);
     if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u))
     {
         if (BUSTER_LIKELY(binds[id] == 0u))
@@ -5785,6 +5822,7 @@ static inline void wf_update_bind_quiet(WfEngine* eng, uint32_t id, WfBind val)
 static inline __attribute__((always_inline)) void wf_set_bind_inline(WfEngine* eng, uint32_t id, WfBind val)
 {
     WfBind* const binds = eng->binds;
+    wf_note_late_name(eng, id, binds[id] == 0u && val != 0u);
     if (BUSTER_UNLIKELY(eng->bind_dirty_count <= 4096u))
     {
         if (BUSTER_LIKELY(binds[id] == 0u))
@@ -6851,6 +6889,7 @@ struct WfDeferredInline
     uint32_t protos_known; // WfEngine's (#6732)
     uint32_t places_known; // WfEngine's
     uint32_t ov_limit; // overload candidate count at definition time (#6927)
+    uint32_t last_name; // the last identifier, by number, in the body, or one behind it
 };
 
 #if BUSTER_WF_OPT

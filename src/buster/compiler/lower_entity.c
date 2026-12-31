@@ -541,15 +541,11 @@ static void wf_forget_places_cold(WfEngine* eng)
     eng->place_count = 0u;
 }
 
-// The array id with external linkage gets its size from its initializer. Its place counts only if a body waits.
+// The array id with external linkage gets its size from its initializer.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_counted_cold(WfEngine* eng, uint32_t id)
 {
     wf_note_ident_link(eng, id, BUSTER_WF_LINK_LOG_COUNTED);
-    if ((eng->qfn_count | eng->inl_def_count) != 0u)
-    {
-        wf_note_place_cold(eng, id);
-    }
 }
 
 // The function id, which nothing has declared before, was defined with an empty list. If that is `()`, the binding says so.
@@ -799,10 +795,13 @@ static void wf_bind_fn_params_cold(WfEngine* eng, uint32_t id, WfType result, co
         idents[i] = wf_param_pack(0u, t.code);
     }
     const uint64_t linkage = eng->binds[id] & BUSTER_WF_FUNC_LINKAGE_MASK;
-    // The signature that it had stays as it is: a type can have it.
+    // The signature that it had stays as it is: a type can have it. A name that had one isn't new.
+    const uint32_t names = eng->late_name_count;
+    const bool known = eng->binds[id] != 0u;
     wf_set_bind(eng, id, 0u);
     wf_bind_func_sig_cold(eng, id, result.word, types, idents, p->count, p->variadic || p->open, linkage);
     wf_set_ty_extra(eng, id, result.code);
+    eng->late_name_count = known ? names : eng->late_name_count;
 }
 
 // Compares the types where the parameters' tokens don't show that they are the same.
@@ -1588,9 +1587,11 @@ static void wf_read_stored_proto_cold(WfEngine* eng, uint32_t waits)
     const WfBind bind = eng->binds[id];
     const WfTypeCode code = wf_ident_code(eng, id);
     wf_set_fn_proto_idx(eng, id, (uint16_t)waits);
+    const uint32_t names = eng->late_name_count;
     wf_materialize_fn_proto_cold(eng, id);
     if (later != waits)
     {
+        eng->late_name_count = names;
         wf_set_bind(eng, id, bind);
         wf_set_ty_extra(eng, id, code);
         wf_set_fn_proto_idx(eng, id, later);
@@ -1621,10 +1622,9 @@ static bool wf_proto_name_is_type_cold(const WfEngine* eng, const uint8_t* kinds
     return !group || list;
 }
 
-// Reads the parameters of the prototype WAITS of eng->lazy_protos for what is wrong with their types. One that isn't supported stays as it was, until
-// something uses the function. A name that nothing declares can still stand behind what isn't: `int f(_Float16 a, nope b);`.
+// Reads the parameters of the prototype WAITS of eng->lazy_protos, before something uses the function. If they have a type that isn't supported, returns true, and all is as it was.
 BUSTER_WF_PRESERVE_END_COLD_OZ
-static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+static bool wf_read_proto_early_cold(WfEngine* eng, uint32_t waits)
 {
     const uint32_t id = eng->lazy_protos[waits].name_id;
     const WfFailure was = wf_failure_now(eng);
@@ -1633,7 +1633,7 @@ static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uin
     const WfBind bind = eng->binds[id];
     const WfTypeCode code = wf_ident_code(eng, id);
     wf_read_stored_proto_cold(eng, waits);
-    bool limited = eng->failed && !was.failed && eng->fail_limit;
+    const bool limited = eng->failed && !was.failed && eng->fail_limit;
     if (limited)
     {
         eng->fail_stays = stays;
@@ -1642,6 +1642,16 @@ static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uin
         wf_set_ty_extra(eng, id, code);
         wf_set_fn_proto_idx(eng, id, index);
     }
+    return limited;
+}
+
+// The same for what is wrong with their types. A name that nothing declares can still stand behind a type that isn't supported: `int f(_Float16 a, nope b);`.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static void wf_read_typeless_proto_cold(WfEngine* eng, uint32_t waits, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const WfFailure was = wf_failure_now(eng);
+    const bool stays = eng->fail_stays;
+    bool limited = wf_read_proto_early_cold(eng, waits);
     for (uint32_t rest = limited ? wf_proto_first_names(kinds, count) : 0u; rest != 0u && limited; rest &= rest - 1u)
     {
         const uint32_t at = (uint32_t)__builtin_ctz(rest);
@@ -1912,10 +1922,12 @@ static WfBind wf_fn_bind_of_params_cold(WfEngine* eng, uint32_t id, WfType resul
 {
     const WfBind was = eng->binds[id];
     const WfTypeCode was_code = wf_ident_code(eng, id);
+    const uint32_t names = eng->late_name_count;
     wf_bind_fn_params_cold(eng, id, result, params);
     const WfBind made = eng->binds[id];
     wf_set_bind(eng, id, was);
     wf_set_ty_extra(eng, id, was_code);
+    eng->late_name_count = names;
     return made;
 }
 

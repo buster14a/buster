@@ -39,6 +39,7 @@
     X(ENUM_CONST, enum_const_cap, enum_const_count, enum_const_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_ENUM_POOL) \
     X(QFN, qfn_cap, qfn_count, qfn_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_QFN) \
     X(QFN_PARAM, qfn_param_cap, qfn_pused, qfn_pused, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_QFN_PARAMS) \
+    X(LATE_NAME, late_name_cap, late_name_count, late_name_count, 0u, 64u, 1u, 0u, 2u * BUSTER_WF_MAX_IDENTS) \
     X(VFS, vfs_cap, vfs_count, vfs_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_VFS_HDRS) \
     X(HDR, hdr_cap, hdr_cache_count, hdr_ang_count, 0u, 0u, 1u, 0u, BUSTER_WF_MAX_HDR_CACHE) \
     X(LINK_LOG, link_log_cap, link_log_count, link_log_count, 0u, 0u, 1u, 0u, BUSTER_WF_LINK_LOG_CAP) \
@@ -261,7 +262,12 @@ typedef enum WfPlan
     X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
     X(INIT_STACK, init_stack, 4096u, SLAB, 12)                                   \
     X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
-    X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
+    X(ELF_WINDOW, elf_window, 1u, SLAB, 6)                                       \
+    X(LATE_NAME, late_names, sizeof(WfLateName), DENSE, 6)                       \
+    X(LATE_NAME, late_ids, sizeof(uint32_t), DENSE, 6)                           \
+    X(LATE_NAME, late_behind, sizeof(uint32_t), DENSE, 6)                        \
+    X(LATE_NAME, late_hidden, sizeof(uint32_t), DENSE, 6)                        \
+    X(LATE_NAME, late_least, sizeof(uint8_t), DENSE, 6)
 
 static const WfColumn wf_columns[] __attribute__((aligned(64))) = {
 #define BUSTER_WF_X(table_, field, bytes_, class_, align_) \
@@ -346,6 +352,7 @@ static const WfMemoryMap wf_memory_map = {
     X(ELF_WINDOW, 0u, 40u << 10, 0u, 0u, 0u, 0u, 0u, 0u, 0u) \
     X(QFN, 8u, 128u, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, BUSTER_WF_MAX_QFN, 256u, 256u) \
     X(QFN_PARAM, 256u, 1024u, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS, BUSTER_WF_MAX_QFN_PARAMS) \
+    X(LATE_NAME, 16u, 128u, 512u, 512u, 512u, 2048u, 4096u, 256u, 256u) \
     X(I64, 32u, 64u, 1024u, 512u, 512u, 1024u, 1024u, 512u, 1024u) \
     X(F64, 24u, 32u, 256u, 256u, 256u, 512u, 1792u, 128u, 1024u) \
     X(ENUM_CONST, 16u, 64u, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL, BUSTER_WF_MAX_ENUM_POOL) \
@@ -439,6 +446,11 @@ enum
     X(QFN, qfn)                      \
     X(QFN_PARAM, qfn_pids)           \
     X(QFN_PARAM, qfn_ptys)           \
+    X(LATE_NAME, late_names)         \
+    X(LATE_NAME, late_ids)           \
+    X(LATE_NAME, late_behind)        \
+    X(LATE_NAME, late_hidden)        \
+    X(LATE_NAME, late_least)         \
     X(FN_SIG, fn_sigs)               \
     X(LAZY_PROTO, lazy_protos)       \
     X(INL_DEF, inl_defs)             \
