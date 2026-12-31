@@ -42,6 +42,7 @@
 //   - --build-times: whether a change makes the build itself slower (tools/dev/bench_times.c).
 #define _GNU_SOURCE
 #include <elf.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
@@ -6768,24 +6769,114 @@ static bool wfb_test_capture_both_print(const WfbBothOrdersData* data, const Wfb
     return ok;
 }
 
-static bool wfb_test_write_lines_file(const char* path, char* const* lines, uint32_t count)
+static int wfb_test_spawn_capture(char* const* argv, char* out, size_t cap)
+{
+    int rc = -1;
+    out[0] = '\0';
+    FILE* tmp = tmpfile();
+    if (tmp != NULL)
+    {
+        posix_spawn_file_actions_t fa;
+        posix_spawn_file_actions_init(&fa);
+        posix_spawn_file_actions_adddup2(&fa, fileno(tmp), STDOUT_FILENO);
+        posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+        pid_t pid = 0;
+        if (posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ) == 0)
+        {
+            int status = 0;
+            while (wait4(pid, &status, 0, NULL) < 0 && errno == EINTR)
+            {
+            }
+            if (WIFEXITED(status))
+            {
+                rc = WEXITSTATUS(status);
+            }
+        }
+        posix_spawn_file_actions_destroy(&fa);
+        if (fseek(tmp, 0L, SEEK_SET) == 0)
+        {
+            const size_t got = fread(out, 1u, cap - 1u, tmp);
+            out[got] = '\0';
+        }
+        fclose(tmp);
+    }
+    return rc;
+}
+
+static bool wfb_test_dir_empty(const char* path)
+{
+    bool empty = false;
+    DIR* d = opendir(path);
+    if (d != NULL)
+    {
+        empty = true;
+        for (struct dirent* ent = readdir(d); empty && ent != NULL; ent = readdir(d))
+        {
+            if (strcmp(ent->d_name, ".") != 0 && strcmp(ent->d_name, "..") != 0)
+            {
+                empty = false;
+            }
+        }
+        closedir(d);
+    }
+    return empty;
+}
+
+static bool wfb_test_file_contains(const char* path, const char* needle)
+{
+    bool found = false;
+    FILE* f = fopen(path, "r");
+    if (f != NULL)
+    {
+        char line[1024];
+        while (!found && fgets(line, (int)sizeof(line), f) != NULL)
+        {
+            if (strstr(line, needle) != NULL)
+            {
+                found = true;
+            }
+        }
+        fclose(f);
+    }
+    return found;
+}
+
+static bool wfb_test_write_blobs_file(const char* path, const char* const* ptrs, const size_t* lens, uint32_t count)
 {
     bool ok = false;
-    FILE* f = fopen(path, "w");
+    FILE* f = fopen(path, "wb");
     if (f != NULL)
     {
         ok = true;
         for (uint32_t i = 0u; ok && i < count; i += 1u)
         {
-            ok = fputs(lines[i], f) != EOF;
+            ok = fwrite(ptrs[i], 1u, lens[i], f) == lens[i];
         }
         ok = fclose(f) == 0 && ok;
     }
     return ok;
 }
 
-// Helper for raw corruption tests: loads a valid raw file into lines, mutates according to `mut`, writes `out_path`,
-// and verifies wfb_both_orders_read_raw_file rejects it (and optionally CLI --read-raw exits 1).
+static void wfb_test_swap_b2_a2_token(char* line, const char* prefix)
+{
+    char* p = strstr(line, prefix);
+    if (p != NULL)
+    {
+        char* val = p + strlen(prefix);
+        if (val[0] == 'B' && val[1] == '2' && (val[2] == ' ' || val[2] == '\n' || val[2] == '\0'))
+        {
+            val[0] = 'A';
+        }
+        else if (val[0] == 'A' && val[1] == '2' && (val[2] == ' ' || val[2] == '\n' || val[2] == '\0'))
+        {
+            val[0] = 'B';
+        }
+    }
+}
+
+// Helper for raw corruption tests: loads a valid raw file into lines, mutates according to `mut` (0..31), writes
+// `out_path` with exact byte lengths (supporting embedded NUL and missing-newline cases), and verifies both direct
+// wfb_both_orders_read_raw_file and CLI --read-raw reject it.
 static bool wfb_test_check_corrupt_raw(const char* base_path, const char* out_path, const char* self_path,
                                        uint32_t sets, uint32_t rounds, bool has_cycles, uint32_t mut, WfbBothOrdersData* scratch)
 {
@@ -6809,220 +6900,160 @@ static bool wfb_test_check_corrupt_raw(const char* base_path, const char* out_pa
         const uint32_t r2_idx = r1_idx + sets * 16u;
         const uint32_t r3_idx = r2_idx + sets * 16u;
         const uint32_t end_idx = r3_idx + sets * 16u;
-        char* out_lines[260];
-        memset(out_lines, 0, sizeof(out_lines));
+        const char* out_ptrs[260];
+        size_t out_lens[260];
+        memset(out_ptrs, 0, sizeof(out_ptrs));
+        memset(out_lens, 0, sizeof(out_lens));
         uint32_t out_n = 0u;
-        char extra_line[512];
+        char extra_line[560];
         extra_line[0] = '\0';
         bool built = sets == 2u && rounds == 3u && count == end_idx + 1u && count <= 256u && lines[0] != NULL;
         if (built)
         {
-            if (mut == 0u)
+            for (uint32_t i = 0u; i < count; i += 1u)
             {
-                // Missing single sample in middle of round 2.
+                out_ptrs[i] = lines[i];
+                out_lens[i] = strlen(lines[i]);
+            }
+            out_n = count;
+            if (mut == 0u || mut == 3u || mut == 15u || mut == 16u)
+            {
+                // Drop one line: mid-round-2 sample (0), last sample of round 3 (3), warmup (15), or first (16).
+                const uint32_t drop = (mut == 0u) ? (r2_idx + 5u) : ((mut == 3u) ? (end_idx - 1u) : ((mut == 15u) ? (warmup_idx + 2u) : first_idx));
+                out_n = 0u;
                 for (uint32_t i = 0u; i < count; i += 1u)
                 {
-                    if (i != r2_idx + 5u)
+                    if (i != drop)
                     {
-                        out_lines[out_n++] = lines[i];
+                        out_ptrs[out_n] = lines[i];
+                        out_lens[out_n] = strlen(lines[i]);
+                        out_n += 1u;
                     }
                 }
             }
-            else if (mut == 1u)
+            else if (mut == 1u || mut == 2u)
             {
-                // Missing final round completely, keeping header and footer.
-                for (uint32_t i = 0u; i < r3_idx; i += 1u)
+                // Missing final round completely, with footer kept (1) or EOF after round 2 (2).
+                out_n = r3_idx;
+                if (mut == 1u)
                 {
-                    out_lines[out_n++] = lines[i];
-                }
-                out_lines[out_n++] = lines[end_idx];
-            }
-            else if (mut == 2u)
-            {
-                // Missing final round and footer (EOF after round 2).
-                for (uint32_t i = 0u; i < r3_idx; i += 1u)
-                {
-                    out_lines[out_n++] = lines[i];
+                    out_ptrs[out_n] = lines[end_idx];
+                    out_lens[out_n] = strlen(lines[end_idx]);
+                    out_n += 1u;
                 }
             }
-            else if (mut == 3u)
+            else if (mut == 4u || mut == 5u)
             {
-                // Partial final round (missing last sample of round 3).
+                // One order only in round 2 (4) or set 1 missing R-order in round 1 (5).
+                const uint32_t lo = (mut == 4u) ? r2_idx : r1_idx;
+                const uint32_t hi = (mut == 4u) ? r3_idx : r2_idx;
+                const char* const needle = (mut == 4u) ? " order=F " : " order=R set=1 ";
+                out_n = 0u;
                 for (uint32_t i = 0u; i < count; i += 1u)
                 {
-                    if (i != end_idx - 1u)
+                    if (!(i >= lo && i < hi && strstr(lines[i], needle) != NULL))
                     {
-                        out_lines[out_n++] = lines[i];
-                    }
-                }
-            }
-            else if (mut == 4u)
-            {
-                // Round 2 with one order only (drop F-order lines of round 2, leaving R-order only).
-                for (uint32_t i = 0u; i < count; i += 1u)
-                {
-                    const bool drop_f = i >= r2_idx && i < r3_idx && strstr(lines[i], " order=F ") != NULL;
-                    if (!drop_f)
-                    {
-                        out_lines[out_n++] = lines[i];
-                    }
-                }
-            }
-            else if (mut == 5u)
-            {
-                // Single set missing second order in round 1 (drop set 1's R-order).
-                for (uint32_t i = 0u; i < count; i += 1u)
-                {
-                    const bool drop_s1r = i >= r1_idx && i < r2_idx && strstr(lines[i], " order=R set=1 ") != NULL;
-                    if (!drop_s1r)
-                    {
-                        out_lines[out_n++] = lines[i];
+                        out_ptrs[out_n] = lines[i];
+                        out_lens[out_n] = strlen(lines[i]);
+                        out_n += 1u;
                     }
                 }
             }
             else if (mut == 6u)
             {
                 // Duplicate counted sample in round 1.
+                out_n = 0u;
                 for (uint32_t i = 0u; i < count; i += 1u)
                 {
-                    out_lines[out_n++] = lines[i];
+                    out_ptrs[out_n] = lines[i];
+                    out_lens[out_n] = strlen(lines[i]);
+                    out_n += 1u;
                     if (i == r1_idx + 1u)
                     {
-                        out_lines[out_n++] = lines[i];
+                        out_ptrs[out_n] = lines[i];
+                        out_lens[out_n] = strlen(lines[i]);
+                        out_n += 1u;
                     }
                 }
             }
             else if (mut == 7u)
             {
                 // Misplaced / swapped samples in round 1.
-                for (uint32_t i = 0u; i < count; i += 1u)
-                {
-                    out_lines[out_n++] = lines[i];
-                }
-                char* tmp = out_lines[r1_idx + 1u];
-                out_lines[r1_idx + 1u] = out_lines[r1_idx + 3u];
-                out_lines[r1_idx + 3u] = tmp;
+                const char* tp = out_ptrs[r1_idx + 1u];
+                const size_t tl = out_lens[r1_idx + 1u];
+                out_ptrs[r1_idx + 1u] = out_ptrs[r1_idx + 3u];
+                out_lens[r1_idx + 1u] = out_lens[r1_idx + 3u];
+                out_ptrs[r1_idx + 3u] = tp;
+                out_lens[r1_idx + 3u] = tl;
             }
             else if (mut == 8u)
             {
                 // Wrong order parity in round 2 (swap F and R halves of set 0).
-                for (uint32_t i = 0u; i < count; i += 1u)
-                {
-                    out_lines[out_n++] = lines[i];
-                }
                 for (uint32_t k = 0u; k < 8u; k += 1u)
                 {
-                    char* tmp = out_lines[r2_idx + k];
-                    out_lines[r2_idx + k] = out_lines[r2_idx + 8u + k];
-                    out_lines[r2_idx + 8u + k] = tmp;
+                    const char* tp = out_ptrs[r2_idx + k];
+                    const size_t tl = out_lens[r2_idx + k];
+                    out_ptrs[r2_idx + k] = out_ptrs[r2_idx + 8u + k];
+                    out_lens[r2_idx + k] = out_lens[r2_idx + 8u + k];
+                    out_ptrs[r2_idx + 8u + k] = tp;
+                    out_lens[r2_idx + 8u + k] = tl;
                 }
             }
-            else if (mut == 9u)
+            else if (mut == 9u || mut == 11u || mut == 23u)
             {
-                // Invalid order value (order=X).
-                char* p = strstr(lines[r1_idx + 1u], " order=F ");
+                // In-place single-byte corruption: order=X (9), wrong prev_arm (11), header repeat=1 (23).
+                const uint32_t idx = (mut == 23u) ? 0u : (r1_idx + 1u);
+                const char* const pat = (mut == 9u) ? " order=F " : ((mut == 11u) ? " prev_arm=A1 " : " repeat=2 ");
+                const size_t off = (mut == 9u) ? 7u : ((mut == 11u) ? 10u : 8u);
+                const char repl = (mut == 9u) ? 'X' : ((mut == 11u) ? 'B' : '1');
+                char* p = strstr(lines[idx], pat);
                 built = p != NULL;
                 if (built)
                 {
-                    p[7] = 'X';
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = lines[i];
-                    }
+                    p[off] = repl;
                 }
             }
-            else if (mut == 10u)
+            else if (mut == 10u || mut == 20u)
             {
-                // Invalid state (state=other on counted second repeat).
-                char* p = strstr(lines[r1_idx + 1u], " state=self ");
+                // Wrong state: state=other on counted second repeat (10) or state=self on first repeat (20).
+                const uint32_t idx = (mut == 10u) ? (r1_idx + 1u) : r1_idx;
+                const char* const old_s = (mut == 10u) ? " state=self " : " state=other ";
+                const char* const new_s = (mut == 10u) ? " state=other " : " state=self ";
+                char* p = strstr(lines[idx], old_s);
                 built = p != NULL;
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s state=other %s", (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u], p + 12);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == r1_idx + 1u) ? extra_line : lines[i];
-                    }
+                    const int n = snprintf(extra_line, sizeof(extra_line), "%.*s%s%s", (int)(p - lines[idx]), lines[idx], new_s, p + strlen(old_s));
+                    out_ptrs[idx] = extra_line;
+                    out_lens[idx] = n > 0 ? (size_t)n : 0u;
                 }
             }
-            else if (mut == 11u)
+            else if (mut == 12u || mut == 13u)
             {
-                // Wrong predecessor arm on a sample line.
-                char* p = strstr(lines[r1_idx + 1u], " prev_arm=A1 ");
-                built = p != NULL;
-                if (built)
-                {
-                    p[10] = 'B';
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = lines[i];
-                    }
-                }
-            }
-            else if (mut == 12u)
-            {
-                // Zero wall_ns value.
+                // Zero (12) or negative (13) wall_ns value.
                 char* p = strstr(lines[r1_idx + 1u], " wall_ns=");
                 char* q = p != NULL ? strchr(p + 9, ' ') : NULL;
                 built = p != NULL && q != NULL;
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s wall_ns=0%s", (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u], q);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == r1_idx + 1u) ? extra_line : lines[i];
-                    }
+                    const int n = snprintf(extra_line, sizeof(extra_line), "%.*s wall_ns=%s%s",
+                                           (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u], (mut == 12u) ? "0" : "-100", q);
+                    out_ptrs[r1_idx + 1u] = extra_line;
+                    out_lens[r1_idx + 1u] = n > 0 ? (size_t)n : 0u;
                 }
             }
-            else if (mut == 13u)
+            else if (mut == 14u || mut == 21u || mut == 22u)
             {
-                // Non-numeric / negative wall_ns value.
-                char* p = strstr(lines[r1_idx + 1u], " wall_ns=");
-                char* q = p != NULL ? strchr(p + 9, ' ') : NULL;
-                built = p != NULL && q != NULL;
-                if (built)
-                {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s wall_ns=-100%s", (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u], q);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == r1_idx + 1u) ? extra_line : lines[i];
-                    }
-                }
-            }
-            else if (mut == 14u)
-            {
-                // Mismatched cycles_u + cycles_k != cycles.
-                char* p = strstr(lines[r1_idx + 1u], " cycles_k=");
+                // Cycle corruptions: cycles_u+cycles_k!=cycles (14), zero cycles (21), missing cycle fields (22).
+                const char* const key = (mut == 14u) ? " cycles_k=" : " cycles=";
+                const char* const tail = (mut == 14u) ? " cycles_k=1\n" : ((mut == 21u) ? " cycles=0 cycles_u=0 cycles_k=0\n" : "\n");
+                char* p = strstr(lines[r1_idx + 1u], key);
                 built = has_cycles && p != NULL;
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s cycles_k=1\n", (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u]);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == r1_idx + 1u) ? extra_line : lines[i];
-                    }
-                }
-            }
-            else if (mut == 15u)
-            {
-                // Missing warmup line.
-                for (uint32_t i = 0u; i < count; i += 1u)
-                {
-                    if (i != warmup_idx + 2u)
-                    {
-                        out_lines[out_n++] = lines[i];
-                    }
-                }
-            }
-            else if (mut == 16u)
-            {
-                // Missing first line.
-                for (uint32_t i = 0u; i < count; i += 1u)
-                {
-                    if (i != first_idx)
-                    {
-                        out_lines[out_n++] = lines[i];
-                    }
+                    const int n = snprintf(extra_line, sizeof(extra_line), "%.*s%s", (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u], tail);
+                    out_ptrs[r1_idx + 1u] = extra_line;
+                    out_lens[r1_idx + 1u] = n > 0 ? (size_t)n : 0u;
                 }
             }
             else if (mut == 17u)
@@ -7031,95 +7062,105 @@ static bool wfb_test_check_corrupt_raw(const char* base_path, const char* out_pa
                 built = strncmp(lines[warmup_idx], "warmup ", 7u) == 0;
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "sample %s", lines[warmup_idx] + 7);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == warmup_idx) ? extra_line : lines[i];
-                    }
+                    const int n = snprintf(extra_line, sizeof(extra_line), "sample %s", lines[warmup_idx] + 7);
+                    out_ptrs[warmup_idx] = extra_line;
+                    out_lens[warmup_idx] = n > 0 ? (size_t)n : 0u;
                 }
             }
             else if (mut == 18u)
             {
                 // Trailing extra line after both-orders-end footer.
-                for (uint32_t i = 0u; i < count; i += 1u)
-                {
-                    out_lines[out_n++] = lines[i];
-                }
-                snprintf(extra_line, sizeof(extra_line), "extra=1\n");
-                out_lines[out_n++] = extra_line;
+                const int n = snprintf(extra_line, sizeof(extra_line), "extra=1\n");
+                out_ptrs[out_n] = extra_line;
+                out_lens[out_n] = n > 0 ? (size_t)n : 0u;
+                out_n += 1u;
             }
             else if (mut == 19u)
             {
                 // Trailing garbage token appended to a sample line.
-                const size_t len = strlen(lines[r1_idx + 1u]);
+                const size_t len = out_lens[r1_idx + 1u];
                 built = len > 1u && lines[r1_idx + 1u][len - 1u] == '\n';
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s bogus=1\n", (int)(len - 1u), lines[r1_idx + 1u]);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == r1_idx + 1u) ? extra_line : lines[i];
-                    }
+                    const int n = snprintf(extra_line, sizeof(extra_line), "%.*s bogus=1\n", (int)(len - 1u), lines[r1_idx + 1u]);
+                    out_ptrs[r1_idx + 1u] = extra_line;
+                    out_lens[r1_idx + 1u] = n > 0 ? (size_t)n : 0u;
                 }
             }
-            else if (mut == 20u)
+            else if (mut == 24u)
             {
-                // Invalid state=self on first repeat (rep=0, where predecessor is another unit).
-                char* p = strstr(lines[r1_idx], " state=other ");
+                // Mislabeled header (b2=A2 a2=B2) with every line's label= and prev= matching that wrong mapping.
+                char* p = strstr(lines[0], " b2=B2 a2=A2\n");
                 built = p != NULL;
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s state=self %s", (int)(p - lines[r1_idx]), lines[r1_idx], p + 13);
-                    for (uint32_t i = 0u; i < count; i += 1u)
+                    p[4] = 'A';
+                    p[10] = 'B';
+                    for (uint32_t i = 1u; i < end_idx; i += 1u)
                     {
-                        out_lines[out_n++] = (i == r1_idx) ? extra_line : lines[i];
+                        wfb_test_swap_b2_a2_token(lines[i], " label=");
+                        wfb_test_swap_b2_a2_token(lines[i], " prev=");
                     }
                 }
             }
-            else if (mut == 21u)
+            else if (mut == 25u)
             {
-                // Zero cycles value (cycles=0 cycles_u=0 cycles_k=0).
-                char* p = strstr(lines[r1_idx + 1u], " cycles=");
-                built = has_cycles && p != NULL;
+                // Non-newline-terminated footer.
+                built = out_lens[end_idx] > 1u && lines[end_idx][out_lens[end_idx] - 1u] == '\n';
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s cycles=0 cycles_u=0 cycles_k=0\n", (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u]);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == r1_idx + 1u) ? extra_line : lines[i];
-                    }
+                    out_lens[end_idx] -= 1u;
                 }
             }
-            else if (mut == 22u)
+            else if (mut == 26u || mut == 27u)
             {
-                // Missing cycles fields when header declares core_cycles=1.
-                char* p = strstr(lines[r1_idx + 1u], " cycles=");
-                built = has_cycles && p != NULL;
+                // Embedded NUL byte + hidden extra bytes inside a sample line (26) or footer line (27).
+                const uint32_t idx = (mut == 26u) ? (r1_idx + 1u) : end_idx;
+                const char* const hidden = " hidden=1\n";
+                const size_t hlen = strlen(hidden);
+                const size_t len = out_lens[idx];
+                built = len > 1u && lines[idx][len - 1u] == '\n' && len + hlen < sizeof(extra_line);
                 if (built)
                 {
-                    snprintf(extra_line, sizeof(extra_line), "%.*s\n", (int)(p - lines[r1_idx + 1u]), lines[r1_idx + 1u]);
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = (i == r1_idx + 1u) ? extra_line : lines[i];
-                    }
+                    memcpy(extra_line, lines[idx], len - 1u);
+                    extra_line[len - 1u] = '\0';
+                    memcpy(extra_line + len, hidden, hlen);
+                    out_ptrs[idx] = extra_line;
+                    out_lens[idx] = len + hlen;
                 }
             }
-            else if (mut == 23u)
+            else if (mut == 28u || mut == 29u)
             {
-                // Corrupt header declaring repeat=1 instead of repeat=2.
-                char* p = strstr(lines[0], " repeat=2 ");
+                // Short cycle-enabled first row (28) or sample row (29) truncated well before cycle token indices.
+                const uint32_t idx = (mut == 28u) ? first_idx : (r1_idx + 1u);
+                const char* const trunc = (mut == 28u) ? "first order=initial set=0 arm=A1\n" : "sample round=1 order=F set=0 slot=1\n";
+                built = has_cycles;
+                if (built)
+                {
+                    const int n = snprintf(extra_line, sizeof(extra_line), "%s", trunc);
+                    out_ptrs[idx] = extra_line;
+                    out_lens[idx] = n > 0 ? (size_t)n : 0u;
+                }
+            }
+            else if (mut == 30u || mut == 31u)
+            {
+                // Wrong order=F (30) or missing order=initial (31) on first line.
+                char* p = strstr(lines[first_idx], " order=initial ");
                 built = p != NULL;
                 if (built)
                 {
-                    p[8] = '1';
-                    for (uint32_t i = 0u; i < count; i += 1u)
-                    {
-                        out_lines[out_n++] = lines[i];
-                    }
+                    const char* const mid = (mut == 30u) ? " order=F " : " ";
+                    const int n = snprintf(extra_line, sizeof(extra_line), "%.*s%s%s", (int)(p - lines[first_idx]), lines[first_idx], mid, p + 15);
+                    out_ptrs[first_idx] = extra_line;
+                    out_lens[first_idx] = n > 0 ? (size_t)n : 0u;
                 }
+            }
+            else
+            {
+                built = false;
             }
         }
-        if (built && wfb_test_write_lines_file(out_path, out_lines, out_n))
+        if (built && wfb_test_write_blobs_file(out_path, out_ptrs, out_lens, out_n))
         {
             char err[512];
             const bool direct_rejected = !wfb_both_orders_read_raw_file(out_path, sets, rounds, has_cycles, scratch, err, sizeof(err)) && err[0] != '\0';
@@ -7140,14 +7181,17 @@ static bool wfb_test_check_corrupt_raw(const char* base_path, const char* out_pa
 
 // #7191: self-tests for --pair --both-orders:
 //   1. All 13 synthetic fixtures (26 oracle rows for T and C, checked to 0.0000005 unrounded) through the real raw
-//      parser and estimator, reproducing #7191's three-row table to 4 decimals and distinct centres on asymmetric-FR.
+//      parser and estimator, reproducing #7191's three-row table to 4 decimals and distinct 6-decimal centres on asymmetric-FR.
 //   2. Full 8-set x 1024-round capacity (32 files, 131,072 counted-round samples) through the raw parser without truncation.
-//   3. Live execution with --copies 2 --reps 3 and {out} (--out-state new and existing): verifies exact run count,
-//      alternating F/R order, same 4 copy files in both orders within each set, and CLI --read-raw round-trip.
-//   4. Pre-spawn refusals (wrong order, A1!=A2, B1!=B2, differing explicit -o, wrong arm count, bad --repeat/--copies/--reps,
-//      missing --pair, --sweep-receipt, invalid --read-raw combinations): all exit 2 with zero processes spawned.
-//   5. Actual raw-file corruption refusals (20 corruptions including missing final round, single-order round, missing,
-//      duplicated, misplaced samples, bad state/order/value/cycles/predecessor, plus CLI constraint mismatches).
+//   3. Live execution with --copies 2 --reps 3 and {out} (--out-state new and existing): verifies exact run count and
+//      alternating F/R order against literal file-identity tables independent of wfb_both_orders_step, exact live vs
+//      --read-raw summary equality (catching first-vs-second repeat selection bugs), and order=initial raw lines.
+//   4. Pre-spawn refusals (all-plain swapped/repeated names, right names with mismatched commands, trailing/leading/empty
+//      ':::', differing explicit -o, wrong arm count, overflowing/bad --reps, bad --repeat/--copies, missing --pair,
+//      --sweep-receipt, invalid --read-raw combos): all exit 2 with zero spawns, zero copies, and untouched output/raw.
+//   5. Actual raw-file corruption refusals (32 mutations including mislabeled header with matching labels, non-newline
+//      footer, embedded NUL + hidden bytes, short cycle-enabled first/sample rows, missing/wrong order=initial, missing
+//      final round, single-order round, missing/duplicate/misplaced samples, plus CLI constraint mismatches).
 static int wfb_self_test_both_orders(void)
 {
     int result = 1;
@@ -7403,11 +7447,45 @@ static int wfb_self_test_both_orders(void)
         };
         char* read_new_cli[] = { self_path, f_pair, f_bo, f_rr, raw_new, f_cop, n2, f_reps, n3, NULL };
         char* read_ex_cli[] = { self_path, f_pair, f_bo, f_rr, raw_ex, f_cop, n2, f_reps, n2, NULL };
-        bool new_ran = wfb_test_spawn_rc(live_new_cli) == 0 && wfb_test_spawn_rc(read_new_cli) == 0;
-        const bool ex_ran = wfb_test_spawn_rc(live_ex_cli) == 0 && wfb_test_spawn_rc(read_ex_cli) == 0;
+        char live_new_out[4096];
+        char read_new_out[4096];
+        char live_ex_out[4096];
+        char read_ex_out[4096];
+        bool new_ran = wfb_test_spawn_capture(live_new_cli, live_new_out, sizeof(live_new_out)) == 0 &&
+                       wfb_test_spawn_capture(read_new_cli, read_new_out, sizeof(read_new_out)) == 0;
+        bool ex_ran = wfb_test_spawn_capture(live_ex_cli, live_ex_out, sizeof(live_ex_out)) == 0 &&
+                      wfb_test_spawn_capture(read_ex_cli, read_ex_out, sizeof(read_ex_out)) == 0;
+        // Exact production-vs-production equality: live summary must match --read-raw of its own saved raw file
+        // byte-for-byte from the first arm line through the 6-decimal intervals (catches rep=0 vs rep=1 bugs).
         if (new_ran)
         {
-            // Verify exact 136 runs, exact alternating F/R order, and identical 4 copy files per set across F and R.
+            const char* lb = strstr(live_new_out, "\n  A1 ");
+            const char* rb = strstr(read_new_out, "\n  A1 ");
+            new_ran = lb != NULL && rb != NULL && strstr(lb, "both-orders | time   | B/A | between-files ") != NULL && strcmp(lb, rb) == 0 &&
+                      wfb_test_file_contains(raw_new, "first order=initial set=0 arm=A1 label=A1 ") &&
+                      wfb_test_file_contains(raw_new, "warmup round=0 order=F set=0 slot=0 arm=A1 label=A1 ") &&
+                      wfb_test_file_contains(raw_new, "sample round=1 order=F set=0 slot=0 arm=A1 label=A1 ") &&
+                      wfb_test_file_contains(raw_new, "sample round=2 order=R set=0 slot=0 arm=B2 label=B2 ") &&
+                      wfb_test_file_contains(raw_new, "sample round=3 order=F set=0 slot=0 arm=A1 label=A1 ");
+        }
+        if (ex_ran)
+        {
+            const char* lb = strstr(live_ex_out, "\n  A1 ");
+            const char* rb = strstr(read_ex_out, "\n  A1 ");
+            ex_ran = lb != NULL && rb != NULL && strstr(lb, "both-orders | time   | B/A | between-files ") != NULL && strcmp(lb, rb) == 0;
+        }
+        if (new_ran)
+        {
+            // Verify exact 136 runs, exact alternating F/R order, and identical 4 copy files per set across F and R
+            // using literal expected unit schedules completely independent of wfb_both_orders_step.
+            static const uint8_t fr_units[32] = {
+                0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u, 2u, 2u, 3u, 3u, 0u, 0u, 1u, 1u,
+                4u, 4u, 5u, 5u, 6u, 6u, 7u, 7u, 6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u,
+            };
+            static const uint8_t rf_units[32] = {
+                2u, 2u, 3u, 3u, 0u, 0u, 1u, 1u, 0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+                6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u, 4u, 4u, 5u, 5u, 6u, 6u, 7u, 7u,
+            };
             FILE* lf = fopen(log_new, "r");
             if (lf == NULL)
             {
@@ -7429,27 +7507,28 @@ static int wfb_self_test_both_orders(void)
                         break;
                     }
                     uint32_t exp_unit = 0u;
-                    uint32_t exp_arm = 0u;
                     if (idx < 8u)
                     {
                         exp_unit = idx;
-                        exp_arm = idx % 4u;
                         snprintf(seen_paths[exp_unit], sizeof(seen_paths[exp_unit]), "%s", exe);
                         for (uint32_t prev_u = 0u; prev_u < exp_unit; prev_u += 1u)
                         {
                             new_ran = new_ran && strcmp(seen_paths[prev_u], exe) != 0;
                         }
                     }
-                    else
+                    else if (idx < 136u)
                     {
                         const uint32_t run_idx = idx - 8u;
                         const uint32_t raw_r = run_idx / 32u;
                         const uint32_t slot = run_idx % 32u;
-                        const WfbBothOrdersStep step = wfb_both_orders_step(raw_r, slot);
-                        exp_unit = step.unit;
-                        exp_arm = step.arm;
-                        new_ran = new_ran && raw_r <= 3u && strcmp(seen_paths[exp_unit], exe) == 0;
+                        exp_unit = (raw_r == 2u) ? (uint32_t)rf_units[slot] : (uint32_t)fr_units[slot];
+                        new_ran = new_ran && strcmp(seen_paths[exp_unit], exe) == 0;
                     }
+                    else
+                    {
+                        new_ran = false;
+                    }
+                    const uint32_t exp_arm = exp_unit % 4u;
                     const char* const exp_tag = (exp_arm == 1u || exp_arm == 2u) ? "B" : "A";
                     new_ran = new_ran && strcmp(tag, exp_tag) == 0;
                     idx += 1u;
@@ -7465,120 +7544,169 @@ static int wfb_self_test_both_orders(void)
         (void)unlink(raw_new);
         (void)unlink(raw_ex);
 
-        // 4. Pre-spawn refusals (all must exit 2, never spawn any arm, and never touch the raw sentinel).
+        // 4. Pre-spawn refusals (all must exit 2, never spawn any arm, never create copies, and leave output/raw untouched).
         char marker[4200];
         char raw_sent[4200];
+        char out_sent[4200];
+        char ref_copy_dir[4200];
         snprintf(marker, sizeof(marker), "%s/must_not_exist", dir);
         snprintf(raw_sent, sizeof(raw_sent), "%s/refuse_sentinel.raw", dir);
+        snprintf(out_sent, sizeof(out_sent), "%s/refuse_sentinel.o", dir);
+        snprintf(ref_copy_dir, sizeof(ref_copy_dir), "%s/ref_copies", dir);
         dev_t sent_dev = 0;
         ino_t sent_ino = 0;
-        bool r_ok = wfb_test_write_file(raw_sent, "untouched-raw", 13u, &sent_dev, &sent_ino);
+        dev_t out_dev = 0;
+        ino_t out_ino = 0;
+        bool r_ok = mkdir(ref_copy_dir, 0700) == 0 &&
+                    wfb_test_write_file(raw_sent, "untouched-raw", 13u, &sent_dev, &sent_ino) &&
+                    wfb_test_write_file(out_sent, "untouched-out", 13u, &out_dev, &out_ino);
         char cmd_mark[4400];
         snprintf(cmd_mark, sizeof(cmd_mark), "echo RAN > '%s'", marker);
         char arg_x[] = "X";
         char arg_y[] = "Y";
         char arg_o[] = "-o";
+        char l_plain[] = "plain";
+        char n_huge[] = "999999999999999999999999999";
+        char n_bad[] = "5abc";
         char out_a1[4200];
         char out_a2[4200];
         snprintf(out_a1, sizeof(out_a1), "%s/a1.o", dir);
         snprintf(out_a2, sizeof(out_a2), "%s/a2.o", dir);
 
-        // 4a. Wrong order: A1 B1 A2 B2 (A, B, A, B) and A1 A2 B1 B2 (A, A, B, B).
-        char* ref_abab[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, tag_a, sep, l_b1, sh, sc, cmd_mark, und, tag_b, sep,
-            l_a2, sh, sc, cmd_mark, und, tag_a, sep, l_b2, sh, sc, cmd_mark, und, tag_b, NULL,
+        // 4a. All-plain identical commands with swapped or repeated arm names, plus trailing/leading/empty ':::'.
+        char* ref_plain_swap[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
         };
-        char* ref_aabb[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, tag_a, sep, l_a2, sh, sc, cmd_mark, und, tag_a, sep,
-            l_b1, sh, sc, cmd_mark, und, tag_b, sep, l_b2, sh, sc, cmd_mark, und, tag_b, NULL,
+        char* ref_plain_aabb[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
         };
-        // 4b. A1 != A2 and B1 != B2 (including differing explicit -o before {out}/copy handling).
+        char* ref_plain_dup[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+        };
+        char* ref_plain_noncanon[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_plain, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+        };
+        char* ref_trail_delim[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, NULL,
+        };
+        char* ref_lead_delim[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            sep, l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+        };
+        char* ref_empty_delim[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, arg_o, out_sent, sep, sep, l_b1, sh, sc, cmd_mark, und, arg_o, out_sent, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_sent, NULL,
+        };
+        // 4b. Canonical A1 B1 B2 A2 labels with mismatched commands (A1!=A2, B1!=B2, differing explicit -o).
         char* ref_a_diff[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, tag_a, sep, l_b1, sh, sc, cmd_mark, und, tag_b, sep,
-            l_b2, sh, sc, cmd_mark, und, tag_b, sep, l_a2, sh, sc, cmd_mark, und, arg_x, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, tag_a, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, tag_b, arg_o, out_sent, sep,
+            l_b2, sh, sc, cmd_mark, und, tag_b, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, arg_x, arg_o, out_sent, NULL,
         };
         char* ref_b_diff[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_raw, raw_sent, f_dd,
-            l_a1, sh, sc, cmd_mark, und, tag_a, sep, l_b1, sh, sc, cmd_mark, und, tag_b, sep,
-            l_b2, sh, sc, cmd_mark, und, arg_y, sep, l_a2, sh, sc, cmd_mark, und, tag_a, NULL,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_ex, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, und, tag_a, arg_o, out_sent, sep, l_b1, sh, sc, cmd_mark, und, tag_b, arg_o, out_sent, sep,
+            l_b2, sh, sc, cmd_mark, und, arg_y, arg_o, out_sent, sep, l_a2, sh, sc, cmd_mark, und, tag_a, arg_o, out_sent, NULL,
         };
         char* ref_out_diff[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_ost, f_new, f_raw, raw_sent, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_ost, f_new, f_raw, raw_sent, f_dd,
             l_a1, sh, sc, cmd_mark, und, arg_o, out_a1, sep, l_b1, sh, sc, cmd_mark, und, arg_o, ph, sep,
             l_b2, sh, sc, cmd_mark, und, arg_o, ph, sep, l_a2, sh, sc, cmd_mark, und, arg_o, out_a2, NULL,
         };
         // 4c. Wrong arm counts (2, 3, 5).
         char* ref_2arms[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, NULL,
         };
         char* ref_3arms[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, NULL,
         };
         char* ref_5arms[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep,
             l_a2, sh, sc, cmd_mark, sep, arg_x, sh, sc, cmd_mark, NULL,
         };
-        // 4d. Parameter refusals: --repeat 1/3, --copies omitted/1/9, --reps 0/1/1025, missing --pair, --sweep-receipt.
+        // 4d. Parameter refusals: --repeat 1/3, --copies omitted/1/9, --reps 0/1/1025/overflow/bad, missing --pair, --sweep-receipt, --read-raw combos.
         char* ref_rep1[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_rep, n1, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_rep, n1, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_rep3[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_rep, n3, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_rep, n3, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_cop0[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_cop1[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n1, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n1, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_cop9[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n9, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n9, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_r0[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n0, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n0, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_r1[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n1, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n1, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_r1025[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n1025, f_cop, n2, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n1025, f_cop, n2, f_cdir, ref_copy_dir, f_dd,
+            l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
+        };
+        char* ref_rhuge[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n_huge, f_cop, n2, f_cdir, ref_copy_dir, f_raw, raw_sent, f_dd,
+            l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
+        };
+        char* ref_rbad[] = {
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n_bad, f_cop, n2, f_cdir, ref_copy_dir, f_raw, raw_sent, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_nopair[] = { self_path, f_bo, f_dd, sh, sc, cmd_mark, NULL };
         char* ref_sweep[] = {
-            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_sr, arg_x, f_cdir, dir, f_dd,
+            self_path, f_pair, f_bo, f_cpu, cpu_str, f_reps, n2, f_cop, n2, f_sr, arg_x, f_cdir, ref_copy_dir, f_dd,
             l_a1, sh, sc, cmd_mark, sep, l_b1, sh, sc, cmd_mark, sep, l_b2, sh, sc, cmd_mark, sep, l_a2, sh, sc, cmd_mark, NULL,
         };
         char* ref_rr_nobo[] = { self_path, f_pair, f_rr, raw_sent, NULL };
         char* ref_rr_raw[] = { self_path, f_pair, f_bo, f_rr, raw_sent, f_raw, raw_sent, NULL };
+        char* ref_rr_rhuge[] = { self_path, f_pair, f_bo, f_rr, raw_sent, f_reps, n_huge, NULL };
         char** const refuse_cmds[] = {
-            ref_abab, ref_aabb, ref_a_diff, ref_b_diff, ref_out_diff, ref_2arms, ref_3arms, ref_5arms,
-            ref_rep1, ref_rep3, ref_cop0, ref_cop1, ref_cop9, ref_r0, ref_r1, ref_r1025,
-            ref_nopair, ref_sweep, ref_rr_nobo, ref_rr_raw,
+            ref_plain_swap, ref_plain_aabb, ref_plain_dup, ref_plain_noncanon,
+            ref_trail_delim, ref_lead_delim, ref_empty_delim,
+            ref_a_diff, ref_b_diff, ref_out_diff, ref_2arms, ref_3arms, ref_5arms,
+            ref_rep1, ref_rep3, ref_cop0, ref_cop1, ref_cop9, ref_r0, ref_r1, ref_r1025, ref_rhuge, ref_rbad,
+            ref_nopair, ref_sweep, ref_rr_nobo, ref_rr_raw, ref_rr_rhuge,
         };
         for (uint32_t c = 0u; r_ok && c < (uint32_t)(sizeof(refuse_cmds) / sizeof(refuse_cmds[0])); c += 1u)
         {
             struct stat st_m;
             const int rc = wfb_test_spawn_rc(refuse_cmds[c]);
-            r_ok = rc == 2 && lstat(marker, &st_m) != 0 && errno == ENOENT;
+            r_ok = rc == 2 && lstat(marker, &st_m) != 0 && errno == ENOENT && wfb_test_dir_empty(ref_copy_dir);
         }
-        refuse_ok = r_ok && wfb_test_file_intact(raw_sent, "untouched-raw", 13u, sent_dev, sent_ino);
+        refuse_ok = r_ok && wfb_test_file_intact(raw_sent, "untouched-raw", 13u, sent_dev, sent_ino) &&
+                    wfb_test_file_intact(out_sent, "untouched-out", 13u, out_dev, out_ino) && rmdir(ref_copy_dir) == 0;
+        (void)unlink(out_sent);
         (void)unlink(raw_sent);
 
-        // 5. Corrupt raw-file refusals (20 mutations + 3 CLI constraint mismatches).
+        // 5. Corrupt raw-file refusals (32 mutations + 3 CLI constraint mismatches).
         char valid_raw[4200];
         char valid_nocyc[4200];
         char valid_2r[4200];
@@ -7613,7 +7741,7 @@ static int wfb_self_test_both_orders(void)
                wfb_test_spawn_rc(cli_miss_final) == 1 &&
                wfb_test_spawn_rc(cli_bad_sets) == 1 &&
                wfb_test_spawn_rc(cli_no_cyc) == 1;
-        for (uint32_t mut = 0u; c_ok && mut < 24u; mut += 1u)
+        for (uint32_t mut = 0u; c_ok && mut < 32u; mut += 1u)
         {
             c_ok = wfb_test_check_corrupt_raw(valid_raw, bad_raw, self_path, 2u, 3u, true, mut, data);
         }
@@ -7632,7 +7760,7 @@ static int wfb_self_test_both_orders(void)
     }
     else
     {
-        printf("wf_bench --self-test: --pair --both-orders 7/7 PASS (26/26 oracle rows for T & C within 5e-7, #7191 3-row table exact to 4 decimals, asymmetric-FR distinct centres printed without per-B-arm ratio, 8-set x 1024-round capacity without truncation, live 2x3 order/count/file-identity + {out} new/existing + readback, 20 pre-spawn CLI refusals exit 2 with zero spawns, 27 corrupt/mismatched raw-file refusals exit 1)\n");
+        printf("wf_bench --self-test: --pair --both-orders 7/7 PASS (26/26 oracle rows for T & C within 5e-7, #7191 3-row table exact to 4 decimals, asymmetric-FR distinct 6-decimal centres printed without per-B-arm ratio, 8-set x 1024-round capacity without truncation, live 2x3 literal file-identity order + {out} new/existing + exact live-vs-readback summary equality, 28 pre-spawn CLI refusals exit 2 with zero spawns/copies and untouched output/raw, 35 corrupt/mismatched raw-file refusals exit 1)\n");
         result = 0;
     }
     return result;
