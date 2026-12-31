@@ -51,7 +51,7 @@ The first failure is an object's verdict. In the order they are checked:
   or expressions never fall back; they fail `unwind-row`.
 
 **The gate.** `wf_gates --only objcheck` compiles [the eight corpora](#the-corpora), Lua's `luac.c` and the value fixtures
-with `buster-cc` and with `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`: 1,816 objects a path. The
+with `buster-cc` and `buster-opt -O2`, and Lua and c-testsuite with clang `-O0`. The
 inventory is exact (`wf_oc_reconcile`): the corpora's units, and every C file of `src/samples/compiler/values` but the
 harnesses and `unity.c`'s three parts, each fixture that the `values` suite lists among them.
 The gate also checks that a missing or doubled unit is rejected. What doesn't pass must be `src/samples/compiler/objcheck/expected.tsv`'s lines, each with its
@@ -59,16 +59,20 @@ rule, function and reason: another failure fails the gate, and so does a line th
 4-CPU
 container, 5 s of them in the checker ([record](https://github.com/buster14a/buster-performance/tree/29d2c0bbff/docs/measurements/wavefront-objcheck-5837-2026-12-22)).
 
-**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt`, for a
-change that must leave every object alone (#6269). They compile the same units with the same options, and each unit must
-have one object from either side with the same bytes, at `-O0` and at `-O2`. The gate also checks that it finds a changed
-bit in each corpus, a missing object and one too many. It adds 4 s. It says what it compared: each corpus with its hash,
-this tree's commit and tree, the other revision's, and the hash of each driver, which `same-code` prints too.
-[`same-code`](same-code.md) leaves the drivers of a base behind:
+**Two revisions.** `--parent-cc PATH --parent-opt PATH` name another revision's `buster-cc` and `buster-opt` (#6269).
+Both pairs compile the same units with the same options. Each unit must have one byte-identical object per side at each
+level (`-O0` and `-O2`). The gate checks that it finds a changed bit in each corpus, a missing object and an extra one.
+It reports both commits and trees and each driver's and corpus's hash.
+
+By default the gate builds the candidate's drivers from this tree. For a [receipt](receipt.md), give it
+`--candidate-cc PATH --candidate-opt PATH` as well, so it compiles with and records the exact drivers that
+[`same-code`](same-code.md) left for both revisions. Other gates keep using their own builds.
 
 ```sh
 build/same-code revisions build/same
-build/wf_gates --only build,objcheck --parent-cc build/same/base.out/buster-cc --parent-opt build/same/base.out/buster-opt
+build/wf_gates --only build,objcheck \
+    --parent-cc build/same/base.out/buster-cc --parent-opt build/same/base.out/buster-opt \
+    --candidate-cc build/same/head.out/buster-cc --candidate-opt build/same/head.out/buster-opt
 ```
 
 **The clock is fixed.** RAD's linker prints when it was compiled, so two of its objects would differ by the second. This gate,

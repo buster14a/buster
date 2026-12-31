@@ -5,7 +5,7 @@
 // but for what src/samples/compiler/objcheck/expected.tsv lists, and the checker rejects every fault seeded in shapes.c's
 // objects. buster-opt also writes its own record of each object (#6014), and the two records of an object must have its
 // hash and count the same functions. With --parent-cc and --parent-opt the drivers of another revision compile the same
-// units, and their objects must be the same bytes (#6269).
+// units, and their objects must be the same bytes (#6269). For a receipt both pairs come from same-code (#7198).
 
 #include "../../buster/tools/dev/corpora.h"
 
@@ -34,6 +34,46 @@ enum WfOcGroup
 };
 static const char* const wf_oc_own_groups[WF_OC_GROUPS - WF_OC_CORPORA] = { "shapes", "values", "values_c17", "luac" };
 static const char* const wf_oc_modes[BUSTER_WF_OC_ALL_MODES] = { "O0", "O2", "clang-O0", "parent-O0", "parent-O2" };
+
+// Compilation, the checker's producer records and the receipt must all use the same driver.
+static const char* wf_oc_driver(const WfGateCfg* cfg, uint32_t mode)
+{
+    const char* const drivers[BUSTER_WF_OC_ALL_MODES] = {
+        cfg->candidate_cc_bin[0] != '\0' ? cfg->candidate_cc_bin : cfg->wf_cc_bin,
+        cfg->candidate_opt_bin[0] != '\0' ? cfg->candidate_opt_bin : cfg->wf_opt_cc_bin,
+        cfg->clang_bin,
+        cfg->parent_cc_bin,
+        cfg->parent_opt_bin,
+    };
+    return drivers[mode];
+}
+
+// Exercise the receipt's driver choice even in CI, where objcheck normally runs without a parent.
+static bool wf_oc_driver_control(void)
+{
+    WfGateCfg cfg = {
+        .parent_cc_bin = "base.out/buster-cc",
+        .parent_opt_bin = "base.out/buster-opt",
+        .candidate_cc_bin = "head.out/buster-cc",
+        .candidate_opt_bin = "head.out/buster-opt",
+        .only = "build,objcheck",
+    };
+    bool ok = wf_oc_driver(&cfg, 0u) == cfg.candidate_cc_bin && wf_oc_driver(&cfg, 1u) == cfg.candidate_opt_bin && wf_oc_driver(&cfg, 2u) == cfg.clang_bin;
+    ok = ok && wf_oc_driver(&cfg, BUSTER_WF_OC_PARENT) == cfg.parent_cc_bin && wf_oc_driver(&cfg, BUSTER_WF_OC_PARENT + 1u) == cfg.parent_opt_bin;
+    ok = ok && !wf_build_wanted(&cfg, 1u, NULL) && !wf_build_wanted(&cfg, 6u, NULL) && wf_build_wanted(&cfg, 17u, NULL);
+    cfg.only = "objcheck,self";
+    ok = ok && wf_build_wanted(&cfg, 1u, NULL) && wf_build_wanted(&cfg, 6u, NULL);
+    cfg.only = "objcheck";
+    cfg.candidate_cc_bin[0] = '\0';
+    cfg.candidate_opt_bin[0] = '\0';
+    ok = ok && wf_oc_driver(&cfg, 0u) == cfg.wf_cc_bin && wf_oc_driver(&cfg, 1u) == cfg.wf_opt_cc_bin;
+    ok = ok && wf_build_wanted(&cfg, 1u, NULL) && wf_build_wanted(&cfg, 6u, NULL);
+    if (!ok)
+    {
+        fprintf(stderr, "[objcheck] FAIL: wrong drivers selected for a receipt or a local build\n");
+    }
+    return ok;
+}
 
 // Filled before the pool's workers start.
 static WfCorpus wf_oc_corpora[WF_CORPORA];
@@ -190,9 +230,8 @@ static bool wf_oc_compile(const WfOptPool* pool, uint32_t item)
     const char* const place = wf_oc_place(u->group);
     wf_oc_dir(pool, r->mode, u->group, dir);
     snprintf(log, sizeof(log), "%s/objcheck.log", cfg->tmp_dir); // the worker's own: wf_opt_pool_run gives it another tmp_dir
-    const bool parent = r->mode >= BUSTER_WF_OC_PARENT;
     const bool optimizing = r->mode == 1u || r->mode == BUSTER_WF_OC_PARENT + 1u;
-    av[k++] = (char*)(r->mode == 2u ? cfg->clang_bin : optimizing ? (parent ? cfg->parent_opt_bin : cfg->wf_opt_cc_bin) : parent ? cfg->parent_cc_bin : cfg->wf_cc_bin);
+    av[k++] = (char*)wf_oc_driver(cfg, r->mode);
     av[k++] = "-w";
     av[k++] = "-c";
     k = wf_oc_flags(u->group, av, k);
@@ -891,7 +930,6 @@ static void wf_oc_same_corpora(const WfGateCfg* cfg)
 // says so.
 static void wf_oc_same_drivers(const WfGateCfg* cfg)
 {
-    const char* const paths[2][2] = { { cfg->wf_cc_bin, cfg->wf_opt_cc_bin }, { cfg->parent_cc_bin, cfg->parent_opt_bin } };
     char revisions[2][256] = { "no commit", "no known commit" };
     char* av[] = { "/bin/sh", "-c", "cd \"$1\" && echo \"$(git rev-parse HEAD) $(git rev-parse 'HEAD^{tree}')$(git diff --quiet HEAD || echo ' and changes')\" | tr -d '\\n'", "sh", (char*)cfg->repo, NULL };
     (void)wf_capture(cfg, av, NULL, 0u, revisions[0], sizeof(revisions[0]));
@@ -908,8 +946,9 @@ static void wf_oc_same_drivers(const WfGateCfg* cfg)
     for (uint32_t side = 0u; side < 2u; side += 1u)
     {
         char hash[2][65];
-        (void)wf_corpora_file(paths[side][0], hash[0]);
-        (void)wf_corpora_file(paths[side][1], hash[1]);
+        const uint32_t first = side == 0u ? 0u : BUSTER_WF_OC_PARENT;
+        (void)wf_corpora_file(wf_oc_driver(cfg, first), hash[0]);
+        (void)wf_corpora_file(wf_oc_driver(cfg, first + 1u), hash[1]);
         printf("  [objcheck]   %s (commit and tree): %s, buster-cc %.16s, buster-opt %.16s\n", side == 0u ? "this tree" : "the other revision", revisions[side], hash[0], hash[1]);
         const char* const name = side == 0u ? "head" : "base";
         char* const changes = strstr(revisions[side], " and changes");
@@ -974,7 +1013,7 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
     WfCorporaRoots roots;
     char clang[PATH_MAX], dir[PATH_MAX], log[BUSTER_WF_OC_MODES + 1u][PATH_MAX], shapes[2][PATH_MAX + 16];
     const bool parent = cfg->parent_cc_bin[0] != '\0';
-    bool ok = wf_opt_pool_open(&pool, cfg, "objcheck") && wf_build_wait(cfg, 17u) && wf_oc_load(cfg, &roots) && wf_oc_corpora_control(&pool) && wf_oc_collect(cfg);
+    bool ok = wf_opt_pool_open(&pool, cfg, "objcheck") && wf_oc_driver_control() && wf_build_wait(cfg, 17u) && wf_oc_load(cfg, &roots) && wf_oc_corpora_control(&pool) && wf_oc_collect(cfg);
     for (uint32_t m = 0u; m < BUSTER_WF_OC_ALL_MODES; m += 1u)
     {
         for (uint32_t g = 0u; g < WF_OC_GROUPS; g += 1u)
@@ -996,12 +1035,11 @@ static bool wf_gate_objcheck(const WfGateCfg* cfg)
     ok = ok && (!parent || wf_oc_same(&pool));
     if (ok)
     {
-        const char* const producers[BUSTER_WF_OC_MODES] = { cfg->wf_cc_bin, cfg->wf_opt_cc_bin, clang };
         pid_t pid[BUSTER_WF_OC_MODES + 1u];
         for (uint32_t m = 0u; m < BUSTER_WF_OC_MODES; m += 1u)
         {
             snprintf(log[m], sizeof(log[m]), "%.3000s/%s.log", pool.dir, wf_oc_modes[m]);
-            pid[m] = wf_oc_start(&pool, m, producers[m], log[m]);
+            pid[m] = wf_oc_start(&pool, m, m == 2u ? clang : wf_oc_driver(cfg, m), log[m]);
         }
         for (uint32_t m = 0u; m < 2u; m += 1u)
         {
