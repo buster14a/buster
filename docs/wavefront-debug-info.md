@@ -359,8 +359,10 @@ footer).
 - **Design:** four canonical arms `A1 B1 B2 A2` (`A1 == A2`, `B1 == B2`, using `-o '{out}'` for per-arm output paths
   and `--equalize-stack` when commands differ in length, `#445`), `--repeat 2`, `--copies 8` (8 sets = 32 separate
   files), `--reps 25` (3,200 counted-round compiles per output state), `--core-cycles`, and `--out-state existing` /
-  `--out-state new`. Each counted round alternates `F` (`A1 A1 B1 B1 B2 B2 A2 A2`) then `R` (`B2 B2 A2 A2 A1 A1 B1 B1`)
-  on even rounds and `R` then `F` on odd rounds over the same four files per set; only the second repeat counts.
+  `--out-state new`. After untimed `first` runs and uncounted `warmup` round `0`, counted raw rounds alternate `F`
+  (`A1 A1 B1 B1 B2 B2 A2 A2`) then `R` (`B2 B2 A2 A2 A1 A1 B1 B1`) on raw counted rounds `1, 3, ...` (zero-based
+  `r = 0, 2, ...`) and `R` then `F` on raw counted rounds `2, 4, ...` (zero-based `r = 1, 3, ...`) over the same four
+  files per set; only the second repeat counts.
 - **Intervals and unchanged `-g` limits:** from counted second runs only, one combined `B/A` comparison per metric is
   reported to six decimals with two matched 95% intervals: `between-files` (Student-$t$ over the `n` sets, `df = n - 1`)
   and `between-rounds` (20% trimmed Student-$t$ over the `R` rounds, `df = R - 2k - 1`). Under the unchanged post-M0
@@ -369,10 +371,11 @@ footer).
 - **Plain controls, readback, and 9700X locking:** run plain controls with the plain program in all four arms for both
   output states (`--out-state existing` and `--out-state new`), each actual 9700X run in its own short
   `~/buster-fast-bench/exclusive.sh` hold per `AGENTS.md`. Both intervals in both metrics must hold `1.00` and stay
-  within half a point each way; if repeated, use unique `--raw` filenames per state and attempt (never overwrite prior
-  attempts) and preserve all attempts. Validate saved raw files with `--pair --both-orders --read-raw FILE`. The `-g`
-  command below is for a build supporting real debug info (`#7191` runs plain-only controls today; `#6915` is held
-  separately with no run).
+  within half a point each way; if either control misses `1.00` or exceeds half a point each way, repeat the run with
+  a new unique `--raw` filename (never overwrite prior attempts) and retain all attempts. Run `--pair --both-orders
+  --read-raw FILE` locally on copied samples (not on `benchpress` outside `exclusive.sh`). The `-g` command below is
+  for a build supporting real debug info (`#7191` runs plain-only controls today; `#6915` is held separately with no
+  run).
 
 ```sh
 # -g against plain on a build supporting real debug info (plain-only today for #7191; #6915 held separately with no run).
@@ -396,8 +399,8 @@ EXCLUSIVE_OWNER=session-id EXCLUSIVE_TITLE="buster #7191 control existing" EXCLU
     B2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
     A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
 
-# Strict raw-file readback and validation (no 9700X lock needed):
-build/wf_bench --pair --both-orders --read-raw /dev/shm/control-existing-try1.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+# Strict raw-file readback and validation — run locally on copied samples (not on benchpress outside exclusive.sh):
+build/wf_bench --pair --both-orders --read-raw /path/to/copied/control-existing-try1.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
 ```
 
 **Small units are measured too,** because `sqlite3.c` can't show a fixed cost per object. M0 and M3 compile a batch of

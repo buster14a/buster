@@ -230,8 +230,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
     `--pair`'s split by state (2 cases), arm limit (2 cases), stack equalization (6 cases), M0 output/cycle/CI
     controls (6 cases) and `--both-orders` (26 numeric oracle rows, 8x1024 capacity, literal live run-order +
-    live-vs-readback equality, 28 pre-spawn refusals, 35 corrupt/mismatched raw refusals), `--copies` (5 cases) and
-    `--check-placements` (18 cases).
+    live-vs-readback equality, positive control + 31 pre-spawn refusals, 35 corrupt/mismatched raw refusals),
+    `--copies` (5 cases) and `--check-placements` (18 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
@@ -340,12 +340,12 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
       cold `sqlite3.c`: the upper 95% CI of **both** `between-files` and `between-rounds` in **both** wall time and
       whole-core cycles must be **<= 1.10 over an existing object (`--out-state existing`) and <= 1.11 into a new
       object (`--out-state new`)**. Run plain controls with the plain program in all four arms for both output
-      states: both intervals in both metrics must hold `1.00` and stay within half a point each way. Use unique
-      `--raw` filenames for `existing`, `new` and each retry (never overwrite previous attempts) and preserve all
-      attempts. Run every actual 9700X measurement through `~/buster-fast-bench/exclusive.sh` (`EXCLUSIVE_OWNER`,
-      `EXCLUSIVE_TITLE`, `EXCLUSIVE_LINK`) per `AGENTS.md`, one short hold per output state. The `-g` command below
-      is for a build supporting real debug info (`#7191` itself runs plain-only controls today; `#6915` is held
-      separately with no run).
+      states: both intervals in both metrics must hold `1.00` and stay within half a point each way; if either
+      control misses `1.00` or is wider than half a point each way, repeat the run with a new unique `--raw` filename
+      (never overwrite previous attempts) and retain all attempts. Run every actual 9700X measurement through
+      `~/buster-fast-bench/exclusive.sh` (`EXCLUSIVE_OWNER`, `EXCLUSIVE_TITLE`, `EXCLUSIVE_LINK`) per `AGENTS.md`,
+      one short hold per output state. The `-g` command below is for a build supporting real debug info (`#7191`
+      itself runs plain-only controls today; `#6915` is held separately with no run).
     - **Raw format and strict readback (`--read-raw FILE`).** Every raw line is newline-terminated with no embedded
       NUL bytes:
       - Header (1 line): `both-orders sets=N rounds=R repeat=2 core_cycles=0|1 a1=A1 b1=B1 b2=B2 a2=A2`
@@ -384,8 +384,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
       B2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
       A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
 
-  # Strict readback and validation of a saved --both-orders raw file (no 9700X lock needed):
-  build/wf_bench --pair --both-orders --read-raw /dev/shm/control-existing-try1.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+  # Strict readback and validation — run locally on copied samples (not on benchpress outside exclusive.sh):
+  build/wf_bench --pair --both-orders --read-raw /path/to/copied/control-existing-try1.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
   ```
 
   Ordinary fixed-order `--pair` remains unchanged outside `--both-orders`:
