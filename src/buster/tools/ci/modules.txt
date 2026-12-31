@@ -306,6 +306,7 @@ moves pp           src/buster/compiler/lex.c wf_hdr_guard_note_cold wf_pp_params
                    wf_pp_redef_raw_same_cold wf_pp_va_args_check_cold wf_pp_redef_tok_over_cold wf_pp_hashes_check_cold wf_pp_name_over_cold wf_pp_name_same_cold \
                    wf_pp_names_param_cold wf_pp_number_over_cold WfIfQuery wf_if_query* wf_if_dead_query_cold wf_if_dead_call_end wf_if_plain_operand BUSTER_WF_IF_QUER* \
                    wf_pp_binop_prec wf_pp_prec BUSTER_WF_PP_PREC_PREFIX
+moves object       src/buster/compiler/encode.c wf_load_relocs_16 wf_store_relas_8
 moves object       src/buster/compiler/encode.c wf_elf_* wf_add_sym_id wf_data_reloc_* wf_add_data_reloc_cold wf_clear_data_reloc_cold \
                    WfSameFile wf_is_file_* wf_file_id wf_is_input_cold \
                    wf_append_tls_relocs_cold wf_label_data_ahead wf_label_data_drop_cold wf_label_data_add_cold wf_fold_local_text_relocs \
