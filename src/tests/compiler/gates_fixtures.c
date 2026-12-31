@@ -803,28 +803,42 @@ static const WfFxMalformed wf_fx_malformed[] = {
     { "endif_without_if.c", NULL, "#endif without #if" },
     { "else_without_if.c", NULL, "#else without #if" },
     { "elif_without_if.c", NULL, "#elif without #if" },
+    { "elifdef_without_if.c", NULL, "#elifdef without #if" },
+    { "elifndef_without_if.c", NULL, "#elifndef without #if" },
     { "open_active.c", NULL, "unterminated conditional directive" },
     { "open_skipped.c", NULL, "unterminated conditional directive" },
     { "open_after_chain.c", NULL, "unterminated conditional directive" },
     { "elif_after_else.c", NULL, "#elif after #else" },
+    { "elifdef_after_else.c", NULL, "#elifdef after #else" },
+    { "elifndef_after_else.c", NULL, "#elifndef after #else" },
     { "else_after_else.c", NULL, "#else after #else" },
     { "else_after_else_taken.c", NULL, "#else after #else" },
     { "elif_after_else_skipped.c", NULL, "#elif after #else" },
+    { "elifdef_after_else_skipped.c", NULL, "#elifdef after #else" },
+    { "elifndef_after_else_skipped.c", NULL, "#elifndef after #else" },
     { "nested_else_after_else.c", NULL, "#else after #else" },
     { "nested_elif_after_else.c", NULL, "#elif after #else" },
+    { "nested_elifdef_after_else.c", NULL, "#elifdef after #else" },
+    { "nested_elifndef_after_else.c", NULL, "#elifndef after #else" },
     { "nested_else_after_taken.c", NULL, "#else after #else" },
     { "hdr_endif.c", NULL, "#endif without #if" },
     { "hdr_else.c", NULL, "#else without #if" },
     { "hdr_elif.c", NULL, "#elif without #if" },
+    { "hdr_elifdef.c", NULL, "#elifdef without #if" },
+    { "hdr_elifndef.c", NULL, "#elifndef without #if" },
     { "hdr_open.c", NULL, "unterminated conditional directive" },
     { "hdr_open_skipped.c", NULL, "unterminated conditional directive" },
     { "hdr_guard_extra.c", NULL, "#endif without #if" },
     { "hdr_guard_else.c", NULL, "#else after #else" },
     { "hdr_guard_else.c", "-DPREDEF_H", "#else after #else" },
+    { "hdr_guard_elifdef_else.c", NULL, "#elifdef after #else" },
+    { "hdr_guard_elifdef_else.c", "-DPREDEF_ED_H", "#elifdef after #else" },
     { "gen/deep63_else_after_else.c", NULL, "#else after #else" },
     { "gen/deep64_else_after_else.c", NULL, "#else after #else" },
     { "gen/deep69_else_after_else.c", NULL, "#else after #else" },
     { "gen/deep99_elif_after_else.c", NULL, "#elif after #else" },
+    { "gen/deep99_elifdef_after_else.c", NULL, "#elifdef after #else" },
+    { "gen/deep99_elifndef_after_else.c", NULL, "#elifndef after #else" },
     { "hdr_open_twice.c", NULL, "unterminated conditional directive" },
 };
 
@@ -863,21 +877,25 @@ static bool wf_fx_write_good_deep(const WfFx* fx)
     bool ok = fp != NULL;
     if (ok)
     {
-        fputs("#if 0\n", fp);
+        fputs("#define GOOD_DEEP_FLAG 1\n#if 0\n", fp);
         for (uint32_t i = 0u; i < 100u; i += 1u)
         {
-            fprintf(fp, "#if A%u\n#elif B%u\n#else\n", i, i);
+            fprintf(fp, "#if A%u\n#elif B%u\n#elifdef C%u\n#elifndef D%u\n#else\n", i, i, i, i);
         }
         for (uint32_t i = 0u; i < 100u; i += 1u)
         {
             fputs("#endif\n", fp);
         }
-        fputs("#elif 1\n", fp);
+        fputs("#elifdef GOOD_DEEP_FLAG\n", fp);
         for (uint32_t i = 0u; i < 60u; i += 1u)
         {
-            if (i % 2u == 0u)
+            if (i % 3u == 0u)
             {
                 fprintf(fp, "#if 0\nint deep_dead_%u;\n#elif 1\nint deep_live_%u;\n", i, i);
+            }
+            else if (i % 3u == 1u)
+            {
+                fprintf(fp, "#if 0\nint deep_dead_%u;\n#elifdef NOT_DEFINED_%u\nint deep_dead2_%u;\n#elifndef NOT_DEFINED_%u\nint deep_live_%u;\n", i, i, i, i, i);
             }
             else
             {
@@ -886,7 +904,7 @@ static bool wf_fx_write_good_deep(const WfFx* fx)
         }
         for (uint32_t i = 60u; i > 0u; i -= 1u)
         {
-            if ((i - 1u) % 2u == 0u)
+            if ((i - 1u) % 3u != 2u)
             {
                 fprintf(fp, "#else\nint deep_never_%u;\n#endif\n", i - 1u);
             }
@@ -926,6 +944,8 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
         "@\n#define A 1 \\\n#endif\n",
         ("@\n#  define M # #\t x\n% :endif\n#\t if 1\n#   el\\\nse\n#\tendif\n"
         "#                                                                \t  elif 1\n"),
+        ("@\n#elifdef NO_SUCH_MACRO\n#elif\\\ndef SKIP_FLAG\n"),
+        ("@\n%:elifdef NO_SUCH_MACRO\n#                                                                \t  elifndef NO_SUCH_MACRO\n"),
     };
     char path[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, path, "gen/%s", crlf ? "good_skip_crlf.c" : "good_skip.c");
@@ -933,13 +953,14 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
     bool ok = fp != NULL;
     if (ok)
     {
+        fputs(crlf ? "#define SKIP_FLAG 1\r\n" : "#define SKIP_FLAG 1\n", fp);
         for (uint32_t shift = 0u; shift < 64u; shift += 1u)
         {
             for (uint32_t g = 0u; g < BUSTER_WF_FX_COUNT(groups); g += 1u)
             {
                 char text[512];
-                // The groups e, f, h and n hold their own #else or true #elif.
-                const bool own_else = g == 4u || g == 5u || g == 7u || g == 13u;
+                // The groups e, f, h, n, o and p hold their own #else or true #elif/#elifdef/#elifndef.
+                const bool own_else = g == 4u || g == 5u || g == 7u || g == 13u || g == 14u || g == 15u;
                 snprintf(text, sizeof(text), "#if 0\n%s%sint skip_%c_%u;\n#endif\n", groups[g], own_else ? "" : "#else\n", (char)('a' + g), shift);
                 for (const char* c = text; *c != '\0'; c += 1)
                 {
@@ -1075,7 +1096,7 @@ static void wf_fx_cond_batches(WfFx* fx)
     }
 }
 
-// Trailing tokens after #ifdef/#ifndef (#6761): ordinary GNU mode keeps accepting them, strict C17 mode refuses
+// Trailing tokens after a conditional macro name (#6761): ordinary GNU mode keeps accepting them, strict C17 mode refuses
 // them outside system headers, legal comments/splices and skipped groups/prefixes pass, and include-guard /
 // conditional-header caches do not bypass the diagnostic.
 static void wf_fx_cond_trailing(WfFx* fx)
@@ -1089,8 +1110,13 @@ static void wf_fx_cond_trailing(WfFx* fx)
         { "trail/usr/bad_wrap.h", "#ifdef OUTER trailing\n#ifdef INNER\nint bad_w = 1;\n#endif\n#endif\n" },
         { "trail/sys/sys_trail.h", "#ifdef SYS_KEY trailing\nint sys_k = 1;\n#endif\n#ifndef SYS_GUARD extra\n#define SYS_GUARD\nint sys_g = 2;\n#endif\n" },
         { "trail/sys/redef.h", "#define REDEF_M 1\n#define REDEF_M 2\nint redef_v(void);\n" },
+        { "trail/elifdef.c", "#define KEY 1\n#if 0\n#elifdef KEY trailing\nint a;\n#endif\n" },
+        { "trail/elifndef.c", "#if 0\n#elifndef /*a*/ KEY /*b*/ trailing\nint b;\n#endif\n" },
         { "trail/gnu_ok.c", "#define KEY 1\n#ifdef KEY trailing\nint a = 1;\n#endif\n#ifndef KEY trailing\nint b = 2;\n#endif\n" },
         { "trail/skip_ok.c",
+          "#if 1\n#elifdef KEY trailing\n#elifndef NO extra\n#endif\n"
+          "#if 0\n#if 0\n#elifndef NO trailing\n#endif\n#elifndef /*a*/ NO /*b*/ // c\nint ok3;\n#endif\n"
+          "#if 0\n#elifdef NO \\\n/* ok */\n#error bad arm\n#endif\n"
           "#if 0\n#ifdef KEY trailing\n#ifndef KEY2 extra\n#endif\n#endif\n#ifdef\\\nx KEY\n#ifdef\\u00e9 KEY\n#endif\n"
           "#define K 1\n#ifdef /*a*/ K /*b*/ // c\nint ok1 = 1;\n#endif\n"
           "#ifdef K \\\n/* ok */\nint ok2 = 2;\n#endif\n" },
@@ -1144,12 +1170,14 @@ static void wf_fx_cond_trailing(WfFx* fx)
         {
             wf_fx_fail(fx, "trail/use_sys.c -I: expected refusal as user header under -std=c17 (exit %d)", rc);
         }
-        // Guard and conditional-wrapper headers with trailing tokens must be refused under -std=c17 (and accepted in -std=gnu17).
+        // Evaluated conditional directives with trailing tokens must be refused under -std=c17 (and accepted in -std=gnu17).
         static const struct
         {
             const char* file;
             const char* msg;
         } hdr_cases[] = {
+            { "trail/elifdef.c", "extra tokens at end of #elifdef directive" },
+            { "trail/elifndef.c", "extra tokens at end of #elifndef directive" },
             { "trail/use_guard_predef.c", "extra tokens at end of #ifndef directive" },
             { "trail/use_guard_twice.c", "extra tokens at end of #ifndef directive" },
             { "trail/use_wrap.c", "extra tokens at end of #ifdef directive" },
@@ -1216,6 +1244,56 @@ static void wf_fx_cond_trailing(WfFx* fx)
     }
 }
 
+// The wrapper index can skip the entire group when none of the four inner names is defined.
+// Its bits say nothing about the alternative on the outer #if. Check cold and warm reads.
+static void wf_fx_cond_wrapper(WfFx* fx)
+{
+    static const char* const tails[] = { "elifdef", "elifndef", "elifdef KEY extra", "elifndef KEY extra" };
+    static const char* const messages[] = {
+        "macro name missing",
+        "macro name missing",
+        "extra tokens at end of #elifdef directive",
+        "extra tokens at end of #elifndef directive",
+    };
+    char dir[BUSTER_WF_FX_PATH], first[BUSTER_WF_FX_PATH], second[BUSTER_WF_FX_PATH];
+    char path[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "wrapped");
+    wf_fx_out(fx, path, "wrapped/outer.h");
+    wf_fx_out(fx, first, "wrapped/warm.c");
+    wf_fx_out(fx, second, "wrapped/cold.c");
+    wf_fx_out(fx, object, "wrapped/cold.o");
+    const bool ready = wf_mkdir_p(dir) && wf_write_text(first, "#define OUTER 1\n#define WARM_0\n#include \"outer.h\"\nint first;\n") &&
+                       wf_write_text(second, "#define OUTER 0\n#include \"outer.h\"\nint second;\n");
+    if (wf_fx_need(fx, ready ? 0 : 1, "writing wrapped/"))
+    {
+        for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(tails); t += 1u)
+        {
+            char text[1024] = "#if OUTER + 0\n";
+            for (uint32_t i = 0u; i < 4u; i += 1u)
+            {
+                const size_t used = strlen(text);
+                snprintf(text + used, sizeof(text) - used, "#ifdef WARM_%u\nint item_%u;%112s\n#endif\n", i, i, "");
+            }
+            const size_t used = strlen(text);
+            snprintf(text + used, sizeof(text) - used, "#%s\n#endif\n", tails[t]);
+            if (wf_fx_need(fx, wf_write_text(path, text) ? 0 : 1, "writing outer.h"))
+            {
+                wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=c17", "-c", first), "skipped alternative");
+                for (uint32_t warm = 0u; warm < 2u; warm += 1u)
+                {
+                    (void)unlink(object);
+                    const int rc = warm != 0u ? BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=c17", "-c", first, second)
+                                              : BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=c17", "-c", second);
+                    if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, messages[t]) || wf_path_exists(object))
+                    {
+                        wf_fx_fail(fx, "wrapper #%s warm=%u: expected %s and no cold.o (exit %d)", tails[t], warm, messages[t], rc);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void wf_fx_cond(WfFx* fx)
 {
     static const char* const units[4] = { "good_deep", "good_skip", "good_skip_crlf", "good_long" };
@@ -1223,12 +1301,15 @@ static void wf_fx_cond(WfFx* fx)
     wf_fx_out(fx, gen, "gen");
     const bool written = wf_mkdir_p(gen) && wf_fx_write_deep(fx, "deep63_else_after_else.c", 63u, "#else\n#else\n") &&
                          wf_fx_write_deep(fx, "deep64_else_after_else.c", 64u, "#else\n#else\n") && wf_fx_write_deep(fx, "deep69_else_after_else.c", 69u, "#else\n#else\n") &&
-                         wf_fx_write_deep(fx, "deep99_elif_after_else.c", 99u, "#elif 1\n#else\n#elif 0\n") && wf_fx_write_good_deep(fx) && wf_fx_write_good_skip(fx, false) &&
-                         wf_fx_write_good_skip(fx, true) && wf_fx_write_good_long(fx);
+                         wf_fx_write_deep(fx, "deep99_elif_after_else.c", 99u, "#elif 1\n#else\n#elif 0\n") &&
+                         wf_fx_write_deep(fx, "deep99_elifdef_after_else.c", 99u, "#elifdef A\n#else\n#elifdef B\n") &&
+                         wf_fx_write_deep(fx, "deep99_elifndef_after_else.c", 99u, "#elifndef A\n#else\n#elifndef B\n") && wf_fx_write_good_deep(fx) &&
+                         wf_fx_write_good_skip(fx, false) && wf_fx_write_good_skip(fx, true) && wf_fx_write_good_long(fx);
     if (wf_fx_need(fx, written ? 0 : 1, "writing gen/"))
     {
         wf_fx_cond_malformed(fx);
         wf_fx_cond_trailing(fx);
+        wf_fx_cond_wrapper(fx);
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
