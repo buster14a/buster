@@ -608,23 +608,20 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
     uint32_t data_off = 0u;
     uint32_t tok_off;
-    uint32_t last_name;
-    const __m512i param_names = wf_last_names(_mm512_setzero_si512(), kinds + ps, datas + ps, np);
     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
     if (eng->in_tile_lazy)
     {
         tok_off = tail;
         data_off = tail;
-        last_name = wf_last_name_warm(param_names, kinds + tail, datas + tail, body);
+        wf_note_held_body(eng, tile, tail, body, tail - ps);
         base_inl |= BUSTER_WF_INL_IN_TILE;
         eng->has_in_tile_lazy = true;
     }
     else
     {
-        tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off, param_names, &last_name);
+        tok_off = wf_inl_store_body(eng, tile, tail, body, tail - ps, &data_off);
         base_inl |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
-    wf_note_held_name(eng, last_name);
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
     eng->inl_names[eng->inl_def_count] = id;
     uint32_t used_slot = 0u;
@@ -650,7 +647,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .protos_known = wf_protos_known(eng),
             .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
-            .last_name = last_name,
+            .last_name = eng->last_held,
         };
         eng->inl_def_count += 1u;
         if (kept1 != 0u || hf_ret)
@@ -695,7 +692,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .protos_known = wf_protos_known(eng),
             .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
-            .last_name = last_name,
+            .last_name = eng->last_held,
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){

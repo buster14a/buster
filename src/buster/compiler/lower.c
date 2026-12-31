@@ -34938,11 +34938,54 @@ static void wf_inl_expand_data_cold(
     memset(dst_d + tc, 0, 16u);
 }
 
+// The largest of LAST and the identifiers, by number, of the COUNT tokens at KINDS and DATAS.
+static inline __attribute__((always_inline)) __m512i wf_last_names(__m512i last, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+    for (uint32_t t = 0u; t < count; t += 16u)
+    {
+        const __mmask16 names = _mm_mask_cmpeq_epi8_mask(wf_first_rows(count - t), _mm_loadu_si128((const __m128i*)(const void*)(kinds + t)), ident);
+        last = _mm512_mask_max_epu32(last, names, last, _mm512_loadu_si512((const void*)(datas + t)));
+    }
+    return last;
+}
+
+// Those of the COUNT tokens of a list of parameters. A name that is declared behind the function changes them only where one stands in parentheses: `int (x)` declares x, or has a type x.
+// The others follow a type, and are left out.
+static inline __attribute__((always_inline)) __m512i wf_last_param_names(const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const uint64_t groups = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)kinds), _mm512_set1_epi8((char)WF_TOK_LPAREN)) & _bzhi_u64(~UINT64_C(0), count);
+    __m512i last = _mm512_setzero_si512();
+    if (BUSTER_UNLIKELY(groups != 0u || count > 64u))
+    {
+        last = wf_last_names(last, kinds, datas, count);
+    }
+    return last;
+}
+
+// LAST has the identifiers of a function that is held back.
+static inline void wf_note_held_names(WfEngine* eng, __m512i last)
+{
+    const uint32_t name = _mm512_reduce_max_epu32(last);
+    eng->last_held = name;
+    eng->held_ident = eng->held_ident > name ? eng->held_ident : name;
+    eng->late_watch = eng->late_watch > name ? eng->late_watch : name;
+}
+
+// The same for the body of TOK_COUNT tokens at BODY_START, with FRONT tokens of its parameters in front of it.
+BUSTER_WF_WARM_FE
+static void wf_note_held_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t front)
+{
+    const uint8_t* const kinds = tile->kind + body_start;
+    const uint32_t* const datas = tile->data + body_start;
+    wf_note_held_names(eng, wf_last_names(wf_last_param_names(kinds - front, datas - front, front), kinds, datas, tok_count));
+}
+
 // Packs [body_start..body_start+tok_count) from tile into eng->inl_data as `[kind bytes][0..3B pad][VPCOMPRESSD data dwords]`.
 // Tail uses branchless unmasked ZMM loads (safe via BUSTER_WF_TILE_PAD = 64) and 4x VPCOMPRESSD (#6506).
 BUSTER_WF_WARM_FE
 static uint32_t wf_inl_store_body_packed_cold(
-    WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff, __m512i last, uint32_t* out_last)
+    WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t front, uint32_t* out_doff)
 {
     const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const uint32_t kind_dwords = (tok_count + 3u) >> 2;
@@ -34954,6 +34997,7 @@ static uint32_t wf_inl_store_body_packed_cold(
     const uint32_t* const src_d = tile->data + body_start;
     const __m512i v16 = _mm512_set1_epi8(16);
     const __m512i v126 = _mm512_set1_epi8(126);
+    __m512i last = wf_last_param_names(src_k - front, src_d - front, front);
 
     uint32_t i = 0u;
     for (; i + 64u <= tok_count; i += 64u)
@@ -35026,43 +35070,17 @@ static uint32_t wf_inl_store_body_packed_cold(
     }
     eng->inl_data_used = (uint32_t)(dst_d - eng->inl_data);
     *out_doff = doff;
-    *out_last = _mm512_reduce_max_epu32(last);
+    wf_note_held_names(eng, last);
     return toff;
 }
 
-// The largest of LAST and the identifiers, by number, of the COUNT tokens at KINDS and DATAS.
-static inline __attribute__((always_inline)) __m512i wf_last_names(__m512i last, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
-{
-    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
-    for (uint32_t t = 0u; t < count; t += 16u)
-    {
-        const __mmask16 names = _mm_mask_cmpeq_epi8_mask(wf_first_rows(count - t), _mm_loadu_si128((const __m128i*)(const void*)(kinds + t)), ident);
-        last = _mm512_mask_max_epu32(last, names, last, _mm512_loadu_si512((const void*)(datas + t)));
-    }
-    return last;
-}
-
-// The last identifier, by number, of those in LAST and in the COUNT tokens at KINDS and DATAS.
-BUSTER_WF_WARM_FE
-static uint32_t wf_last_name_warm(__m512i last, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
-{
-    return _mm512_reduce_max_epu32(wf_last_names(last, kinds, datas, count));
-}
-
-// A function whose last identifier, by number, is LAST_NAME is held back: raises WfEngine.held_ident to it.
-static inline void wf_note_held_name(WfEngine* eng, uint32_t last_name)
-{
-    eng->held_ident = eng->held_ident > last_name ? eng->held_ident : last_name;
-    eng->late_watch = eng->late_watch > last_name ? eng->late_watch : last_name;
-}
-
-// LAST has names in front of the body, and *OUT_LAST gets the last identifier, by number, of these and the body.
-static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff, __m512i last, uint32_t* out_last)
+// Stores the body of a function that is held back, with FRONT tokens of its parameters in front of it.
+static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t front, uint32_t* out_doff)
 {
     uint32_t toff;
     if (eng->lazy_static_fns)
     {
-        toff = wf_inl_store_body_packed_cold(eng, tile, body_start, tok_count, out_doff, last, out_last);
+        toff = wf_inl_store_body_packed_cold(eng, tile, body_start, tok_count, front, out_doff);
     }
     else
     {
@@ -35073,7 +35091,7 @@ static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint
         memcpy(eng->inl_kind + toff, tile->kind + body_start, tok_count);
         memcpy(eng->inl_data + doff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
         *out_doff = doff;
-        *out_last = wf_last_name_warm(last, tile->kind + body_start, tile->data + body_start, tok_count);
+        wf_note_held_body(eng, tile, body_start, tok_count, front);
     }
     return toff;
 }
@@ -35270,23 +35288,21 @@ static bool wf_defer_static_inline_store_cold(
                 }
                 uint32_t doff = 0u;
                 uint32_t toff;
-                uint32_t last_name;
                 uint8_t inl_flags = (is_variadic ? BUSTER_WF_INL_VARIADIC : 0u) | extra_inl_flags;
                 if (use_in_tile)
                 {
                     toff = body_start;
                     doff = body_start;
-                    last_name = wf_last_name_warm(_mm512_setzero_si512(), eng->tile->kind + body_start, eng->tile->data + body_start, tok_count);
+                    wf_note_held_body(eng, eng->tile, body_start, tok_count, 0u);
                     inl_flags |= BUSTER_WF_INL_IN_TILE;
                     eng->has_in_tile_lazy = true;
                 }
                 else
                 {
-                    toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff, _mm512_setzero_si512(), &last_name);
+                    toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, 0u, &doff);
                     inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                 }
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
-                wf_note_held_name(eng, last_name);
                 eng->inl_names[eng->inl_def_count] = name_id;
                 defs[eng->inl_def_count++] = (WfDeferredInline){
                     .name_id = name_id,
@@ -35307,7 +35323,7 @@ static bool wf_defer_static_inline_store_cold(
                     .protos_known = wf_protos_known(eng),
                     .places_known = wf_places_known(eng),
                     .ov_limit = wf_ov_capture_limit(eng),
-                    .last_name = last_name,
+                    .last_name = eng->last_held,
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
                 {
@@ -35543,15 +35559,13 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     uint32_t off;
                     uint32_t doff = 0u;
                     uint32_t toff;
-                    uint32_t last_name;
-                    const __m512i param_names = wf_last_names(_mm512_setzero_si512(), kinds + ps, datas + ps, plen);
                     uint8_t inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag | gnu_flag;
                     if (use_in_tile)
                     {
                         off = ps | BUSTER_WF_LAZY_IN_TILE_BIT;
                         toff = body_start;
                         doff = body_start;
-                        last_name = wf_last_name_warm(param_names, kinds + body_start, datas + body_start, tok_count);
+                        wf_note_held_body(eng, tile, body_start, tok_count, body_start - ps);
                         inl_flags |= BUSTER_WF_INL_IN_TILE;
                         eng->has_in_tile_lazy = true;
                     }
@@ -35561,11 +35575,10 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         eng->lazy_tok_used = off + plen;
                         memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                         memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
-                        toff = wf_inl_store_body(eng, tile, body_start, tok_count, &doff, param_names, &last_name);
+                        toff = wf_inl_store_body(eng, tile, body_start, tok_count, body_start - ps, &doff);
                         inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                     }
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
-                    wf_note_held_name(eng, last_name);
                     defs[di] = (WfDeferredInline){
                         .name_id = name_id,
                         .ret_ty = base_ty,
@@ -35585,7 +35598,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .protos_known = wf_protos_known(eng),
                         .places_known = wf_places_known(eng),
                         .ov_limit = wf_ov_capture_limit(eng),
-                        .last_name = last_name,
+                        .last_name = eng->last_held,
                     };
                     eng->inl_names[di] = name_id;
                     eng->inl_def_count = di + 1u;
@@ -37545,7 +37558,11 @@ static void wf_flush_queued_fns(WfEngine* eng)
         for (uint32_t i = 0u; i < n; i += 1u)
         {
             const WfFnJob job = qfn[i];
-            shown = wf_show_queued_names(eng, shown, i);
+            // Most functions have no name between them and the one before.
+            if (shown < eng->late_name_count && (eng->late_behind[shown] & ((1u << BUSTER_WF_LATE_FNS_BITS) - 1u)) <= i)
+            {
+                shown = wf_show_queued_names(eng, shown, i);
+            }
             eng->tags_known = job.tags_known; // a function that is held back here keeps it, too
             eng->protos_known = job.protos_known;
             eng->places_known = job.places_known;

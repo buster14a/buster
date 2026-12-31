@@ -4257,6 +4257,7 @@ struct WfEngine
     uint32_t late_name_moves; // how often rows have got other places, or the names of a unit began
     uint32_t late_watch; // the names up to this identifier are noted when they are declared: all while functions are queued, else those up to held_ident, and none of a body's
     uint32_t held_ident; // the last identifier, by number, in the held-back functions: they are numbered as they appear, so what appears behind those bodies has a higher number
+    uint32_t last_held;  // the last identifier, by number, in the function that was held back last
     bool fn_is_variadic;
     // A return is followed by other code even at the end of the text being lowered: in main, and in a statement expression.
     bool fn_return_jumps;
