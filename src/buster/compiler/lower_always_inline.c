@@ -669,6 +669,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
         const bool from_call = is_struct && kinds[s + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC &&
                                wf_find_rparen_depth(tile->kind, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
         WfVal v = wf_lower_expr_slice(eng, s, e, WF_REG_RAX);
+        (void)wf_convert_arg_invalid(eng, pty, v);
         const uint32_t vty = wf_val_type(v);
         // A called function's result has a slot of its own. An expanded one's may be the caller's object.
         if (from_call && keeps && wf_val_is_stack(v) && wf_val_is_lval(v) && vty == pty &&
@@ -1081,6 +1082,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         s = e + 1u;
     }
 
+    wf_calls_settle_cold(eng); // The caller's calls so far are checked with its tokens and pragmas, and the body's below with those of the body.
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
     const uint8_t saved_nat = (uint8_t)eng->fn_nat;
@@ -1227,6 +1229,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         result = wf_release_vlas_cold(eng, saved_count, result);
     }
 
+    wf_calls_settle_cold(eng);
     st->depth -= 1u;
     while (eng->undo_count > saved_undo)
     {

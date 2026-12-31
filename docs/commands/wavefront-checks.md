@@ -460,8 +460,7 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
 declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: the types of a direct call's arguments ([#6492](https://github.com/buster14a/buster/issues/6492)),
-assignment to a `const` object or to an rvalue, `sizeof(void)`, and what is in an `inline` function that nothing calls
+Not yet diagnosed: assignment to a `const` object or to an rvalue, `sizeof(void)`, and what is in an `inline` function that nothing calls
 ([#6501](https://github.com/buster14a/buster/issues/6501)). What clang and gcc only warn about, such as `p == 1`, has no message
 ([#6493](https://github.com/buster14a/buster/issues/6493)).
 
@@ -539,8 +538,8 @@ function pointers, and `sizeof (int){ 1 }`. `_Float16` and `__bf16`, whose vecto
 bound to an unsigned integer of their size by the header's typedefs; the type itself isn't supported
 ([#6028](https://github.com/buster14a/buster/issues/6028)).
 
-What is never read is held to the pairs alone: the body of a struct that nothing lays out, the parameter list of a
-`static inline` function that nothing calls, and the expression of an association that `_Generic` doesn't select.
+What is never read is held to the pairs alone: the body of a struct that nothing lays out, and the parameter list of a
+`static inline` function that nothing calls.
 Items past the end of a braced initializer are stepped over, as clang discards them, and an attribute's own arguments
 are read only for the attributes that change the object.
 

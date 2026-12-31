@@ -1471,7 +1471,7 @@ static const WfVlRow wf_vl_paren_str[] = {
 
 // Non-literal or malformed `__extension__`, `_Generic`, and `__builtin_choose_expr` array initializers (#6722).
 static const WfVlRow wf_vl_wrapped_str[] = {
-    { "char a[8] = _Generic(0, double: \"ab\");", "an array needs an initializer list, a string literal or a compound literal of its own type", false },
+    { "char a[8] = _Generic(0, double: \"ab\");", "no association of a _Generic has the type of its controlling expression", false },
     { "char a[8] = __builtin_choose_expr(1.5, \"ab\", \"cd\");", "the first operand of __builtin_choose_expr is not an integer constant expression", false },
     { "char a[8] = __builtin_choose_expr(1, \"ab\", undeclared_6722);", "use of undeclared identifier 'undeclared_6722'", false },
     { "char a[8] = __builtin_choose_expr(1, \"ab\");", "__builtin_choose_expr takes a condition and two expressions", false },
@@ -1898,7 +1898,7 @@ static const WfVlRow wf_vl_vector_places[] = {
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { struct { V4i a; } z = { .a = s }; return z.a; }", BUSTER_WF_VL_VECTOR_VALUE, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { int z = { v }; return v; }", BUSTER_WF_VL_VECTOR_CAST, false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return s; }", BUSTER_WF_VL_VECTOR_VALUE, false },
-    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); return call(s); }", "an argument's type is incompatible with its structure, union or vector parameter", false },
+    { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { V4i call(V4i); return call(s); }", "a value's type is incompatible with the structure or vector type of the object that it is for", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : s; }", "operands of a conditional expression that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? v : r; }", "operands of a conditional expression that don't go together", false },
     { BUSTER_WF_VL_V4 "V4i f(V4i v, V4i w, V4f x, V2i s, short h, int i, unsigned u, long l, float g, double d, int* p, struct S { int a; } r) { return i ? p : v; }", "operands of a conditional expression that don't go together", false },
@@ -2195,18 +2195,18 @@ static const WfVlRow wf_vl_i128_bit_field[] = {
 
 static const WfVlRow wf_vl_generic_const[] = {
     { "_Static_assert(_Generic(x, int: 0, default: 1), \"m\");", "static assertion failed: m", false },
-    { "_Static_assert(_Generic(x, long: 1), \"m\");", "not an integer constant expression", false },
+    { "_Static_assert(_Generic(x, long: 1), \"m\");", "no association of a _Generic has the type of its controlling expression", false },
     { "_Static_assert(_Generic(x, int: y, default: 1), \"m\");", "not a constant in an integer constant expression: 'y'", false },
     { "_Static_assert(_Generic(x, int: 1 5, default: 1), \"m\");", NULL, false },
     { "enum { A = _Generic(x, int: y, default: 1) };", "not a constant in an integer constant expression: 'y'", false },
     { "enum { A = 1 + _Generic(x, int: _Generic(y, long: y, default: 1), default: 1) };", "not a constant in an integer constant expression: 'y'", false },
-    { "enum { A = _Generic(x, long: 1) };", "not an integer constant expression: unsupported generic selection", false },
+    { "enum { A = _Generic(x, long: 1) };", "no association of a _Generic has the type of its controlling expression", false },
     { "int a[_Generic(x, int: y, default: 1)];", NULL, false },
     { "int a[_Generic(x, long: 5)];", NULL, false },
     { "int r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
-    { "int r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "int r = _Generic(x, long: 7);", "no association of a _Generic has the type of its controlling expression", false },
     { "double r = _Generic(x, int: y, default: 1);", "not a compile-time constant", false },
-    { "double r = _Generic(x, long: 7);", "not a compile-time constant", false },
+    { "double r = _Generic(x, long: 7);", "no association of a _Generic has the type of its controlling expression", false },
     { "int f(int v) { switch (v) { case _Generic(x, int: y, default: 1): return 1; } return 0; }", NULL, false },
 };
 

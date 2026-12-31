@@ -449,10 +449,10 @@ static WfExprInfo wf_type_generic_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t* 
     wf_expect(eng, listed || end == close - 1u, end);
     if (listed && wf_generic_pick_cold(eng, end + 1u, close - 1u, control, &from, &to))
     {
-        wf_declare_operand(eng, end + 1u, from);
+        wf_generic_check_cold(eng, end + 1u, from);
         x = wf_type_walk_expr(eng, tw, from, 0u);
         wf_expect(eng, tw->next == to, tw->next);
-        wf_declare_operand(eng, to, close - 1u);
+        wf_generic_check_cold(eng, to, close - 1u);
     }
     else
     {

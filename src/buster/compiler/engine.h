@@ -1500,6 +1500,20 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
 #define BUSTER_WF_VAL_NULL (BUSTER_WF_VAL_IMM | (UINT64_C(2) << 8)) // the constant 0 of type int
 
+// The log of the direct calls that -O0 has read (WfEngine.call_log, wf_calls_check_warm): the reader of a call leaves the values of its first arguments, as
+// they were read, its function's binding and the number of arguments there, and compares nothing.
+#define BUSTER_WF_CALLS 128u     // they are checked before another one is noted
+#define BUSTER_WF_CALLS_MANY 64u // and behind a function that has left as many
+typedef struct WfCallLog WfCallLog;
+struct WfCallLog
+{
+    uint32_t count;
+    bool wide; // whether an argument may be a wide string literal, whose type isn't in its value
+    uint64_t fns[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64)));
+    uint64_t counts[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64))); // of the arguments
+    WfVal args[BUSTER_WF_CALLS + 8u][8] __attribute__((aligned(64)));   // the first six
+};
+
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
     return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
@@ -5034,6 +5048,7 @@ struct WfEngine
     // Then arrays that a small unit writes to only at the start, a page or less for each start. call_leaf_vals puts three starts into one page.
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
     WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
+    WfCallLog call_log;
     WfStreamInit stream_init;
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));

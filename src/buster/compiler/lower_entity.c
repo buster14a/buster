@@ -162,14 +162,12 @@ static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
     }
 }
 
-// The number of the record or enum that the function has got from token P before, a body's `{` or the first tag that names it, or 0. An expression's
-// text is read for its type and then for its code, for example, and its types are the same both times: `__auto_type s = (struct { int a; }){ 1 };`.
+// The number of the record or enum among the first COUNT that have been noted that token P began, or 0.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
+static uint32_t wf_type_noted_cold(WfEngine* eng, uint32_t p, uint32_t count)
 {
     const WfTextTypes* const types = &eng->constants->text_types;
     const __m512i key = _mm512_set1_epi64((int64_t)((uint64_t)wf_type_slice(eng) << 32 | p));
-    const uint32_t count = eng->cur_fn_name_id != 0u ? types->count : 0u;
     uint32_t known = 0u;
     for (uint32_t i = 0u; i < count && known == 0u; i += 8u)
     {
@@ -179,7 +177,20 @@ static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
     return known;
 }
 
-// Notes that the function has got the record or enum NUMBER from token P. Without room the unit fails: another reading would make another type.
+// The number of the record or enum that the function has got from token P before, a body's `{` or the first tag that names it, or 0. An expression's
+// text is read for its type and then for its code, for example, and its types are the same both times: `__auto_type s = (struct { int a; }){ 1 };`.
+static inline uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
+{
+    return wf_type_noted_cold(eng, p, eng->cur_fn_name_id != 0u ? eng->constants->text_types.count : 0u);
+}
+
+// The same for the parameter list that has just been read.
+static inline uint32_t wf_type_of_list_cold(WfEngine* eng, uint32_t p)
+{
+    return wf_type_noted_cold(eng, p, eng->constants->text_types.count);
+}
+
+// Notes that the function, or a list outside of every function (wf_vm_keep_cold), has got the record or enum NUMBER from token P. Without room the unit fails: another reading would make another type.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t number)
 {
@@ -188,7 +199,7 @@ static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t number)
     {
         types->keys[types->count] = (uint64_t)wf_type_slice(eng) << 32 | p;
         types->numbers[types->count] = number;
-        types->count += eng->cur_fn_name_id != 0u ? 1u : 0u;
+        types->count += 1u;
     }
     else
     {
@@ -791,33 +802,6 @@ static void wf_bind_fn_params_cold(WfEngine* eng, uint32_t id, WfType result, co
     wf_set_bind(eng, id, 0u);
     wf_bind_func_sig_cold(eng, id, result.word, types, idents, p->count, p->variadic || p->open, linkage);
     wf_set_ty_extra(eng, id, result.code);
-}
-
-// The list of the function ID, which declares a tag, was read again for its body, with TYPES for its COUNT parameters. The record is another one by its number, so
-// the parameters that have it get it: the body can call its own function, `int f(struct S { int n; } *p, char (*q)[g()]) { return f(p, q); }`.
-BUSTER_WF_PRESERVE_COLD_OZ
-static void wf_renew_fn_params_cold(WfEngine* eng, uint32_t id, const uint32_t* types, uint32_t count)
-{
-    const WfBind b = eng->binds[id];
-    if (wf_bind_sym_kind(b) == WF_SYM_FUNC && eng->fn_proto_idx[id] == 0u && !wf_bind_fn_is_open(eng, b))
-    {
-        WfFnParams p;
-        bool other = false;
-        wf_fn_params_of_bind_cold(eng, b, &p);
-        for (uint32_t i = 0u; i < count && i < p.count; i += 1u)
-        {
-            const WfType t = wf_param_word_full(eng, p.words[i]);
-            if ((types[i] & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && types[i] != t.word)
-            {
-                wf_param_words(eng, &p.words[i], &types[i], &(uint32_t){ wf_param_pack(0u, t.code) }, 1u);
-                other = true;
-            }
-        }
-        if (other)
-        {
-            wf_bind_fn_params_cold(eng, id, wf_type_make(wf_val_type(b), wf_ident_code(eng, id)), &p);
-        }
-    }
 }
 
 // Compares the types where the parameters' tokens don't show that they are the same.
