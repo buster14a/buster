@@ -128,12 +128,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   Only `report` decides completeness and the gate from samples and receipts. Neither clocks nor a successful
   controller exit establish either.
 
-  - **Order (#7192).** Each round runs two fresh sets of four files on the first pass (four sets on a retest), each
-    copy twice in a row with only the second run counted after warm-up round 0. Even sets (0, 2) run `main`, `head`,
-    `head-again`, `main-again`; odd sets (1, 3) run `head-again`, `main-again`, `main`, `head`, so any slow place in
-    the quartet hits main and head equally without extra runs. Earlier fixed-order sweeps ran every set in the even
-    order, where slow ends could hide a loss (`#6214` saw up to 0.7% by position). Standalone `--pair`, `--both-orders`,
-    `--linker` and `--build-times` keep their existing schedules.
+  - **Order (#7192).** One cell makes two sets of four fresh copies on the first pass (four fresh sets on a retest) and
+    reuses those same files across all its rounds, running each copy twice in a row and counting only the second run
+    after warm-up round 0. Even sets (0, 2) run `main`, `head`, `head-again`, `main-again`; odd sets (1, 3) swap the two
+    halves to run `head-again`, `main-again`, `main`, `head`, so every quartet position hits main and head equally
+    without extra runs. Earlier fixed-order sweeps ran every set in the even order, where slow ends could hide a loss
+    (`#6214` saw up to 0.7% by position). Standalone `--pair`, `--both-orders`, `--linker` and `--build-times` keep
+    their existing schedules.
   - **The gate** reads the slowest placement using unrounded ratios (exact `1.01` passes; a value such as `1.01004`
     prints `1.0100` yet exceeds `1.01`). A corpus over 1.01 at a pad is timed there again for all 25 rounds with eight
     copies a build, and that unrounded ratio decides. The report gives both, and the second one's own control and copy
