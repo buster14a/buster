@@ -1735,7 +1735,7 @@ BUSTER_WF_COLD
 static bool wf_skip_hash_after_splice_cold(const uint8_t* src, uint64_t hash_pos, WfSkipLine* line)
 {
     uint64_t start = hash_pos;
-    while (start > 0u && (src[start - 1u] == ' ' || src[start - 1u] == '\t'))
+    while (start > 0u && (src[start - 1u] == ' ' || src[start - 1u] == '\t' || src[start - 1u] == '\v' || src[start - 1u] == '\f'))
     {
         start -= 1u;
     }
@@ -1764,7 +1764,7 @@ static inline __attribute__((always_inline)) uint32_t wf_skip_hash_class(const u
     bool at_line = true;
     if (BUSTER_UNLIKELY(hash_pos > floor && src[hash_pos - 1u] != '\n'))
     {
-        while (start > floor && (src[start - 1u] == ' ' || src[start - 1u] == '\t'))
+        while (start > floor && (src[start - 1u] == ' ' || src[start - 1u] == '\t' || src[start - 1u] == '\v' || src[start - 1u] == '\f'))
         {
             start -= 1u;
         }

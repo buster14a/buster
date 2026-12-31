@@ -1371,6 +1371,58 @@ static void wf_fx_cond_whitespace(WfFx* fx)
     }
 }
 
+// Recursive self-inclusion before the outer #endif triggers the include-guard detector on re-entry.
+// Verify short and padded headers with form-feed and vertical-tab before or after '#' execute the alternative.
+static void wf_fx_cond_guard_reentry(WfFx* fx)
+{
+    static const struct
+    {
+        const char* name;
+        const char* alt;
+    } cases[] = {
+        { "ff_after_elifdef", "#\felifdef KEY" },
+        { "ff_before_elifdef", "\f#elifdef KEY" },
+        { "vt_after_elifndef", "#\velifndef UNSET" },
+        { "vt_before_elifndef", "\v#elifndef UNSET" },
+    };
+    char dir[BUSTER_WF_FX_PATH], hdr[BUSTER_WF_FX_PATH], unit[BUSTER_WF_FX_PATH];
+    char unit_o[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], exe[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "reentry");
+    wf_fx_out(fx, hdr, "reentry/h.h");
+    wf_fx_out(fx, unit, "reentry/u.c");
+    wf_fx_out(fx, unit_o, "reentry/u.o");
+    wf_fx_out(fx, main_c, "reentry/main.c");
+    wf_fx_out(fx, exe, "reentry/run");
+    const bool ready = wf_mkdir_p(dir) &&
+                       wf_write_text(unit, "#define KEY 1\n#include \"h.h\"\nint selected;\n") &&
+                       wf_write_text(main_c, "extern int selected;\nint main(void) { return selected; }\n");
+    if (wf_fx_need(fx, ready ? 0 : 1, "writing reentry/"))
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(cases); c += 1u)
+        {
+            for (uint32_t padded = 0u; padded < 2u; padded += 1u)
+            {
+                char text[512];
+                snprintf(text, sizeof(text), "#ifndef G\n#define G\n#include \"h.h\"\n%s\nint selected = 42;%*s\n#endif\n",
+                         cases[c].alt, padded != 0u ? 96 : 0, "");
+                if (wf_fx_need(fx, wf_write_text(hdr, text) ? 0 : 1, cases[c].name))
+                {
+                    (void)unlink(unit_o);
+                    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=gnu17", "-c", unit, "-o", unit_o), "reentry compile") &&
+                        wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->clang, main_c, unit_o, "-o", exe), "reentry link"))
+                    {
+                        const int rc = BUSTER_WF_FX_RUN(dir, fx->log, exe);
+                        if (rc != 42)
+                        {
+                            wf_fx_fail(fx, "reentry %s padded=%u: expected selected==42, got %d", cases[c].name, padded, rc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void wf_fx_cond(WfFx* fx)
 {
     static const char* const units[4] = { "good_deep", "good_skip", "good_skip_crlf", "good_long" };
@@ -1388,6 +1440,7 @@ static void wf_fx_cond(WfFx* fx)
         wf_fx_cond_trailing(fx);
         wf_fx_cond_wrapper(fx);
         wf_fx_cond_whitespace(fx);
+        wf_fx_cond_guard_reentry(fx);
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];

@@ -10941,12 +10941,11 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     uint8_t c0 = src[q];
                                     if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
                                     {
-                                        if (c0 != ' ' && c0 != '\t')
+                                        if (c0 != ' ' && c0 != '\t' && c0 != '\v' && c0 != '\f')
                                         {
-                                            if (src[hpos] == '%')
+                                            if (src[hpos] == '%' || ((c0 == '/' || c0 == '\\') && wf_skip_hash_line_start(src, start, hpos, &skip_line)))
                                             {
-                                                // A '%:' directive (#5303): the header is read in full, not taken for a
-                                                // guarded one.
+                                                // A '%:' directive (#5303) or comment/splice after '#': read the header in full.
                                                 result = 0u;
                                                 done = true;
                                                 break;
@@ -10962,6 +10961,12 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             break;
                                         }
                                         c0 = src[q];
+                                        if ((c0 == '/' || c0 == '\\') && wf_skip_hash_line_start(src, start, hpos, &skip_line))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
+                                        }
                                         if (c0 != 'e' && c0 != 'i')
                                         {
                                             continue;
@@ -11055,6 +11060,12 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         while (q < end && (src[q] == ' ' || src[q] == '\t' || src[q] == '\v' || src[q] == '\f'))
                                         {
                                             q += 1u;
+                                        }
+                                        if (q < end && (src[q] == '/' || src[q] == '\\'))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
                                         }
                                         const uint32_t ds = q;
                                         while (q < end && wf_pp_is_ident_cont(src[q]))
