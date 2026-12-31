@@ -3419,6 +3419,7 @@ static int wfb_self_test_pair_env(void)
                     .sib_max = 100.0,
                 };
                 const int saved_stderr = wfb_silence_stderr();
+                fflush(stdout);
                 const int saved_stdout = dup(STDOUT_FILENO);
                 const int devnull = open("/dev/null", O_WRONLY);
                 if (saved_stdout >= 0 && devnull >= 0)

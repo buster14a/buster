@@ -2332,6 +2332,7 @@ static bool wfs_test_mixed_config(const char* work)
         WfbWords base_cmd = wfb_corpora_side_command(run.base, "", &common, "-");
         WfbWords head_cmd = wfb_corpora_side_command(run.head, "cc", &common, "-O0");
         const int saved = wfb_silence_stderr();
+        fflush(stdout);
         const int saved_out = dup(STDOUT_FILENO);
         const int null_fd = open("/dev/null", O_WRONLY);
         if (saved_out >= 0 && null_fd >= 0)
