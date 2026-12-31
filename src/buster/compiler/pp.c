@@ -3739,6 +3739,7 @@ static bool wf_pp_is_c23_sep_at_cold(const uint8_t* src, uint64_t floor, uint64_
 // valid `int` -> WF_TOK_SPELL (preserving exact spelling for `#` and `##`), valid wide/unsigned -> WF_TOK_INT64,
 // valid floating -> WF_TOK_FLOAT (stripping `'` before wf_parse_float_literal while keeping the original spelling in f64_src),
 // and imaginary or malformed -> WF_TOK_PP_NUMBER (or WF_TOK_SPELL when starting with `.` directly after an identifier).
+// The caller interns a remaining pp-number in its own input context. Parsing itself never forces a pending macro.
 BUSTER_WF_COLD
 static void wf_pp_parse_c23_num_cold(
     WfEngine* eng, const uint8_t* bytes, uint32_t len, uint32_t src_off, bool dot_touches_ident,
@@ -3759,7 +3760,6 @@ static void wf_pp_parse_c23_num_cold(
         else
         {
             kind = WF_TOK_PP_NUMBER;
-            data = wf_intern_one(eng, bytes, len, NULL);
         }
     }
     else if (info.floating)
@@ -3786,7 +3786,6 @@ static void wf_pp_parse_c23_num_cold(
         if (!fits)
         {
             kind = WF_TOK_PP_NUMBER;
-            data = wf_intern_one(eng, bytes, len, NULL);
         }
         else if (BUSTER_LIKELY(eng->f64_count < eng->f64_cap) || wf_grow_f64_pool_cold(eng, eng->f64_count + 1u))
         {
@@ -3902,6 +3901,10 @@ static WfPpTok wf_pp_parse_num_tok_cold(WfEngine* eng, const uint8_t* buf, uint3
     if (BUSTER_UNLIKELY(wf_pp_digit_seps_enabled(eng) && memchr(buf, '\'', nlen) != NULL))
     {
         wf_pp_parse_c23_num_cold(eng, buf, nlen, src_off, false, &t.kind, &t.len, &t.data);
+        if (t.kind == WF_TOK_PP_NUMBER)
+        {
+            t.data = wf_pp_intern_raw(eng, buf, nlen);
+        }
         result = t;
         done = true;
     }

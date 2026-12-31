@@ -7952,6 +7952,10 @@ static bool wf_lex_digit_sep_cold(WfEngine* eng, uint64_t pos, uint64_t* out_nex
                 uint32_t td = 0u;
                 wf_pp_parse_c23_num_cold(eng, src + num_start, (uint32_t)(num_end - num_start), (uint32_t)num_start,
                                          dot_touches, &tk, &tl, &td);
+                if (tk == WF_TOK_PP_NUMBER)
+                {
+                    td = wf_intern_one(eng, src + num_start, (uint32_t)(num_end - num_start), NULL);
+                }
                 tile->kind[start_tok] = tk;
                 tile->tok_len[start_tok] = tl;
                 tile->data[start_tok] = td;
