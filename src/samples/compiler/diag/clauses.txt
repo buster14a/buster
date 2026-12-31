@@ -69,7 +69,7 @@
 6.5.2.2p1|call_of_addr_int|called object is not a function or function pointer|int f(void){int x=0; return (&x)();}|int f(void){int x=0; return *(&x);}
 6.5.2.2p1|call_of_nested_member|called object is not a function or function pointer|struct T{int a;}; struct S{struct T t;}; int f(void){struct S s={{1}}; return s.t();}|struct T{int a;}; struct S{struct T t;}; int f(void){struct S s={{1}}; return s.t.a;}
 6.5.2.2p2|call_too_many|too many arguments to function call|int g(int); int f(void) { return g(1, 2); }|int g(int, ...); int f(void) { return g(1, 2); }
-6.5.2.2p2|call_int_for_struct|an argument's type is incompatible with its structure, union or vector parameter|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
+6.5.2.2p2|call_int_for_struct|a struct or union takes only a value of its own type|struct s { int a; }; int g(struct s); int f(int v) { return g(v); }|struct s { int a; }; int g(struct s); int f(int v) { return g((struct s){ v }); }
 6.5.2.2p2|call_count_paren_few|too few arguments to function call|int g(int a){return a;} int f(void){return (g)();}|int g(int a){return a;} int f(void){return (g)(1);}
 6.5.2.2p2|call_count_paren_many|too many arguments to function call|int g(int a){return a;} int f(void){return (g)(1,2);}|int g(int a){return a;} int f(void){return (g)(1);}
 6.5.2.2p2|call_count_deref_fp_few|too few arguments to function call|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)();}|int g(int a){return a;} int f(void){int (*fp)(int)=g; return (*fp)(1);}
@@ -97,6 +97,11 @@
 6.5.2.2p2|call_count_sizeof_few|too few arguments to function call|int g(int a){return a;} int f(void){return (int)sizeof(g());}|int g(int a){return a;} int f(void){return (int)sizeof(g(1));}
 6.5.2.2p2|call_count_sizeof_many|too many arguments to function call|int g(void){return 0;} int f(void){return (int)sizeof(g(1));}|int g(void){return 0;} int f(void){return (int)sizeof(g());}
 6.5.2.2p2|convert_void_arg|a void expression cannot be used as a value|void g(void){} void h(int x){} void f(void){h(g());}|int g(void){return 0;} void h(int x){} void f(void){h(g());}
+6.5.2.2p2|convert_struct_arg|a structure, a union or a vector as the argument for a parameter that is none|struct S{int a;}; void h(int x){} void f(void){struct S s={1}; h(s);}|struct S{int a;}; void h(int x){} void f(void){struct S s={1}; h(s.a);}
+6.5.2.2p2|convert_other_struct_arg|a struct or union takes only a value of its own type|struct A{int a;}; struct B{int a;}; void h(struct A x){} void f(void){struct B b={0}; h(b);}|struct A{int a;}; struct B{int a;}; void h(struct A x){} void f(void){struct B b={0}; h((struct A){b.a});}
+6.5.2.2p2|convert_double_to_ptr_arg|a floating value and a pointer cannot be converted to each other|void h(double *p){} int f(void){double d=1.0; h(d); return 0;}|void h(double *p){} int f(void){double d=1.0; h(&d); return 0;}
+6.5.2.2p2|convert_ptr_to_int_arg|a pointer converts to a number only with a cast|void h(int y){} int f(void){int x=1; int *p=&x; h(p); return 0;}|void h(int y){} int f(void){int x=1; int *p=&x; h(*p); return 0;}
+6.5.2.2p2|convert_int_to_ptr_arg|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast|void h(int *p){} int f(void){int x=1; h(x); return 0;}|void h(int *p){} int f(void){int x=1; h(&x); return 0;}
 6.5.2.3p1|member_unknown|no member named 'c'|struct s { int b; }; int f(struct s a) { return a.c; }|struct s { int b, c; }; int f(struct s a) { return a.c; }
 6.5.2.3p1|member_pointer|a member of what is no struct or union|struct s { int n; }; int f(struct s *v) { return v.n; }|struct s { int n; }; int f(struct s *v) { return (*v).n; }
 6.5.2.3p1|member_int|a member of what is no struct or union|int f(int v) { return v.n; }|struct s { int n; }; int f(struct s v) { return v.n; }
@@ -104,12 +109,21 @@
 6.5.2.3p2|arrow_incomplete|a member of an incomplete struct or union|struct s; int f(struct s *a) { return a->b; }|struct s; struct s { int b; }; int f(struct s *a) { return a->b; }
 6.5.2.3p2|arrow_struct|'->' of what is no pointer to a struct or union|struct s { int n; }; int f(struct s v) { return v->n; }|struct s { int n; }; int f(struct s v) { return (&v)->n; }
 6.5.2.3p2|arrow_two_levels|'->' of what is no pointer to a struct or union|struct s { int n; }; int f(struct s **v) { return v->n; }|struct s { int n; }; int f(struct s **v) { return (*v)->n; }
+6.5.2.4p1|post_step_value|the operand of '++' or '--' is not an lvalue|void f(int x) { (x + 1)++; }|void f(int x) { (x)++; }
+6.5.2.4p1|post_step_const|a const object cannot be changed|void f(const int* p) { (*p)++; }|void f(const int* p) { (*p++); }
+6.5.2.4p1|post_step_array|an array cannot be assigned to|void f(void) { int a[2]; a++; }|void f(int a[2]) { a++; }
 6.5.2.5p1|literal_incomplete|an object of incomplete type|struct s; void *f(void) { return &(struct s){ 0 }; }|struct s { int a; }; void *f(void) { return &(struct s){ 0 }; }
 6.5.2.5p1|literal_vla|a compound literal of variable length|int f(int n) { return ((int[n]){ 0 })[0]; }|int f(int n) { return ((int[]){ n })[0]; }
 6.5.3p1|sizeof_nothing|unexpected ';' after 'sizeof'|int f(void) { return sizeof; }|int f(void) { return sizeof 1; }
 6.5.3p1|sizeof_type_bare|unexpected 'int' after 'sizeof'|int f(void) { return sizeof int; }|int f(void) { return sizeof(int); }
 6.5.3p1|not_nothing|unexpected ';' after '!'|int f(void) { return !; }|int f(void) { return !1; }
+6.5.3.1p1|step_value|the operand of '++' or '--' is not an lvalue|void f(int x) { ++x++; }|void f(int* x) { ++*x++; }
+6.5.3.1p1|step_const_member|a const object cannot be changed|struct S { const int c; int x; }; void f(struct S* s) { --s->c; }|struct S { const int c; int x; }; void f(struct S* s) { --s->x; }
 6.5.3.2p1|address_bitfield|the address of a bit-field cannot be taken|struct s { int a : 3; }; void *f(struct s *p) { return &p->a; }|struct s { int a; }; void *f(struct s *p) { return &p->a; }
+6.5.3.2p1|address_of_value|the operand of '&' is no lvalue and no function|int f(int x) { return &(x + 1) != 0; }|int f(int x) { return &(x) != 0; }
+6.5.3.2p1|address_of_result|the operand of '&' is no lvalue and no function|struct S { int x; }; struct S g(void); int f(void) { return &g().x != 0; }|struct S { int x; }; struct S* g(void); int f(void) { return &g()->x != 0; }
+6.5.3.2p1|address_of_register|the address of a 'register' variable cannot be taken|int f(register int x) { return *&x; }|int f(register int* x) { return *&*x; }
+6.5.3.2p1|address_of_register_member|the address of a 'register' variable cannot be taken|struct S { int x; }; int f(void) { register struct S s = { 1 }; return *&s.x; }|struct S { int x; }; int f(register struct S* s) { return *&s->x; }
 6.5.3.2p2|deref_int|indirection requires a pointer operand|int f(int a) { return *a; }|int f(int *a) { return *a; }
 6.5.3.2p2|deref_double|indirection requires a pointer operand|int f(double a) { return *a; }|int f(double *a) { return *a; }
 6.5.3.2p2|deref_struct|indirection requires a pointer operand|struct s { int a; }; int f(struct s v) { return *v; }|struct s { int *a; }; int f(struct s v) { return *v.a; }
@@ -126,6 +140,7 @@
 6.5.3.4p1|sizeof_expression|sizeof or _Alignof of an incomplete struct or union type|struct s; int f(struct s *p) { return sizeof *p; }|struct s; int f(struct s *p) { return sizeof p; }
 6.5.3.4p1|sizeof_array_unknown|sizeof or _Alignof of an array whose size is not known|extern int a[]; int f(void) { return sizeof a; }|extern int a[]; int f(void) { return sizeof a[0]; }
 6.5.3.4p1|alignof_incomplete|sizeof or _Alignof of an incomplete struct or union type|struct s; int a = _Alignof(struct s);|struct s; int a = _Alignof(struct s *);
+6.5.3.4p1|size_of_bit_field|sizeof of a bit-field|struct S { int b : 3; }; int f(struct S s) { return sizeof s.b; }|struct S { int b : 3; }; int f(struct S s) { return sizeof +s.b; }
 6.5.4p1|cast_nothing|expected an expression after ')'|int f(void) { return (int); }|int f(void) { return (int)1; }
 6.5.4p2|cast_from_struct|a struct or union value cannot be converted to a scalar type|struct s { int a; }; int f(struct s v) { return (int)v; }|struct s { int a; }; int f(struct s v) { return (int)v.a; }
 6.5.4p2|cast_to_struct|a cast to a struct type|struct s { int n; }; int f(int v) { return ((struct s)v).n; }|struct s { int n; }; int f(int v) { return ((struct s){ v }).n; }
@@ -184,6 +199,15 @@
 6.5.16.1p1|convert_other_struct_assign|a struct or union takes only a value of its own type|struct A{int a;}; struct B{int a;}; int f(void){struct A a={0}; struct B b={0}; a=b; return a.a;}|struct A{int a;}; struct B{int a;}; int f(void){struct A a={0}; struct B b={0}; a.a=b.a; return a.a;}
 6.5.16.1p1|convert_ptr_to_int_assign|a pointer converts to a number only with a cast|int f(void){int x=1; int *p=&x; int y=0; y=p; return y;}|int f(void){int x=1; int *p=&x; int y=0; y=*p; return y;}
 6.5.16.1p1|convert_int_to_ptr_assign|a value that is neither a pointer nor the constant 0 converts to a pointer only with a cast|int f(void){int x=1; int *p=0; p=x; return *p;}|int f(void){int x=1; int *p=0; p=&x; return *p;}
+6.5.16p2|assign_value|the left side of an assignment is not an lvalue|void f(int x) { (x + 1) = 2; }|void f(int* x) { *(x + 1) = 2; }
+6.5.16p2|assign_comma|the left side of an assignment is not an lvalue|void f(int x, int y) { (x, y) = 2; }|void f(int x, int* y) { *(x, y) = 2; }
+6.5.16p2|assign_conditional|the left side of an assignment is not an lvalue|void f(int c, int x, int y) { (c ? x : y) = 2; }|void f(int c, int x, int y) { *(c ? &x : &y) = 2; }
+6.5.16p2|assign_result_member|the left side of an assignment is not an lvalue|struct S { int x; }; struct S g(void); void f(void) { g().x = 2; }|struct S { int* x; }; struct S g(void); void f(void) { *g().x = 2; }
+6.5.16p2|assign_const|a const object cannot be changed|void f(const int x) { x = 2; }|void f(const int* x) { x = 0; }
+6.5.16p2|assign_const_pointee|a const object cannot be changed|void f(const int* x) { *x = 2; }|void f(int* const x) { *x = 2; }
+6.5.16p2|assign_const_element|a const object cannot be changed|struct S { int a[2]; }; void f(const struct S* s) { s->a[1] = 2; }|struct S { int* a; }; void f(const struct S* s) { s->a[1] = 2; }
+6.5.16p2|assign_array|an array cannot be assigned to|void f(void) { int a[2], b[2] = { 1 }; a = b; }|void f(int a[2]) { int b[2] = { 1 }; a = b; }
+6.5.16p2|assign_const_record|a struct or union with a const member cannot be assigned to|struct S { const int x; }; void f(struct S* a, struct S b) { *a = b; }|struct S { const int* x; }; void f(struct S* a, struct S b) { *a = b; }
 6.5.16.2p1|plus_assign_pointer|invalid operands to a binary operator: a pointer|void f(int *a, int *b) { a += b; }|void f(int *a, int b) { a += b; }
 6.5.16.2p1|plus_assign_pointer_double|a floating value and a pointer cannot be converted to each other|void f(int *a) { a += 1.0; }|void f(int *a) { a += 1; }
 6.5.16.2p1|minus_assign_int_pointer|invalid operands to a binary operator: a pointer|void f(int *a, int b) { b -= a; }|void f(int *a, int b) { b -= *a; }
@@ -530,7 +554,6 @@
 6.7.6.2p1|const_pointee|malformed parameter declaration in a function's parameter list|int g(int (*a)[const 3]);|int g(int a[const 3]);
 6.7.6.2p1|elements_open|an array of arrays of unknown size|int a[3][];|int a[][3] = { { 1 } };
 6.7.6.2p1|elements_void_prototype|an array of elements of incomplete type|int f(void a[3]);|int f(void* a[3]);
-6.5.3.4p1|size_of_bit_field|sizeof of a bit-field|struct S { int b : 3; }; int f(struct S s) { return sizeof s.b; }|struct S { int b : 3; }; int f(struct S s) { return sizeof +s.b; }
 6.7.9p2|designator_outside|an array designator behind the array's end, or an empty range of them|int a[2] = { [2] = 3 };|int a[2] = { [1] = 3 };
 6.7.9p2|designator_outside_inner|an array designator behind the array's end, or an empty range of them|int f(void) { int a[2][2] = { [0][2] = 3 }; return a[0][0]; }|int f(void) { int a[2][2] = { [0][1] = 3 }; return a[0][0]; }
 6.7.9p6|designator_negative|an array designator is negative|int a[2] = { [-1] = 1 };|int a[2] = { [0] = 1 };
@@ -566,3 +589,24 @@
 6.7.5p3|alignas_incomplete_type|_Alignas of an incomplete or function type|_Alignas(void) int x;|_Alignas(int) int x;
 6.7.5p4|alignas_less_strict|requested alignment is less than minimum alignment of the type|_Alignas(1) int x;|_Alignas(4) int x;
 6.8.5p3|for_static|a declaration in a for statement that declares no automatic object|int f(void) { for (static int i = 0; i < 1; i++) { } return 0; }|int f(void) { for (int i = 0; i < 1; i++) { } return 0; }
+# 6.5, 6.7 What stands in an operand that is not evaluated and has no say in its type, and in a prototype that nothing uses (#6202, T4)
+6.5.1p2|undeclared_in_unread_list|use of undeclared identifier 'nope'|int f(void) { return sizeof((int[]){ 1, nope }); }|int f(void) { int nope = 2; return sizeof((int[]){ 1, nope }); }
+6.5.1p2|undeclared_in_unread_list_of_file|use of undeclared identifier 'nope'|int a[sizeof((int[]){ 1, nope })];|enum { nope = 2 }; int a[sizeof((int[]){ 1, nope })];
+6.5.1p2|undeclared_in_unread_list_of_member|use of undeclared identifier 'nope'|struct S { char c[sizeof((int[]){ nope })]; };|enum { nope }; struct S { char c[sizeof((int[]){ nope })]; };
+6.5.1p2|undeclared_in_unread_designator|use of undeclared identifier 'nope'|int f(void) { return sizeof((int[4]){ [nope] = 1 }); }|int f(void) { enum { nope }; return sizeof((int[4]){ [nope] = 1 }); }
+6.5.3.2p2|unread_list_star|indirection requires a pointer operand|int f(int v) { return sizeof((int[]){ *v }); }|int f(int *v) { return sizeof((int[]){ *v }); }
+6.5.2.2p2|unread_list_arguments|too many arguments to function call|int g(int); int f(void) { return sizeof((int[]){ g(1, 2) }); }|int g(int); int f(void) { return sizeof((int[]){ g(1) }); }
+6.5.2.3p1|unread_list_member|no member named 'z'|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s.z }); }|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s.x }); }
+6.5.6p2|unread_list_sum|invalid operands to a binary operator: a struct or union value|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s + 1 }); }|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s.x + 1 }); }
+6.7.9p11|unread_list_record_for_scalar|a struct or union value cannot be converted to a scalar type|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s }); }|struct P { int x; }; int f(struct P s) { return sizeof((struct P[]){ s }); }
+6.7.9p11|unread_list_double_for_pointer|a floating value and a pointer cannot be converted to each other|struct P { int *x; }; int f(void) { return sizeof((struct P){ 1.5 }); }|struct P { double x; }; int f(void) { return sizeof((struct P){ 1.5 }); }
+6.7.9p7|unread_list_unknown_member|no member named 'z'|struct P { int x; }; int f(void) { return sizeof((struct P){ .z = 1 }); }|struct P { int x; }; int f(void) { return sizeof((struct P){ .x = 1 }); }
+6.5.2.5p3|unread_list_of_file_reads_object|initializer element is not a compile-time constant: it reads an object 'v'|extern int v; int a[sizeof((int[]){ v })];|extern int v; int *a[sizeof((int *[]){ &v })];
+6.5.2.2p4|unread_call_incomplete_parameter|a function takes or returns an incomplete type|struct S; int d(struct S); int f(void) { return sizeof(d(0)); }|struct S { int a; }; int d(struct S); int f(struct S s) { return sizeof(d(s)); }
+6.7.2.3p3|unused_prototype_other_kind|'S' is the tag of another kind of type|struct S { int a; }; int d(union S *p);|struct S { int a; }; int d(struct S *p);
+6.7.2.3p3|unused_prototype_enum_for_struct|'S' is the tag of another kind of type|struct S { int a; }; int d(int a, enum S *p);|enum S { A }; int d(int a, enum S *p);
+6.7.2.3p3|unused_prototype_struct_for_enum|'S' is the tag of another kind of type|enum S { A }; int d(struct S *p);|enum T { A }; struct S { int a; }; int d(struct S *p);
+6.7.2.3p3|unused_prototype_two_kinds|'S' is the tag of another kind of type|int d(struct S { int a; } *p, union S *q);|int d(struct S { int a; } *p, struct S *q);
+6.7.2.3p3|unused_static_prototype_other_kind|'S' is the tag of another kind of type|union S { int a; }; static int d(const struct S *p); int f(void) { return 1; }|struct S { int a; }; static int d(const struct S *p); int f(void) { return 1; }
+6.7.2.3p3|unused_prototype_of_inner_list|'S' is the tag of another kind of type|struct S { int a; }; int d(int (*g)(union S *));|struct S { int a; }; int d(int (*g)(struct S *));
+6.7.2.3p3|unused_prototype_beside_own_tag|'S' is the tag of another kind of type|struct S { int a; }; int d(struct S { int b; } *p, union S *q);|struct S { int a; }; int d(union S { int b; } *p, union S *q);

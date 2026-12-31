@@ -10,8 +10,8 @@
 // reader it would have been, and the body of a function that is never emitted is held to the same rule.
 //
 // The rule is one of necessity only. It must accept every valid program, GNU extensions included, so a pair that is
-// valid anywhere is not in it. The exception is an attribute's list, which may have empty items: `, )`, `, ,` and `( ,`
-// are in the rules, and wf_pair_loose_cold lets them pass in an attribute. What the rules let through, such as the
+// valid only in a particular context is checked there by wf_pair_loose_cold. It allows empty items in attributes
+// and parameter declarations after a pointer-to-array result. What the rules let through, such as the
 // `a a` of `f(a a)`, whose first name may be a type, the readers must refuse.
 
 // What a token is to the one before it. The kinds from 128 on (some builtins, the pragmas) are FREE: they may stand
@@ -543,8 +543,7 @@ static void wf_fail_unexpected_cold(WfEngine* eng, uint32_t p)
     wf_fail_after_cold(eng, p, what);
 }
 
-// Whether the pair at p and p + 1 is one of the valid ones that the scan reports: an empty item of an attribute's list,
-// `__attribute__((a,))` or `((__extension__))`, or one of the others after `__extension__` (#6422).
+// Allow pairs inside attributes, after __extension__ (#6422) or in old-style definitions (#6486).
 BUSTER_WF_COLD
 static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
 {
@@ -553,7 +552,21 @@ static bool wf_pair_loose_cold(const WfTile* tile, uint32_t p)
     const uint8_t b = kinds[p + 1u];
     bool result = a == WF_TOK_KW_EXTENSION && (b == WF_TOK_KW_STATIC_ASSERT || b == WF_TOK_STAR ||
                                                (b == WF_TOK_SEMI && tile->brace_depth[p] == 0u && tile->paren_depth[p] == 0u));
-    if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
+    if (a == WF_TOK_RBRACKET && (wf_role_lut[b] & BUSTER_WF_ROLE_TYPE_START) != 0u)
+    {
+        // In `int (*f(i))[3] int i;`, the declaration after ']' belongs to f's identifier list.
+        uint32_t first = wf_group_start(kinds, p);
+        while (first > 0u && kinds[first - 1u] == WF_TOK_RBRACKET)
+        {
+            first = wf_group_start(kinds, first - 1u);
+        }
+        if (first > 1u && kinds[first - 1u] == WF_TOK_RPAREN &&
+            (kinds[first - 2u] == WF_TOK_RPAREN || kinds[first - 2u] == WF_TOK_RBRACKET))
+        {
+            result = wf_kr_declarator_cold(kinds, first - 1u);
+        }
+    }
+    else if ((a == WF_TOK_LPAREN || a == WF_TOK_COMMA || a == WF_TOK_KW_EXTENSION) && (b == WF_TOK_COMMA || b == WF_TOK_RPAREN))
     {
         // Out through the parentheses around p, to one that `__attribute__` opens.
         uint32_t closed = 0u;

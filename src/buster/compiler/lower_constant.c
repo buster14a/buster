@@ -2734,7 +2734,7 @@ static void wf_ce_leave_cold(WfEngine* eng, WfCe* c, WfCeStacks* s, bool* expect
     const uint32_t start = c->operand;
     if (frame.kind == WF_CE_FRAME_ARM)
     {
-        wf_declare_operand(eng, c->limit, frame.next - 1u); // what stands behind the one that counts
+        wf_generic_check_cold(eng, c->limit, frame.next - 1u);
     }
     c->limit = frame.limit;
     c->p = frame.next;
@@ -3681,6 +3681,20 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
     return taken;
 }
 
+// Fails the unit for an element of a static initializer that isn't constant for the reason WHY: NAME's object is read, unless that is 0.
+BUSTER_WF_COLD
+static void wf_ce_refuse_cold(WfEngine* eng, uint32_t name, uint32_t why)
+{
+    if (name != 0u && eng->binds[name] != 0u)
+    {
+        wf_fail_undeclared_cold(eng, name, wf_const_reason_text(why));
+    }
+    else
+    {
+        wf_fail_cold(eng, wf_const_reason_text(why));
+    }
+}
+
 // Evaluates the scalar of a static initializer at *pos_io, of the type target_ty at data_off: one constant expression, whose value is
 // stored, or a relocation. A compound literal in it has to be initialized first: then this reserves its .data, fills `lit_out`, leaves
 // `*pos_io` at its `{` and returns true, and is called again when that has been done (wf_init_global_run_cold). LITS is where those of
@@ -3770,14 +3784,9 @@ static bool wf_eval_global_scalar_cold(
     }
     else
     {
-        const uint32_t name = !wf_const_known(&r.c) ? r.c.name : 0u;
-        if (c.bad && name != 0u && eng->binds[name] != 0u)
+        if (c.bad)
         {
-            wf_fail_undeclared_cold(eng, name, wf_const_reason_text(c.why));
-        }
-        else if (c.bad)
-        {
-            wf_fail_cold(eng, wf_const_reason_text(c.why));
+            wf_ce_refuse_cold(eng, !wf_const_known(&r.c) ? r.c.name : 0u, c.why);
         }
         else
         {
@@ -3793,7 +3802,7 @@ static bool wf_eval_global_scalar_cold(
             const uint32_t stored = eng->data_reloc_count;
             if (asks && wf_convert_may_fail(target_ty, r.c.type.word))
             {
-                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0);
+                (void)wf_convert_invalid_cold(eng, target_ty, r.c.type.word, wf_const_is_integer(&r.c) && r.c.integer == 0 && wf_facts_accepted(r.c.facts) == WF_ANSWER_YES);
             }
             const uint32_t notes_stored = eng->init_note_count;
             wf_ce_store_cold(eng, data_off, target_ty, &r.c);
@@ -4036,6 +4045,13 @@ static bool wf_const_is_null_cold(WfEngine* eng, uint32_t s, uint32_t e)
 {
     const WfConst c = wf_const_expr_cold(eng, s, e);
     return wf_const_is_integer(&c) && c.integer == 0 && wf_facts_accepted(c.facts) == WF_ANSWER_YES;
+}
+
+// Whether the evaluator folds the call of a builtin whose name is at P.
+BUSTER_WF_COLD
+static bool wf_ce_folds_call_cold(const WfEngine* eng, uint32_t p)
+{
+    return wf_ce_builtin_at_cold(eng, p) != NULL;
 }
 
 // Whether the token at P is the name of a builtin that only the reader of constants knows, and its type.

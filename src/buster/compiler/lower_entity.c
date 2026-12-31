@@ -162,14 +162,12 @@ static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p)
     }
 }
 
-// The number of the record or enum that the function has got from token P before, a body's `{` or the first tag that names it, or 0. An expression's
-// text is read for its type and then for its code, for example, and its types are the same both times: `__auto_type s = (struct { int a; }){ 1 };`.
+// The number of the record or enum among the first COUNT that have been noted that token P began, or 0.
 BUSTER_WF_PRESERVE_COLD
-static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
+static uint32_t wf_type_noted_cold(WfEngine* eng, uint32_t p, uint32_t count)
 {
     const WfTextTypes* const types = &eng->constants->text_types;
     const __m512i key = _mm512_set1_epi64((int64_t)((uint64_t)wf_type_slice(eng) << 32 | p));
-    const uint32_t count = eng->cur_fn_name_id != 0u ? types->count : 0u;
     uint32_t known = 0u;
     for (uint32_t i = 0u; i < count && known == 0u; i += 8u)
     {
@@ -179,7 +177,20 @@ static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
     return known;
 }
 
-// Notes that the function has got the record or enum NUMBER from token P. Without room the unit fails: another reading would make another type.
+// The number of the record or enum that the function has got from token P before, a body's `{` or the first tag that names it, or 0. An expression's
+// text is read for its type and then for its code, for example, and its types are the same both times: `__auto_type s = (struct { int a; }){ 1 };`.
+static inline uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p)
+{
+    return wf_type_noted_cold(eng, p, eng->cur_fn_name_id != 0u ? eng->constants->text_types.count : 0u);
+}
+
+// The same for the parameter list that has just been read.
+static inline uint32_t wf_type_of_list_cold(WfEngine* eng, uint32_t p)
+{
+    return wf_type_noted_cold(eng, p, eng->constants->text_types.count);
+}
+
+// Notes that the function, or a list outside of every function (wf_vm_keep_cold), has got the record or enum NUMBER from token P. Without room the unit fails: another reading would make another type.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t number)
 {
@@ -188,7 +199,7 @@ static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t number)
     {
         types->keys[types->count] = (uint64_t)wf_type_slice(eng) << 32 | p;
         types->numbers[types->count] = number;
-        types->count += eng->cur_fn_name_id != 0u ? 1u : 0u;
+        types->count += 1u;
     }
     else
     {
@@ -653,6 +664,7 @@ static const uint8_t wf_param_words_of_kind[128] __attribute__((aligned(64))) = 
 // Or, if PROTO isn't 0, one that was declared behind the stored prototype with that number, which has the same words: there it was the list's.
 static bool wf_params_declare_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t proto)
 {
+    _Static_assert(BUSTER_WF_TAG_UNION_BIT == 1u << 30 && BUSTER_WF_TAG_ENUM_BIT == 2u << 30, "a tag's kind is its keyword's place");
     _Static_assert(WF_TOK_KW_UNION == WF_TOK_KW_STRUCT + 1 && WF_TOK_KW_ENUM == WF_TOK_KW_STRUCT + 2, "three kinds in a row");
     bool found = false;
     for (uint32_t i = 0u; !found && i < count; i += 64u)
@@ -760,6 +772,7 @@ static void wf_read_kept_list_cold(WfEngine* eng, uint32_t fn, uint32_t p, uint3
     out->has_palign = false;
     eng->list_declares = false;
     (void)wf_parse_fn_params_cold(eng, p, limit, result, out);
+    wf_place_note_registers_cold(eng, fn, out->dst_pids, &out->registers);
     if (BUSTER_UNLIKELY(out->has_palign))
     {
         wf_record_param_aligns_cold(eng, fn, palign, out->nparams);
@@ -790,33 +803,6 @@ static void wf_bind_fn_params_cold(WfEngine* eng, uint32_t id, WfType result, co
     wf_set_bind(eng, id, 0u);
     wf_bind_func_sig_cold(eng, id, result.word, types, idents, p->count, p->variadic || p->open, linkage);
     wf_set_ty_extra(eng, id, result.code);
-}
-
-// The list of the function ID, which declares a tag, was read again for its body, with TYPES for its COUNT parameters. The record is another one by its number, so
-// the parameters that have it get it: the body can call its own function, `int f(struct S { int n; } *p, char (*q)[g()]) { return f(p, q); }`.
-BUSTER_WF_PRESERVE_COLD_OZ
-static void wf_renew_fn_params_cold(WfEngine* eng, uint32_t id, const uint32_t* types, uint32_t count)
-{
-    const WfBind b = eng->binds[id];
-    if (wf_bind_sym_kind(b) == WF_SYM_FUNC && eng->fn_proto_idx[id] == 0u && !wf_bind_fn_is_open(eng, b))
-    {
-        WfFnParams p;
-        bool other = false;
-        wf_fn_params_of_bind_cold(eng, b, &p);
-        for (uint32_t i = 0u; i < count && i < p.count; i += 1u)
-        {
-            const WfType t = wf_param_word_full(eng, p.words[i]);
-            if ((types[i] & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == BUSTER_WF_TY_STRUCT && types[i] != t.word)
-            {
-                wf_param_words(eng, &p.words[i], &types[i], &(uint32_t){ wf_param_pack(0u, t.code) }, 1u);
-                other = true;
-            }
-        }
-        if (other)
-        {
-            wf_bind_fn_params_cold(eng, id, wf_type_make(wf_val_type(b), wf_ident_code(eng, id)), &p);
-        }
-    }
 }
 
 // Compares the types where the parameters' tokens don't show that they are the same.
@@ -1793,8 +1779,45 @@ static bool wf_proto_has_bad_spec_cold(const WfEngine* eng, const uint8_t* kinds
     return bad;
 }
 
+// Whether one name follows two of the TAGS in a list of parameters with `struct`, `union` or `enum` in front that aren't the same.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_proto_mixes_tags_cold(const uint8_t* kinds, const uint32_t* datas, uint32_t tags)
+{
+    bool mixes = false;
+    for (; tags != 0u; tags &= tags - 1u)
+    {
+        const uint32_t at = (uint32_t)__builtin_ctz(tags);
+        for (uint32_t rest = tags & (tags - 1u); rest != 0u; rest &= rest - 1u)
+        {
+            const uint32_t other = (uint32_t)__builtin_ctz(rest);
+            mixes |= kinds[at] != kinds[other] && kinds[at + 1u] == WF_TOK_IDENT && kinds[other + 1u] == WF_TOK_IDENT && datas[at + 1u] == datas[other + 1u];
+        }
+    }
+    return mixes;
+}
+
+// Whether the list of COUNT tokens, 32 at most, of prototype I names a tag as another kind of type than it is (C17 6.7.2.3p3): one that the file declares
+// in front of it, or one of its own.
+static inline __attribute__((always_inline)) bool wf_proto_has_other_tag(const WfEngine* eng, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t i)
+{
+    _Static_assert(WF_TOK_KW_UNION == WF_TOK_KW_STRUCT + 1u && WF_TOK_KW_ENUM == WF_TOK_KW_STRUCT + 2u, "one comparison finds all three");
+    const __m256i k = _mm256_sub_epi8(_mm256_loadu_si256((const __m256i*)(const void*)kinds), _mm256_set1_epi8((char)WF_TOK_KW_STRUCT));
+    const uint32_t tags = _bzhi_u32(_mm256_cmplt_epu8_mask(k, _mm256_set1_epi8(3)), count);
+    bool other = false;
+    uint32_t seen = 0u;
+    for (uint32_t rest = tags; rest != 0u; rest &= rest - 1u)
+    {
+        const uint32_t at = (uint32_t)__builtin_ctz(rest);
+        const uint32_t which = kinds[at] - (uint32_t)WF_TOK_KW_STRUCT;
+        const uint32_t val = kinds[at + 1u] == WF_TOK_IDENT ? eng->tag_struct_id[datas[at + 1u]] : 0u;
+        other |= val != 0u && (val & BUSTER_WF_TAG_KIND_MASK) != which << 30 && (val & BUSTER_WF_TAG_PROTOS_MASK) >> BUSTER_WF_TAG_PROTOS_SHIFT < i;
+        seen |= 1u << which;
+    }
+    return other || (BUSTER_UNLIKELY((seen & (seen - 1u)) != 0u) && wf_proto_mixes_tags_cold(kinds, datas, tags));
+}
+
 // Reads those of the prototypes stored since the last call whose lists may have one name twice, which refuses them (C17 6.7p3),
-// a forbidden parameter specifier (#6619), or a parameter without a type. Once a tile, and before the file declares a type's name,
+// a forbidden parameter specifier (#6619), a tag of another kind, or a parameter without a type. Once a tile, and before the file declares a type's name,
 // which none of them sees (wf_check_waiting_protos):
 // the readers that store them are the hottest that a file's declarations have.
 BUSTER_WF_WARM_FE
@@ -1809,7 +1832,8 @@ static void wf_check_stored_protos(WfEngine* eng)
         const uint8_t* const kinds = in_tile ? eng->main_tile->kind_buf0 + off : eng->lazy_tok_k + off;
         const uint32_t* const datas = in_tile ? eng->main_tile->base_data + off : eng->lazy_tok_d + off;
         if (BUSTER_UNLIKELY(wf_proto_names_repeat(kinds, datas, proto.tok_len) ||
-                            wf_proto_has_bad_spec(eng, kinds, datas, proto.tok_len)))
+                            wf_proto_has_bad_spec(eng, kinds, datas, proto.tok_len) ||
+                            wf_proto_has_other_tag(eng, kinds, datas, proto.tok_len, i)))
         {
             wf_read_stored_proto_cold(eng, i);
         }
