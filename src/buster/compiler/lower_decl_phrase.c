@@ -734,6 +734,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
+            .protos_known = wf_protos_known(eng),
         };
         eng->inl_def_count += 1u;
         if (kept1 != 0u || hf_ret)
@@ -777,6 +778,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .fenv_access = eng->pragma_fenv_access,
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
+            .protos_known = wf_protos_known(eng),
         };
         eng->inl_def_count += 1u;
         eng->lazy_protos[pidx] = (WfLazyProto){
@@ -1590,6 +1592,7 @@ static uint32_t wf_fs_queue_run(WfEngine* eng, uint32_t p, uint32_t limit, uint3
             .p_off = at,
             .nparams = (uint8_t)np,
             .tags_known = wf_tags_known(eng),
+            .protos_known = wf_protos_known(eng),
         };
         p = end < count ? end + 1u : count;
     }

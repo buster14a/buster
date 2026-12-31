@@ -404,6 +404,7 @@ struct EqWide
     uint8_t place_bytes; // how long it is, or 0
     uint8_t place_scale;
     bool zeroes;      // the lanes that aren't written
+    bool sse;         // 128-bit legacy SSE form: keeps bits 128..511
 };
 
 // Finds what the instruction NAME does. Returns whether it is known.
@@ -416,6 +417,19 @@ static bool eq_find_wide(const char* name, EqWideName* out, uint8_t* test)
     {
         found = strcmp(eq_wide_names[i].text, name) == 0;
         *out = found ? eq_wide_names[i] : *out;
+    }
+    if (!found && name[0] != 'v' && name[0] != 'k' && length < 16u)
+    {
+        char prefixed[18];
+        prefixed[0] = 'v';
+        memcpy(prefixed + 1, name, length + 1u);
+        for (uint32_t i = 0u; i < sizeof(eq_wide_names) / sizeof(eq_wide_names[0]) && !found; i += 1u)
+        {
+            const uint8_t kind = eq_wide_names[i].kind;
+            const bool sse_ok = kind == EQ_V_PACK || kind == EQ_V_SHUFFLE || kind == EQ_V_ZIP;
+            found = sse_ok && strcmp(eq_wide_names[i].text, prefixed) == 0;
+            *out = found ? eq_wide_names[i] : *out;
+        }
     }
     for (uint8_t i = 0u; i < 8u && !found && length > 7u && strncmp(name, "vpcmp", 5u) == 0; i += 1u)
     {
@@ -534,6 +548,12 @@ static bool eq_read_wide(EqWide* w, const EqInsn* in)
             ok = eq_read_wide_operand(w, start, length);
             start = last ? at : at + 1 + strspn(at + 1, " ");
         }
+    }
+    w->sse = in->name[0] != 'v' && in->name[0] != 'k';
+    if (w->sse && w->count == 2u)
+    {
+        w->v[2] = w->v[1];
+        w->count = 3u;
     }
     for (uint32_t i = 0u; i < w->count; i += 1u)
     {
@@ -982,14 +1002,22 @@ static EqVector eq_wide_value(EqRun* run, EqState* s, const EqInsn* in, const Eq
         }
         v = eq_join_lanes(q, lanes, w->name.lane, bits / w->name.lane);
     }
-    else if (o->kind == 'm' && !(bits >= 64u && eq_is_linked_load(run, s, in, o, bits / 8u, v.q)))
+    else if (o->kind == 'm')
     {
         const EqTerm addr = eq_operand_address(run, s, in, o);
-        if (w->name.kind == EQ_V_MOVE && w->name.from != 0u)
+        const bool sse_aligned = w->sse && bits == 128u && !(w->name.kind == EQ_V_MOVE && w->name.from == 0u);
+        if (sse_aligned)
         {
-            eq_check_wide_alignment(run, s, addr, bits / 8u);
+            eq_check_alignment(run, s, o, addr);
         }
-        eq_load_vector(run, s, addr, bits / 8u, &v);
+        else if (w->name.kind == EQ_V_MOVE && w->name.from != 0u)
+        {
+            eq_check_wide_alignment(run, s, o, addr, bits / 8u);
+        }
+        if (!(bits >= 64u && eq_is_linked_load(run, s, in, o, bits / 8u, v.q)))
+        {
+            eq_load_vector(run, s, addr, bits / 8u, &v);
+        }
     }
     return v;
 }
@@ -1019,14 +1047,14 @@ static void eq_put_lanes(EqRun* run, EqState* s, const EqWide* w, const EqOperan
         }
     }
     const EqVector v = eq_join_lanes(q, lanes, width, count);
-    memcpy(s->x[to->reg], v.q, sizeof(v.q));
+    memcpy(s->x[to->reg], v.q, w->sse ? 2u * sizeof(v.q[0]) : sizeof(v.q));
 }
 
 static void eq_put_vector(EqRun* run, EqState* s, const EqWide* w, const EqOperand* to, const EqVector* v, uint32_t bits)
 {
     if (w->mask == 0u)
     {
-        memcpy(s->x[to->reg], v->q, sizeof(v->q));
+        memcpy(s->x[to->reg], v->q, w->sse ? 2u * sizeof(v->q[0]) : sizeof(v->q));
     }
     else
     {
@@ -1079,7 +1107,7 @@ static void eq_wide_move(EqRun* run, EqState* s, const EqInsn* in, const EqWide*
         const EqTerm addr = eq_operand_address(run, s, in, to);
         if (w->name.from != 0u)
         {
-            eq_check_wide_alignment(run, s, addr, w->bits / 8u);
+            eq_check_wide_alignment(run, s, to, addr, w->bits / 8u);
         }
         eq_split_lanes(q, &v, width, count, lanes);
         eq_store_lanes(run, s, addr, width, count, chooses, lanes);
@@ -1089,7 +1117,7 @@ static void eq_wide_move(EqRun* run, EqState* s, const EqInsn* in, const EqWide*
         const EqTerm addr = eq_operand_address(run, s, in, from);
         if (w->name.from != 0u)
         {
-            eq_check_wide_alignment(run, s, addr, w->bits / 8u);
+            eq_check_wide_alignment(run, s, from, addr, w->bits / 8u);
         }
         eq_load_lanes(run, s, addr, width, count, chooses, lanes);
         eq_put_lanes(run, s, w, to, lanes, width, count);

@@ -1469,6 +1469,8 @@ BUSTER_WF_PRESERVE_COLD static void wf_materialize_struct_cold(WfEngine* eng, ui
 BUSTER_WF_PRESERVE_COLD static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id);
 BUSTER_WF_COLD static void wf_inl_expand_data_cold(const uint8_t* src_k, const uint32_t* src_d, uint8_t* dst_k, uint32_t* dst_d, uint32_t tc);
 BUSTER_WF_COLD static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, uint32_t lp, uint32_t limit);
+BUSTER_WF_COLD static void wf_check_proto_params_cold(WfEngine* eng, uint32_t ret_type, uint32_t first, uint32_t limit);
+BUSTER_WF_COLD static void wf_check_block_proto_cold(WfEngine* eng, uint32_t ret_type, uint32_t lp, uint32_t limit);
 BUSTER_WF_COLD static WfBind wf_bind_block_fn_type_cold(WfEngine* eng, uint32_t name_id, uint32_t fn_ty);
 
 static inline __attribute__((always_inline)) void wf_ensure_struct_parsed(WfEngine* eng, uint32_t sid)
@@ -27840,6 +27842,17 @@ static uint32_t wf_lower_block_fn_cold(WfEngine* eng, uint32_t p, uint32_t end, 
             wf_set_ty_extra(eng, id, code);
         }
     }
+    else
+    {
+        if (BUSTER_UNLIKELY(wf_proto_is_known(eng, eng->fn_proto_idx[id])))
+        {
+            wf_materialize_fn_proto_cold(eng, id);
+        }
+        if (item->is_function)
+        {
+            wf_check_block_proto_cold(eng, item->type.word, item->fn_lparen, end);
+        }
+    }
     eng->decl_req_align = lead_req;
     p = wf_skip_declarator_attrs(eng, p, end, id, NULL);
     // An aligned typedef of a function type aligns what it declares, as clang has it (#5861).
@@ -33240,6 +33253,7 @@ static bool wf_defer_static_inline_store_cold(
                     .fenv_access = body_fenv,
                     .pack = body_pack,
                     .tags_known = eng->tags_known != 0u ? eng->tags_known : wf_tags_known(eng), // of a queued function, those of its place
+                    .protos_known = wf_protos_known(eng),
                 };
                 if (BUSTER_UNLIKELY(eng->decl_keep_fn))
                 {
@@ -33505,6 +33519,7 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         .fenv_access = body_fenv,
                         .pack = body_pack,
                         .tags_known = wf_tags_known(eng),
+                        .protos_known = wf_protos_known(eng),
                     };
                     eng->inl_def_count = di + 1u;
                     if (!already_final)
@@ -34960,6 +34975,41 @@ static uint32_t wf_parse_fnptr_type_cold(
     return result;
 }
 
+// Alignment and parameter-list-name state that reading a prototype's parameter list can mutate (#6732).
+typedef struct WfParamParseState WfParamParseState;
+struct WfParamParseState
+{
+    uint32_t decl_req_align;
+    uint32_t decl_attr_mode;
+    uint32_t list_name_count;
+    bool decl_is_packed;
+    bool decl_is_transparent;
+    bool list_declares;
+};
+
+static WfParamParseState wf_param_state_save(WfEngine* eng)
+{
+    const WfParamParseState saved = {
+        .decl_req_align = eng->decl_req_align,
+        .decl_attr_mode = eng->decl_attr_mode,
+        .list_name_count = eng->list_name_count,
+        .decl_is_packed = eng->decl_is_packed,
+        .decl_is_transparent = eng->decl_is_transparent,
+        .list_declares = eng->list_declares,
+    };
+    return saved;
+}
+
+static void wf_param_state_restore(WfEngine* eng, WfParamParseState saved)
+{
+    eng->decl_req_align = saved.decl_req_align;
+    eng->decl_attr_mode = saved.decl_attr_mode;
+    eng->list_name_count = saved.list_name_count;
+    eng->decl_is_packed = saved.decl_is_packed;
+    eng->decl_is_transparent = saved.decl_is_transparent;
+    eng->list_declares = saved.list_declares;
+}
+
 // Bind a prototype from its parsed list or the checked words of its definition.
 BUSTER_WF_COLD
 static void wf_bind_fn_proto_params_cold(WfEngine* eng, uint32_t name_id, uint32_t ret_type, const WfFnParamRes* pr)
@@ -35019,9 +35069,11 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
         const uint16_t prev_local_scope = eng->local_scope_depth;
         eng->local_scope_depth = 0u;
 
+        uint32_t pids[BUSTER_WF_MAX_PARAMS];
+        uint32_t ptys[BUSTER_WF_MAX_PARAMS];
         WfFnParamRes pr = {
-            .dst_pids = eng->param_ids_ext,
-            .dst_ptys = eng->param_types_ext,
+            .dst_pids = pids,
+            .dst_ptys = ptys,
         };
         const bool was_failed = eng->failed;
         if (lp.tok_len == 0u)
@@ -35033,7 +35085,10 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
         else
         {
             WfTile* const prev_tile = eng->tile;
+            const uint8_t* const prev_tk = eng->tok_kind;
+            const uint32_t* const prev_td = eng->tok_data;
             const uint32_t prev_lused = eng->lazy_tile_used;
+            const WfParamParseState saved = wf_param_state_save(eng);
             const uint32_t base = wf_lazy_prepare_tile_slice_cold(eng, lp.tok_off, lp.tok_len);
             if (!eng->failed)
             {
@@ -35043,6 +35098,8 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
                 lt->paren_depth[rp_pos] = 0u;
                 lt->kind[rp_pos + 1u] = WF_TOK_SEMI;
                 eng->tile = lt;
+                eng->tok_kind = lt->kind;
+                eng->tok_data = lt->data;
 #if BUSTER_WF_OPT
                 if (eng->opt != NULL)
                 {
@@ -35051,7 +35108,10 @@ static void wf_materialize_fn_proto_cold(WfEngine* eng, uint32_t name_id)
 #endif
                 (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp.ret_type, &pr);
             }
+            wf_param_state_restore(eng, saved);
             eng->tile = prev_tile;
+            eng->tok_kind = prev_tk;
+            eng->tok_data = prev_td;
             wf_slice_cursor(eng, prev_lused);
         }
         eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
@@ -35117,6 +35177,36 @@ static WfBind wf_bind_block_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t
         }
     }
     return result;
+}
+
+// Checks a redeclared function's parameter list without changing bindings, queued parameter arrays or VM-type flags (#6732).
+BUSTER_WF_COLD
+static void wf_check_proto_params_cold(WfEngine* eng, uint32_t ret_type, uint32_t first, uint32_t limit)
+{
+    if (!eng->failed)
+    {
+        uint32_t pids[BUSTER_WF_MAX_PARAMS];
+        uint32_t ptys[BUSTER_WF_MAX_PARAMS];
+        WfFnParamRes pr = {
+            .dst_pids = pids,
+            .dst_ptys = ptys,
+        };
+        const WfParamParseState saved = wf_param_state_save(eng);
+        (void)wf_parse_fn_params_cold(eng, first, limit, ret_type, &pr);
+        wf_param_state_restore(eng, saved);
+    }
+}
+
+// Checks a block-scope redeclaration's parameter list when the function already has a prototype (#6732).
+BUSTER_WF_COLD
+static void wf_check_block_proto_cold(WfEngine* eng, uint32_t ret_type, uint32_t lp, uint32_t limit)
+{
+    const WfTile* const tile = eng->tile;
+    const uint32_t rp = wf_find_rparen_depth(tile->kind, tile->paren_depth, lp + 1u, limit, tile->paren_depth[lp]);
+    if (rp < limit && tile->kind[rp] == WF_TOK_RPAREN)
+    {
+        wf_check_proto_params_cold(eng, ret_type, lp + 1u, rp + 1u);
+    }
 }
 
 // The signature a function typedef's type fn_ty names (#5598): its return type, and the parameter types and
@@ -35249,6 +35339,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
         {
             const WfFnJob job = qfn[i];
             eng->tags_known = job.tags_known; // a function that is held back here keeps it, too
+            eng->protos_known = job.protos_known;
             if (BUSTER_UNLIKELY(lazy))
             {
                 eng->decl_keep_fn = false;
@@ -35284,6 +35375,7 @@ static void wf_flush_queued_fns(WfEngine* eng)
             wf_lower_function(eng, job.name_id, job.ret_ty, job.fn_flags, job.body_start, job.body_end, false);
         }
         eng->tags_known = 0u;
+        eng->protos_known = 0u;
         wf_perf_pop(eng, prev_stg);
         eng->decl_is_weak = saved_weak;
         eng->decl_is_inline = saved_inl;
@@ -37153,6 +37245,7 @@ static uint32_t wf_lower_tile(WfEngine* eng, bool is_eof)
                             .is_weak = eng->decl_is_weak ? 1u : 0u,
                             .keep = eng->decl_keep_fn,
                             .tags_known = wf_tags_known(eng),
+                            .protos_known = wf_protos_known(eng),
                             .kr_promoted_mask = kr_promoted_mask,
                         };
                         if (BUSTER_UNLIKELY(pragmas))
@@ -37404,6 +37497,7 @@ static void wf_emit_one_deferred_inline_cold(
     uint32_t bpos = in_tile ? d->tok_off : (params_lazy ? 2u + plen : 0u);
     eng->late_clock = di + 1u;
     eng->tags_known = d->tags_known;
+    eng->protos_known = d->protos_known;
     if (BUSTER_UNLIKELY(names_pos != NULL))
     {
         wf_names_move_cold(eng, names_pos, di + 1u);
@@ -37928,6 +38022,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
         eng->emitting_deferred = false;
         eng->late_clock = 0u;
         eng->tags_known = 0u;
+        eng->protos_known = 0u;
     }
 }
 

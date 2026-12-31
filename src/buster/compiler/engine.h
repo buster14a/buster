@@ -3280,6 +3280,7 @@ struct WfFnJob
     uint8_t is_weak;
     uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint32_t tags_known; // WfEngine's
+    uint32_t protos_known; // WfEngine's (#6732)
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
@@ -4253,6 +4254,7 @@ struct WfEngine
     // prototype is, its number in lazy_protos, else 0.
     uint32_t tags_known;
     uint32_t late_proto;
+    uint32_t protos_known; // lazy_proto_count + 1 where a queued or held-back function stood, else 0 (#6732)
     uint32_t link_log_count;
     uint32_t redeclared_count;
     uint32_t const_lit_count;
@@ -4765,6 +4767,17 @@ _Static_assert(BUSTER_WF_TYPE_NUMBER_MASK < 1u << BUSTER_WF_TAG_PROTOS_SHIFT, "a
 static inline uint32_t wf_tags_known(const WfEngine* eng)
 {
     return eng->struct_count | eng->type_row_count << 16;
+}
+
+// One more than lazy_proto_count where the current function stood: a lazy prototype with a higher or equal index is behind it (#6732).
+static inline uint32_t wf_protos_known(const WfEngine* eng)
+{
+    return eng->protos_known != 0u ? eng->protos_known : eng->lazy_proto_count + 1u;
+}
+
+static inline bool wf_proto_is_known(const WfEngine* eng, uint16_t pidx)
+{
+    return pidx != 0u && (eng->protos_known == 0u || (uint32_t)pidx < eng->protos_known);
 }
 
 static inline uint32_t wf_tag_pack_record(uint32_t sid, bool is_union)
@@ -5880,6 +5893,7 @@ struct WfDeferredInline
     uint8_t fenv_access; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
+    uint32_t protos_known; // WfEngine's (#6732)
 };
 
 #if BUSTER_WF_OPT
