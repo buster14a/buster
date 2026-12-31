@@ -12430,7 +12430,8 @@ static bool wf_vector_operands_invalid_cold(WfEngine* eng, uint8_t kind, uint32_
 // Whether the token K ends a value, so that an operator behind it is a binary one.
 static inline bool wf_tok_ends_value(uint8_t k)
 {
-    return (k >= WF_TOK_IDENT && k <= WF_TOK_FLOAT) || k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE || k == WF_TOK_INC || k == WF_TOK_DEC;
+    return (k >= WF_TOK_IDENT && k <= WF_TOK_FLOAT) || k == WF_TOK_KW_TRUE || k == WF_TOK_KW_FALSE ||
+           k == WF_TOK_RPAREN || k == WF_TOK_RBRACKET || k == WF_TOK_RBRACE || k == WF_TOK_INC || k == WF_TOK_DEC;
 }
 
 // The precedence of a binary operator's token, or 0.
@@ -19584,9 +19585,10 @@ static uint32_t wf_expr_lparen_type_io_cold(WfEngine* eng)
         const bool record = (fty & (BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_PTR_MASK)) == BUSTER_WF_TY_STRUCT;
         if (cp < end && kinds[cp] == WF_TOK_RPAREN && !record && !(cp + 1u < end && kinds[cp + 1u] == WF_TOK_LBRACE))
         {
-            // More than `void *` in front of what can be a constant, or a typedef's name, is read again for its qualifiers.
+            // Only the spelling `void *` establishes an unqualified target without looking through a typedef.
+            // In particular, `const cvp` can qualify a pointer whose target is itself const.
             const uint8_t nk = kinds[cp + 1u];
-            if (BUSTER_UNLIKELY(cp > p + 3u || kinds[p + 1u] == WF_TOK_IDENT) && wf_ty_is_void_pointer(fty) &&
+            if (BUSTER_UNLIKELY(cp != p + 3u || kinds[p + 1u] != WF_TOK_KW_VOID) && wf_ty_is_void_pointer(fty) &&
                 nk != WF_TOK_AMP && nk != WF_TOK_STAR && nk != WF_TOK_STR &&
                 (nk != WF_TOK_IDENT || wf_bind_is_imm(eng->binds[eng->tile->data[cp + 1u]]) ||
                  wf_bind_is_enum_const(eng->binds[eng->tile->data[cp + 1u]])))
