@@ -5432,9 +5432,24 @@ static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
     bool more = true;
     while (more && !result)
     {
-        // What a pointer to an atomic pointer points to counts, too.
-        const uint32_t last = (t & ~BUSTER_WF_TY_PTR_MASK) | (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
-        t = (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_is_atomic_pointer(last) ? wf_ty_unatomic(eng, last) : t;
+        // Unwrap arbitrary nesting of deep-pointer (>7 levels) and _Atomic pointer stand-in structs (#7013).
+        uint32_t prev_sid = eng->struct_count + 1u;
+        bool unwrapping = BUSTER_UNLIKELY(eng->stand_in_count != 0u);
+        while (unwrapping)
+        {
+            const uint32_t last = (t & ~BUSTER_WF_TY_PTR_MASK) | (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
+            const uint32_t probe = (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_is_atomic_pointer(last) ? last : t;
+            const uint32_t sid = (probe & BUSTER_WF_TY_STRUCT) != 0u ? ((probe & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) : 0u;
+            if (sid != 0u && sid < prev_sid && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) != 0u)
+            {
+                prev_sid = sid;
+                t = eng->structs[sid].vec_elem_ty;
+            }
+            else
+            {
+                unwrapping = false;
+            }
+        }
         const bool is_array = (t & BUSTER_WF_TY_STRUCT) == 0u && (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_COMPLEX_ARR)) != 0u;
         const uint32_t id = is_array || wf_ty_is_fnptr(t) || wf_ty_is_fn_type(t) ? (t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
         more = id != 0u && id <= eng->arr_count;
