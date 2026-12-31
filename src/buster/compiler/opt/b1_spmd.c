@@ -1058,6 +1058,26 @@ static void wf_spmd_apply(WfSpmdBody* body, uint32_t fi, uint32_t open, bool gua
     }
 }
 
+static void wf_spmd_bind_name(const WfEngine* eng, uint32_t* bindings, uint32_t decl_tok, uint32_t scope_tok, uint32_t limit)
+{
+    const uint32_t* const d = eng->tok_data;
+    const __m128i depth = _mm_set1_epi8((char)eng->tile->brace_depth[scope_tok]);
+    const __m512i name = _mm512_set1_epi32((int)d[decl_tok]);
+    for (uint32_t j = decl_tok; j < limit; j += 16u)
+    {
+        const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, limit - j < 16u ? limit - j : 16u);
+        const __m128i levels = _mm_maskz_loadu_epi8(live, eng->tile->brace_depth + j);
+        const uint32_t ends = (uint32_t)live & (uint32_t)_mm_cmplt_epu8_mask(levels, depth);
+        const __mmask16 scope = ends == 0u ? live : (__mmask16)((ends & (0u - ends)) - 1u);
+        const __mmask16 same = _mm512_mask_cmpeq_epi32_mask(scope, _mm512_maskz_loadu_epi32(scope, d + j), name);
+        _mm512_mask_storeu_epi32(bindings + j, same, _mm512_set1_epi32((int)decl_tok));
+        if (ends != 0u)
+        {
+            break;
+        }
+    }
+}
+
 // Mark each use with its declaration, including uses in the initializer.
 // The scope of the declaration hides the outer name, even for an address
 // taken outside the region. All the function's loops use the same map.
@@ -1085,20 +1105,65 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                 header_end = wf_group_end(k, i + 1u, end);
                 scope_end = wf_whole_stmt_end_cold(eng, i, end);
             }
-            if (k[i] != WF_TOK_IDENT)
+            if (k[i] == WF_TOK_KW_ENUM)
+            {
+                uint32_t ep = i + 1u;
+                if (ep < end && k[ep] == WF_TOK_IDENT)
+                {
+                    ep += 1u;
+                }
+                if (ep < end && k[ep] == WF_TOK_LBRACE)
+                {
+                    const uint32_t eend = wf_group_end(k, ep, end);
+                    const uint8_t edepth = ep + 1u < eend ? eng->tile->brace_depth[ep + 1u] : 0u;
+                    for (uint32_t ei = ep + 1u; ei < eend; ei += 1u)
+                    {
+                        if (k[ei] == WF_TOK_IDENT && eng->tile->brace_depth[ei] == edepth &&
+                            (ei == ep + 1u || k[ei - 1u] == WF_TOK_COMMA))
+                        {
+                            loop->storage[ei] = WF_TOK_KW_ENUM;
+                            wf_spmd_bind_name(eng, bindings, ei, i, end);
+                        }
+                    }
+                }
+            }
+            if (k[i] != WF_TOK_IDENT || bindings[i] == i)
             {
                 continue;
             }
             uint32_t before = i - 1u;
-            while (before > 0u && k[before] == WF_TOK_STAR)
+            while (before > 0u)
             {
-                before -= 1u;
+                if (k[before] == WF_TOK_STAR || k[before] == WF_TOK_LPAREN)
+                {
+                    before -= 1u;
+                }
+                else if ((k[before] == WF_TOK_KW_CONST || k[before] == WF_TOK_KW_VOLATILE ||
+                          k[before] == WF_TOK_KW_RESTRICT) &&
+                         before > 1u &&
+                         (k[before - 1u] == WF_TOK_STAR || k[before - 1u] == WF_TOK_KW_CONST ||
+                          k[before - 1u] == WF_TOK_KW_VOLATILE || k[before - 1u] == WF_TOK_KW_RESTRICT))
+                {
+                    before -= 1u;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (k[before] == WF_TOK_KW_STRUCT || k[before] == WF_TOK_KW_UNION || k[before] == WF_TOK_KW_ENUM)
+            {
+                continue; // a tag name, not a variable declarator
             }
             // The source walk runs before the helper's local typedefs reach B1.
             // Resolve a nearer declaration before consulting the file's bindings.
-            bool decl = k[before] == WF_TOK_IDENT && bindings[before] != 0u
-                            ? loop->storage[bindings[before]] == WF_TOK_KW_TYPEDEF
-                            : wf_b1d_is_decl_stmt_start(fc, k, d, before, i);
+            const bool tag_type = k[before] == WF_TOK_IDENT && before > 0u &&
+                                  (k[before - 1u] == WF_TOK_KW_STRUCT || k[before - 1u] == WF_TOK_KW_UNION ||
+                                   k[before - 1u] == WF_TOK_KW_ENUM);
+            bool decl = tag_type ||
+                        (k[before] == WF_TOK_IDENT && bindings[before] != 0u
+                             ? loop->storage[bindings[before]] == WF_TOK_KW_TYPEDEF
+                             : wf_b1d_is_decl_stmt_start(fc, k, d, before, i));
             if (decl && i + 1u < end && (k[i + 1u] == WF_TOK_IDENT || k[i + 1u] == WF_TOK_STAR))
             {
                 continue; // a type name in the specifiers, as in extern T *p
@@ -1112,7 +1177,8 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                         loop->storage[i] = k[p];
                         break;
                     }
-                    if (k[p] != WF_TOK_IDENT && !wf_b1d_is_decl_spec_kw(k[p]))
+                    if (k[p] != WF_TOK_IDENT && !wf_b1d_is_decl_spec_kw(k[p]) &&
+                        k[p] != WF_TOK_STAR && k[p] != WF_TOK_LPAREN)
                     {
                         break;
                     }
@@ -1142,24 +1208,10 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
             }
             if (decl)
             {
-                const __m128i depth = _mm_set1_epi8((char)eng->tile->brace_depth[i]);
-                const __m512i name = _mm512_set1_epi32((int)d[i]);
                 // A for initializer's name expires with the statement,
                 // even if its enclosing block continues.
                 const uint32_t limit = i < header_end && scope_end < end ? scope_end : end;
-                for (uint32_t j = i; j < limit; j += 16u)
-                {
-                    const __mmask16 live = (__mmask16)_bzhi_u32(0xffffu, limit - j < 16u ? limit - j : 16u);
-                    const __m128i levels = _mm_maskz_loadu_epi8(live, eng->tile->brace_depth + j);
-                    const uint32_t ends = (uint32_t)live & (uint32_t)_mm_cmplt_epu8_mask(levels, depth);
-                    const __mmask16 scope = ends == 0u ? live : (__mmask16)((ends & (0u - ends)) - 1u);
-                    const __mmask16 same = _mm512_mask_cmpeq_epi32_mask(scope, _mm512_maskz_loadu_epi32(scope, d + j), name);
-                    _mm512_mask_storeu_epi32(bindings + j, same, _mm512_set1_epi32((int)i));
-                    if (ends != 0u)
-                    {
-                        break;
-                    }
-                }
+                wf_spmd_bind_name(eng, bindings, i, i, limit);
             }
         }
     }

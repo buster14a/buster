@@ -335,21 +335,50 @@ void stripe(int* cells, int n)
 }
 #endif
 
-#if BUSTER_CASE == 0 || BUSTER_CASE == 45 || BUSTER_CASE == 46
+#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 50)
 int shared_counter;
+typedef int FileTypedef;
+struct HelperBox
+{
+    int value;
+};
 
 static int local_binding(int value)
 {
     typedef int LocalInt;
 #if BUSTER_CASE == 45
     extern int shared_counter;
-#elif BUSTER_CASE == 46
-    extern LocalInt other_counter, shared_counter;
-#else
-    LocalInt shared_counter;
-#endif
     shared_counter = value;
     return shared_counter;
+#elif BUSTER_CASE == 46
+    extern LocalInt other_counter, shared_counter;
+    shared_counter = value;
+    return shared_counter;
+#elif BUSTER_CASE == 47
+    extern int* const shared_ptr;
+    *shared_ptr = value;
+    return value;
+#elif BUSTER_CASE == 48
+    extern struct HelperBox shared_box;
+    shared_box.value = value;
+    return shared_box.value;
+#elif BUSTER_CASE == 49
+    extern int (*shared_ptr);
+    *shared_ptr = value;
+    return value;
+#elif BUSTER_CASE == 50
+    enum
+    {
+        FileTypedef = 2
+    };
+    int scaled = FileTypedef * shared_counter;
+    shared_counter = value;
+    return scaled;
+#else
+    LocalInt shared_counter;
+    shared_counter = value;
+    return shared_counter;
+#endif
 }
 
 int local_sum(int n)
