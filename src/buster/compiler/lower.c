@@ -37019,6 +37019,34 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
     return plain;
 }
 
+// The prototype of the function NAME_ID, whose COUNT tokens are these, may name what the body around the call doesn't see, as the type in `int f(T)`: only the names that a body has are
+// shown for it (wf_late_names_move_cold). Shows those that stand in front of the function, lists them in SHOWN, which has room for BUSTER_WF_PROTO_SHOWN, and returns how many.
+#define BUSTER_WF_PROTO_SHOWN 32u
+BUSTER_WF_COLD_OZ
+static uint32_t wf_show_proto_names_cold(WfEngine* eng, uint32_t name_id, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t* shown)
+{
+    uint32_t end = eng->late_name_count;
+    uint32_t n = 0u;
+    while (end != 0u && eng->late_names[end - 1u].id != name_id)
+    {
+        end -= 1u;
+    }
+    for (uint32_t t = 0u; t < count && end != 0u && n < BUSTER_WF_PROTO_SHOWN; t += 1u)
+    {
+        for (uint32_t row = 0u; kinds[t] == WF_TOK_IDENT && row < end && eng->binds[datas[t]] == 0u; row += 1u)
+        {
+            const WfLateName* const name = &eng->late_names[row];
+            if (name->id == datas[t] && name->bind != 0u)
+            {
+                eng->binds[name->id] = name->bind;
+                shown[n] = name->id;
+                n += 1u;
+            }
+        }
+    }
+    return n;
+}
+
 // The same for any list.
 BUSTER_WF_COLD
 static void wf_materialize_any_proto_cold(WfEngine* eng, uint32_t name_id, uint32_t pidx, const WfLazyProto* lp)
@@ -37070,7 +37098,26 @@ static void wf_materialize_any_proto_cold(WfEngine* eng, uint32_t name_id, uint3
                     wf_opt_own_names(eng, lt->kind + base, lt->data + base, lp->tok_len);
                 }
 #endif
+                const WfFailure was = wf_failure_now(eng);
+                const bool stays = eng->fail_stays;
                 (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp->ret_type, &pr);
+                uint32_t shown[BUSTER_WF_PROTO_SHOWN];
+                const uint32_t n = eng->failed && eng->late_name_count != 0u ? wf_show_proto_names_cold(eng, name_id, lt->kind + base, lt->data + base, lp->tok_len, shown) : 0u;
+                if (n != 0u)
+                {
+                    eng->fail_stays = stays;
+                    wf_failure_take_back(eng, was);
+                    wf_param_state_restore(eng, saved);
+                    pr = (WfFnParamRes){
+                        .dst_pids = pids,
+                        .dst_ptys = ptys,
+                    };
+                    (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp->ret_type, &pr);
+                }
+                for (uint32_t i = 0u; i < n; i += 1u)
+                {
+                    eng->binds[shown[i]] = 0u;
+                }
             }
             wf_param_state_restore(eng, saved);
             eng->tile = prev_tile;
@@ -37372,17 +37419,9 @@ static uint32_t wf_show_queued_names(WfEngine* eng, uint32_t row, uint32_t fn)
     return row;
 }
 
-// Hides those from the end down to row ROW, which are shown. A prototype that waits to be read is read before that, while all that its types name is there: a body that sees the function
-// may not see those, where it doesn't use them itself. One that this compiler can't read, as an intrinsic's with a `_Float16`, waits on: nobody may ever call that function.
+// Hides those from the end down to row ROW, which are shown. A prototype that waits to be read stays with its name.
 static void wf_hide_late_names(WfEngine* eng, uint32_t end, uint32_t row)
 {
-    for (uint32_t i = row; i < end; i += 1u)
-    {
-        if (BUSTER_UNLIKELY(eng->fn_proto_idx[eng->late_names[i].id] != 0u) && !eng->failed)
-        {
-            (void)wf_read_proto_early_cold(eng, eng->fn_proto_idx[eng->late_names[i].id]);
-        }
-    }
     for (uint32_t i = end; i > row; i -= 1u)
     {
         WfLateName* const name = &eng->late_names[i - 1u];

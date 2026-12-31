@@ -901,6 +901,25 @@ static bool wf_ai_find_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, W
     return fits;
 }
 
+// NAME is a function that the file hides, with a prototype that waits. Reads that for the row, at file scope, before the body has the name: a reading from inside of the body would be
+// for the file's name, which this is not. One of a type that isn't supported waits on.
+BUSTER_WF_COLD_OZ
+static void wf_ai_read_late_proto_cold(WfEngine* eng, WfLateName* name)
+{
+    const WfHiddenScopes hidden = wf_hide_scopes(eng);
+    if (!hidden.rows.no_room)
+    {
+        eng->binds[name->id] = name->bind;
+        eng->fn_proto_idx[name->id] = (uint16_t)name->proto;
+        (void)wf_read_proto_early_cold(eng, name->proto);
+        name->bind = eng->binds[name->id];
+        name->proto = eng->fn_proto_idx[name->id];
+        eng->binds[name->id] = 0u;
+        eng->fn_proto_idx[name->id] = 0u;
+        wf_show_scopes(eng, hidden);
+    }
+}
+
 // The body of F, which is read next, has the names that the file had declared where it stands. Of those that it may use, hides the ones behind it, and shows the ones in front of it that
 // the body around it doesn't see. The end of the expansion takes this back with the parameters.
 BUSTER_WF_COLD
@@ -922,6 +941,10 @@ static void wf_ai_late_names_cold(WfEngine* eng, WfAlwaysInline* st, WfAlwaysInl
         {
             name->bind = now != 0u ? now : name->bind;
             name->proto = now != 0u ? eng->fn_proto_idx[name->id] : name->proto;
+            if (BUSTER_UNLIKELY(now == 0u && name->proto != 0u))
+            {
+                wf_ai_read_late_proto_cold(eng, name);
+            }
             wf_ai_bind(eng, name->id, sees ? name->bind : 0u, wf_ident_code(eng, name->id));
             eng->fn_proto_idx[name->id] = (uint16_t)name->proto; // of a name that was hidden, the end takes it back
         }
