@@ -351,59 +351,53 @@ recomputed matched 95% CIs at `buster-performance@bf59fcdb59`):
 
 M0 added output state enforcement (`--out-state new|existing`), whole-core cycles (`--core-cycles`) and matched 95%
 intervals to `wf_bench --pair` (#6563). Because a fixed or merely mirrored round order cannot cancel an asymmetric
-slow slot (#6214), `#7191` added `--pair --both-orders` for `-g` measurements:
+slow slot (#6214), `#7191` added `--pair --both-orders` for `-g` measurements; see
+[the timing guide](commands/wavefront-timing.md) for the full CLI rules, pre-spawn refusals, and line-by-line raw
+format (`order=initial` on `first` lines, `order=F|R` on `warmup`/`sample` lines, newline-terminated `both-orders-end`
+footer).
 
-1. **The output file's state.** For a new object (`--out-state new`), every run gets a path that doesn't exist,
-   warm-ups included, removed outside the timer. For an existing one (`--out-state existing`), each arm has its own
-   file, made beforehand at its full size. Every run checks the state before and after. Use `-o '{out}'` so `A1`/`A2`
-   and `B1`/`B2` keep identical original commands while each arm gets its own uniform-length private output file.
-2. **Whole-core cycles** (`--core-cycles`), user and kernel with process exit, for every paired run, beside its time.
-3. **Both orders over 8 sets of 4 files (`--pair --both-orders --copies 8 --reps 25`).** Exactly four arms
-   `A1 B1 B2 A2` (`A1 == A2` and `B1 == B2` on original full commands before `{out}` resolution or copying; all four
-   may be plain for controls; wrong count, wrong order or differing commands exit 2 before spawning), `--repeat 2`,
-   8 sets = 32 separate files, 25 counted rounds = 3,200 counted-round compiles per output state (one short 9700X
-   hold). After untimed `first` runs and uncounted `warmup` round 0, each counted round `r = 0..R-1` (raw rounds
-   `1..R`) visits sets `i = 0..7` in increasing order, running `F` (`A1 A1 B1 B1 B2 B2 A2 A2`) then `R`
-   (`B2 B2 A2 A2 A1 A1 B1 B1`) on even `r` and `R` then `F` on odd `r` over the same four files within each set. Only
-   the second run of each pair (`state=self`) counts.
-4. **One combined B/A comparison per metric with two 95% intervals.** From counted second runs only,
-   `y(o, i, r) = (ln B1 + ln B2 - ln A1 - ln A2) / 2` (no per-B-arm ratio against `A1`; each interval reports its own
-   point estimate):
-   - **`between-files`:** median over rounds on the original scale for each `(order, set, file)`, `y` of those four
-     medians, equal average over `F` and `R` for one `z_i` per set, and Student-$t$ over the `n` sets (`df = n - 1`).
-   - **`between-rounds`:** mean `d_r` of `y` over all `n` sets and both orders per round, then 20% trimmed Student-$t$
-     with Winsorized variance (`k = floor(R/5)`, `df = R - 2k - 1`).
-5. **Strict raw-file readback (`--read-raw FILE`).** Every raw line records `round`, `order`, `set`, `slot`, `arm`,
-   `label`, `prev_set`, `prev_arm`, `prev`, `state`, `wall_ns`, `faults`, `rss_kb` (and `cycles`, `cycles_u`,
-   `cycles_k` with `--core-cycles`) between `both-orders` and `both-orders-end` delimiters. `--read-raw` validates
-   every line strictly and refuses missing, duplicated or misplaced samples, single-order rounds, invalid
-   state/order/values/cycles, and incomplete or missing final rounds.
-
-Under the unchanged post-M0 budget, full `-g` passes on cold single-threaded `sqlite3.c` when the upper end of
-**both** 95% intervals (`between-files` and `between-rounds`) of `-g` against plain is at most **1.10 over an existing
-object (`--out-state existing`) and 1.11 into a new object (`--out-state new`)**, for **both** wall time and
-whole-core cycles. Plain controls run the plain program in all four arms (`A1 B1 B2 A2`, `--copies 8 --reps 25
---core-cycles`) for both `--out-state existing` and `--out-state new`: both intervals in both metrics must hold `1.00`
-and stay within half a point each way; if a control misses `1.00` or is wider than half a point each way, repeat the
-run and preserve all attempts. Remeasuring `#6915` with `--both-orders` is tracked separately from `#7191`.
+- **Design:** four canonical arms `A1 B1 B2 A2` (`A1 == A2`, `B1 == B2`, using `-o '{out}'` for per-arm output paths
+  and `--equalize-stack` when commands differ in length, `#445`), `--repeat 2`, `--copies 8` (8 sets = 32 separate
+  files), `--reps 25` (3,200 counted-round compiles per output state), `--core-cycles`, and `--out-state existing` /
+  `--out-state new`. Each counted round alternates `F` (`A1 A1 B1 B1 B2 B2 A2 A2`) then `R` (`B2 B2 A2 A2 A1 A1 B1 B1`)
+  on even rounds and `R` then `F` on odd rounds over the same four files per set; only the second repeat counts.
+- **Intervals and unchanged `-g` limits:** from counted second runs only, one combined `B/A` comparison per metric is
+  reported to six decimals with two matched 95% intervals: `between-files` (Student-$t$ over the `n` sets, `df = n - 1`)
+  and `between-rounds` (20% trimmed Student-$t$ over the `R` rounds, `df = R - 2k - 1`). Under the unchanged post-M0
+  budget, full `-g` passes on cold single-threaded `sqlite3.c` when the upper end of **both** intervals in **both**
+  wall time and whole-core cycles is **<= 1.10 (`--out-state existing`) and <= 1.11 (`--out-state new`)**.
+- **Plain controls, readback, and 9700X locking:** run plain controls with the plain program in all four arms for both
+  output states (`--out-state existing` and `--out-state new`), each actual 9700X run in its own short
+  `~/buster-fast-bench/exclusive.sh` hold per `AGENTS.md`. Both intervals in both metrics must hold `1.00` and stay
+  within half a point each way; if repeated, use unique `--raw` filenames per state and attempt (never overwrite prior
+  attempts) and preserve all attempts. Validate saved raw files with `--pair --both-orders --read-raw FILE`. The `-g`
+  command below is for a build supporting real debug info (`#7191` runs plain-only controls today; `#6915` is held
+  separately with no run).
 
 ```sh
-# -g against plain (run both --out-state existing and --out-state new):
-build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles --out-state existing --raw /dev/shm/g-existing.raw --pair --both-orders -- \
-  A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
-  B1 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
-  B2 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
-  A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+# -g against plain on a build supporting real debug info (plain-only today for #7191; #6915 held separately with no run).
+# Pass --equalize-stack because -g changes command length (#445); use unique raw names for existing/new and each retry:
+EXCLUSIVE_OWNER=session-id EXCLUSIVE_TITLE="buster #6180 -g existing" EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/6180 \
+  ~/buster-fast-bench/exclusive.sh \
+  build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles --equalize-stack \
+    --out-state existing --raw /dev/shm/g-existing-try1.raw --pair --both-orders -- \
+    A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B1 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B2 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
 
-# Plain control (all four arms plain; run both --out-state existing and --out-state new):
-build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles --out-state existing --raw /dev/shm/control-existing.raw --pair --both-orders -- \
-  A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
-  B1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
-  B2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
-  A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+# Plain control (all four arms plain; run separate holds for existing and new with unique raw names):
+EXCLUSIVE_OWNER=session-id EXCLUSIVE_TITLE="buster #7191 control existing" EXCLUSIVE_LINK=https://github.com/buster14a/buster/issues/7191 \
+  ~/buster-fast-bench/exclusive.sh \
+  build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles \
+    --out-state existing --raw /dev/shm/control-existing-try1.raw --pair --both-orders -- \
+    A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
 
-# Strict raw-file readback and validation:
-build/wf_bench --pair --both-orders --read-raw /dev/shm/control-existing.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+# Strict raw-file readback and validation (no 9700X lock needed):
+build/wf_bench --pair --both-orders --read-raw /dev/shm/control-existing-try1.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
 ```
 
 **Small units are measured too,** because `sqlite3.c` can't show a fixed cost per object. M0 and M3 compile a batch of
