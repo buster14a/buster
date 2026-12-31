@@ -4078,7 +4078,7 @@ static bool wf_inl_judge(WfB1ModuleCtx* mc, uint32_t fi, const WfOptFunc* g)
             // The code of one that calls itself stays, and that is where its calls are. A two-way phi has rows that B1 made for it in the blocks
             // before.
             ok = (in->op != WF_IR_OP_CALL || always || g->aux[r].alias_id != g->sym_id) && (in->op != WF_IR_OP_ALLOCA || in->op0 == BUSTER_WF_IR_VAL_NONE) &&
-                 (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < n - g->param_count && in->op1 - g->param_count < n - g->param_count));
+                 (in->op != WF_IR_OP_PHI2 || (in->op0 - g->param_count < r - g->param_count && in->op1 - g->param_count < r - g->param_count));
         }
     }
     const uint32_t where = always ? WF_INL_MAY : ok ? wf_inl_worth(mc, rule, fi, n + (uint32_t)g->promo_cost_adj, calls) : 0u;
@@ -4132,11 +4132,13 @@ static void wf_inl_lower(WfB1ModuleCtx* mc, uint32_t fi)
     const uint32_t lists = inl->list_count;
     const uint32_t lanes = inl->lane_count;
     const uint32_t funcs = mc->mod->func_count;
+    const WfDiagMark diag_mark = wf_diag_mark(mc->eng);
     bool built = wf_b1_sink_lower_fn(mc, fi);
     if (!built && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !mc->eng->failed)
     {
         inl->list_count = lists;
         inl->lane_count = lanes;
+        wf_diag_rewind(mc->eng, diag_mark);
         wf_b1_drop_rows(mc);
         mc->roomy = true;
         built = wf_b1_sink_lower_fn(mc, fi);

@@ -117,7 +117,9 @@ static WfDeferredInline wf_ai_captured_def(const WfEngine* eng, uint32_t i)
         .tok_off = fn->tok_off,
         .data_off = fn->data_off,
         .tok_count = fn->tok_count,
+        .body_src_off = 0u,
         .inl_flags = inl,
+        .is_extension = (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u,
         .fenv_access = fn->fenv_access,
         .vis = fn->pragma_visibility,
         .pack = fn->pragma_pack,
@@ -226,6 +228,10 @@ static uint32_t wf_ai_place_body(WfEngine* eng, const WfDeferredInline* d)
     {
         wf_inl_expand_data_cold((const uint8_t*)eng->inl_data + d->tok_off, eng->inl_data + d->data_off, lt->kind + base,
                                 lt->data + base, d->tok_count);
+        if (d->tok_count > 0u)
+        {
+            lt->data[base] = d->body_src_off;
+        }
     }
     else
     {
@@ -472,7 +478,9 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             lt->kind[rp] = WF_TOK_RPAREN;
             lt->paren_depth[rp] = 0u;
             lt->kind[rp + 1u] = WF_TOK_LBRACE;
+            const bool saved_tile_data_packed = eng->tile_data_packed;
             eng->tile = lt;
+            eng->tile_data_packed = false;
             WfFnParamRes pr = {
                 .dst_pids = st->param_ids + st->param_used,
                 .dst_ptys = st->param_types + st->param_used,
@@ -480,12 +488,16 @@ static uint32_t wf_ai_read_fn(WfEngine* eng, WfAlwaysInline* st, uint32_t def_id
             };
             const uint32_t saved_known = eng->tags_known;
             const uint32_t saved_protos = eng->protos_known;
+            const uint32_t saved_places = eng->places_known;
             eng->tags_known = d->tags_known;
             eng->protos_known = d->protos_known;
+            eng->places_known = d->places_known;
             wf_read_kept_list_cold(eng, d->name_id, base, rp + 2u, ret, &pr);
             eng->tags_known = saved_known;
             eng->protos_known = saved_protos;
+            eng->places_known = saved_places;
             eng->tile = saved_tile;
+            eng->tile_data_packed = saved_tile_data_packed;
             f->nparams = (uint16_t)pr.nparams;
             // The sizes in its parameter list are computed at a call's entry (#5560).
             flags |= pr.is_variadic || eng->failed || pr.computes ? WF_AI_REFUSE : 0u;
@@ -658,6 +670,7 @@ static WfBind wf_ai_argument(WfEngine* eng, const WfAlwaysInline* st, const WfAl
         const bool from_call = is_struct && kinds[s + 1u] == WF_TOK_LPAREN && wf_bind_sym_kind(b) == WF_SYM_FUNC &&
                                wf_find_rparen_depth(tile->kind, tile->paren_depth, s + 2u, e, tile->paren_depth[s + 1u]) == e - 1u;
         WfVal v = wf_lower_expr_slice(eng, s, e, WF_REG_RAX);
+        (void)wf_convert_arg_invalid(eng, pty, v);
         const uint32_t vty = wf_val_type(v);
         // A called function's result has a slot of its own. An expanded one's may be the caller's object.
         if (from_call && keeps && wf_val_is_stack(v) && wf_val_is_lval(v) && vty == pty &&
@@ -1070,6 +1083,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         s = e + 1u;
     }
 
+    wf_calls_settle_cold(eng); // The caller's calls so far are checked with its tokens and pragmas, and the body's below with those of the body.
     const uint32_t saved_undo = eng->undo_count;
     const uint32_t saved_tag_undo = eng->tag_undo_count;
     const uint8_t saved_nat = (uint8_t)eng->fn_nat;
@@ -1097,6 +1111,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     const uint32_t saved_fn_target_name = eng->cur_fn_target_name_id;
     const bool saved_packed = eng->decl_is_packed;
     const uint32_t saved_clock = eng->late_clock;
+    const bool saved_fn_ext = eng->diag_fn_extension;
+    const bool saved_decl_ext = eng->diag_decl_extension;
+    const uint32_t saved_fn_floor = eng->diag_fn_floor;
     // Its body has the names of its own definition, before the caller's or after it, and the types that were complete there.
 #if BUSTER_WF_OPT
     const uint32_t names = wf_opt_should_capture(eng) ? wf_opt_names_in_body(eng, f->def) : 0u;
@@ -1107,9 +1124,11 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->late_clock = kept_back ? f->def + 1u : 0u;
     const uint32_t saved_known = eng->tags_known;
     const uint32_t saved_protos = eng->protos_known;
+    const uint32_t saved_places = eng->places_known;
     const uint32_t saved_ov_lim = eng->ov_visible_limit;
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
+    eng->places_known = d->places_known;
     eng->ov_visible_limit = d->ov_limit;
     if (BUSTER_UNLIKELY(eng->overloads != NULL))
     {
@@ -1154,11 +1173,24 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     st->tag_expansions += (f->flags & WF_AI_NEW_TAGS) != 0u ? 1u : 0u;
     const uint32_t base = wf_ai_place_body(eng, d);
     const uint32_t end = base + d->tok_count - 1u;
+    const uint32_t saved_mark = eng->place_mark;
+    const uint32_t saved_start = eng->place_start;
+    const uint32_t saved_place_fn = eng->place_fn;
+    wf_place_begin_function(eng, d->name_id);
+    const bool saved_tile_data_packed = eng->tile_data_packed;
+    bool ai_data_packed = (d->inl_flags & BUSTER_WF_INL_DATA_PACKED) != 0u && (d->inl_flags & BUSTER_WF_INL_IN_TILE) == 0u;
+#if BUSTER_WF_OPT
+    ai_data_packed = ai_data_packed && !wf_opt_should_capture(eng);
+#endif
     eng->tile = eng->lazy_tile;
+    eng->tile_data_packed = ai_data_packed;
     eng->tok_kind = eng->tile->kind;
     eng->tok_data = eng->tile->data;
     eng->expr_end = end;
     eng->fn_body_end = end;
+    eng->diag_fn_extension = d->is_extension != 0u;
+    eng->diag_decl_extension = false;
+    eng->diag_fn_floor = base + 1u;
     // Expansion refuses jumps. A list here cannot be reached by a jump in the caller's tokens.
     const uint32_t saved_jump_end = eng->jumps.end;
     eng->jumps.end = 0u;
@@ -1208,6 +1240,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         result = wf_release_vlas_cold(eng, saved_count, result);
     }
 
+    wf_calls_settle_cold(eng);
     st->depth -= 1u;
     while (eng->undo_count > saved_undo)
     {
@@ -1217,6 +1250,9 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
     wf_const_locals_end(eng, saved_undo);
     eng->undo_base = saved_undo_base;
+    eng->place_mark = saved_mark;
+    eng->place_start = saved_start;
+    eng->place_fn = saved_place_fn;
     eng->statement_count = eng->statement_base;
     eng->statement_base = saved_statements;
     wf_linked_end(eng, &reading, true);
@@ -1231,8 +1267,12 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     }
 #endif
     eng->late_clock = saved_clock;
+    eng->diag_fn_extension = saved_fn_ext;
+    eng->diag_decl_extension = saved_decl_ext;
+    eng->diag_fn_floor = saved_fn_floor;
     eng->tags_known = saved_known;
     eng->protos_known = saved_protos;
+    eng->places_known = saved_places;
     eng->ov_visible_limit = saved_ov_lim;
     if (BUSTER_UNLIKELY(eng->overloads != NULL))
     {
@@ -1262,6 +1302,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
     eng->cur_fn_target_idx = saved_fn_target_idx;
     eng->cur_fn_target_name_id = saved_fn_target_name;
     eng->decl_is_packed = saved_packed;
+    eng->tile_data_packed = saved_tile_data_packed;
     eng->tile = caller;
     eng->tok_kind = caller->kind;
     eng->tok_data = caller->data;
@@ -1270,6 +1311,7 @@ static WfVal wf_ai_expand(WfEngine* eng, WfAlwaysInline* st, uint32_t fi, uint32
         wf_call_restore_regs_cold(eng, save_mask);
     }
     wf_maybe_flush_mops(eng);
+    wf_place_mark_value(eng, result); // a structure's
     return result;
 }
 

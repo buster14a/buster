@@ -596,6 +596,7 @@ static void wf_engine_destroy(WfEngine* eng)
 #if BUSTER_WF_OPT
     wf_opt_destroy_cold(eng);
 #endif
+    wf_diag_destroy(eng);
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
         wf_elf_map_abort_cold(eng, false);
@@ -682,6 +683,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->linked, sizeof(WfLinkedNames));
         eng->linked = NULL;
     }
+    if (eng->places != NULL)
+    {
+        (void)munmap(eng->places, sizeof(WfPlaces));
+        eng->places = NULL;
+    }
     if (eng->fn_target_bits != NULL)
     {
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
@@ -750,6 +756,13 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->pp_exp_frames, (size_t)BUSTER_WF_PP_EXP_FRAMES_CAP * sizeof(struct WfPpExpFrame));
         eng->pp_exp_frames = NULL;
     }
+    if (eng->place_register_cap != 0u)
+    {
+        (void)munmap(eng->place_register_set, (size_t)eng->place_register_cap * sizeof(*eng->place_register_set));
+        eng->place_register_set = NULL;
+        eng->place_register_cap = 0u;
+        eng->place_register_count = 0u;
+    }
     eng->eh_events = NULL;
     eng->eh_event_count = 0u;
     eng->eh_event_cap = 0u;
@@ -777,8 +790,10 @@ static void wf_engine_destroy(WfEngine* eng)
 BUSTER_WF_COLD
 static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
 {
-    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0)) ^
+    const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
+    uint64_t h = UINT64_C(0xcbf29ce484222325) ^ ((uint64_t)c_std << 2) ^ (eng->pp_strict_ansi ? UINT64_C(1) : UINT64_C(0)) ^
                  (eng->target_cx16 ? UINT64_C(2) : UINT64_C(0));
+    h *= UINT64_C(0x100000001b3);
 #if BUSTER_WF_OPT
     if (eng->opt != NULL && eng->opt->cfg.opt_active)
     {
@@ -788,51 +803,38 @@ static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
         h = (h ^ eng->opt->cfg.isa_mask) * UINT64_C(0x100000001b3);
     }
 #endif
-    h = (h ^ (uint64_t)eng->cli_define_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_define_count; i += 1u)
+    const uint32_t dcnt = eng->cli_define_count;
+    const uint32_t ucnt = eng->cli_undef_count;
+    if (BUSTER_UNLIKELY((dcnt | ucnt) != 0u))
     {
-        const char* const s = eng->cli_defines[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)dcnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < dcnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_defines[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfe)) * UINT64_C(0x100000001b3);
-    }
-    h = (h ^ (uint64_t)eng->cli_undef_count) * UINT64_C(0x100000001b3);
-    for (uint32_t i = 0u; i < eng->cli_undef_count; i += 1u)
-    {
-        const char* const s = eng->cli_undefs[i];
-        if (s != NULL)
+        h = (h ^ (uint64_t)ucnt) * UINT64_C(0x100000001b3);
+        for (uint32_t i = 0u; i < ucnt; i += 1u)
         {
-            for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+            const char* const s = eng->cli_undefs[i];
+            if (s != NULL)
             {
-                h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                for (const uint8_t* p = (const uint8_t*)s; *p != 0u; p += 1u)
+                {
+                    h = (h ^ (uint64_t)*p) * UINT64_C(0x100000001b3);
+                }
             }
+            h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
         }
-        h = (h ^ UINT64_C(0xfd)) * UINT64_C(0x100000001b3);
     }
     return h;
-}
-
-// The same, which a batch asks for once a unit. While the -D and -U lines are the same strings at the same places, their hash is too.
-static inline uint64_t wf_predef_cfg_hash(WfEngine* eng)
-{
-    uint64_t print = ((uint64_t)eng->cli_define_count << 32) | ((uint64_t)eng->cli_undef_count << 2) | (eng->pp_strict_ansi ? 3u : 1u);
-#pragma clang loop vectorize(disable) interleave(disable) unroll(disable)
-    for (uint32_t i = 0u; i < eng->cli_define_count + eng->cli_undef_count; i += 1u)
-    {
-        const char* const line = i < eng->cli_define_count ? eng->cli_defines[i] : eng->cli_undefs[i - eng->cli_define_count];
-        print = (print ^ (uint64_t)(uintptr_t)line) * UINT64_C(0x9e3779b97f4a7c15);
-    }
-    if (BUSTER_WF_OPT || print != eng->predef_cfg_print)
-    {
-        eng->predef_cfg_hash = wf_predef_cfg_hash_cold(eng);
-        eng->predef_cfg_print = print;
-    }
-    return eng->predef_cfg_hash;
 }
 
 BUSTER_WF_COLD
@@ -982,6 +984,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
 #if BUSTER_WF_OPT
     wf_opt_reset_unit_cold(eng);
 #endif
+    wf_diag_reset(eng);
     eng->warm_reset_count += 1u;
 #if BUSTER_WF_CHECK_LABELS
     memset(eng->label_off, 0xff, (size_t)(eng->label_off_cap + 1u) * sizeof(uint32_t));
@@ -999,8 +1002,8 @@ static void wf_engine_reset_warm(WfEngine* eng)
     {
         eng->predef_snap = (WfPredefSnap*)(void*)wf_static_front_of(eng)->reserve.predef_snap;
     }
-    const WfPredefSnap* const snap = eng->predef_snap;
-    const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash(eng);
+    WfPredefSnap* const snap = eng->predef_snap;
+    const bool use_snap = snap != NULL && snap->valid && snap->cfg_hash == wf_predef_cfg_hash_cold(eng);
     const bool persist_idents = eng->batch_mode && eng->batch_ident_persist && use_snap && !wf_idents_full(eng);
     if (!persist_idents)
     {
@@ -1331,6 +1334,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tags_known = 0u;
     eng->late_proto = 0u;
     eng->protos_known = 0u;
+    eng->places_known = 0u;
+    if (eng->place_count != 0u)
+    {
+        wf_forget_places_cold(eng);
+    }
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->const_lit_count = 0u;
@@ -1343,9 +1351,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->const_local_first = 0u;
     eng->const_local_level = 0u;
     eng->const_local_count = 0u;
+    eng->const_strings = (WfConstStrings){ 0 };
     eng->const_locals_wait = false;
     wf_const_images_drop(eng);
     eng->struct_field_count = 0u;
+    wf_place_members_drop(eng);
     eng->fn_sig_count = 0u;
     eng->fn_sig_ext_used = 0u;
     eng->pp_if_depth = 0u;
@@ -1361,6 +1371,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
     eng->call_leaf_top = 0u;
+    eng->call_log.count = 0u;
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;
@@ -1742,6 +1753,10 @@ static void wf_engine_reset_warm(WfEngine* eng)
     }
     else
     {
+        if (snap != NULL)
+        {
+            snap->valid = false;
+        }
         eng->snap_arenas_ptr = NULL;
         eng->snap_mac_hwm = 0u;
         eng->snap_id_hwm = 0u;
@@ -1846,7 +1861,7 @@ static void wf_init_src_frame_0(WfEngine* eng, const char* path, uint64_t sz)
     sz = (uint64_t)start + length;
 #else
     const uint32_t start = wf_source_bom_len(eng->src_arena, sz);
-    if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+    if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
     {
         const uint64_t length = (uint64_t)start + wf_replace_trigraphs_cold(eng, eng->src_arena + start, (uint32_t)sz - start);
         if (length != sz)
@@ -2760,14 +2775,17 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
         eng->unity_checked = false;
         eng->lazy_static_fns = false;
+        eng->tile_data_packed = false;
     }
     if (eng->batch_mode)
     {
         wf_pp_init_sys_dirs_cold(eng);
     }
     {
-        // The directory kinds change which directory serves a name, so they key the VFS too (#5301).
-        const uint64_t dir_kinds = (uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) | ((uint64_t)eng->inc_after_count << 32);
+        // The directory kinds and C edition/strictness change header lookup and trigraph replacement, so they key the VFS too (#5301, #6740).
+        const uint64_t dir_kinds = (uint64_t)eng->inc_quote_count | ((uint64_t)eng->inc_isystem_count << 16) |
+                                   ((uint64_t)eng->inc_after_count << 32) | ((uint64_t)wf_c_std_effective(eng->pp_c_std) << 48) |
+                                   ((uint64_t)eng->pp_strict_ansi << 56);
         uint64_t vprint = (((uint64_t)eng->inc_dir_count << 1) | UINT64_C(1)) ^ (dir_kinds * UINT64_C(0x9e3779b97f4a7c15));
         for (uint32_t d = 0u; d < eng->inc_dir_count; d += 1u)
         {
@@ -2824,6 +2842,12 @@ static void wf_prepare_unit_cold(WfEngine* eng)
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->pp_predefs_seeded && eng->predef_snap != NULL && eng->predef_snap->valid &&
+                        eng->predef_snap->cfg_hash != wf_predef_cfg_hash_cold(eng)))
+    {
+        eng->predef_snap->valid = false;
+        wf_engine_reset_warm(eng);
     }
     if (!eng->pp_predefs_seeded)
     {
@@ -4309,7 +4333,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active && eng->diag_pedantic == 0u
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
@@ -4361,7 +4385,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active && eng->diag_pedantic == 0u
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif

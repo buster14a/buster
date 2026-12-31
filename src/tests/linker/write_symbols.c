@@ -395,10 +395,10 @@ static bool executable_test_symbols(const ExecutableTestDirectory* directory)
     }
     // Linker boundaries have image addresses, not module TLS offsets. Link accepts this contradictory type, so the
     // optional table must refuse it before changing the existing destination, on every path and lane partition.
-    const uint8_t boundary_flags = link->symbols.flags[ids[6]];
-    link->symbols.flags[ids[6]] = BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_TLS;
     if (valid)
     {
+        const uint8_t boundary_flags = link->symbols.flags[ids[6]];
+        link->symbols.flags[ids[6]] = BUSTER_LINK_SYMBOL_GLOBAL | BUSTER_LINK_SYMBOL_TLS;
         write.options.symbols = &selected;
         for (uint32_t l = 0; valid && l < BUSTER_ARRAY_LENGTH(executable_test_lane_counts); l += 1)
         {
@@ -411,8 +411,8 @@ static bool executable_test_symbols(const ExecutableTestDirectory* directory)
                                    file.pointer != 0 && memcmp(file.pointer, reference.pointer, file.length) == 0,
                                    "linker boundary TLS refusal preserves destination", lanes);
         }
+        link->symbols.flags[ids[6]] = boundary_flags;
     }
-    link->symbols.flags[ids[6]] = boundary_flags;
     // Zero-sized TLS definitions are valid Link input. If their output section would be absent, refuse the optional
     // attachment rather than pairing a TLS-relative value with a non-TLS section index.
     for (uint32_t i = 0; valid && i < 2; i += 1)

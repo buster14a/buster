@@ -502,7 +502,7 @@ struct ShippedProgram
 };
 
 static const char* const hot_cc[] = { BUSTER_WF_HOT_ENGINE, NULL };
-static const char* const hot_opt[] = { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER, NULL };
+static const char* const hot_opt[] = { BUSTER_WF_HOT_OPTIMIZER, NULL };
 static const char* const hot_cxx[] = { BUSTER_WF_HOT_CXX, NULL };
 static const char* const hot_ld[] = { BUSTER_WF_HOT_LINKER, NULL };
 static const char* const hot_ldc[] = { BUSTER_WF_HOT_CLIENT, NULL };
@@ -1698,6 +1698,8 @@ static const Fault faults[] = {
     { "a corpus that nobody knows", "sed -i 's/^evidence end/evidence result objects doom O2 same 1\\n&/' objects.report", "objects doom O2 in objects.report isn't on the list", true },
     { "an output that differs", "sed -i 's/linked raddbg daemon same/linked raddbg daemon different/' linked.report", "linked raddbg daemon in linked.report is `different`", true },
     { "a program without its hash", "sed -i '/^evidence program base buster-opt/d' objects.report", "doesn't say which buster-opt of the unchanged parent it saw", true },
+    { "objects from a different candidate buster-cc", "sed -i 's/^evidence program head buster-cc .*/evidence program head buster-cc 0000000000000000/' objects.report", "objects.report has buster-cc of the candidate with the hash 0000", true },
+    { "objects from a different candidate buster-opt", "sed -i 's/^evidence program head buster-opt .*/evidence program head buster-opt 0000000000000000/' objects.report", "objects.report has buster-opt of the candidate with the hash 0000", true },
     { "a program that two reports saw differently", "sed -i 's/^evidence program head buster-ld ..../evidence program head buster-ld 0000/' linked.report", "buster-ld of the candidate with the hash 0000", true },
     { "a padded program without its hash", "sed -i '/^evidence program head buster-ld+/d' speed.report", "doesn't say which buster-ld of the candidate it saw", true },
     { "another clang", "sed -i 's/^evidence toolchain clang ..../evidence toolchain clang 0000/' objects.report", "toolchain clang with the hash 0000", true },

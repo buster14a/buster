@@ -400,13 +400,14 @@ the called function. c-testsuite, `sqlite3.c`, `shell.c`, Lua and RAD have none 
 `-g`, `-fPIC` and `-ffast-math` still refuse the unit. B1 reserves room for a function's IR by its tokens, and builds one that
 needs more again with eight times as much.
 
-**The unit's tables (#6396).** The module's symbols, their names, the data that functions bring, its relocations and its parameters are in tables that
-start with an estimate for the unit (`wf_opt_mod_set_caps_for_engine`). One that is full moves to one of twice the size at the top of the module's
-arena (`wf_opt_mod_grow_cold`), so keep an index and no pointer across a call that may add to a table. Both drivers have these limits:
-65,535 symbols in an object (`symbol table capacity exceeded`) and 131,071 names in a unit. Where the kernel gives the optimizer no memory,
-under `ulimit -v` for example, the unit compiles with `-O0`'s code and one line on stderr says so:
-`warning: the optimizer had no memory for N functions, which have -O0's code (FILE)`. It is the only warning of the driver, which takes `-w` and
-the `-W` options and ignores them, so they don't change it. `--opt-strict` fails instead.
+**File-scope initializers (#6596)** stay in the object. B1 and constant evaluation share `wf_init_view`.
+Symbol order preserves identity even for identical bytes. Standalone IR copies the initializers and rejects
+missing bytes, relocation owners or targets. `--opt-verify` checks functions and new relocations in place.
+
+**The unit's tables (#6396)** start at `wf_opt_mod_set_caps_for_engine`'s estimates. A full table doubles in
+the arena. Keep indices across calls that can add entries. Both drivers limit an object to 65,535 symbols
+(`symbol table capacity exceeded`) and a unit to 131,071 names. On allocation failure the optimizer warns
+even with `-w` or `-W` options. `--opt-strict` fails instead.
 
 **Code that can't run** (#6319) has no block that leads to it, and blocks without a predecessor are dropped when B1 finishes a
 function, so what only they name isn't in the object. For that B1 gives a condition that it knows, or a `switch` on a constant,
@@ -533,8 +534,8 @@ division by zero, one that overflows, and a shift past the width stay as they ar
   addresses, 616 to 647 strings, 65,535 functions and one more, 70,535 that nothing calls, a unit before and after clang's preprocessor, and one without memory. The
   numbers just around each table's size are in `wf_opt_test --ir`. The `rad` gate has `lnk.c` after clang's preprocessor. The `san` gate's driver is
   built with `BUSTER_WF_OPT_SMALL_TABLES=1`: each table starts with one element, and is poisoned where it was once it has moved. It compiles
-  c-testsuite, SQLite and Lua, and `samples/compiler/opt/exec/tables.c`, and `symbols.c` from the usual sizes, with each growth refused in turn
-  (`BUSTER_WF_OPT_FAIL_GROWTH`).
+  c-testsuite, SQLite and Lua. It refuses each growth in turn (`BUSTER_WF_OPT_FAIL_GROWTH`) in `opt/exec/tables.c`,
+  `symbols.c` (usual sizes) and `initializers.c` (only symbols and names grow).
 - Every fixture of `samples/compiler/values` against clang. `wf_opt_fallbacks` lists the fixtures with functions that fall
   back
   and how many each has, so a change either way is a change of that table.

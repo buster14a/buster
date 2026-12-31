@@ -235,8 +235,9 @@ static inline uint32_t wf_find_question_marks(const uint8_t* s, uint32_t n)
 }
 
 // Replaces the trigraphs (C17 5.2.1.1) in the N bytes at S, which is done to a whole file as it is loaded and only under the
-// strict -std= options, as in clang and gcc (#6535). Returns the new length. The lines stay, and the bytes that are left over at
-// the end become 0, as the padding behind them is. S needs BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
+// strict ISO -std= options prior to C23 (-ansi, C90, C95, C99, C11, C17), as in clang and gcc (#6535, #6740). Returns the new
+// length. The lines stay, and the bytes that are left over at the end become 0, as the padding behind them is. S needs
+// BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
 //
 // Two trigraphs can't overlap, since the third character is never a '?'. So each 64 bytes are three compares, a table and a
 // compress. And no new one can arise, so text that was done before stays as it is.
@@ -676,12 +677,21 @@ static inline bool wf_dep_dir_is_sys(const WfEngine* eng, uint32_t dir_idx)
     return dir_idx != UINT32_MAX && dir_idx >= eng->inc_sys_start && dir_idx < eng->inc_dir_count;
 }
 
-// Whether the current include frame or any enclosing include frame was found in a system directory
-// (-isystem, built-in system dirs, or -idirafter; matching clang's FileCharacteristic, #6618).
+// A GNU marker can change the current header's class after entry. Otherwise use the
+// recorded occurrence (#6493), falling back to the include stack for ordinary preprocessing.
 BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_in_system_header_cold(const WfEngine* eng)
 {
     bool sys = false;
+    const WfDiagSrcMap* const sm = eng->diag_src;
+    if (sm != NULL && eng->inc_depth > 0u && eng->inc_depth < BUSTER_WF_MAX_INC_DEPTH && eng->inc_stack[eng->inc_depth].marker_class == 0u)
+    {
+        const int32_t ps = sm->frame_span[eng->inc_depth];
+        if (ps >= 0 && (uint32_t)ps < sm->count)
+        {
+            sys = sm->spans[ps].is_sys;
+        }
+    }
     for (uint32_t i = eng->inc_depth + 1u; !sys && i != 0u; i -= 1u)
     {
         const WfIncFrame* const fr = &eng->inc_stack[i - 1u];
@@ -694,6 +704,129 @@ static bool wf_pp_in_system_header_cold(const WfEngine* eng)
     }
     return sys;
 }
+
+BUSTER_WF_COLD
+static bool wf_diag_path_eq_bytes(const WfEngine* eng, uint32_t a_off, uint32_t a_len, const char* b, uint32_t b_len)
+{
+    return a_len == b_len && (a_len == 0u || memcmp(eng->src_arena + a_off, b, a_len) == 0);
+}
+
+// Freezes an immutable per-occurrence header source span under -pedantic/-pedantic-errors (#6493).
+// When one physical file is entered again in the same unit with a conflicting classification or path, or as a
+// repeated active (non-skipped) user inclusion, copies its bytes into a disjoint src_arena slice so late reads
+// and warning deduplication keep distinct occurrences separate while repeated system headers and empty files reuse.
+BUSTER_WF_COLD
+static int32_t wf_diag_register_hdr_span_cold(
+    WfEngine* eng, uint64_t dev, uint64_t ino, uint32_t* io_start, uint32_t* io_end,
+    uint32_t path_off, uint32_t path_len, uint32_t dir_idx, bool force_sys, bool* out_copied)
+{
+    int32_t res = -1;
+    if (out_copied != NULL)
+    {
+        *out_copied = false;
+    }
+    WfDiagSrcMap* const sm = wf_diag_src_ensure_cold(eng);
+    if (sm != NULL)
+    {
+        const int32_t parent_span = eng->inc_depth > 0u && eng->inc_depth < BUSTER_WF_MAX_INC_DEPTH
+                                        ? sm->frame_span[eng->inc_depth]
+                                        : -1;
+        const bool local_sys = force_sys || wf_dep_dir_is_sys(eng, dir_idx);
+        const bool is_sys = local_sys || wf_pp_in_system_header_cold(eng);
+        uint32_t start = *io_start;
+        uint32_t end = *io_end;
+        const uint32_t len = end > start ? end - start : 0u;
+        const char* const pbytes = (const char*)(eng->src_arena + path_off);
+        int32_t exact_idx = -1;
+        int32_t reuse_idx = -1;
+        bool range_conflict = false;
+        for (uint32_t i = 0u; i < sm->count; i += 1u)
+        {
+            const WfDiagSrcSpan* const sp = &sm->spans[i];
+            const bool same_path = sp->path_off == path_off && sp->path_len == path_len
+                                       ? true
+                                       : wf_diag_path_eq_bytes(eng, sp->path_off, sp->path_len, pbytes, path_len);
+            if (sp->src_start == start && sp->src_end == end)
+            {
+                if ((is_sys || len == 0u) && sp->is_sys == is_sys && same_path)
+                {
+                    exact_idx = (int32_t)i;
+                }
+                else if (len != 0u)
+                {
+                    range_conflict = true;
+                }
+            }
+            else if (len != 0u && start < sp->src_end && sp->src_start < end)
+            {
+                range_conflict = true;
+            }
+            if (is_sys && reuse_idx < 0 && (dev | ino) != 0u && sp->dev == dev && sp->ino == ino &&
+                sp->is_sys && (sp->src_end - sp->src_start) == len && same_path)
+            {
+                reuse_idx = (int32_t)i;
+            }
+        }
+        if (exact_idx >= 0)
+        {
+            res = exact_idx;
+        }
+        else if (reuse_idx >= 0)
+        {
+            const WfDiagSrcSpan* const sp = &sm->spans[reuse_idx];
+            *io_start = sp->src_start;
+            *io_end = sp->src_end;
+            if (out_copied != NULL)
+            {
+                *out_copied = sp->src_start != start;
+            }
+            res = reuse_idx;
+        }
+        else
+        {
+            if (range_conflict)
+            {
+                sm->has_mixed = true;
+                const uint32_t copy_start = wf_src_arena_alloc_cold(eng, len + BUSTER_WF_SRC_PAD);
+                if (!eng->failed)
+                {
+                    if (len != 0u)
+                    {
+                        memcpy(eng->src_arena + copy_start, eng->src_arena + start, len);
+                    }
+                    memset(eng->src_arena + copy_start + len, 0, BUSTER_WF_SRC_PAD);
+                    start = copy_start;
+                    end = copy_start + len;
+                    *io_start = start;
+                    *io_end = end;
+                    if (out_copied != NULL)
+                    {
+                        *out_copied = true;
+                    }
+                }
+            }
+            if (!eng->failed)
+            {
+                const WfDiagSrcSpan ns = {
+                    .dev = dev,
+                    .ino = ino,
+                    .src_start = start,
+                    .src_end = end,
+                    .path_off = path_off,
+                    .path_len = path_len,
+                    .parent_span = parent_span,
+                    .is_sys = is_sys,
+                    .local_sys = local_sys,
+                    .pad = { 0u, 0u },
+                };
+                res = wf_diag_src_add_cold(eng, &ns);
+            }
+        }
+    }
+    return res;
+}
+
+// Relative system classification of a header inside a flat variant recording when dep_track is off (#6493).
 
 // The hdr_cache entry of the header at include frame d, -1 for the main file: a compositional replay's continuation
 // frame has none of its own and names its header in inc_cont (#5368).
@@ -1817,7 +1950,7 @@ static WfHdrReplayPool* wf_hdr_pool_ensure_cold(WfEngine* eng)
 // Whether headers are recorded and replayed: identifiers keep their numbers from unit to unit then.
 static inline bool wf_hdr_replay_on(const WfEngine* eng)
 {
-    return eng->batch_mode && eng->batch_ident_persist;
+    return eng->batch_mode && eng->batch_ident_persist && eng->diag_pedantic == 0u;
 }
 
 BUSTER_WF_COLD
@@ -12627,12 +12760,37 @@ static bool wf_pp_load_header_cold(WfEngine* eng, int fd, WfHdrOpened* opened, c
     return !eng->failed;
 }
 
+// Deferred diagnostics need the actual spelling and system status of each include, even if a cached file
+// has several names. Preserve each occurrence before reading any of its tokens.
+BUSTER_WF_COLD
+static uint64_t wf_diag_enter_header(WfEngine* eng)
+{
+    WfIncFrame* const f = &eng->inc_stack[eng->inc_depth];
+    const WfHdrCacheEntry* const ce = f->hdr_idx >= 0 ? &eng->hdr_cache[f->hdr_idx] : NULL;
+    eng->inc_depth -= 1u;
+    const int32_t span = wf_diag_register_hdr_span_cold(eng, ce != NULL ? ce->dev : 0u, ce != NULL ? ce->ino : 0u,
+                                                       &f->src_start, &f->src_end, f->file_path_off, f->file_path_len,
+                                                       f->dir_idx, false, NULL);
+    eng->inc_depth += 1u;
+    if (eng->diag_src != NULL)
+    {
+        eng->diag_src->frame_span[eng->inc_depth] = span;
+    }
+    eng->cur_src_start = f->src_start;
+    eng->cur_src_end = f->src_end;
+    f->saved_pos = f->src_start;
+    f->line_off = f->src_start;
+    return f->src_start;
+}
+
+
 BUSTER_WF_WARM_FE
 static uint64_t wf_pp_push_fd_cold(
     WfEngine* eng, int fd, WfHdrOpened* opened, const char* full_path, uint32_t dir_idx, uint64_t resume_pos, bool allow_replay,
     int32_t* out_hdr_idx)
 {
     uint64_t result = resume_pos;
+    const uint32_t parent_depth = eng->inc_depth;
     int32_t pushed_idx = -1;
     if (BUSTER_UNLIKELY(eng->inc_depth + 1u >= BUSTER_WF_MAX_INC_DEPTH))
     {
@@ -12721,7 +12879,7 @@ static uint64_t wf_pp_push_fd_cold(
                 wf_normalize_lone_cr(eng, eng->src_arena + start, got, start >= eng->src_map_limit);
                 cxx_normalise(eng, &start, &got);
 #else
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
                 {
                     got = wf_replace_trigraphs_cold(eng, eng->src_arena + start, got);
                 }
@@ -12800,6 +12958,19 @@ static uint64_t wf_pp_push_fd_cold(
                 result = (uint64_t)start;
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && eng->inc_depth > parent_depth && !eng->failed))
+    {
+        WfIncFrame* const f = &eng->inc_stack[eng->inc_depth];
+        const uint32_t len = (uint32_t)strlen(full_path);
+        if (!wf_diag_path_eq_bytes(eng, f->file_path_off, f->file_path_len, full_path, len))
+        {
+            f->file_path_off = wf_src_arena_copy_literal_cold(eng, (const uint8_t*)full_path, len, 0u);
+            f->file_path_len = len;
+            f->virt_file_off = f->file_path_off;
+            f->virt_file_len = len;
+        }
+        result = wf_diag_enter_header(eng);
     }
     if (out_hdr_idx != NULL)
     {
@@ -13662,7 +13833,9 @@ static uint64_t wf_pp_handle_include_impl_cold(
 {
     uint64_t result = next;
     bool done = false;
-    const bool replays = !is_next || eng->batch_mode;
+    const uint32_t entry_depth = eng->inc_depth;
+    bool opened_file = false;
+    const bool replays = (!is_next || eng->batch_mode) && eng->diag_pedantic == 0u;
     if (BUSTER_UNLIKELY(eng->hdr_rec_active && is_next && eng->hdr_rec != NULL))
     {
         eng->hdr_rec->used_inc_next = true;
@@ -14103,6 +14276,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     {
                         eng->dm->env = 0u; // the process sees the header for the first time: it has no number yet
                     }
+                    opened_file = true;
                     const uint64_t rpos = wf_pp_push_fd_cold(eng, fd, &opened, resolved, dir_idx, next, replays, &pushed_hdr_idx);
                     if (eng->hdr_rec_active && eng->inc_depth > prev_depth && eng->cur_src_start < BUSTER_WF_VFS_BASE(eng))
                     {
@@ -14224,6 +14398,10 @@ static uint64_t wf_pp_handle_include_impl_cold(
                 }
             }
         }
+    }
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u && !opened_file && eng->inc_depth > entry_depth && !eng->failed))
+    {
+        result = wf_diag_enter_header(eng);
     }
     return result;
 }
@@ -15447,7 +15625,9 @@ static int64_t wf_pp_eval_has_query_resolved_cold(WfEngine* eng, uint32_t qid, c
                           strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
                           strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
-                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
+                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_rotateleft32") == 0 ||
+                          strcmp(s, "__builtin_rotateright32") == 0 || strcmp(s, "__builtin_rotateleft64") == 0 ||
+                          strcmp(s, "__builtin_rotateright64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || wf_sync_has_builtin_cold(s, sl) ||
@@ -24053,8 +24233,9 @@ static uint64_t wf_pp_call_plain(WfEngine* eng, uint32_t in_i, uint32_t out_n, u
     if (BUSTER_LIKELY((opens & 1u) != 0u && end != 0u && (count == params || (variadic && count + 1u >= params)) &&
                       out_n + room <= st->out_cap && st->src_k[next_i] != WF_TOK_LPAREN))
     {
-        uint8_t kinds[64] __attribute__((aligned(64)));
-        uint32_t datas[64] __attribute__((aligned(64)));
+        // 16 lanes more, since an argument's last lanes are read whole (wf_soa_copy_run).
+        uint8_t kinds[64u + 16u] __attribute__((aligned(64)));
+        uint32_t datas[64u + 16u] __attribute__((aligned(64)));
         bool ok = true;
         if (macros != 0u)
         {
@@ -25242,11 +25423,33 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 #else
     const bool has_opt_predefs = false;
 #endif
-    if (!(!eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
+    const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
+    if (!(c_std == WF_C_STD_17 && !eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
     {
         if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
         {
             wf_materialize_baked_pp_cold(eng);
+        }
+        if (c_std == WF_C_STD_90)
+        {
+            const uint32_t vid = wf_pp_intern_raw(eng, (const uint8_t*)"__STDC_VERSION__", 16u);
+            wf_pp_undef_id(eng, vid);
+        }
+        else if (c_std == WF_C_STD_95)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 199409L");
+        }
+        else if (c_std == WF_C_STD_99)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 199901L");
+        }
+        else if (c_std == WF_C_STD_11)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 201112L");
+        }
+        else if (c_std == WF_C_STD_23)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
         }
         if (eng->pp_strict_ansi)
         {
@@ -25255,6 +25458,12 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
             wf_pp_undef_id(eng, lid);
             wf_pp_undef_id(eng, uid);
             wf_pp_define_cstr_line_cold(eng, "__STRICT_ANSI__ 1");
+#if !BUSTER_WF_CXX
+            if (eng->id_lazy_mode == 0u && BUSTER_WF_ASM_KW_ID <= eng->ident_count)
+            {
+                wf_pp_update_ident_caches(eng, BUSTER_WF_ASM_KW_ID, WF_TOK_IDENT);
+            }
+#endif
         }
 #if BUSTER_WF_OPT
         if (has_opt_predefs)
@@ -25298,7 +25507,7 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
                 memset(line + length, 0, BUSTER_WF_SRC_PAD);
                 wf_normalize_lone_cr(eng, line, (uint32_t)length, false);
 #if !BUSTER_WF_CXX
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
                 {
                     (void)wf_replace_trigraphs_cold(eng, line, (uint32_t)length);
                 }

@@ -43,6 +43,8 @@ struct WfOptWorkMetrics
     uint64_t verify_home_writes_checked;
     uint64_t ssa_scratch_peak_bytes;
     uint64_t verify_scratch_peak_bytes;
+    uint64_t statement_looks; // how often 64 tokens were searched for a statement's end (wf_sink_no_constant_cold)
+    uint64_t unread_functions; // how many functions -O0's reader reads as well (WfB1FnCtx.unread)
 };
 static WfOptWorkMetrics wf_opt_test_metrics;
 static inline void wf_opt_metric_max_u64(uint64_t* dst, uint64_t val)
@@ -7171,7 +7173,8 @@ static bool wf_opt_dump_bin(const WfOptModule* mod, uint8_t* out_buf, size_t out
     hdr.reloc_count = mod->reloc_count;
     hdr.func_count = mod->func_count;
 
-    if (wf_opt_bin_write(out_buf, out_cap, &pos, &hdr, sizeof(hdr)) &&
+    if (!mod->globals_in_object &&
+        wf_opt_bin_write(out_buf, out_cap, &pos, &hdr, sizeof(hdr)) &&
         wf_opt_bin_write(out_buf, out_cap, &pos, mod->syms, (size_t)mod->sym_count * sizeof(WfOptSymbol)) &&
         wf_opt_bin_write(out_buf, out_cap, &pos, mod->param_tys, (size_t)mod->param_used) &&
         wf_opt_bin_write(out_buf, out_cap, &pos, mod->param_agg_sizes, (size_t)mod->param_used * sizeof(uint32_t)) &&

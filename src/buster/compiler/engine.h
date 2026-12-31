@@ -632,11 +632,13 @@ static inline const char* wf_stray_reason(uint8_t c)
 typedef uint32_t WfTypeCode; // 15 bits, which tables keep in 16
 #define BUSTER_WF_TYPE_VOLATILE 0x0001u // to 0x0008
 #define BUSTER_WF_TYPE_CONST 0x0010u    // to 0x0080
+#define BUSTER_WF_TYPE_CONST_ALL 0x00f0u // that of any level
 // `signed char` rather than `char`, or `long long` rather than `long`, at the end of the pointers: the word says which.
 #define BUSTER_WF_TYPE_MARK 0x0100u
 #define BUSTER_WF_TYPE_RESTRICT 0x0200u // to 0x0800
 #define BUSTER_WF_TYPE_ATOMIC 0x2000u   // among the qualifiers that wf_type_qualify adds, and in no code
 #define BUSTER_WF_TYPE_ROW 0x4000u
+#define BUSTER_WF_PLACE_FIELD_MARK UINT32_C(0x40000000) // in WfMemberCache.field_idx, whose high half goes into WfEngine.place_mark: BUSTER_WF_TYPE_ROW there
 #define BUSTER_WF_TYPE_OWN (BUSTER_WF_TYPE_CONST | BUSTER_WF_TYPE_VOLATILE | BUSTER_WF_TYPE_RESTRICT)
 #define BUSTER_WF_TYPE_BELOW 0x0ceeu // the qualifiers of levels 1 to 3, which are the target's from level 0 on
 #define BUSTER_WF_TYPE_LAST 0x0888u  // the deepest level's, which have no place behind one more pointer
@@ -1192,6 +1194,9 @@ _Static_assert(sizeof(WfTypeSlot) == 32u, "two slots in a cache line");
 #define BUSTER_WF_LINK_LOG_CAP (6u * BUSTER_WF_MAX_IDENTS) // `weak`, `used`, a visibility, always_inline and a counted array, once each, and wf_note_object_align_cold's share
 
 #define BUSTER_WF_MAX_REDECLARED 4096u
+#define BUSTER_WF_PLACE_REGISTERS 512u // places for the first `register` parameters of a unit that `&` is checked for, a page: a power of two
+#define BUSTER_WF_PLACE_WHOLES 64u // a power of two
+#define BUSTER_WF_PLACE_MEMBERS 32768u // names with a place of their own in WfEngine.place_member: two that share one cost time and change no answer
 
 // An object whose type a second declaration completed, or whose alignment it raised, while functions were held back: a body from before it
 // is read with the first binding, code and alignment.
@@ -1500,6 +1505,20 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
 #define BUSTER_WF_VAL_NULL (BUSTER_WF_VAL_IMM | (UINT64_C(2) << 8)) // the constant 0 of type int
 
+// The log of the direct calls that -O0 has read (WfEngine.call_log, wf_calls_check_warm): the reader of a call leaves the values of its first arguments, as
+// they were read, its function's binding and the number of arguments there, and compares nothing.
+#define BUSTER_WF_CALLS 128u     // they are checked before another one is noted
+#define BUSTER_WF_CALLS_MANY 64u // and behind a function that has left as many
+typedef struct WfCallLog WfCallLog;
+struct WfCallLog
+{
+    uint32_t count;
+    bool wide; // whether an argument may be a wide string literal, whose type isn't in its value
+    uint64_t fns[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64)));
+    uint64_t counts[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64))); // of the arguments
+    WfVal args[BUSTER_WF_CALLS + 8u][8] __attribute__((aligned(64)));   // the first six
+};
+
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
     return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
@@ -1807,10 +1826,16 @@ typedef struct WfMemberCache WfMemberCache;
 struct WfMemberCache
 {
     uint32_t full_key;
-    uint32_t field_idx;
+    uint32_t field_idx; // with BUSTER_WF_PLACE_FIELD_MARK for one whose type mentions a `const`: wf_member_cache_field
     WfVal packed_val;
 } __attribute__((aligned(16)));
 _Static_assert(sizeof(WfMemberCache) == 16u, "WfMemberCache must be 16 bytes");
+
+// The member's number in WfEngine.struct_fields.
+static inline uint32_t wf_member_cache_field(const WfMemberCache* c)
+{
+    return c->field_idx & ~BUSTER_WF_PLACE_FIELD_MARK;
+}
 
 // 4-way flat global struct-member cache line (full_key = (sid<<19)|fid is unique; 1 SSE compare!).
 typedef struct WfMemberSet WfMemberSet;
@@ -2098,6 +2123,7 @@ struct WfLinkedName
 #define BUSTER_WF_LINKED_OPEN 2u     // one was `int f();`
 #define BUSTER_WF_LINKED_EMPTY 4u    // the file has `int f() { ... }` and a prototype behind it with parameters
 #define BUSTER_WF_LINKED_FILES 8u    // one may be the file's own: no name without linkage hid a static function there
+#define BUSTER_WF_LINKED_FRONT 16u   // the file had not declared the name in front of one, which has parameters if it is a function
 
 // What a declaration in a function changed: a row as it was, or one that is new, whose id was 0.
 typedef struct WfLinkedChange WfLinkedChange;
@@ -2107,6 +2133,15 @@ struct WfLinkedChange
     uint32_t row;
 };
 #define BUSTER_WF_MAX_LINKED_CHANGES 262144u
+
+// Names in the order in which the file defines them, and the number of each one's first place, from 1 on, for those that are indexed.
+#define BUSTER_WF_FEW_PLACES 16u
+typedef struct WfPlaces WfPlaces;
+struct WfPlaces
+{
+    uint32_t ids[BUSTER_WF_MAX_IDENTS];
+    uint32_t number_of[BUSTER_WF_MAX_IDENTS];
+};
 
 // One row for each name, and where each name's is, plus one. Both are zero behind linked_count.
 typedef struct WfLinkedNames WfLinkedNames;
@@ -2157,6 +2192,32 @@ struct WfStatementNames
 };
 #define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
 
+// A string literal in the initializer of a `const` object of a function, which is read twice: for the object, and for its value when a constant
+// expression asks. It is one array with one address in both (C17 6.4.5p6).
+typedef struct WfConstString WfConstString;
+struct WfConstString
+{
+    uint32_t token; // its first one: adjacent ones behind it have an entry that nothing asks for
+    uint32_t image; // where its bytes are in const_images
+    uint32_t size;  // how many, with the terminator, or 0 while nothing has read its value
+    uint32_t width; // of an element
+    uint32_t base;  // that of its address, .rodata's or an object's of buster-opt, or 0 while it has none
+    uint32_t at;    // its offset from there
+};
+#define BUSTER_WF_MAX_CONST_STRINGS 16384u
+
+// Those of one declaration, from its first `const` object with an initializer on. The others behind it share them.
+typedef struct WfConstStrings WfConstStrings;
+struct WfConstStrings
+{
+    const struct WfTile* tile;
+    uint32_t from;  // that initializer's first token
+    uint32_t size;  // and how many there are up to the declaration's end
+    uint32_t first; // its literals in const_strings
+    uint32_t end;
+    uint32_t used;  // how many const_strings has, with those of other initializers
+};
+
 // The rows of the two undo logs that wf_hide_rows_cold has put aside: how many, and where they began. With no_room there are none, the unit has
 // failed, and the names are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenRows WfHiddenRows;
@@ -2167,6 +2228,7 @@ struct WfHiddenRows
     uint32_t name_mark;
     uint32_t tag_mark;
     uint32_t consts;  // const_local_first
+    WfConstStrings strings; // const_strings
     bool consts_wait; // const_locals_wait
     bool no_room;
 };
@@ -2305,10 +2367,8 @@ struct WfConstLocal
     uint32_t relocs_end;   // up to here
     uint32_t notes;        // what its initializer noted about unions, in const_image_notes: from this one
     uint32_t notes_end;
-    uint32_t strings;      // the string literals of its initializer, in const_images too
-    uint32_t strings_size;
-    uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
-    uint32_t strings_base; // or where they are in this object of buster-opt's (BUSTER_WF_CE_SYM_IR), if it isn't 0
+    WfConstStrings strings; // the string literals of its declaration
+    WfConstStrings around;  // and what the engine's const_strings was before
     uint32_t base;         // that of its addresses if it is static, which only buster-opt notes here (BUSTER_WF_CE_SYM_IR), or 0
     uint16_t undo;         // its entry in the undo log
     uint16_t hidden;       // which const_local_level put that aside, or 0
@@ -2333,9 +2393,36 @@ struct WfInitNote
 };
 
 // Whether and how the unit has failed, for one who reads an expression that another reader may take (wf_failure_now).
+typedef struct WfDiagErrSite WfDiagErrSite;
+struct WfDiagErrSite
+{
+    const char* message;
+    int32_t file_hdr;
+    uint32_t report_off;
+    uint32_t line;
+    uint16_t rule;
+    bool valid;
+    uint8_t pad;
+};
+
+// Lazily mapped pending diagnostic buffer (NULL on every zero-diagnostic compile).
+// Uses an open-addressed dedup hash table with backward-shift deletion for O(1) speculative rewind.
+#define BUSTER_WF_DIAG_INIT_CAP 64u
+#define BUSTER_WF_DIAG_MAX_CAP 65536u
+
+typedef struct WfDiagMark WfDiagMark;
+struct WfDiagMark
+{
+    uint32_t count;
+    uint32_t overflow_count;
+    WfDiagErrSite err;
+};
+
 typedef struct WfFailure WfFailure;
 struct WfFailure
 {
+    WfDiagMark diag_mark;
+    bool from_diag;
     const char* reason;
     bool failed;
     bool untyped;
@@ -2381,6 +2468,7 @@ struct WfTypeLog
 };
 #define BUSTER_WF_TYPE_UNDECIDED 0x01u // const_undecided
 #define BUSTER_WF_TYPE_FAILED 0x02u
+#define BUSTER_WF_TYPE_REGISTER 0x04u // each `&` asks for a `register` variable, which wf_place_ask_register_cold turns off while it looks: its answers have checked less
 
 // What constant expressions read: one allocation, of which most units use no page.
 // The records and enums that the function has got from its text, each by the token that it came from (wf_type_of_text_cold). A unit can't have more
@@ -2404,6 +2492,7 @@ struct WfConstTables
     _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
     _Alignas(4096) WfConstLeaf const_leaves[BUSTER_WF_MAX_CONST_LEAVES];
     _Alignas(4096) WfConstLocal const_locals[BUSTER_WF_MAX_CONST_LOCALS]; // of the function that is being lowered
+    _Alignas(4096) WfConstString const_strings[BUSTER_WF_MAX_CONST_STRINGS];
     _Alignas(4096) uint8_t const_images[BUSTER_WF_CONST_IMAGE_BYTES];
     _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
     WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
@@ -3273,6 +3362,14 @@ struct WfJumpExpr
     bool placed;
 };
 
+// The scope that wf_scope_of_token_cold found for a token of a body, whose neighbours in one declaration have the same one. At 0 nothing is known.
+typedef struct WfScopeNote WfScopeNote;
+struct WfScopeNote
+{
+    uint32_t at;
+    uint64_t scope;
+};
+
 typedef struct WfJumpFacts WfJumpFacts;
 struct WfJumpFacts
 {
@@ -3299,6 +3396,10 @@ struct WfJumpFacts
     WfJumpTarget* targets;
     WfJumpScope* scopes;
     WfJumpExpr expr;
+    const uint8_t* text; // the body's kinds, which the two notes are about: for names declared again, and for where they were declared before
+    WfScopeNote scope_notes[2];
+    uint32_t scope_steps; // of the walks to a scope's start, for wf_test_type_work
+    uint32_t stmt_steps; // of the walks to a statement's end, and of the reader of statements that nobody evaluates, for the same
 #if BUSTER_WF_OPT
     const uint8_t* stored;
     uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit
@@ -3580,6 +3681,7 @@ typedef enum WfInitUse
     WF_INIT_STATIC, // bytes and relocations in the image of .data or .tdata
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
     WF_INIT_IR, // the same in buster-opt's IR (WfB1Init)
+    WF_INIT_TYPES, // to check them, for an object that nobody makes
 } WfInitUse;
 
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
@@ -3728,6 +3830,26 @@ struct WfGInitLevel
 // The aggregates that all initializers in progress may have open at once: braces nest up to 255 deep, and types whose braces are left out
 // as deep as the program defines them.
 #define BUSTER_WF_INIT_FRAMES 4096u
+// A statement or block that is open while statements are read that nobody evaluates (compiler/lower_unread.c).
+enum
+{
+    WF_UNREAD_BLOCK, // `{`, which only its `}` ends
+    WF_UNREAD_THEN,  // an `if`'s first statement, behind which an `else` can stand
+    WF_UNREAD_TAIL,  // what `else`, `while`, `for` or `switch` control: both end together
+    WF_UNREAD_DO,    // a `do`'s, behind which its `while` stands
+};
+
+#define BUSTER_WF_UNREAD_FRAMES 4096u
+typedef struct WfUnreadFrame WfUnreadFrame;
+struct WfUnreadFrame
+{
+    uint32_t kind;
+    uint32_t binds; // the names in front of it, as WfNames has them
+    uint32_t tags;
+    uint32_t inner_binds; // and in front of the statement that it controls
+    uint32_t inner_tags;
+};
+
 typedef struct WfInitStack WfInitStack;
 struct WfInitStack
 {
@@ -3777,9 +3899,11 @@ struct WfFnJob
     uint8_t nparams;
     uint8_t is_variadic;
     uint8_t is_weak;
-    uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
+    uint8_t is_extension : 1; // Pedantic suppression at the declaration (#6493).
+    uint8_t keep : 1; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
@@ -4045,6 +4169,19 @@ struct WfOwnText
     uint32_t to[BUSTER_WF_OWN_TEXTS];
 };
 
+// C language edition, orthogonal to pp_strict_ansi (strict ISO vs GNU extensions).
+// Zero selects the default edition (C17, so GNU17 when !pp_strict_ansi).
+typedef enum WfCStd
+{
+    WF_C_STD_DEFAULT = 0u,
+    WF_C_STD_90 = 1u, // ISO/IEC 9899:1990 (C89/C90): no __STDC_VERSION__
+    WF_C_STD_95 = 2u, // ISO/IEC 9899:1990/AMD1:1995 (iso9899:199409): 199409L
+    WF_C_STD_99 = 3u, // ISO/IEC 9899:1999: 199901L
+    WF_C_STD_11 = 4u, // ISO/IEC 9899:2011: 201112L
+    WF_C_STD_17 = 5u, // ISO/IEC 9899:2018: 201710L
+    WF_C_STD_23 = 6u, // ISO/IEC 9899:2024: 202311L
+} WfCStd;
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfMemoryMap WfMemoryMap;
 typedef struct WfEngine WfEngine;
@@ -4124,6 +4261,7 @@ struct WfEngine
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
     bool unity_checked;
+    bool tile_data_packed; // current tile's data[] came from wf_inl_expand_data_cold (stripped punctuators carry 0)
     uint32_t unit_text_start;
     uint32_t unit_text_len;
     uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
@@ -4309,6 +4447,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    uint8_t pp_c_std; // WfCStd
     bool target_cx16;
     bool pp_inhibit_warnings;
     bool pp_nostdinc;
@@ -4385,6 +4524,8 @@ struct WfEngine
     // Initializers in progress, mapped at the first one: the levels [0, ginit_top) of static ones (wf_init_global_run_cold), and the frames
     // [0, init_frame_top) of all.
     WfInitStack* init_stack;
+    WfUnreadFrame* unread; // made for the first one
+    uint32_t unread_count;
     // `__attribute__((overloadable))` and `__attribute__((unavailable))` (compiler/lower_overload.c, #6927), mapped on first use.
     struct WfOverloadTable* overloads;
     uint32_t const_scope_gen;
@@ -4557,8 +4698,6 @@ struct WfEngine
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
-    uint64_t predef_cfg_print; // of the -D and -U lines whose hash predef_cfg_hash is
-    uint64_t predef_cfg_hash;
     uint32_t src_dir_next;
     int src_dir_fd[8];
     uint16_t src_dir_len[8];
@@ -4841,6 +4980,7 @@ struct WfEngine
     uint32_t tags_known;
     uint32_t late_proto;
     uint32_t protos_known; // lazy_proto_count + 1 where a queued or held-back function stood, else 0 (#6732)
+    uint32_t places_known; // the same for place_count
     uint32_t link_log_count;
     uint32_t link_log_cap;
     uint32_t* link_log;
@@ -4855,6 +4995,8 @@ struct WfEngine
     uint32_t const_local_count; // each goes with its scope
     uint32_t const_local_first; // those before were there when rows went aside, and stay until these are back (wf_hide_rows_cold)
     uint32_t const_local_level; // how many times rows are aside now
+    WfConstStrings const_strings;  // of the `const` object of a function that was noted last, or that is being evaluated
+    uint32_t const_strings_placed; // none of the tables' const_strings has a place in .rodata from here on
     uint32_t const_image_used;
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;
@@ -4976,6 +5118,7 @@ struct WfEngine
     // Then arrays that a small unit writes to only at the start, a page or less for each start. call_leaf_vals puts three starts into one page.
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
     WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
+    WfCallLog call_log;
     WfStreamInit stream_init;
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
@@ -5023,6 +5166,8 @@ struct WfEngine
     // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506).
     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
     uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    // For each value of expr_vstk that is the first operand of a `&&`, `||` or `?:`, the token behind that operator (wf_val_folded_cold).
+    uint64_t expr_at[BUSTER_WF_EXPR_STACK_CAP + 1u];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
@@ -5081,6 +5226,12 @@ struct WfEngine
     uint32_t type_probes;    // answers that these looked at
     uint32_t type_kept;      // answers
     uint32_t type_slices;    // how often the buffer for bodies that wait has got other tokens
+    // The names whose definitions have a place, in the text's order: `int f() { ... }`, and `int x[] = { 1, 2 };` (wf_note_place_cold). The first
+    // BUSTER_WF_FEW_PLACES are here, and with more of them all are in places.
+    uint32_t place_count;
+    uint32_t places_indexed; // of those in places
+    uint32_t few_places[BUSTER_WF_FEW_PLACES];
+    WfPlaces* places; // mapped when it is needed
     uint32_t const_depth;    // readings of constant expressions inside one another, by wf_ce_expr_cold
     // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
     // it, with what its pushes keep.
@@ -5089,6 +5240,33 @@ struct WfEngine
     uint8_t pp_allowed;
     uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
     uint32_t pp_allowed_sp;
+    // Shared diagnostic policy and lazy pending-warning buffer (#6493). At the tail so no hot field moves.
+    struct WfDiagBuf* diag_buf;
+    struct WfDiagSrcMap* diag_src;
+    uint8_t diag_pedantic;
+    uint8_t diag_uneval_depth;
+    bool fail_from_diag;
+    bool diag_decl_extension;
+    bool diag_fn_extension;
+    bool diag_fail_alloc;
+    uint32_t diag_fn_floor; // enclosing function body's '{' + 1, or 0 at file scope
+    // Which operand a store changes (compiler/lower_place.c). At the tail so no hot field moves.
+    // What the statement has had so far that a store or a `&` asks about: the codes of its names' and members' types taken together, and BUSTER_WF_PLACE_ODD to _REGISTER.
+    uint32_t place_mark;
+    uint32_t place_start; // place_mark where a statement begins: whether a declaration of the function had a `register`
+    uint32_t place_value_end; // how far the walk had read when it applied the last cast or sign: a `&` that it applies there takes that value's address
+    uint32_t place_end;      // how far the walk has read where it applies a prefix operator or a cast
+    // The parameters with it of functions that have a body: a set of their names behind their functions', and of each such function's name alone (wf_place_register_slot).
+    uint64_t* place_register_set;
+    uint32_t place_register_cap; // a power of two, or 0
+    uint32_t place_register_count;
+    uint32_t place_fn;        // the function whose body is being read, one that -O0 expands included
+    // The members with a `const` in their types.
+    bool place_own;        // whether one of them is `const` itself: nothing else of a member counts in `x->y = 1`, and most units have none
+    bool place_marked;     // whether place_member has any
+    uint32_t place_whole[BUSTER_WF_PLACE_WHOLES]; // structs and unions that are known to have no `const` member, by the last bits of their numbers
+    uint32_t place_fields; // so many of struct_fields have been looked at for it
+    uint32_t place_member[BUSTER_WF_PLACE_MEMBERS / 16u] __attribute__((aligned(64))); // BUSTER_WF_PLACE_OWN and _BELOW, two bits for each name (wf_place_member_bits)
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -5209,6 +5387,17 @@ static bool wf_opt_capture_fn_cold(
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
     bool c99_inline_only, bool kr_definition, WfParamMask kr_promoted_mask);
 #endif
+
+static inline uint8_t wf_c_std_effective(uint8_t c_std)
+{
+    return c_std == WF_C_STD_DEFAULT ? WF_C_STD_17 : c_std;
+}
+
+// Trigraphs (C17 5.2.1.1) are replaced in strict ISO modes prior to C23, and removed in C23.
+static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
+{
+    return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
+}
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
@@ -5476,6 +5665,12 @@ static inline uint32_t wf_tags_known(const WfEngine* eng)
 static inline uint32_t wf_protos_known(const WfEngine* eng)
 {
     return eng->protos_known != 0u ? eng->protos_known : eng->lazy_proto_count + 1u;
+}
+
+// The same for place_count.
+static inline uint32_t wf_places_known(const WfEngine* eng)
+{
+    return eng->places_known != 0u ? eng->places_known : eng->place_count + 1u;
 }
 
 static inline bool wf_proto_is_known(const WfEngine* eng, uint16_t pidx)
@@ -6643,14 +6838,17 @@ struct WfDeferredInline
     uint32_t tok_off;
     uint32_t data_off;
     uint32_t tok_count;
+    uint32_t body_src_off; // source byte offset of the body's opening '{'
     uint8_t inl_flags;
     bool emitted;
     uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
     uint8_t vis : 3; // `#pragma GCC visibility` at the definition (#6378)
-    uint8_t pad_vis : 4;
+    uint8_t is_extension : 1;
+    uint8_t pad_vis : 3;
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     uint32_t ov_limit; // overload candidate count at definition time (#6927)
 };
 
@@ -6712,6 +6910,491 @@ static WfDepBuf* wf_dep_ensure_cold(WfEngine* eng)
         }
     }
     return eng->dep;
+}
+
+// Bit 10 of a function's flags notes a leading GNU `__extension__` on its definition (#6493), surviving optimizer
+// capture inside `wf_fn_flags` without adding a cross-area opt_state hook.
+#define BUSTER_WF_FN_EXTENSION_BIT (UINT32_C(1) << 10)
+
+// Pedantic diagnostic policy (separate from language edition, GNU/ISO strict_ansi, and --opt-strict; #6493).
+typedef enum WfDiagPedantic
+{
+    WF_DIAG_PEDANTIC_NONE = 0u,
+    WF_DIAG_PEDANTIC_WARN = 1u,
+    WF_DIAG_PEDANTIC_ERROR = 2u,
+} WfDiagPedantic;
+
+// Broad diagnostic category so severity policy is decided once in cold code.
+typedef enum WfDiagClass
+{
+    WF_DIAG_CLASS_INVALID_C = 0u,
+    WF_DIAG_CLASS_EXTENSION = 1u,
+    WF_DIAG_CLASS_UNSUPPORTED = 2u,
+    WF_DIAG_CLASS_INTERNAL = 3u,
+} WfDiagClass;
+
+// Stable diagnostic rule identifiers for shared policy, deduplication, and tests.
+typedef enum WfDiagRule
+{
+    WF_DIAG_RULE_NONE = 0u,
+    WF_DIAG_RULE_SIZEOF_VOID = 1u,
+} WfDiagRule;
+
+// Resolved diagnostic action applied once by wf_diag_report_cold.
+typedef enum WfDiagSeverity
+{
+    WF_DIAG_SEV_IGNORE = 0u,
+    WF_DIAG_SEV_WARN = 1u,
+    WF_DIAG_SEV_ERROR = 2u,
+} WfDiagSeverity;
+
+typedef struct WfDiagFinding WfDiagFinding;
+struct WfDiagFinding
+{
+    uint32_t tok;
+    uint32_t prior_tok;
+    const char* message;
+    uint16_t rule;
+    uint8_t cls;
+    uint8_t pad;
+};
+
+typedef struct WfDiagMsg WfDiagMsg;
+struct WfDiagMsg
+{
+    const char* message;
+    int32_t file_hdr;      // -1 for main input file, >= 0 for eng->diag_src->spans[file_hdr]
+    uint32_t report_off;   // eng->src byte offset of reported site
+    uint32_t spell_off;    // eng->src byte offset of token spelling (part of dedup identity)
+    uint32_t ctx_prev_off; // nearest preceding punctuator src_off (distinguishes repeated macro calls)
+    uint32_t ctx_next_off; // nearest following punctuator src_off
+    uint32_t file_rank;    // deterministic order key (0 for main file, 1 + file_hdr for headers)
+    uint16_t rule;
+    uint8_t severity;
+    uint8_t pad;
+};
+
+typedef struct WfDiagBuf WfDiagBuf;
+struct WfDiagBuf
+{
+    WfDiagMsg* msgs;
+    uint32_t* ht;
+    uint32_t count;
+    uint32_t cap;
+    uint32_t cap_limit;
+    uint32_t ht_mask;
+    uint32_t overflow_count;
+    size_t msgs_map_bytes;
+    size_t ht_map_bytes;
+    WfDiagErrSite err;
+};
+
+// Lazily mapped immutable per-occurrence header source map for a unit (NULL when diag_pedantic == 0 or no headers).
+// Each span freezes [src_start, src_end), occurrence path, and user/system classification so late reads and
+// mixed user/system includes of one physical file never share or mutate one classification (#6493).
+#define BUSTER_WF_DIAG_SRC_INIT_CAP 64u
+#define BUSTER_WF_DIAG_SRC_MAX_CAP 65536u
+
+typedef struct WfDiagSrcSpan WfDiagSrcSpan;
+struct WfDiagSrcSpan
+{
+    uint64_t dev;
+    uint64_t ino;
+    uint32_t src_start;
+    uint32_t src_end;
+    uint32_t path_off;
+    uint32_t path_len;
+    int32_t parent_span;
+    bool is_sys;
+    bool local_sys;
+    uint8_t pad[2];
+};
+
+typedef struct WfDiagSrcMap WfDiagSrcMap;
+struct WfDiagSrcMap
+{
+    WfDiagSrcSpan* spans;
+    uint32_t count;
+    uint32_t cap;
+    uint32_t cap_limit;
+    size_t spans_map_bytes;
+    int32_t frame_span[BUSTER_WF_MAX_INC_DEPTH];
+    bool has_mixed;
+    uint8_t pad[7];
+};
+
+static inline uint32_t wf_diag_msg_hash(const WfDiagMsg* m)
+{
+    uint64_t h = (uint64_t)m->rule * UINT64_C(0x9e3779b97f4a7c15);
+    h = (h ^ (uint64_t)(uint32_t)m->file_hdr) * UINT64_C(0xbf58476d1ce4e5b9);
+    h = (h ^ (uint64_t)m->report_off) * UINT64_C(0x94d049bb133111eb);
+    h = (h ^ (uint64_t)m->spell_off) * UINT64_C(0x9e3779b97f4a7c15);
+    h = (h ^ (uint64_t)m->ctx_prev_off) * UINT64_C(0xbf58476d1ce4e5b9);
+    h = (h ^ (uint64_t)m->ctx_next_off) * UINT64_C(0x94d049bb133111eb);
+    return (uint32_t)(h ^ (h >> 32));
+}
+
+static inline bool wf_diag_msg_same_key(const WfDiagMsg* a, const WfDiagMsg* b)
+{
+    return a->rule == b->rule && a->file_hdr == b->file_hdr && a->report_off == b->report_off &&
+           a->spell_off == b->spell_off && a->ctx_prev_off == b->ctx_prev_off && a->ctx_next_off == b->ctx_next_off;
+}
+
+BUSTER_WF_COLD
+static WfDiagBuf* wf_diag_buf_ensure_cold(WfEngine* eng)
+{
+    WfDiagBuf* buf = eng->diag_buf;
+    if (buf == NULL && !eng->diag_fail_alloc)
+    {
+        void* const raw = mmap(NULL, sizeof(WfDiagBuf), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (raw != MAP_FAILED)
+        {
+            const uint32_t cap = BUSTER_WF_DIAG_INIT_CAP;
+            const uint32_t ht_cap = cap * 4u;
+            const size_t msgs_bytes = (size_t)cap * sizeof(WfDiagMsg);
+            const size_t ht_bytes = (size_t)ht_cap * sizeof(uint32_t);
+            void* const mraw = mmap(NULL, msgs_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            void* const hraw = mmap(NULL, ht_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mraw != MAP_FAILED && hraw != MAP_FAILED)
+            {
+                buf = (WfDiagBuf*)raw;
+                buf->msgs = (WfDiagMsg*)mraw;
+                buf->ht = (uint32_t*)hraw;
+                buf->cap = cap;
+                buf->ht_mask = ht_cap - 1u;
+                buf->msgs_map_bytes = msgs_bytes;
+                buf->ht_map_bytes = ht_bytes;
+                eng->diag_buf = buf;
+            }
+            else
+            {
+                if (mraw != MAP_FAILED)
+                {
+                    (void)munmap(mraw, msgs_bytes);
+                }
+                if (hraw != MAP_FAILED)
+                {
+                    (void)munmap(hraw, ht_bytes);
+                }
+                (void)munmap(raw, sizeof(WfDiagBuf));
+            }
+        }
+    }
+    return buf;
+}
+
+BUSTER_WF_COLD
+static bool wf_diag_buf_grow_cold(const WfEngine* eng, WfDiagBuf* buf, const char** out_reason)
+{
+    bool ok = false;
+    const char* reason = "diagnostic buffer capacity exceeded";
+    const uint32_t max_cap = buf->cap_limit != 0u && buf->cap_limit < BUSTER_WF_DIAG_MAX_CAP
+                                 ? buf->cap_limit
+                                 : BUSTER_WF_DIAG_MAX_CAP;
+    if (buf->cap < max_cap)
+    {
+        reason = "diagnostic buffer allocation failed";
+        if (!eng->diag_fail_alloc)
+        {
+            const uint32_t ncap = buf->cap * 2u;
+            const uint32_t nht_cap = ncap * 4u;
+            const size_t nmsgs_bytes = (size_t)ncap * sizeof(WfDiagMsg);
+            const size_t nht_bytes = (size_t)nht_cap * sizeof(uint32_t);
+            void* const mraw = mmap(NULL, nmsgs_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            void* const hraw = mmap(NULL, nht_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (mraw != MAP_FAILED && hraw != MAP_FAILED)
+            {
+                WfDiagMsg* const nmsgs = (WfDiagMsg*)mraw;
+                uint32_t* const nht = (uint32_t*)hraw;
+                const uint32_t nmask = nht_cap - 1u;
+                memcpy(nmsgs, buf->msgs, (size_t)buf->count * sizeof(WfDiagMsg));
+                for (uint32_t i = 0u; i < buf->count; i += 1u)
+                {
+                    uint32_t slot = wf_diag_msg_hash(&nmsgs[i]) & nmask;
+                    while (nht[slot] != 0u)
+                    {
+                        slot = (slot + 1u) & nmask;
+                    }
+                    nht[slot] = i + 1u;
+                }
+                (void)munmap(buf->msgs, buf->msgs_map_bytes);
+                (void)munmap(buf->ht, buf->ht_map_bytes);
+                buf->msgs = nmsgs;
+                buf->ht = nht;
+                buf->cap = ncap;
+                buf->ht_mask = nmask;
+                buf->msgs_map_bytes = nmsgs_bytes;
+                buf->ht_map_bytes = nht_bytes;
+                ok = true;
+            }
+            else
+            {
+                if (mraw != MAP_FAILED)
+                {
+                    (void)munmap(mraw, nmsgs_bytes);
+                }
+                if (hraw != MAP_FAILED)
+                {
+                    (void)munmap(hraw, nht_bytes);
+                }
+            }
+        }
+    }
+    if (!ok && out_reason != NULL)
+    {
+        *out_reason = reason;
+    }
+    return ok;
+}
+
+BUSTER_WF_COLD
+static WfDiagSrcMap* wf_diag_src_ensure_cold(WfEngine* eng)
+{
+    WfDiagSrcMap* sm = eng->diag_src;
+    if (sm == NULL)
+    {
+        if (!eng->diag_fail_alloc)
+        {
+            void* const raw = mmap(NULL, sizeof(WfDiagSrcMap), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (raw != MAP_FAILED)
+            {
+                const uint32_t cap = BUSTER_WF_DIAG_SRC_INIT_CAP;
+                const size_t bytes = (size_t)cap * sizeof(WfDiagSrcSpan);
+                void* const sraw = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (sraw != MAP_FAILED)
+                {
+                    sm = (WfDiagSrcMap*)raw;
+                    sm->spans = (WfDiagSrcSpan*)sraw;
+                    sm->cap = cap;
+                    sm->spans_map_bytes = bytes;
+                    for (uint32_t i = 0u; i < BUSTER_WF_MAX_INC_DEPTH; i += 1u)
+                    {
+                        sm->frame_span[i] = -1;
+                    }
+                    eng->diag_src = sm;
+                }
+                else
+                {
+                    (void)munmap(raw, sizeof(WfDiagSrcMap));
+                }
+            }
+        }
+        if (sm == NULL)
+        {
+            eng->fail_from_diag = true;
+            wf_fail_cold(eng, "diagnostic source map allocation failed");
+        }
+    }
+    return sm;
+}
+
+BUSTER_WF_COLD
+static int32_t wf_diag_src_add_cold(WfEngine* eng, const WfDiagSrcSpan* span)
+{
+    int32_t idx = -1;
+    WfDiagSrcMap* const sm = wf_diag_src_ensure_cold(eng);
+    if (sm != NULL)
+    {
+        const uint32_t max_cap = sm->cap_limit != 0u && sm->cap_limit < BUSTER_WF_DIAG_SRC_MAX_CAP
+                                     ? sm->cap_limit
+                                     : BUSTER_WF_DIAG_SRC_MAX_CAP;
+        if (sm->count >= max_cap)
+        {
+            eng->fail_from_diag = true;
+            wf_fail_cold(eng, "diagnostic source map capacity exceeded");
+        }
+        else
+        {
+            bool room = sm->count < sm->cap;
+            if (!room)
+            {
+                if (!eng->diag_fail_alloc && sm->cap < BUSTER_WF_DIAG_SRC_MAX_CAP)
+                {
+                    const uint32_t ncap = sm->cap * 2u;
+                    const size_t nbytes = (size_t)ncap * sizeof(WfDiagSrcSpan);
+                    void* const nraw = mmap(NULL, nbytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (nraw != MAP_FAILED)
+                    {
+                        memcpy(nraw, sm->spans, (size_t)sm->count * sizeof(WfDiagSrcSpan));
+                        (void)munmap(sm->spans, sm->spans_map_bytes);
+                        sm->spans = (WfDiagSrcSpan*)nraw;
+                        sm->cap = ncap;
+                        sm->spans_map_bytes = nbytes;
+                        room = true;
+                    }
+                }
+                if (!room)
+                {
+                    eng->fail_from_diag = true;
+                    wf_fail_cold(eng, "diagnostic source map allocation failed");
+                }
+            }
+            if (room)
+            {
+                idx = (int32_t)sm->count;
+                sm->spans[sm->count] = *span;
+                sm->count += 1u;
+            }
+        }
+    }
+    return idx;
+}
+
+static inline WfDiagMark wf_diag_mark(const WfEngine* eng)
+{
+    WfDiagMark m = { 0 };
+    const WfDiagBuf* const buf = eng->diag_buf;
+    if (BUSTER_UNLIKELY(buf != NULL))
+    {
+        m.count = buf->count;
+        m.overflow_count = buf->overflow_count;
+        m.err = buf->err;
+    }
+    return m;
+}
+
+BUSTER_WF_COLD
+static void wf_diag_rewind_cold(WfEngine* eng, uint32_t mark_count)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (buf != NULL && mark_count < buf->count)
+    {
+        const uint32_t mask = buf->ht_mask;
+        while (buf->count > mark_count)
+        {
+            buf->count -= 1u;
+            const uint32_t target = buf->count + 1u;
+            const WfDiagMsg* const m = &buf->msgs[buf->count];
+            uint32_t slot = wf_diag_msg_hash(m) & mask;
+            bool found = false;
+            for (uint32_t pr = 0u; !found && pr <= mask; pr += 1u)
+            {
+                const uint32_t e = buf->ht[slot];
+                if (e == 0u)
+                {
+                    break;
+                }
+                if (e == target)
+                {
+                    found = true;
+                    break;
+                }
+                slot = (slot + 1u) & mask;
+            }
+            if (found)
+            {
+                uint32_t hole = slot;
+                uint32_t cur = (hole + 1u) & mask;
+                while (buf->ht[cur] != 0u)
+                {
+                    const uint32_t entry = buf->ht[cur];
+                    const uint32_t home = wf_diag_msg_hash(&buf->msgs[entry - 1u]) & mask;
+                    const uint32_t dist_cur = (cur - home) & mask;
+                    const uint32_t dist_hole = (hole - home) & mask;
+                    if (dist_hole < dist_cur)
+                    {
+                        buf->ht[hole] = entry;
+                        hole = cur;
+                    }
+                    cur = (cur + 1u) & mask;
+                }
+                buf->ht[hole] = 0u;
+            }
+        }
+    }
+}
+
+static inline void wf_diag_rewind(WfEngine* eng, WfDiagMark mark)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (BUSTER_UNLIKELY(buf != NULL))
+    {
+        if (mark.count < buf->count)
+        {
+            wf_diag_rewind_cold(eng, mark.count);
+        }
+        buf->overflow_count = mark.overflow_count;
+        buf->err = mark.err;
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_diag_reset_cold(WfEngine* eng)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (buf != NULL)
+    {
+        if (buf->count != 0u && buf->ht != NULL)
+        {
+            memset(buf->ht, 0, (size_t)(buf->ht_mask + 1u) * sizeof(uint32_t));
+        }
+        buf->count = 0u;
+        buf->cap_limit = 0u;
+        buf->overflow_count = 0u;
+        buf->err.valid = false;
+    }
+    WfDiagSrcMap* const sm = eng->diag_src;
+    if (sm != NULL)
+    {
+        sm->count = 0u;
+        sm->cap_limit = 0u;
+        sm->has_mixed = false;
+        for (uint32_t i = 0u; i < BUSTER_WF_MAX_INC_DEPTH; i += 1u)
+        {
+            sm->frame_span[i] = -1;
+        }
+    }
+}
+
+static inline void wf_diag_reset(WfEngine* eng)
+{
+    eng->diag_uneval_depth = 0u;
+    eng->fail_from_diag = false;
+    eng->diag_decl_extension = false;
+    eng->diag_fn_extension = false;
+    eng->diag_fail_alloc = false;
+    eng->diag_fn_floor = 0u;
+    if (BUSTER_UNLIKELY(eng->diag_buf != NULL || eng->diag_src != NULL))
+    {
+        wf_diag_reset_cold(eng);
+    }
+}
+
+BUSTER_WF_COLD
+static void wf_diag_destroy_cold(WfEngine* eng)
+{
+    WfDiagBuf* const buf = eng->diag_buf;
+    if (buf != NULL)
+    {
+        if (buf->msgs != NULL)
+        {
+            (void)munmap(buf->msgs, buf->msgs_map_bytes);
+        }
+        if (buf->ht != NULL)
+        {
+            (void)munmap(buf->ht, buf->ht_map_bytes);
+        }
+        (void)munmap(buf, sizeof(WfDiagBuf));
+        eng->diag_buf = NULL;
+    }
+    WfDiagSrcMap* const sm = eng->diag_src;
+    if (sm != NULL)
+    {
+        if (sm->spans != NULL)
+        {
+            (void)munmap(sm->spans, sm->spans_map_bytes);
+        }
+        (void)munmap(sm, sizeof(WfDiagSrcMap));
+        eng->diag_src = NULL;
+    }
+}
+
+static inline void wf_diag_destroy(WfEngine* eng)
+{
+    if (BUSTER_UNLIKELY(eng->diag_buf != NULL || eng->diag_src != NULL))
+    {
+        wf_diag_destroy_cold(eng);
+    }
 }
 
 // IEEE binary128 (__float128/_Float128) has no supported representation or operation lowering in the
@@ -7405,6 +8088,8 @@ struct WfCensus
     uint64_t jump_lists;
     uint64_t jump_copies;
     uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
+    uint64_t const_strings; // the string literals that the declarations of functions' `const` objects were searched for (#7010),
+    uint64_t const_string_windows; // and the vectors of 64 tokens that this took
     uint64_t member_steps; // the members that a list of them was read for: to find one, or to give all a place in eng->members (#6592)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;

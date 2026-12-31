@@ -67,10 +67,9 @@ Part of [the wavefront guide](wavefront.md).
   initializers to clang's exact 0/1 values. The `values` suite also checks that undeclared unknown `__builtin_*` names are
   refused with a diagnostic naming the builtin and leave no object, in calls, initializers, `sizeof` and value uses,
   while dormant macro bodies, skipped groups and declared functions keep compiling.
-- `overflow.c` ([#5638](https://github.com/buster14a/buster/issues/5638)): the three overflow builtins for 36 pairs of integer
-  types and eight types of the result, with 32 edge values for each operand, as a value, deep in an expression and as a condition, and with
-  bit-fields and `_Bool`. Each argument is evaluated once. The stores to a `volatile` object are counted, by faults on a protected page:
-  clang makes all six, gcc `-O2` two.
+- `overflow.c` (#5638, #6475) checks all three builtins across 36 operand pairs, eight result types and 32 edges per operand,
+  including bit-fields and `_Bool`. Check single evaluation, volatile stores and both the flag and stored value at mixed
+  signed and unsigned 128-bit limits.
 - `builtin_args.c` ([#5862](https://github.com/buster14a/buster/issues/5862)): `va_end` evaluates its argument and
   `__builtin_expect` its second one, once each, `volatile` reads included. An argument proven free of side effects
   emits no code (`wf_arg_needs_eval_cold`). An object with static storage, a parameter, a dereference, a
@@ -385,20 +384,17 @@ Part of [the wavefront guide](wavefront.md).
   `double g();` in a block has the signature that it has at file scope, variadic and without parameters, so its calls
   promote too ([#5637](https://github.com/buster14a/buster/issues/5637)). `buster-cc` used to make such a call by the
   path for integers and pointers, which turned a `float`, `long double`, `_Complex` or `struct` argument into an integer.
-- `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859)):
-  old-style definitions whose parameters have full declarators. `wf_parse_kr_params_cold` reads each one with
-  `wf_parse_decl_item_cold`, the file-scope declarator reader, asking it for parameter array extents (`[static 2]`,
-  `[n]`, `[const 3]`), and adjusts arrays and functions to pointers; before, it read stars and a name alone, so
-  `int (*fp)(int)` stayed an `int`. `wf_find_tile_safe_limit_cold` passes over the declarators' parentheses when it
-  looks for the definition a `;` belongs to, so a tile never ends inside the declaration list. A malformed declaration in the list fails the compile. Rows: pointers to
-  functions (prototyped, unprototyped, variadic) and to arrays, arrays of function pointers, function and array
-  parameters and their typedefs, lists of declarators, an order other than the identifier list's, promoted `char`,
-  `short` and `float` parameters, and calls past six integer and eight floating arguments, made without a prototype.
-  All 25 pairings of a callee build with a caller build (wavefront, clang `-O0`/`-O2`, gcc `-O0`/`-O2`; 9 without
-  gcc), linked with clang's `kr_declarator_main.c`, must print what clang `-O0` with clang `-O0` prints. Both files
-  are checked at every tile target from 16 to 80 and compiled under ASan+UBSan in `san`. Beside them, six malformed
-  lists that clang refuses must fail with their diagnostic and no object, two valid lists must compile, and a list
-  of 60 function pointers (about 720 tokens) must give the same object at tile targets from 100 to 900.
+- `kr_declarator_callee.c`, `kr_declarator_caller.c` ([#5859](https://github.com/buster14a/buster/issues/5859),
+  [#6486](https://github.com/buster14a/buster/issues/6486)). `wf_parse_kr_params_cold` uses `wf_parse_decl_item_cold`
+  for old-style parameters, including array extents and function pointers, and adjusts array and function types.
+  `wf_find_tile_safe_limit_cold` scans backwards from a tentative semicolon through nested array and function
+  results. An identifier list followed by a declaration keeps the entire list with the body, even past 1,024 tokens.
+  Tests cover typedefs, reordered declarations, promotions and calls beyond six integer and eight floating arguments.
+  All 25 caller/callee combinations of Wavefront, Clang and GCC at `-O0` and `-O2` (nine without GCC) link with
+  Clang's `kr_declarator_main.c` and must match Clang at `-O0`. Both files run at tile targets 16–80 and under
+  ASan and UBSan. Six malformed lists must fail without an object and two valid controls must compile.
+  Compare objects for 60 nested callbacks at targets 100–1,500 by tens, `krd_pick` at 135 and a factory at
+  26 and the padded default cut. The driver's `--test` checks every prefix of five definitions.
 - `proto_declarator_callee.c`, `proto_declarator_caller.c`
   ([#5880](https://github.com/buster14a/buster/issues/5880), [#5881](https://github.com/buster14a/buster/issues/5881)):
   prototyped definitions whose parameters have full declarators. `wf_parse_fn_params_cold`'s fast path reads a type,

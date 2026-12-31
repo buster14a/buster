@@ -302,6 +302,8 @@ Part of [the wavefront guide](wavefront.md).
   variables and vectors values. Members are given in and out of order, twice, by calls, and in a loop made by `goto`; lanes stand inside a structure
   with and without braces. The last functions use `const` objects in static initializers and in `__builtin_constant_p`, and
   `__builtin_types_compatible_p`, `__builtin_choose_expr`, `_Generic`, `offsetof` and `sizeof` in ordinary code.
+- `literal_place.c` ([#7010](https://github.com/buster14a/buster/issues/7010)): static objects that get a string literal's address through
+  `const` ones, in 44 forms. Each compares two ways to one literal. 128 functions add a relocation each, since one in 64 numbers of them lost an address.
 - `limits.c` ([#5607](https://github.com/buster14a/buster/issues/5607)): C17 5.2.4.1's limits. 127 parameters of ten types, among them
   structs in registers and in memory, `long double` and `__int128`, go from our code to clang's and back, through a prototype, a
   pointer, an old-style definition and `...`. The last digit of a parameter's number says its type, so a wrong value names its place. A
@@ -457,7 +459,7 @@ Part of [the wavefront guide](wavefront.md).
   string literal in parentheses, `("ab")` or `(("a" "b"))`, which clang and gcc take as the literal though C17
   6.7.9p14 names only the bare one. Every place that sizes, counts or stores such an array finds the literal with
   `wf_init_str_pos`: the first piece when the parentheses hold only the literal and are the whole initializer, else
-  the token it was given, so `("ab")[1]` stays an expression. The literal, bare or not, must fit the element type
+  the token it was given, so `("ab")[1]` stays an expression. `ps_parts`: the parts of a selection name what others declare. The literal, bare or not, must fit the element type
   (`wf_init_str_cold`, [#5977](https://github.com/buster14a/buster/issues/5977)): `float a[3] = "ab"` and
   `char a[] = L"ab"` are refused, and so is such a literal in braces for an array of numbers. In braces a pointer or
   `_Bool` element takes the literal's address, so `_Bool a[3] = {"ab"}` is one `true`, and rows and structures take

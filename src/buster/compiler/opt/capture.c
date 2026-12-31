@@ -1992,7 +1992,7 @@ static bool wf_opt_capture_fn_cold(
                 .param_off = poff,
                 .nparams = stored_nparams,
                 .wf_ret_ty = wf_ret_ty,
-                .wf_fn_flags = wf_fn_flags,
+                .wf_fn_flags = wf_fn_flags | (eng->diag_decl_extension ? BUSTER_WF_FN_EXTENSION_BIT : 0u),
                 .name_mark = s->name_count,
                 .fallback_ref_off = 0u,
                 .fallback_ref_count = 0u,
@@ -2103,10 +2103,15 @@ static void wf_opt_record_fallback_refs(WfEngine* eng, WfOptFnDesc* fn, uint32_t
 static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t* own_kind, uint32_t* own_data)
 {
     WfOptCtx* const opt = eng->opt;
+    eng->stmt_p = UINT32_MAX; // these tokens have no statement yet that a call without a return could end
     WfOptUnitStore* const s = &opt->store;
     WfTile* const tile = eng->tile;
     const WfLinkedReading reading = wf_linked_begin(eng, fn->name_id);
     uint32_t fn_flags = fn->wf_fn_flags;
+    const bool saved_fn_ext = eng->diag_fn_extension;
+    const bool saved_decl_ext = eng->diag_decl_extension;
+    eng->diag_fn_extension = (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u;
+    eng->diag_decl_extension = false;
     if ((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u)
     {
         const uint32_t plen = fn->nparams;
@@ -2213,6 +2218,8 @@ static void wf_opt_lower_base_cold(WfEngine* eng, const WfOptFnDesc* fn, uint8_t
     eng->pragma_visibility = saved_vis;
     eng->fn_is_variadic = false;
     eng->decl_is_weak = false;
+    eng->diag_fn_extension = saved_fn_ext;
+    eng->diag_decl_extension = saved_decl_ext;
     tile->dyn_line_count = 0u;
     wf_linked_end(eng, &reading, true);
 }

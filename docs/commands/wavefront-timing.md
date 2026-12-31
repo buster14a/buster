@@ -149,7 +149,44 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     `BUSTER_SWEEP_BASE` names another base. All eight corpora at eight pads give 64 cells before retests. Each hold aims
     for 100 s. To decide whether another cell fits, the runner uses that corpus's time per round and allows for all
     25 rounds with the planned copy count. Until the corpus has run once, it uses the longest cell in the hold.
-  - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
+  - **Comparing two programs or levels (#7190).** Set `BUSTER_SWEEP_BASE_DRIVER` and `BUSTER_SWEEP_DRIVER` (and
+    optionally `BUSTER_SWEEP_BASE_FLAG` and `BUSTER_SWEEP_FLAG`) to give each side its own program, optimization level,
+    timed command and hot-function list; without these variables everything stays as before. One revision is allowed
+    when the two sides differ in program or optimization level (`BUSTER_SWEEP_BASE=HEAD` or a commit SHA), and still
+    refused when both sides have the same program and level. To time `buster-cc` against `buster-opt -O0` at one
+    revision on `sqlite3,shell` at all eight pads:
+
+    ```sh
+    BUSTER_SWEEP_BASE=HEAD BUSTER_SWEEP_BASE_DRIVER=buster-cc BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_FLAG=-O0 \
+      build/wf_bench --sweep build build/sweep-cc-vs-opt0 /tmp/wf-inputs
+    build/wf_bench --sweep send build/sweep-cc-vs-opt0 OWNER TITLE LINK
+    build/wf_bench --sweep report build/sweep-cc-vs-opt0
+    ```
+
+    When `buster-cc` is paired with `buster-opt -O0` and `BUSTER_SWEEP_BASE_FLAG` is unset, `buster-cc` also receives
+    `-O0` so both sides run identical arguments. Whenever paired arms in `--corpora` or `--sweep` differ in argument
+    count, argument length or executable path length (for instance `BUSTER_SWEEP_BASE_FLAG=-` with
+    `BUSTER_SWEEP_FLAG=-O0`), `wf_bench` adds non-colliding `BUSTER_SWEEP_PAD_*` environment variables (chunked below
+    Linux's per-string `execve` limit) so every arm starts with the same initial stack footprint (`argc + envc` pointers
+    and `exec_path + argv + envp` string bytes, #445). Equal-argument sweeps and standalone `--pair` invocations keep
+    their environment unchanged. The manifest begins with
+    `sweep-v2` naming both sides' drivers and flags (ordinary PR sweeps keep the 4-word manifest, and `report` reads
+    legacy directories byte for byte as before). Before cell 1, each side's binaries are checked independently against
+    that side's program and timed level: `buster-opt -O0` must emit `-O0` code under its exact timed arguments and
+    optimized code (matching `--opt-list`) when `-O2` is appended, telling it apart from `buster-cc`; a mismatch names
+    the offending side (`base` or `head`) and runs zero cells. When the programs differ, placements are checked for
+    eight distinct page offsets per hot function on each side independently with that side's hot list, with no
+    cross-program comparison.
+
+    **What a two-program or two-level sweep does not establish.** Its report names both programs and levels and marks
+    the run diagnostic only; it emits no `evidence result speed` lines, so neither `receipt` nor the merge queue accepts
+    it as pull-request speed evidence. It does not clear a pull request's 1% gate for `buster-cc` or `buster-opt -O2`,
+    nor does it prove object equivalence or generated-program runtime quality (compare objects separately and use the
+    runtime benchmarks for generated code). Because differing programs have different layouts and are not aligned to
+    each other at individual pads, no single pad isolates the code difference from code placement (read all eight pads
+    together). Finally, wall-time ratios do not separate front-end work, page faults, link flags or layout; use
+    `--perf-stages` or `wf_memtrace` to attribute a difference.
+  - **What counts.** `DIR/manifest` has the corpora, the driver's flag (or a `sweep-v2` header naming both sides), both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
     count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
     the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
@@ -158,6 +195,13 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
+    Then each side's driver shows that it is the one of this sweep (#7174, #7190). All are called `buster-cc` there, and the timed copies have
+    names of their own, `wf_bench-…`. So it is a copy with such a name that is asked, and first with the arguments of the
+    timing, on a small unit. A `buster-cc` makes `-O0`'s code of it, under `-O2` as well. A `buster-opt` at `-O2` optimizes it, and with
+    `--opt-list` it says so of the same object; at `-O0` it makes `-O0`'s code under its timed arguments and optimized code (matching `--opt-list`) when `-O2` is appended. A `buster-cxx` takes a good unit and refuses a broken one. A build that is
+    something else names the offending side, ends the hold before its first cell, and already ends `--sweep build` where the CPU runs the drivers. The
+    copies are removed, and the timed ones are new files. A new way to choose the compiler or its mode needs its question in
+    `wfs_asks`.
     Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
     descriptor uses the same implementation as `fetch-suite` on x86-64 with SHA, SSSE3 and SSE4.1, and
     the portable object-record implementation elsewhere. No digest is cached across cells.
@@ -170,8 +214,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   can
   still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
   programs are built can break them without anybody noticing. It builds `buster-cc` and `buster-opt` at two pads and
-  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
-  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, asks the drivers what they are
+  as a sweep does, checks the places and times nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
   of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`src/buster/tools/dev/bench_corpora.c`) runs it once for each of the seven pinned corpora,
   as
@@ -184,16 +228,20 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (17 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (18 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
     `wf_handle_directive` and `wf_warp_inactive_if`, each have pairwise distinct `addr & 0xfff` across an arm's
-    binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-opt` does. Where none does, the last line
-    says that B1's code is unchecked, and a `--sweep` of `buster-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
+    binaries. In `buster-opt` the first two are wrappers of 84 and 35 bytes, and its list has the walks behind them instead:
+    `wf_eval_expr_base` and `wf_lower_function_body_base` for `-O0`'s code, B1's `wf_sink_walk_expr` and
+    `wf_sink_walk_body`, and `wf_opt_ssa_finalize` for the rest of B1 (#7174). One program with any function that only
+    `buster-opt` has makes all of them a `buster-opt`, so one that has lost a name is refused. If none has such a function, the
+    last line says that a `buster-opt`'s walks would be unchecked, and a `--sweep` of `buster-opt` ends.
+    With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
     must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
     `--line-places N` in front of the binaries also asks for `N` different places of each in its 64-byte line, and `--linker`
-    reads the hot functions of `buster-ld` instead. All three lists are in `src/buster/tools/dev/hot_functions.h`.
+    reads the hot functions of `buster-ld` instead. All lists are in `src/buster/tools/dev/hot_functions.h`.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
@@ -343,7 +391,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
   In `buster-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
   alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
-  `c1bdd07`. `--check-placements` compares its `wf_opt_ssa_finalize` too.
+  `c1bdd07`. `--check-placements` compares its two walks and `wf_opt_ssa_finalize` too.
 
   In `buster-cxx` two hot functions are marked cold, since C seldom runs them. They stand in `.text.unlikely`, in
   front of everything that `wf_pad.o` moves. So `--sweep` pads that section there, and all behind it moves along.

@@ -26,11 +26,31 @@ GIVES(long double, __builtin_fabsl(1));
 GIVES(double, __builtin_pow(1, 1));
 GIVES(float, __builtin_powf(1, 1));
 GIVES(long double, __builtin_powl(1, 1));
+GIVES(double, __builtin_nexttoward(1, 1));
+GIVES(float, __builtin_nexttowardf(1, 1));
+GIVES(long double, __builtin_nexttowardl(1, 1));
+GIVES(double, __builtin_scalbln(1, 1));
+GIVES(float, __builtin_scalblnf(1, 1));
+GIVES(long double, __builtin_scalblnl(1, 1));
+GIVES(double, __builtin_remquo(1, 1, 0));
+GIVES(float, __builtin_remquof(1, 1, 0));
+GIVES(long double, __builtin_remquol(1, 1, 0));
 GIVES(double, __builtin_frexp(1, 0));
 GIVES(long, __builtin_lround(1));
 GIVES(long long, __builtin_llroundf(1));
+GIVES(double, __builtin_roundeven(1));
+GIVES(float, __builtin_roundevenf(1.0));
+GIVES(long double, __builtin_roundevenl(1));
 GIVES(int, __builtin_ilogb(1));
 _Static_assert(_Generic(__builtin_abort(), int: 0, default: 1), "a call without a value");
+
+// C23 nearest-even rounding, including negative zero at -0.5.
+void lb_round_even(double x, float* f, double* d, long double* l)
+{
+    *f = __builtin_roundevenf(x);
+    *d = __builtin_roundeven(x);
+    *l = __builtin_roundevenl(x);
+}
 
 // Each argument gets its parameter's type.
 int lb_print(signed char c, float f, unsigned short u)
@@ -104,6 +124,16 @@ double lb_floats(float x, int n)
 {
     return __builtin_sqrt(x) + __builtin_pow(x, n) + __builtin_ldexp(x, n) + __builtin_copysign(n, -x) + __builtin_fmod(x, n) + __builtin_sqrtf(n * 4) + __builtin_lround(x) +
            (double)__builtin_sqrtl(n);
+}
+
+// The direction differs from 1 only in long double. The quotient is the nearest even integer.
+int lb_math_args(float x, long n, long double direction)
+{
+    int q = 0;
+    const float step = __builtin_nexttowardf(x, direction);
+    const double r = __builtin_remquo(7 * x, 2, &q);
+    const long double scale = __builtin_scalblnl(x, n);
+    return (step == 0x1.000002p0f) + 2 * (r == -1) + 4 * ((q & 7) == 4) + 8 * (scale == 8);
 }
 
 // A name of the function's own is another thing, here a variable, and so is a member.

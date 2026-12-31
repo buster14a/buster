@@ -69,9 +69,11 @@ static inline bool wf_b1d_is_decl_spec_kw(uint8_t k)
 static inline bool wf_b1d_is_decl_stmt_start(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit)
 {
     bool yes = false;
-    if (p < limit && kinds[p] == WF_TOK_KW_EXTENSION)
+    while (p < limit &&
+           (kinds[p] == WF_TOK_KW_EXTENSION ||
+            (kinds[p] == WF_TOK_KW_ATTRIBUTE && p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)))
     {
-        p += 1u;
+        p = kinds[p] == WF_TOK_KW_ATTRIBUTE ? wf_group_end(kinds, p + 1u, limit) : p + 1u;
     }
     if (p < limit)
     {
@@ -378,13 +380,9 @@ static uint32_t wf_b1d_lower_sym_to_mod(WfB1FnCtx* fc, uint32_t low)
     {
         result = wf_b1d_func_name_mod_sym(fc);
     }
-    else if (low != 0u && low < fc->mc->objsym_cap && low < fc->eng->sym_count)
+    else
     {
-        const uint32_t mapped_raw = fc->mc->objsym_to_sym[low];
-        if (mapped_raw != 0u && mapped_raw - 1u < fc->mc->mod->sym_count)
-        {
-            result = mapped_raw - 1u;
-        }
+        result = wf_b1_imported_sym(fc->mc, low);
     }
     if (result == BUSTER_WF_IR_SYM_NONE && low != 0u && low < fc->eng->sym_count &&
         (fc->eng->syms[low].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u)

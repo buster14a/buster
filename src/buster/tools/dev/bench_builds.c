@@ -7,7 +7,8 @@
 //
 // --sweep and --linker compile both sides of a change from the sides' own descriptions, so a change to how the programs are
 // built, or to where their sources are, can leave them unable to build one of the two. Each pair is built as they do it,
-// buster-cc and buster-opt at two pads and buster-ld at its four places, and the places have to differ.
+// buster-cc and buster-opt at two pads and buster-ld at its four places. Each driver has to show that it is the one, and the places have to
+// differ.
 
 // The last revisions before the steps of #6269 that change how a revision is built (docs/structure.md, the steps): Mod 2, 5 and
 // 8 add theirs. The first stands for them until then.
@@ -48,6 +49,10 @@ static int builds_check(const char* directory, const char* revision)
         commands[4u * BUSTER_BUILDS_PADS] = linker_builder(directory, wfs_sides[0]);
         commands[4u * BUSTER_BUILDS_PADS + 1u] = linker_builder(directory, wfs_sides[1]);
         wfs_expect(wfs_commands(commands, BUSTER_BUILDS_COMMANDS) ? 0 : 1, "building both sides");
+        if (__builtin_cpu_supports("avx512vbmi2"))
+        {
+            wfs_expect(wfs_shows_mode(directory, WFS_DRIVER_CC, "buster-cc") && wfs_shows_mode(directory, WFS_DRIVER_OPT, "buster-opt") ? 0 : 1, "asking the drivers what they are");
+        }
         for (uint32_t side = 0u; side < 2u; side += 1u)
         {
             linker_build_places(directory, wfs_sides[side], "0", false);

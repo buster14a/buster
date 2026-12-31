@@ -5,15 +5,19 @@
 // comparison's placements to them, and src/buster/tools/ci/same-code.c says which of them a change moved.
 #pragma once
 
-// Of every wavefront driver: five in the page-aligned hot sections, which BUSTER_WF_HOT_PAD_BYTES moves, and two of the
+// Of buster-cc and buster-wf: five in the page-aligned hot sections, which BUSTER_WF_HOT_PAD_BYTES moves, and two of the
 // preprocessor's warm ones, which tools/dev/pad.c's WF_PAD_BYTES moves. One unpadded link of #5564 read 1.03 on
 // sqlite3.c after only those two had moved by 16 bytes (#5237).
 #define BUSTER_WF_HOT_ENGINE                                                                                                   \
     "wf_eval_expr", "wf_lower_function_body_fast", "wf_lex_tile_core", "wf_pp_expand_raw_to_tile", "wf_encode_flush",          \
         "wf_handle_directive", "wf_warp_inactive_if"
 
-// B1's, which only buster-opt has: its code comes after the hot sections, where none of the others speaks for it.
-#define BUSTER_WF_HOT_OPTIMIZER "wf_opt_ssa_finalize"
+// buster-opt's. It compiles the walks over expressions and bodies once for -O0's code and once for B1's IR, and picks one in a wrapper that has
+// the name of buster-cc's: wf_eval_expr is 84 bytes there and wf_lower_function_body_fast 35. So the walks stand here and not the wrappers (#7174).
+// The last one speaks for B1's code behind its walks. All three of B1's come after the hot sections.
+#define BUSTER_WF_HOT_OPTIMIZER                                                                                                \
+    "wf_eval_expr_base", "wf_lower_function_body_base", "wf_lex_tile_core", "wf_pp_expand_raw_to_tile", "wf_encode_flush",     \
+        "wf_handle_directive", "wf_warp_inactive_if", "wf_sink_walk_expr", "wf_sink_walk_body", "wf_opt_ssa_finalize"
 
 // buster-ld's: the relocations, the output's patches, its counts and its chunks, which every link needs, then resolution,
 // parsing and debug information, which only some inputs have much of (profiles of #5955 and #5842 on the 9700X).

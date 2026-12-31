@@ -68,6 +68,9 @@ struct WfGateCfg
     // with this tree's (#6269), or this revision's of the other host version, which the versions gate compares. Empty without them.
     char parent_cc_bin[PATH_MAX];
     char parent_opt_bin[PATH_MAX];
+    // Only objcheck may use same-code's candidate drivers in place of the ones the build gate makes (#7198).
+    char candidate_cc_bin[PATH_MAX];
+    char candidate_opt_bin[PATH_MAX];
     // For the number gate (#6274): its test as the host computes and in integer code, and buster-cc and buster-opt
     // with every constant computed in integer code, as objects and linked.
     char wf_number_test_bin[2][PATH_MAX];
@@ -1640,7 +1643,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "san",
     "opt,sqlite",
     "san",
-    "objcheck,csmith",
+    "self,objcheck,csmith",
     "cxx,versions",
     "cxx",
     "cxx",
@@ -1663,11 +1666,13 @@ static bool wf_build_wanted(const WfGateCfg* cfg, uint32_t i, bool* alone)
 {
     bool others = false;
     bool used = false;
+    // Only objcheck can take prebuilt buster-cc and buster-opt. Other gates still need their own builds.
+    const bool supplied = cfg->candidate_cc_bin[0] != '\0' && (i == 1u || i == 6u);
     for (uint32_t g = 2u; g < BUSTER_WF_GATE_NAMES; g += 1u)
     {
         const bool selected = wf_gate_selected(cfg, wf_gate_names[g]);
         others = others || selected;
-        used = used || (selected && wf_list_holds(wf_build_users[i], wf_gate_names[g]));
+        used = used || (selected && (!supplied || strcmp(wf_gate_names[g], "objcheck") != 0) && wf_list_holds(wf_build_users[i], wf_gate_names[g]));
     }
     if (alone != NULL)
     {
@@ -2012,10 +2017,12 @@ static bool wf_static_driver(const WfGateCfg* cfg, const char* name, const char*
     return result;
 }
 
-// B1's hot code, the section .text.wf_opt_b1 of buster-opt's object OBJ, has at most 24 KiB of the 32 that the L1 instruction cache
-// holds, and no vzeroupper (#5601). Five files of known content go through the same steps first: an object as large as the limit allows
-// with a symbol called vzeroupper, one a byte larger, one with the instruction, one without the section, as after a change of its name,
-// and a file that is no object. The last four have to be refused, each in its own words.
+// B1's hot code in buster-opt's object OBJ has at most 24 KiB of the 32 that the L1 instruction cache holds, and no vzeroupper (#5601). It is the
+// section .text.wf_opt_b1 and B1's two walks, wherever they are: an object that orders its functions by a file has them in sections of
+// their own (BUSTER_WF_ORDERED), and the section alone would then say less than the truth (#7174). Files of known content go through the
+// same steps first. Two are allowed, as large as the limit: one with a symbol called vzeroupper, and one with the walks outside. The
+// others have to be refused, each in its own words: a byte more, inside and outside, the instruction, inside and outside, no such section, as
+// after a change of its name, no walk, and a file that is no object.
 #define BUSTER_WF_B1_HOT_LIMIT "24576"
 static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* log)
 {
@@ -2024,14 +2031,25 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
     char* argv_hot[] = {
         "/bin/sh", "-c",
         "export LC_ALL=C\n"
+        "walks='wf_sink_walk_expr wf_sink_walk_body'\n"
         "look()\n"
         "{\n"
-        "objdump -h \"$1\" > \"$2.sections\" 2> /dev/null || { echo \"objdump can't read its sections\"; return; }\n"
+        "objdump -h \"$1\" > \"$2.sections\" 2> /dev/null && objdump -t \"$1\" > \"$2.symbols\" 2> /dev/null || { echo \"objdump can't read its sections\"; return; }\n"
         "bytes=0\n"
         "for size in $(awk '$2 == \".text.wf_opt_b1\" { print $3 }' \"$2.sections\"); do bytes=$((bytes + 0x$size)); done\n"
-        "if test \"$bytes\" -eq 0; then echo 'there is no .text.wf_opt_b1'\n"
-        "elif test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
-        "elif ! objdump -d --no-show-raw-insn -j .text.wf_opt_b1 \"$1\" > \"$2.dis\"; then echo \"objdump can't read its code\"\n"
+        "if test \"$bytes\" -eq 0; then echo 'there is no .text.wf_opt_b1'; return; fi\n"
+        "objdump -d --no-show-raw-insn -j .text.wf_opt_b1 \"$1\" > \"$2.dis\" || { echo \"objdump can't read its code\"; return; }\n"
+        "for walk in $walks\n"
+        "do\n"
+        "place=$(awk -v name=\"$walk\" '$3 == \"F\" && $NF == name { print $4, $5 }' \"$2.symbols\")\n"
+        "case \"$place\" in\n"
+        "'') echo \"there is no $walk\"; return ;;\n"
+        "'.text.wf_opt_b1 '*) ;;\n"
+        "*) bytes=$((bytes + 0x${place#* }))\n"
+        "objdump -d --no-show-raw-insn --disassemble=\"$walk\" \"$1\" >> \"$2.dis\" || { echo \"objdump can't read its code\"; return; } ;;\n"
+        "esac\n"
+        "done\n"
+        "if test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
         "elif awk -F'\\t' '$2 ~ /^vzeroupper/ { found = 1 } END { exit !found }' \"$2.dis\"; then echo 'it has a vzeroupper'\n"
         "else echo \"$bytes\"; fi\n"
         "}\n"
@@ -2039,11 +2057,34 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
         "{\n"
         "printf '%s\\n' \"$1\" | as --64 -o \"$2.probe.o\" - && look \"$2.probe.o\" \"$2.probe\"\n"
         "}\n"
+        // A walk of BYTES bytes, whose first instruction is CODE.
+        "walk()\n"
+        "{\n"
+        "echo \".type $1, @function; $1: $3; .skip $1 + $2 - ., 0x90; .size $1, $2\"\n"
+        "}\n"
         "hot='.section .text.wf_opt_b1,\"ax\"'\n"
-        "echo 'no object' > \"$2.probe\"\n"
-        "found=$(look \"$2.probe\" \"$2.probe\"; probe \"$hot; vzeroupper_: call vzeroupper_; .skip " BUSTER_WF_B1_HOT_LIMIT " - 5\" \"$2\"; probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " + 1\" \"$2\"; probe \"$hot; vzeroupper\" \"$2\"; probe '.text; ret' \"$2\")\n"
-        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $((" BUSTER_WF_B1_HOT_LIMIT " + 1)) bytes\nit has a vzeroupper\nthere is no .text.wf_opt_b1\"\n"
-        "test \"$found\" = \"$want\" || { echo \"the five probes gave:\"; echo \"$found\"; } > \"$2\"\n"
+        "in=\"$(walk wf_sink_walk_expr 16 nop); $(walk wf_sink_walk_body 16 nop)\"\n"
+        "out()\n"
+        "{\n"
+        "echo \".section .text.wf_sink_walk_expr,\\\"ax\\\"; $(walk wf_sink_walk_expr \"$1\" nop); .section .text.wf_sink_walk_body,\\\"ax\\\"; $(walk wf_sink_walk_body 16 \"$2\")\"\n"
+        "}\n"
+        "all()\n"
+        "{\n"
+        "echo 'no object' > \"$1.probe\"\n"
+        "look \"$1.probe\" \"$1.probe\"\n"
+        "probe \"$hot; $in; vzeroupper_: call vzeroupper_; .skip " BUSTER_WF_B1_HOT_LIMIT " - 37\" \"$1\"\n"
+        "probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " - 48; $(out 32 nop)\" \"$1\"\n"
+        "probe \"$hot; $in; .skip " BUSTER_WF_B1_HOT_LIMIT " - 31\" \"$1\"\n"
+        "probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " - 48; $(out 33 nop)\" \"$1\"\n"
+        "probe \"$hot; $in; vzeroupper\" \"$1\"\n"
+        "probe \"$hot; ret; $(out 32 vzeroupper)\" \"$1\"\n"
+        "probe \".text; $in\" \"$1\"\n"
+        "probe \"$hot; $(walk wf_sink_walk_expr 16 nop)\" \"$1\"\n"
+        "}\n"
+        "found=$(all \"$2\")\n"
+        "over=$((" BUSTER_WF_B1_HOT_LIMIT " + 1))\n"
+        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $over bytes\nit has $over bytes\nit has a vzeroupper\nit has a vzeroupper\nthere is no .text.wf_opt_b1\nthere is no wf_sink_walk_body\"\n"
+        "test \"$found\" = \"$want\" || { echo \"the nine probes gave:\"; echo \"$found\"; } > \"$2\"\n"
         "test \"$found\" = \"$want\" || exit 1\n"
         "look \"$1\" \"$2\" > \"$2\"\n"
         "grep -qx '[0-9][0-9]*' \"$2\"",
@@ -2060,7 +2101,7 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
     }
     else
     {
-        fprintf(stderr, "[build] FAIL: B1's hot code (.text.wf_opt_b1 of buster-opt) may have " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper:\n");
+        fprintf(stderr, "[build] FAIL: B1's hot code (.text.wf_opt_b1 and B1's walks in buster-opt) may have " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper:\n");
         wf_print_file_tail(report, 4096u);
     }
     return f != NULL;
@@ -3699,7 +3740,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "outside", "self-outside.log", 120u, "addresses of functions and weak symbols from outside (#6106: from the global offset table as clang's, linked by GNU ld as a PIE, at a fixed address and statically)" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 223 spellings in 45 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
-        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, long definitions, outputs that are inputs, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
+        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, long definitions, outputs that are inputs, --wf-opt as an operand, --host-tier, -march's macros, --bench-front) PASS against clang" },
         { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
         { "errors", "self-errors.log", 300u, "errors from buster-opt -O2 as from buster-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },
@@ -6002,6 +6043,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "fold64",
                                 "fold_reloc",
                                 "generic_const",
+                                "gnu_va_comma",
                                 "hide_chain",
                                 "holes",
                                 "i128_array",
@@ -6020,6 +6062,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "later_types",
                                 "lazy_member",
                                 "limits",
+                                "literal_place",
                                 "limits_held",
                                 "line_marker",
                                 "line_sat",
@@ -7279,6 +7322,18 @@ static void wf_gate_print(const WfGateCfg* cfg, const char* name)
     }
 }
 
+// Resolve a supplied driver before a worker changes to a corpus's build directory.
+static bool wf_driver_path(const char* option, const char* path, char bin[PATH_MAX])
+{
+    struct stat status;
+    const bool ok = realpath(path, bin) != NULL && stat(bin, &status) == 0 && S_ISREG(status.st_mode) && access(bin, X_OK) == 0;
+    if (!ok)
+    {
+        fprintf(stderr, "fatal: %s: no such program: %s\n", option, path);
+    }
+    return ok;
+}
+
 static int wf_gates_main(int argc, char** argv)
 {
     int result;
@@ -7393,11 +7448,14 @@ static int wf_gates_main(int argc, char** argv)
         else if ((strcmp(argv[i], "--parent-cc") == 0 || strcmp(argv[i], "--parent-opt") == 0) && i + 1 < argc)
         {
             char* const parent = strcmp(argv[i], "--parent-cc") == 0 ? cfg.parent_cc_bin : cfg.parent_opt_bin;
-            if (realpath(argv[++i], parent) == NULL || access(parent, X_OK) != 0)
-            {
-                fprintf(stderr, "fatal: %s: no such program: %s\n", argv[i - 1], argv[i]);
-                usage = true;
-            }
+            usage = !wf_driver_path(argv[i], argv[i + 1], parent);
+            i += 1;
+        }
+        else if ((strcmp(argv[i], "--candidate-cc") == 0 || strcmp(argv[i], "--candidate-opt") == 0) && i + 1 < argc)
+        {
+            char* const candidate = strcmp(argv[i], "--candidate-cc") == 0 ? cfg.candidate_cc_bin : cfg.candidate_opt_bin;
+            usage = !wf_driver_path(argv[i], argv[i + 1], candidate);
+            i += 1;
         }
         else if (strcmp(argv[i], "--require-qemu") == 0)
         {
@@ -7438,6 +7496,16 @@ static int wf_gates_main(int argc, char** argv)
     if (!usage && (cfg.parent_cc_bin[0] != '\0') != (cfg.parent_opt_bin[0] != '\0'))
     {
         fprintf(stderr, "fatal: --parent-cc and --parent-opt go together\n");
+        usage = true;
+    }
+    if (!usage && (cfg.candidate_cc_bin[0] != '\0') != (cfg.candidate_opt_bin[0] != '\0'))
+    {
+        fprintf(stderr, "fatal: --candidate-cc and --candidate-opt go together\n");
+        usage = true;
+    }
+    if (!usage && cfg.candidate_cc_bin[0] != '\0' && (!wf_gate_selected(&cfg, "objcheck") || cfg.parent_cc_bin[0] == '\0'))
+    {
+        fprintf(stderr, "fatal: --candidate-cc and --candidate-opt need the objcheck gate with --parent-cc and --parent-opt\n");
         usage = true;
     }
     if (!usage && cfg.parent_cc_bin[0] != '\0' && !wf_gate_selected(&cfg, "objcheck") && !wf_gate_selected(&cfg, "versions"))
@@ -7491,7 +7559,8 @@ static int wf_gates_main(int argc, char** argv)
     {
         fprintf(stderr, "usage: wf_gates [--only GATE[,GATE...]] [--except GATE[,GATE...]] [--inputs DIR] [--corpus DIR] [--ctest DIR] [--lua DIR] "
                         "[--lua-scripts DIR] [--libraries DIR] [--rad DIR] [--rad-system-headers] [--clang PATH] [--arch NAME | --host-flags FLAGS] [--other-arch NAME] "
-                        "[--linker built|clang|PATH] [--parent-cc PATH --parent-opt PATH] [--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
+                        "[--linker built|clang|PATH] [--parent-cc PATH --parent-opt PATH [--candidate-cc PATH --candidate-opt PATH]] "
+                        "[--require-qemu] [--repo DIR] [--tmp DIR] [--keep-tmp]\n"
                         "       wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]\n");
         result = 2;
     }
