@@ -271,7 +271,7 @@ static const WfOptFallback wf_opt_fallbacks[] = {
     { "atomic_builtin_args", 0u, "cmpxchg16b 6", 6u },
     { "atomic_objects", 590u, "", 0u },
     { "atomic_paths", 72u, "", 0u },
-    { "atomic_rmw", 4u, "", 0u },
+    { "atomic_rmw", 5u, "", 0u }, // ar_wide_exact adds a function needing the CAS loop, not a new refusal of an existing function
     { "stdatomic_c11", 1u, "", 0u },
     { "attr_cleanup", 47u, "", 0u },
     { "attr_front", 1u, "", 0u },
@@ -4171,12 +4171,13 @@ static bool wf_opt_growth_refusals_of(const WfGateCfg* cfg, const WfOptGrowthPro
 
 static bool wf_opt_growth_refusals(const WfGateCfg* cfg, const char* const* env, uint32_t env_count)
 {
-    static const WfOptGrowthProgram programs[2] = {
+    static const WfOptGrowthProgram programs[] = {
         { "tables", BUSTER_WF_OPT_GROWTHS, (1u << BUSTER_WF_OPT_GROWTH_KINDS) - 1u, false },
         { "symbols", 6u, 1u << 0u | 1u << 5u, true }, // the symbols and their places
+        { "initializers", 16u, 1u << 0u | 1u << 1u, false }, // only symbols and names, even with file-scope relocations (#6596)
     };
     bool ok = true;
-    for (uint32_t k = 0u; k < 2u && ok; k += 1u)
+    for (uint32_t k = 0u; k < sizeof(programs) / sizeof(programs[0]) && ok; k += 1u)
     {
         ok = wf_opt_growth_refusals_of(cfg, &programs[k], env, env_count);
     }

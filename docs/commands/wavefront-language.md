@@ -176,14 +176,18 @@ where it is called, and one count of arguments.
   B1 a comparison in it stays one, for the branch that tests it.
 - **Where nothing evaluates the call,** its arguments are read all the same, an ordinary function's too, and what the emitters refuse is
   refused: an undeclared name, a wrong operand, a lane that isn't constant.
-- **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a type that holds it, an
-  `__int128` in `-O0`, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
-  stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 64 bits: a 128-bit
-  one is refused by name ([#6475](https://github.com/buster14a/buster/issues/6475)).
-- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and 200 more,
+- **`__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`** compute the exact result in a representation that holds it,
+  `__int128` in `-O0` for operands and results of up to 64 bits, and compare it with what the third argument's type keeps. The store has the object's qualifiers, so one to a `volatile` object
+  stays. A `const` or `_Atomic` object is refused, as by clang and gcc, and a `_Bool`, as by gcc alone. The three types may differ and have up to 128 bits.
+  If one is 128-bit, both emitters use a 256-bit bit pattern, extending each operand by its own signedness, and compare it with the
+  re-extended destination after truncation. B1 forms a product from four unsigned 64-bit limb products and corrects its upper half
+  for negative inputs. No signed overflow or truncation can hide a mathematical overflow ([#6475](https://github.com/buster14a/buster/issues/6475)).
+- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and others,
   [#6555](https://github.com/buster14a/buster/issues/6555)) have a table of their own, `wf_library_builtins`, with a prototype for each.
   The first use of one declares it (`wf_library_builtin_bind_cold`), at file scope and with the function's name as its asm label. From there
-  on both drivers have an ordinary declared function: its arguments convert, `printf` is variadic and nothing comes behind `abort`. To add one,
+  on both drivers have an ordinary declared function. Its arguments convert, `printf` is variadic and nothing comes behind `abort`.
+  The three precisions of `nexttoward`, `scalbln` and `remquo` take a `long double` direction, a `long` exponent and an `int*` quotient
+  respectively ([#6876](https://github.com/buster14a/buster/issues/6876)). To add a function,
   write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
   taken, which clang refuses. A call is a constant expression only if the reader
   of constants folds it, as `strlen` of a literal, `abs` and `copysign` (`wf_ce_builtins`).

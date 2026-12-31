@@ -7173,7 +7173,8 @@ static bool wf_opt_dump_bin(const WfOptModule* mod, uint8_t* out_buf, size_t out
     hdr.reloc_count = mod->reloc_count;
     hdr.func_count = mod->func_count;
 
-    if (wf_opt_bin_write(out_buf, out_cap, &pos, &hdr, sizeof(hdr)) &&
+    if (!mod->globals_in_object &&
+        wf_opt_bin_write(out_buf, out_cap, &pos, &hdr, sizeof(hdr)) &&
         wf_opt_bin_write(out_buf, out_cap, &pos, mod->syms, (size_t)mod->sym_count * sizeof(WfOptSymbol)) &&
         wf_opt_bin_write(out_buf, out_cap, &pos, mod->param_tys, (size_t)mod->param_used) &&
         wf_opt_bin_write(out_buf, out_cap, &pos, mod->param_agg_sizes, (size_t)mod->param_used * sizeof(uint32_t)) &&

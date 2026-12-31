@@ -162,8 +162,12 @@ Part of [the wavefront guide](wavefront.md).
   UCN gives its code point (a surrogate pair above U+FFFF in `u"..."`), a `\x` or octal escape one whole unit.
   `wf_unescape_adj_str_cold` writes a literal's elements at the widest piece's width (`wf_str_adj_width`), so
   `char16_t`, `char32_t` and `wchar_t` arrays (static, thread-local, local, members, rows, sized and unsized),
-  `.rodata` pointers (aligned to the unit, `wf_emit_wide_str_cold`), `sizeof` and folded subscripts all take
-  the same units. Adjacent pieces with two encoding prefixes and a `\x` too wide for its unit fail with a
+  `.rodata` pointers, `sizeof` and folded subscripts all take the same units. Constant evaluation, expression
+  lowering and B1 get the element type from `wf_str_adj_element`. A bounded array can take a prefix. A
+  literal placed by `wf_emit_str_lit_cold` needs room for its aligned start, every decoded element and
+  the terminator. `wf_test_rodata_strings` checks the last element that fits and the first that does
+  not, including adjacent pieces, escapes and wide elements. Adjacent pieces with two encoding prefixes
+  and a `\x` too wide for its unit fail with a
   diagnostic, as clang refuses them; the `values` suite compiles one-line units for both. So do a `\x` without
   digits, a `\u` or `\U` that is cut short or names a character that C17 6.4.3 doesn't allow, and a wide literal's
   source character that isn't UTF-8 ([#5917](https://github.com/buster14a/buster/issues/5917)): `wf_ucn_error` has the rule for
