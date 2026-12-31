@@ -235,8 +235,9 @@ static inline uint32_t wf_find_question_marks(const uint8_t* s, uint32_t n)
 }
 
 // Replaces the trigraphs (C17 5.2.1.1) in the N bytes at S, which is done to a whole file as it is loaded and only under the
-// strict -std= options, as in clang and gcc (#6535). Returns the new length. The lines stay, and the bytes that are left over at
-// the end become 0, as the padding behind them is. S needs BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
+// strict ISO -std= options prior to C23 (-ansi, C90, C95, C99, C11, C17), as in clang and gcc (#6535, #6740). Returns the new
+// length. The lines stay, and the bytes that are left over at the end become 0, as the padding behind them is. S needs
+// BUSTER_WF_SRC_PAD bytes of that, and may be a file's private mapping.
 //
 // Two trigraphs can't overlap, since the third character is never a '?'. So each 64 bytes are three compares, a table and a
 // compress. And no new one can arise, so text that was done before stays as it is.
@@ -12463,7 +12464,7 @@ static uint64_t wf_pp_push_fd_cold(
                 wf_normalize_lone_cr(eng, eng->src_arena + start, got, start >= eng->src_map_limit);
                 cxx_normalise(eng, &start, &got);
 #else
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
                 {
                     got = wf_replace_trigraphs_cold(eng, eng->src_arena + start, got);
                 }
@@ -15107,7 +15108,9 @@ static int64_t wf_pp_eval_has_query_resolved_cold(WfEngine* eng, uint32_t qid, c
                           strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
                           strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
-                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
+                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_rotateleft32") == 0 ||
+                          strcmp(s, "__builtin_rotateright32") == 0 || strcmp(s, "__builtin_rotateleft64") == 0 ||
+                          strcmp(s, "__builtin_rotateright64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || wf_sync_has_builtin_cold(s, sl) ||
@@ -23713,8 +23716,9 @@ static uint64_t wf_pp_call_plain(WfEngine* eng, uint32_t in_i, uint32_t out_n, u
     if (BUSTER_LIKELY((opens & 1u) != 0u && end != 0u && (count == params || (variadic && count + 1u >= params)) &&
                       out_n + room <= st->out_cap && st->src_k[next_i] != WF_TOK_LPAREN))
     {
-        uint8_t kinds[64] __attribute__((aligned(64)));
-        uint32_t datas[64] __attribute__((aligned(64)));
+        // 16 lanes more, since an argument's last lanes are read whole (wf_soa_copy_run).
+        uint8_t kinds[64u + 16u] __attribute__((aligned(64)));
+        uint32_t datas[64u + 16u] __attribute__((aligned(64)));
         bool ok = true;
         if (macros != 0u)
         {
@@ -24892,11 +24896,33 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 #else
     const bool has_opt_predefs = false;
 #endif
-    if (!(!eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
+    const uint8_t c_std = wf_c_std_effective(eng->pp_c_std);
+    if (!(c_std == WF_C_STD_17 && !eng->pp_strict_ansi && !has_opt_predefs && !eng->target_cx16 && eng->cli_define_count == 0u && eng->cli_undef_count == 0u))
     {
         if (BUSTER_UNLIKELY(eng->pp_baked_lazy))
         {
             wf_materialize_baked_pp_cold(eng);
+        }
+        if (c_std == WF_C_STD_90)
+        {
+            const uint32_t vid = wf_pp_intern_raw(eng, (const uint8_t*)"__STDC_VERSION__", 16u);
+            wf_pp_undef_id(eng, vid);
+        }
+        else if (c_std == WF_C_STD_95)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 199409L");
+        }
+        else if (c_std == WF_C_STD_99)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 199901L");
+        }
+        else if (c_std == WF_C_STD_11)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 201112L");
+        }
+        else if (c_std == WF_C_STD_23)
+        {
+            wf_pp_define_cstr_line_cold(eng, "__STDC_VERSION__ 202311L");
         }
         if (eng->pp_strict_ansi)
         {
@@ -24905,6 +24931,12 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
             wf_pp_undef_id(eng, lid);
             wf_pp_undef_id(eng, uid);
             wf_pp_define_cstr_line_cold(eng, "__STRICT_ANSI__ 1");
+#if !BUSTER_WF_CXX
+            if (eng->id_lazy_mode == 0u && BUSTER_WF_ASM_KW_ID <= eng->ident_count)
+            {
+                wf_pp_update_ident_caches(eng, BUSTER_WF_ASM_KW_ID, WF_TOK_IDENT);
+            }
+#endif
         }
 #if BUSTER_WF_OPT
         if (has_opt_predefs)
@@ -24948,7 +24980,7 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
                 memset(line + length, 0, BUSTER_WF_SRC_PAD);
                 wf_normalize_lone_cr(eng, line, (uint32_t)length, false);
 #if !BUSTER_WF_CXX
-                if (BUSTER_UNLIKELY(eng->pp_strict_ansi))
+                if (BUSTER_UNLIKELY(wf_pp_trigraphs_enabled(eng)))
                 {
                     (void)wf_replace_trigraphs_cold(eng, line, (uint32_t)length);
                 }

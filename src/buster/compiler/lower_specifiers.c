@@ -365,7 +365,9 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     const char* fail = NULL;
     if (mix == 0u && !is_complex)
     {
-        fail = "type specifier missing (implicit int is not supported in C99 and later)";
+        fail = (words & WF_SPEC_AUTO) != 0u && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23
+                   ? "C23 'auto' type inference is not yet supported (#6763)"
+                   : "type specifier missing (implicit int is not supported in C99 and later)";
     }
     else if (is_complex && mix == WF_SPEC_NAMED && !wf_ty_is_half_float(type.word)) // which has its own message below
     {
@@ -454,7 +456,8 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    uint32_t p = *pos_io;
+    const uint32_t start = *pos_io;
+    uint32_t p = start;
     WfSpecSet set = { 0 };
     bool written = false; // the type is in __typeof__() or _Atomic()
     bool attributes = false;
@@ -548,6 +551,12 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         more = p != at && p < limit;
     }
     wf_spec_set_end(&set);
+    // Before C99 an omitted type in a block declaration defaults to int.
+    if (BUSTER_UNLIKELY(place == WF_SPEC_IN_BLOCK && (set.words & (WF_SPEC_MIX | WF_SPEC_COMPLEX | WF_SPEC_STORAGE)) == WF_SPEC_AUTO &&
+                        wf_c_std_effective(eng->pp_c_std) < WF_C_STD_99))
+    {
+        set.words |= WF_SPEC_INT;
+    }
     uint32_t words = set.words;
     if ((words & ~(uint32_t)WF_SPEC_EXTENSION) != 0u || attributes)
     {
@@ -593,6 +602,11 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             type = wf_type_vector_cold(eng, type, asked.vector);
         }
         words |= attributes ? WF_SPEC_EXTENSION : 0u;
+        if (BUSTER_UNLIKELY((words & WF_SPEC_REGISTER) != 0u) && place == WF_SPEC_IN_BLOCK)
+        {
+            eng->place_start |= BUSTER_WF_PLACE_REGISTER;
+            eng->place_mark |= BUSTER_WF_PLACE_REGISTER;
+        }
     }
     else
     {

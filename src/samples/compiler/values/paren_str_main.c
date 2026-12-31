@@ -7,6 +7,7 @@
 void ps_globals(void);
 void ps_locals(int x);
 void ps_wrapped_locals(int x);
+void ps_parts(void);
 unsigned long ps_sum(void);
 
 void ps_report(const char* name, const void* bytes, size_t size)
@@ -25,6 +26,7 @@ int main(void)
     ps_globals();
     ps_locals(1);
     ps_wrapped_locals(1);
+    ps_parts();
     printf("sum %lu\n", ps_sum());
     return 0;
 }

@@ -182,13 +182,17 @@ where it is called, and one count of arguments.
   If one is 128-bit, both emitters use a 256-bit bit pattern, extending each operand by its own signedness, and compare it with the
   re-extended destination after truncation. B1 forms a product from four unsigned 64-bit limb products and corrects its upper half
   for negative inputs. No signed overflow or truncation can hide a mathematical overflow ([#6475](https://github.com/buster14a/buster/issues/6475)).
-- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and 200 more,
+- **The library's functions** (`__builtin_strlen`, `__builtin_printf`, `__builtin_abort`, `__builtin_memcpy`, `__builtin_sqrt` and others,
   [#6555](https://github.com/buster14a/buster/issues/6555)) have a table of their own, `wf_library_builtins`, with a prototype for each.
   The first use of one declares it (`wf_library_builtin_bind_cold`), at file scope and with the function's name as its asm label. From there
-  on both drivers have an ordinary declared function: its arguments convert, `printf` is variadic and nothing comes behind `abort`. To add one,
+  on both drivers have an ordinary declared function. Its arguments convert, `printf` is variadic and nothing comes behind `abort`.
+  The three precisions of `nexttoward`, `scalbln` and `remquo` take a `long double` direction, a `long` exponent and an `int*` quotient
+  respectively ([#6876](https://github.com/buster14a/buster/issues/6876)). To add a function,
   write its row. `puts`, `putchar`, `fprintf`, `vfprintf` and `exit` are gcc's alone; clang doesn't know them. As in gcc, the address of one can be
   taken, which clang refuses. A call is a constant expression only if the reader
   of constants folds it, as `strlen` of a literal, `abs` and `copysign` (`wf_ce_builtins`).
+- **`__builtin_roundeven`, `__builtin_roundevenf` and `__builtin_roundevenl`** ([#6879](https://github.com/buster14a/buster/issues/6879))
+  use the target math library for nearest-even rounding independent of the current rounding mode. Link with a libm that provides all three names.
 - **`__builtin_fabs` and `__builtin_fabsf`** clear the sign without a call, so they need no `-lm`, as in clang and gcc. `__builtin_fabsl` calls `fabsl`.
 - **`__builtin_shufflevector`** has as many lanes as it is given, which aren't counted as a call's arguments. B1 takes 64, and a
   function with more gets `-O0`'s code.
@@ -405,9 +409,11 @@ clang's object or stop the compile with a diagnostic naming them:
   scope at once (arrays of variable length, whose scopes end the same way, included), a computed `goto` whose targets
   are not all inside the cleanup scope and a returned vector wider than 16 bytes fail. The optimizing path's IR builder
   refuses a function with one (`wf_sink_decl_has_cleanup`), which then takes the `-O0` lowering.
-- **`mode(QI | HI | SI | DI | TI | byte | word | pointer)`** on a typedef of an integer type gives the integer type of
+- **`mode(QI | HI | SI | DI | TI | byte | word | pointer | unwind_word)`** on a typedef of an integer type gives the integer type of
   that size with the same signedness (`TI` is `__int128`); other modes, `mode` on a non-integer type and `mode` on a
   declaration other than a typedef fail.
+  On Linux x86-64, `unwind_word` produces `long` or `unsigned long`, with 8-byte alignment. `unwind_mode.c` checks
+  the public Clang `<unwind.h>` types and both attribute spellings in hosted and freestanding builds (#6788).
 - **`overloadable` and `unavailable`** (`lower_overload.c`, #6927): Clang's function overloading in C (needed by
   hosted `<tgmath.h>`). Functions declared with `overloadable` share a lazy overload set keyed by base name (at file
   and block scope) and emit Clang's Itanium-mangled symbol names (`_Z`/`_ZL` with base-36 substitutions), while at most

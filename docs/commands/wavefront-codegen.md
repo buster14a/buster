@@ -260,7 +260,9 @@ to it (`compiler/lower_atomic.c`, and `wf_emit_atomic_xadd_cold` and its neighbo
 
 ## Instructions outside baseline x86-64 (#5981)
 
-`buster-cc` compiles for baseline x86-64, whatever `-march` says, and its macros say so. Its code has an instruction outside
+`buster-cc` compiles for baseline x86-64, whatever `-march` says, and its macros say so, but for
+`__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16`. `buster-opt` has clang's macros for each `-march`, also at `-O0`. The `options` fixtures hold both to that
+(#7174). `buster-cc`'s code has an instruction outside
 that only where the source asks for one, by inline assembly or a `__builtin_ia32_*` intrinsic. One exception is left: a
 16-byte `__atomic_compare_exchange_n` is `cmpxchg16b` without `-mcx16`
 ([#6000](https://github.com/buster14a/buster/issues/6000)). What the baseline has no instruction for is a sequence of the
