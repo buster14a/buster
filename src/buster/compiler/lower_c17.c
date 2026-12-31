@@ -5473,7 +5473,7 @@ static bool wf_tokens_have_effect_cold(const uint8_t* kinds, uint32_t s, uint32_
         const uint8_t before = p > s ? kinds[p - 1u] : (uint8_t)WF_TOK_EOF;
         result = k == WF_TOK_INC || k == WF_TOK_DEC || (k >= WF_TOK_ASSIGN && k <= WF_TOK_SHR_ASSIGN) ||
                  (k == WF_TOK_LPAREN && (before == WF_TOK_IDENT || before == WF_TOK_RPAREN || before == WF_TOK_RBRACKET ||
-                                         (before >= WF_TOK_KW_BUILTIN_VA_START && before <= WF_TOK_KW_LAST))) ||
+                                         (before >= WF_TOK_KW_BUILTIN_VA_START && before <= WF_TOK_KW_BUILTIN_SIGNBITL))) ||
                  (k == WF_TOK_LBRACE && before == WF_TOK_LPAREN);
     }
     return result;
@@ -11342,7 +11342,8 @@ static bool wf_empty_asm_type_cold(WfEngine* eng, const WfAsmOp* op, WfEmptyAsmO
     const bool read_plain = out->set == BUSTER_WF_ASM_SET_MEM || (id != 0u && wf_bind_is_local_reg(eng->binds[id])) ||
                             (wf_ty_unatomic(eng, out->raw_ty) == out->raw_ty && !wf_arg_needs_eval_cold(eng, op->expr_s, op->expr_e));
     out->quiet = (id != 0u && eng->binds[id] != 0u && read_plain && out->set != BUSTER_WF_ASM_SET_IMM) || kind == WF_TOK_INT || kind == WF_TOK_INT64 ||
-                 kind == WF_TOK_CHAR || kind == WF_TOK_FLOAT || kind == WF_TOK_STR;
+                 kind == WF_TOK_CHAR || kind == WF_TOK_FLOAT || kind == WF_TOK_STR ||
+                 kind == WF_TOK_KW_TRUE || kind == WF_TOK_KW_FALSE;
     const bool is_void = (ty & BUSTER_WF_TY_VOID) != 0u && (ty & (BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_ARRAY)) == 0u;
     bool ok = !is_void && !(is_fn && out->set == BUSTER_WF_ASM_SET_MEM);
     if (!out->tied)

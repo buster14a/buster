@@ -464,11 +464,19 @@ static void wf_dr_rejected(WfFx* fx)
     // An option, and its operand after a space.
     static const char* const options[] = {
         "-E", "-S", "-M", "-MM", "-MG", "-m32", "-mx32", "-mno-red-zone", "-funsigned-char", "-fno-signed-char", "-fshort-enums", "-fshort-wchar",
-        "-fpack-struct", "-fpack-struct=4", "-fPIC", "-fpic", "-fcommon", "-ffast-math", "-Ofast", "-ansi", "-std=c89", "-std=gnu89", "-std=c2x",
-        "-std=c23", "-Wp,-MD,x.d", "-Wa,--noexecstack", "-I-", "-x c++", "-xc++", "-imacros m.h", "-imacrosm.h", "-isysroot A", "-isysrootA",
-        "--sysroot A", "--sysroot=A", "-iprefix A", "-iprefixA", "-iwithprefix A", "-iwithprefixA", "-iwithprefixbefore A", "-isystem-after A",
-        "-include-pch m.h", "-Xclang m.h", "-Xpreprocessor m.h", "-Xassembler m.h", "-Xlinker m.h", "-MJ m.h", "-MJm.h", "-target m.h",
-        "--target=x86_64", "--param m.h", "--param=max=1", "-L A", "-lm", "-",
+        "-fpack-struct", "-fpack-struct=4", "-fPIC", "-fpic", "-fcommon", "-ffast-math", "-Ofast", "-std=", "-std=c95", "-std=gnu95",
+        "-std=iso9899:2023", "-std=c2y", "-std=gnu2y", "-std=c++17", "-std=bogus", "-Wp,-MD,x.d", "-Wa,--noexecstack", "-I-", "-x c++", "-xc++",
+        "-imacros m.h", "-imacrosm.h", "-isysroot A", "-isysrootA", "--sysroot A", "--sysroot=A", "-iprefix A", "-iprefixA", "-iwithprefix A",
+        "-iwithprefixA", "-iwithprefixbefore A", "-isystem-after A", "-include-pch m.h", "-Xclang m.h", "-Xpreprocessor m.h", "-Xassembler m.h",
+        "-Xlinker m.h", "-MJ m.h", "-MJm.h", "-target m.h", "--target=x86_64", "--param m.h", "--param=max=1", "-L A", "-lm", "-",
+    };
+    static const char* const bad_stds[] = {
+        "-std=", "-std=c95", "-std=gnu95", "-std=iso9899:2023", "-std=c2y", "-std=gnu2y", "-std=c++17", "-std=bogus",
+    };
+    static const char* const mixed_bad_stds[3][2] = {
+        { "-std=c23 -std=bogus", "'-std=bogus'" },
+        { "-std=bogus -std=c17", "'-std=bogus'" },
+        { "-ansi -std=c2y", "'-std=c2y'" },
     };
     static const char* const operands[] = { "-I", "-D", "-U", "-include", "-iquote", "-isystem", "-idirafter", "-MF", "-MT", "-MQ", "-x" };
     const char* const drivers[2] = { fx->cc, fx->extra };
@@ -486,6 +494,28 @@ static void wf_dr_rejected(WfFx* fx)
             if (wf_dr_take_objects(fx, "rej") != 0u)
             {
                 wf_fx_fail(fx, "%s wrote an object for the rejected %s", wf_dr_name(drivers[d / 2u]), options[i]);
+            }
+        }
+    }
+    // Unknown and experimental C2Y standards stay rejected in buster-opt -O2 as well, including when mixed with valid modes (#6740).
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_stds); i += 1u)
+    {
+        snprintf(named, sizeof(named), "'%s'", bad_stds[i]);
+        wf_dr_refuse(fx, named, opt_driver, "rej", "-O2 -c %s -o o.o t.c", bad_stds[i]);
+        if (wf_dr_take_objects(fx, "rej") != 0u)
+        {
+            wf_fx_fail(fx, "buster-opt -O2 wrote an object for the rejected %s", bad_stds[i]);
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(mixed_bad_stds); i += 1u)
+    {
+        const char* const all_drivers[3] = { fx->cc, fx->extra, opt_driver };
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            wf_dr_refuse(fx, mixed_bad_stds[i][1], all_drivers[d], "rej", "%s -c %s -o o.o t.c", d == 2u ? "-O2" : "", mixed_bad_stds[i][0]);
+            if (wf_dr_take_objects(fx, "rej") != 0u)
+            {
+                wf_fx_fail(fx, "%s wrote an object for the rejected %s", wf_dr_name(all_drivers[d]), mixed_bad_stds[i][0]);
             }
         }
     }
@@ -982,6 +1012,159 @@ static void wf_dr_own_source_mapped(WfFx* fx)
 // 3. options: ignored options, macros and the include search
 // ---------------------------------------------------------------------------
 
+// Interim C23/GNU23 `auto` type-inference safety guard (#6740 review, removable when #6763 lands real inference).
+static void wf_dr_c23_auto_guard(WfFx* fx, const char* opt_driver)
+{
+    static const WfDrFile files[] = {
+        { "auto_guard/file_plain.c", "auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_static.c", "static auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/file_const.c", "const auto value = 3L;\nint get(void) { return (int)sizeof(value); }\n" },
+        { "auto_guard/block_plain.c", "int get(void) { auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/block_const.c", "int get(void) { const auto value = 3L; return (int)sizeof(value); }\n" },
+        { "auto_guard/for_plain.c", "int get(void) { for (auto i = 0L; i < 1; i += 1L) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/for_const.c", "int get(void) { for (const auto i = 0L; i < 1;) return (int)sizeof(i); return 0; }\n" },
+        { "auto_guard/stmt_expr.c", "int get(void) { return ({ auto v = 3L; (int)sizeof(v); }); }\n" },
+        { "auto_guard/implicit_fn.c", "auto f(void) { return 0; }\n" },
+        { "auto_guard/explicit_c23.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto int a = 1;\n"
+          "    int auto b = 2;\n"
+          "    const auto int c = 3;\n"
+          "    auto const int d = 4;\n"
+          "    my_long auto e = 5L;\n"
+          "    const my_long auto f = 6L;\n"
+          "    my_long const auto g = 7L;\n"
+          "    my_clong auto h = 8L;\n"
+          "    auto unsigned u = 9u;\n"
+          "    _Atomic(long) k = 10L;\n"
+          "    int sum = a + b + c + d + (int)(e + f + g + h + (long)u + (long)k);\n"
+          "    for (auto int i = 0; i < 2; i += 1) { sum += i; }\n"
+          "    for (my_long auto j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 100 + (int)sizeof(e) * 10 + (int)sizeof(k);\n"
+          "}\n" },
+        { "auto_guard/explicit_td_after.c",
+          "typedef long my_long;\n"
+          "typedef const long my_clong;\n"
+          "int get(void) {\n"
+          "    auto my_long a = 3L;\n"
+          "    const auto my_long b = 4L;\n"
+          "    auto const my_long c = 5L;\n"
+          "    auto my_clong d = 6L;\n"
+          "    int sum = (int)(a + b + c + d);\n"
+          "    for (auto my_long j = 0L; j < 2L; j += 1L) { sum += (int)sizeof(j); }\n"
+          "    return sum * 10 + (int)sizeof(a);\n"
+          "}\n" },
+        { "auto_guard/pre_c23_auto.c",
+          "typedef long my_long;\n"
+          "int get(void) {\n"
+          "    auto int a = 3;\n"
+          "    auto my_long b = 4L;\n"
+          "    auto c = 5;\n"
+          "    return a + (int)b + c + (int)sizeof(b) * 10 + (int)sizeof(c);\n"
+          "}\n" },
+    };
+    static const char* const c23_modes[] = { "-std=c23", "-std=gnu23" };
+    static const char* const refused_cases[] = {
+        "auto_guard/file_plain.c", "auto_guard/file_static.c", "auto_guard/file_const.c",
+        "auto_guard/block_plain.c", "auto_guard/block_const.c",
+        "auto_guard/for_plain.c", "auto_guard/for_const.c",
+    };
+    static const char* const explicit_modes[] = { "-std=c23", "-std=gnu23", "-std=c17", "-std=gnu17" };
+    static const char* const pre_c23_modes[] = { "-std=c90", "-std=gnu90" };
+    const char* const drivers[4] = { fx->cc, fx->extra, opt_driver, opt_driver };
+    static const char* const driver_flags[4] = { "", "", "-O2", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+
+    // Compile-only refusal in C23 and GNU23 (never execute invalid programs); verify zero partial .o/.d outputs.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(c23_modes); m += 1u)
+    {
+        for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(refused_cases); c += 1u)
+        {
+            const bool check_dep = c == 0u || c == 3u || c == 5u;
+            for (uint32_t d = 0u; d < 4u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+                (void)unlink(wf_dr_at(fx, "run/auto_guard.d"));
+                wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
+                             "%s %s %s -c %s -o run/auto_guard.o",
+                             driver_flags[d], c23_modes[m], check_dep ? "-MD -MF run/auto_guard.d" : "", refused_cases[c]);
+                wf_dr_need_absent(fx, "refused C23 auto type inference", "run/auto_guard.o");
+                if (check_dep)
+                {
+                    wf_dr_need_absent(fx, "refused C23 auto depfile", "run/auto_guard.d");
+                }
+            }
+        }
+        // Existing implicit-int function diagnostic stays intact (not replaced by the auto guard).
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+            wf_dr_refuse(fx, "type specifier missing in function definition", drivers[d], "",
+                         "%s %s -c auto_guard/implicit_fn.c -o run/auto_guard.o", driver_flags[d], c23_modes[m]);
+            wf_dr_need_absent(fx, "refused implicit-int function", "run/auto_guard.o");
+        }
+    }
+    // GNU23 statement-expression block-scope auto type inference is refused too.
+    for (uint32_t d = 0u; d < 4u; d += 1u)
+    {
+        (void)unlink(wf_dr_at(fx, "run/auto_guard.o"));
+        wf_dr_refuse(fx, "C23 'auto' type inference is not yet supported (#6763)", drivers[d], "",
+                     "%s -std=gnu23 -c auto_guard/stmt_expr.c -o run/auto_guard.o", driver_flags[d]);
+        wf_dr_need_absent(fx, "refused GNU23 stmt-expr auto", "run/auto_guard.o");
+    }
+
+    // Explicit `auto int`, typedef-qualified explicit types and `_Atomic(long)` remain valid in C23, GNU23, C17 and GNU17.
+    char arguments[256];
+    char opt_arguments[320];
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(explicit_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_c23.c", explicit_modes[m]);
+        wf_dr_same_value(fx, arguments, "7288");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "7288") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 7288", opt_arguments, got);
+        }
+        // `auto my_long` (typedef after `auto`): cross-check against clang in C17/GNU17 and verify buster drivers in C23/GNU23 too
+        // (clang 23 treats `auto <typedef>` in C23 as a deduced variable name shadowing the typedef).
+        snprintf(arguments, sizeof(arguments), "%s auto_guard/explicit_td_after.c", explicit_modes[m]);
+        if (m >= 2u)
+        {
+            wf_dr_same_value(fx, arguments, "348");
+        }
+        else
+        {
+            const char* const c_got = wf_dr_value(fx, fx->cc, arguments);
+            const char* const w_got = wf_dr_value(fx, fx->extra, arguments);
+            if (strcmp(c_got, "348") != 0 || strcmp(w_got, "348") != 0)
+            {
+                wf_fx_fail(fx, "%s: buster-cc=%s buster-wf=%s, want 348", arguments, c_got, w_got);
+            }
+        }
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const o_got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(o_got, "348") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 348", opt_arguments, o_got);
+        }
+    }
+    // Valid pre-C23 behavior (C90/GNU90 implicit-int `auto c = 5;`) stays intact across all drivers.
+    for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(pre_c23_modes); m += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s auto_guard/pre_c23_auto.c", pre_c23_modes[m]);
+        wf_dr_same_value(fx, arguments, "96");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "96") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 96", opt_arguments, got);
+        }
+    }
+}
+
 static void wf_dr_accepted(WfFx* fx)
 {
     // The object is byte-identical.
@@ -992,11 +1175,31 @@ static void wf_dr_accepted(WfFx* fx)
         "-fno-pic", "-fno-PIE", "-fno-builtin", "-fno-builtin-memcpy", "-fno-asynchronous-unwind-tables", "-fdiagnostics-color=always",
         "-fvisibility=default", "-x c", "-xc",
     };
-    // The predefined macros' values are clang's.
+    // The predefined macros' values are clang's (default GNU17, all documented C90..C23 ISO/GNU aliases, -ansi, last-option-wins, hosted/freestanding, -D/-U).
     static const char* const macros[] = {
-        "", "-pthread", "-pthread -U_REENTRANT", "-std=c99", "-std=gnu99", "-std=c11", "-std=gnu11", "-std=iso9899:2011", "-std=c17", "-std=gnu17",
-        "-std=c99 -std=gnu17", "-ffreestanding", "-ffreestanding -fhosted", "-U_REENTRANT -D_REENTRANT=7", "-D_REENTRANT=7 -U_REENTRANT",
+        "", "-pthread", "-pthread -U_REENTRANT",
+        "-ansi", "-std=c89", "-std=c90", "-std=iso9899:1990", "-std=gnu89", "-std=gnu90",
+        "-std=iso9899:199409",
+        "-std=c99", "-std=c9x", "-std=iso9899:1999", "-std=iso9899:199x", "-std=gnu99", "-std=gnu9x",
+        "-std=c11", "-std=c1x", "-std=iso9899:2011", "-std=gnu11", "-std=gnu1x",
+        "-std=c17", "-std=c18", "-std=iso9899:2017", "-std=iso9899:2018", "-std=gnu17", "-std=gnu18",
+        "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x",
+        "-std=c99 -std=gnu17", "-ansi -std=gnu17", "-std=gnu17 -ansi", "-ansi -std=c23", "-std=c23 -ansi",
+        "-std=c17 -std=c23", "-std=c23 -std=c17", "-std=c90 -std=gnu90", "-std=gnu90 -std=c90",
+        "-std=c90 -std=iso9899:199409", "-std=iso9899:199409 -std=c90", "-std=c23 -std=gnu23", "-std=gnu23 -std=c23",
+        "-ffreestanding", "-ffreestanding -fhosted", "-fhosted -ffreestanding",
+        "-std=c90 -ffreestanding", "-std=c90 -fhosted", "-ansi -ffreestanding",
+        "-std=iso9899:199409 -ffreestanding", "-std=c23 -ffreestanding", "-std=gnu23 -ffreestanding",
+        "-std=c23 -ffreestanding -fhosted",
+        "-U_REENTRANT -D_REENTRANT=7", "-D_REENTRANT=7 -U_REENTRANT",
         "-D_REENTRANT=7 -U_REENTRANT -D_REENTRANT=8", "-U_REENTRANT -pthread",
+        "-std=c90 -D__STDC_VERSION__=123", "-D__STDC_VERSION__=123 -std=c90",
+        "-std=c23 -U__STDC_VERSION__", "-U__STDC_VERSION__ -std=c23",
+        "-std=c23 -D__STDC_VERSION__=123", "-D__STDC_VERSION__=123 -std=c23",
+        "-std=c23 -D__STDC_VERSION__=5 -U__STDC_VERSION__", "-std=c23 -U__STDC_VERSION__ -D__STDC_VERSION__=5",
+        "-std=c23 -U__STRICT_ANSI__", "-std=c17 -U__STRICT_ANSI__",
+        "-std=c90 -Dlinux=1", "-Dlinux=1 -std=c90",
+        "-std=c23 -ffreestanding -U__STDC_HOSTED__", "-std=c23 -ffreestanding -D__STDC_HOSTED__=1",
     };
     // The header found is clang's: -iquote, -I, -isystem, the system directories, -idirafter, joined and separate.
     static const char* const searches[] = {
@@ -1023,10 +1226,27 @@ static void wf_dr_accepted(WfFx* fx)
                      "int get(void) { return which + (int)sizeof(time_t); }\n#endif\n" },
         { "next.c", "#include <next.h>\nint get(void) { return which; }\n" },
         { "after.c", "#include <after.h>\nint get(void) { return which; }\n" },
-        { "macros.c", "#ifndef _REENTRANT\n#define _REENTRANT 0\n#endif\n#ifndef __STRICT_ANSI__\n#define __STRICT_ANSI__ 0\n#endif\n"
-                      "int get(void) { return (int)(__STDC_VERSION__ % 100000) * 1000 + __STDC_HOSTED__ * 100 + _REENTRANT * 10 + __STRICT_ANSI__; }\n" },
+        { "macros.c", "#ifdef __STDC_VERSION__\n#define WF_HAS_VER 1\n#define WF_VER_VAL ((int)(__STDC_VERSION__ / 100L) * 100 + (int)(__STDC_VERSION__ % 100L))\n"
+                      "#else\n#define WF_HAS_VER 0\n#define WF_VER_VAL 0\n#endif\n"
+                      "#ifdef __STDC_HOSTED__\n#define WF_HOSTED __STDC_HOSTED__\n#else\n#define WF_HOSTED 9\n#endif\n"
+                      "#ifndef _REENTRANT\n#define _REENTRANT 0\n#endif\n"
+                      "#ifndef __STRICT_ANSI__\n#define __STRICT_ANSI__ 0\n#endif\n"
+                      "#ifdef linux\n#define WF_LINUX linux\n#else\n#define WF_LINUX 0\n#endif\n"
+                      "#ifdef unix\n#define WF_UNIX unix\n#else\n#define WF_UNIX 0\n#endif\n"
+                      "int get(void) {\n"
+                      "    int v = WF_HAS_VER ? (WF_VER_VAL == 199409 ? 1 : WF_VER_VAL == 199901 ? 2 : WF_VER_VAL == 201112 ? 3 : WF_VER_VAL == 201710 ? 4 : WF_VER_VAL == 202311 ? 5 : 6 + (WF_VER_VAL & 15)) : 0;\n"
+                      "#ifdef __STDC_VERSION__\n    int sz = (int)sizeof(__STDC_VERSION__);\n#else\n    int sz = 0;\n#endif\n"
+                      "    return v * 1000000 + sz * 100000 + WF_HOSTED * 10000 + _REENTRANT * 1000 + __STRICT_ANSI__ * 100 + WF_LINUX * 10 + WF_UNIX;\n"
+                      "}\n" },
+        { "ver_spell.c", "#define WF_STR1(x) #x\n#define WF_STR(x) WF_STR1(x)\nstatic const char s[] = WF_STR(__STDC_VERSION__);\n"
+                         "int get(void) { int v = (int)sizeof(s); unsigned i; for (i = 0u; i < sizeof(s); i += 1u) v = v * 31 % 65521 + (unsigned char)s[i]; return v; }\n" },
+        { "strict_asm.c", "int asm = 11;\nint get(void) { return asm; }\n" },
+        { "gnu_desig.c", "struct S { int a; };\nint get(void) { struct S s = { a: 1 }; return s.a; }\n" },
     };
     char arguments[256];
+    char opt_arguments[320];
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
     wf_dr_need(fx, "t.c", fx->cc, "", "-c t.c -o base.o");
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(ignored); i += 1u)
@@ -1041,7 +1261,63 @@ static void wf_dr_accepted(WfFx* fx)
     {
         snprintf(arguments, sizeof(arguments), "%s macros.c", macros[i]);
         wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
     }
+    // Check stringized __STDC_VERSION__ spelling across absent, 199409L, 201710L and 202311L.
+    static const char* const spell_modes[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c17", "-std=c23", "-std=gnu23" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(spell_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s ver_spell.c", spell_modes[i]);
+        wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
+    }
+    // Ordinary strictness stays intact in C23, C95 and C90 (asm is an identifier; GNU old-style designator is refused),
+    // while GNU modes accept old-style designators. Never execute invalid programs.
+    static const char* const strict_modes[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c17", "-std=c23" };
+    static const char* const gnu_modes[] = { "", "-std=gnu90", "-std=gnu17", "-std=gnu23" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(strict_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s strict_asm.c", strict_modes[i]);
+        wf_dr_same_value(fx, arguments, "11");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "11") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 11", opt_arguments, got);
+        }
+        const char* const all_drivers[3] = { fx->cc, fx->extra, opt_driver };
+        for (uint32_t d = 0u; d < 3u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "run/desig.o"));
+            wf_dr_refuse(fx, "old-style field designator", all_drivers[d], "", "%s %s -c gnu_desig.c -o run/desig.o",
+                         d == 2u ? "-O2" : "", strict_modes[i]);
+            wf_dr_need_absent(fx, "refused strict old-style designator", "run/desig.o");
+        }
+    }
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(gnu_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s gnu_desig.c", gnu_modes[i]);
+        wf_dr_same_value(fx, arguments, "1");
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(got, "1") != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, want 1", opt_arguments, got);
+        }
+    }
+    wf_dr_c23_auto_guard(fx, opt_driver);
     for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(searches); i += 1u)
     {
         wf_dr_same_value(fx, searches[i], NULL);
@@ -1258,6 +1534,480 @@ static void wf_dr_bench_front(WfFx* fx)
     }
 }
 
+// ---------------------------------------------------------------------------
+// 5b. options: C23 keywords across ISO/GNU23, earlier editions, headers, PP and batches (#6764)
+// ---------------------------------------------------------------------------
+
+static void wf_dr_c23_check_both(WfFx* fx, const char* opt_driver, const char* arguments, const char* expected)
+{
+    wf_dr_same_value(fx, arguments, expected);
+    const char* const want = wf_dr_value(fx, fx->cc, arguments);
+    char opt_arguments[384];
+    snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+    const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+    if (strcmp(want, got) != 0)
+    {
+        wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+    }
+}
+
+static void wf_dr_c23_keywords(WfFx* fx)
+{
+    static const WfDrFile files[] = {
+        { "c23/rep.c",
+          "bool flag = true;\n"
+          "thread_local int counter = 7;\n"
+          "alignas(16) int aligned = 3;\n"
+          "static_assert(alignof(int) >= 1);\n"
+          "static_assert(alignof(bool) == 1, \"bool align\");\n"
+          "struct S {\n"
+          "    static_assert(sizeof(bool) == 1);\n"
+          "    alignas(16) int m;\n"
+          "};\n"
+          "int f(void) { return flag != false; }\n"
+          "int get(void) {\n"
+          "    static_assert(alignof(struct S) == 16);\n"
+          "    counter += 2;\n"
+          "    unsigned long a = (unsigned long)&aligned;\n"
+          "    return f() * 1000 + counter * 10 + ((a & 15ul) == 0ul ? 1 : 0) + (int)sizeof(struct S);\n"
+          "}\n" },
+        { "c23/bool_type.c",
+          "static bool g_arr[] = { true, false, true };\n"
+          "static struct { bool a; bool b; } g_st = { true, false };\n"
+          "static struct { bool a; int b; } g_z = { false };\n"
+          "enum { E_F = false, E_T = true };\n"
+          "static int g_sz[true + true];\n"
+          "static inline __attribute__((always_inline)) int ai_band(int x) { return true & x; }\n"
+          "int get(void) {\n"
+          "    static int s_and = true && 5;\n"
+          "    bool flag = true;\n"
+          "    auto bool explicit_auto_bool = true;\n"
+          "    int *p = false;\n"
+          "    alignas(true ? 16 : 8) int a2 = 4;\n"
+          "    int sw = 0;\n"
+          "    switch (flag) {\n"
+          "        case true: sw = 10; break;\n"
+          "        case false: sw = 20; break;\n"
+          "    }\n"
+          "    int r = 0;\n"
+          "    r += (int)sizeof(true) == 1;\n"
+          "    r += ((int)sizeof(false) == 1) << 1;\n"
+          "    r += ((int)sizeof true == 1) << 2;\n"
+          "    r += ((int)sizeof(bool) == 1) << 3;\n"
+          "    r += (_Generic(true, bool: 1, int: 2, default: 3) == 1) << 4;\n"
+          "    r += (_Generic(false, _Bool: 1, int: 2, default: 3) == 1) << 5;\n"
+          "    r += (_Generic(+true, int: 1, default: 0) == 1) << 6;\n"
+          "    r += (_Generic(true + false, int: 1, default: 0) == 1) << 7;\n"
+          "    r += (_Generic(1 ? true : false, int: 1, default: 0) == 1) << 8;\n"
+          "    r += (_Generic(1 ? (int *)0 : (void *)false, int *: 1, void *: 2, default: 3) == 1) << 9;\n"
+          "    r += (_Generic(1 ? (int *)0 : (void *)true, int *: 1, void *: 2, default: 3) == 2) << 10;\n"
+          "    r += (sizeof(__typeof__(true)) == 1) << 11;\n"
+          "    r += (-true == -1 && ~true == -2 && ~false == -1 && !true == 0 && !false == 1) << 12;\n"
+          "    r += (p == 0 && explicit_auto_bool == true && g_arr[0] == true && g_arr[1] == false && g_st.a == 1 && g_st.b == 0 && g_z.a == 0) << 13;\n"
+          "    r += (E_F == 0 && E_T == 1 && sizeof(g_sz) == 2u * sizeof(int) && sw == 10) << 14;\n"
+          "    r += (s_and == 1 && ai_band(3) == 1 && (((unsigned long)&a2 & 15ul) == 0ul)) << 15;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/pp_if.c",
+          "#define M_TRUE true\n"
+          "#define M_FALSE false\n"
+          "#define CAT2(a, b) a##b\n"
+          "#define CAT(a, b) CAT2(a, b)\n"
+          "#define STR1(x) #x\n"
+          "#define STR(x) STR1(x)\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#if true\n"
+          "    r |= 1;\n"
+          "#endif\n"
+          "#if !false\n"
+          "    r |= 2;\n"
+          "#endif\n"
+          "#if (true * 2) == 2 && (false + 1) == 1\n"
+          "    r |= 4;\n"
+          "#endif\n"
+          "#if (false - 1) < 0\n"
+          "    r |= 8;\n"
+          "#endif\n"
+          "#if !defined(true) && !defined(false) && !defined(bool) && !defined(alignas) && !defined(alignof) && !defined(thread_local) && !defined(static_assert)\n"
+          "    r |= 16;\n"
+          "#endif\n"
+          "#if M_TRUE && !M_FALSE\n"
+          "    r |= 32;\n"
+          "#endif\n"
+          "#if CAT(tr, ue) && !CAT(fal, se)\n"
+          "    r |= 64;\n"
+          "#endif\n"
+          "#if 0 && true\n"
+          "    r |= 128;\n"
+          "#elif 1 || false\n"
+          "    r |= 256;\n"
+          "#endif\n"
+          "#if 0 && M_TRUE\n"
+          "    r |= 512;\n"
+          "#endif\n"
+          "    if (sizeof(M_TRUE) == 1 && sizeof(CAT(tr, ue)) == 1 && _Generic(CAT(tr, ue), bool: 1, default: 0) == 1) r |= 1024;\n"
+          "    if (STR(true)[0] == 't' && STR(bool)[0] == 'b' && STR(static_assert)[0] == 's') r |= 2048;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/pp_override.c",
+          "#define DECL_B(name) bool name = true;\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#define bool int\n"
+          "#define true 0\n"
+          "    DECL_B(v)\n"
+          "    if (sizeof(v) == sizeof(int) && v == 0) r |= 1;\n"
+          "#if !true && defined(true) && defined(bool)\n"
+          "    r |= 2;\n"
+          "#endif\n"
+          "#undef bool\n"
+          "#undef true\n"
+          "    bool w = true;\n"
+          "    if (sizeof(w) == 1 && w == 1) r |= 4;\n"
+          "#if true && !defined(true) && !defined(bool)\n"
+          "    r |= 8;\n"
+          "#endif\n"
+          "#define true true\n"
+          "#if true\n"
+          "    r |= 16;\n"
+          "#endif\n"
+          "    if (sizeof(true) == 1 && true == 1) r |= 32;\n"
+          "#undef true\n"
+          "#define true(x) 0\n"
+          "#if true + 1 == 2\n"
+          "    r |= 64;\n"
+          "#endif\n"
+          "#if true\n"
+          "    r |= 128;\n"
+          "#endif\n"
+          "    if (true(9) == 0) r |= 256;\n"
+          "#undef true\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/cli_override.c",
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#if true\n"
+          "    r |= 1;\n"
+          "#endif\n"
+          "#ifdef true\n"
+          "    r |= 2;\n"
+          "#endif\n"
+          "    return r * 10 + (int)sizeof(true) + (true ? 100 : 0);\n"
+          "}\n" },
+        { "c23/headers.c",
+          "#include <stdbool.h>\n"
+          "#include <stdalign.h>\n"
+          "#include <assert.h>\n"
+          "#include <threads.h>\n"
+          "thread_local int h_tls = 5;\n"
+          "alignas(16) int h_al = 2;\n"
+          "static_assert(alignof(int) >= 1);\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "    r += (sizeof(true) == 1 && sizeof(false) == 1 && sizeof(bool) == 1);\n"
+          "    r += (_Generic(true, bool: 1, default: 0) == 1) << 1;\n"
+          "#if !defined(true) && !defined(false) && !defined(bool)\n"
+          "    r |= 4;\n"
+          "#endif\n"
+          "#if true && !false\n"
+          "    r |= 8;\n"
+          "#endif\n"
+          "    r += ((((unsigned long)&h_al & 15ul) == 0ul) && h_tls == 5) << 4;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/headers_c17.c",
+          "#include <stdbool.h>\n"
+          "#include <stdalign.h>\n"
+          "#include <assert.h>\n"
+          "#include <threads.h>\n"
+          "_Thread_local int h17_tls = 4;\n"
+          "_Alignas(16) int h17_al = 2;\n"
+          "_Static_assert(_Alignof(int) >= 1, \"ok\");\n"
+          "int get(void) {\n"
+          "    int r = 0;\n"
+          "#if defined(true) && defined(false) && defined(bool) && true && !false\n"
+          "    r |= 1;\n"
+          "#endif\n"
+          "    r += (sizeof(true) == sizeof(int) && sizeof(bool) == 1) << 1;\n"
+          "    r += ((((unsigned long)&h17_al & 15ul) == 0ul) && h17_tls == 4) << 2;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/earlier.c",
+          "typedef int bool;\n"
+          "struct S { int alignas; int alignof; int thread_local; int static_assert; };\n"
+          "enum { E_VAL = 3 };\n"
+          "static int true(int false) { return false + 1; }\n"
+          "int get(void) {\n"
+          "    bool alignas = 2;\n"
+          "    int alignof = 3;\n"
+          "    int thread_local = 4;\n"
+          "    int static_assert = 5;\n"
+          "    struct S s;\n"
+          "    s.alignas = alignas;\n"
+          "    s.alignof = alignof;\n"
+          "    s.thread_local = thread_local;\n"
+          "    s.static_assert = static_assert;\n"
+          "    int pp = 0;\n"
+          "#if true\n"
+          "    pp = 100;\n"
+          "#endif\n"
+          "#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n"
+          "    _Static_assert(_Alignof(_Bool) == 1, \"c11\");\n"
+          "    _Alignas(16) int al = 1;\n"
+          "    pp += (((unsigned long)&al & 15ul) == 0ul) ? 10 : 0;\n"
+          "#endif\n"
+          "    return pp + true(s.alignas) + s.alignof + s.thread_local + s.static_assert;\n"
+          "}\n" },
+        { "c23/null_ptr_c23.c",
+          "typedef const void *cvp;\n"
+          "typedef void * const vpc;\n"
+          "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\n"
+          "#define WK(e) _Generic((e), int *: 1, void *: 2, const void *: 3, volatile void *: 4, default: 5)\n"
+          "static int g_vals[4] = { 11, 22, 33, 44 };\n"
+          "static int check_deref(int c, int *p) {\n"
+          "    return *(c ? p : (void *)false) + *(c ? p : (void *)0) +\n"
+          "           *(c ? p : (void *)(false)) + *(c ? p : (void *)(+false)) +\n"
+          "           *(c ? p : (void * const)false) + *(c ? p : (vpc)false) +\n"
+          "           *(c ? p : (void *)ZERO) + *(c ? p : (__typeof__(void * const))false);\n"
+          "}\n"
+          "int get(void) {\n"
+          "    int c = 1, x = 0;\n"
+          "    int *p = g_vals;\n"
+          "    int r = 0;\n"
+          "    r += (WK(c ? p : (void *)false) == 1) << 0;\n"
+          "    r += (WK(c ? p : (void *)(false)) == 1) << 1;\n"
+          "    r += (WK(c ? p : (void *)(+false)) == 1) << 2;\n"
+          "    r += (WK(c ? p : (void * const)false) == 1) << 3;\n"
+          "    r += (WK(c ? p : (vpc)false) == 1) << 4;\n"
+          "    r += (WK(c ? p : (const void *)false) == 3) << 5;\n"
+          "    r += (WK(c ? p : (const void *)(false)) == 3) << 6;\n"
+          "    r += (WK(c ? p : (volatile void *)false) == 4) << 7;\n"
+          "    r += (WK(c ? p : (cvp)false) == 3 && WK(c ? p : (const cvp)false) == 3) << 8;\n"
+          "    r += (WK(c ? p : (void *)(x, false)) == 2) << 9;\n"
+          "    r += (WK(c ? p : (const void *)+false) == 3) << 10;\n"
+          "    r += (WK(c ? p : (const void *)!true) == 3) << 11;\n"
+          "    r += (WK(c ? p : (0 ? (const void *)p : false)) == 3) << 12;\n"
+          "    r += (check_deref(1, g_vals) == 88) << 13;\n"
+          "    r += (_Generic(+true, int: 1, default: 0) == 1 && _Generic(+false, int: 1, default: 0) == 1 &&\n"
+          "          sizeof(+true) == sizeof(int) && sizeof(+false) == sizeof(int) && +true == 1 && +false == 0) << 14;\n"
+          "    r += (WK(c ? p : (void *)(x, 0)) == 2 && WK(c ? p : (const void *)0) == 3 && WK(c ? p : (void *)0) == 1 &&\n"
+          "          WK(c ? p : (const void *)ZERO) == 3 && WK(c ? p : (__typeof__(const void *))false) == 3 &&\n"
+          "          WK(c ? p : (__typeof__(void * const))false) == 1) << 15;\n"
+          "    return r;\n"
+          "}\n" },
+        { "c23/null_ptr_gnu23.c",
+          "typedef const void *cvp;\n"
+          "typedef void * const vpc;\n"
+          "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\n"
+          "static int g_arr[4] = { 1, 2, 3, 4 };\n"
+          "static const void *g_sel_p = (1 ? g_arr : (0 ? (const void *)g_arr : false)) + 1;\n"
+          "static int check_steps(int cond, int x) {\n"
+          "    int a[4] = { 1, 2, 3, 4 };\n"
+          "    int *p = a;\n"
+          "    int r = 0;\n"
+          "    r += ((char *)((cond ? p : (void *)false) + 1) - (char *)a == 4) << 0;\n"
+          "    r += ((char *)((cond ? p : (void *)(false)) + 1) - (char *)a == 4) << 1;\n"
+          "    r += ((char *)((cond ? p : (void *)(+false)) + 1) - (char *)a == 4) << 2;\n"
+          "    r += ((char *)((cond ? p : (void * const)false) + 1) - (char *)a == 4) << 3;\n"
+          "    r += ((char *)((cond ? p : (vpc)false) + 1) - (char *)a == 4) << 4;\n"
+          "    r += ((char *)((cond ? p : (void *)(0 ? 1 : false)) + 1) - (char *)a == 4) << 5;\n"
+          "    r += ((char *)((cond ? p : (const void *)false) + 1) - (char *)a == 1) << 6;\n"
+          "    r += ((char *)((cond ? p : (const void *)(false)) + 1) - (char *)a == 1) << 7;\n"
+          "    r += ((char *)((cond ? p : (volatile void *)false) + 1) - (char *)a == 1) << 8;\n"
+          "    r += ((char *)((cond ? p : (cvp)false) + 1) - (char *)a == 1 &&\n"
+          "          (char *)((cond ? p : (const cvp)false) + 1) - (char *)a == 1) << 9;\n"
+          "    r += ((char *)((cond ? p : (void *)(x, false)) + 1) - (char *)a == 1) << 10;\n"
+          "    r += ((char *)((cond ? p : (const void *)+false) + 1) - (char *)a == 1) << 11;\n"
+          "    r += ((char *)((cond ? p : (const void *)!true) + 1) - (char *)a == 1) << 12;\n"
+          "    r += ((char *)((cond ? p : (0 ? (const void *)p : false)) + 1) - (char *)a == 1) << 13;\n"
+          "    r += ((char *)((cond ? p : (0 ? (void *)0 : false)) + 1) - (char *)a == 1) << 14;\n"
+          "    r += (((const char *)g_sel_p - (const char *)g_arr == 1) &&\n"
+          "          ((char *)((cond ? p : (void *)(x, 0)) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (const void *)0) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (void *)0) + 1) - (char *)a == 4) &&\n"
+          "          ((char *)((cond ? p : (const void *)ZERO) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (void *)ZERO) + 1) - (char *)a == 4) &&\n"
+          "          ((char *)((cond ? p : (__typeof__(const void *))false) + 1) - (char *)a == 1) &&\n"
+          "          ((char *)((cond ? p : (__typeof__(void * const))false) + 1) - (char *)a == 4)) << 15;\n"
+          "    return r;\n"
+          "}\n"
+          "int get(void) { return check_steps(1, 0); }\n" },
+        { "c23/vm_c23.c",
+          "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\n"
+          "static int vla_cast_eval(int n, int *p) {\n"
+          "    int side = 0;\n"
+          "    int (*a)[n + (int)true] = (int (*)[(++side, n + (int)true)])p;\n"
+          "    int (*b)[n + (int)sizeof(false)] = (int (*)[n + (int)sizeof(false)])p;\n"
+          "    int (*c)[n + (int)((const void *)false == (void *)0) + (int)((void *)ZERO == (void *)false)] = 0;\n"
+          "    int (*d)[n + 2] = (__typeof__((int (*)[(++side, n + 2)])p))p;\n"
+          "    bool (*bm)[n + 1] = (bool (*)[n + 1])p;\n"
+          "    return side * 1000 + (int)sizeof(*a) + (int)sizeof(*b) + (int)sizeof(*c) + (int)sizeof(*d) + (int)sizeof(*bm);\n"
+          "}\n"
+          "int get(void) { int buf[16] = { 0 }; return vla_cast_eval(3, buf); }\n" },
+        { "c23/bad_bool.c", "int bool = 1;\n" },
+        { "c23/bad_true.c", "int true = 1;\n" },
+        { "c23/bad_false.c", "int false = 0;\n" },
+        { "c23/bad_alignas.c", "int alignas = 1;\n" },
+        { "c23/bad_alignof.c", "int alignof = 1;\n" },
+        { "c23/bad_thread_local.c", "int thread_local = 1;\n" },
+        { "c23/bad_static_assert.c", "int static_assert = 1;\n" },
+        { "c23/bad_assert_1.c", "static_assert(false);\n" },
+        { "c23/bad_assert_2.c", "static_assert(0, \"fail\");\n" },
+        { "c23/bad_assign.c", "void f(void) { true = 0; }\n" },
+        { "c23/bad_addr.c", "void f(void) { (void)&true; }\n" },
+        { "c23/bad_preinc.c", "void f(void) { ++false; }\n" },
+        { "c23/bad_postinc.c", "void f(void) { true++; }\n" },
+        { "c23/bad_call.c", "int f(void) { return true(); }\n" },
+        { "c23/bad_adj.c", "int f(void) { return true false; }\n" },
+        { "c23/bad_uns_bool.c", "unsigned bool x;\n" },
+        { "c23/bad_dup_bool.c", "bool bool x;\n" },
+        { "c23/bad_align_val.c", "alignas(3) int bad;\n" },
+        { "c23/bad_pp_call.c", "#if true(1)\nint x;\n#endif\n" },
+        { "c23/bad_deref_cvoid.c", "int f(int c, int *p) { return *(c ? p : (const void *)false); }\n" },
+        { "c23/bad_deref_cvoid_p.c", "int f(int c, int *p) { return *(c ? p : (const void *)(false)); }\n" },
+        { "c23/bad_deref_vvoid.c", "int f(int c, int *p) { return *(c ? p : (volatile void *)false); }\n" },
+        { "c23/bad_deref_cvp.c", "typedef const void *cvp;\nint f(int c, int *p) { return *(c ? p : (cvp)false); }\n" },
+        { "c23/bad_deref_comma.c", "int f(int c, int x, int *p) { return *(c ? p : (void *)(x, false)); }\n" },
+        { "c23/bad_deref_comma0.c", "int f(int c, int x, int *p) { return *(c ? p : (void *)(x, 0)); }\n" },
+        { "c23/bad_deref_cvoid0.c", "int f(int c, int *p) { return *(c ? p : (const void *)0); }\n" },
+        { "c23/bad_deref_plus.c", "int f(int c, int *p) { return *(c ? p : (const void *)+false); }\n" },
+        { "c23/bad_deref_not.c", "int f(int c, int *p) { return *(c ? p : (const void *)!true); }\n" },
+        { "c23/bad_deref_sel.c", "int f(int c, int *p) { return *(c ? p : (0 ? (const void *)p : false)); }\n" },
+        { "c23/bad_deref_cvoid_enum64.c", "enum BigE { BIG = 1ULL << 40, ZERO = 0 };\nint f(int c, int *p) { return *(c ? p : (const void *)ZERO); }\n" },
+        { "c23/bad_deref_typeof_cvoid.c", "int f(int c, int *p) { return *(c ? p : (__typeof__(const void *))false); }\n" },
+    };
+    char arguments[256];
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    // Large (>= 16 KiB) C23 source to exercise eager T1/L2 lookup (id_lazy_mode == 0).
+    wf_dr_write_filled(fx, "c23/large.c",
+                       "bool flag = true;\nthread_local int counter = 1;\nalignas(16) int aligned = 2;\nstatic_assert(alignof(int) >= 1);\n/*",
+                       ' ', 18000u,
+                       "*/\nint get(void) { return (flag != false) * 100 + (int)sizeof(true) * 10 + counter + aligned; }\n");
+
+    static const char* const c23_modes[] = {
+        "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x", "-std=c17 -std=c23",
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(c23_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23/rep.c", c23_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "1107");
+        snprintf(arguments, sizeof(arguments), "-w %s c23/bool_type.c", c23_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "65535");
+        snprintf(arguments, sizeof(arguments), "%s c23/pp_if.c", c23_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "3455");
+    }
+    static const char* const c23_pair[2] = { "-std=c23", "-std=gnu23" };
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s c23/pp_override.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "511");
+        snprintf(arguments, sizeof(arguments), "%s c23/headers.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "31");
+        snprintf(arguments, sizeof(arguments), "%s c23/large.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "113");
+        snprintf(arguments, sizeof(arguments), "-w %s -Dtrue=0 c23/cli_override.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "24");
+        snprintf(arguments, sizeof(arguments), "-w %s -Dtrue=0 -Utrue c23/cli_override.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "111");
+        snprintf(arguments, sizeof(arguments), "-w %s c23/null_ptr_c23.c", c23_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "65535");
+    }
+    wf_dr_c23_check_both(fx, opt_driver, "-w -std=gnu23 c23/null_ptr_gnu23.c", "65535");
+    wf_dr_same_value(fx, "-std=gnu23 c23/vm_c23.c", "2076");
+    if (strcmp(wf_dr_value(fx, opt_driver, "-O2 --opt-verify -std=gnu23 c23/vm_c23.c"), "2076") != 0)
+    {
+        wf_fx_fail(fx, "buster-opt -O2 --opt-verify -std=gnu23 c23/vm_c23.c: wrong value");
+    }
+    static const char* const c17_pair[2] = { "-std=c17", "-std=gnu17" };
+    for (uint32_t i = 0u; i < 2u; i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23/headers_c17.c", c17_pair[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, "7");
+    }
+    static const char* const earlier_modes[] = {
+        "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c99", "-std=c11", "-std=c17", "-std=gnu17", "-std=c23 -std=c17",
+    };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(earlier_modes); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "%s c23/earlier.c", earlier_modes[i]);
+        wf_dr_c23_check_both(fx, opt_driver, arguments, NULL);
+    }
+
+    // Persistent batch mode under C23: first-seen #define of 9..24B C23 keywords in u0 must not corrupt T1M for u1,
+    // and shared header #if true must respect per-unit #define true 0 in u2.
+    wf_dr_fresh(fx, "c23/batch");
+    wf_dr_write(fx, "c23/batch/shared.h", "#if true\n#define H_VAL 10\n#else\n#define H_VAL 20\n#endif\n");
+    wf_dr_write(fx, "c23/batch/u0.c", "#define thread_local 1\n#define static_assert 2\nint get(void) { return thread_local + static_assert; }\n");
+    wf_dr_write(fx, "c23/batch/u1.c",
+                "#include \"shared.h\"\n"
+                "bool flag = true;\nthread_local int tl = 3;\nalignas(16) int al = 1;\nstatic_assert(alignof(int) >= 1);\n"
+                "int get(void) { return H_VAL + tl + al + (flag != false); }\n");
+    wf_dr_write(fx, "c23/batch/u2.c", "#define true 0\n#include \"shared.h\"\nint get(void) { return H_VAL + true; }\n");
+    const char* const batch_drivers[2] = { fx->cc, opt_driver };
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        const char* const of = d == 1u ? "-O2 --opt-strict --opt-verify" : "";
+        wf_dr_need(fx, "c23 batch", "sh", "c23/batch", "-c '%s %s -std=c23 -c u0.c u1.c u2.c'", batch_drivers[d], of);
+        wf_dr_need_linked(fx, batch_drivers[d], "c23/batch/u0.o", "3");
+        wf_dr_need_linked(fx, batch_drivers[d], "c23/batch/u1.o", "15");
+        wf_dr_need_linked(fx, batch_drivers[d], "c23/batch/u2.o", "20");
+    }
+
+    // Negative C23 controls: compile-only refusal in buster-cc, plain buster-opt -O2, and buster-opt -O2 --opt-strict; never executed.
+    static const char* const bad_files[] = {
+        "c23/bad_bool.c",
+        "c23/bad_true.c",
+        "c23/bad_false.c",
+        "c23/bad_alignas.c",
+        "c23/bad_alignof.c",
+        "c23/bad_thread_local.c",
+        "c23/bad_static_assert.c",
+        "c23/bad_assert_1.c",
+        "c23/bad_assert_2.c",
+        "c23/bad_assign.c",
+        "c23/bad_addr.c",
+        "c23/bad_preinc.c",
+        "c23/bad_postinc.c",
+        "c23/bad_call.c",
+        "c23/bad_adj.c",
+        "c23/bad_uns_bool.c",
+        "c23/bad_dup_bool.c",
+        "c23/bad_align_val.c",
+        "c23/bad_pp_call.c",
+        "c23/bad_deref_cvoid.c",
+        "c23/bad_deref_cvoid_p.c",
+        "c23/bad_deref_vvoid.c",
+        "c23/bad_deref_cvp.c",
+        "c23/bad_deref_comma.c",
+        "c23/bad_deref_comma0.c",
+        "c23/bad_deref_cvoid0.c",
+        "c23/bad_deref_plus.c",
+        "c23/bad_deref_not.c",
+        "c23/bad_deref_sel.c",
+        "c23/bad_deref_cvoid_enum64.c",
+        "c23/bad_deref_typeof_cvoid.c",
+    };
+    const char* const neg_drivers[3] = { fx->cc, opt_driver, opt_driver };
+    static const char* const neg_flags[3] = { "", "-O2", "-O2 --opt-strict" };
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_files); i += 1u)
+    {
+        for (uint32_t m = 0u; m < 2u; m += 1u)
+        {
+            for (uint32_t d = 0u; d < 3u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "run/bad_c23.o"));
+                wf_dr_refuse(fx, "", neg_drivers[d], "", "%s %s -c %s -o run/bad_c23.o",
+                             neg_flags[d], c23_pair[m], bad_files[i]);
+                wf_dr_need_absent(fx, bad_files[i], "run/bad_c23.o");
+            }
+        }
+    }
+}
+
 // A -D definition of any length (#6575), around the 1,024 bytes that the drivers cut it at once and up to the longest argument
 // that Linux takes. Its last operation has to arrive, as a macro and as one with a parameter, and -U removes a long name.
 static void wf_dr_long_definitions(WfFx* fx)
@@ -1357,6 +2107,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
         wf_dr_bench_front(fx);
+        wf_dr_c23_keywords(fx);
     }
     printf("option fixtures: %u failures\n", fx->bad);
 }
@@ -3440,16 +4191,17 @@ static void wf_dr_short_reads(WfFx* fx)
     }
 }
 
-// The nine trigraphs (#6535), which the strict -std= options replace and the others leave: clang's values, as main files, as
-// headers from every place that keeps a header's text, and in a definition of the command line.
+// The nine trigraphs (#6535, #6740), replaced under strict ISO -std= options prior to C23 (-ansi, C90, C95, C99, C11, C17)
+// and disabled in GNU modes and C23: clang's values, as main files, as headers from every place that keeps a header's text,
+// and in command-line -D definitions.
 static void wf_dr_trigraphs(WfFx* fx)
 {
     // Written with \?, or clang takes them for trigraphs of this file. Each unit adds up what a mode makes of it, so a unit that compiles under both gives two values.
     static const WfDrFile files[] = {
         { "tri/string.c", "static const char s[] = \"\?\?=\?\?/?/\?\?'\?\?(\?\?)\?\?!\?\?<\?\?>\?\?-\";\n"
-                          "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+                          "int get(void) { int v = (int)sizeof(s); unsigned i; for (i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
         { "tri/stay.c", "static const char s[] = \"\?\?\?=\?\?\?\?=\?\?\" \"=\?\?a\?\?;\?\?\?\?\?-\?\?\";\n"
-                        "int get(void) { int v = (int)sizeof(s); for (unsigned i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
+                        "int get(void) { int v = (int)sizeof(s); unsigned i; for (i = 0; i < sizeof(s); i++) v = v * 31 % 65521 + s[i]; return v; }\n" },
         { "tri/char.c", "int get(void) { return '\?\?=' + '\?\?-' * 3 + '\?\?'' * 5 + '\?\?!' * 7 + '\?\?(' % 11 + '\?\?)' % 13; }\n" },
         { "tri/quote.c", "static const char s[] = \"a\?\?/\"b\?\?/n\?\?/x41\?\?/101\";\nint get(void) { return (int)sizeof(s) * 256 + s[1] + s[3] + s[4] + s[5]; }\n" },
         { "tri/escape.c", "#define S(...) #__VA_ARGS__\n"
@@ -3462,9 +4214,17 @@ static void wf_dr_trigraphs(WfFx* fx)
         { "tri/name.c", "const char *get(void) { return \"a\?\?/u12\"; }\n" },
         { "tri/hash.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n%:define ONE 1\n\?\?=if ONE\n"
                         "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
+        { "tri/hash_c90.c", "\?\?=define JOIN(a, b) a \?\?=\?\?= b\n\?\?=define TEXT(a) \?\?=a\n\?\?=if 1\n"
+                            "int JOIN(ge, t)(void) \?\?< int a\?\?(3\?\?) = \?\?< 4, 5, 6 \?\?>; return a\?\?(1\?\?) \?\?' 1 \?\?! 64 \?\?!\?\?! 0 ? (int)sizeof(TEXT(xy)) + \?\?-a\?\?(0\?\?) : 0; \?\?>\n\?\?=endif\n" },
         { "tri/splice.c", "int get(void)\n{\n    int v = 1;\n    // joined \?\?/\n    v = 100;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
+        { "tri/splice_c90.c", "int get(void)\n{\n    int v = 1;\n    v +\?\?/\n= 2; /* \?\?/\n \?\?= */\n    ret\?\?/\nurn v * 100 + __LINE__;\n}\n" },
         { "tri/header.c", "#include \"h.h\"\nint get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
         { "tri/h.h", "\?\?=define H_TEXT \"\?\?=\?\?-\"\n// \?\?/\n\?\?=error not here\n\?\?=define H_LINE __LINE__ \?\?/\n  + 1\n" },
+        { "tri/h_c90.h", "\?\?=define H_TEXT \"\?\?=\?\?-\"\n/* \?\?/\n */\n\?\?=define H_LINE __LINE__ \?\?/\n  + 1\n" },
+        { "tri/header_c90.c", "#include \"h_c90.h\"\nint get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
+        { "tri/h_str.h", "static const char wf_h_tri[] = \"x\?\?=\?\?-\";\n" },
+        { "tri/header_str.c", "#include \"h_str.h\"\nint get(void) { return (int)sizeof(wf_h_tri) * 100 + (unsigned char)wf_h_tri[1]; }\n" },
+        { "tri/plain_str.c", "int get(void) { return (int)sizeof(wf_h_tri) * 100 + (unsigned char)wf_h_tri[1]; }\n" },
         { "tri/plain.c", "int get(void) { return (int)sizeof(H_TEXT) * 100 + H_LINE; }\n" },
         { "tri/defined.c", "int get(void) { return (int)sizeof(TEXT); }\n" },
     };
@@ -3473,8 +4233,23 @@ static void wf_dr_trigraphs(WfFx* fx)
         "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/escape.c", "tri/hash.c", "tri/splice.c", "tri/header.c", "-include tri/h.h tri/plain.c",
         "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
     };
-    // Those that the other modes compile too.
-    static const char* const both[] = { "tri/string.c", "tri/stay.c", "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c" };
+    // Those that compile whether trigraphs are replaced or not (main input, #include, -include, -D).
+    static const char* const both[] = {
+        "tri/string.c", "tri/stay.c", "tri/header_str.c", "-include tri/h_str.h tri/plain_str.c",
+        "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
+    };
+    static const char* const c90_modes[] = {
+        "-ansi", "-std=c89", "-std=c90", "-std=iso9899:1990", "-std=iso9899:199409",
+        "-std=c23 -std=c17", "-std=c23 -ansi", "-std=gnu90 -std=c90",
+    };
+    static const char* const c90_units[] = {
+        "tri/string.c", "tri/stay.c", "tri/char.c", "tri/quote.c", "tri/hash_c90.c", "tri/splice_c90.c",
+        "tri/header_c90.c", "-include tri/h_c90.h tri/plain.c", "'-DTEXT=\"a\?\?=\?\?/n\"' tri/defined.c",
+    };
+    static const char* const no_tri_modes[] = {
+        "-std=gnu89", "-std=gnu90", "-std=gnu17", "-std=c23", "-std=c2x", "-std=iso9899:2024", "-std=gnu23", "-std=gnu2x",
+        "-std=c17 -std=c23", "-ansi -std=c23", "-std=c90 -std=gnu90", "-ansi -std=gnu17",
+    };
     char opt_driver[BUSTER_WF_FX_PATH];
     snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
     const char* const drivers[3] = { fx->cc, fx->extra, opt_driver };
@@ -3522,18 +4297,49 @@ static void wf_dr_trigraphs(WfFx* fx)
             wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", arguments, got, want);
         }
     }
-    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(both); i += 1u)
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(c90_modes) * BUSTER_WF_FX_COUNT(c90_units); i += 1u)
     {
-        snprintf(arguments, sizeof(arguments), "-w -std=gnu17 %s", both[i]);
+        snprintf(arguments, sizeof(arguments), "-w %s %s", c90_modes[i % BUSTER_WF_FX_COUNT(c90_modes)], c90_units[i / BUSTER_WF_FX_COUNT(c90_modes)]);
         wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        char opt_arguments[320];
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
     }
-    // An escape that a trigraph begins is checked like any other one (#5917). The GNU modes see question marks and no escape.
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(no_tri_modes) * BUSTER_WF_FX_COUNT(both); i += 1u)
+    {
+        snprintf(arguments, sizeof(arguments), "-w %s %s", no_tri_modes[i % BUSTER_WF_FX_COUNT(no_tri_modes)], both[i / BUSTER_WF_FX_COUNT(no_tri_modes)]);
+        wf_dr_same_value(fx, arguments, NULL);
+        const char* const want = wf_dr_value(fx, fx->cc, arguments);
+        char opt_arguments[320];
+        snprintf(opt_arguments, sizeof(opt_arguments), "-O2 --opt-strict --opt-verify %s", arguments);
+        const char* const got = wf_dr_value(fx, opt_driver, opt_arguments);
+        if (strcmp(want, got) != 0)
+        {
+            wf_fx_fail(fx, "buster-opt %s: value %s, buster-cc's %s", opt_arguments, got, want);
+        }
+    }
+    // An escape that a trigraph begins is checked like any other one (#5917). GNU modes and C23 see question marks and no escape.
+    static const char* const esc_on[] = { "-ansi", "-std=c90", "-std=iso9899:199409", "-std=c17", "-std=c23 -std=c17" };
+    static const char* const esc_off[] = { "-std=gnu90", "-std=gnu17", "-std=c23", "-std=gnu23", "-std=c17 -std=c23" };
     for (uint32_t d = 0u; d < 3u; d += 1u)
     {
-        wf_dr_refuse(fx, "\\x used with no following hex digits", drivers[d], "", "-std=c17 -c tri/digits.c -o run/v.o");
-        wf_dr_refuse(fx, "incomplete universal character name", drivers[d], "", "-std=c17 -c tri/name.c -o run/v.o");
-        wf_dr_need(fx, "no escape in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/digits.c -o run/v.o");
-        wf_dr_need(fx, "no universal character name in a GNU mode", drivers[d], "", "-std=gnu17 -c tri/name.c -o run/v.o");
+        const char* const opt_flag = d == 2u ? "-O2" : "";
+        const char* const opt_verify = d == 2u ? "-O2 --opt-strict --opt-verify" : "";
+        for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(esc_on); m += 1u)
+        {
+            wf_dr_refuse(fx, "\\x used with no following hex digits", drivers[d], "", "%s %s -c tri/digits.c -o run/v.o", opt_flag, esc_on[m]);
+            wf_dr_refuse(fx, "incomplete universal character name", drivers[d], "", "%s %s -c tri/name.c -o run/v.o", opt_flag, esc_on[m]);
+        }
+        for (uint32_t m = 0u; m < BUSTER_WF_FX_COUNT(esc_off); m += 1u)
+        {
+            wf_dr_need(fx, "no trigraph escape in GNU/C23 mode", drivers[d], "", "%s %s -c tri/digits.c -o run/v.o", opt_verify, esc_off[m]);
+            wf_dr_need(fx, "no trigraph UCN in GNU/C23 mode", drivers[d], "", "%s %s -c tri/name.c -o run/v.o", opt_verify, esc_off[m]);
+        }
     }
     // The first two question marks on both sides of each 64 bytes that are looked at together, behind a byte order mark or none, in a
     // file that ends with one or two more. Alone, and in a batch that reads its files ahead: object, depfile and value.
@@ -3600,6 +4406,32 @@ static void wf_dr_trigraphs(WfFx* fx)
         wf_dr_write(fx, "tri/batch/own.c", source);
         wf_dr_refuse(fx, "the output file is an input file", driver, "tri/batch", "-std=c17 -c own.c -o own.c");
         wf_dr_need_text(fx, driver, "tri/batch/own.c", source);
+    }
+    // Batches under -std=c23 (small and 300-unit preread) must leave trigraphs intact in both units and shared headers (#6740).
+    for (uint32_t i = 0u; i < 6u; i += 1u)
+    {
+        const char* const driver = drivers[i % 3u];
+        const char* const opt_flag = (i % 3u) == 2u ? "-O2 --opt-strict --opt-verify" : "";
+        const uint32_t count = i / 3u != 0u ? 300u : 8u;
+        wf_dr_fresh(fx, "tri/batch23");
+        for (uint32_t u = 0u; u < count; u += 1u)
+        {
+            char path[64];
+            snprintf(path, sizeof(path), "tri/batch23/b%03u.c", u);
+            wf_dr_writef(fx, path, "#include \"../h_str.h\"\nint get(void) { return (int)sizeof(wf_h_tri) * 100 + (int)sizeof(\"\?\?=\") * 10 + %u; }\n", u % 7u);
+        }
+        wf_dr_need(fx, "a -std=c23 batch with trigraphs", "sh", "tri/batch23", "-c '%s %s -std=c23 -c b*.c'", driver, opt_flag);
+        for (uint32_t u = 0u; u < count; u += count / 8u)
+        {
+            char batch[64];
+            snprintf(batch, sizeof(batch), "tri/batch23/b%03u.o", u);
+            wf_dr_need(fx, "one -std=c23 unit alone", driver, "tri/batch23", "%s -std=c23 -c b%03u.c -o alone.o", opt_flag, u);
+            wf_dr_same(fx, driver, "alone and in a -std=c23 batch", "tri/batch23/alone.o", batch);
+        }
+        if (i == 0u)
+        {
+            wf_dr_same_value(fx, "-w -std=c23 tri/batch23/b000.c", NULL);
+        }
     }
 }
 

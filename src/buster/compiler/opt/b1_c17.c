@@ -255,7 +255,8 @@ static bool wf_b1d_init_has_blockaddr(const uint8_t* kinds, uint32_t s, uint32_t
     {
         const uint8_t pk = q > 0u ? kinds[q - 1u] : WF_TOK_EOF;
         const bool after_value = pk == WF_TOK_INT || pk == WF_TOK_CHAR || pk == WF_TOK_INT64 || pk == WF_TOK_FLOAT ||
-                                 pk == WF_TOK_STR || pk == WF_TOK_IDENT || pk == WF_TOK_RBRACKET;
+                                 pk == WF_TOK_STR || pk == WF_TOK_IDENT || pk == WF_TOK_RBRACKET ||
+                                 pk == WF_TOK_KW_TRUE || pk == WF_TOK_KW_FALSE;
         if (!after_value && kinds[q] == WF_TOK_LAND && kinds[q + 1u] == WF_TOK_IDENT)
         {
             found = true;
