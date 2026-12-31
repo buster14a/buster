@@ -758,10 +758,8 @@ wf_emit_one_deferred_inline_cold
 wf_pp_stream_is_query
 wf_pp_if_form_cold
 wf_place_note_registers_cold
-wf_hide_names_behind_cold
 wf_pp_eval_apply_cold
 wf_read_kept_list_cold
-wf_show_names_behind_cold
 wf_pp_expand_if_stream_cold
 wf_emit_binop_ptrdiff_cold
 wf_ty_decay_array
