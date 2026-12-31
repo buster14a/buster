@@ -7002,8 +7002,7 @@ static uint32_t wf_param_own_align_code_cold(const WfEngine* eng, uint32_t fn_id
     return result;
 }
 
-// `mode(QI|HI|SI|DI|TI|byte|word|pointer)` on a typedef of an integer type (#5572): the integer type of that many
-// bytes with the same signedness; any other type fails.
+// On Linux x86-64, word, pointer and unwind_word use the LP64 long rank with the declared signedness.
 BUSTER_WF_COLD
 static WfType wf_type_mode_cold(WfEngine* eng, WfType t)
 {
@@ -23439,6 +23438,8 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
     WfType base;
     const uint16_t saved_link = eng->decl_link_attrs;
     const uint8_t saved_vis = eng->decl_attr_vis;
+    const uint8_t saved_mode = eng->decl_attr_mode;
+    eng->decl_attr_mode = 0u;
     eng->decl_link_attrs = 0u;
     eng->decl_attr_vis = 0u;
     const uint32_t words = wf_read_specs(eng, &dp, end, WF_SPEC_IN_BLOCK, wf_walk_type(), &base);
@@ -23447,6 +23448,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
     const bool is_static = (words & WF_SPEC_STATIC) != 0u;
     const uint16_t lead_link = eng->decl_link_attrs;
     const uint8_t lead_vis = eng->decl_attr_vis;
+    const uint8_t lead_mode = eng->decl_attr_mode;
     if (words != 0u)
     {
         if (BUSTER_UNLIKELY((words & (WF_SPEC_FUNCTION | WF_SPEC_STORAGE | WF_SPEC_ALIGNAS)) != 0u))
@@ -23459,6 +23461,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
         {
             eng->decl_link_attrs = lead_link;
             eng->decl_attr_vis = lead_vis;
+            eng->decl_attr_mode = lead_mode;
             eng->decl_req_align = base_req;
             eng->decl_alignas = base_alignas;
             WfDeclItem item;
@@ -23471,6 +23474,17 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                 if (BUSTER_UNLIKELY(dp < end && kinds[dp] == WF_TOK_KW_ATTRIBUTE))
                 {
                     t = wf_read_type_attr_cold(eng, &dp, end, t);
+                }
+                if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
+                {
+                    if (is_typedef)
+                    {
+                        t = wf_type_mode_cold(eng, t);
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "the mode attribute is supported only on typedefs");
+                    }
                 }
                 if (!is_typedef && !is_static && (is_extern || item.is_function || wf_ty_is_fn_type(t.word)))
                 {
@@ -23547,6 +23561,7 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
     }
     eng->decl_link_attrs = saved_link;
     eng->decl_attr_vis = saved_vis;
+    eng->decl_attr_mode = saved_mode;
     eng->decl_req_align = saved_req;
     eng->decl_alignas = saved_alignas;
     eng->decl_has_alignas = saved_has_alignas;
@@ -29971,6 +29986,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
             }
             const uint32_t first_p = p;
             const uint32_t base_req = eng->decl_req_align;
+            const uint8_t base_mode = eng->decl_attr_mode;
             while (p < stmt_semi)
             {
                 const uint32_t old_p = p;
@@ -29981,6 +29997,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
                     wf_evaluate_specs_cold(eng, again, first_p);
                 }
                 eng->decl_req_align = base_req; // what the last declarator asked for is its own
+                eng->decl_attr_mode = base_mode;
                 uint32_t tid = 0u;
                 p = wf_parse_typedef_item_cold(eng, p, stmt_semi, WF_DECL_MODE_BLOCK, wf_walk_sizes(0u), &t, &tid);
                 if (tid != 0u)
@@ -30007,6 +30024,7 @@ static uint32_t wf_lower_local_decl_cold(WfEngine* eng, uint32_t p, bool in_for)
                     p += 1u;
                 }
             }
+            eng->decl_attr_mode = 0u;
             result = stmt_semi < body_end ? stmt_semi + 1u : body_end;
         }
         else
@@ -34434,6 +34452,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     const uint8_t* const kinds = tile->kind;
     const uint32_t base_vec_al = eng->decl_attr_align;
     const uint32_t base_req = eng->decl_req_align;
+    const uint8_t base_mode = eng->decl_attr_mode;
     const uint32_t first_p = p;
     while (p < count && kinds[p] != WF_TOK_SEMI)
     {
@@ -34442,6 +34461,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
         WfType t = spec;
         eng->decl_attr_align = base_vec_al;
         eng->decl_req_align = base_req;
+        eng->decl_attr_mode = base_mode;
         uint32_t tid = 0u;
         p = wf_parse_typedef_item_cold(eng, p, count, WF_DECL_MODE_FILE, wf_walk_type(), &t, &tid);
         if (BUSTER_UNLIKELY((eng->decl_link_attrs & BUSTER_WF_LINK_OVERLOADABLE) != 0u))
@@ -34493,6 +34513,7 @@ static uint32_t wf_lower_typedef_cold(WfEngine* eng, uint32_t p, uint32_t count,
     }
     eng->decl_attr_align = 0u;
     eng->decl_req_align = 0u;
+    eng->decl_attr_mode = 0u;
     eng->decl_alignas = 0u;
     eng->decl_has_alignas = false;
     if (p < count && kinds[p] == WF_TOK_SEMI)

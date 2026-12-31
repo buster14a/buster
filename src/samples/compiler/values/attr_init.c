@@ -80,6 +80,8 @@ typedef unsigned ai_qi __attribute__((mode(QI)));
 typedef unsigned int __attribute__((__mode__(__HI__))) ai_hi;
 typedef int ai_di __attribute__((mode(DI)));
 typedef unsigned ai_word __attribute__((mode(word)));
+typedef unsigned ai_unwind_u __attribute__((__mode__(__unwind_word__)));
+typedef int ai_unwind_s __attribute__((mode(unwind_word)));
 
 int ai_modes(void)
 {
@@ -89,8 +91,11 @@ int ai_modes(void)
     ai_hi h = (ai_hi)70000;
     ai_ti t = 1;
     t <<= 100;
-    return (int)(sizeof(ai_ti) * 10000 + sizeof(ai_qi) * 1000 + sizeof(ai_hi) * 100 + sizeof(ai_di) * 10 + sizeof(ai_word)) +
-           q + l + h + (int)(t >> 99);
+    const ai_unwind_u uu = (ai_unwind_u)-1;
+    const ai_unwind_s us = (ai_unwind_s)-1;
+    return (int)(sizeof(ai_ti) * 10000 + sizeof(ai_qi) * 1000 + sizeof(ai_hi) * 100 + sizeof(ai_di) * 10 + sizeof(ai_word) +
+                 sizeof(ai_unwind_u) + sizeof(ai_unwind_s)) +
+           q + l + h + (int)(t >> 99) + (uu > 0u ? 1 : 0) + (us < 0 ? 2 : 0);
 }
 
 static int ai_impl(int x)
