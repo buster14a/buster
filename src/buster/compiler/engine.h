@@ -5709,7 +5709,6 @@ static inline void wf_set_tag_struct_id(WfEngine* eng, uint32_t tid, uint32_t ta
 }
 
 BUSTER_WF_PRESERVE_WARM_FE static void wf_note_late_name_warm(WfEngine* eng, uint32_t id);
-BUSTER_WF_WARM_FE static uint32_t wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end);
 BUSTER_WF_COLD_OZ static void wf_place_late_name_cold(WfEngine* eng, uint32_t proto);
 
 // The name ID gets a binding, its first one if IS_NEW.

@@ -875,17 +875,24 @@ static bool wf_ai_find_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, W
     uint32_t used = st->late_used;
     const __m512i one = _mm512_set1_epi32(1);
     const __m512i low = _mm512_set1_epi32(31);
-    for (uint32_t row = 0u; row < count; row += 16u)
+    const uint32_t* const ids = eng->late_ids;
+    for (uint32_t from = 0u; from < count; from += 64u)
     {
-        const __m512i ids = _mm512_loadu_si512((const void*)(eng->late_ids + row));
-        const __m512i bit = _mm512_sllv_epi32(one, _mm512_and_si512(ids, low));
-        const __mmask16 may = _mm512_mask_test_epi32_mask(_mm512_cmple_epu32_mask(ids, last), bit, _mm512_permutexvar_epi32(_mm512_srli_epi32(ids, 5), bits));
-        for (uint32_t left = BUSTER_LIKELY(may == 0u) ? 0u : may & wf_first_rows(count - row); left != 0u && used < BUSTER_WF_AI_LATE_ROWS; left &= left - 1u)
+        const __m512i a = _mm512_min_epu32(_mm512_loadu_si512((const void*)(ids + from)), _mm512_loadu_si512((const void*)(ids + from + 16u)));
+        const __m512i b = _mm512_min_epu32(_mm512_loadu_si512((const void*)(ids + from + 32u)), _mm512_loadu_si512((const void*)(ids + from + 48u)));
+        const uint32_t end = _mm512_cmple_epu32_mask(_mm512_min_epu32(a, b), last) != 0u ? from + 64u : from;
+        for (uint32_t row = from; row < end; row += 16u)
         {
-            const uint32_t at = row + (uint32_t)__builtin_ctz(left);
-            const bool has = f->name_count == BUSTER_WF_AI_NAMES || wf_find_word(names, f->name_count, eng->late_ids[at]) != f->name_count;
-            st->late_rows[used] = at;
-            used += has ? 1u : 0u;
+            const __m512i words = _mm512_loadu_si512((const void*)(ids + row));
+            const __m512i bit = _mm512_sllv_epi32(one, _mm512_and_si512(words, low));
+            const __mmask16 may = _mm512_mask_test_epi32_mask(_mm512_cmple_epu32_mask(words, last), bit, _mm512_permutexvar_epi32(_mm512_srli_epi32(words, 5), bits));
+            for (uint32_t left = BUSTER_LIKELY(may == 0u) || row >= count ? 0u : may & wf_first_rows(count - row); left != 0u && used < BUSTER_WF_AI_LATE_ROWS; left &= left - 1u)
+            {
+                const uint32_t at = row + (uint32_t)__builtin_ctz(left);
+                const bool has = f->name_count == BUSTER_WF_AI_NAMES || wf_find_word(names, f->name_count, ids[at]) != f->name_count;
+                st->late_rows[used] = at;
+                used += has ? 1u : 0u;
+            }
         }
     }
     const bool fits = used < BUSTER_WF_AI_LATE_ROWS;

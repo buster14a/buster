@@ -34929,8 +34929,9 @@ static void wf_inl_expand_data_cold(
 // Tail uses branchless unmasked ZMM loads (safe via BUSTER_WF_TILE_PAD = 64) and 4x VPCOMPRESSD (#6506).
 BUSTER_WF_WARM_FE
 static uint32_t wf_inl_store_body_packed_cold(
-    WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
+    WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff, __m512i last, uint32_t* out_last)
 {
+    const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
     const uint32_t kind_dwords = (tok_count + 3u) >> 2;
     const uint32_t toff = eng->inl_data_used * 4u;
     const uint32_t doff = eng->inl_data_used + kind_dwords;
@@ -34956,10 +34957,19 @@ static uint32_t wf_inl_store_body_packed_cold(
         const uint32_t o3 = o2 + (uint32_t)__builtin_popcount(m2);
         const uint32_t tot = o3 + (uint32_t)__builtin_popcount(m3);
 
-        const __m512i c0 = _mm512_maskz_compress_epi32((__mmask16)m0, _mm512_loadu_si512((const void*)(src_d + i)));
-        const __m512i c1 = _mm512_maskz_compress_epi32((__mmask16)m1, _mm512_loadu_si512((const void*)(src_d + i + 16u)));
-        const __m512i c2 = _mm512_maskz_compress_epi32((__mmask16)m2, _mm512_loadu_si512((const void*)(src_d + i + 32u)));
-        const __m512i c3 = _mm512_maskz_compress_epi32((__mmask16)m3, _mm512_loadu_si512((const void*)(src_d + i + 48u)));
+        const __m512i d0 = _mm512_loadu_si512((const void*)(src_d + i));
+        const __m512i d1 = _mm512_loadu_si512((const void*)(src_d + i + 16u));
+        const __m512i d2 = _mm512_loadu_si512((const void*)(src_d + i + 32u));
+        const __m512i d3 = _mm512_loadu_si512((const void*)(src_d + i + 48u));
+        const __m512i c0 = _mm512_maskz_compress_epi32((__mmask16)m0, d0);
+        const __m512i c1 = _mm512_maskz_compress_epi32((__mmask16)m1, d1);
+        const __m512i c2 = _mm512_maskz_compress_epi32((__mmask16)m2, d2);
+        const __m512i c3 = _mm512_maskz_compress_epi32((__mmask16)m3, d3);
+        const __mmask64 names = _mm512_cmpeq_epi8_mask(vk, ident);
+        last = _mm512_mask_max_epu32(last, (__mmask16)names, last, d0);
+        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 16u), last, d1);
+        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 32u), last, d2);
+        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 48u), last, d3);
         _mm512_storeu_si512((void*)dst_d, c0);
         _mm512_storeu_si512((void*)(dst_d + o1), c1);
         _mm512_storeu_si512((void*)(dst_d + o2), c2);
@@ -34982,10 +34992,19 @@ static uint32_t wf_inl_store_body_packed_cold(
         const uint32_t o3 = o2 + (uint32_t)__builtin_popcount(m2);
         const uint32_t tot = o3 + (uint32_t)__builtin_popcount(m3);
 
-        const __m512i c0 = _mm512_maskz_compress_epi32((__mmask16)m0, _mm512_loadu_si512((const void*)(src_d + i)));
-        const __m512i c1 = _mm512_maskz_compress_epi32((__mmask16)m1, _mm512_loadu_si512((const void*)(src_d + i + 16u)));
-        const __m512i c2 = _mm512_maskz_compress_epi32((__mmask16)m2, _mm512_loadu_si512((const void*)(src_d + i + 32u)));
-        const __m512i c3 = _mm512_maskz_compress_epi32((__mmask16)m3, _mm512_loadu_si512((const void*)(src_d + i + 48u)));
+        const __m512i d0 = _mm512_loadu_si512((const void*)(src_d + i));
+        const __m512i d1 = _mm512_loadu_si512((const void*)(src_d + i + 16u));
+        const __m512i d2 = _mm512_loadu_si512((const void*)(src_d + i + 32u));
+        const __m512i d3 = _mm512_loadu_si512((const void*)(src_d + i + 48u));
+        const __m512i c0 = _mm512_maskz_compress_epi32((__mmask16)m0, d0);
+        const __m512i c1 = _mm512_maskz_compress_epi32((__mmask16)m1, d1);
+        const __m512i c2 = _mm512_maskz_compress_epi32((__mmask16)m2, d2);
+        const __m512i c3 = _mm512_maskz_compress_epi32((__mmask16)m3, d3);
+        const __mmask64 names = _mm512_mask_cmpeq_epi8_mask(tail_m, vk, ident);
+        last = _mm512_mask_max_epu32(last, (__mmask16)names, last, d0);
+        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 16u), last, d1);
+        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 32u), last, d2);
+        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 48u), last, d3);
         _mm512_storeu_si512((void*)dst_d, c0);
         _mm512_storeu_si512((void*)(dst_d + o1), c1);
         _mm512_storeu_si512((void*)(dst_d + o2), c2);
@@ -34994,15 +35013,43 @@ static uint32_t wf_inl_store_body_packed_cold(
     }
     eng->inl_data_used = (uint32_t)(dst_d - eng->inl_data);
     *out_doff = doff;
+    *out_last = _mm512_reduce_max_epu32(last);
     return toff;
 }
 
-static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff)
+// The largest of LAST and the identifiers, by number, of the COUNT tokens at KINDS and DATAS.
+static inline __attribute__((always_inline)) __m512i wf_last_names(__m512i last, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    const __m128i ident = _mm_set1_epi8((char)WF_TOK_IDENT);
+    for (uint32_t t = 0u; t < count; t += 16u)
+    {
+        const __mmask16 names = _mm_mask_cmpeq_epi8_mask(wf_first_rows(count - t), _mm_loadu_si128((const __m128i*)(const void*)(kinds + t)), ident);
+        last = _mm512_mask_max_epu32(last, names, last, _mm512_loadu_si512((const void*)(datas + t)));
+    }
+    return last;
+}
+
+// The last identifier, by number, of those in LAST and in the COUNT tokens at KINDS and DATAS.
+BUSTER_WF_WARM_FE
+static uint32_t wf_last_name_warm(__m512i last, const uint8_t* kinds, const uint32_t* datas, uint32_t count)
+{
+    return _mm512_reduce_max_epu32(wf_last_names(last, kinds, datas, count));
+}
+
+// A function whose last identifier, by number, is LAST_NAME is held back: raises WfEngine.held_ident to it.
+static inline void wf_note_held_name(WfEngine* eng, uint32_t last_name)
+{
+    eng->held_ident = eng->held_ident > last_name ? eng->held_ident : last_name;
+    eng->late_watch = eng->late_watch > last_name ? eng->late_watch : last_name;
+}
+
+// LAST has names in front of the body, and *OUT_LAST gets the last identifier, by number, of these and the body.
+static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint32_t body_start, uint32_t tok_count, uint32_t* out_doff, __m512i last, uint32_t* out_last)
 {
     uint32_t toff;
     if (eng->lazy_static_fns)
     {
-        toff = wf_inl_store_body_packed_cold(eng, tile, body_start, tok_count, out_doff);
+        toff = wf_inl_store_body_packed_cold(eng, tile, body_start, tok_count, out_doff, last, out_last);
     }
     else
     {
@@ -35013,6 +35060,7 @@ static inline uint32_t wf_inl_store_body(WfEngine* eng, const WfTile* tile, uint
         memcpy(eng->inl_kind + toff, tile->kind + body_start, tok_count);
         memcpy(eng->inl_data + doff, tile->data + body_start, (size_t)tok_count * sizeof(uint32_t));
         *out_doff = doff;
+        *out_last = wf_last_name_warm(last, tile->kind + body_start, tile->data + body_start, tok_count);
     }
     return toff;
 }
@@ -35209,21 +35257,23 @@ static bool wf_defer_static_inline_store_cold(
                 }
                 uint32_t doff = 0u;
                 uint32_t toff;
+                uint32_t last_name;
                 uint8_t inl_flags = (is_variadic ? BUSTER_WF_INL_VARIADIC : 0u) | extra_inl_flags;
                 if (use_in_tile)
                 {
                     toff = body_start;
                     doff = body_start;
+                    last_name = wf_last_name_warm(_mm512_setzero_si512(), eng->tile->kind + body_start, eng->tile->data + body_start, tok_count);
                     inl_flags |= BUSTER_WF_INL_IN_TILE;
                     eng->has_in_tile_lazy = true;
                 }
                 else
                 {
-                    toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff);
+                    toff = wf_inl_store_body(eng, eng->tile, body_start, tok_count, &doff, _mm512_setzero_si512(), &last_name);
                     inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                 }
                 WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
-                const uint32_t last_name = wf_note_held_body(eng, body_start, body_start + tok_count);
+                wf_note_held_name(eng, last_name);
                 eng->inl_names[eng->inl_def_count] = name_id;
                 defs[eng->inl_def_count++] = (WfDeferredInline){
                     .name_id = name_id,
@@ -35480,12 +35530,15 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                     uint32_t off;
                     uint32_t doff = 0u;
                     uint32_t toff;
+                    uint32_t last_name;
+                    const __m512i param_names = wf_last_names(_mm512_setzero_si512(), kinds + ps, datas + ps, plen);
                     uint8_t inl_flags = BUSTER_WF_INL_PARAMS_LAZY | (c99_only ? BUSTER_WF_INL_C99_ONLY : 0u) | always_flag | gnu_flag;
                     if (use_in_tile)
                     {
                         off = ps | BUSTER_WF_LAZY_IN_TILE_BIT;
                         toff = body_start;
                         doff = body_start;
+                        last_name = wf_last_name_warm(param_names, kinds + body_start, datas + body_start, tok_count);
                         inl_flags |= BUSTER_WF_INL_IN_TILE;
                         eng->has_in_tile_lazy = true;
                     }
@@ -35495,11 +35548,11 @@ static uint32_t wf_try_defer_inline_lazy_cold(
                         eng->lazy_tok_used = off + plen;
                         memcpy(eng->lazy_tok_k + off, kinds + ps, plen);
                         memcpy(eng->lazy_tok_d + off, datas + ps, (size_t)plen * sizeof(uint32_t));
-                        toff = wf_inl_store_body(eng, tile, body_start, tok_count, &doff);
+                        toff = wf_inl_store_body(eng, tile, body_start, tok_count, &doff, param_names, &last_name);
                         inl_flags |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
                     }
                     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
-                    const uint32_t last_name = wf_note_held_body(eng, ps, body_start + tok_count);
+                    wf_note_held_name(eng, last_name);
                     defs[di] = (WfDeferredInline){
                         .name_id = name_id,
                         .ret_ty = base_ty,
@@ -37331,37 +37384,6 @@ static WfParamMask wf_kr_promoted_mask_cold(WfEngine* eng, uint32_t id, const ui
         mask.word[a / 64u] |= (uint64_t)(converts && !wf_fn_passes_as_cold(eng, id, a, ptys[a])) << (a % 64u);
     }
     return mask;
-}
-
-// The tokens [FROM, END) are those of a function that is held back: returns their last identifier, by number, and raises WfEngine.held_ident to it.
-BUSTER_WF_WARM_FE
-static uint32_t wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    const uint32_t* const datas = eng->tile->data;
-    __m512i last = _mm512_setzero_si512();
-    const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
-    uint32_t t = from;
-    for (; t + 64u <= end; t += 64u)
-    {
-        const uint64_t names = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + t)), ident);
-        last = _mm512_mask_max_epu32(last, (__mmask16)names, last, _mm512_loadu_si512((const void*)(datas + t)));
-        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 16), last, _mm512_loadu_si512((const void*)(datas + t + 16u)));
-        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 32), last, _mm512_loadu_si512((const void*)(datas + t + 32u)));
-        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 48), last, _mm512_loadu_si512((const void*)(datas + t + 48u)));
-    }
-    const uint64_t rest = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + t)), ident) & _bzhi_u64(~UINT64_C(0), end - t);
-    last = _mm512_mask_max_epu32(last, (__mmask16)rest, last, _mm512_loadu_si512((const void*)(datas + t)));
-    last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 16), last, _mm512_loadu_si512((const void*)(datas + t + 16u)));
-    if (rest >> 32 != 0u)
-    {
-        last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 32), last, _mm512_loadu_si512((const void*)(datas + t + 32u)));
-        last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 48), last, _mm512_loadu_si512((const void*)(datas + t + 48u)));
-    }
-    const uint32_t result = _mm512_reduce_max_epu32(last);
-    eng->held_ident = eng->held_ident > result ? eng->held_ident : result;
-    eng->late_watch = eng->late_watch > result ? eng->late_watch : result;
-    return result;
 }
 
 // Notes the name ID, which is declared behind the functions that wait. One that has just been held back sees its own. There is always room for one more row behind the last.

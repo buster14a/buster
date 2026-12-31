@@ -608,20 +608,23 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
     const bool is_void = np == 1u && kinds[ps] == WF_TOK_KW_VOID;
     uint32_t data_off = 0u;
     uint32_t tok_off;
-    const uint32_t last_name = wf_note_held_body(eng, ps, tail + body);
+    uint32_t last_name;
+    const __m512i param_names = wf_last_names(_mm512_setzero_si512(), kinds + ps, datas + ps, np);
     uint8_t base_inl = made_inline ? BUSTER_WF_INL_ALWAYS : 0u;
     if (eng->in_tile_lazy)
     {
         tok_off = tail;
         data_off = tail;
+        last_name = wf_last_name_warm(param_names, kinds + tail, datas + tail, body);
         base_inl |= BUSTER_WF_INL_IN_TILE;
         eng->has_in_tile_lazy = true;
     }
     else
     {
-        tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off);
+        tok_off = wf_inl_store_body(eng, tile, tail, body, &data_off, param_names, &last_name);
         base_inl |= eng->lazy_static_fns ? BUSTER_WF_INL_DATA_PACKED : 0u;
     }
+    wf_note_held_name(eng, last_name);
     WfDeferredInline* const defs = (WfDeferredInline*)eng->inl_defs;
     eng->inl_names[eng->inl_def_count] = id;
     uint32_t used_slot = 0u;
