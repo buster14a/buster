@@ -36052,9 +36052,9 @@ static uint32_t wf_inl_store_body_packed_cold(
         const __m512i c3 = _mm512_maskz_compress_epi32((__mmask16)m3, d3);
         const __mmask64 names = _mm512_cmpeq_epi8_mask(vk, ident);
         last = _mm512_mask_max_epu32(last, (__mmask16)names, last, d0);
-        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 16u), last, d1);
-        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 32u), last, d2);
-        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 48u), last, d3);
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 16u), last, d1);
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 32u), last, d2);
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 48u), last, d3);
         _mm512_storeu_si512((void*)dst_d, c0);
         _mm512_storeu_si512((void*)(dst_d + o1), c1);
         _mm512_storeu_si512((void*)(dst_d + o2), c2);
@@ -36087,9 +36087,9 @@ static uint32_t wf_inl_store_body_packed_cold(
         const __m512i c3 = _mm512_maskz_compress_epi32((__mmask16)m3, d3);
         const __mmask64 names = _mm512_mask_cmpeq_epi8_mask(tail_m, vk, ident);
         last = _mm512_mask_max_epu32(last, (__mmask16)names, last, d0);
-        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 16u), last, d1);
-        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 32u), last, d2);
-        last = _mm512_mask_max_epu32(last, (__mmask16)_kshiftri_mask64(names, 48u), last, d3);
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 16u), last, d1);
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 32u), last, d2);
+        last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 48u), last, d3);
         _mm512_storeu_si512((void*)dst_d, c0);
         _mm512_storeu_si512((void*)(dst_d + o1), c1);
         _mm512_storeu_si512((void*)(dst_d + o2), c2);
