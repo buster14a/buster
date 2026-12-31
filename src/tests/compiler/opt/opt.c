@@ -1586,6 +1586,1138 @@ static bool test_opt1_predef_reuse_same_ptr(void)
     return ok;
 }
 
+// ---------------------------------------------------------------------------
+// Test 16: Opt predefine key reuse across every ordered pair of settings (#7193)
+// ---------------------------------------------------------------------------
+typedef struct WfOptMacroEntry WfOptMacroEntry;
+struct WfOptMacroEntry
+{
+    char* name;
+    char* body;
+};
+
+typedef struct WfOptMacroSnap WfOptMacroSnap;
+struct WfOptMacroSnap
+{
+    WfOptMacroEntry* items;
+    uint32_t count;
+    uint32_t cap;
+};
+
+static int wf_opt_macro_entry_cmp(const void* a, const void* b)
+{
+    const WfOptMacroEntry* const ma = (const WfOptMacroEntry*)a;
+    const WfOptMacroEntry* const mb = (const WfOptMacroEntry*)b;
+    return strcmp(ma->name, mb->name);
+}
+
+static bool wf_opt_sbuf_append(char** buf, size_t* used, size_t* cap, const char* text, size_t len)
+{
+    bool ok = true;
+    const size_t need = *used + len + 1u;
+    if (need > *cap)
+    {
+        size_t ncap = *cap != 0u ? *cap * 2u : 128u;
+        while (ncap < need)
+        {
+            ncap *= 2u;
+        }
+        char* const nb = (char*)realloc(*buf, ncap);
+        if (nb == NULL)
+        {
+            ok = false;
+        }
+        else
+        {
+            *buf = nb;
+            *cap = ncap;
+        }
+    }
+    if (ok)
+    {
+        if (len != 0u)
+        {
+            memcpy(*buf + *used, text, len);
+            *used += len;
+        }
+        (*buf)[*used] = '\0';
+    }
+    return ok;
+}
+
+static bool wf_opt_sbuf_append_fmt(char** buf, size_t* used, size_t* cap, const char* fmt, ...)
+{
+    char tmp[256];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    return n >= 0 && (size_t)n < sizeof(tmp) && wf_opt_sbuf_append(buf, used, cap, tmp, (size_t)n);
+}
+
+static bool wf_opt_snap_append_tok(const WfEngine* eng, uint8_t kind, uint32_t data, uint8_t len, uint8_t flags,
+                                   char** buf, size_t* used, size_t* cap)
+{
+    bool ok = true;
+    const unsigned sp = (flags & BUSTER_WF_PP_SPACE) != 0u ? 1u : 0u;
+    if (kind == WF_TOK_IDENT || kind == WF_TOK_MACRO_IDENT || kind == WF_TOK_PP_NUMBER)
+    {
+        const uint8_t ktag = kind == WF_TOK_PP_NUMBER ? WF_TOK_PP_NUMBER : WF_TOK_IDENT;
+        ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:I:", (unsigned)ktag, sp);
+        if (ok && data >= 1u && data <= eng->ident_count)
+        {
+            ok = wf_opt_sbuf_append(buf, used, cap, (const char*)wf_ident_ptr(eng, data), (size_t)eng->ident_str_len[data]);
+        }
+        else if (ok)
+        {
+            ok = wf_opt_sbuf_append_fmt(buf, used, cap, "#%u", data);
+        }
+        ok = ok && wf_opt_sbuf_append(buf, used, cap, "]", 1u);
+    }
+    else if (kind >= WF_TOK_KW_FIRST && kind <= WF_TOK_KW_LAST)
+    {
+        ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:K:", (unsigned)kind, sp);
+        if (ok && data >= 1u && data <= eng->ident_count)
+        {
+            ok = wf_opt_sbuf_append(buf, used, cap, (const char*)wf_ident_ptr(eng, data), (size_t)eng->ident_str_len[data]);
+        }
+        ok = ok && wf_opt_sbuf_append(buf, used, cap, "]", 1u);
+    }
+    else if (kind == WF_TOK_INT)
+    {
+        ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:N:%u]", (unsigned)kind, sp, data);
+    }
+    else if (kind == WF_TOK_INT64)
+    {
+        if (data < eng->i64_count)
+        {
+            ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:L:%llu:%u:%u]", (unsigned)kind, sp,
+                                        (unsigned long long)eng->i64_pool[data], eng->i64_type[data],
+                                        (unsigned)eng->i64_is_ll[data]);
+        }
+        else
+        {
+            ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:L?#%u]", (unsigned)kind, sp, data);
+        }
+    }
+    else if (kind == WF_TOK_FLOAT)
+    {
+        if (data < eng->f64_count)
+        {
+            ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:F:%llu:%u:%u]", (unsigned)kind, sp,
+                                        (unsigned long long)eng->f64_pool[data], (unsigned)eng->f64_kind[data],
+                                        (unsigned)eng->f64_ld_hi[data]);
+        }
+        else
+        {
+            ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:F?#%u]", (unsigned)kind, sp, data);
+        }
+    }
+    else if (kind == WF_TOK_STR || kind == WF_TOK_CHAR || kind == WF_TOK_SPELL || kind == WF_TOK_OTHER)
+    {
+        ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:R:%u:", (unsigned)kind, sp, (unsigned)len);
+        if (ok && (uint64_t)data + (uint64_t)len <= eng->src_arena_cap)
+        {
+            ok = wf_opt_sbuf_append(buf, used, cap, (const char*)(eng->src + data), (size_t)len);
+        }
+        ok = ok && wf_opt_sbuf_append(buf, used, cap, "]", 1u);
+    }
+    else if (kind == WF_TOK_PP_PARAM)
+    {
+        ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:P:%u:%u]", (unsigned)kind, sp, data, (unsigned)flags);
+    }
+    else
+    {
+        ok = wf_opt_sbuf_append_fmt(buf, used, cap, "[%u:%u:X:%u]", (unsigned)kind, sp, data);
+    }
+    return ok;
+}
+
+static void wf_opt_macro_snap_free(WfOptMacroSnap* snap)
+{
+    for (uint32_t i = 0u; i < snap->count; i += 1u)
+    {
+        free(snap->items[i].name);
+        free(snap->items[i].body);
+    }
+    free(snap->items);
+    snap->items = NULL;
+    snap->count = 0u;
+    snap->cap = 0u;
+}
+
+static bool wf_opt_macro_snap_capture(WfEngine* eng, WfOptMacroSnap* out)
+{
+    bool ok = true;
+    memset(out, 0, sizeof(*out));
+    if (eng->pp_baked_lazy)
+    {
+        wf_materialize_baked_pp_cold(eng);
+    }
+    if (eng->late_live != 0u)
+    {
+        fprintf(stderr, "FAIL [predef_reuse_snap]: unexpected waiting late_live=%u\n", eng->late_live);
+        ok = false;
+    }
+    for (uint32_t id = 1u; ok && id <= eng->ident_count; id += 1u)
+    {
+        const bool bit_def = ((eng->is_defined_bits[id >> 6] >> (id & 63u)) & UINT64_C(1)) != 0u;
+        const bool bit_mac = ((eng->is_macro_bits[id >> 6] >> (id & 63u)) & UINT64_C(1)) != 0u;
+        const uint32_t mid = bit_mac ? wf_mid_of(eng, id) : eng->macro_of_ident[id];
+        const bool is_query = bit_def && !bit_mac && mid == 0u;
+        if (!is_query && (bit_def != (mid != 0u) || bit_mac != (mid != 0u)))
+        {
+            fprintf(stderr, "FAIL [predef_reuse_snap]: macro table inconsistent for id=%u bit_def=%d bit_mac=%d mid=%u\n",
+                    id, bit_def ? 1 : 0, bit_mac ? 1 : 0, mid);
+            ok = false;
+        }
+        else if (bit_def)
+        {
+            const uint32_t nlen = (uint32_t)eng->ident_str_len[id];
+            char* const name = (char*)malloc((size_t)nlen + 1u);
+            char* body = NULL;
+            size_t bused = 0u;
+            size_t bcap = 0u;
+            if (name == NULL)
+            {
+                ok = false;
+            }
+            else if (is_query)
+            {
+                memcpy(name, wf_ident_ptr(eng, id), nlen);
+                name[nlen] = '\0';
+                ok = wf_opt_sbuf_append(&body, &bused, &bcap, "Q", 1u);
+            }
+            else
+            {
+                const WfMacro* const m = &eng->macros[mid];
+                memcpy(name, wf_ident_ptr(eng, id), nlen);
+                name[nlen] = '\0';
+                if (m->mac_kind == WF_MAC_EMPTY)
+                {
+                    ok = wf_opt_sbuf_append(&body, &bused, &bcap, "E", 1u);
+                }
+                else if (m->mac_kind == WF_MAC_DYNAMIC)
+                {
+                    ok = wf_opt_sbuf_append_fmt(&body, &bused, &bcap, "D:%u", (unsigned)m->dyn_kind);
+                }
+                else if (m->mac_kind == WF_MAC_SINGLE)
+                {
+                    ok = wf_opt_sbuf_append(&body, &bused, &bcap, "S:", 2u) &&
+                         wf_opt_snap_append_tok(eng, m->single_kind, m->single_data, m->single_len, 0u, &body, &bused, &bcap);
+                }
+                else if (m->mac_kind == WF_MAC_OBJECT)
+                {
+                    ok = wf_opt_sbuf_append_fmt(&body, &bused, &bcap, "O:%u:", m->tok_count);
+                    for (uint32_t ti = 0u; ok && ti < m->tok_count; ti += 1u)
+                    {
+                        const uint32_t at = m->tok_start + ti;
+                        ok = wf_opt_snap_append_tok(eng, eng->pp_tok_kind[at], eng->pp_tok_data[at], eng->pp_tok_len[at],
+                                                    eng->pp_tok_flags[at], &body, &bused, &bcap);
+                    }
+                }
+                else if (m->mac_kind == WF_MAC_FUNC)
+                {
+                    const unsigned var = (m->flags & BUSTER_WF_MAC_VARIADIC) != 0u ? 1u : 0u;
+                    ok = wf_opt_sbuf_append_fmt(&body, &bused, &bcap, "F:%u:%u:%u:", (unsigned)m->param_count, var, m->tok_count);
+                    for (uint32_t pi = 0u; ok && pi < (uint32_t)m->param_count; pi += 1u)
+                    {
+                        const uint32_t pid = eng->pp_param_ids[m->param_start + pi];
+                        ok = wf_opt_sbuf_append(&body, &bused, &bcap, "(", 1u);
+                        if (ok && pid >= 1u && pid <= eng->ident_count)
+                        {
+                            ok = wf_opt_sbuf_append(&body, &bused, &bcap, (const char*)wf_ident_ptr(eng, pid),
+                                                    (size_t)eng->ident_str_len[pid]);
+                        }
+                        ok = ok && wf_opt_sbuf_append(&body, &bused, &bcap, ")", 1u);
+                    }
+                    for (uint32_t ti = 0u; ok && ti < m->tok_count; ti += 1u)
+                    {
+                        const uint32_t at = m->tok_start + ti;
+                        ok = wf_opt_snap_append_tok(eng, eng->pp_tok_kind[at], eng->pp_tok_data[at], eng->pp_tok_len[at],
+                                                    eng->pp_tok_flags[at], &body, &bused, &bcap);
+                    }
+                }
+                else if (m->mac_kind == WF_MAC_LAZY)
+                {
+                    ok = wf_opt_sbuf_append_fmt(&body, &bused, &bcap, "Z:%u:", m->tok_count);
+                    if (ok && (uint64_t)m->tok_start + (uint64_t)m->tok_count <= eng->src_arena_cap)
+                    {
+                        ok = wf_opt_sbuf_append(&body, &bused, &bcap, (const char*)(eng->src + m->tok_start), (size_t)m->tok_count);
+                    }
+                }
+                else
+                {
+                    ok = wf_opt_sbuf_append_fmt(&body, &bused, &bcap, "U:%u", (unsigned)m->mac_kind);
+                }
+            }
+            if (name != NULL)
+            {
+                if (ok && out->count == out->cap)
+                {
+                    const uint32_t ncap = out->cap != 0u ? out->cap * 2u : 512u;
+                    WfOptMacroEntry* const ni = (WfOptMacroEntry*)realloc(out->items, (size_t)ncap * sizeof(*ni));
+                    if (ni == NULL)
+                    {
+                        ok = false;
+                    }
+                    else
+                    {
+                        out->items = ni;
+                        out->cap = ncap;
+                    }
+                }
+                if (ok)
+                {
+                    out->items[out->count].name = name;
+                    out->items[out->count].body = body;
+                    out->count += 1u;
+                }
+                else
+                {
+                    free(name);
+                    free(body);
+                }
+            }
+        }
+    }
+    if (ok && out->count > 1u)
+    {
+        qsort(out->items, out->count, sizeof(out->items[0]), wf_opt_macro_entry_cmp);
+    }
+    if (!ok)
+    {
+        wf_opt_macro_snap_free(out);
+    }
+    return ok;
+}
+
+static bool wf_opt_macro_snap_equal(const WfOptMacroSnap* want, const WfOptMacroSnap* got, const char* ctx)
+{
+    bool ok = true;
+    uint32_t wi = 0u;
+    uint32_t gi = 0u;
+    uint32_t diffs = 0u;
+    while (wi < want->count || gi < got->count)
+    {
+        if (wi < want->count && gi < got->count)
+        {
+            const int cmp = strcmp(want->items[wi].name, got->items[gi].name);
+            if (cmp == 0)
+            {
+                if (strcmp(want->items[wi].body, got->items[gi].body) != 0)
+                {
+                    if (diffs < 8u)
+                    {
+                        fprintf(stderr, "FAIL [%s]: macro '%s' body mismatch: got='%s' want='%s'\n",
+                                ctx, want->items[wi].name, got->items[gi].body, want->items[wi].body);
+                    }
+                    diffs += 1u;
+                }
+                wi += 1u;
+                gi += 1u;
+            }
+            else if (cmp < 0)
+            {
+                if (diffs < 8u)
+                {
+                    fprintf(stderr, "FAIL [%s]: macro '%s' missing in reused engine (want='%s')\n",
+                            ctx, want->items[wi].name, want->items[wi].body);
+                }
+                diffs += 1u;
+                wi += 1u;
+            }
+            else
+            {
+                if (diffs < 8u)
+                {
+                    fprintf(stderr, "FAIL [%s]: unexpected stale macro '%s' in reused engine (got='%s')\n",
+                            ctx, got->items[gi].name, got->items[gi].body);
+                }
+                diffs += 1u;
+                gi += 1u;
+            }
+        }
+        else if (wi < want->count)
+        {
+            if (diffs < 8u)
+            {
+                fprintf(stderr, "FAIL [%s]: macro '%s' missing in reused engine (want='%s')\n",
+                        ctx, want->items[wi].name, want->items[wi].body);
+            }
+            diffs += 1u;
+            wi += 1u;
+        }
+        else
+        {
+            if (diffs < 8u)
+            {
+                fprintf(stderr, "FAIL [%s]: unexpected stale macro '%s' in reused engine (got='%s')\n",
+                        ctx, got->items[gi].name, got->items[gi].body);
+            }
+            diffs += 1u;
+            gi += 1u;
+        }
+    }
+    if (diffs != 0u)
+    {
+        fprintf(stderr, "FAIL [%s]: total macro mismatches=%u (want_count=%u got_count=%u)\n",
+                ctx, diffs, want->count, got->count);
+        ok = false;
+    }
+    return ok;
+}
+
+#define BUSTER_WF_REUSE_ENUM_COUNT 53u
+
+static const char* const wf_opt_reuse_enum_names[BUSTER_WF_REUSE_ENUM_COUNT] = {
+    "R_OPT", "R_OSZ", "R_NOINL", "R_FASTM", "R_FINITE", "R_NOERR",
+    "R_PIC", "R_pic", "R_PIE", "R_pie",
+    "R_K8", "R_K8U", "R_ZNVER5", "R_ZNVER5U", "R_TUNE_ZNVER5",
+    "R_SSE3", "R_SSSE3", "R_SSE41", "R_SSE42", "R_POPCNT", "R_CX16", "R_LAHF_SAHF", "R_CRC32",
+    "R_AVX", "R_AVX2", "R_BMI", "R_BMI2", "R_FMA", "R_F16C", "R_LZCNT", "R_MOVBE", "R_XSAVE",
+    "R_AVX512F", "R_AVX512BW", "R_AVX512CD", "R_AVX512DQ", "R_AVX512VL",
+    "R_PCLMUL", "R_VPCLMULQDQ", "R_AVX512VBMI", "R_AVX512VBMI2", "R_AVX512VNNI",
+    "R_AVX512BITALG", "R_AVX512VPOPCNTDQ", "R_AVX512IFMA", "R_AVX512BF16",
+    "R_AES", "R_VAES", "R_GFNI", "R_ADX", "R_SHA",
+    "R_SSE2", "R_STRICT",
+};
+
+static const char wf_opt_reuse_probe_body[] =
+    "enum {\n"
+    "#ifdef __OPTIMIZE__\n  R_OPT = __OPTIMIZE__,\n#else\n  R_OPT = 0,\n#endif\n"
+    "#ifdef __OPTIMIZE_SIZE__\n  R_OSZ = __OPTIMIZE_SIZE__,\n#else\n  R_OSZ = 0,\n#endif\n"
+    "#ifdef __NO_INLINE__\n  R_NOINL = __NO_INLINE__,\n#else\n  R_NOINL = 0,\n#endif\n"
+    "#ifdef __FAST_MATH__\n  R_FASTM = __FAST_MATH__,\n#else\n  R_FASTM = 0,\n#endif\n"
+    "#ifdef __FINITE_MATH_ONLY__\n  R_FINITE = __FINITE_MATH_ONLY__,\n#else\n  R_FINITE = -1,\n#endif\n"
+    "#ifdef __NO_MATH_ERRNO__\n  R_NOERR = __NO_MATH_ERRNO__,\n#else\n  R_NOERR = 0,\n#endif\n"
+    "#ifdef __PIC__\n  R_PIC = __PIC__,\n#else\n  R_PIC = 0,\n#endif\n"
+    "#ifdef __pic__\n  R_pic = __pic__,\n#else\n  R_pic = 0,\n#endif\n"
+    "#ifdef __PIE__\n  R_PIE = __PIE__,\n#else\n  R_PIE = 0,\n#endif\n"
+    "#ifdef __pie__\n  R_pie = __pie__,\n#else\n  R_pie = 0,\n#endif\n"
+    "#ifdef __k8\n  R_K8 = __k8,\n#else\n  R_K8 = 0,\n#endif\n"
+    "#ifdef __k8__\n  R_K8U = __k8__,\n#else\n  R_K8U = 0,\n#endif\n"
+    "#ifdef __znver5\n  R_ZNVER5 = __znver5,\n#else\n  R_ZNVER5 = 0,\n#endif\n"
+    "#ifdef __znver5__\n  R_ZNVER5U = __znver5__,\n#else\n  R_ZNVER5U = 0,\n#endif\n"
+    "#ifdef __tune_znver5__\n  R_TUNE_ZNVER5 = __tune_znver5__,\n#else\n  R_TUNE_ZNVER5 = 0,\n#endif\n"
+    "#ifdef __SSE3__\n  R_SSE3 = __SSE3__,\n#else\n  R_SSE3 = 0,\n#endif\n"
+    "#ifdef __SSSE3__\n  R_SSSE3 = __SSSE3__,\n#else\n  R_SSSE3 = 0,\n#endif\n"
+    "#ifdef __SSE4_1__\n  R_SSE41 = __SSE4_1__,\n#else\n  R_SSE41 = 0,\n#endif\n"
+    "#ifdef __SSE4_2__\n  R_SSE42 = __SSE4_2__,\n#else\n  R_SSE42 = 0,\n#endif\n"
+    "#ifdef __POPCNT__\n  R_POPCNT = __POPCNT__,\n#else\n  R_POPCNT = 0,\n#endif\n"
+    "#ifdef __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16\n  R_CX16 = __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16,\n#else\n  R_CX16 = 0,\n#endif\n"
+    "#ifdef __LAHF_SAHF__\n  R_LAHF_SAHF = __LAHF_SAHF__,\n#else\n  R_LAHF_SAHF = 0,\n#endif\n"
+    "#ifdef __CRC32__\n  R_CRC32 = __CRC32__,\n#else\n  R_CRC32 = 0,\n#endif\n"
+    "#ifdef __AVX__\n  R_AVX = __AVX__,\n#else\n  R_AVX = 0,\n#endif\n"
+    "#ifdef __AVX2__\n  R_AVX2 = __AVX2__,\n#else\n  R_AVX2 = 0,\n#endif\n"
+    "#ifdef __BMI__\n  R_BMI = __BMI__,\n#else\n  R_BMI = 0,\n#endif\n"
+    "#ifdef __BMI2__\n  R_BMI2 = __BMI2__,\n#else\n  R_BMI2 = 0,\n#endif\n"
+    "#ifdef __FMA__\n  R_FMA = __FMA__,\n#else\n  R_FMA = 0,\n#endif\n"
+    "#ifdef __F16C__\n  R_F16C = __F16C__,\n#else\n  R_F16C = 0,\n#endif\n"
+    "#ifdef __LZCNT__\n  R_LZCNT = __LZCNT__,\n#else\n  R_LZCNT = 0,\n#endif\n"
+    "#ifdef __MOVBE__\n  R_MOVBE = __MOVBE__,\n#else\n  R_MOVBE = 0,\n#endif\n"
+    "#ifdef __XSAVE__\n  R_XSAVE = __XSAVE__,\n#else\n  R_XSAVE = 0,\n#endif\n"
+    "#ifdef __AVX512F__\n  R_AVX512F = __AVX512F__,\n#else\n  R_AVX512F = 0,\n#endif\n"
+    "#ifdef __AVX512BW__\n  R_AVX512BW = __AVX512BW__,\n#else\n  R_AVX512BW = 0,\n#endif\n"
+    "#ifdef __AVX512CD__\n  R_AVX512CD = __AVX512CD__,\n#else\n  R_AVX512CD = 0,\n#endif\n"
+    "#ifdef __AVX512DQ__\n  R_AVX512DQ = __AVX512DQ__,\n#else\n  R_AVX512DQ = 0,\n#endif\n"
+    "#ifdef __AVX512VL__\n  R_AVX512VL = __AVX512VL__,\n#else\n  R_AVX512VL = 0,\n#endif\n"
+    "#ifdef __PCLMUL__\n  R_PCLMUL = __PCLMUL__,\n#else\n  R_PCLMUL = 0,\n#endif\n"
+    "#ifdef __VPCLMULQDQ__\n  R_VPCLMULQDQ = __VPCLMULQDQ__,\n#else\n  R_VPCLMULQDQ = 0,\n#endif\n"
+    "#ifdef __AVX512VBMI__\n  R_AVX512VBMI = __AVX512VBMI__,\n#else\n  R_AVX512VBMI = 0,\n#endif\n"
+    "#ifdef __AVX512VBMI2__\n  R_AVX512VBMI2 = __AVX512VBMI2__,\n#else\n  R_AVX512VBMI2 = 0,\n#endif\n"
+    "#ifdef __AVX512VNNI__\n  R_AVX512VNNI = __AVX512VNNI__,\n#else\n  R_AVX512VNNI = 0,\n#endif\n"
+    "#ifdef __AVX512BITALG__\n  R_AVX512BITALG = __AVX512BITALG__,\n#else\n  R_AVX512BITALG = 0,\n#endif\n"
+    "#ifdef __AVX512VPOPCNTDQ__\n  R_AVX512VPOPCNTDQ = __AVX512VPOPCNTDQ__,\n#else\n  R_AVX512VPOPCNTDQ = 0,\n#endif\n"
+    "#ifdef __AVX512IFMA__\n  R_AVX512IFMA = __AVX512IFMA__,\n#else\n  R_AVX512IFMA = 0,\n#endif\n"
+    "#ifdef __AVX512BF16__\n  R_AVX512BF16 = __AVX512BF16__,\n#else\n  R_AVX512BF16 = 0,\n#endif\n"
+    "#ifdef __AES__\n  R_AES = __AES__,\n#else\n  R_AES = 0,\n#endif\n"
+    "#ifdef __VAES__\n  R_VAES = __VAES__,\n#else\n  R_VAES = 0,\n#endif\n"
+    "#ifdef __GFNI__\n  R_GFNI = __GFNI__,\n#else\n  R_GFNI = 0,\n#endif\n"
+    "#ifdef __ADX__\n  R_ADX = __ADX__,\n#else\n  R_ADX = 0,\n#endif\n"
+    "#ifdef __SHA__\n  R_SHA = __SHA__,\n#else\n  R_SHA = 0,\n#endif\n"
+    "#ifdef __SSE2__\n  R_SSE2 = __SSE2__,\n#else\n  R_SSE2 = 0,\n#endif\n"
+    "#ifdef __STRICT_ANSI__\n  R_STRICT = __STRICT_ANSI__\n#else\n  R_STRICT = 0\n#endif\n"
+    "};\n";
+
+static bool wf_opt_reuse_read_enums(const WfEngine* eng, int out_vals[BUSTER_WF_REUSE_ENUM_COUNT], const char* ctx)
+{
+    bool seen[BUSTER_WF_REUSE_ENUM_COUNT];
+    memset(seen, 0, sizeof(seen));
+    for (uint32_t id = 1u; id <= eng->ident_count; id += 1u)
+    {
+        const uint32_t len = (uint32_t)eng->ident_str_len[id];
+        if (len >= 4u && eng->binds[id] != 0u)
+        {
+            const uint8_t* const p = wf_ident_ptr(eng, id);
+            if (p[0] == 'R' && p[1] == '_')
+            {
+                for (uint32_t k = 0u; k < BUSTER_WF_REUSE_ENUM_COUNT; k += 1u)
+                {
+                    if (!seen[k] && strlen(wf_opt_reuse_enum_names[k]) == len &&
+                        memcmp(p, wf_opt_reuse_enum_names[k], len) == 0)
+                    {
+                        out_vals[k] = (int)wf_val_disp(eng->binds[id]);
+                        seen[k] = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    bool ok = true;
+    for (uint32_t k = 0u; k < BUSTER_WF_REUSE_ENUM_COUNT; k += 1u)
+    {
+        if (!seen[k])
+        {
+            fprintf(stderr, "FAIL [%s]: missing enum binding '%s'\n", ctx, wf_opt_reuse_enum_names[k]);
+            out_vals[k] = -999;
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// Computes independent expected enum values directly from the ground-truth WfOptCfg so deleting any input from
+// wf_opt_predef_key (which affects both fresh and reused engines) cannot accidentally pass.
+static void wf_opt_reuse_expected_enums(const WfOptCfg* cfg, int wants[BUSTER_WF_REUSE_ENUM_COUNT])
+{
+    const uint64_t isa = cfg->isa_mask;
+    const bool opt = cfg->opt_level != WF_OPT_O0;
+    const bool osz = cfg->opt_level == WF_OPT_OS || cfg->opt_level == WF_OPT_OZ;
+    const bool noinl = !opt || cfg->no_inline;
+    const bool fastm = cfg->fast_math;
+    const bool noerr = cfg->fast_math || cfg->no_math_errno;
+    const int pic_val = (cfg->pic || cfg->pie) ? 2 : 0;
+    const int pie_val = (!cfg->pic && cfg->pie) ? 2 : 0;
+    const int k8_val = cfg->arch == WF_OPT_ARCH_X86_64 ? 1 : 0;
+    const int zn5 = (isa & BUSTER_WF_ISA_ZNVER5_TUNE) != 0u ? 1 : 0;
+    const uint64_t bits[36] = {
+        BUSTER_WF_ISA_SSE3, BUSTER_WF_ISA_SSSE3, BUSTER_WF_ISA_SSE4_1, BUSTER_WF_ISA_SSE4_2,
+        BUSTER_WF_ISA_POPCNT, BUSTER_WF_ISA_CX16, BUSTER_WF_ISA_LAHF_SAHF, BUSTER_WF_ISA_CRC32,
+        BUSTER_WF_ISA_AVX, BUSTER_WF_ISA_AVX2, BUSTER_WF_ISA_BMI, BUSTER_WF_ISA_BMI2,
+        BUSTER_WF_ISA_FMA, BUSTER_WF_ISA_F16C, BUSTER_WF_ISA_LZCNT, BUSTER_WF_ISA_MOVBE, BUSTER_WF_ISA_XSAVE,
+        BUSTER_WF_ISA_AVX512F, BUSTER_WF_ISA_AVX512BW, BUSTER_WF_ISA_AVX512CD, BUSTER_WF_ISA_AVX512DQ, BUSTER_WF_ISA_AVX512VL,
+        BUSTER_WF_ISA_PCLMUL, BUSTER_WF_ISA_VPCLMULQDQ, BUSTER_WF_ISA_AVX512VBMI, BUSTER_WF_ISA_AVX512VBMI2, BUSTER_WF_ISA_AVX512VNNI,
+        BUSTER_WF_ISA_AVX512BITALG, BUSTER_WF_ISA_AVX512VPOPCNTDQ, BUSTER_WF_ISA_AVX512IFMA, BUSTER_WF_ISA_AVX512BF16,
+        BUSTER_WF_ISA_AES, BUSTER_WF_ISA_VAES, BUSTER_WF_ISA_GFNI, BUSTER_WF_ISA_ADX, BUSTER_WF_ISA_SHA,
+    };
+    wants[0] = opt ? 1 : 0;
+    wants[1] = osz ? 1 : 0;
+    wants[2] = noinl ? 1 : 0;
+    wants[3] = fastm ? 1 : 0;
+    wants[4] = fastm ? 1 : 0;
+    wants[5] = noerr ? 1 : 0;
+    wants[6] = pic_val;
+    wants[7] = pic_val;
+    wants[8] = pie_val;
+    wants[9] = pie_val;
+    wants[10] = k8_val;
+    wants[11] = k8_val;
+    wants[12] = zn5;
+    wants[13] = zn5;
+    wants[14] = zn5;
+    for (uint32_t i = 0u; i < 36u; i += 1u)
+    {
+        wants[15u + i] = (isa & bits[i]) != 0u ? 1 : 0;
+    }
+    wants[51] = 1;
+    wants[52] = 0;
+}
+
+static bool wf_opt_reuse_compare_enums(const int want[BUSTER_WF_REUSE_ENUM_COUNT], const int got[BUSTER_WF_REUSE_ENUM_COUNT],
+                                       const char* ctx)
+{
+    bool ok = true;
+    for (uint32_t k = 0u; k < BUSTER_WF_REUSE_ENUM_COUNT; k += 1u)
+    {
+        if (got[k] != want[k])
+        {
+            fprintf(stderr, "FAIL [%s]: enum %s got %d want %d\n", ctx, wf_opt_reuse_enum_names[k], got[k], want[k]);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+typedef struct WfOptReuseCase WfOptReuseCase;
+struct WfOptReuseCase
+{
+    const char* label;
+    const char* argv[4];
+    bool internal_override;
+    uint8_t internal_arch;
+    uint64_t internal_isa_mask;
+};
+
+static bool wf_opt_reuse_build_cfg(const WfOptReuseCase* spec, WfOptCfg* out)
+{
+    bool ok = true;
+    WfOptCfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.opt_active = true;
+    cfg.opt_level = WF_OPT_O0;
+    cfg.arch = WF_OPT_ARCH_X86_64;
+    cfg.fp_contract = WF_OPT_FP_CONTRACT_ON;
+    WfCli cli;
+    memset(&cli, 0, sizeof(cli));
+    cli.tool = "wf_opt_test";
+    char* av[5];
+    int ac = 0;
+    for (uint32_t i = 0u; i < 4u && spec->argv[i] != NULL; i += 1u)
+    {
+        av[ac++] = (char*)spec->argv[i];
+    }
+    for (int i = 0; i < ac; i += 1)
+    {
+        if (!wf_opt_cli_take(&cli, &cfg, ac, av, &i))
+        {
+            fprintf(stderr, "FAIL [predef_reuse_cfg %s]: unrecognized option '%s'\n", spec->label, av[i]);
+            ok = false;
+        }
+    }
+    if (cli.error_count != 0u)
+    {
+        fprintf(stderr, "FAIL [predef_reuse_cfg %s]: cli errors=%u\n", spec->label, cli.error_count);
+        ok = false;
+    }
+    if (spec->internal_override)
+    {
+        cfg.arch = spec->internal_arch;
+        cfg.isa_mask = spec->internal_isa_mask;
+    }
+    else
+    {
+        cfg.isa_mask = wf_opt_resolve_isa_mask_cold(&cfg);
+    }
+    *out = cfg;
+    return ok;
+}
+
+static bool wf_opt_reuse_init_engine(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg, const char* inc_dir, bool batch)
+{
+    wf_engine_destroy(eng);
+    memset(eng, 0, sizeof(*eng));
+    memset(opt, 0, sizeof(*opt));
+    bool ok = wf_engine_init_ex(eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_ALREADY_ZERO | (batch ? BUSTER_WF_INIT_BATCH : 0u));
+    if (ok)
+    {
+        eng->batch_mode = batch;
+        ok = wf_opt_init_cold(eng, opt, cfg);
+    }
+    if (ok)
+    {
+        opt->cfg = *cfg;
+        eng->target_cx16 = (opt->cfg.isa_mask & BUSTER_WF_ISA_CX16) != 0u;
+        eng->tu_target_mask = wf_opt_tu_target_mask_cold(&opt->cfg);
+        eng->elf_direct_data = true;
+        if (inc_dir != NULL)
+        {
+            eng->inc_dirs[0] = inc_dir;
+            eng->inc_dir_count = 1u;
+        }
+    }
+    return ok;
+}
+
+static void wf_opt_reuse_switch_cfg(WfEngine* eng, WfOptCtx* opt, const WfOptCfg* cfg)
+{
+    opt->cfg = *cfg;
+    eng->target_cx16 = (opt->cfg.isa_mask & BUSTER_WF_ISA_CX16) != 0u;
+    eng->tu_target_mask = wf_opt_tu_target_mask_cold(&opt->cfg);
+}
+
+// Iterative Hierholzer tour over the complete directed graph K_n: emits n*(n-1)+1 vertices visiting every ordered
+// unequal pair (u, v) with u != v exactly once.
+static uint32_t wf_opt_reuse_euler_tour(uint32_t n, uint32_t* tour, uint32_t tour_cap)
+{
+    uint32_t next_nbr[64];
+    uint32_t stack[4096];
+    uint32_t sp = 0u;
+    uint32_t out_len = 0u;
+    const uint32_t want_len = n * (n - 1u) + 1u;
+    if (n >= 2u && n <= 64u && want_len <= tour_cap && want_len <= 4096u)
+    {
+        for (uint32_t i = 0u; i < n; i += 1u)
+        {
+            next_nbr[i] = 0u;
+        }
+        stack[sp++] = 0u;
+        while (sp > 0u)
+        {
+            const uint32_t u = stack[sp - 1u];
+            uint32_t v = next_nbr[u];
+            if (v == u)
+            {
+                v += 1u;
+            }
+            if (v < n)
+            {
+                next_nbr[u] = v + 1u;
+                stack[sp++] = v;
+            }
+            else
+            {
+                tour[out_len++] = u;
+                sp -= 1u;
+            }
+        }
+        for (uint32_t i = 0u; i < out_len / 2u; i += 1u)
+        {
+            const uint32_t tmp = tour[i];
+            tour[i] = tour[out_len - 1u - i];
+            tour[out_len - 1u - i] = tmp;
+        }
+    }
+    return out_len;
+}
+
+static bool test_opt1_predef_key_reuse(void)
+{
+    bool ok = false;
+    static const WfOptReuseCase specs[] = {
+        { "-O0", { "-O0", NULL, NULL, NULL }, false, 0u, 0u },
+        { "-O1", { "-O1", NULL, NULL, NULL }, false, 0u, 0u },
+        { "-O2", { "-O2", NULL, NULL, NULL }, false, 0u, 0u },
+        { "-O3", { "-O3", NULL, NULL, NULL }, false, 0u, 0u },
+        { "-Os", { "-Os", NULL, NULL, NULL }, false, 0u, 0u },
+        { "-Oz", { "-Oz", NULL, NULL, NULL }, false, 0u, 0u },
+        { "-Og", { "-Og", NULL, NULL, NULL }, false, 0u, 0u },
+        { "-O2 -fno-inline", { "-O2", "-fno-inline", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -ffast-math", { "-O2", "-ffast-math", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -fno-math-errno", { "-O2", "-fno-math-errno", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -fPIC", { "-O2", "-fPIC", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -fPIE", { "-O2", "-fPIE", NULL, NULL }, false, 0u, 0u },
+        { "-O0 -fPIE", { "-O0", "-fPIE", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -march=x86-64-v2", { "-O2", "-march=x86-64-v2", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -march=x86-64-v3", { "-O2", "-march=x86-64-v3", NULL, NULL }, false, 0u, 0u },
+        { "-O0 -march=x86-64-v3", { "-O0", "-march=x86-64-v3", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -march=x86-64-v4", { "-O2", "-march=x86-64-v4", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -march=znver5", { "-O2", "-march=znver5", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -march=native", { "-O2", "-march=native", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -march=x86-64 -mavx2", { "-O2", "-march=x86-64", "-mavx2", NULL }, false, 0u, 0u },
+        { "-O2 -march=x86-64-v4 -mavx512vbmi -mvpclmulqdq", { "-O2", "-march=x86-64-v4", "-mavx512vbmi", "-mvpclmulqdq" }, false, 0u, 0u },
+        { "-O2 -march=znver5 -mno-avx512f", { "-O2", "-march=znver5", "-mno-avx512f", NULL }, false, 0u, 0u },
+        { "-O2 -ffp-contract=off", { "-O2", "-ffp-contract=off", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -fwrapv", { "-O2", "-fwrapv", NULL, NULL }, false, 0u, 0u },
+        { "internal(-O2 arch=v2 isa=x86-64)", { "-O2", NULL, NULL, NULL }, true, WF_OPT_ARCH_V2, BUSTER_WF_ISA_MASK_X86_64 },
+        { "internal(-O2 arch=x86-64 isa=v2)", { "-O2", NULL, NULL, NULL }, true, WF_OPT_ARCH_X86_64, BUSTER_WF_ISA_MASK_V2 },
+        { "-O2 -fpic", { "-O2", "-fpic", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -fpie", { "-O2", "-fpie", NULL, NULL }, false, 0u, 0u },
+    };
+    const uint32_t n = (uint32_t)(sizeof(specs) / sizeof(specs[0]));
+    const uint32_t total_pairs = n * (n - 1u);
+
+    char dir[] = "/tmp/wf_opt_predef_reuse_XXXXXX";
+    if (mkdtemp(dir) != NULL)
+    {
+        char direct_path[PATH_MAX];
+        char hdr_path[PATH_MAX];
+        char via_hdr_path[PATH_MAX];
+        char fail_direct_path[PATH_MAX];
+        char fail_hdr_path[PATH_MAX];
+        snprintf(direct_path, sizeof(direct_path), "%s/direct.c", dir);
+        snprintf(hdr_path, sizeof(hdr_path), "%s/probe.h", dir);
+        snprintf(via_hdr_path, sizeof(via_hdr_path), "%s/via_hdr.c", dir);
+        snprintf(fail_direct_path, sizeof(fail_direct_path), "%s/fail_direct.c", dir);
+        snprintf(fail_hdr_path, sizeof(fail_hdr_path), "%s/fail_hdr.c", dir);
+
+        char hdr_src[sizeof(wf_opt_reuse_probe_body) + 512u];
+        snprintf(hdr_src, sizeof(hdr_src),
+                 "#ifndef WF_7193_PROBE_H\n#define WF_7193_PROBE_H\n"
+                 "#ifdef __OPTIMIZE__\n#define WF_HDR_OPT __OPTIMIZE__\n#endif\n"
+                 "#ifdef __NO_INLINE__\n#define WF_HDR_NOINL 1\n#endif\n"
+                 "#ifdef __FAST_MATH__\n#define WF_HDR_FASTM 1\n#endif\n"
+                 "#ifdef __NO_MATH_ERRNO__\n#define WF_HDR_NOERR 1\n#endif\n"
+                 "#ifdef __PIC__\n#define WF_HDR_PIC __PIC__\n#endif\n"
+                 "#ifdef __PIE__\n#define WF_HDR_PIE __PIE__\n#endif\n"
+                 "#ifdef __k8\n#define WF_HDR_K8 1\n#endif\n"
+                 "#ifdef __AVX2__\n#define WF_HDR_AVX2 1\n#endif\n"
+                 "%s#endif\n",
+                 wf_opt_reuse_probe_body);
+        static const char via_hdr_src[] =
+            "#include \"probe.h\"\n"
+            "enum {\n"
+            "  V_USE = (R_OPT ^ R_OSZ ^ R_NOINL ^ R_FASTM ^ R_FINITE ^ R_NOERR ^\n"
+            "           R_PIC ^ R_pic ^ R_PIE ^ R_pie ^ R_K8 ^ R_K8U ^\n"
+            "           R_ZNVER5 ^ R_ZNVER5U ^ R_TUNE_ZNVER5 ^ R_SSE3 ^ R_SSSE3 ^\n"
+            "           R_SSE41 ^ R_SSE42 ^ R_POPCNT ^ R_CX16 ^ R_LAHF_SAHF ^ R_CRC32 ^\n"
+            "           R_AVX ^ R_AVX2 ^ R_BMI ^ R_BMI2 ^ R_FMA ^ R_F16C ^ R_LZCNT ^\n"
+            "           R_MOVBE ^ R_XSAVE ^ R_AVX512F ^ R_AVX512BW ^ R_AVX512CD ^\n"
+            "           R_AVX512DQ ^ R_AVX512VL ^ R_PCLMUL ^ R_VPCLMULQDQ ^\n"
+            "           R_AVX512VBMI ^ R_AVX512VBMI2 ^ R_AVX512VNNI ^ R_AVX512BITALG ^\n"
+            "           R_AVX512VPOPCNTDQ ^ R_AVX512IFMA ^ R_AVX512BF16 ^ R_AES ^\n"
+            "           R_VAES ^ R_GFNI ^ R_ADX ^ R_SHA ^ R_SSE2 ^ R_STRICT)\n"
+            "};\n";
+        static const char fail_direct_src[] =
+            "#define WF_7193_FAIL_LEAK 1\n"
+            "_Static_assert(0, \"wf_7193_intentional_fail\");\n";
+        static const char fail_hdr_src[] =
+            "#include \"probe.h\"\n"
+            "#define WF_7193_FAIL_LEAK 1\n"
+            "_Static_assert(0, \"wf_7193_intentional_fail\");\n";
+
+        FILE* const f0 = fopen(direct_path, "wb");
+        FILE* const f1 = fopen(hdr_path, "wb");
+        FILE* const f2 = fopen(via_hdr_path, "wb");
+        FILE* const f3 = fopen(fail_direct_path, "wb");
+        FILE* const f4 = fopen(fail_hdr_path, "wb");
+        const bool wrote = f0 != NULL && f1 != NULL && f2 != NULL && f3 != NULL && f4 != NULL &&
+                           fwrite(wf_opt_reuse_probe_body, 1u, sizeof(wf_opt_reuse_probe_body) - 1u, f0) == sizeof(wf_opt_reuse_probe_body) - 1u &&
+                           fwrite(hdr_src, 1u, strlen(hdr_src), f1) == strlen(hdr_src) &&
+                           fwrite(via_hdr_src, 1u, sizeof(via_hdr_src) - 1u, f2) == sizeof(via_hdr_src) - 1u &&
+                           fwrite(fail_direct_src, 1u, sizeof(fail_direct_src) - 1u, f3) == sizeof(fail_direct_src) - 1u &&
+                           fwrite(fail_hdr_src, 1u, sizeof(fail_hdr_src) - 1u, f4) == sizeof(fail_hdr_src) - 1u;
+        if (f0 != NULL)
+        {
+            fclose(f0);
+        }
+        if (f1 != NULL)
+        {
+            fclose(f1);
+        }
+        if (f2 != NULL)
+        {
+            fclose(f2);
+        }
+        if (f3 != NULL)
+        {
+            fclose(f3);
+        }
+        if (f4 != NULL)
+        {
+            fclose(f4);
+        }
+
+        WfOptCfg cfgs[32];
+        WfOptMacroSnap* const ref_direct = (WfOptMacroSnap*)calloc(n, sizeof(*ref_direct));
+        WfOptMacroSnap* const ref_header = (WfOptMacroSnap*)calloc(n, sizeof(*ref_header));
+        int (*const ref_direct_enums)[BUSTER_WF_REUSE_ENUM_COUNT] =
+            (int (*)[BUSTER_WF_REUSE_ENUM_COUNT])calloc(n, sizeof(*ref_direct_enums));
+        int (*const ref_header_enums)[BUSTER_WF_REUSE_ENUM_COUNT] =
+            (int (*)[BUSTER_WF_REUSE_ENUM_COUNT])calloc(n, sizeof(*ref_header_enums));
+        uint32_t tour[1024];
+        const uint32_t tour_len = wf_opt_reuse_euler_tour(n, tour, 1024u);
+        ok = wrote && ref_direct != NULL && ref_header != NULL && ref_direct_enums != NULL && ref_header_enums != NULL &&
+             tour_len == total_pairs + 1u;
+
+        // Verify the Eulerian tour covers every ordered unequal pair (from, to) exactly once.
+        if (ok)
+        {
+            uint8_t seen[32][32];
+            memset(seen, 0, sizeof(seen));
+            for (uint32_t e = 0u; e < total_pairs; e += 1u)
+            {
+                const uint32_t u = tour[e];
+                const uint32_t v = tour[e + 1u];
+                if (u >= n || v >= n || u == v)
+                {
+                    ok = false;
+                }
+                else
+                {
+                    seen[u][v] += 1u;
+                }
+            }
+            for (uint32_t u = 0u; ok && u < n; u += 1u)
+            {
+                for (uint32_t v = 0u; ok && v < n; v += 1u)
+                {
+                    const uint8_t want_seen = u == v ? 0u : 1u;
+                    if (seen[u][v] != want_seen)
+                    {
+                        fprintf(stderr, "FAIL [predef_reuse_tour]: pair (%u,%u) seen %u times\n", u, v, (unsigned)seen[u][v]);
+                        ok = false;
+                    }
+                }
+            }
+        }
+
+        // Build all N configs and capture fresh-engine macro snapshots and evaluated enums (direct + header),
+        // verifying each fresh engine against independent ground-truth expected values.
+        for (uint32_t i = 0u; ok && i < n; i += 1u)
+        {
+            ok = wf_opt_reuse_build_cfg(&specs[i], &cfgs[i]);
+            int want_enums[BUSTER_WF_REUSE_ENUM_COUNT];
+            if (ok)
+            {
+                wf_opt_reuse_expected_enums(&cfgs[i], want_enums);
+            }
+            for (uint32_t hm = 0u; ok && hm < 2u; hm += 1u)
+            {
+                const char* const path = hm == 0u ? direct_path : via_hdr_path;
+                const char* const inc = hm == 0u ? NULL : dir;
+                WfOptMacroSnap* const dst_snap = hm == 0u ? &ref_direct[i] : &ref_header[i];
+                int* const dst_enums = hm == 0u ? ref_direct_enums[i] : ref_header_enums[i];
+                char ctx[192];
+                snprintf(ctx, sizeof(ctx), "fresh %s %s", hm == 0u ? "direct" : "header", specs[i].label);
+                if (!wf_opt_reuse_init_engine(&t_eng, &t_opt, &cfgs[i], inc, false) ||
+                    !wf_compile_unit(&t_eng, path, false))
+                {
+                    fprintf(stderr, "FAIL [%s]: compile failed: %s\n", ctx,
+                            t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                    ok = false;
+                }
+                else
+                {
+                    ok = wf_opt_reuse_read_enums(&t_eng, dst_enums, ctx) &&
+                         wf_opt_reuse_compare_enums(want_enums, dst_enums, ctx) &&
+                         wf_opt_macro_snap_capture(&t_eng, dst_snap);
+                }
+            }
+        }
+
+        // Verify -fpic/-fpie fresh level-2 values and exact aliasing with -fPIC/-fPIE (direct + header, untouched per #7193).
+        if (ok)
+        {
+            static const uint32_t alias_pairs[2][2] = { { 10u, 26u }, { 11u, 27u } };
+            for (uint32_t ci = 0u; ok && ci < 2u; ci += 1u)
+            {
+                const uint32_t upper = alias_pairs[ci][0];
+                const uint32_t lower = alias_pairs[ci][1];
+                const int want_pie = ci == 1u ? 2 : 0;
+                const int* const de = ref_direct_enums[lower];
+                const int* const he = ref_header_enums[lower];
+                if (cfgs[lower].pic != cfgs[upper].pic || cfgs[lower].pie != cfgs[upper].pie ||
+                    de[6] != 2 || de[7] != 2 || de[8] != want_pie || de[9] != want_pie ||
+                    he[6] != 2 || he[7] != 2 || he[8] != want_pie || he[9] != want_pie)
+                {
+                    fprintf(stderr, "FAIL [%s]: PIC/PIE level-2 alias check failed (direct PIC=%d PIE=%d header PIC=%d PIE=%d want_PIE=%d)\n",
+                            specs[lower].label, de[6], de[8], he[6], he[8], want_pie);
+                    ok = false;
+                }
+                else
+                {
+                    ok = wf_opt_reuse_compare_enums(ref_direct_enums[upper], de, specs[lower].label) &&
+                         wf_opt_reuse_compare_enums(ref_header_enums[upper], he, specs[lower].label) &&
+                         wf_opt_macro_snap_equal(&ref_direct[upper], &ref_direct[lower], specs[lower].label) &&
+                         wf_opt_macro_snap_equal(&ref_header[upper], &ref_header[lower], specs[lower].label);
+                }
+            }
+        }
+
+        // Run all 4 full-matrix variants in a single reused engine each:
+        //   0: direct
+        //   1: header (#include "probe.h")
+        //   2: direct with intentionally failed unit between every pair
+        //   3: header with intentionally failed unit (also including "probe.h") between every pair
+        static const char* const variant_names[4] = {
+            "direct",
+            "header",
+            "direct+fail",
+            "header+fail",
+        };
+        uint32_t variant_counts[4] = { 0u, 0u, 0u, 0u };
+        uint32_t fail_confirmed[4] = { 0u, 0u, 0u, 0u };
+        uint32_t hdr_pool_vars = 0u;
+        for (uint32_t var = 0u; ok && var < 4u; var += 1u)
+        {
+            const bool use_hdr = (var == 1u || var == 3u);
+            const bool with_fail = (var == 2u || var == 3u);
+            const char* const path = use_hdr ? via_hdr_path : direct_path;
+            const char* const fail_path = use_hdr ? fail_hdr_path : fail_direct_path;
+            const char* const inc = use_hdr ? dir : NULL;
+            const WfOptMacroSnap* const refs = use_hdr ? ref_header : ref_direct;
+            int (*const ref_enums)[BUSTER_WF_REUSE_ENUM_COUNT] = use_hdr ? ref_header_enums : ref_direct_enums;
+            const uint32_t start_idx = tour[0];
+
+            if (!wf_opt_reuse_init_engine(&t_eng, &t_opt, &cfgs[start_idx], inc, true) ||
+                !wf_compile_unit(&t_eng, path, false))
+            {
+                fprintf(stderr, "FAIL [predef_reuse %s]: initial compile failed: %s\n", variant_names[var],
+                        t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                ok = false;
+            }
+            for (uint32_t e = 0u; ok && e < total_pairs; e += 1u)
+            {
+                const uint32_t from = tour[e];
+                const uint32_t to = tour[e + 1u];
+                char ctx[256];
+                snprintf(ctx, sizeof(ctx), "%s: %s -> %s", variant_names[var], specs[from].label, specs[to].label);
+                if (t_eng.predef_snap == NULL || !t_eng.predef_snap->valid)
+                {
+                    fprintf(stderr, "FAIL [%s]: predef_snap not valid before transition\n", ctx);
+                    ok = false;
+                }
+                if (ok && use_hdr && t_eng.hdr_pool != NULL && t_eng.hdr_pool->var_count > hdr_pool_vars)
+                {
+                    hdr_pool_vars = t_eng.hdr_pool->var_count;
+                }
+                if (ok && with_fail)
+                {
+                    wf_engine_reset_warm(&t_eng);
+                    const bool fail_ok = wf_compile_unit(&t_eng, fail_path, false);
+                    if (fail_ok || !t_eng.failed || t_eng.fail_reason == NULL ||
+                        strstr(t_eng.fail_reason, "wf_7193_intentional_fail") == NULL)
+                    {
+                        fprintf(stderr, "FAIL [%s]: intentional failure did not fail as expected (ok=%d failed=%d reason='%s')\n",
+                                ctx, fail_ok ? 1 : 0, t_eng.failed ? 1 : 0,
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(null)");
+                        ok = false;
+                    }
+                    else
+                    {
+                        fail_confirmed[var] += 1u;
+                    }
+                }
+                if (ok)
+                {
+                    wf_opt_reuse_switch_cfg(&t_eng, &t_opt, &cfgs[to]);
+                    wf_engine_reset_warm(&t_eng);
+                    if (!wf_compile_unit(&t_eng, path, false))
+                    {
+                        fprintf(stderr, "FAIL [%s]: compile failed: %s\n", ctx,
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                    else
+                    {
+                        int got_enums[BUSTER_WF_REUSE_ENUM_COUNT];
+                        WfOptMacroSnap got_snap;
+                        ok = wf_opt_reuse_read_enums(&t_eng, got_enums, ctx) &&
+                             wf_opt_reuse_compare_enums(ref_enums[to], got_enums, ctx) &&
+                             wf_opt_macro_snap_capture(&t_eng, &got_snap);
+                        if (ok)
+                        {
+                            ok = wf_opt_macro_snap_equal(&refs[to], &got_snap, ctx);
+                            wf_opt_macro_snap_free(&got_snap);
+                        }
+                        if (ok)
+                        {
+                            variant_counts[var] += 1u;
+                        }
+                    }
+                }
+            }
+        }
+        if (ok && hdr_pool_vars == 0u)
+        {
+            fprintf(stderr, "FAIL [predef_reuse]: header pool recorded 0 variants (header replay path not exercised)\n");
+            ok = false;
+        }
+
+        // Exercise reset-before-mutate order (triggers wf_prepare_unit_cold's cfg_hash mismatch check) across all
+        // eight single-field axes in both directions, direct and via header.
+        static const uint32_t single_field_pairs[][2] = {
+            { 0u, 2u },   // opt_level: -O0 <-> -O2
+            { 2u, 4u },   // opt_level: -O2 <-> -Os
+            { 2u, 7u },   // no_inline: -O2 <-> -O2 -fno-inline
+            { 9u, 8u },   // fast_math: -O2 -fno-math-errno <-> -O2 -ffast-math
+            { 2u, 9u },   // no_math_errno: -O2 <-> -O2 -fno-math-errno
+            { 2u, 10u },  // pic: -O2 <-> -O2 -fPIC
+            { 2u, 26u },  // pic spelling: -O2 <-> -O2 -fpic
+            { 2u, 11u },  // pie: -O2 <-> -O2 -fPIE
+            { 2u, 27u },  // pie spelling: -O2 <-> -O2 -fpie
+            { 12u, 0u },  // pie at -O0: -O0 -fPIE <-> -O0
+            { 10u, 11u }, // pic vs pie: -O2 -fPIC <-> -O2 -fPIE
+            { 26u, 27u }, // pic vs pie spellings: -O2 -fpic <-> -O2 -fpie
+            { 2u, 24u },  // arch only (equal isa_mask=x86-64): -O2 <-> internal(arch=v2)
+            { 13u, 25u }, // arch only (equal isa_mask=v2): -O2 -march=x86-64-v2 <-> internal(arch=x86-64)
+            { 2u, 19u },  // isa_mask only (equal arch=x86-64, cx16=0): -O2 <-> -O2 -march=x86-64 -mavx2
+            { 16u, 20u }, // isa_mask only (equal arch=v4, cx16=1): -O2 -march=x86-64-v4 <-> +vbmi+vpclmul
+        };
+        const uint32_t n_rbm = (uint32_t)(sizeof(single_field_pairs) / sizeof(single_field_pairs[0]));
+        uint32_t rbm_transitions = 0u;
+        for (uint32_t hm = 0u; ok && hm < 2u; hm += 1u)
+        {
+            const char* const path = hm == 0u ? direct_path : via_hdr_path;
+            const char* const inc = hm == 0u ? NULL : dir;
+            const WfOptMacroSnap* const refs = hm == 0u ? ref_direct : ref_header;
+            int (*const ref_enums)[BUSTER_WF_REUSE_ENUM_COUNT] = hm == 0u ? ref_direct_enums : ref_header_enums;
+            ok = wf_opt_reuse_init_engine(&t_eng, &t_opt, &cfgs[0], inc, true) &&
+                 wf_compile_unit(&t_eng, path, false);
+            for (uint32_t pi = 0u; ok && pi < n_rbm; pi += 1u)
+            {
+                for (uint32_t rev = 0u; ok && rev < 2u; rev += 1u)
+                {
+                    const uint32_t from = rev == 0u ? single_field_pairs[pi][0] : single_field_pairs[pi][1];
+                    const uint32_t to = rev == 0u ? single_field_pairs[pi][1] : single_field_pairs[pi][0];
+                    char ctx[256];
+                    snprintf(ctx, sizeof(ctx), "reset-before-mutate %s: %s -> %s",
+                             hm == 0u ? "direct" : "header", specs[from].label, specs[to].label);
+                    wf_opt_reuse_switch_cfg(&t_eng, &t_opt, &cfgs[from]);
+                    wf_engine_reset_warm(&t_eng);
+                    if (!wf_compile_unit(&t_eng, path, false))
+                    {
+                        fprintf(stderr, "FAIL [%s]: setup compile failed\n", ctx);
+                        ok = false;
+                    }
+                    else
+                    {
+                        wf_engine_reset_warm(&t_eng);
+                        if (!t_eng.pp_predefs_seeded || t_eng.predef_snap == NULL || !t_eng.predef_snap->valid)
+                        {
+                            fprintf(stderr, "FAIL [%s]: expected restored predef_snap before mutate\n", ctx);
+                            ok = false;
+                        }
+                        else
+                        {
+                            wf_opt_reuse_switch_cfg(&t_eng, &t_opt, &cfgs[to]);
+                            if (!wf_compile_unit(&t_eng, path, false))
+                            {
+                                fprintf(stderr, "FAIL [%s]: compile failed: %s\n", ctx,
+                                        t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                                ok = false;
+                            }
+                            else
+                            {
+                                int got_enums[BUSTER_WF_REUSE_ENUM_COUNT];
+                                WfOptMacroSnap got_snap;
+                                ok = wf_opt_reuse_read_enums(&t_eng, got_enums, ctx) &&
+                                     wf_opt_reuse_compare_enums(ref_enums[to], got_enums, ctx) &&
+                                     wf_opt_macro_snap_capture(&t_eng, &got_snap);
+                                if (ok)
+                                {
+                                    ok = wf_opt_macro_snap_equal(&refs[to], &got_snap, ctx);
+                                    wf_opt_macro_snap_free(&got_snap);
+                                }
+                                if (ok)
+                                {
+                                    rbm_transitions += 1u;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ok)
+        {
+            printf("  [opt1_predef_key_reuse] PASS (N=%u configs, %u ordered pairs/variant: direct=%u header=%u direct+fail=%u/%u header+fail=%u/%u reset-before-mutate=%u, %u fresh macros baseline, hdr_pool_vars=%u)\n",
+                   n, total_pairs, variant_counts[0], variant_counts[1],
+                   variant_counts[2], fail_confirmed[2], variant_counts[3], fail_confirmed[3],
+                   rbm_transitions, ref_direct[0].count, hdr_pool_vars);
+        }
+
+        if (ref_direct != NULL)
+        {
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                wf_opt_macro_snap_free(&ref_direct[i]);
+            }
+            free(ref_direct);
+        }
+        if (ref_header != NULL)
+        {
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                wf_opt_macro_snap_free(&ref_header[i]);
+            }
+            free(ref_header);
+        }
+        free(ref_direct_enums);
+        free(ref_header_enums);
+        (void)unlink(direct_path);
+        (void)unlink(hdr_path);
+        (void)unlink(via_hdr_path);
+        (void)unlink(fail_direct_path);
+        (void)unlink(fail_hdr_path);
+        (void)rmdir(dir);
+    }
+    return ok;
+}
+
 static bool wf_opt_test_type_work(const char* text, size_t length, const WfEngine** used)
 {
     const WfOptCfg cfg = wf_opt_test_default_cfg();
@@ -1608,11 +2740,12 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_predef_key_reuse() && ok;
     ok = wf_test_type_work(wf_opt_test_type_work) && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 12 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 13 TEST GROUPS PASS ===\n");
     }
     else
     {

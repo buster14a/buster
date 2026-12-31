@@ -376,141 +376,136 @@ static uint64_t wf_opt_resolve_isa_mask_cold(const WfOptCfg* cfg)
 }
 
 BUSTER_WF_COLD
-static void wf_opt_seed_predefs_cold(WfEngine* eng)
+static void wf_opt_seed_predefs_cold(WfEngine* eng, WfOptPredefKey key)
 {
-    WfOptCtx* const opt = eng->opt;
-    if (opt != NULL && opt->cfg.opt_active)
+    wf_pp_define_cstr_line_cold(eng, "__SPMD_C__ 1");
+    if (key.opt_level != WF_OPT_O0)
     {
-        const WfOptCfg* const cfg = &opt->cfg;
-        wf_pp_define_cstr_line_cold(eng, "__SPMD_C__ 1");
-        if (cfg->opt_level != WF_OPT_O0)
+        const uint32_t noinl_id = wf_pp_intern_raw(eng, (const uint8_t*)"__NO_INLINE__", 13u);
+        if (!key.no_inline)
         {
-            const uint32_t noinl_id = wf_pp_intern_raw(eng, (const uint8_t*)"__NO_INLINE__", 13u);
-            if (!cfg->no_inline)
-            {
-                wf_pp_undef_id(eng, noinl_id);
-            }
-            wf_pp_define_cstr_line_cold(eng, "__OPTIMIZE__ 1");
-            if (cfg->opt_level == WF_OPT_OS || cfg->opt_level == WF_OPT_OZ)
-            {
-                wf_pp_define_cstr_line_cold(eng, "__OPTIMIZE_SIZE__ 1");
-            }
+            wf_pp_undef_id(eng, noinl_id);
         }
-        if (cfg->fast_math)
+        wf_pp_define_cstr_line_cold(eng, "__OPTIMIZE__ 1");
+        if (key.opt_level == WF_OPT_OS || key.opt_level == WF_OPT_OZ)
         {
-            wf_pp_define_cstr_line_cold(eng, "__FAST_MATH__ 1");
-            wf_pp_define_cstr_line_cold(eng, "__FINITE_MATH_ONLY__ 1");
-            wf_pp_define_cstr_line_cold(eng, "__NO_MATH_ERRNO__ 1");
+            wf_pp_define_cstr_line_cold(eng, "__OPTIMIZE_SIZE__ 1");
         }
-        else if (cfg->no_math_errno)
-        {
-            wf_pp_define_cstr_line_cold(eng, "__NO_MATH_ERRNO__ 1");
-        }
-        if (cfg->pic)
-        {
-            wf_pp_define_cstr_line_cold(eng, "__PIC__ 2");
-            wf_pp_define_cstr_line_cold(eng, "__pic__ 2");
-        }
-        else if (cfg->pie)
-        {
-            wf_pp_define_cstr_line_cold(eng, "__PIC__ 2");
-            wf_pp_define_cstr_line_cold(eng, "__pic__ 2");
-            wf_pp_define_cstr_line_cold(eng, "__PIE__ 2");
-            wf_pp_define_cstr_line_cold(eng, "__pie__ 2");
-        }
+    }
+    if (key.fast_math)
+    {
+        wf_pp_define_cstr_line_cold(eng, "__FAST_MATH__ 1");
+        wf_pp_define_cstr_line_cold(eng, "__FINITE_MATH_ONLY__ 1");
+        wf_pp_define_cstr_line_cold(eng, "__NO_MATH_ERRNO__ 1");
+    }
+    else if (key.no_math_errno)
+    {
+        wf_pp_define_cstr_line_cold(eng, "__NO_MATH_ERRNO__ 1");
+    }
+    if (key.pic)
+    {
+        wf_pp_define_cstr_line_cold(eng, "__PIC__ 2");
+        wf_pp_define_cstr_line_cold(eng, "__pic__ 2");
+    }
+    else if (key.pie)
+    {
+        wf_pp_define_cstr_line_cold(eng, "__PIC__ 2");
+        wf_pp_define_cstr_line_cold(eng, "__pic__ 2");
+        wf_pp_define_cstr_line_cold(eng, "__PIE__ 2");
+        wf_pp_define_cstr_line_cold(eng, "__pie__ 2");
+    }
 
-        // Baseline x86-64 macros come from the seeded predefines (#5611); the k8 tuning macros name only the
-        // unspecialized x86-64 target, as clang omits them for x86-64-v2 and later.
-        if (cfg->arch != WF_OPT_ARCH_X86_64)
-        {
-            const uint32_t k8s_id = wf_pp_intern_raw(eng, (const uint8_t*)"__k8", 4u);
-            const uint32_t k8_id = wf_pp_intern_raw(eng, (const uint8_t*)"__k8__", 6u);
-            wf_pp_undef_id(eng, k8s_id);
-            wf_pp_undef_id(eng, k8_id);
-        }
+    // Baseline x86-64 macros come from the seeded predefines (#5611); the k8 tuning macros name only the
+    // unspecialized x86-64 target, as clang omits them for x86-64-v2 and later.
+    if (key.arch != WF_OPT_ARCH_X86_64)
+    {
+        const uint32_t k8s_id = wf_pp_intern_raw(eng, (const uint8_t*)"__k8", 4u);
+        const uint32_t k8_id = wf_pp_intern_raw(eng, (const uint8_t*)"__k8__", 6u);
+        wf_pp_undef_id(eng, k8s_id);
+        wf_pp_undef_id(eng, k8_id);
+    }
 
-        typedef struct WfOptIsaMacro WfOptIsaMacro;
-        struct WfOptIsaMacro
+    typedef struct WfOptIsaMacro WfOptIsaMacro;
+    struct WfOptIsaMacro
+    {
+        uint64_t bit;
+        const char* def;
+    };
+    static const WfOptIsaMacro isa_macros[] = {
+        { BUSTER_WF_ISA_SSE3, "__SSE3__ 1" },
+        { BUSTER_WF_ISA_SSSE3, "__SSSE3__ 1" },
+        { BUSTER_WF_ISA_SSE4_1, "__SSE4_1__ 1" },
+        { BUSTER_WF_ISA_SSE4_2, "__SSE4_2__ 1" },
+        { BUSTER_WF_ISA_POPCNT, "__POPCNT__ 1" },
+        { BUSTER_WF_ISA_CX16, "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 1" },
+        { BUSTER_WF_ISA_LAHF_SAHF, "__LAHF_SAHF__ 1" },
+        { BUSTER_WF_ISA_CRC32, "__CRC32__ 1" },
+        { BUSTER_WF_ISA_AVX, "__AVX__ 1" },
+        { BUSTER_WF_ISA_AVX2, "__AVX2__ 1" },
+        { BUSTER_WF_ISA_BMI, "__BMI__ 1" },
+        { BUSTER_WF_ISA_BMI2, "__BMI2__ 1" },
+        { BUSTER_WF_ISA_FMA, "__FMA__ 1" },
+        { BUSTER_WF_ISA_F16C, "__F16C__ 1" },
+        { BUSTER_WF_ISA_LZCNT, "__LZCNT__ 1" },
+        { BUSTER_WF_ISA_MOVBE, "__MOVBE__ 1" },
+        { BUSTER_WF_ISA_XSAVE, "__XSAVE__ 1" },
+        { BUSTER_WF_ISA_AVX512F, "__AVX512F__ 1" },
+        { BUSTER_WF_ISA_AVX512BW, "__AVX512BW__ 1" },
+        { BUSTER_WF_ISA_AVX512CD, "__AVX512CD__ 1" },
+        { BUSTER_WF_ISA_AVX512DQ, "__AVX512DQ__ 1" },
+        { BUSTER_WF_ISA_AVX512VL, "__AVX512VL__ 1" },
+        { BUSTER_WF_ISA_PCLMUL, "__PCLMUL__ 1" },
+        { BUSTER_WF_ISA_VPCLMULQDQ, "__VPCLMULQDQ__ 1" },
+        { BUSTER_WF_ISA_AVX512VBMI, "__AVX512VBMI__ 1" },
+        { BUSTER_WF_ISA_AVX512VBMI2, "__AVX512VBMI2__ 1" },
+        { BUSTER_WF_ISA_AVX512VNNI, "__AVX512VNNI__ 1" },
+        { BUSTER_WF_ISA_AVX512BITALG, "__AVX512BITALG__ 1" },
+        { BUSTER_WF_ISA_AVX512VPOPCNTDQ, "__AVX512VPOPCNTDQ__ 1" },
+        { BUSTER_WF_ISA_AVX512IFMA, "__AVX512IFMA__ 1" },
+        { BUSTER_WF_ISA_AVX512BF16, "__AVX512BF16__ 1" },
+        { BUSTER_WF_ISA_AVX512VP2INTERSECT, "__AVX512VP2INTERSECT__ 1" },
+        { BUSTER_WF_ISA_AVXVNNI, "__AVXVNNI__ 1" },
+        { BUSTER_WF_ISA_GFNI, "__GFNI__ 1" },
+        { BUSTER_WF_ISA_AES, "__AES__ 1" },
+        { BUSTER_WF_ISA_VAES, "__VAES__ 1" },
+        { BUSTER_WF_ISA_ADX, "__ADX__ 1" },
+        { BUSTER_WF_ISA_SHA, "__SHA__ 1" },
+        { BUSTER_WF_ISA_SSE4A, "__SSE4A__ 1" },
+        { BUSTER_WF_ISA_FSGSBASE, "__FSGSBASE__ 1" },
+        { BUSTER_WF_ISA_RDRND, "__RDRND__ 1" },
+        { BUSTER_WF_ISA_RDSEED, "__RDSEED__ 1" },
+        { BUSTER_WF_ISA_CLWB, "__CLWB__ 1" },
+        { BUSTER_WF_ISA_CLFLUSHOPT, "__CLFLUSHOPT__ 1" },
+        { BUSTER_WF_ISA_CLZERO, "__CLZERO__ 1" },
+        { BUSTER_WF_ISA_PKU, "__PKU__ 1" },
+        { BUSTER_WF_ISA_RDPID, "__RDPID__ 1" },
+        { BUSTER_WF_ISA_RDPRU, "__RDPRU__ 1" },
+        { BUSTER_WF_ISA_SHSTK, "__SHSTK__ 1" },
+        { BUSTER_WF_ISA_INVPCID, "__INVPCID__ 1" },
+        { BUSTER_WF_ISA_MWAITX, "__MWAITX__ 1" },
+        { BUSTER_WF_ISA_PRFCHW, "__PRFCHW__ 1" },
+        { BUSTER_WF_ISA_PREFETCHI, "__PREFETCHI__ 1" },
+        { BUSTER_WF_ISA_WBNOINVD, "__WBNOINVD__ 1" },
+        { BUSTER_WF_ISA_MOVDIRI, "__MOVDIRI__ 1" },
+        { BUSTER_WF_ISA_MOVDIR64B, "__MOVDIR64B__ 1" },
+        { BUSTER_WF_ISA_XSAVEOPT, "__XSAVEOPT__ 1" },
+        { BUSTER_WF_ISA_XSAVEC, "__XSAVEC__ 1" },
+        { BUSTER_WF_ISA_XSAVES, "__XSAVES__ 1" },
+        { BUSTER_WF_ISA_ZNVER5_TUNE, "__znver5__ 1" },
+    };
+    const uint64_t isa = key.isa_mask;
+    eng->target_cx16 = (isa & BUSTER_WF_ISA_CX16) != 0u;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(isa_macros) / sizeof(isa_macros[0])); i += 1u)
+    {
+        if ((isa & isa_macros[i].bit) != 0u)
         {
-            uint64_t bit;
-            const char* def;
-        };
-        static const WfOptIsaMacro isa_macros[] = {
-            { BUSTER_WF_ISA_SSE3, "__SSE3__ 1" },
-            { BUSTER_WF_ISA_SSSE3, "__SSSE3__ 1" },
-            { BUSTER_WF_ISA_SSE4_1, "__SSE4_1__ 1" },
-            { BUSTER_WF_ISA_SSE4_2, "__SSE4_2__ 1" },
-            { BUSTER_WF_ISA_POPCNT, "__POPCNT__ 1" },
-            { BUSTER_WF_ISA_CX16, "__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16 1" },
-            { BUSTER_WF_ISA_LAHF_SAHF, "__LAHF_SAHF__ 1" },
-            { BUSTER_WF_ISA_CRC32, "__CRC32__ 1" },
-            { BUSTER_WF_ISA_AVX, "__AVX__ 1" },
-            { BUSTER_WF_ISA_AVX2, "__AVX2__ 1" },
-            { BUSTER_WF_ISA_BMI, "__BMI__ 1" },
-            { BUSTER_WF_ISA_BMI2, "__BMI2__ 1" },
-            { BUSTER_WF_ISA_FMA, "__FMA__ 1" },
-            { BUSTER_WF_ISA_F16C, "__F16C__ 1" },
-            { BUSTER_WF_ISA_LZCNT, "__LZCNT__ 1" },
-            { BUSTER_WF_ISA_MOVBE, "__MOVBE__ 1" },
-            { BUSTER_WF_ISA_XSAVE, "__XSAVE__ 1" },
-            { BUSTER_WF_ISA_AVX512F, "__AVX512F__ 1" },
-            { BUSTER_WF_ISA_AVX512BW, "__AVX512BW__ 1" },
-            { BUSTER_WF_ISA_AVX512CD, "__AVX512CD__ 1" },
-            { BUSTER_WF_ISA_AVX512DQ, "__AVX512DQ__ 1" },
-            { BUSTER_WF_ISA_AVX512VL, "__AVX512VL__ 1" },
-            { BUSTER_WF_ISA_PCLMUL, "__PCLMUL__ 1" },
-            { BUSTER_WF_ISA_VPCLMULQDQ, "__VPCLMULQDQ__ 1" },
-            { BUSTER_WF_ISA_AVX512VBMI, "__AVX512VBMI__ 1" },
-            { BUSTER_WF_ISA_AVX512VBMI2, "__AVX512VBMI2__ 1" },
-            { BUSTER_WF_ISA_AVX512VNNI, "__AVX512VNNI__ 1" },
-            { BUSTER_WF_ISA_AVX512BITALG, "__AVX512BITALG__ 1" },
-            { BUSTER_WF_ISA_AVX512VPOPCNTDQ, "__AVX512VPOPCNTDQ__ 1" },
-            { BUSTER_WF_ISA_AVX512IFMA, "__AVX512IFMA__ 1" },
-            { BUSTER_WF_ISA_AVX512BF16, "__AVX512BF16__ 1" },
-            { BUSTER_WF_ISA_AVX512VP2INTERSECT, "__AVX512VP2INTERSECT__ 1" },
-            { BUSTER_WF_ISA_AVXVNNI, "__AVXVNNI__ 1" },
-            { BUSTER_WF_ISA_GFNI, "__GFNI__ 1" },
-            { BUSTER_WF_ISA_AES, "__AES__ 1" },
-            { BUSTER_WF_ISA_VAES, "__VAES__ 1" },
-            { BUSTER_WF_ISA_ADX, "__ADX__ 1" },
-            { BUSTER_WF_ISA_SHA, "__SHA__ 1" },
-            { BUSTER_WF_ISA_SSE4A, "__SSE4A__ 1" },
-            { BUSTER_WF_ISA_FSGSBASE, "__FSGSBASE__ 1" },
-            { BUSTER_WF_ISA_RDRND, "__RDRND__ 1" },
-            { BUSTER_WF_ISA_RDSEED, "__RDSEED__ 1" },
-            { BUSTER_WF_ISA_CLWB, "__CLWB__ 1" },
-            { BUSTER_WF_ISA_CLFLUSHOPT, "__CLFLUSHOPT__ 1" },
-            { BUSTER_WF_ISA_CLZERO, "__CLZERO__ 1" },
-            { BUSTER_WF_ISA_PKU, "__PKU__ 1" },
-            { BUSTER_WF_ISA_RDPID, "__RDPID__ 1" },
-            { BUSTER_WF_ISA_RDPRU, "__RDPRU__ 1" },
-            { BUSTER_WF_ISA_SHSTK, "__SHSTK__ 1" },
-            { BUSTER_WF_ISA_INVPCID, "__INVPCID__ 1" },
-            { BUSTER_WF_ISA_MWAITX, "__MWAITX__ 1" },
-            { BUSTER_WF_ISA_PRFCHW, "__PRFCHW__ 1" },
-            { BUSTER_WF_ISA_PREFETCHI, "__PREFETCHI__ 1" },
-            { BUSTER_WF_ISA_WBNOINVD, "__WBNOINVD__ 1" },
-            { BUSTER_WF_ISA_MOVDIRI, "__MOVDIRI__ 1" },
-            { BUSTER_WF_ISA_MOVDIR64B, "__MOVDIR64B__ 1" },
-            { BUSTER_WF_ISA_XSAVEOPT, "__XSAVEOPT__ 1" },
-            { BUSTER_WF_ISA_XSAVEC, "__XSAVEC__ 1" },
-            { BUSTER_WF_ISA_XSAVES, "__XSAVES__ 1" },
-            { BUSTER_WF_ISA_ZNVER5_TUNE, "__znver5__ 1" },
-        };
-        const uint64_t isa = cfg->isa_mask;
-        eng->target_cx16 = (isa & BUSTER_WF_ISA_CX16) != 0u;
-        for (uint32_t i = 0u; i < (uint32_t)(sizeof(isa_macros) / sizeof(isa_macros[0])); i += 1u)
-        {
-            if ((isa & isa_macros[i].bit) != 0u)
-            {
-                wf_pp_define_cstr_line_cold(eng, isa_macros[i].def);
-            }
+            wf_pp_define_cstr_line_cold(eng, isa_macros[i].def);
         }
-        if ((isa & BUSTER_WF_ISA_ZNVER5_TUNE) != 0u)
-        {
-            wf_pp_define_cstr_line_cold(eng, "__znver5 1");
-            wf_pp_define_cstr_line_cold(eng, "__tune_znver5__ 1");
-        }
+    }
+    if ((isa & BUSTER_WF_ISA_ZNVER5_TUNE) != 0u)
+    {
+        wf_pp_define_cstr_line_cold(eng, "__znver5 1");
+        wf_pp_define_cstr_line_cold(eng, "__tune_znver5__ 1");
     }
 }
 
