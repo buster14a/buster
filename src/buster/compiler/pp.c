@@ -24619,6 +24619,7 @@ static void wf_pp_seed_words_cold(WfEngine* eng)
         "__builtin_signbit",
         "__builtin_signbitf",
         "__builtin_signbitl",
+        "__alignof",
     };
     for (uint32_t i = 0u; i < BUSTER_WF_WORD_COUNT; i += 1u)
     {
