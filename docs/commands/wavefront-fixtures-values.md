@@ -459,7 +459,7 @@ Part of [the wavefront guide](wavefront.md).
   string literal in parentheses, `("ab")` or `(("a" "b"))`, which clang and gcc take as the literal though C17
   6.7.9p14 names only the bare one. Every place that sizes, counts or stores such an array finds the literal with
   `wf_init_str_pos`: the first piece when the parentheses hold only the literal and are the whole initializer, else
-  the token it was given, so `("ab")[1]` stays an expression. The literal, bare or not, must fit the element type
+  the token it was given, so `("ab")[1]` stays an expression. `ps_parts`: the parts of a selection name what others declare. The literal, bare or not, must fit the element type
   (`wf_init_str_cold`, [#5977](https://github.com/buster14a/buster/issues/5977)): `float a[3] = "ab"` and
   `char a[] = L"ab"` are refused, and so is such a literal in braces for an array of numbers. In braces a pointer or
   `_Bool` element takes the literal's address, so `_Bool a[3] = {"ab"}` is one `true`, and rows and structures take

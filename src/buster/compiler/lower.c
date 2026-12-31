@@ -4008,6 +4008,11 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
             if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e) &&
                 wf_choose_split_cold(eng, cur_s + 1u, close - 1u, &arm_s, &arm_e, &other_s, &other_e))
             {
+                // What the part in front declares, a selection in this one can name.
+                if (other_s < arm_s)
+                {
+                    wf_type_operand(eng, other_s, other_e);
+                }
                 outer_end = outer ? close : outer_end;
                 outer = false;
                 cur_s = arm_s;
@@ -4058,13 +4063,16 @@ static bool wf_init_str_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t
 // `__extension__`, `_Generic` or `__builtin_choose_expr` or bare (#5892, #6722), else `{ .ok = false }`. Expressions
 // where the literal is only part of the value (`("ab")[0]`) are left to expression lowering, and so is a literal that
 // doesn't fit ety when it may initialize a pointer, `_Bool`, or a row/struct member. `direct` is an array's initializer
-// outside braces, where a literal that doesn't fit is an error.
+// outside braces, where a literal that doesn't fit is an error. This only looks, for the array's size: the reader of the initializer
+// comes to the value again, and declares what is around the literal.
 static inline WfInitStr wf_init_str_pos(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t ety, bool direct)
 {
     WfInitStr res = { .str_s = p, .str_e = p, .end = p, .ok = false };
     if (wf_init_str_may_start(eng, p, limit))
     {
+        const WfNames names = wf_names_now(eng);
         (void)wf_init_str_cold(eng, p, limit, ety, direct, &res);
+        wf_names_take_back(eng, names);
     }
     return res;
 }
@@ -22343,8 +22351,8 @@ static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t l
         (elem_ty & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_PTR_MASK | BUSTER_WF_TY_STRUCT | BUSTER_WF_TY_BITFIELD)) == 0u)
     {
         const uint32_t esz = wf_type_byte_size(eng, elem_ty);
-        WfInitStr ws;
-        if (wf_init_str_may_start(eng, lbrace_pos + 1u, limit) && wf_init_str_cold(eng, lbrace_pos + 1u, limit, elem_ty, false, &ws))
+        const WfInitStr ws = wf_init_str_pos(eng, lbrace_pos + 1u, limit, elem_ty, false);
+        if (ws.ok)
         {
             uint32_t r = ws.end;
             if (r < limit && kinds[r] == WF_TOK_COMMA)
