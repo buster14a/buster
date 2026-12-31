@@ -6,8 +6,8 @@
 // compiler predefined macros, and abi_main.c links the two. Each side passes the other vectors, and structs and unions that hold
 // one, in and out of ymm and zmm registers, past the eighth register, unnamed, without a prototype and through a pointer.
 // With -DPSABI it also passes what clang alone passes in another way than the psABI says, for a pair without clang, and with
-// -DCLEAN it asks its own compiler for clear upper halves wherever it calls something without such a vector. Each side also
-// exports probe entry points that abi_main.c's SysV assembly stubs call to observe exact register vs memory passing locations.
+// -DCLEAN it asks its own compiler for clear upper halves wherever it calls something without such a vector. With -DWIDE_PROBE,
+// each side also exports probe entry points that abi_main.c's SysV assembly stubs call to observe exact passing locations.
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -477,9 +477,11 @@ int CAT(run_, SIDE)(void)
     return wrong;
 }
 
+#ifdef WIDE_PROBE
 // ABI location probe entry points (#7194). abi_main.c's SysV assembly stubs call these (callee direction) or are called by
 // them (caller direction) so each compiler's actual argument and result placement is observed directly without relying on
-// mixed-compiler execution or crashes.
+// mixed-compiler execution or crashes. Gated by -DWIDE_PROBE so ordinary wide_abi.c builds with plain abi_main.c only need
+// the explicit -DWIDE selector.
 int wf_probe_classify_arg(const void* bytes, unsigned long size);
 void wf_probe_fill_ret(void* out, unsigned long size);
 int wf_probe_classify_caller_ret(const void* bytes, unsigned long size);
@@ -491,9 +493,11 @@ int wf_probe_classify_caller_ret(const void* bytes, unsigned long size);
         return wf_probe_classify_arg(&v, sizeof(T));                                                                         \
     }                                                                                                                        \
     void MINE(probe_caller_arg_##T)(void (*stub)(long, long, long, long, long, long, long, T, long),                         \
-                                    const T* p, long before, long after)                                                     \
+                                    const void* p, long before, long after)                                                  \
     {                                                                                                                        \
-        stub(0x101L, 0x202L, 0x303L, 0x404L, 0x505L, 0x606L, before, *p, after);                                             \
+        T v;                                                                                                                 \
+        memcpy(&v, p, sizeof(v));                                                                                            \
+        stub(0x101L, 0x202L, 0x303L, 0x404L, 0x505L, 0x606L, before, v, after);                                              \
     }                                                                                                                        \
     T MINE(probe_callee_ret_##T)(void)                                                                                       \
     {                                                                                                                        \
@@ -509,14 +513,17 @@ int wf_probe_classify_caller_ret(const void* bytes, unsigned long size);
 EACH_PROBE_TYPE(DEFINE_PROBE_TYPE)
 
 // Documented clang exception: a variadic function's named 32-byte vector is in a register for psABI/gcc/wavefront and in memory
-// for clang. Defined unconditionally so both psABI and clang compilers can be probed directly.
+// for clang. Defined whenever -DWIDE_PROBE is active so both psABI and clang compilers can be probed directly.
 int MINE(probe_callee_arg_NamedVarV32)(V32 v, ...)
 {
     return wf_probe_classify_arg(&v, sizeof(V32));
 }
 
 void MINE(probe_caller_arg_NamedVarV32)(void (*stub)(long, long, long, long, long, long, long, V32, long, ...),
-                                        const V32* p, long before, long after)
+                                        const void* p, long before, long after)
 {
-    stub(0x101L, 0x202L, 0x303L, 0x404L, 0x505L, 0x606L, before, *p, after, 0);
+    V32 v;
+    memcpy(&v, p, sizeof(v));
+    stub(0x101L, 0x202L, 0x303L, 0x404L, 0x505L, 0x606L, before, v, after, 0);
 }
+#endif // WIDE_PROBE

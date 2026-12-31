@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 // Runs both sides of abi.c or wide_abi.c, and has the assembly that shows them what C can't. clang compiles this.
-// Without -DWIDE_PROBE (as wf_opt_abi uses with abi.c), main() only calls run_a() and run_b() and references no wide_abi.c
-// probe symbols. With -DWIDE_PROBE, main() also handles `--probe ...` to observe and verify exact SysV x86-64 passing and
-// return locations for wide vectors and aggregates (#7194) without relying on mixed-compiler runs or crashes.
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
+// Without -DWIDE_PROBE (as wf_opt_abi uses with abi.c, or ordinary wide_abi.c builds with only -DWIDE), this file contains
+// only the base ABI harness (observeMemory*, upper_halves, run_a, run_b) with zero probe globals, code or assembly.
+// With -DWIDE_PROBE, it also provides `--probe ...` to observe and verify exact SysV x86-64 passing and return locations
+// for wide vectors and aggregates (#7194) without relying on mixed-compiler runs or crashes.
 
 // observeMemory24, observeMemory32 and observeMemory72 are one function, and abi.c declares each with its own type. It is
 // called in the place of the function in abi_target and calls that, which finds its arguments where the caller put them, since
@@ -43,17 +41,24 @@ __asm__(".globl upper_halves\n"
         "    .endr\n"
         "    ret\n");
 
+#ifdef WIDE_PROBE
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
 // ---------------------------------------------------------------------------
 // SysV x86-64 ABI location probes (#7194)
 // ---------------------------------------------------------------------------
-// Every byte band below is disjoint and contains no zero byte, and within each 64-byte pattern no two positions share a byte
-// value. Thus partial-lane copies, swapped halves, cleared registers and stale buffers can never falsely match.
-//   pat_poison : 0x01..0x3E
-//   pat_reg    : 0x40..0x7F (argument/caller-ret register pattern)
-//   pat_mem    : 0x80..0xBF (argument/caller-ret memory pattern)
-//   pat_split  : 0xC0..0xFF (v3 64-byte split ymm0+ymm1 pattern)
-//   pat_ret    : 0x40..0x7F (callee-ret payload, distinct permutation)
-//   pat_sent   : 0x80..0xBF (callee-ret hidden-buffer prefill sentinel)
+// Within each probe phase, the patterns active simultaneously occupy disjoint non-zero byte bands, and every 64-byte payload
+// pattern has 64 distinct byte positions so partial-lane copies, swapped halves and cleared registers never falsely match:
+//   pat_poison : 0x01..0x3E (62-byte non-zero cycle repeating at indices 62..63; disjoint from 0x00 and 0x40..0xFF)
+//   pat_reg    : 0x40..0x7F (argument / caller-ret register pattern; 64 distinct bytes)
+//   pat_mem    : 0x80..0xBF (argument / caller-ret memory pattern; 64 distinct bytes)
+//   pat_split  : 0xC0..0xFF (v3 64-byte split ymm0+ymm1 pattern; 64 distinct bytes)
+//   pat_ret    : 0x40..0x7F (callee-ret payload; reuses 0x40..0x7F in its separate phase with a distinct permutation)
+//   pat_sent   : 0x80..0xBF (callee-ret hidden-buffer prefill; reuses 0x80..0xBF in its separate phase vs zeroed regs)
+//   pat_snap8  : 0x40..0xFF (8x64-byte patterns for snapshot-all-8 controls; each register has 64 distinct bytes and
+//                            every pair of registers differs at all 64 positions)
 enum
 {
     WF_PROBE_LOC_INVALID = 0,
@@ -69,6 +74,7 @@ _Alignas(64) unsigned char wf_probe_pat_split[64];
 _Alignas(64) unsigned char wf_probe_pat_poison[64];
 _Alignas(64) unsigned char wf_probe_pat_ret[64];
 _Alignas(64) unsigned char wf_probe_pat_sent[64];
+_Alignas(64) unsigned char wf_probe_pat_snap8[8][64];
 
 _Alignas(64) unsigned char wf_probe_snap_regs[8][64];
 _Alignas(64) unsigned char wf_probe_snap_stack[144];
@@ -79,6 +85,7 @@ uint64_t wf_probe_snap_before;
 uint64_t wf_probe_snap_after;
 uint32_t wf_probe_want_size;
 uint32_t wf_probe_is_v4;
+uint32_t wf_probe_al_bound;
 uint32_t wf_probe_snap_stack_len;
 uint32_t wf_probe_snap_called;
 
@@ -282,7 +289,7 @@ __asm__(
     "    vmovdqu wf_probe_pat_split(%rip), %ymm0\n"
     "    vmovdqu wf_probe_pat_split+32(%rip), %ymm1\n"
     "2:\n"
-    "    xorl %eax, %eax\n"
+    "    movl wf_probe_al_bound(%rip), %eax\n"
     "    xorl %edi, %edi\n"
     "    xorl %esi, %esi\n"
     "    xorl %edx, %edx\n"
@@ -339,7 +346,7 @@ __asm__(
     "1:\n"
     "    vmovdqu64 wf_probe_pat_reg(%rip), %zmm0\n"
     "2:\n"
-    "    xorl %eax, %eax\n"
+    "    movl wf_probe_al_bound(%rip), %eax\n"
     "    xorl %edi, %edi\n"
     "    xorl %esi, %esi\n"
     "    xorl %edx, %edx\n"
@@ -647,7 +654,8 @@ __asm__(
 
     // 6. Caller-result stubs (substituted for the returning callee `T stub(void* safe_scratch)`):
     //    Safely distinguishes register-return callers (rdi == scratch) from memory-return callers (rdi == hidden_ptr, rsi == scratch),
-    //    populates pat_mem behind rdi (with rax = rdi) AND pat_reg/pat_split in vector registers.
+    //    populates pat_mem behind rdi (with rax = rdi) AND pat_reg/pat_split in vector registers. Never writes through a
+    //    misaligned hidden return pointer.
     ".p2align 4\n"
     ".globl wf_probe_caller_ret_stub_v3\n"
     "wf_probe_caller_ret_stub_v3:\n"
@@ -673,9 +681,8 @@ __asm__(
     "    je 5f\n"
     "    movl $1, wf_probe_ret_saw_hidden(%rip)\n"
     "    testq $15, %rdi\n"
-    "    sete %al\n"
-    "    movzbl %al, %eax\n"
-    "    movl %eax, wf_probe_ret_ptr_aligned(%rip)\n"
+    "    jne 7f\n"
+    "    movl $1, wf_probe_ret_ptr_aligned(%rip)\n"
     "2:\n"
     "    leaq wf_probe_pat_mem(%rip), %rcx\n"
     "    .irp off,0,8,16,24\n"
@@ -713,12 +720,16 @@ __asm__(
     "5:\n"
     "    movl $-2, wf_probe_ret_saw_hidden(%rip)\n"
     "    xorl %eax, %eax\n"
+    "    jmp 6f\n"
+    "7:\n"
+    "    movl $0, wf_probe_ret_ptr_aligned(%rip)\n"
+    "    movq %rdi, %rax\n"
     "6:\n"
     "    addl $1, wf_probe_ret_called(%rip)\n"
     "    ret\n"
 
     // 7. Independent known assembly control stubs (positive register, positive memory with scratch copies,
-    //    positive v3 split-register, and negative malformed/partial controls).
+    //    positive v3 split-register, 8-register snapshot controls for v3/v4, and negative malformed/partial controls).
     // --- Callee-arg controls ---
     ".p2align 4\n"
     ".globl wf_probe_ctrl_callee_arg_reg32\n"
@@ -916,6 +927,54 @@ __asm__(
     "    leave\n"
     "    ret\n"
 
+    // Independent 8-register snapshot controls: explicitly load distinguishable patterns into all 8 vector registers
+    // before invoking the caller-arg snapshot stub (v3 ymm0..7 and v4 zmm0..7). Checked for these controls only.
+    ".p2align 4\n"
+    ".globl wf_probe_ctrl_caller_arg_snap8_v3\n"
+    "wf_probe_ctrl_caller_arg_snap8_v3:\n"
+    "    pushq %rbp\n"
+    "    movq %rsp, %rbp\n"
+    "    subq $16, %rsp\n"
+    "    movq %rdi, %r11\n"
+    "    movq %rdx, 0(%rsp)\n"
+    "    movq %rcx, 8(%rsp)\n"
+    "    leaq wf_probe_pat_snap8(%rip), %rax\n"
+    "    .irp k,0,1,2,3,4,5,6,7\n"
+    "    vmovdqu (\\k*64)(%rax), %ymm\\k\n"
+    "    .endr\n"
+    "    movl $0x101, %edi\n"
+    "    movl $0x202, %esi\n"
+    "    movl $0x303, %edx\n"
+    "    movl $0x404, %ecx\n"
+    "    movl $0x505, %r8d\n"
+    "    movl $0x606, %r9d\n"
+    "    call *%r11\n"
+    "    leave\n"
+    "    ret\n"
+
+    ".p2align 4\n"
+    ".globl wf_probe_ctrl_caller_arg_snap8_v4\n"
+    "wf_probe_ctrl_caller_arg_snap8_v4:\n"
+    "    pushq %rbp\n"
+    "    movq %rsp, %rbp\n"
+    "    subq $16, %rsp\n"
+    "    movq %rdi, %r11\n"
+    "    movq %rdx, 0(%rsp)\n"
+    "    movq %rcx, 8(%rsp)\n"
+    "    leaq wf_probe_pat_snap8(%rip), %rax\n"
+    "    .irp k,0,1,2,3,4,5,6,7\n"
+    "    vmovdqu64 (\\k*64)(%rax), %zmm\\k\n"
+    "    .endr\n"
+    "    movl $0x101, %edi\n"
+    "    movl $0x202, %esi\n"
+    "    movl $0x303, %edx\n"
+    "    movl $0x404, %ecx\n"
+    "    movl $0x505, %r8d\n"
+    "    movl $0x606, %r9d\n"
+    "    call *%r11\n"
+    "    leave\n"
+    "    ret\n"
+
     // --- Callee-ret controls ---
     ".p2align 4\n"
     ".globl wf_probe_ctrl_callee_ret_reg32\n"
@@ -1080,9 +1139,106 @@ __asm__(
     "    vzeroupper\n"
     "    call wf_probe_classify_caller_ret\n"
     "    leave\n"
-    "    ret\n");
+    "    ret\n"
 
-#ifdef WIDE_PROBE
+    // Malformed caller-ret: passes misaligned hidden pointer (rsp+1) with scratch in rsi. Stub must reject without writing.
+    ".p2align 4\n"
+    ".globl wf_probe_ctrl_caller_ret_misaligned32\n"
+    "wf_probe_ctrl_caller_ret_misaligned32:\n"
+    "    pushq %rbp\n"
+    "    movq %rsp, %rbp\n"
+    "    andq $-32, %rsp\n"
+    "    subq $64, %rsp\n"
+    "    movq %rdi, %r11\n"
+    "    movabsq $0xAAAAAAAAAAAAAAAA, %rax\n"
+    "    .irp off,0,8,16,24,32,40,48,56\n"
+    "    movq %rax, \\off(%rsp)\n"
+    "    .endr\n"
+    "    leaq 1(%rsp), %rdi\n"
+    "    call *%r11\n"
+    "    movabsq $0xAAAAAAAAAAAAAAAA, %rcx\n"
+    "    xorl %edx, %edx\n"
+    "    .irp off,0,8,16,24,32,40,48,56\n"
+    "    movq \\off(%rsp), %rax\n"
+    "    xorq %rcx, %rax\n"
+    "    orq %rax, %rdx\n"
+    "    .endr\n"
+    "    testq %rdx, %rdx\n"
+    "    jne 1f\n"
+    "    movq %rsp, %rdi\n"
+    "    movl $32, %esi\n"
+    "    vzeroupper\n"
+    "    call wf_probe_classify_caller_ret\n"
+    "    leave\n"
+    "    ret\n"
+    "1:\n"
+    "    movl $2, %eax\n"
+    "    vzeroupper\n"
+    "    leave\n"
+    "    ret\n"
+
+    // Symbol address tables resolved in assembly so abi_main.c never declares conflicting C prototypes against wide_abi.c.
+    ".pushsection .data.rel.ro,\"aw\",@progbits\n"
+    ".p2align 3\n"
+    ".globl wf_probe_syms\n"
+    "wf_probe_syms:\n"
+    ".macro wf_probe_row_syms T\n"
+    "    .quad probe_callee_arg_\\T\\()_a, probe_callee_arg_\\T\\()_b\n"
+    "    .quad probe_caller_arg_\\T\\()_a, probe_caller_arg_\\T\\()_b\n"
+    "    .quad probe_callee_ret_\\T\\()_a, probe_callee_ret_\\T\\()_b\n"
+    "    .quad probe_caller_ret_\\T\\()_a, probe_caller_ret_\\T\\()_b\n"
+    ".endm\n"
+    "    wf_probe_row_syms V32\n"
+    "    wf_probe_row_syms One32\n"
+    "    wf_probe_row_syms WithFloat\n"
+    "    wf_probe_row_syms V64\n"
+    "    wf_probe_row_syms One64\n"
+    "    wf_probe_row_syms WithInts\n"
+    "    wf_probe_row_syms WithNothing\n"
+    "    wf_probe_row_syms NoneFirst\n"
+    "    .quad probe_callee_arg_NamedVarV32_a, probe_callee_arg_NamedVarV32_b\n"
+    "    .quad probe_caller_arg_NamedVarV32_a, probe_caller_arg_NamedVarV32_b\n"
+    "    .quad 0, 0\n"
+    "    .quad 0, 0\n"
+
+    ".globl wf_probe_stub_addrs\n"
+    "wf_probe_stub_addrs:\n"
+    "    .quad wf_probe_caller_arg_stub_v3\n"
+    "    .quad wf_probe_caller_arg_stub_v4\n"
+    "    .quad wf_probe_caller_ret_stub_v3\n"
+    "    .quad wf_probe_caller_ret_stub_v4\n"
+
+    ".globl wf_probe_ctrl_addrs\n"
+    "wf_probe_ctrl_addrs:\n"
+    "    .quad wf_probe_ctrl_callee_arg_reg32\n"
+    "    .quad wf_probe_ctrl_callee_arg_reg64\n"
+    "    .quad wf_probe_ctrl_callee_arg_mem32\n"
+    "    .quad wf_probe_ctrl_callee_arg_mem64\n"
+    "    .quad wf_probe_ctrl_callee_arg_partial32\n"
+    "    .quad wf_probe_ctrl_caller_arg_reg32\n"
+    "    .quad wf_probe_ctrl_caller_arg_reg64\n"
+    "    .quad wf_probe_ctrl_caller_arg_mem32\n"
+    "    .quad wf_probe_ctrl_caller_arg_mem64\n"
+    "    .quad wf_probe_ctrl_caller_arg_wrongreg32\n"
+    "    .quad wf_probe_ctrl_caller_arg_partial32\n"
+    "    .quad wf_probe_ctrl_caller_arg_snap8_v3\n"
+    "    .quad wf_probe_ctrl_caller_arg_snap8_v4\n"
+    "    .quad wf_probe_ctrl_callee_ret_reg32\n"
+    "    .quad wf_probe_ctrl_callee_ret_reg64\n"
+    "    .quad wf_probe_ctrl_callee_ret_mem32\n"
+    "    .quad wf_probe_ctrl_callee_ret_mem64\n"
+    "    .quad wf_probe_ctrl_callee_ret_split64\n"
+    "    .quad wf_probe_ctrl_callee_ret_badrax32\n"
+    "    .quad wf_probe_ctrl_callee_ret_partial32\n"
+    "    .quad wf_probe_ctrl_callee_ret_partial64\n"
+    "    .quad wf_probe_ctrl_caller_ret_reg32\n"
+    "    .quad wf_probe_ctrl_caller_ret_reg64\n"
+    "    .quad wf_probe_ctrl_caller_ret_mem32\n"
+    "    .quad wf_probe_ctrl_caller_ret_mem64\n"
+    "    .quad wf_probe_ctrl_caller_ret_split64\n"
+    "    .quad wf_probe_ctrl_caller_ret_mismatch32\n"
+    "    .quad wf_probe_ctrl_caller_ret_misaligned32\n"
+    ".popsection\n");
 
 static int wf_probe_patterns_ready;
 
@@ -1100,6 +1256,13 @@ static void wf_probe_init_patterns(void)
             wf_probe_pat_sent[i] = (unsigned char)(0x80u | ((i ^ 0x2Du) & 0x3Fu));
             wf_probe_pat_reg32_pad64[i] = i < 32u ? wf_probe_pat_reg[i] : wf_probe_pat_poison[i];
         }
+        for (unsigned k = 0u; k < 8u; k += 1u)
+        {
+            for (unsigned i = 0u; i < 64u; i += 1u)
+            {
+                wf_probe_pat_snap8[k][i] = (unsigned char)(0x40u + ((i + k * 19u) % 192u));
+            }
+        }
         wf_probe_patterns_ready = 1;
     }
 }
@@ -1108,64 +1271,64 @@ int wf_probe_call_callee_arg_v3(void* fn);
 int wf_probe_call_callee_arg_v4(void* fn);
 void wf_probe_invoke_caller_arg_v3(void* fn, void* stub, const void* p, uint64_t before, uint64_t after);
 void wf_probe_invoke_caller_arg_v4(void* fn, void* stub, const void* p, uint64_t before, uint64_t after);
-void wf_probe_caller_arg_stub_v3(void);
-void wf_probe_caller_arg_stub_v4(void);
 void wf_probe_call_callee_ret_v3(void* fn, void* ret_buf);
 void wf_probe_call_callee_ret_v4(void* fn, void* ret_buf);
 int wf_probe_invoke_caller_ret_v3(void* fn, void* stub, void* scratch);
 int wf_probe_invoke_caller_ret_v4(void* fn, void* stub, void* scratch);
-void wf_probe_caller_ret_stub_v3(void);
-void wf_probe_caller_ret_stub_v4(void);
 
-int wf_probe_ctrl_callee_arg_reg32(void);
-int wf_probe_ctrl_callee_arg_reg64(void);
-int wf_probe_ctrl_callee_arg_mem32(void);
-int wf_probe_ctrl_callee_arg_mem64(void);
-int wf_probe_ctrl_callee_arg_partial32(void);
-void wf_probe_ctrl_caller_arg_reg32(void);
-void wf_probe_ctrl_caller_arg_reg64(void);
-void wf_probe_ctrl_caller_arg_mem32(void);
-void wf_probe_ctrl_caller_arg_mem64(void);
-void wf_probe_ctrl_caller_arg_wrongreg32(void);
-void wf_probe_ctrl_caller_arg_partial32(void);
-void wf_probe_ctrl_callee_ret_reg32(void);
-void wf_probe_ctrl_callee_ret_reg64(void);
-void wf_probe_ctrl_callee_ret_mem32(void);
-void wf_probe_ctrl_callee_ret_mem64(void);
-void wf_probe_ctrl_callee_ret_split64(void);
-void wf_probe_ctrl_callee_ret_badrax32(void);
-void wf_probe_ctrl_callee_ret_partial32(void);
-void wf_probe_ctrl_callee_ret_partial64(void);
-int wf_probe_ctrl_caller_ret_reg32(void);
-int wf_probe_ctrl_caller_ret_reg64(void);
-int wf_probe_ctrl_caller_ret_mem32(void);
-int wf_probe_ctrl_caller_ret_mem64(void);
-int wf_probe_ctrl_caller_ret_split64(void);
-int wf_probe_ctrl_caller_ret_mismatch32(void);
+typedef struct WfProbeSyms WfProbeSyms;
+struct WfProbeSyms
+{
+    void* callee_arg[2];
+    void* caller_arg[2];
+    void* callee_ret[2];
+    void* caller_ret[2];
+};
 
-#define WF_DECLARE_PROBE_SIDE(T)                                                                                             \
-    extern void probe_callee_arg_##T##_a(void);                                                                              \
-    extern void probe_callee_arg_##T##_b(void);                                                                              \
-    extern void probe_caller_arg_##T##_a(void);                                                                              \
-    extern void probe_caller_arg_##T##_b(void);                                                                              \
-    extern void probe_callee_ret_##T##_a(void);                                                                              \
-    extern void probe_callee_ret_##T##_b(void);                                                                              \
-    extern void probe_caller_ret_##T##_a(void);                                                                              \
-    extern void probe_caller_ret_##T##_b(void);
+enum
+{
+    WF_STUB_CALLER_ARG_V3 = 0,
+    WF_STUB_CALLER_ARG_V4 = 1,
+    WF_STUB_CALLER_RET_V3 = 2,
+    WF_STUB_CALLER_RET_V4 = 3,
+};
 
-WF_DECLARE_PROBE_SIDE(V32)
-WF_DECLARE_PROBE_SIDE(One32)
-WF_DECLARE_PROBE_SIDE(WithFloat)
-WF_DECLARE_PROBE_SIDE(V64)
-WF_DECLARE_PROBE_SIDE(One64)
-WF_DECLARE_PROBE_SIDE(WithInts)
-WF_DECLARE_PROBE_SIDE(WithNothing)
-WF_DECLARE_PROBE_SIDE(NoneFirst)
+enum
+{
+    WF_CTRL_CALLEE_ARG_REG32 = 0,
+    WF_CTRL_CALLEE_ARG_REG64,
+    WF_CTRL_CALLEE_ARG_MEM32,
+    WF_CTRL_CALLEE_ARG_MEM64,
+    WF_CTRL_CALLEE_ARG_PARTIAL32,
+    WF_CTRL_CALLER_ARG_REG32,
+    WF_CTRL_CALLER_ARG_REG64,
+    WF_CTRL_CALLER_ARG_MEM32,
+    WF_CTRL_CALLER_ARG_MEM64,
+    WF_CTRL_CALLER_ARG_WRONGREG32,
+    WF_CTRL_CALLER_ARG_PARTIAL32,
+    WF_CTRL_CALLER_ARG_SNAP8_V3,
+    WF_CTRL_CALLER_ARG_SNAP8_V4,
+    WF_CTRL_CALLEE_RET_REG32,
+    WF_CTRL_CALLEE_RET_REG64,
+    WF_CTRL_CALLEE_RET_MEM32,
+    WF_CTRL_CALLEE_RET_MEM64,
+    WF_CTRL_CALLEE_RET_SPLIT64,
+    WF_CTRL_CALLEE_RET_BADRAX32,
+    WF_CTRL_CALLEE_RET_PARTIAL32,
+    WF_CTRL_CALLEE_RET_PARTIAL64,
+    WF_CTRL_CALLER_RET_REG32,
+    WF_CTRL_CALLER_RET_REG64,
+    WF_CTRL_CALLER_RET_MEM32,
+    WF_CTRL_CALLER_RET_MEM64,
+    WF_CTRL_CALLER_RET_SPLIT64,
+    WF_CTRL_CALLER_RET_MISMATCH32,
+    WF_CTRL_CALLER_RET_MISALIGNED32,
+    WF_CTRL_COUNT,
+};
 
-extern void probe_callee_arg_NamedVarV32_a(void);
-extern void probe_callee_arg_NamedVarV32_b(void);
-extern void probe_caller_arg_NamedVarV32_a(void);
-extern void probe_caller_arg_NamedVarV32_b(void);
+extern const WfProbeSyms wf_probe_syms[9];
+extern void* const wf_probe_stub_addrs[4];
+extern void* const wf_probe_ctrl_addrs[WF_CTRL_COUNT];
 
 typedef struct WfProbeRow WfProbeRow;
 struct WfProbeRow
@@ -1174,7 +1337,7 @@ struct WfProbeRow
     const char* label;
     uint32_t size;
     int has_ret;
-    int is_core;
+    int is_variadic;
     int v3_arg;
     int v3_ret;
     int v4_arg;
@@ -1185,19 +1348,15 @@ struct WfProbeRow
     int clang_v4_ret;
     const char* clang_arg_exc;
     const char* clang_ret_exc;
-    void* callee_arg[2];
-    void* caller_arg[2];
-    void* callee_ret[2];
-    void* caller_ret[2];
 };
 
-static const WfProbeRow wf_probe_rows[] = {
+static const WfProbeRow wf_probe_rows[9] = {
     {
         "V32",
         "32-byte vector",
         32u,
         1,
-        1,
+        0,
         WF_PROBE_LOC_REGISTER,
         WF_PROBE_LOC_REGISTER,
         WF_PROBE_LOC_REGISTER,
@@ -1208,17 +1367,13 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_REGISTER,
         NULL,
         NULL,
-        { (void*)probe_callee_arg_V32_a, (void*)probe_callee_arg_V32_b },
-        { (void*)probe_caller_arg_V32_a, (void*)probe_caller_arg_V32_b },
-        { (void*)probe_callee_ret_V32_a, (void*)probe_callee_ret_V32_b },
-        { (void*)probe_caller_ret_V32_a, (void*)probe_caller_ret_V32_b },
     },
     {
         "One32",
         "struct of one 32-byte vector",
         32u,
         1,
-        1,
+        0,
         WF_PROBE_LOC_REGISTER,
         WF_PROBE_LOC_REGISTER,
         WF_PROBE_LOC_REGISTER,
@@ -1229,17 +1384,13 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_REGISTER,
         NULL,
         NULL,
-        { (void*)probe_callee_arg_One32_a, (void*)probe_callee_arg_One32_b },
-        { (void*)probe_caller_arg_One32_a, (void*)probe_caller_arg_One32_b },
-        { (void*)probe_callee_ret_One32_a, (void*)probe_callee_ret_One32_b },
-        { (void*)probe_caller_ret_One32_a, (void*)probe_caller_ret_One32_b },
     },
     {
         "WithFloat",
         "union of 32-byte vector and float",
         32u,
         1,
-        1,
+        0,
         WF_PROBE_LOC_REGISTER,
         WF_PROBE_LOC_REGISTER,
         WF_PROBE_LOC_REGISTER,
@@ -1250,17 +1401,13 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_REGISTER,
         NULL,
         NULL,
-        { (void*)probe_callee_arg_WithFloat_a, (void*)probe_callee_arg_WithFloat_b },
-        { (void*)probe_caller_arg_WithFloat_a, (void*)probe_caller_arg_WithFloat_b },
-        { (void*)probe_callee_ret_WithFloat_a, (void*)probe_callee_ret_WithFloat_b },
-        { (void*)probe_caller_ret_WithFloat_a, (void*)probe_caller_ret_WithFloat_b },
     },
     {
         "V64",
         "64-byte vector",
         64u,
         1,
-        1,
+        0,
         WF_PROBE_LOC_MEMORY,
         WF_PROBE_LOC_MEMORY,
         WF_PROBE_LOC_REGISTER,
@@ -1271,17 +1418,13 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_REGISTER,
         NULL,
         "clang exception: 64-byte vector returned without AVX-512 across registers",
-        { (void*)probe_callee_arg_V64_a, (void*)probe_callee_arg_V64_b },
-        { (void*)probe_caller_arg_V64_a, (void*)probe_caller_arg_V64_b },
-        { (void*)probe_callee_ret_V64_a, (void*)probe_callee_ret_V64_b },
-        { (void*)probe_caller_ret_V64_a, (void*)probe_caller_ret_V64_b },
     },
     {
         "One64",
         "struct of one 64-byte vector",
         64u,
         1,
-        1,
+        0,
         WF_PROBE_LOC_MEMORY,
         WF_PROBE_LOC_MEMORY,
         WF_PROBE_LOC_REGISTER,
@@ -1292,17 +1435,13 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_REGISTER,
         NULL,
         NULL,
-        { (void*)probe_callee_arg_One64_a, (void*)probe_callee_arg_One64_b },
-        { (void*)probe_caller_arg_One64_a, (void*)probe_caller_arg_One64_b },
-        { (void*)probe_callee_ret_One64_a, (void*)probe_callee_ret_One64_b },
-        { (void*)probe_caller_ret_One64_a, (void*)probe_caller_ret_One64_b },
     },
     {
         "WithInts",
         "union of 32-byte vector and int[8]",
         32u,
         1,
-        1,
+        0,
         WF_PROBE_LOC_MEMORY,
         WF_PROBE_LOC_MEMORY,
         WF_PROBE_LOC_MEMORY,
@@ -1313,10 +1452,6 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_REGISTER,
         "clang exception: union of vector and int[8] in register",
         "clang exception: union of vector and int[8] in register",
-        { (void*)probe_callee_arg_WithInts_a, (void*)probe_callee_arg_WithInts_b },
-        { (void*)probe_caller_arg_WithInts_a, (void*)probe_caller_arg_WithInts_b },
-        { (void*)probe_callee_ret_WithInts_a, (void*)probe_callee_ret_WithInts_b },
-        { (void*)probe_caller_ret_WithInts_a, (void*)probe_caller_ret_WithInts_b },
     },
     {
         "WithNothing",
@@ -1334,10 +1469,6 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_MEMORY,
         "clang exception: struct with empty member in memory",
         "clang exception: struct with empty member in memory",
-        { (void*)probe_callee_arg_WithNothing_a, (void*)probe_callee_arg_WithNothing_b },
-        { (void*)probe_caller_arg_WithNothing_a, (void*)probe_caller_arg_WithNothing_b },
-        { (void*)probe_callee_ret_WithNothing_a, (void*)probe_callee_ret_WithNothing_b },
-        { (void*)probe_caller_ret_WithNothing_a, (void*)probe_caller_ret_WithNothing_b },
     },
     {
         "NoneFirst",
@@ -1355,17 +1486,13 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_MEMORY,
         "clang exception: struct with zero-length array in memory",
         "clang exception: struct with zero-length array in memory",
-        { (void*)probe_callee_arg_NoneFirst_a, (void*)probe_callee_arg_NoneFirst_b },
-        { (void*)probe_caller_arg_NoneFirst_a, (void*)probe_caller_arg_NoneFirst_b },
-        { (void*)probe_callee_ret_NoneFirst_a, (void*)probe_callee_ret_NoneFirst_b },
-        { (void*)probe_caller_ret_NoneFirst_a, (void*)probe_caller_ret_NoneFirst_b },
     },
     {
         "NamedVarV32",
         "named variadic 32-byte vector",
         32u,
         0,
-        0,
+        1,
         WF_PROBE_LOC_REGISTER,
         WF_PROBE_LOC_INVALID,
         WF_PROBE_LOC_REGISTER,
@@ -1376,10 +1503,6 @@ static const WfProbeRow wf_probe_rows[] = {
         WF_PROBE_LOC_INVALID,
         "clang exception: named variadic vector in memory",
         NULL,
-        { (void*)probe_callee_arg_NamedVarV32_a, (void*)probe_callee_arg_NamedVarV32_b },
-        { (void*)probe_caller_arg_NamedVarV32_a, (void*)probe_caller_arg_NamedVarV32_b },
-        { NULL, NULL },
-        { NULL, NULL },
     },
 };
 
@@ -1408,10 +1531,11 @@ static int wf_probe_flip_loc(int loc)
     return loc == WF_PROBE_LOC_MEMORY ? WF_PROBE_LOC_REGISTER : WF_PROBE_LOC_MEMORY;
 }
 
-static int wf_probe_run_callee_arg(void* fn, uint32_t size, int is_v4)
+static int wf_probe_run_callee_arg(void* fn, uint32_t size, int is_v4, uint32_t al_bound)
 {
     wf_probe_want_size = size;
     wf_probe_is_v4 = is_v4 ? 1u : 0u;
+    wf_probe_al_bound = al_bound;
     wf_probe_callee_saved_ok = 0;
     wf_probe_detail[0] = '\0';
     const int loc = is_v4 ? wf_probe_call_callee_arg_v4(fn) : wf_probe_call_callee_arg_v3(fn);
@@ -1444,11 +1568,11 @@ static int wf_probe_run_caller_arg(void* fn, uint32_t size, int is_v4)
 
     if (is_v4)
     {
-        wf_probe_invoke_caller_arg_v4(fn, (void*)wf_probe_caller_arg_stub_v4, wf_probe_pat_reg, before, after);
+        wf_probe_invoke_caller_arg_v4(fn, wf_probe_stub_addrs[WF_STUB_CALLER_ARG_V4], wf_probe_pat_reg, before, after);
     }
     else
     {
-        wf_probe_invoke_caller_arg_v3(fn, (void*)wf_probe_caller_arg_stub_v3, wf_probe_pat_reg, before, after);
+        wf_probe_invoke_caller_arg_v3(fn, wf_probe_stub_addrs[WF_STUB_CALLER_ARG_V3], wf_probe_pat_reg, before, after);
     }
 
     uint64_t q0 = 0u;
@@ -1554,6 +1678,69 @@ static int wf_probe_run_caller_arg(void* fn, uint32_t size, int is_v4)
     return loc;
 }
 
+static int wf_probe_run_snap8_control(void* fn, uint32_t size, int is_v4)
+{
+    int loc = WF_PROBE_LOC_INVALID;
+    wf_probe_seq += 1u;
+    const uint64_t before = 0x13579BDF2468ACE0ULL ^ (wf_probe_seq * 0x9E3779B97F4A7C15ULL);
+    const uint64_t after = 0xFDB97531ECA86420ULL ^ (wf_probe_seq * 0xBF58476D1CE4E5B9ULL);
+    wf_probe_want_size = size;
+    wf_probe_is_v4 = is_v4 ? 1u : 0u;
+    wf_probe_snap_before = before;
+    wf_probe_snap_after = after;
+    wf_probe_snap_called = 0u;
+    wf_probe_snap_stack_len = 0u;
+    wf_probe_callee_saved_ok = 0;
+    wf_probe_detail[0] = '\0';
+    memset(wf_probe_snap_regs, 0, sizeof(wf_probe_snap_regs));
+    memset(wf_probe_snap_stack, 0, sizeof(wf_probe_snap_stack));
+    memset(wf_probe_snap_gprs, 0, sizeof(wf_probe_snap_gprs));
+
+    if (is_v4)
+    {
+        wf_probe_invoke_caller_arg_v4(fn, wf_probe_stub_addrs[WF_STUB_CALLER_ARG_V4], wf_probe_pat_reg, before, after);
+    }
+    else
+    {
+        wf_probe_invoke_caller_arg_v3(fn, wf_probe_stub_addrs[WF_STUB_CALLER_ARG_V3], wf_probe_pat_reg, before, after);
+    }
+
+    uint64_t q0 = 0u;
+    uint64_t q1 = 0u;
+    memcpy(&q0, wf_probe_snap_stack, sizeof(q0));
+    memcpy(&q1, wf_probe_snap_stack + 8u, sizeof(q1));
+    const int gprs_ok = wf_probe_snap_gprs[0] == 0x101u && wf_probe_snap_gprs[1] == 0x202u && wf_probe_snap_gprs[2] == 0x303u &&
+                        wf_probe_snap_gprs[3] == 0x404u && wf_probe_snap_gprs[4] == 0x505u && wf_probe_snap_gprs[5] == 0x606u;
+
+    if (wf_probe_callee_saved_ok == 0 || wf_probe_snap_called != 1u || !gprs_ok || (wf_probe_snap_caller_rsp & 15u) != 0u ||
+        wf_probe_snap_stack_len != 16u || q0 != before || q1 != after)
+    {
+        snprintf(wf_probe_detail, sizeof(wf_probe_detail), "snap8 control call framing check failed");
+    }
+    else
+    {
+        int all_ok = 1;
+        for (unsigned k = 0u; k < 8u && all_ok; k += 1u)
+        {
+            for (unsigned b = 0u; b < size && all_ok; b += 1u)
+            {
+                if (wf_probe_snap_regs[k][b] != wf_probe_pat_snap8[k][b])
+                {
+                    snprintf(wf_probe_detail, sizeof(wf_probe_detail),
+                             "snapshot mismatch in %s%u byte %u: got 0x%02x, expected 0x%02x",
+                             is_v4 ? "zmm" : "ymm", k, b, (unsigned)wf_probe_snap_regs[k][b], (unsigned)wf_probe_pat_snap8[k][b]);
+                    all_ok = 0;
+                }
+            }
+        }
+        if (all_ok)
+        {
+            loc = WF_PROBE_LOC_REGISTER;
+        }
+    }
+    return loc;
+}
+
 static int wf_probe_run_callee_ret(void* fn, uint32_t size, int is_v4)
 {
     _Alignas(64) unsigned char ret_buf[64];
@@ -1637,8 +1824,8 @@ static int wf_probe_run_caller_ret(void* fn, uint32_t size, int is_v4)
     wf_probe_callee_saved_ok = 0;
     wf_probe_detail[0] = '\0';
 
-    const int loc = is_v4 ? wf_probe_invoke_caller_ret_v4(fn, (void*)wf_probe_caller_ret_stub_v4, scratch)
-                          : wf_probe_invoke_caller_ret_v3(fn, (void*)wf_probe_caller_ret_stub_v3, scratch);
+    const int loc = is_v4 ? wf_probe_invoke_caller_ret_v4(fn, wf_probe_stub_addrs[WF_STUB_CALLER_RET_V4], scratch)
+                          : wf_probe_invoke_caller_ret_v3(fn, wf_probe_stub_addrs[WF_STUB_CALLER_RET_V3], scratch);
     int result = loc;
     if (wf_probe_callee_saved_ok == 0)
     {
@@ -1688,63 +1875,71 @@ static int wf_probe_run_controls(int is_v4, const char* config, const char* flip
         const char* name;
         const char* label;
         uint32_t size;
-        int kind; // 0=callee-arg, 1=caller-arg, 2=callee-ret, 3=caller-ret
+        int kind; // 0=callee-arg, 1=caller-arg, 2=callee-ret, 3=caller-ret, 4=snap8-caller-arg
         int expected;
         int is_reg_ctrl;
         int is_mem_ctrl;
         int only_v3;
         int only_v4;
-        void* fn;
+        int ctrl_id;
     } cases[] = {
-        { "ctrl_reg32", "register stub 32B", 32u, 0, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, (void*)wf_probe_ctrl_callee_arg_reg32 },
-        { "ctrl_reg32", "register stub 32B", 32u, 1, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, (void*)wf_probe_ctrl_caller_arg_reg32 },
-        { "ctrl_reg32", "register stub 32B", 32u, 2, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, (void*)wf_probe_ctrl_callee_ret_reg32 },
-        { "ctrl_reg32", "register stub 32B", 32u, 3, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, (void*)wf_probe_ctrl_caller_ret_reg32 },
-        { "ctrl_reg64", "register stub 64B", 64u, 0, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, (void*)wf_probe_ctrl_callee_arg_reg64 },
-        { "ctrl_reg64", "register stub 64B", 64u, 1, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, (void*)wf_probe_ctrl_caller_arg_reg64 },
-        { "ctrl_reg64", "register stub 64B", 64u, 2, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, (void*)wf_probe_ctrl_callee_ret_reg64 },
-        { "ctrl_reg64", "register stub 64B", 64u, 3, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, (void*)wf_probe_ctrl_caller_ret_reg64 },
-        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 0, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_callee_arg_mem32 },
-        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 1, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_caller_arg_mem32 },
-        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 2, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_callee_ret_mem32 },
-        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 3, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_caller_ret_mem32 },
-        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 0, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_callee_arg_mem64 },
-        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 1, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_caller_arg_mem64 },
-        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 2, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_callee_ret_mem64 },
-        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 3, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, (void*)wf_probe_ctrl_caller_ret_mem64 },
-        { "ctrl_split64", "v3 split-register stub 64B (ymm0+ymm1)", 64u, 2, WF_PROBE_LOC_SPLIT_REGS, 0, 0, 1, 0, (void*)wf_probe_ctrl_callee_ret_split64 },
-        { "ctrl_split64", "v3 split-register stub 64B (ymm0+ymm1)", 64u, 3, WF_PROBE_LOC_SPLIT_REGS, 0, 0, 1, 0, (void*)wf_probe_ctrl_caller_ret_split64 },
-        { "ctrl_partial32", "malformed partial-16B callee-arg stub", 32u, 0, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, (void*)wf_probe_ctrl_callee_arg_partial32 },
-        { "ctrl_wrongreg32", "malformed wrong-register (ymm1) caller-arg stub", 32u, 1, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, (void*)wf_probe_ctrl_caller_arg_wrongreg32 },
-        { "ctrl_partial32", "malformed partial-16B caller-arg stub", 32u, 1, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, (void*)wf_probe_ctrl_caller_arg_partial32 },
-        { "ctrl_badrax32", "malformed memory-ret with bad rax", 32u, 2, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, (void*)wf_probe_ctrl_callee_ret_badrax32 },
-        { "ctrl_partial32", "malformed partial-16B callee-ret stub", 32u, 2, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, (void*)wf_probe_ctrl_callee_ret_partial32 },
-        { "ctrl_partial64", "malformed partial-32B callee-ret stub for 64B", 64u, 2, WF_PROBE_LOC_INVALID, 0, 0, 0, 1, (void*)wf_probe_ctrl_callee_ret_partial64 },
-        { "ctrl_mismatch32", "malformed caller-ret reading reg after passing hidden ptr", 32u, 3, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, (void*)wf_probe_ctrl_caller_ret_mismatch32 },
+        { "ctrl_reg32", "register stub 32B", 32u, 0, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, WF_CTRL_CALLEE_ARG_REG32 },
+        { "ctrl_reg32", "register stub 32B", 32u, 1, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, WF_CTRL_CALLER_ARG_REG32 },
+        { "ctrl_reg32", "register stub 32B", 32u, 2, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, WF_CTRL_CALLEE_RET_REG32 },
+        { "ctrl_reg32", "register stub 32B", 32u, 3, WF_PROBE_LOC_REGISTER, 1, 0, 0, 0, WF_CTRL_CALLER_RET_REG32 },
+        { "ctrl_reg64", "register stub 64B", 64u, 0, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, WF_CTRL_CALLEE_ARG_REG64 },
+        { "ctrl_reg64", "register stub 64B", 64u, 1, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, WF_CTRL_CALLER_ARG_REG64 },
+        { "ctrl_reg64", "register stub 64B", 64u, 2, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, WF_CTRL_CALLEE_RET_REG64 },
+        { "ctrl_reg64", "register stub 64B", 64u, 3, WF_PROBE_LOC_REGISTER, 1, 0, 0, 1, WF_CTRL_CALLER_RET_REG64 },
+        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 0, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLEE_ARG_MEM32 },
+        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 1, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLER_ARG_MEM32 },
+        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 2, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLEE_RET_MEM32 },
+        { "ctrl_mem32", "memory stub 32B (old buster-cc + scratch reg)", 32u, 3, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLER_RET_MEM32 },
+        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 0, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLEE_ARG_MEM64 },
+        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 1, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLER_ARG_MEM64 },
+        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 2, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLEE_RET_MEM64 },
+        { "ctrl_mem64", "memory stub 64B (old buster-cc + scratch regs)", 64u, 3, WF_PROBE_LOC_MEMORY, 0, 1, 0, 0, WF_CTRL_CALLER_RET_MEM64 },
+        { "ctrl_split64", "v3 split-register stub 64B (ymm0+ymm1)", 64u, 2, WF_PROBE_LOC_SPLIT_REGS, 0, 0, 1, 0, WF_CTRL_CALLEE_RET_SPLIT64 },
+        { "ctrl_split64", "v3 split-register stub 64B (ymm0+ymm1)", 64u, 3, WF_PROBE_LOC_SPLIT_REGS, 0, 0, 1, 0, WF_CTRL_CALLER_RET_SPLIT64 },
+        { "ctrl_snap8_v3", "all-8-register snapshot stub (ymm0..7)", 32u, 4, WF_PROBE_LOC_REGISTER, 0, 0, 1, 0, WF_CTRL_CALLER_ARG_SNAP8_V3 },
+        { "ctrl_snap8_v4", "all-8-register snapshot stub (zmm0..7)", 64u, 4, WF_PROBE_LOC_REGISTER, 0, 0, 0, 1, WF_CTRL_CALLER_ARG_SNAP8_V4 },
+        { "ctrl_partial32", "malformed partial-16B callee-arg stub", 32u, 0, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, WF_CTRL_CALLEE_ARG_PARTIAL32 },
+        { "ctrl_wrongreg32", "malformed wrong-register (ymm1) caller-arg stub", 32u, 1, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, WF_CTRL_CALLER_ARG_WRONGREG32 },
+        { "ctrl_partial32", "malformed partial-16B caller-arg stub", 32u, 1, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, WF_CTRL_CALLER_ARG_PARTIAL32 },
+        { "ctrl_badrax32", "malformed memory-ret with bad rax", 32u, 2, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, WF_CTRL_CALLEE_RET_BADRAX32 },
+        { "ctrl_partial32", "malformed partial-16B callee-ret stub", 32u, 2, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, WF_CTRL_CALLEE_RET_PARTIAL32 },
+        { "ctrl_partial64", "malformed partial-32B callee-ret stub for 64B", 64u, 2, WF_PROBE_LOC_INVALID, 0, 0, 0, 1, WF_CTRL_CALLEE_RET_PARTIAL64 },
+        { "ctrl_mismatch32", "malformed caller-ret reading reg after passing hidden ptr", 32u, 3, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, WF_CTRL_CALLER_RET_MISMATCH32 },
+        { "ctrl_misaligned32", "malformed caller-ret misaligned hidden ptr (must not write)", 32u, 3, WF_PROBE_LOC_INVALID, 0, 0, 0, 0, WF_CTRL_CALLER_RET_MISALIGNED32 },
     };
-    static const char* const dir_names[4] = { "callee-arg", "caller-arg", "callee-ret", "caller-ret" };
+    static const char* const dir_names[5] = { "callee-arg", "caller-arg", "callee-ret", "caller-ret", "caller-arg" };
     for (unsigned i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
     {
         if ((cases[i].only_v4 && !is_v4) || (cases[i].only_v3 && is_v4))
         {
             continue;
         }
+        void* const fn = wf_probe_ctrl_addrs[cases[i].ctrl_id];
         int observed = WF_PROBE_LOC_INVALID;
         if (cases[i].kind == 0)
         {
-            observed = wf_probe_run_callee_arg(cases[i].fn, cases[i].size, is_v4);
+            observed = wf_probe_run_callee_arg(fn, cases[i].size, is_v4, 0u);
         }
         else if (cases[i].kind == 1)
         {
-            observed = wf_probe_run_caller_arg(cases[i].fn, cases[i].size, is_v4);
+            observed = wf_probe_run_caller_arg(fn, cases[i].size, is_v4);
         }
         else if (cases[i].kind == 2)
         {
-            observed = wf_probe_run_callee_ret(cases[i].fn, cases[i].size, is_v4);
+            observed = wf_probe_run_callee_ret(fn, cases[i].size, is_v4);
+        }
+        else if (cases[i].kind == 3)
+        {
+            observed = wf_probe_run_caller_ret(fn, cases[i].size, is_v4);
         }
         else
         {
-            observed = wf_probe_run_caller_ret(cases[i].fn, cases[i].size, is_v4);
+            observed = wf_probe_run_snap8_control(fn, cases[i].size, is_v4);
         }
         const int flip = (flip_reg && cases[i].is_reg_ctrl) || (flip_mem && cases[i].is_mem_ctrl);
         const int expected = flip ? wf_probe_flip_loc(cases[i].expected) : cases[i].expected;
@@ -1764,6 +1959,7 @@ static int wf_probe_main(int argc, char** argv)
     const char* flip_row = NULL;
     const char* flip_dir = "both";
     const char* flip_ctrl = NULL;
+    int flip_dir_set = 0;
     int width = 0;
     int usage_err = 0;
 
@@ -1808,6 +2004,7 @@ static int wf_probe_main(int argc, char** argv)
         else if (strcmp(argv[i], "--flip-dir") == 0 && i + 1 < argc)
         {
             flip_dir = argv[++i];
+            flip_dir_set = 1;
         }
         else if (strcmp(argv[i], "--flip-control") == 0 && i + 1 < argc)
         {
@@ -1827,12 +2024,55 @@ static int wf_probe_main(int argc, char** argv)
     const int flip_arg = strcmp(flip_dir, "arg") == 0 || strcmp(flip_dir, "both") == 0;
     const int flip_ret = strcmp(flip_dir, "ret") == 0 || strcmp(flip_dir, "both") == 0;
     const int dir_ok = flip_arg || flip_ret;
+    int flip_row_idx = -1;
+    if (flip_row != NULL)
+    {
+        for (unsigned r = 0u; r < sizeof(wf_probe_rows) / sizeof(wf_probe_rows[0]); r += 1u)
+        {
+            if (strcmp(flip_row, wf_probe_rows[r].name) == 0)
+            {
+                flip_row_idx = (int)r;
+            }
+        }
+    }
     int result = 2;
 
     if (usage_err || (!is_controls && side_idx < 0) || (width != 32 && width != 64) || !mode_ok || !dir_ok)
     {
         fprintf(stderr, "usage: --probe --side a|b|controls --width 32|64 --compiler NAME --config CFG --mode psabi|clang|report "
                         "[--flip-row NAME] [--flip-dir arg|ret|both] [--flip-control reg|mem]\n");
+    }
+    else if (is_controls && is_report)
+    {
+        fprintf(stderr, "FAIL: --mode report cannot be used with --side controls\n");
+    }
+    else if (is_report && (flip_row != NULL || flip_ctrl != NULL || flip_dir_set))
+    {
+        fprintf(stderr, "FAIL: flip selectors cannot be used with --mode report\n");
+    }
+    else if (is_controls && (flip_row != NULL || flip_dir_set))
+    {
+        fprintf(stderr, "FAIL: --flip-row and --flip-dir cannot be used with --side controls\n");
+    }
+    else if (!is_controls && flip_ctrl != NULL)
+    {
+        fprintf(stderr, "FAIL: --flip-control requires --side controls\n");
+    }
+    else if (flip_dir_set && flip_row == NULL)
+    {
+        fprintf(stderr, "FAIL: --flip-dir requires --flip-row\n");
+    }
+    else if (flip_ctrl != NULL && strcmp(flip_ctrl, "reg") != 0 && strcmp(flip_ctrl, "mem") != 0)
+    {
+        fprintf(stderr, "FAIL: unknown --flip-control '%s'\n", flip_ctrl);
+    }
+    else if (flip_row != NULL && flip_row_idx < 0)
+    {
+        fprintf(stderr, "FAIL: unknown --flip-row '%s'\n", flip_row);
+    }
+    else if (flip_row_idx >= 0 && wf_probe_rows[flip_row_idx].has_ret == 0 && (strcmp(flip_dir, "ret") == 0 || (flip_dir_set && flip_ret)))
+    {
+        fprintf(stderr, "FAIL: --flip-dir '%s' is impossible for row '%s' (no result)\n", flip_dir, flip_row);
     }
     else if (width == 64 && __builtin_cpu_supports("x86-64-v4") == 0)
     {
@@ -1844,27 +2084,16 @@ static int wf_probe_main(int argc, char** argv)
         const int is_v4 = width == 64;
         if (is_controls)
         {
-            if (flip_ctrl != NULL && strcmp(flip_ctrl, "reg") != 0 && strcmp(flip_ctrl, "mem") != 0)
-            {
-                fprintf(stderr, "FAIL: unknown --flip-control '%s'\n", flip_ctrl);
-            }
-            else
-            {
-                result = wf_probe_run_controls(is_v4, config, flip_ctrl);
-            }
+            result = wf_probe_run_controls(is_v4, config, flip_ctrl);
         }
         else
         {
             int ok = 1;
-            int flip_matched = flip_row == NULL ? 1 : 0;
             for (unsigned r = 0u; r < sizeof(wf_probe_rows) / sizeof(wf_probe_rows[0]); r += 1u)
             {
                 const WfProbeRow* const row = &wf_probe_rows[r];
-                const int row_flipped = flip_row != NULL && strcmp(flip_row, row->name) == 0;
-                if (row_flipped)
-                {
-                    flip_matched = 1;
-                }
+                const WfProbeSyms* const syms = &wf_probe_syms[r];
+                const int row_flipped = (int)r == flip_row_idx;
                 int exp_arg = is_clang ? (is_v4 ? row->clang_v4_arg : row->clang_v3_arg) : (is_v4 ? row->v4_arg : row->v3_arg);
                 int exp_ret = is_clang ? (is_v4 ? row->clang_v4_ret : row->clang_v3_ret) : (is_v4 ? row->v4_ret : row->v3_ret);
                 const char* const exc_arg = is_clang && exp_arg != (is_v4 ? row->v4_arg : row->v3_arg) ? row->clang_arg_exc : NULL;
@@ -1880,60 +2109,56 @@ static int wf_probe_main(int argc, char** argv)
                     exp_ret = wf_probe_flip_loc(exp_ret);
                 }
 
-                const int obs_callee_arg = wf_probe_run_callee_arg(row->callee_arg[side_idx], row->size, is_v4);
+                const int obs_callee_arg = wf_probe_run_callee_arg(syms->callee_arg[side_idx], row->size, is_v4, row->is_variadic ? 1u : 0u);
                 ok = wf_probe_report_one(compiler, config, side, row->name, row->label, row->size, "callee-arg", exp_arg, obs_callee_arg,
                                          is_report, do_flip_arg, exc_arg) && ok;
 
-                const int obs_caller_arg = wf_probe_run_caller_arg(row->caller_arg[side_idx], row->size, is_v4);
+                const int obs_caller_arg = wf_probe_run_caller_arg(syms->caller_arg[side_idx], row->size, is_v4);
                 ok = wf_probe_report_one(compiler, config, side, row->name, row->label, row->size, "caller-arg", exp_arg, obs_caller_arg,
                                          is_report, do_flip_arg, exc_arg) && ok;
 
                 if (row->has_ret)
                 {
-                    const int obs_callee_ret = wf_probe_run_callee_ret(row->callee_ret[side_idx], row->size, is_v4);
+                    const int obs_callee_ret = wf_probe_run_callee_ret(syms->callee_ret[side_idx], row->size, is_v4);
                     ok = wf_probe_report_one(compiler, config, side, row->name, row->label, row->size, "callee-ret", exp_ret, obs_callee_ret,
                                              is_report, do_flip_ret, exc_ret) && ok;
 
-                    const int obs_caller_ret = wf_probe_run_caller_ret(row->caller_ret[side_idx], row->size, is_v4);
+                    const int obs_caller_ret = wf_probe_run_caller_ret(syms->caller_ret[side_idx], row->size, is_v4);
                     ok = wf_probe_report_one(compiler, config, side, row->name, row->label, row->size, "caller-ret", exp_ret, obs_caller_ret,
                                              is_report, do_flip_ret, exc_ret) && ok;
                 }
             }
-            if (!flip_matched)
-            {
-                fprintf(stderr, "FAIL: unknown --flip-row '%s'\n", flip_row);
-                result = 2;
-            }
-            else
-            {
-                result = ok ? 0 : 1;
-            }
+            result = ok ? 0 : 1;
         }
     }
     return result;
 }
-
 #endif // WIDE_PROBE
 
 int run_a(void);
 int run_b(void);
 
+#ifdef WIDE_PROBE
 int main(int argc, char** argv)
 {
     int result;
-#ifdef WIDE_PROBE
     if (argc > 1 && strcmp(argv[1], "--probe") == 0)
     {
         result = wf_probe_main(argc, argv);
     }
     else
-#endif
     {
-        (void)argc;
-        (void)argv;
         const int a = run_a();
         const int b = run_b();
         result = a | b;
     }
     return result;
 }
+#else
+int main(void)
+{
+    const int a = run_a();
+    const int b = run_b();
+    return a | b;
+}
+#endif
