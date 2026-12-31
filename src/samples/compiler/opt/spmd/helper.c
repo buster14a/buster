@@ -335,7 +335,7 @@ void stripe(int* cells, int n)
 }
 #endif
 
-#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 54)
+#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 58)
 int shared_counter;
 typedef int FileTypedef;
 struct HelperBox
@@ -398,7 +398,30 @@ static int local_binding(int value)
         (void)sizeof(enum { shared_counter = 2 });
     shared_counter = value;
     return value;
+#elif BUSTER_CASE == 55
+    int (*fp)(int shared_counter) = 0;
+    (void)fp;
+    shared_counter = value;
+    return value;
+#elif BUSTER_CASE == 56
+    int (*fp)(int) = 0;
+    (void)fp;
+    shared_counter = value;
+    return value;
+#elif BUSTER_CASE == 57
+    int (*(*fp)(int a))(int shared_counter) = 0;
+    (void)fp;
+    shared_counter = value;
+    return value;
+#elif BUSTER_CASE == 58
+    typedef int ProtoFn(int shared_counter);
+    ProtoFn* fp = 0;
+    (void)fp;
+    shared_counter = value;
+    return value;
 #else
+    int (*fp)(int shared_counter) = 0;
+    (void)fp;
     LocalInt shared_counter;
     shared_counter = value;
     return shared_counter;

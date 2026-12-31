@@ -1295,9 +1295,44 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
             }
             if (decl)
             {
-                // A for initializer's name expires with the statement,
-                // even if its enclosing block continues.
-                const uint32_t limit = i < header_end && scope_end < end ? scope_end : end;
+                // A for initializer's name expires with the statement, even if its enclosing block continues.
+                // A prototype parameter name expires at the end of its enclosing parameter list (C17 6.2.1p4).
+                uint32_t limit = i < header_end && scope_end < end ? scope_end : end;
+                if (eng->tile->paren_depth[before] > 0u)
+                {
+                    uint32_t lp = before;
+                    uint32_t pbal = 0u;
+                    while (lp > 0u)
+                    {
+                        if (k[lp] == WF_TOK_RPAREN)
+                        {
+                            pbal += 1u;
+                        }
+                        else if (k[lp] == WF_TOK_LPAREN)
+                        {
+                            if (pbal == 0u)
+                            {
+                                break;
+                            }
+                            pbal -= 1u;
+                        }
+                        else if (k[lp] == WF_TOK_LBRACE && pbal == 0u)
+                        {
+                            lp = 0u;
+                            break;
+                        }
+                        lp -= 1u;
+                    }
+                    if (lp > 0u && k[lp] == WF_TOK_LPAREN && (lp == 1u || k[lp - 1u] != WF_TOK_KW_FOR) &&
+                        !(lp + 1u < end && k[lp + 1u] == WF_TOK_LBRACE))
+                    {
+                        const uint32_t param_end = wf_group_end(k, lp, end);
+                        if (param_end < limit)
+                        {
+                            limit = param_end;
+                        }
+                    }
+                }
                 wf_spmd_bind_name(eng, bindings, i, i, limit);
             }
         }
