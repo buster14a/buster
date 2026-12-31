@@ -1122,7 +1122,7 @@ static bool wf_spmd_is_param_list_open(const WfB1FnCtx* fc, const uint8_t* k, co
 {
     bool is_param = false;
     uint32_t cur = lp - 1u;
-    if (k[cur] == WF_TOK_RPAREN || k[cur] == WF_TOK_IDENT)
+    if (k[cur] == WF_TOK_RPAREN)
     {
         while (cur > 1u && (k[cur] == WF_TOK_RPAREN || k[cur] == WF_TOK_RBRACKET))
         {
@@ -1133,11 +1133,11 @@ static bool wf_spmd_is_param_list_open(const WfB1FnCtx* fc, const uint8_t* k, co
             }
             cur = start - 1u;
         }
-        if (k[cur] == WF_TOK_IDENT && cur > 1u)
-        {
-            cur -= 1u;
-        }
         is_param = cur > 0u && wf_spmd_is_decl_prefix(fc, k, d, bindings, loop, cur, lp);
+    }
+    else if (k[cur] == WF_TOK_IDENT && cur > 1u)
+    {
+        is_param = wf_spmd_is_decl_prefix(fc, k, d, bindings, loop, cur - 1u, lp);
     }
     return is_param;
 }
@@ -1438,12 +1438,34 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
     return bindings;
 }
 
-static uint32_t wf_spmd_guard_end(const uint8_t* k, uint32_t p, uint32_t end)
+static uint32_t wf_spmd_guard_end(const uint8_t* k, uint32_t p, uint32_t end, bool from_question)
 {
-    while (p < end && k[p] != WF_TOK_SEMI && k[p] != WF_TOK_COMMA && k[p] != WF_TOK_RPAREN &&
+    uint32_t qdepth = from_question ? 1u : 0u;
+    while (p < end && k[p] != WF_TOK_SEMI && k[p] != WF_TOK_RPAREN &&
            k[p] != WF_TOK_RBRACKET && k[p] != WF_TOK_RBRACE)
     {
-        p = wf_group_end(k, p, end);
+        if (k[p] == WF_TOK_COMMA && qdepth == 0u)
+        {
+            break;
+        }
+        if (k[p] == WF_TOK_QUESTION)
+        {
+            qdepth += 1u;
+            p += 1u;
+        }
+        else if (k[p] == WF_TOK_COLON)
+        {
+            if (qdepth == 0u)
+            {
+                break;
+            }
+            qdepth -= 1u;
+            p += 1u;
+        }
+        else
+        {
+            p = wf_group_end(k, p, end);
+        }
     }
     return p;
 }
@@ -1491,7 +1513,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         }
         else if ((t == WF_TOK_QUESTION || t == WF_TOK_LAND || t == WF_TOK_LOR) && i >= conditional)
         {
-            conditional = wf_spmd_guard_end(k, i + 1u, loop->end);
+            conditional = wf_spmd_guard_end(k, i + 1u, loop->end, t == WF_TOK_QUESTION);
         }
         else if (t == WF_TOK_KW_GOTO && i + 1u < loop->end && k[i + 1u] == WF_TOK_IDENT)
         {
