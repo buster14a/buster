@@ -1640,7 +1640,7 @@ static const char* const wf_build_users[BUSTER_WF_BUILD_COUNT] = {
     "san",
     "opt,sqlite",
     "san",
-    "objcheck,csmith",
+    "self,objcheck,csmith",
     "cxx,versions",
     "cxx",
     "cxx",
@@ -2012,10 +2012,12 @@ static bool wf_static_driver(const WfGateCfg* cfg, const char* name, const char*
     return result;
 }
 
-// B1's hot code, the section .text.wf_opt_b1 of buster-opt's object OBJ, has at most 24 KiB of the 32 that the L1 instruction cache
-// holds, and no vzeroupper (#5601). Five files of known content go through the same steps first: an object as large as the limit allows
-// with a symbol called vzeroupper, one a byte larger, one with the instruction, one without the section, as after a change of its name,
-// and a file that is no object. The last four have to be refused, each in its own words.
+// B1's hot code in buster-opt's object OBJ has at most 24 KiB of the 32 that the L1 instruction cache holds, and no vzeroupper (#5601). It is the
+// section .text.wf_opt_b1 and B1's two walks, wherever they are: an object that orders its functions by a file has them in sections of
+// their own (BUSTER_WF_ORDERED), and the section alone would then say less than the truth (#7174). Files of known content go through the
+// same steps first. Two are allowed, as large as the limit: one with a symbol called vzeroupper, and one with the walks outside. The
+// others have to be refused, each in its own words: a byte more, inside and outside, the instruction, inside and outside, no such section, as
+// after a change of its name, no walk, and a file that is no object.
 #define BUSTER_WF_B1_HOT_LIMIT "24576"
 static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* log)
 {
@@ -2024,14 +2026,25 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
     char* argv_hot[] = {
         "/bin/sh", "-c",
         "export LC_ALL=C\n"
+        "walks='wf_sink_walk_expr wf_sink_walk_body'\n"
         "look()\n"
         "{\n"
-        "objdump -h \"$1\" > \"$2.sections\" 2> /dev/null || { echo \"objdump can't read its sections\"; return; }\n"
+        "objdump -h \"$1\" > \"$2.sections\" 2> /dev/null && objdump -t \"$1\" > \"$2.symbols\" 2> /dev/null || { echo \"objdump can't read its sections\"; return; }\n"
         "bytes=0\n"
         "for size in $(awk '$2 == \".text.wf_opt_b1\" { print $3 }' \"$2.sections\"); do bytes=$((bytes + 0x$size)); done\n"
-        "if test \"$bytes\" -eq 0; then echo 'there is no .text.wf_opt_b1'\n"
-        "elif test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
-        "elif ! objdump -d --no-show-raw-insn -j .text.wf_opt_b1 \"$1\" > \"$2.dis\"; then echo \"objdump can't read its code\"\n"
+        "if test \"$bytes\" -eq 0; then echo 'there is no .text.wf_opt_b1'; return; fi\n"
+        "objdump -d --no-show-raw-insn -j .text.wf_opt_b1 \"$1\" > \"$2.dis\" || { echo \"objdump can't read its code\"; return; }\n"
+        "for walk in $walks\n"
+        "do\n"
+        "place=$(awk -v name=\"$walk\" '$3 == \"F\" && $NF == name { print $4, $5 }' \"$2.symbols\")\n"
+        "case \"$place\" in\n"
+        "'') echo \"there is no $walk\"; return ;;\n"
+        "'.text.wf_opt_b1 '*) ;;\n"
+        "*) bytes=$((bytes + 0x${place#* }))\n"
+        "objdump -d --no-show-raw-insn --disassemble=\"$walk\" \"$1\" >> \"$2.dis\" || { echo \"objdump can't read its code\"; return; } ;;\n"
+        "esac\n"
+        "done\n"
+        "if test \"$bytes\" -gt " BUSTER_WF_B1_HOT_LIMIT "; then echo \"it has $bytes bytes\"\n"
         "elif awk -F'\\t' '$2 ~ /^vzeroupper/ { found = 1 } END { exit !found }' \"$2.dis\"; then echo 'it has a vzeroupper'\n"
         "else echo \"$bytes\"; fi\n"
         "}\n"
@@ -2039,11 +2052,34 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
         "{\n"
         "printf '%s\\n' \"$1\" | as --64 -o \"$2.probe.o\" - && look \"$2.probe.o\" \"$2.probe\"\n"
         "}\n"
+        // A walk of BYTES bytes, whose first instruction is CODE.
+        "walk()\n"
+        "{\n"
+        "echo \".type $1, @function; $1: $3; .skip $1 + $2 - ., 0x90; .size $1, $2\"\n"
+        "}\n"
         "hot='.section .text.wf_opt_b1,\"ax\"'\n"
-        "echo 'no object' > \"$2.probe\"\n"
-        "found=$(look \"$2.probe\" \"$2.probe\"; probe \"$hot; vzeroupper_: call vzeroupper_; .skip " BUSTER_WF_B1_HOT_LIMIT " - 5\" \"$2\"; probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " + 1\" \"$2\"; probe \"$hot; vzeroupper\" \"$2\"; probe '.text; ret' \"$2\")\n"
-        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $((" BUSTER_WF_B1_HOT_LIMIT " + 1)) bytes\nit has a vzeroupper\nthere is no .text.wf_opt_b1\"\n"
-        "test \"$found\" = \"$want\" || { echo \"the five probes gave:\"; echo \"$found\"; } > \"$2\"\n"
+        "in=\"$(walk wf_sink_walk_expr 16 nop); $(walk wf_sink_walk_body 16 nop)\"\n"
+        "out()\n"
+        "{\n"
+        "echo \".section .text.wf_sink_walk_expr,\\\"ax\\\"; $(walk wf_sink_walk_expr \"$1\" nop); .section .text.wf_sink_walk_body,\\\"ax\\\"; $(walk wf_sink_walk_body 16 \"$2\")\"\n"
+        "}\n"
+        "all()\n"
+        "{\n"
+        "echo 'no object' > \"$1.probe\"\n"
+        "look \"$1.probe\" \"$1.probe\"\n"
+        "probe \"$hot; $in; vzeroupper_: call vzeroupper_; .skip " BUSTER_WF_B1_HOT_LIMIT " - 37\" \"$1\"\n"
+        "probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " - 48; $(out 32 nop)\" \"$1\"\n"
+        "probe \"$hot; $in; .skip " BUSTER_WF_B1_HOT_LIMIT " - 31\" \"$1\"\n"
+        "probe \"$hot; .skip " BUSTER_WF_B1_HOT_LIMIT " - 48; $(out 33 nop)\" \"$1\"\n"
+        "probe \"$hot; $in; vzeroupper\" \"$1\"\n"
+        "probe \"$hot; ret; $(out 32 vzeroupper)\" \"$1\"\n"
+        "probe \".text; $in\" \"$1\"\n"
+        "probe \"$hot; $(walk wf_sink_walk_expr 16 nop)\" \"$1\"\n"
+        "}\n"
+        "found=$(all \"$2\")\n"
+        "over=$((" BUSTER_WF_B1_HOT_LIMIT " + 1))\n"
+        "want=\"objdump can't read its sections\n" BUSTER_WF_B1_HOT_LIMIT "\n" BUSTER_WF_B1_HOT_LIMIT "\nit has $over bytes\nit has $over bytes\nit has a vzeroupper\nit has a vzeroupper\nthere is no .text.wf_opt_b1\nthere is no wf_sink_walk_body\"\n"
+        "test \"$found\" = \"$want\" || { echo \"the nine probes gave:\"; echo \"$found\"; } > \"$2\"\n"
         "test \"$found\" = \"$want\" || exit 1\n"
         "look \"$1\" \"$2\" > \"$2\"\n"
         "grep -qx '[0-9][0-9]*' \"$2\"",
@@ -2060,7 +2096,7 @@ static bool wf_b1_hot_code(const WfGateCfg* cfg, const char* obj, const char* lo
     }
     else
     {
-        fprintf(stderr, "[build] FAIL: B1's hot code (.text.wf_opt_b1 of buster-opt) may have " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper:\n");
+        fprintf(stderr, "[build] FAIL: B1's hot code (.text.wf_opt_b1 and B1's walks in buster-opt) may have " BUSTER_WF_B1_HOT_LIMIT " bytes and no vzeroupper:\n");
         wf_print_file_tail(report, 4096u);
     }
     return f != NULL;
@@ -3699,7 +3735,7 @@ static bool wf_gate_self(const WfGateCfg* cfg)
         { "attributes", "self-attributes.log", 120u, "attribute fixtures (#5572, #5855: weak, visibility, ifunc and object alias symbols and added sections against clang's; aligned functions (#5861) linked with GNU ld and buster-ld; ms_abi, unsupported modes and others refused) PASS" },
         { "outside", "self-outside.log", 120u, "addresses of functions and weak symbols from outside (#6106: from the global offset table as clang's, linked by GNU ld as a PIE, at a fixed address and statically)" },
         { "pptok", "self-pptok.log", 120u, "preprocessing tokens by macro place (#5895: 223 spellings in 45 places against clang's and gcc's frozen answers, known failures by issue) PASS" },
-        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, long definitions, outputs that are inputs, --wf-opt as an operand, --host-tier, --bench-front) PASS against clang" },
+        { "options", "self-options.log", 300u, "driver options (rejected, ignored, include order, long definitions, outputs that are inputs, --wf-opt as an operand, --host-tier, -march's macros, --bench-front) PASS against clang" },
         { "sema", "self-sema.log", 300u, "types and constant expressions (#4961: forms by place against clang's and gcc's frozen answers, known failures by issue and slice) PASS" },
         { "errors", "self-errors.log", 300u, "errors from buster-opt -O2 as from buster-cc (#6089: every invalid unit of the other suites and of diag/errors.txt, 38 errors in functions that it refuses, with --opt-strict too) PASS" },
         { "names", "self-names.log", 120u, "names as they are where a function stands, from both drivers (#6172: later and hidden ones, known failures by issue) PASS against clang" },

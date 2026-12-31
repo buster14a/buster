@@ -1232,6 +1232,129 @@ static void wf_dr_host_tier(WfFx* fx)
     wf_dr_same(fx, fx->cc, own_flag, "tier/err0.txt", "tier/err1.txt");
 }
 
+// The levels of -march whose macros don't depend on the machine that asks. The first one is what a driver has without the option.
+static const char* const wf_dr_march_levels[] = { "x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4", "znver5" };
+#define BUSTER_WF_DR_MARCHES BUSTER_WF_FX_COUNT(wf_dr_march_levels)
+
+static bool wf_dr_has_text(const WfFxLines* lines, const char* text, size_t length)
+{
+    bool found = false;
+    for (uint32_t i = 0u; !found && i < lines->count; i += 1u)
+    {
+        found = strncmp(lines->line[i], text, length) == 0 && (lines->line[i][length] == '\0' || lines->line[i][length] == ' ');
+    }
+    return found;
+}
+
+// Which macros -march defines (#7174). clang says it for each level, and of all its lines the ones that some level lacks count: what a level adds, takes
+// away and changes. A unit for each level then refuses to compile where one of them is missing, has another value, or is there and shouldn't be.
+// buster-opt has clang's at each level, also at -O0. buster-cc and buster-wf compile for baseline x86-64 whatever -march says and keep the
+// baseline's macros, but for the 16-byte __sync operations, which -march lets them do. One macro of clang's baseline is in none of the drivers,
+// __tune_k8__: once it is, this says so.
+static void wf_dr_march_macros(WfFx* fx)
+{
+    static const char sync16[] = "#define __GCC_HAVE_SYNC_COMPARE_AND_SWAP_16";
+    WfFxLines level[BUSTER_WF_DR_MARCHES] = { 0 };
+    bool ok = true;
+    wf_dr_mkdir(fx, "march");
+    wf_dr_write(fx, "march/empty.c", "");
+    for (uint32_t m = 0u; m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        char arguments[128], line[1024];
+        snprintf(arguments, sizeof(arguments), "-O0 -march=%s -dM -E march/empty.c", wf_dr_march_levels[m]);
+        const char* const out = wf_dr_at(fx, "march/%s.txt", wf_dr_march_levels[m]);
+        ok = wf_fx_need(fx, wf_dr_exec(fx, fx->clang, "", NULL, out, arguments), "clang's macros") && ok;
+        FILE* const fp = fopen(wf_dr_at(fx, "march/%s.txt", wf_dr_march_levels[m]), "r");
+        level[m].ok = fp != NULL;
+        while (fp != NULL && fgets(line, sizeof(line), fp) != NULL)
+        {
+            line[strcspn(line, "\n")] = '\0';
+            wf_fx_add(&level[m], "%s", line);
+        }
+        if (fp != NULL)
+        {
+            fclose(fp);
+        }
+        ok = ok && level[m].ok && level[m].count > 100u;
+    }
+    // Each macro once: the first level that has it lists it.
+    WfFxLines moving = { .ok = true };
+    for (uint32_t m = 0u; ok && m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        for (uint32_t i = 0u; i < level[m].count; i += 1u)
+        {
+            const char* const line = level[m].line[i];
+            const size_t name = strlen("#define ") + strcspn(line + strlen("#define "), " (");
+            uint32_t same = 0u;
+            for (uint32_t other = 0u; other < BUSTER_WF_DR_MARCHES; other += 1u)
+            {
+                same += wf_dr_has_text(&level[other], line, strlen(line)) ? 1u : 0u;
+            }
+            if (same != BUSTER_WF_DR_MARCHES && !wf_dr_has_text(&moving, line, name))
+            {
+                wf_fx_add(&moving, "%.*s", (int)name, line);
+            }
+        }
+    }
+    ok = ok && moving.ok && moving.count >= 40u && wf_dr_has_text(&moving, "#define __AVX2__", 16u) && wf_dr_has_text(&moving, sync16, sizeof(sync16) - 1u);
+    if (!ok)
+    {
+        wf_fx_fail(fx, "-march: clang's lists give %u macros that depend on it, and __AVX2__ has to be among them", moving.count);
+    }
+    // A unit for each level, and the last one for the drivers that stay at the baseline.
+    for (uint32_t m = 0u; ok && m <= BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        const uint32_t at = m % BUSTER_WF_DR_MARCHES;
+        FILE* const fp = fopen(m < BUSTER_WF_DR_MARCHES ? wf_dr_at(fx, "march/%s.c", wf_dr_march_levels[m]) : wf_dr_at(fx, "march/baseline.c"), "w");
+        ok = fp != NULL;
+        for (uint32_t i = 0u; ok && i < moving.count; i += 1u)
+        {
+            const char* const name = moving.line[i] + strlen("#define ");
+            const char* value = m == BUSTER_WF_DR_MARCHES && strcmp(moving.line[i], sync16) == 0 ? "1" : NULL;
+            for (uint32_t k = 0u; value == NULL && strcmp(name, "__tune_k8__") != 0 && k < level[at].count; k += 1u)
+            {
+                const size_t length = strlen(moving.line[i]);
+                value = strncmp(level[at].line[k], moving.line[i], length) == 0 && level[at].line[k][length] == ' ' ? level[at].line[k] + length + 1u : NULL;
+            }
+            ok = (value == NULL ? fprintf(fp, "#ifdef %s\n_Static_assert(0, \"%s is there\");\n#endif\n", name, name)
+                                : fprintf(fp, "#if !defined(%s) || (%s) != (%s)\n_Static_assert(0, \"%s is not %s\");\n#endif\n", name, name, value, name, value)) > 0;
+        }
+        ok = ok && fputs("int march;\n", fp) >= 0;
+        ok = fp != NULL && fclose(fp) == 0 && ok;
+        wf_fx_need(fx, ok ? 0 : 1, "a unit of -march's macros");
+    }
+    char opt_driver[BUSTER_WF_FX_PATH], what[64];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    for (uint32_t m = 0u; ok && m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        const char* const name = wf_dr_march_levels[m];
+        snprintf(what, sizeof(what), "the macros of -march=%s", name);
+        wf_dr_need(fx, what, fx->clang, "", "-O0 -march=%s%s -c march/%s.c -o march/clang.o", name, m == 0u ? " -U__tune_k8__" : "", name);
+        wf_dr_need(fx, what, opt_driver, "", "-O0 -march=%s -c march/%s.c -o march/o0.o", name, name);
+        wf_dr_need(fx, what, opt_driver, "", "-O2 -march=%s -c march/%s.c -o march/o2.o", name, name);
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            wf_dr_need(fx, what, d == 0u ? fx->cc : fx->extra, "", "-march=%s -c march/%s.c -o march/cc.o", name, m == 0u ? name : "baseline");
+        }
+        // The units tell each level from the next one, in both directions.
+        if (m != 0u)
+        {
+            wf_dr_refuse(fx, "is not 1", opt_driver, "", "-O0 -march=%s -c march/%s.c -o march/no.o", wf_dr_march_levels[m - 1u], name);
+            wf_dr_refuse(fx, "is there", opt_driver, "", "-O0 -march=%s -c march/%s.c -o march/no.o", name, wf_dr_march_levels[m - 1u]);
+        }
+    }
+    if (ok)
+    {
+        wf_dr_need(fx, "the macros without -march", opt_driver, "", "-O0 -c march/x86-64.c -o march/o0.o");
+        wf_dr_need(fx, "the macros without -march", fx->cc, "", "-c march/x86-64.c -o march/cc.o");
+    }
+    wf_fx_free(&moving);
+    for (uint32_t m = 0u; m < BUSTER_WF_DR_MARCHES; m += 1u)
+    {
+        wf_fx_free(&level[m]);
+    }
+}
+
 // buster-wf --bench-front (#6135): a unit that every pass reads prints its report. One that stops at an #error or a missing
 // header is refused with the engine's reason and prints no report, whose time would be that of the part it had read.
 static void wf_dr_bench_front(WfFx* fx)
@@ -1356,6 +1479,7 @@ static void wf_dr_options(WfFx* fx)
         wf_dr_conversions(fx);
         wf_dr_literal_operands(fx);
         wf_dr_host_tier(fx);
+        wf_dr_march_macros(fx);
         wf_dr_bench_front(fx);
     }
     printf("option fixtures: %u failures\n", fx->bad);
