@@ -285,15 +285,9 @@ static bool wf_type_work_reasons(char* text, WfTypeWorkCompile compile)
     return ok;
 }
 
-#if BUSTER_WF_OPT
-#define BUSTER_WF_ARRAY_PLACES(arrays) 0u
-#else
-#define BUSTER_WF_ARRAY_PLACES(arrays) (arrays)
-#endif
-
 // The places of definitions (wf_note_place_cold) take no row from the prototypes, whose table has BUSTER_WF_MAX_FN_SIGS of them, and the index by
-// name reads each place once, however many late bodies ask, and also when the names have none. Arrays have places for -O0 alone: for the optimizer
-// the names of a late body have the meanings from where it stands.
+// name reads each place once, however many blocks ask, and also when the names have none. Arrays have no places: the names of a body that is read
+// late have the meanings from where it stands.
 static bool wf_type_work_definitions(char* text, WfTypeWorkCompile compile)
 {
     static const struct
@@ -307,10 +301,11 @@ static bool wf_type_work_definitions(char* text, WfTypeWorkCompile compile)
         bool asks;
     } cases[] = {
         { "names without a place", "int x%1$u; static inline int f%1$u(void) { extern int x%1$u; return x%1$u; } int g%1$u(void) { return f%1$u(); }\n", 2000u, 0u, 0u, 0u, true },
-        { "counted arrays", "static inline int f%1$u(void) { extern int x%1$u[2]; return x%1$u[1]; } int x%1$u[] = { 1, 2 }; int g%1$u(void) { return f%1$u(); }\n", 1000u, 0u, BUSTER_WF_ARRAY_PLACES(1000u), 0u, true },
-        { "twice as many arrays", "static inline int f%1$u(void) { extern int x%1$u[2]; return x%1$u[1]; } int x%1$u[] = { 1, 2 }; int g%1$u(void) { return f%1$u(); }\n", 2000u, 0u, BUSTER_WF_ARRAY_PLACES(2000u), 0u, true },
-        { "16 arrays", "static inline int f%1$u(void) { extern int x%1$u[2]; return x%1$u[1]; } int x%1$u[] = { 1, 2 }; int g%1$u(void) { return f%1$u(); }\n", 16u, 0u, BUSTER_WF_ARRAY_PLACES(16u), 0u, false },
-        { "17 arrays", "static inline int f%1$u(void) { extern int x%1$u[2]; return x%1$u[1]; } int x%1$u[] = { 1, 2 }; int g%1$u(void) { return f%1$u(); }\n", 17u, 0u, BUSTER_WF_ARRAY_PLACES(17u), 0u, true },
+        { "counted arrays", "static inline int f%1$u(void) { extern int x%1$u[2]; return x%1$u[1]; } int x%1$u[] = { 1, 2 }; int g%1$u(void) { return f%1$u(); }\n", 1000u, 0u, 0u, 0u, true },
+        { "functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 1000u, 0u, 1000u, 0u, true },
+        { "twice as many functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 2000u, 0u, 2000u, 0u, true },
+        { "16 functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 16u, 0u, 16u, 0u, false },
+        { "17 functions", "static inline int f%1$u(void) { int x%1$u(int); return x%1$u(1); } int x%1$u(int a) { return a; } int y%1$u() { return 1; } int g%1$u(void) { return f%1$u() + y%1$u(); }\n", 17u, 0u, 17u, 0u, true },
         { "16,383 empty lists", "int f%u() { return 1; }\n", 16383u, 0u, 16383u, 0u, false },
         { "16,384 empty lists", "int f%u() { return 1; }\n", 16384u, 0u, 16384u, 0u, false },
         { "16,385 empty lists", "int f%u() { return 1; }\n", 16385u, 0u, 16385u, 0u, false },

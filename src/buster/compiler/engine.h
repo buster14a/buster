@@ -5175,7 +5175,7 @@ struct WfEngine
     uint32_t type_probes;    // answers that these looked at
     uint32_t type_kept;      // answers
     uint32_t type_slices;    // how often the buffer for bodies that wait has got other tokens
-    // The names whose definitions have a place, in the text's order: `int f() { ... }`, and `int x[] = { 1, 2 };` (wf_note_place_cold). The first
+    // The names whose definitions have a place, in the text's order: `int f() { ... }` (wf_note_place_cold). The first
     // BUSTER_WF_FEW_PLACES are here, and with more of them all are in places.
     uint32_t place_count;
     uint32_t places_indexed; // of those in places

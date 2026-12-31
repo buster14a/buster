@@ -541,15 +541,11 @@ static void wf_forget_places_cold(WfEngine* eng)
     eng->place_count = 0u;
 }
 
-// The array id with external linkage gets its size from its initializer. Its place counts only if a body waits.
+// The array id with external linkage gets its size from its initializer.
 BUSTER_WF_PRESERVE_COLD
 static void wf_note_counted_cold(WfEngine* eng, uint32_t id)
 {
     wf_note_ident_link(eng, id, BUSTER_WF_LINK_LOG_COUNTED);
-    if ((eng->qfn_count | eng->inl_def_count) != 0u)
-    {
-        wf_note_place_cold(eng, id);
-    }
 }
 
 // The function id, which nothing has declared before, was defined with an empty list. If that is `()`, the binding says so.
