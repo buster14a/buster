@@ -266,6 +266,7 @@ struct WfVlUnit
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
 // complex numbers (#6913), and values that replace others; at every tile target too.
 // init_variables.c has initializers of the scalars and structures that buster-opt keeps in variables, and constants in ordinary code (#6202).
+// literal_place.c has static objects that get a string literal's address through `const` ones, whose initializers are read again (#7010).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -679,6 +680,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "line", true },
     { "line_marker", true },
     { "literal_init", true },
+    { "literal_place", true },
     { "lit_prefix", true },
     { "list_commas", true },
     { "literals", false },

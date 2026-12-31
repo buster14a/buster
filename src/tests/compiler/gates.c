@@ -6020,6 +6020,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "later_types",
                                 "lazy_member",
                                 "limits",
+                                "literal_place",
                                 "limits_held",
                                 "line_marker",
                                 "line_sat",
