@@ -330,11 +330,13 @@ static int wf_cc_main(int argc, char** argv)
                             wf_elf_map_abort_cold(&eng, true);
                         }
                         wf_cli_remove_failed_unit(cli, dst_o);
+                        wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                         wf_cli_report_failure(&eng, in_files[fi], eng.fail_reason, NULL);
                         result = 1;
                         done = true;
                         break;
                     }
+                    wf_cli_publish_warnings(&eng, in_files[fi], NULL);
                     if (eng.opt->stats.no_memory_fns != 0u)
                     {
                         // The one warning that the driver has (#6396). -w and the -W options, which it takes and ignores, don't change it.

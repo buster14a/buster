@@ -465,16 +465,19 @@ was not parsed, and the assignment stored an uninitialized register (`main`'s co
 registers `wf_answer()` and calls it, comparing the output with clang's build. `wf_parse_decl_item_cold` reads nested
 declarators level by level, without recursion (#6041).
 
-Not yet diagnosed: `sizeof(void)`, the address of a vector's element, and what is in an `inline` function that nothing calls
-([#6501](https://github.com/buster14a/buster/issues/6501)). What clang and gcc only warn about, such as `p == 1`, has no message
-([#6493](https://github.com/buster14a/buster/issues/6493)).
+Missing diagnostics include taking a vector element's address, errors in unused `inline` bodies (#6501)
+and comparisons such as `p == 1` (#6493).
 
-- **Fixtures**: `wf_gates --fixture required BUSTER_WF_CC [CLANG]`, which the diagnostic pairs' suite runs
-  after the pairs (`wf_gates`' `self` gate; `--fixture errors` has `buster-opt` say the same): each unit with a message
-  (one per rule above) must be refused by clang and by `buster-cc` with that message and no object; each unit without,
-  a valid neighbour (true assertions with `offsetof` and `sizeof`, a self-referencing initializer, `__func__`, a member
-  named like a typedef, a parenthesized declarator, `continue` in a switch in a loop, labels, distinct promoted case
-  values, `#bogus` in a skipped group and `#warning`, `return g();` of a void `g`), must compile under both.
+<a id="pedantic"></a>
+For `sizeof` on `void` or a void expression, `-pedantic` warns and writes the object and depfile.
+`-pedantic-errors` rejects the unit and removes stale outputs. System headers and `__extension__`
+suppress both. Warnings follow source order within each file, main first. A full buffer or failed
+allocation stops compilation.
+
+After the diagnostic pairs, `self` runs `wf_gates --fixture required BUSTER_WF_CC [CLANG]`.
+Clang and `buster-cc` must reject invalid units with the expected message and no object, and accept
+valid controls including nested declarators, distinct promoted cases and skipped directives.
+The `errors` fixture checks `buster-opt` too.
 
 ## Multiple errors in a C unit (#6533)
 

@@ -6374,9 +6374,9 @@ static bool wf_try_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e, int64_
     bool typed = false;
     const WfConst value = wf_const_by_integers_cold(eng, s, e, &next, &typed);
     const bool result = eng->failed == was.failed && typed && wf_const_is_integer(&value) && next == e;
-    wf_failure_take_back(eng, was);
     if (!result)
     {
+        wf_failure_take_back(eng, was);
         wf_names_take_back(eng, names);
     }
     wf_show_names(eng, hidden);
@@ -6686,6 +6686,27 @@ static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType
     free(named == few ? NULL : named);
     wf_names_take_back(eng, names);
     wf_check_strs_cold(eng, start, end);
+    if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u) && wf_checks_on(eng) && !eng->failed)
+    {
+        uint32_t aq = start;
+        while (aq < end && !eng->failed)
+        {
+            const uint32_t ts = aq;
+            const bool is_def = kinds[aq] == WF_TOK_KW_DEFAULT;
+            const uint32_t te = wf_find_outside(kinds, aq, end, WF_TOK_COLON);
+            const uint32_t es = te < end ? te + 1u : end;
+            const uint32_t ee = wf_find_comma(kinds, es, end);
+            if (!is_def && te > ts)
+            {
+                wf_diag_check_uneval_expr_cold(eng, ts, te);
+            }
+            if (ee > es)
+            {
+                wf_diag_check_uneval_expr_cold(eng, es, ee);
+            }
+            aq = ee < end ? ee + 1u : end;
+        }
+    }
     const bool matched = match_e > match_s;
     *out_s = matched ? match_s : def_s;
     *out_e = matched ? match_e : def_e;
@@ -6743,6 +6764,10 @@ static bool wf_generic_const_pick_cold(WfEngine* eng, uint32_t p, uint32_t limit
         if (kinds[close - 1u] == WF_TOK_RPAREN && ctrl_s < ctrl_e && ctrl_e < close - 1u)
         {
             const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
+            if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u) && !eng->failed)
+            {
+                wf_diag_check_uneval_expr_cold(eng, ctrl_s, ctrl_e);
+            }
             result = wf_generic_pick_cold(eng, ctrl_e + 1u, close - 1u, control, out_s, out_e);
             *out_next = close;
             wf_generic_check_cold(eng, ctrl_e + 1u, *out_s);
@@ -6777,6 +6802,10 @@ static WfVal wf_eval_generic_cold(WfEngine* eng, uint32_t p, uint32_t limit, uin
         const uint32_t q = ctrl_e < end_p ? ctrl_e + 1u : end_p;
 
         const WfType control = wf_infer_generic_type_cold(eng, ctrl_s, ctrl_e);
+        if (BUSTER_UNLIKELY(eng->diag_pedantic != 0u) && !eng->failed)
+        {
+            wf_diag_check_uneval_expr_cold(eng, ctrl_s, ctrl_e);
+        }
 
         if (out_next != NULL)
         {

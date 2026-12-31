@@ -806,7 +806,7 @@ struct WfOptReader
 // it, so that both drivers say the same. An error in a caller comes first, as in buster-cc, which reads callers before
 // callees. If that copy finds none, the function is refused like one that B1 can't do.
 BUSTER_WF_COLD
-static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns, uint32_t at)
+static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns, uint32_t at, WfDiagMark diag_mark)
 {
     WfOptCodegen* const cg = c->cg;
     WfEngine* const eng = c->eng;
@@ -816,6 +816,16 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     const bool in_text = reason == eng->fail_text;
     char text[sizeof(eng->fail_text)];
     memcpy(text, eng->fail_text, sizeof(text));
+    WfDiagErrSite saved_err = { 0 };
+    if (eng->diag_buf != NULL)
+    {
+        saved_err = eng->diag_buf->err;
+        eng->diag_buf->err.valid = false;
+    }
+    if (who != WF_B1_ERROR_STANDS)
+    {
+        wf_diag_rewind(eng, diag_mark);
+    }
     eng->failed = false;
     eng->fail_stays = false;
     for (uint32_t k = 0u; k <= at && !eng->failed; k += 1u)
@@ -829,6 +839,10 @@ static void wf_opt_codegen_word_error(const WfOptReader* c, const uint32_t* fns,
     if (!eng->failed && who != WF_B1_ERROR_ASKS)
     {
         memcpy(eng->fail_text, text, sizeof(text));
+        if (saved_err.valid && eng->diag_buf != NULL)
+        {
+            eng->diag_buf->err = saved_err;
+        }
         wf_fail_cold(eng, in_text ? eng->fail_text : reason);
     }
     else if (!eng->failed)
@@ -853,6 +867,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
     const WfOptMark mark = wf_opt_codegen_mark(eng, fn->name_id);
+    const WfDiagMark diag_mark = wf_diag_mark(eng);
     const uint32_t funcs = cg->mod.func_count;
     if (mc->inl.fns != NULL && mc->inl.fns[fi].state == WF_INL_OPEN)
     {
@@ -864,6 +879,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
         const bool ok = wf_b1_sink_lower_fn(mc, fi);
         if (!ok && mc->last_refused == WF_B1_REFUSE_CAP_EXCEEDED && !eng->failed)
         {
+            wf_diag_rewind(eng, diag_mark);
             wf_b1_drop_rows(mc);
             mc->roomy = true;
             (void)wf_b1_sink_lower_fn(mc, fi);
@@ -887,7 +903,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     }
     if (BUSTER_UNLIKELY(invalid))
     {
-        wf_opt_codegen_word_error(c, fns, at);
+        wf_opt_codegen_word_error(c, fns, at, diag_mark);
     }
     eng->tile->kind = c->own_kind;
     eng->tile->data = c->own_data;
@@ -896,6 +912,7 @@ static void wf_opt_codegen_read(void* data, const uint32_t* fns, uint32_t at)
     // order so even a failure in K-Enc can give back the last module entries.
     if (BUSTER_UNLIKELY(built && at != 0u && mc->ssa->first_label_reloc != UINT32_MAX))
     {
+        wf_diag_rewind(eng, diag_mark);
         wf_b1_drop_rows(mc);
         wf_b1_rewind_statics(mc);
         mc->inl.fns[fi].func = UINT32_MAX;

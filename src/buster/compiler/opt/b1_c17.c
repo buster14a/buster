@@ -69,9 +69,11 @@ static inline bool wf_b1d_is_decl_spec_kw(uint8_t k)
 static inline bool wf_b1d_is_decl_stmt_start(const WfB1FnCtx* fc, const uint8_t* kinds, const uint32_t* datas, uint32_t p, uint32_t limit)
 {
     bool yes = false;
-    if (p < limit && kinds[p] == WF_TOK_KW_EXTENSION)
+    while (p < limit &&
+           (kinds[p] == WF_TOK_KW_EXTENSION ||
+            (kinds[p] == WF_TOK_KW_ATTRIBUTE && p + 1u < limit && kinds[p + 1u] == WF_TOK_LPAREN)))
     {
-        p += 1u;
+        p = kinds[p] == WF_TOK_KW_ATTRIBUTE ? wf_group_end(kinds, p + 1u, limit) : p + 1u;
     }
     if (p < limit)
     {

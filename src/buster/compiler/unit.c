@@ -596,6 +596,7 @@ static void wf_engine_destroy(WfEngine* eng)
 #if BUSTER_WF_OPT
     wf_opt_destroy_cold(eng);
 #endif
+    wf_diag_destroy(eng);
     if (eng->elf_map != NULL || eng->elf_map_fd >= 0)
     {
         wf_elf_map_abort_cold(eng, false);
@@ -983,6 +984,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
 #if BUSTER_WF_OPT
     wf_opt_reset_unit_cold(eng);
 #endif
+    wf_diag_reset(eng);
     eng->warm_reset_count += 1u;
 #if BUSTER_WF_CHECK_LABELS
     memset(eng->label_off, 0xff, (size_t)(eng->label_off_cap + 1u) * sizeof(uint32_t));
@@ -4314,7 +4316,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active && eng->diag_pedantic == 0u
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
@@ -4366,7 +4368,7 @@ static bool wf_compile_memory(WfEngine* eng, bool timed)
             if (!BUSTER_WF_CXX && BUSTER_UNLIKELY(eng->pipe_mode && !pipe_checked))
             {
                 pipe_checked = true;
-                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active
+                if (!eng->failed && !true_eof && !eng->batch_mode && !eng->hdr_rec_active && eng->diag_pedantic == 0u
 #if BUSTER_WF_ENABLE_TRACE
                     && eng->census == NULL && eng->perf_stages == NULL && eng->trace_on == 0u
 #endif
