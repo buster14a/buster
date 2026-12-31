@@ -37336,14 +37336,23 @@ static void wf_note_held_body(WfEngine* eng, uint32_t from, uint32_t end)
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
     __m512i last = _mm512_set1_epi32((int)eng->held_ident);
-    for (uint32_t t = from; t < end; t += 64u)
+    const __m512i ident = _mm512_set1_epi8((char)WF_TOK_IDENT);
+    uint32_t t = from;
+    for (; t + 64u <= end; t += 64u)
     {
-        const uint64_t in = _bzhi_u64(~UINT64_C(0), end - t < 64u ? end - t : 64u);
-        const uint64_t names = _mm512_mask_cmpeq_epi8_mask(in, _mm512_loadu_si512((const void*)(kinds + t)), _mm512_set1_epi8((char)WF_TOK_IDENT));
+        const uint64_t names = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + t)), ident);
         last = _mm512_mask_max_epu32(last, (__mmask16)names, last, _mm512_loadu_si512((const void*)(datas + t)));
         last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 16), last, _mm512_loadu_si512((const void*)(datas + t + 16u)));
         last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 32), last, _mm512_loadu_si512((const void*)(datas + t + 32u)));
         last = _mm512_mask_max_epu32(last, (__mmask16)(names >> 48), last, _mm512_loadu_si512((const void*)(datas + t + 48u)));
+    }
+    const uint64_t rest = _mm512_cmpeq_epi8_mask(_mm512_loadu_si512((const void*)(kinds + t)), ident) & _bzhi_u64(~UINT64_C(0), end - t);
+    last = _mm512_mask_max_epu32(last, (__mmask16)rest, last, _mm512_loadu_si512((const void*)(datas + t)));
+    last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 16), last, _mm512_loadu_si512((const void*)(datas + t + 16u)));
+    if (rest >> 32 != 0u)
+    {
+        last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 32), last, _mm512_loadu_si512((const void*)(datas + t + 32u)));
+        last = _mm512_mask_max_epu32(last, (__mmask16)(rest >> 48), last, _mm512_loadu_si512((const void*)(datas + t + 48u)));
     }
     eng->held_ident = _mm512_reduce_max_epu32(last);
     eng->late_watch = eng->late_watch > eng->held_ident ? eng->late_watch : eng->held_ident;
@@ -37422,13 +37431,16 @@ static uint32_t wf_show_queued_names(WfEngine* eng, uint32_t row, uint32_t fn)
 // Hides those from the end down to row ROW, which are shown. A prototype that waits to be read stays with its name.
 static void wf_hide_late_names(WfEngine* eng, uint32_t end, uint32_t row)
 {
+    WfLateName* const restrict names = eng->late_names;
+    WfBind* const restrict binds = eng->binds;
+    uint16_t* const restrict protos = eng->fn_proto_idx;
     for (uint32_t i = end; i > row; i -= 1u)
     {
-        WfLateName* const name = &eng->late_names[i - 1u];
-        name->bind = eng->binds[name->id];
-        name->proto = eng->fn_proto_idx[name->id];
-        eng->binds[name->id] = 0u;
-        eng->fn_proto_idx[name->id] = 0u;
+        const uint32_t id = names[i - 1u].id;
+        names[i - 1u].bind = binds[id];
+        names[i - 1u].proto = protos[id];
+        binds[id] = 0u;
+        protos[id] = 0u;
     }
 }
 
@@ -39747,16 +39759,25 @@ static void wf_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t clock)
 BUSTER_WF_PRESERVE_COLD
 static void wf_late_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t held)
 {
+    const uint32_t count = eng->late_name_count;
+    WfLateName* const restrict names = eng->late_names;
+    WfBind* const restrict binds = eng->binds;
+    uint16_t* const restrict protos = eng->fn_proto_idx;
     uint32_t pos = *pos_io;
-    while (pos != 0u && eng->late_names[pos - 1u].behind >> BUSTER_WF_LATE_FNS_BITS > held)
+    while (pos != 0u && names[pos - 1u].behind >> BUSTER_WF_LATE_FNS_BITS > held)
     {
         pos -= 1u;
+        const uint32_t id = names[pos].id;
+        names[pos].bind = binds[id];
+        names[pos].proto = protos[id];
+        binds[id] = 0u;
+        protos[id] = 0u;
     }
-    wf_hide_late_names(eng, *pos_io, pos);
-    while (pos < eng->late_name_count && eng->late_names[pos].behind >> BUSTER_WF_LATE_FNS_BITS <= held)
+    while (pos < count && names[pos].behind >> BUSTER_WF_LATE_FNS_BITS <= held)
     {
-        eng->binds[eng->late_names[pos].id] = eng->late_names[pos].bind;
-        eng->fn_proto_idx[eng->late_names[pos].id] = (uint16_t)eng->late_names[pos].proto;
+        const uint32_t id = names[pos].id;
+        binds[id] = names[pos].bind;
+        protos[id] = (uint16_t)names[pos].proto;
         pos += 1u;
     }
     *pos_io = pos;
