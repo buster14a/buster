@@ -465,7 +465,7 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #pragma clang loop vectorize(disable) unroll(disable)
                     do
                     {
-                        if (BUSTER_LIKELY(ik == WF_TOK_ARROW || ik == WF_TOK_DOT))
+                        if (BUSTER_LIKELY((ik == WF_TOK_ARROW || ik == WF_TOK_DOT) && kinds[p + 1u] == WF_TOK_IDENT))
                         {
                             vtop = wf_b1_emit_member((WfB1FnCtx*)sink->fc_ptr, vtop, ik == WF_TOK_ARROW, datas[p + 1u]);
                             p += 2u;
@@ -696,7 +696,8 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
                     const uint32_t is_arrow = ik & 1u;
                     _Static_assert((WF_TOK_DOT & 1u) == 0u && WF_TOK_ARROW == WF_TOK_DOT + 1u, "the low bit tells `->` from `.`");
                     // An array decays and a constant has no register yet: those, and what has no members, go out of line.
-                    if (BUSTER_LIKELY((ik | 1u) == WF_TOK_ARROW && ((uint32_t)vtop & wf_member_of[is_arrow].mask) == wf_member_of[is_arrow].shape))
+                    if (BUSTER_LIKELY((ik | 1u) == WF_TOK_ARROW && kinds[p + 1u] == WF_TOK_IDENT &&
+                                      ((uint32_t)vtop & wf_member_of[is_arrow].mask) == wf_member_of[is_arrow].shape))
                     {
                         const WfVal mf = wf_member_lookup_marked(eng, wf_val_struct_id(vtop), eng->tok_data[p + 1u]);
                         const uint32_t loads = ((uint32_t)vtop >> 4) & is_arrow; // BUSTER_WF_VAL_LVAL: the pointer is in memory

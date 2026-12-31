@@ -2065,6 +2065,48 @@ static bool wf_test_type_work_run(void)
     return ok;
 }
 
+// Calls of a macro with one and two parameters, of up to 63 tokens each, with a macro among their tokens: wf_pp_call_plain reads the arguments from a
+// copy of its own then, whose end the sanitizers watch. The values are C's.
+static bool wf_test_call_copies(void)
+{
+    const size_t room = 65536u;
+    char* const text = (char*)malloc(room);
+    bool ok = text != NULL && wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    size_t at = ok ? (size_t)snprintf(text, room, "#define ID(a) a\n#define TWO(a, b) b + a\n#define ONE 1\n") : 0u;
+    for (uint32_t n = 0u; n < 31u && ok; n += 1u)
+    {
+        for (uint32_t rest = 0u; rest < 31u - n; rest += 1u)
+        {
+            const uint32_t split = rest + n;
+            at += (size_t)snprintf(text + at, room - at, "_Static_assert(");
+            at += (size_t)snprintf(text + at, room - at, rest == 0u ? "ID(ONE" : "TWO(ONE");
+            for (uint32_t i = 0u; i < n; i += 1u)
+            {
+                at += (size_t)snprintf(text + at, room - at, "+1");
+            }
+            at += (size_t)snprintf(text + at, room - at, rest == 0u ? "" : ",0");
+            for (uint32_t i = 1u; i < rest; i += 1u)
+            {
+                at += (size_t)snprintf(text + at, room - at, "+1");
+            }
+            at += (size_t)snprintf(text + at, room - at, ") == %u, \"\");\n", rest == 0u ? n + 1u : split);
+            ok = at < room;
+        }
+    }
+    ok = ok && wf_load_source_buf_into_slab(&eng, "call_copies.c", (const uint8_t*)text, at) && wf_compile_memory(&eng, false);
+    if (!ok)
+    {
+        fprintf(stderr, "FAIL: calls whose tokens are copied: %s\n", made && eng.fail_reason != NULL ? eng.fail_reason : "out of memory");
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    free(text);
+    return ok;
+}
+
 static bool wf_test_jump_work(void)
 {
     static const struct
@@ -2225,6 +2267,61 @@ static bool wf_test_member_work(void)
     if (ok)
     {
         printf("wf_test_member_work: PASS (a list of members is read once, however many designators name them)\n");
+    }
+    return ok;
+}
+
+// #7010: a declaration of many `const` objects, the first half with a string literal each or all without one. Its tokens are searched for literals once,
+// not once for each object, and each literal has one note.
+static bool wf_test_const_string_work(void)
+{
+    bool ok = wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES);
+    const bool made = ok;
+    for (uint32_t u = 0u; u < 8u && ok; u += 1u)
+    {
+        const uint32_t objects = 125u << (u / 2u);
+        const uint32_t literals = u % 2u == 0u ? objects / 2u : 0u;
+        WfCensus census;
+        memset(&census, 0, sizeof(census));
+        if (u != 0u)
+        {
+            wf_engine_reset_warm(&eng);
+        }
+        char* const dst = (char*)eng.src_arena;
+        const uint64_t cap = BUSTER_WF_VFS_ARENA_BASE - 8192u;
+        uint64_t pos = 0u;
+        ok = wf_test_medium_emit(dst, cap, &pos, "int f(void) {\nconst char ");
+        for (uint32_t i = 0u; i < objects && ok; i += 1u)
+        {
+            ok = i < literals ? wf_test_medium_emit(dst, cap, &pos, "* const d%u = \"d%u\"%s", i, i, i + 1u < objects ? ",\n" : ";\n")
+                              : wf_test_medium_emit(dst, cap, &pos, "* const d%u = 0%s", i, i + 1u < objects ? ",\n" : ";\n");
+        }
+        ok = ok && wf_test_medium_emit(dst, cap, &pos, "static const char* k = d%u; return k == d%u; }\n", objects / 2u - 1u, objects / 2u - 1u);
+        memset(eng.src_arena + pos, 0, BUSTER_WF_SRC_PAD);
+        eng.src = eng.src_arena;
+        eng.src_len = pos;
+        eng.src_mapped_len = 0u;
+        eng.src_arena_used = (uint32_t)(((pos + 4095u) & ~UINT64_C(4095)) + 4096u);
+        eng.census = &census;
+        wf_init_src_frame_0(&eng, "<const_string_work>", pos);
+        ok = ok && wf_compile_memory(&eng, false);
+        // `* const d = "d",` has six tokens.
+        ok = ok && census.const_strings == literals && census.const_string_windows <= objects * 6u / 64u + 1u;
+        if (!ok)
+        {
+            fprintf(stderr, "FAIL: const string work unit %u (%s), %u objects, %llu literals noted, %llu windows\n", u, eng.fail_reason != NULL ? eng.fail_reason : "compiled",
+                    objects, (unsigned long long)census.const_strings, (unsigned long long)census.const_string_windows);
+        }
+        eng.census = NULL;
+        wf_census_release_cold(&census);
+    }
+    if (made)
+    {
+        wf_engine_destroy(&eng);
+    }
+    if (ok)
+    {
+        printf("wf_test_const_string_work: PASS (a declaration's string literals are noted once, however many objects it has)\n");
     }
     return ok;
 }
@@ -4045,7 +4142,7 @@ static int wf_run_oracle_test(void)
                                         }
                                         if (!done)
                                         {
-                                            if (!wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
+                                            if (!wf_test_call_copies() || !wf_test_name_masks() || !wf_test_baked_names() || !wf_test_noted_name_sets() || !wf_test_pool_label() || !wf_test_line_cache_order())
                                             {
                                                 result = 1;
                                                 done = true;
@@ -4096,7 +4193,7 @@ static int wf_run_oracle_test(void)
 #if BUSTER_WF_ENABLE_TRACE
                                         if (!done)
                                         {
-                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() ||
+                                            if (!wf_test_literal_relocs() || !wf_test_replaced_values() || !wf_test_reloc_index() || !wf_test_jump_work() || !wf_test_redeclared_work() || !wf_test_member_work() || !wf_test_const_string_work() ||
                                                 !wf_test_type_work_run())
                                             {
                                                 result = 1;

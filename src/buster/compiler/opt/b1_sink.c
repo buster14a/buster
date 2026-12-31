@@ -2443,6 +2443,12 @@ static WfB1Val wf_sink_eval_postfix_slow(WfB1SinkCtx* sink, WfB1Val base, uint32
     {
         out = wf_sink_eval_call_args_and_emit(sink, base, &p);
     }
+    else if (pk == WF_TOK_DOT || pk == WF_TOK_ARROW)
+    {
+        wf_fail_unexpected_cold(fc->eng, p + 1u <= sink->body_limit ? p + 1u : p);
+        fc->eng->b1_error = WF_B1_ERROR_STANDS;
+        p += 1u;
+    }
     else
     {
         p += 1u;
@@ -3577,7 +3583,8 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             const uint32_t comma = *p_io - 1u;
             wf_sink_discard_cold(sink, vtop, wf_comma_left_cold(eng->tok_kind, comma), comma);
         }
-        if (wf_may_start_constant(eng, *p_io))
+        // Not for `(x, (n)->next = 0)`, as macros for lists have it: a function that converts a doubtful 0 to a pointer is read by -O0's reader as well, as a whole.
+        if (wf_comma_right_is_constant_cold(eng, *p_io, sink->body_end))
         {
             wf_sink_no_constant_cold(sink, *p_io);
         }
@@ -4325,8 +4332,13 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
             wf_b1_switch_bb(fc, sc.bb_step);
             uint32_t sp = sc.step_start;
             wf_forget_step(eng, sp, sc.step_end);
+            // The step comes behind the body, and the end that it notes is that of the next statement, which has nothing to do with it.
+            const uint32_t doubt_to = sink->no_constant_to;
+            const uint32_t doubt_braces = sink->no_constant_braces;
             const WfB1Val v = wf_sink_eval_expr_val(sink, sp, 0x40u, &sp);
             wf_sink_discard(sink, v, sc.step_start, sp);
+            sink->no_constant_to = doubt_to;
+            sink->no_constant_braces = doubt_braces;
             wf_expect(eng, sp == sc.step_end, sp);
             if (!fc->cur_terminated)
             {
@@ -6963,6 +6975,9 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
         {
             uint32_t final_wty = v_wty;
             WfTypeCode final_code = d->code;
+            const bool has_value = has_init && !ds->is_thread_local && wf_type_has_value(eng, wf_type_make(v_wty, d->code));
+            const WfConstStrings around = has_value ? wf_const_strings_begin_cold(eng, init_s, init_e) : eng->const_strings;
+            bool noted = false;
             const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty, &final_code,
                                                                 has_init, init_s, init_e, req_align);
             if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
@@ -6978,11 +6993,13 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
                 wf_b1_loc_push(fc, v_id, wf_bind_sym(ds->is_thread_local ? WF_SYM_TLS : WF_SYM_GLOBAL_DATA, final_wty) | (uint64_t)base << 32, final_code,
                                UINT32_MAX, sym, final_wty, 0u, 2u);
                 wf_note_own_align(eng, own_align);
-                if (has_init && !ds->is_thread_local && wf_type_has_value(eng, whole))
+                noted = has_value;
+                if (noted)
                 {
-                    wf_note_const_local_cold(eng, v_id, whole, init_s, init_e, base);
+                    wf_note_const_local_cold(eng, v_id, whole, init_s, init_e, base, around);
                 }
             }
+            eng->const_strings = noted ? eng->const_strings : around;
         }
     }
     else if (d->is_vla && (for_init || !wf_b1_lowers_vla(eng, v_id, d->vla_expr_s)))
@@ -8100,6 +8117,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         wf_b1_loc_clear_all(&fc);
 
         mc->last_unread = fc.unread;
+        BUSTER_WF_OPT_METRIC_ADD(unread_functions, fc.unread ? 1u : 0u);
         uint32_t out_fi = UINT32_MAX;
         if (mc->skip_finalize)
         {

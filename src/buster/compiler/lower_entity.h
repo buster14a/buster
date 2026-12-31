@@ -28,6 +28,7 @@ BUSTER_WF_PRESERVE_COLD static bool wf_leave_list_cold(WfEngine* eng, uint32_t m
 BUSTER_WF_PRESERVE_COLD static void wf_keep_list_names_cold(WfEngine* eng, uint32_t fn);
 BUSTER_WF_PRESERVE_COLD static void wf_enter_list_names_cold(WfEngine* eng, uint32_t fn, uint32_t brace);
 BUSTER_WF_PRESERVE_COLD static void wf_note_tag_body(WfEngine* eng, uint32_t id, uint32_t p);
+BUSTER_WF_PRESERVE_COLD static void wf_note_counted_cold(WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_COLD static uint32_t wf_type_of_text_cold(WfEngine* eng, uint32_t p);
 BUSTER_WF_PRESERVE_COLD static void wf_note_type_cold(WfEngine* eng, uint32_t p, uint32_t type);
 BUSTER_WF_PRESERVE_COLD static WfType wf_declare_block_object_cold(WfEngine* eng, uint32_t id, WfType now, bool is_tls);
