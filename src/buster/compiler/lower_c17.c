@@ -6593,6 +6593,10 @@ static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType
                 match_s = matches && match_e == 0u ? es : match_s;
                 match_e = matches && match_e == 0u ? ee : match_e;
             }
+            else
+            {
+                wf_expect(eng, false, ts); // no type name
+            }
         }
     }
     free(named == few ? NULL : named);
