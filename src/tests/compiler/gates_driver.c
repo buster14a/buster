@@ -34,8 +34,9 @@ static const char* wf_dr_name(const char* program)
 }
 
 // Runs PROGRAM in the directory DIR with the arguments that the text splits into at its spaces; 'a b' is one argument, and
-// nothing else is special. Its input is IN and its output OUT, where they aren't NULL; everything else goes to the log.
-static int wf_dr_exec(const WfFx* fx, const char* program, const char* dir, const char* in, const char* out, char* text)
+// nothing else is special. Its input is IN, its output OUT (where they aren't NULL), and ENV_KV overrides environment variables.
+static int wf_dr_exec_env(const WfFx* fx, const char* program, const char* dir, const char* in, const char* out, char* text,
+                          const char* const* env_kv, uint32_t env_cnt)
 {
     const char* argv[BUSTER_WF_DR_ARGS + 2u];
     uint32_t n = 0u;
@@ -64,7 +65,47 @@ static int wf_dr_exec(const WfFx* fx, const char* program, const char* dir, cons
         }
     }
     argv[n] = NULL;
-    return wf_run_proc((char* const*)argv, wf_dr_at(fx, "%s", dir), in, out != NULL ? out : fx->log, fx->log, NULL, 0u, BUSTER_WF_FX_TIMEOUT);
+    return wf_run_proc((char* const*)argv, wf_dr_at(fx, "%s", dir), in, out != NULL ? out : fx->log, fx->log, env_kv, env_cnt, BUSTER_WF_FX_TIMEOUT);
+}
+
+static int wf_dr_exec(const WfFx* fx, const char* program, const char* dir, const char* in, const char* out, char* text)
+{
+    return wf_dr_exec_env(fx, program, dir, in, out, text, NULL, 0u);
+}
+
+__attribute__((format(printf, 7, 8))) static bool wf_dr_need_env(WfFx* fx, const char* what, const char* program, const char* dir,
+                                                                 const char* const* env_kv, uint32_t env_cnt, const char* format, ...)
+{
+    char text[16384], label[512];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    snprintf(label, sizeof(label), "%s, %s", wf_dr_name(program), what);
+    return wf_fx_need(fx, wf_dr_exec_env(fx, program, dir, NULL, NULL, text, env_kv, env_cnt), label);
+}
+
+__attribute__((format(printf, 7, 8))) static void wf_dr_refuse_env(WfFx* fx, const char* message, const char* program, const char* dir,
+                                                                   const char* const* env_kv, uint32_t env_cnt, const char* format, ...)
+{
+    char text[16384], shown[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    snprintf(shown, sizeof(shown), "%s", text);
+    const int rc = wf_dr_exec_env(fx, program, dir, NULL, NULL, text, env_kv, env_cnt);
+    if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, message))
+    {
+        wf_fx_fail(fx, "%s %s: not refused with \"%s\" (exit %d):", wf_dr_name(program), shown, message, rc);
+        wf_fx_print_file(fx->log);
+    }
+}
+
+static void wf_dr_set_mtime(WfFx* fx, const char* path, int64_t sec)
+{
+    const struct timespec ts[2] = { { .tv_sec = (time_t)sec }, { .tv_sec = (time_t)sec } };
+    wf_fx_need(fx, utimensat(AT_FDCWD, wf_dr_at(fx, "%s", path), ts, 0) == 0 ? 0 : 1, path);
 }
 
 __attribute__((format(printf, 4, 5))) static int wf_dr_run(const WfFx* fx, const char* program, const char* dir, const char* format, ...)
@@ -4441,6 +4482,715 @@ static void wf_dr_static_str_reuse(WfFx* fx)
     }
 }
 
+static void wf_dr_fi_check_run(WfFx* fx, const char* what, const char* obj, const char* bin)
+{
+    if (wf_dr_need(fx, what, fx->clang, "", "-no-pie %s -o %s", obj, bin))
+    {
+        char none[1] = "";
+        const int rc = wf_dr_exec(fx, wf_dr_at(fx, "%s", bin), "", NULL, NULL, none);
+        if (rc != 0)
+        {
+            wf_fx_fail(fx, "%s: binary %s exited %d", what, bin, rc);
+        }
+    }
+}
+
+// Primary #6798 reproducer across ISO and GNU modes, plus include hierarchy, -include, symlinks and mtime.
+static void wf_dr_fi_includes(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    static const char* const stds[4] = { "-std=c99", "-std=c11", "-std=c17", "-std=gnu17" };
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    wf_dr_write(fx, "fi6798/pp_small.c",
+                "_Static_assert(sizeof(__FILE_NAME__) == sizeof(\"pp_small.c\"), \"basename\");\n"
+                "_Static_assert(__INCLUDE_LEVEL__ == 0, \"primary file\");\n"
+                "_Static_assert(sizeof(__TIMESTAMP__) == 25, \"24 byte timestamp plus terminator\");\n"
+                "int main(void) { return 0; }\n");
+    for (uint32_t s = 0u; s < 4u; s += 1u)
+    {
+        for (uint32_t m = 0u; m < 4u; m += 1u)
+        {
+            char obj[96], bin[96], lbl[128];
+            snprintf(obj, sizeof(obj), "fi6798/pp_%u_%s.o", s, modes[m]);
+            snprintf(bin, sizeof(bin), "fi6798/pp_%u_%s", s, modes[m]);
+            snprintf(lbl, sizeof(lbl), "fi6798 pp_small %s %s", stds[s], modes[m]);
+            if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s %s -c fi6798/pp_small.c -o %s", pflags[m], stds[s], obj))
+            {
+                wf_dr_fi_check_run(fx, lbl, obj, bin);
+            }
+        }
+    }
+    wf_dr_need_env(fx, "fi6798 pp_small buster-wf", fx->extra, "", env_utc, 2u, "-std=gnu17 -c fi6798/pp_small.c -o fi6798/pp_wf.o");
+    // Exact reproducer compiled as bare basename "pp_small.c" (no directory prefix) in cc and opt.
+    for (uint32_t m = 1u; m < 4u; m += 1u)
+    {
+        char obj[64], lbl[128];
+        snprintf(obj, sizeof(obj), "pp_bare_%s.o", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 bare pp_small.c %s", modes[m]);
+        wf_dr_need_env(fx, lbl, progs[m], "fi6798", env_utc, 2u, "%s -std=gnu17 -c pp_small.c -o %s", pflags[m], obj);
+    }
+
+    static const WfDrFile files[] = {
+        { "fi6798/pre_sub.h",
+          "static const int fi_pre_sub_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_pre_sub_fn[] = __FILE_NAME__;\n"
+          "static const char fi_pre_sub_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/pre1.h",
+          "static const int fi_pre1_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_pre1_fn[] = __FILE_NAME__;\n"
+          "static const char fi_pre1_ts[] = __TIMESTAMP__;\n"
+          "#include \"pre_sub.h\"\n" },
+        { "fi6798/pre2.h",
+          "static const int fi_pre2_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_pre2_fn[] = __FILE_NAME__;\n"
+          "static const char fi_pre2_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/sys2/b.h",
+          "static const int fi_b2_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_b2_fn[] = __FILE_NAME__;\n"
+          "static const char fi_b2_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/sys/b.h",
+          "static const int fi_b1_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_b1_fn[] = __FILE_NAME__;\n"
+          "static const char fi_b1_ts[] = __TIMESTAMP__;\n"
+          "#include_next <b.h>\n"
+          "static const int fi_b1_after = __INCLUDE_LEVEL__;\n" },
+        { "fi6798/inc/a.h",
+          "static const int fi_a_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_a_fn[] = __FILE_NAME__;\n"
+          "static const char fi_a_ts[] = __TIMESTAMP__;\n"
+          "#include <b.h>\n"
+          "static const int fi_a_after = __INCLUDE_LEVEL__;\n" },
+        { "fi6798/inc/real_target.h",
+          "static const int fi_sym_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char fi_sym_fn[] = __FILE_NAME__;\n"
+          "static const char fi_sym_ts[] = __TIMESTAMP__;\n" },
+        { "fi6798/sub/unit.c",
+          "#include \"../inc/a.h\"\n"
+          "#include \"../alias.h\"\n"
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (fi_pre1_lvl != 1 || fi_pre_sub_lvl != 2 || fi_pre2_lvl != 1) return 1;\n"
+          "    if (fi_a_lvl != 1 || fi_b1_lvl != 2 || fi_b2_lvl != 3 || fi_b1_after != 2 || fi_a_after != 1) return 2;\n"
+          "    if (fi_sym_lvl != 1 || __INCLUDE_LEVEL__ != 0) return 3;\n"
+          "    if (!eq(fi_pre1_fn, \"pre1.h\") || !eq(fi_pre_sub_fn, \"pre_sub.h\") || !eq(fi_pre2_fn, \"pre2.h\")) return 4;\n"
+          "    if (!eq(fi_a_fn, \"a.h\") || !eq(fi_b1_fn, \"b.h\") || !eq(fi_b2_fn, \"b.h\") || !eq(fi_sym_fn, \"alias.h\")) return 5;\n"
+          "    if (!eq(__FILE_NAME__, \"unit.c\") || !eq(__FILE__, \"fi6798/sub/unit.c\") || !eq(__BASE_FILE__, \"fi6798/sub/unit.c\")) return 6;\n"
+          "    if (!eq(fi_pre_sub_ts, \"Tue Nov 14 22:20:00 2023\") || !eq(fi_pre1_ts, \"Tue Nov 14 22:21:40 2023\")) return 7;\n"
+          "    if (!eq(fi_pre2_ts, \"Tue Nov 14 22:23:20 2023\") || !eq(fi_a_ts, \"Tue Nov 14 22:15:00 2023\")) return 8;\n"
+          "    if (!eq(fi_b1_ts, \"Tue Nov 14 22:16:40 2023\") || !eq(fi_b2_ts, \"Tue Nov 14 22:18:20 2023\")) return 9;\n"
+          "    if (!eq(fi_sym_ts, \"Tue Nov 14 22:25:00 2023\") || !eq(__TIMESTAMP__, \"Tue Nov 14 22:26:40 2023\")) return 10;\n"
+          "    return 0;\n"
+          "}\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_fx_need(fx, symlink("inc/real_target.h", wf_dr_at(fx, "fi6798/alias.h")) == 0 ? 0 : 1, "fi6798 alias.h symlink");
+    wf_dr_set_mtime(fx, "fi6798/inc/a.h", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/sys/b.h", 1700000200);
+    wf_dr_set_mtime(fx, "fi6798/sys2/b.h", 1700000300);
+    wf_dr_set_mtime(fx, "fi6798/pre_sub.h", 1700000400);
+    wf_dr_set_mtime(fx, "fi6798/pre1.h", 1700000500);
+    wf_dr_set_mtime(fx, "fi6798/pre2.h", 1700000600);
+    wf_dr_set_mtime(fx, "fi6798/inc/real_target.h", 1700000700);
+    wf_dr_set_mtime(fx, "fi6798/sub/unit.c", 1700000800);
+    for (uint32_t m = 0u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/inc_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/inc_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 includes %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u,
+                           "%s -std=gnu17 -Ifi6798/sys -Ifi6798/sys2 -include fi6798/pre1.h -include fi6798/pre2.h -c fi6798/sub/unit.c -o %s",
+                           pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+    }
+}
+
+// #line vs GNU line markers (# N "file" [flags]), nested includes inside markers, and basename edge cases.
+static void wf_dr_fi_lines(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    static const WfDrFile files[] = {
+        { "fi6798/lm_sub.h",
+          "static const int lm_sub_enter = __INCLUDE_LEVEL__;\n"
+          "static const char lm_sub_ts[] = __TIMESTAMP__;\n"
+          "# 5 \"unclosed_inner.h\" 1\n"
+          "static const int lm_sub_inner = __INCLUDE_LEVEL__;\n"
+          "static const char lm_sub_inner_fn[] = __FILE_NAME__;\n" },
+        { "fi6798/lm_test.c",
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "#line 42 \"virtual/dir/remapped.c\"\n"
+          "static const char f_remap[] = __FILE__;\n"
+          "static const char fn_remap[] = __FILE_NAME__;\n"
+          "static const int lvl_remap = __INCLUDE_LEVEL__;\n"
+          "static const char ts_remap[] = __TIMESTAMP__;\n"
+          "#line 50 \"no_slash.c\"\n"
+          "static const char fn_noslash[] = __FILE_NAME__;\n"
+          "#line 51 \"a/b/\\\"q\\\".c\"\n"
+          "static const char fn_quote[] = __FILE_NAME__;\n"
+          "#line 52 \"a\\\\b/c\\\\d.c\"\n"
+          "static const char fn_bs1[] = __FILE_NAME__;\n"
+          "#line 53 \"a\\\\b\\\\c.c\"\n"
+          "static const char fn_bs2[] = __FILE_NAME__;\n"
+          "#line 54 \"\"\n"
+          "static const char fn_empty[] = __FILE_NAME__;\n"
+          "#line 55 \"///triple\"\n"
+          "static const char fn_triple[] = __FILE_NAME__;\n"
+          "# 10 \"dir/enter1.h\" 1\n"
+          "static const int lvl_m1 = __INCLUDE_LEVEL__;\n"
+          "static const char fn_m1[] = __FILE_NAME__;\n"
+          "static const char ts_m1[] = __TIMESTAMP__;\n"
+          "# 20 \"dir/enter2.h\" 1 3 4\n"
+          "static const int lvl_m2 = __INCLUDE_LEVEL__;\n"
+          "static const char fn_m2[] = __FILE_NAME__;\n"
+          "#include \"lm_sub.h\"\n"
+          "static const int lvl_after_sub = __INCLUDE_LEVEL__;\n"
+          "# 30 \"dir/enter1.h\" 2 3\n"
+          "static const int lvl_pop1 = __INCLUDE_LEVEL__;\n"
+          "# 40 \"lm_test.c\" 2\n"
+          "static const int lvl_pop0 = __INCLUDE_LEVEL__;\n"
+          "#line 50 \"iso_extra.c\" 1\n"
+          "static const int lvl_iso = __INCLUDE_LEVEL__;\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (!eq(f_remap, \"virtual/dir/remapped.c\") || !eq(fn_remap, \"remapped.c\") || lvl_remap != 0) return 1;\n"
+          "    if (!eq(ts_remap, \"Tue Nov 14 22:30:00 2023\") || !eq(ts_m1, \"Tue Nov 14 22:30:00 2023\")) return 2;\n"
+          "    if (!eq(fn_noslash, \"no_slash.c\") || !eq(fn_quote, \"\\\"q\\\".c\")) return 3;\n"
+          "    if (!eq(fn_bs1, \"c\\\\d.c\") || !eq(fn_bs2, \"a\\\\b\\\\c.c\")) return 4;\n"
+          "    if (!eq(fn_empty, \"\") || !eq(fn_triple, \"triple\")) return 5;\n"
+          "    if (lvl_m1 != 1 || !eq(fn_m1, \"enter1.h\") || lvl_m2 != 2 || !eq(fn_m2, \"enter2.h\")) return 6;\n"
+          "    if (lm_sub_enter != 3 || lm_sub_inner != 4 || !eq(lm_sub_inner_fn, \"unclosed_inner.h\")) return 7;\n"
+          "    if (!eq(lm_sub_ts, \"Tue Nov 14 22:28:20 2023\") || lvl_after_sub != 2) return 8;\n"
+          "    if (lvl_pop1 != 1 || lvl_pop0 != 0 || lvl_iso != 0) return 9;\n"
+          "    return 0;\n"
+          "}\n" },
+        // Trailing-slash synthetic #line path matches GCC and C++ ("", not clang's ".").
+        { "fi6798/lm_slash.c",
+          "#line 10 \"a/b/\"\n"
+          "_Static_assert(sizeof(__FILE_NAME__) == 1, \"trailing slash yields empty basename\");\n"
+          "int main(void) { return __FILE_NAME__[0] != 0; }\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_set_mtime(fx, "fi6798/lm_sub.h", 1700000900);
+    wf_dr_set_mtime(fx, "fi6798/lm_test.c", 1700001000);
+    for (uint32_t m = 0u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/lm_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/lm_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 line markers %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s -std=gnu17 -w -c fi6798/lm_test.c -o %s", pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+    }
+    for (uint32_t m = 1u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/lms_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/lms_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 trailing slash %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s -std=gnu17 -c fi6798/lm_slash.c -o %s", pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+    }
+}
+
+// Macro rescans, stringizing, pasting, defined/#ifdef, #undef/#define, push/pop_macro, and -U/-D overrides.
+static void wf_dr_fi_rescan(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    static const WfDrFile files[] = {
+        { "fi6798/rescan_h.h",
+          "#define CALL_FN __FILE_NAME__\n"
+          "#define CALL_LVL __INCLUDE_LEVEL__\n"
+          "#define CALL_TS __TIMESTAMP__\n"
+          "#define STR(x) #x\n"
+          "#define XSTR(x) STR(x)\n"
+          "#define CAT(a, b) a##b\n"
+          "#define XCAT(a, b) CAT(a, b)\n"
+          "static const char h_main_fn[] = MAIN_FN;\n"
+          "static const int h_main_lvl = MAIN_LVL;\n"
+          "static const char h_xstr_lvl[] = XSTR(__INCLUDE_LEVEL__);\n"
+          "static int XCAT(hdr_lvl_, __INCLUDE_LEVEL__) = 11;\n" },
+        { "fi6798/rescan.c",
+          "#define MAIN_FN __FILE_NAME__\n"
+          "#define MAIN_LVL __INCLUDE_LEVEL__\n"
+          "#include \"rescan_h.h\"\n"
+          "#if !defined(__FILE_NAME__) || !defined(__INCLUDE_LEVEL__) || !defined(__TIMESTAMP__)\n"
+          "#error missing dynamic predefines\n"
+          "#endif\n"
+          "#if __INCLUDE_LEVEL__ != 0 || (0 && __INCLUDE_LEVEL__)\n"
+          "#error wrong include level in #if\n"
+          "#endif\n"
+          "static int XCAT(main_lvl_, __INCLUDE_LEVEL__) = 22;\n"
+          "static const char cat_lit[] = \"P:\" __FILE_NAME__ \":\" __TIMESTAMP__;\n"
+          "#pragma push_macro(\"__INCLUDE_LEVEL__\")\n"
+          "#undef __INCLUDE_LEVEL__\n"
+          "#ifdef __INCLUDE_LEVEL__\n"
+          "#error __INCLUDE_LEVEL__ still defined after #undef\n"
+          "#endif\n"
+          "#define __INCLUDE_LEVEL__ 99\n"
+          "static const int ov_lvl = __INCLUDE_LEVEL__;\n"
+          "#pragma pop_macro(\"__INCLUDE_LEVEL__\")\n"
+          "static const int restored_lvl = __INCLUDE_LEVEL__;\n"
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void)\n"
+          "{\n"
+          "    if (!eq(CALL_FN, \"rescan.c\") || CALL_LVL != 0 || !eq(CALL_TS, \"Tue Nov 14 22:13:20 2023\")) return 1;\n"
+          "    if (!eq(h_main_fn, \"rescan_h.h\") || h_main_lvl != 1 || !eq(h_xstr_lvl, \"1\")) return 2;\n"
+          "    if (!eq(STR(__INCLUDE_LEVEL__), \"__INCLUDE_LEVEL__\") || !eq(XSTR(__INCLUDE_LEVEL__), \"0\")) return 3;\n"
+          "    if (!eq(XSTR(__FILE_NAME__), \"\\\"rescan.c\\\"\")) return 4;\n"
+          "    if (hdr_lvl_1 != 11 || main_lvl_0 != 22 || ov_lvl != 99 || restored_lvl != 0) return 5;\n"
+          "    if (!eq(cat_lit, \"P:rescan.c:Tue Nov 14 22:13:20 2023\")) return 6;\n"
+          "    return 0;\n"
+          "}\n" },
+        { "fi6798/cli_undef.c",
+          "#if defined(__FILE_NAME__) || defined(__INCLUDE_LEVEL__) || defined(__TIMESTAMP__)\n"
+          "#error expected -U to undefine macros\n"
+          "#endif\n"
+          "int main(void) { return 0; }\n" },
+        { "fi6798/cli_def.c",
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void)\n"
+          "{\n"
+          "    return !(eq(__FILE_NAME__, \"ov.c\") && __INCLUDE_LEVEL__ == 77 && eq(__TIMESTAMP__, \"custom_ts\"));\n"
+          "}\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_set_mtime(fx, "fi6798/rescan.c", 1700000000);
+    wf_dr_set_mtime(fx, "fi6798/rescan_h.h", 1700000100);
+    for (uint32_t m = 0u; m < 4u; m += 1u)
+    {
+        char obj[96], bin[96], lbl[128];
+        snprintf(obj, sizeof(obj), "fi6798/res_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/res_%s", modes[m]);
+        snprintf(lbl, sizeof(lbl), "fi6798 rescan %s", modes[m]);
+        if (wf_dr_need_env(fx, lbl, progs[m], "", env_utc, 2u, "%s -std=gnu17 -w -c fi6798/rescan.c -o %s", pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, lbl, obj, bin);
+        }
+        snprintf(obj, sizeof(obj), "fi6798/u_%s.o", modes[m]);
+        wf_dr_need_env(fx, "fi6798 -U", progs[m], "", env_utc, 2u,
+                       "%s -std=gnu17 -w -U__FILE_NAME__ -U__INCLUDE_LEVEL__ -U__TIMESTAMP__ -c fi6798/cli_undef.c -o %s",
+                       pflags[m], obj);
+        snprintf(obj, sizeof(obj), "fi6798/d_%s.o", modes[m]);
+        snprintf(bin, sizeof(bin), "fi6798/d_%s", modes[m]);
+        if (wf_dr_need_env(fx, "fi6798 -D", progs[m], "", env_utc, 2u,
+                           "%s -std=gnu17 -w '-D__FILE_NAME__=\"ov.c\"' -D__INCLUDE_LEVEL__=77 '-D__TIMESTAMP__=\"custom_ts\"' -c fi6798/cli_def.c -o %s",
+                           pflags[m], obj))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 -D run", obj, bin);
+        }
+    }
+}
+
+// Deterministic SOURCE_DATE_EPOCH (UTC across TZ values, bounds, leading zeros) and local TZ mtime formatting.
+static void wf_dr_fi_time(WfFx* fx, const char* opt_driver)
+{
+    static const char* const modes[4] = { "clang", "cc", "opt_list", "opt_strict" };
+    const char* const progs[4] = { fx->clang, fx->cc, opt_driver, opt_driver };
+    static const char* const pflags[4] = { "", "", "-O2 --opt-list --opt-verify", "-O2 --opt-strict --opt-verify" };
+    typedef struct WfFiTimeCase WfFiTimeCase;
+    struct WfFiTimeCase
+    {
+        const char* tag;
+        const char* env_sde;
+        const char* env_tz;
+        const char* want_ts;
+        const char* want_date;
+        const char* want_time;
+    };
+    static const WfFiTimeCase cases[] = {
+        { "sde0_utc", "SOURCE_DATE_EPOCH=0", "TZ=UTC", "Thu Jan  1 00:00:00 1970", "Jan  1 1970", "00:00:00" },
+        { "sde0_p9", "SOURCE_DATE_EPOCH=0", "TZ=UTC-9", "Thu Jan  1 00:00:00 1970", "Jan  1 1970", "00:00:00" },
+        { "sde0_m5", "SOURCE_DATE_EPOCH=0", "TZ=UTC+5", "Thu Jan  1 00:00:00 1970", "Jan  1 1970", "00:00:00" },
+        { "sde_mid", "SOURCE_DATE_EPOCH=1700000000", "TZ=UTC-9", "Tue Nov 14 22:13:20 2023", "Nov 14 2023", "22:13:20" },
+        { "sde_lz", "SOURCE_DATE_EPOCH=001700000000", "TZ=UTC+5", "Tue Nov 14 22:13:20 2023", "Nov 14 2023", "22:13:20" },
+        { "sde_max", "SOURCE_DATE_EPOCH=253402300799", "TZ=UTC+5", "Fri Dec 31 23:59:59 9999", "Dec 31 9999", "23:59:59" },
+        { "tz_utc", "SOURCE_DATE_EPOCH", "TZ=UTC", "Tue Nov 14 22:13:20 2023", NULL, NULL },
+        { "tz_p9", "SOURCE_DATE_EPOCH", "TZ=UTC-9", "Wed Nov 15 07:13:20 2023", NULL, NULL },
+        { "tz_m5", "SOURCE_DATE_EPOCH", "TZ=UTC+5", "Tue Nov 14 17:13:20 2023", NULL, NULL },
+    };
+    wf_dr_write(fx, "fi6798/time_unit.c",
+                "static int eq(const char* a, const char* b)\n"
+                "{\n"
+                "    unsigned i = 0;\n"
+                "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+                "    return a[i] == b[i];\n"
+                "}\n"
+                "int main(void)\n"
+                "{\n"
+                "    if (!eq(__TIMESTAMP__, WANT_TS)) return 1;\n"
+                "#ifdef WANT_DATE\n"
+                "    if (!eq(__DATE__, WANT_DATE) || !eq(__TIME__, WANT_TIME)) return 2;\n"
+                "#endif\n"
+                "    return 0;\n"
+                "}\n");
+    wf_dr_set_mtime(fx, "fi6798/time_unit.c", 1700000000);
+    for (uint32_t c = 0u; c < BUSTER_WF_FX_COUNT(cases); c += 1u)
+    {
+        const WfFiTimeCase* const tc = &cases[c];
+        const char* const env[2] = { tc->env_sde, tc->env_tz };
+        for (uint32_t m = 0u; m < 4u; m += 1u)
+        {
+            char obj[96], bin[96], lbl[128];
+            snprintf(obj, sizeof(obj), "fi6798/tm_%s_%s.o", tc->tag, modes[m]);
+            snprintf(bin, sizeof(bin), "fi6798/tm_%s_%s", tc->tag, modes[m]);
+            snprintf(lbl, sizeof(lbl), "fi6798 time %s %s", tc->tag, modes[m]);
+            bool ok;
+            if (tc->want_date != NULL)
+            {
+                ok = wf_dr_need_env(fx, lbl, progs[m], "", env, 2u,
+                                    "%s -std=gnu17 '-DWANT_TS=\"%s\"' '-DWANT_DATE=\"%s\"' '-DWANT_TIME=\"%s\"' -c fi6798/time_unit.c -o %s",
+                                    pflags[m], tc->want_ts, tc->want_date, tc->want_time, obj);
+            }
+            else
+            {
+                ok = wf_dr_need_env(fx, lbl, progs[m], "", env, 2u,
+                                    "%s -std=gnu17 '-DWANT_TS=\"%s\"' -c fi6798/time_unit.c -o %s",
+                                    pflags[m], tc->want_ts, obj);
+            }
+            if (ok)
+            {
+                wf_dr_fi_check_run(fx, lbl, obj, bin);
+            }
+        }
+    }
+}
+
+// Cache isolation: shared and dynamic headers, conditional headers, same-basename & mtime mutation.
+static void wf_dr_fi_caches(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    const char* const progs[3] = { fx->cc, opt_driver, fx->extra };
+    static const char* const pflags[3] = { "-std=gnu17", "-O2 --opt-verify -std=gnu17", "-std=gnu17" };
+    static const char* const tags[3] = { "cc", "opt", "wf" };
+    static const WfDrFile files[] = {
+        { "fi6798/pre_batch/common.h",
+          "#ifndef FI_COMMON_H\n#define FI_COMMON_H\n"
+          "#define PRE_FN __FILE_NAME__\n"
+          "#define PRE_LVL __INCLUDE_LEVEL__\n"
+          "#define PRE_TS __TIMESTAMP__\n"
+          "static inline int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "#endif\n" },
+        { "fi6798/pre_batch/depth_probe.h",
+          "__INCLUDE_LEVEL__\n" },
+        { "fi6798/pre_batch/depth_wrap.h",
+          "#include \"depth_probe.h\"\n" },
+        { "fi6798/pre_batch/u1.c",
+          "#include \"common.h\"\n"
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u1.c\") && eq(__BASE_FILE__, \"u1.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:13:20 2023\")); }\n"
+          "# 10 \"leaked.h\" 1\n"
+          "#line 99 \"leaked_name.c\"\n" },
+        { "fi6798/pre_batch/u2.c",
+          "#include \"common.h\"\n"
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u2.c\") && eq(__BASE_FILE__, \"u2.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:15:00 2023\")); }\n"
+          "# 20 \"leaked2.h\" 1\n" },
+        { "fi6798/pre_batch/u3.c",
+          "#include \"common.h\"\n"
+          "static const int d1 = \n#include \"depth_probe.h\"\n;\n"
+          "static const int d2 = \n#include \"depth_wrap.h\"\n;\n"
+          "int main(void) { return !(d1 == 1 && d2 == 2 && eq(PRE_FN, \"u3.c\") && eq(__BASE_FILE__, \"u3.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:16:40 2023\")); }\n" },
+        { "fi6798/pre_batch/sde1.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde1.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/pre_batch/sde2.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde2.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/pre_batch/sde3.c",
+          "#include \"common.h\"\n"
+          "int main(void) { return !(eq(PRE_FN, \"sde3.c\") && PRE_LVL == 0 && eq(PRE_TS, \"Tue Nov 14 22:21:40 2023\") && eq(__DATE__, \"Nov 14 2023\") && eq(__TIME__, \"22:21:40\")); }\n" },
+        { "fi6798/dyn_batch/dyn.h",
+          "static const int dyn_lvl = __INCLUDE_LEVEL__;\n"
+          "static const char dyn_fn[] = __FILE_NAME__;\n"
+          "static const char dyn_ts[] = __TIMESTAMP__;\n"
+          "static inline int dyn_eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n" },
+        { "fi6798/dyn_batch/wrap.h", "#include \"dyn.h\"\n" },
+        { "fi6798/dyn_batch/a.c",
+          "#include \"dyn.h\"\n"
+          "int main(void) { return !(dyn_lvl == 1 && dyn_eq(dyn_fn, \"dyn.h\") && dyn_eq(dyn_ts, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/dyn_batch/b.c",
+          "#include \"wrap.h\"\n"
+          "int main(void) { return !(dyn_lvl == 2 && dyn_eq(dyn_fn, \"dyn.h\") && dyn_eq(dyn_ts, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/dyn_batch/a2.c",
+          "#include \"dyn.h\"\n"
+          "int main(void) { return !(dyn_lvl == 1 && dyn_eq(dyn_fn, \"dyn.h\") && dyn_eq(dyn_ts, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/cond_batch/cond.h",
+          "#ifndef FI_COND_ONCE\n#define FI_COND_ONCE\n"
+          "#ifdef __FILE_NAME__\n"
+          "#if __INCLUDE_LEVEL__ == 1\n"
+          "#define FI_COND_RES 1\n"
+          "#else\n"
+          "#define FI_COND_RES 2\n"
+          "#endif\n"
+          "#else\n"
+          "#define FI_COND_RES 3\n"
+          "#endif\n"
+          "#endif\n" },
+        { "fi6798/cond_batch/wrap.h", "#include \"cond.h\"\n" },
+        { "fi6798/cond_batch/c1.c", "#include \"cond.h\"\nint main(void) { return FI_COND_RES != 1; }\n" },
+        { "fi6798/cond_batch/c2.c", "#include \"wrap.h\"\nint main(void) { return FI_COND_RES != 2; }\n" },
+        { "fi6798/cond_batch/c3.c", "#undef __FILE_NAME__\n#include \"cond.h\"\nint main(void) { return FI_COND_RES != 3; }\n" },
+        { "fi6798/same1/dup.c",
+          "#include <common.h>\n"
+          "int main(void) { return !(eq(PRE_FN, \"dup.c\") && eq(__FILE__, \"fi6798/same1/dup.c\") && eq(PRE_TS, \"Tue Nov 14 22:13:20 2023\")); }\n" },
+        { "fi6798/same2/dup.c",
+          "#include <common.h>\n"
+          "int main(void) { return !(eq(PRE_FN, \"dup.c\") && eq(__FILE__, \"fi6798/same2/dup.c\") && eq(PRE_TS, \"Tue Nov 14 22:15:00 2023\")); }\n" },
+        { "fi6798/same3/dup.c",
+          "#include <common.h>\n"
+          "int main(void) { return !(eq(PRE_FN, \"dup.c\") && eq(__FILE__, \"fi6798/same3/dup.c\") && eq(PRE_TS, \"Tue Nov 14 22:16:40 2023\")); }\n" },
+        { "fi6798/same_mut.c",
+          "static int eq(const char* a, const char* b)\n"
+          "{\n"
+          "    unsigned i = 0;\n"
+          "    while (a[i] != 0 && a[i] == b[i]) { i += 1; }\n"
+          "    return a[i] == b[i];\n"
+          "}\n"
+          "int main(void) { return !(eq(__FILE_NAME__, \"same_mut.c\") && eq(__TIMESTAMP__, WANT_TS)); }\n" },
+        { "fi6798/same.manifest",
+          "#buster-wf-manifest-v1\n"
+          "job s1\nsrc fi6798/same1/dup.c\nobj fi6798/mf_s1.o\ndep fi6798/mf_s1.d\ntarget fi6798/mf_s1.o\n\n"
+          "job s2\nsrc fi6798/same2/dup.c\nobj fi6798/mf_s2.o\ndep fi6798/mf_s2.d\ntarget fi6798/mf_s2.o\n\n"
+          "job s3\nsrc fi6798/same3/dup.c\nobj fi6798/mf_s3.o\ndep fi6798/mf_s3.d\ntarget fi6798/mf_s3.o\n" },
+    };
+    wf_dr_write_files(fx, files, BUSTER_WF_FX_COUNT(files));
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/u1.c", 1700000000);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/u2.c", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/u3.c", 1700000200);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde1.c", 1700000000);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde2.c", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/pre_batch/sde3.c", 1700000200);
+    wf_dr_set_mtime(fx, "fi6798/dyn_batch/dyn.h", 1700000100);
+    wf_dr_set_mtime(fx, "fi6798/same2/dup.c", 1700000100);
+    static const char* const env_sde[2] = { "SOURCE_DATE_EPOCH=1700000500", "TZ=UTC-9" };
+    for (uint32_t d = 0u; d < 3u; d += 1u)
+    {
+        if (wf_dr_need_env(fx, "fi6798 shared header batch", progs[d], "fi6798/pre_batch", env_utc, 2u,
+                           "%s -c u1.c u2.c u3.c", pflags[d]))
+        {
+            for (uint32_t u = 1u; u <= 3u; u += 1u)
+            {
+                char obj[64], bin[64];
+                snprintf(obj, sizeof(obj), "fi6798/pre_batch/u%u.o", u);
+                snprintf(bin, sizeof(bin), "fi6798/pre_batch/u%u_%s", u, tags[d]);
+                wf_dr_fi_check_run(fx, "fi6798 shared header unit", obj, bin);
+            }
+        }
+        if (wf_dr_need_env(fx, "fi6798 shared header sde batch", progs[d], "fi6798/pre_batch", env_sde, 2u,
+                           "%s -c sde1.c sde2.c sde3.c", pflags[d]))
+        {
+            for (uint32_t u = 1u; u <= 3u; u += 1u)
+            {
+                char obj[64], bin[64];
+                snprintf(obj, sizeof(obj), "fi6798/pre_batch/sde%u.o", u);
+                snprintf(bin, sizeof(bin), "fi6798/pre_batch/sde%u_%s", u, tags[d]);
+                wf_dr_fi_check_run(fx, "fi6798 shared header sde unit", obj, bin);
+            }
+        }
+        if (wf_dr_need_env(fx, "fi6798 dyn header batch", progs[d], "fi6798/dyn_batch", env_utc, 2u,
+                           "%s -c a.c a2.c b.c", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 dyn batch a", "fi6798/dyn_batch/a.o", "fi6798/dyn_batch/a_bin");
+            wf_dr_fi_check_run(fx, "fi6798 dyn batch a2", "fi6798/dyn_batch/a2.o", "fi6798/dyn_batch/a2_bin");
+            wf_dr_fi_check_run(fx, "fi6798 dyn batch b", "fi6798/dyn_batch/b.o", "fi6798/dyn_batch/b_bin");
+        }
+        if (wf_dr_need_env(fx, "fi6798 cond header batch", progs[d], "fi6798/cond_batch", env_utc, 2u, "%s -w -c c1.c c2.c c3.c", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 cond batch c1", "fi6798/cond_batch/c1.o", "fi6798/cond_batch/c1_bin");
+            wf_dr_fi_check_run(fx, "fi6798 cond batch c2", "fi6798/cond_batch/c2.o", "fi6798/cond_batch/c2_bin");
+            wf_dr_fi_check_run(fx, "fi6798 cond batch c3", "fi6798/cond_batch/c3.o", "fi6798/cond_batch/c3_bin");
+        }
+        wf_dr_set_mtime(fx, "fi6798/same1/dup.c", 1700000000);
+        wf_dr_set_mtime(fx, "fi6798/same2/dup.c", 1700000100);
+        wf_dr_set_mtime(fx, "fi6798/same3/dup.c", 1700000200);
+        if (d != 1u)
+        {
+            if (wf_dr_need_env(fx, "fi6798 same-basename manifest", progs[d], "", env_utc, 2u,
+                               "%s -Ifi6798/pre_batch -MD @fi6798/same.manifest --manifest-report fi6798/same_%s.rep",
+                               pflags[d], tags[d]))
+            {
+                wf_dr_fi_check_run(fx, "fi6798 same-basename s1", "fi6798/mf_s1.o", "fi6798/mf_s1_bin");
+                wf_dr_fi_check_run(fx, "fi6798 same-basename s2", "fi6798/mf_s2.o", "fi6798/mf_s2_bin");
+                wf_dr_fi_check_run(fx, "fi6798 same-basename s3", "fi6798/mf_s3.o", "fi6798/mf_s3_bin");
+            }
+        }
+        else
+        {
+            if (wf_dr_need_env(fx, "fi6798 same1 opt", progs[d], "", env_utc, 2u,
+                               "%s -Ifi6798/pre_batch -c fi6798/same1/dup.c -o fi6798/opt_s1.o", pflags[d]))
+            {
+                wf_dr_fi_check_run(fx, "fi6798 same1 opt", "fi6798/opt_s1.o", "fi6798/opt_s1_bin");
+            }
+            if (wf_dr_need_env(fx, "fi6798 same2 opt", progs[d], "", env_utc, 2u,
+                               "%s -Ifi6798/pre_batch -c fi6798/same2/dup.c -o fi6798/opt_s2.o", pflags[d]))
+            {
+                wf_dr_fi_check_run(fx, "fi6798 same2 opt", "fi6798/opt_s2.o", "fi6798/opt_s2_bin");
+            }
+        }
+        wf_dr_set_mtime(fx, "fi6798/same_mut.c", 1700000000);
+        if (wf_dr_need_env(fx, "fi6798 mtime t1", progs[d], "", env_utc, 2u,
+                           "%s '-DWANT_TS=\"Tue Nov 14 22:13:20 2023\"' -c fi6798/same_mut.c -o fi6798/same_mut1.o", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 mtime t1", "fi6798/same_mut1.o", "fi6798/same_mut1_bin");
+        }
+        wf_dr_set_mtime(fx, "fi6798/same_mut.c", 1700000200);
+        if (wf_dr_need_env(fx, "fi6798 mtime t2", progs[d], "", env_utc, 2u,
+                           "%s '-DWANT_TS=\"Tue Nov 14 22:16:40 2023\"' -c fi6798/same_mut.c -o fi6798/same_mut2.o", pflags[d]))
+        {
+            wf_dr_fi_check_run(fx, "fi6798 mtime t2", "fi6798/same_mut2.o", "fi6798/same_mut2_bin");
+        }
+    }
+}
+
+// Invalid controls (compile-only, never executed): #if string errors, bad SOURCE_DATE_EPOCH, bad line markers, #undef uses.
+static void wf_dr_fi_invalid(WfFx* fx, const char* opt_driver)
+{
+    static const char* const env_utc[2] = { "SOURCE_DATE_EPOCH", "TZ=UTC" };
+    const char* const progs[2] = { fx->cc, opt_driver };
+    static const char* const pflags[2] = { "-std=gnu17", "-O2 --opt-strict --opt-verify -std=gnu17" };
+    typedef struct WfFiBad WfFiBad;
+    struct WfFiBad
+    {
+        const char* file;
+        const char* text;
+        const char* msg;
+    };
+    static const WfFiBad bad_units[] = {
+        { "fi6798/bad_if_fn.c", "#if __FILE_NAME__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_if_ts.c", "#if __TIMESTAMP__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_if_sc1.c", "#if 0 && __FILE_NAME__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_if_sc2.c", "#if 1 || __TIMESTAMP__\nint x;\n#endif\n", "error" },
+        { "fi6798/bad_lm_12.c", "# 10 \"a.h\" 1 2\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_31.c", "# 10 \"a.h\" 3 1\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_4.c", "# 10 \"a.h\" 4\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_5.c", "# 10 \"a.h\" 5\nint x;\n", "invalid flag line marker" },
+        { "fi6798/bad_lm_nostr.c", "# 10 1\nint x;\n", "invalid filename for line marker" },
+        { "fi6798/bad_lm_pop0.c", "# 10 \"a.h\" 2\nint x;\n", "cannot pop empty include stack" },
+        { "fi6798/bad_lm_poph.c", "#include \"bad_pop_inc.h\"\nint x;\n", "cannot pop empty include stack" },
+        { "fi6798/bad_undef_fn.c", "#undef __FILE_NAME__\nconst char* p = __FILE_NAME__;\n", "error" },
+        { "fi6798/bad_undef_lvl.c", "#undef __INCLUDE_LEVEL__\nint x = __INCLUDE_LEVEL__;\n", "error" },
+        { "fi6798/bad_undef_ts.c", "#undef __TIMESTAMP__\nconst char* p = __TIMESTAMP__;\n", "error" },
+    };
+    static const char* const bad_sde[] = {
+        "SOURCE_DATE_EPOCH=",
+        "SOURCE_DATE_EPOCH=-1",
+        "SOURCE_DATE_EPOCH=abc",
+        "SOURCE_DATE_EPOCH= 1700000000",
+        "SOURCE_DATE_EPOCH=1700000000 ",
+        "SOURCE_DATE_EPOCH=+1700000000",
+        "SOURCE_DATE_EPOCH=253402300800",
+    };
+    wf_dr_write(fx, "fi6798/bad_pop_inc.h", "# 1 \"pop.c\" 2\nint h;\n");
+    wf_dr_write(fx, "fi6798/sde_ts.c", "const char* s = __TIMESTAMP__;\n");
+    wf_dr_write(fx, "fi6798/sde_date.c", "const char* s = __DATE__;\n");
+    wf_dr_write(fx, "fi6798/sde_time.c", "const char* s = __TIME__;\n");
+    wf_dr_write(fx, "fi6798/sde_unused.c", "int main(void) { return 0; }\n");
+    for (uint32_t i = 0u; i < BUSTER_WF_FX_COUNT(bad_units); i += 1u)
+    {
+        wf_dr_write(fx, bad_units[i].file, bad_units[i].text);
+        for (uint32_t d = 0u; d < 2u; d += 1u)
+        {
+            (void)unlink(wf_dr_at(fx, "fi6798/bad.o"));
+            wf_dr_refuse_env(fx, bad_units[i].msg, progs[d], "", env_utc, 2u, "%s -w -c %s -o fi6798/bad.o", pflags[d], bad_units[i].file);
+            wf_dr_need_absent(fx, bad_units[i].file, "fi6798/bad.o");
+        }
+    }
+    wf_dr_write(fx, "fi6798/lm_sys.c",
+                "# 1 \"sys.h\" 1 3 4\n#ifdef KEY extra\n#endif\n#line 7 \"alias.h\"\n#ifndef KEY extra\n#endif\n"
+                "# 2 \"parent.c\" 2\n_Static_assert(__INCLUDE_LEVEL__ == 0, \"restored\");\nint x;\n");
+    wf_dr_write(fx, "fi6798/lm_user.c",
+                "# 1 \"sys.h\" 1 3\n# 2 \"parent.c\" 2\n#ifdef KEY extra\n#endif\nint y;\n");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_need(fx, "system line marker", progs[d], "", "-std=c17 -c fi6798/lm_sys.c -o fi6798/lm_sys.o");
+        (void)unlink(wf_dr_at(fx, "fi6798/lm_user.o"));
+        wf_dr_refuse_env(fx, "extra tokens at end of #ifdef directive", progs[d], "", env_utc, 2u,
+                         "-std=c17 -c fi6798/lm_user.c -o fi6798/lm_user.o");
+        wf_dr_need_absent(fx, "returned to a user file", "fi6798/lm_user.o");
+    }
+    static const char* const sde_files[3] = { "fi6798/sde_ts.c", "fi6798/sde_date.c", "fi6798/sde_time.c" };
+    for (uint32_t s = 0u; s < BUSTER_WF_FX_COUNT(bad_sde); s += 1u)
+    {
+        const char* const env[2] = { bad_sde[s], "TZ=UTC" };
+        for (uint32_t f = 0u; f < 3u; f += 1u)
+        {
+            for (uint32_t d = 0u; d < 2u; d += 1u)
+            {
+                (void)unlink(wf_dr_at(fx, "fi6798/bad_sde.o"));
+                wf_dr_refuse_env(fx, "SOURCE_DATE_EPOCH", progs[d], "", env, 2u, "%s -c %s -o fi6798/bad_sde.o", pflags[d], sde_files[f]);
+                wf_dr_need_absent(fx, bad_sde[s], "fi6798/bad_sde.o");
+            }
+        }
+    }
+    // Lazy SOURCE_DATE_EPOCH validation (matching GCC): unused invalid SOURCE_DATE_EPOCH does not fail non-time units.
+    const char* const env_bad[2] = { "SOURCE_DATE_EPOCH=abc", "TZ=UTC" };
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_need_env(fx, "fi6798 lazy unused SOURCE_DATE_EPOCH", progs[d], "", env_bad, 2u, "%s -c fi6798/sde_unused.c -o fi6798/sde_unused.o", pflags[d]);
+    }
+}
+
+// File-context dynamic predefines __FILE_NAME__, __INCLUDE_LEVEL__ and __TIMESTAMP__ (#6798).
+static void wf_dr_file_info_macros(WfFx* fx)
+{
+    char opt_driver[BUSTER_WF_FX_PATH];
+    snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
+    wf_dr_mkdir(fx, "fi6798");
+    wf_dr_fi_includes(fx, opt_driver);
+    wf_dr_fi_lines(fx, opt_driver);
+    wf_dr_fi_rescan(fx, opt_driver);
+    wf_dr_fi_time(fx, opt_driver);
+    wf_dr_fi_caches(fx, opt_driver);
+    wf_dr_fi_invalid(fx, opt_driver);
+}
+
 // __TIME__ and __DATE__ stay constant within one translation unit across a delayed #include (#6637), and reset between
 // units in a batch compile.
 static void wf_dr_unit_time_consistent(WfFx* fx)
@@ -4901,6 +5651,7 @@ static void wf_dr_driver(WfFx* fx)
         wf_dr_unity_names(fx);
         wf_dr_many_inlines(fx);
         wf_dr_same_headers(fx);
+        wf_dr_file_info_macros(fx);
     }
     printf("driver fixtures: %u failures\n", fx->bad);
 }

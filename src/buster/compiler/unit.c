@@ -1608,6 +1608,14 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inc_stack[0].virt_file_off = eng->inc_stack[0].file_path_off;
     eng->inc_stack[0].virt_file_len = eng->inc_stack[0].file_path_len;
     eng->inc_stack[0].quoted_file_len = 0u;
+    eng->inc_stack[0].quoted_fname_len = 0u;
+    eng->inc_stack[0].ts_off = 0u;
+    eng->inc_stack[0].ts_len = 0u;
+    eng->inc_stack[0].include_level = 0u;
+    eng->inc_stack[0].marker_depth = 0u;
+    eng->inc_stack[0].marker_class = 0u;
+    eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
+    eng->pp_has_unit_time = false;
     {
         const uint32_t base_keep = eng->src_mapped_len != 0u ? (uint32_t)(eng->src_mapped_len + 4096u) : (eng->static_front ? 0u : 4096u);
         const uint32_t path_keep = eng->inc_stack[0].file_path_off + eng->inc_stack[0].file_path_len + 16u;
@@ -2735,7 +2743,13 @@ static void wf_push_cli_include_cold(WfEngine* eng, const char* name)
     }
     if (found)
     {
+        const uint32_t prev_depth = eng->inc_depth;
         eng->lex_pos = wf_pp_push_file_by_path_cold(eng, path, dir_idx, eng->lex_pos);
+        if (!eng->failed && eng->inc_depth > prev_depth)
+        {
+            // Each -include file is included directly at level 1, even when several are queued on inc_stack.
+            eng->inc_stack[eng->inc_depth].include_level = 1u;
+        }
     }
     else
     {
@@ -2859,6 +2873,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
     }
     eng->lex_pos = (uint64_t)eng->cur_src_start;
     eng->pp_has_unit_time = false;
+    eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
     eng->pp_pragma_pending = false;
     eng->pp_allowed = eng->allowed_conversions;
     eng->pp_allowed_sp = 0u;
@@ -3568,6 +3583,8 @@ static void wf_pipe_sync_fe_back(WfEngine* eng, const WfEngine* fe)
     eng->pp_has_split_parens = eng->pp_has_split_parens || fe->pp_has_split_parens;
     eng->pp_unit_time = fe->pp_unit_time;
     eng->pp_has_unit_time = fe->pp_has_unit_time;
+    eng->sde_epoch = fe->sde_epoch;
+    eng->sde_state = fe->sde_state;
     eng->pp_baked_lazy = fe->pp_baked_lazy;
     eng->inc_depth = fe->inc_depth;
     eng->lex_pos = fe->lex_pos;
