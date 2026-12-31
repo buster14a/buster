@@ -403,6 +403,8 @@ struct WfVlUnit
 // list_commas.c has commas in the parentheses and subscripts, and between the `?` and `:`, of elements, arguments and declarators (#6717, #6727);
 // at every tile target too.
 // loop_return.c returns from loops without braces that end their function (#6715); at every tile target too.
+// modifiable.c stores to, steps and addresses what looks like a value or a `const` object and is none (#6496), and has each kind of the short
+// statements that go around the walk over an expression; at every tile target too.
 // comma_inside.c has commas and colons in the braces and brackets of a _Generic's associations and of arguments; at every tile target too.
 // init_again.c runs initializer lists again with a goto, which read what their objects have from the last time (#6323); at every tile target too.
 // transparent_union.c passes pointers and numbers for parameters of a transparent union, as bind and accept have (#6261); at every tile target too.
@@ -786,6 +788,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "hash_line_crlf", true },
     { "hash_line_blank", true },
     { "members", true },
+    { "modifiable", true },
     { "nested_room", true },
     { "specifiers", true },
     { "splice_token", true },

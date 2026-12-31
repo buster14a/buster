@@ -570,6 +570,11 @@ static inline uint8_t wf_b1_v_kind(WfB1Val v)
 {
     return (uint8_t)(v.meta & 0x0Fu);
 }
+// Whether V is what lies somewhere, an object nearly always.
+static bool wf_b1_has_place(WfB1Val v)
+{
+    return wf_b1_v_kind(v) >= WF_B1_V_VAR && wf_b1_v_kind(v) <= WF_B1_V_BF_VAR;
+}
 static inline uint16_t wf_b1_v_mfl(WfB1Val v)
 {
     return (uint16_t)(v.meta & 0xF0u);
@@ -6790,6 +6795,10 @@ static WfB1Val wf_b1_emit_incdec(WfB1FnCtx* fc, WfB1Val lhs, bool is_inc, bool i
         const uint8_t lk = wf_b1_v_kind(lhs);
         const uint16_t lmfl = wf_b1_v_access(lhs);
         const WfTypeCode lcode = wf_b1_v_code(lhs);
+        if (BUSTER_UNLIKELY(wf_place_is_whole(lhs.wf_ty)))
+        {
+            wf_place_check_whole_cold(fc->eng, lhs.wf_ty, true);
+        }
         WfB1Val stable_lhs = lhs;
         if (lk == WF_B1_V_ADDR || lk == WF_B1_V_SYM)
         {
@@ -7440,6 +7449,7 @@ BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_b1_emit_member_slow_cold(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uint32_t field_id)
 {
     WfB1Val res = wf_b1_v_none();
+    fc->eng->place_mark |= !is_arrow && wf_b1_v_kind(base) == WF_B1_V_SSA ? BUSTER_WF_PLACE_ODD : 0u; // `f().x`
     base = wf_b1_plain_pointer(fc->eng, base);
     uint32_t bty = wf_ty_strip_bitfield(base.wf_ty);
     if (BUSTER_UNLIKELY(is_arrow && (bty & BUSTER_WF_TY_ARRAY) != 0u))
@@ -7533,7 +7543,7 @@ static WfB1Val wf_b1_emit_member(WfB1FnCtx* fc, WfB1Val base, bool is_arrow, uin
         const WfMemberCache* const mc1 =
             eng->member_l1 + ((fkey * UINT32_C(0x9e3779b1)) >> eng->member_l1_shift);
         // The entry can be another field's, whose number is one of this unit or 0, so its code can be read, and isn't used.
-        const WfTypeCode f_code = wf_field_code(&eng->struct_fields[mc1->field_idx]);
+        const WfTypeCode f_code = wf_field_code(&eng->struct_fields[wf_member_cache_field(mc1)]);
         // Nothing volatile, neither the field nor on the way to it, and no type with a row, which an atomic pointer's has.
         const uint32_t own = is_arrow ? BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_VOLATILE << 1u : BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_VOLATILE;
         const uint32_t odd = fc->opt->struct_from[sid] | (wf_b1_v_code(base) & own) | (f_code & (BUSTER_WF_TYPE_ROW | BUSTER_WF_TYPE_VOLATILE)) |
