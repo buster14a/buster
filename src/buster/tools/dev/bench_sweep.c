@@ -1753,11 +1753,11 @@ static const char wfs_test_driver[] =
     "out=; unit=; mode=; want=0; list=0; next=\n"
     "for a\n"
     "do\n"
-    "case \"$next$a\" in -o) next=o ;; o*) out=$a; next= ;; -O2) want=1 ;; --opt-list) list=1 ;; --index|--declarations) mode=$a ;; *.c|*.cpp) unit=$a ;; esac\n"
+    "case \"$next$a\" in -o) next=o ;; o*) out=$a; next= ;; -O0) want=0 ;; -O2) want=1 ;; --opt-list) list=1 ;; --index|--declarations) mode=$a ;; *.c|*.cpp) unit=$a ;; esac\n"
     "done\n"
     "case $kind$mode in\n"
     "cc) test $list = 0 || { echo unsupported; exit 1; }; echo wf_bench_plain > \"$out\" ;;\n"
-    "opt) test $want = 1 && name=wf_bench_optimized || name=wf_bench_plain; echo $name$other > \"$out\"; test $list$want = 11 && echo \"wf_opt_fn: 0 $name $state\"; true ;;\n"
+    "opt) test \"$want\" = 1 -o \"$force_o2\" = 1 && name=wf_bench_optimized || name=wf_bench_plain; echo $name$other > \"$out\"; test \"$list$want\" = 11 -o \"$list$force_o2\" = 11 && echo \"wf_opt_fn: 0 $name $state\"; true ;;\n"
     "cxx--index) grep -q '}' \"$unit\" || { echo unmatched; exit 1; } ;;\n"
     "cxx--declarations) echo 'namespace wf_bench_space' ;;\n"
     "nothing*) ;;\n"
@@ -1770,68 +1770,167 @@ struct WfsTestKind
 {
     const char* what;
     const char* first; // its first line, or NULL for a file that can't start
-    bool passes[WFS_DRIVERS];
+    bool passes[WFS_MODES];
 };
 
 #define BUSTER_WFS_COPY_IS "case $0 in */wf_bench-*) kind="
 static const WfsTestKind wfs_test_kinds[] = {
-    { "a buster-cc", "kind=cc", { true, false, false } },
-    { "a buster-opt", "kind=opt state=optimized", { false, true, false } },
-    { "a buster-cxx", "kind=cxx", { false, false, true } },
-    { "a buster-opt whose copies are a buster-cc", BUSTER_WFS_COPY_IS "cc ;; *) kind=opt state=optimized ;; esac", { true, false, false } },
-    { "a buster-cc whose copies are a buster-opt", BUSTER_WFS_COPY_IS "opt state=optimized ;; *) kind=cc ;; esac", { false, true, false } },
-    { "a buster-cxx whose copies are a buster-cc", BUSTER_WFS_COPY_IS "cc ;; *) kind=cxx ;; esac", { true, false, false } },
-    { "a buster-opt only where the list is asked for", "kind=cc; case \" $* \" in *' --opt-list '*) kind=opt state=optimized ;; esac", { true, false, false } },
-    { "a buster-opt whose list is of another object", "kind=opt state=optimized; case \" $* \" in *' --opt-list '*) other=_other ;; esac", { false, false, false } },
-    { "a buster-opt that keeps to -O0's code", "kind=opt state=O0", { false, false, false } },
-    { "a buster-cxx only where declarations are asked for", "kind=nothing; case \" $* \" in *' --declarations '*) kind=cxx ;; esac", { false, false, false } },
-    { "one that does nothing", "kind=nothing", { false, false, false } },
-    { "one that fails behind its work", "kind=fails", { false, false, false } },
-    { "one that can't start", NULL, { false, false, false } },
+    { "a buster-cc", "kind=cc", { true, false, false, false } },
+    { "a buster-opt", "kind=opt state=optimized", { false, true, true, false } },
+    { "a buster-cxx", "kind=cxx", { false, false, false, true } },
+    { "a buster-opt forced to -O2", "kind=opt force_o2=1 state=optimized", { false, false, true, false } },
+    { "a buster-opt whose copies are a buster-cc", BUSTER_WFS_COPY_IS "cc ;; *) kind=opt state=optimized ;; esac", { true, false, false, false } },
+    { "a buster-cc whose copies are a buster-opt", BUSTER_WFS_COPY_IS "opt state=optimized ;; *) kind=cc ;; esac", { false, true, true, false } },
+    { "a buster-cxx whose copies are a buster-cc", BUSTER_WFS_COPY_IS "cc ;; *) kind=cxx ;; esac", { true, false, false, false } },
+    { "a buster-opt only where the list is asked for", "kind=cc; case \" $* \" in *' --opt-list '*) kind=opt state=optimized ;; esac", { true, false, false, false } },
+    { "a buster-opt whose list is of another object", "kind=opt state=optimized; case \" $* \" in *' --opt-list '*) other=_other ;; esac", { false, false, false, false } },
+    { "a buster-opt that keeps to -O0's code", "kind=opt state=O0", { false, false, false, false } },
+    { "a buster-cxx only where declarations are asked for", "kind=nothing; case \" $* \" in *' --declarations '*) kind=cxx ;; esac", { false, false, false, false } },
+    { "one that does nothing", "kind=nothing", { false, false, false, false } },
+    { "one that fails behind its work", "kind=fails", { false, false, false, false } },
+    { "one that can't start", NULL, { false, false, false, false } },
 };
 #define BUSTER_WFS_TEST_KINDS (sizeof(wfs_test_kinds) / sizeof(wfs_test_kinds[0]))
-static const uint32_t wfs_test_right[WFS_DRIVERS] = { 0u, 1u, 2u };
+static const uint32_t wfs_test_right[WFS_MODES] = { 0u, 1u, 1u, 2u };
+static const WfsSide wfs_test_mode_sides[WFS_MODES] = {
+    [WFS_MODE_CC] = { .driver = WFS_DRIVER_CC, .flag = (char*)"" },
+    [WFS_MODE_OPT_O0] = { .driver = WFS_DRIVER_OPT, .flag = (char*)"-O0" },
+    [WFS_MODE_OPT_OPT] = { .driver = WFS_DRIVER_OPT, .flag = (char*)"-O2" },
+    [WFS_MODE_CXX] = { .driver = WFS_DRIVER_CXX, .flag = (char*)"" },
+};
+
+static bool wfs_test_write_driver(const char* path, size_t kind)
+{
+    const char* const first = wfs_test_kinds[kind].first;
+    FILE* const file = fopen(path, "w");
+    const bool written = file != NULL && (first == NULL || fprintf(file, "#!/bin/sh\n%s\n%s", first, wfs_test_driver) > 0);
+    return file != NULL && fclose(file) == 0 && written && chmod(path, first != NULL ? 0755 : 0644) == 0;
+}
 
 // Puts drivers into the places of a sweep's directory: KIND in the last one, and in the other three what belongs there or KIND as well.
-static bool wfs_test_drivers(const char* directory, WfsDriver which, size_t kind, bool alone)
+static bool wfs_test_drivers_mode(const char* directory, WfsMode mode, size_t kind, bool alone)
 {
     static const char* const places[4] = { "base/p0", "base/p528", "head/p0", "head/p528" };
     bool made = wfs_shell("rm -rf '%s' && mkdir -p '%s/raw' '%s/wavefront-inputs' '%s/base/p0' '%s/base/p528' '%s/head/p0' '%s/head/p528'", directory, directory, directory, directory, directory, directory, directory) == 0;
     for (uint32_t place = 0u; made && place < 4u; place += 1u)
     {
-        const char* const first = wfs_test_kinds[!alone && place != 3u ? wfs_test_right[which] : kind].first;
-        const char* const path = wfb_text("%s/%s/buster-cc", directory, places[place]);
-        FILE* const file = fopen(path, "w");
-        const bool written = file != NULL && (first == NULL || fprintf(file, "#!/bin/sh\n%s\n%s", first, wfs_test_driver) > 0);
-        made = file != NULL && fclose(file) == 0 && written && chmod(path, first != NULL ? 0755 : 0644) == 0;
+        const size_t use_kind = !alone && place != 3u ? wfs_test_right[mode] : kind;
+        made = wfs_test_write_driver(wfb_text("%s/%s/buster-cc", directory, places[place]), use_kind);
     }
     return made;
 }
 
-// Whether each kind of driver passes as the drivers that it is when it is timed, and as no other.
+// Puts per-side drivers into base/p{0,528} and head/p{0,528}.
+static bool wfs_test_pair_drivers(const char* directory, size_t base_kind, size_t head_kind)
+{
+    static const char* const places[4] = { "base/p0", "base/p528", "head/p0", "head/p528" };
+    bool made = wfs_shell("rm -rf '%s' && mkdir -p '%s/raw' '%s/wavefront-inputs' '%s/base/p0' '%s/base/p528' '%s/head/p0' '%s/head/p528'", directory, directory, directory, directory, directory, directory, directory) == 0;
+    for (uint32_t place = 0u; made && place < 4u; place += 1u)
+    {
+        made = wfs_test_write_driver(wfb_text("%s/%s/buster-cc", directory, places[place]), place < 2u ? base_kind : head_kind);
+    }
+    return made;
+}
+
+// Whether each kind of driver passes as the modes that it is when it is timed, and as no other.
 static bool wfs_test_modes(const char* work)
 {
     const char* const directory = wfb_text("%s/modes", work);
     bool ok = true;
     for (size_t kind = 0u; kind < BUSTER_WFS_TEST_KINDS; kind += 1u)
     {
-        for (uint32_t which = 0u; which < WFS_DRIVERS; which += 1u)
+        for (uint32_t mode = 0u; mode < WFS_MODES; mode += 1u)
         {
+            const WfsSide sides[2] = { wfs_test_mode_sides[mode], wfs_test_mode_sides[mode] };
             for (uint32_t alone = 0u; alone < 2u; alone += 1u)
             {
-                const bool made = wfs_test_drivers(directory, (WfsDriver)which, kind, alone != 0u);
+                const bool made = wfs_test_drivers_mode(directory, (WfsMode)mode, kind, alone != 0u);
                 const int saved = wfb_silence_stderr();
-                const bool passed = made && wfs_shows_mode(directory, (WfsDriver)which, "buster-cc");
+                const bool passed = made && wfs_shows_modes(directory, sides, "buster-cc");
                 wfb_restore_stderr(saved);
-                if (!made || passed != wfs_test_kinds[kind].passes[which])
+                if (!made || passed != wfs_test_kinds[kind].passes[mode])
                 {
-                    fprintf(stderr, "wf_bench --self-test FAIL: %s%s %s as %s\n", wfs_test_kinds[kind].what, alone != 0u ? "" : " behind three that are right", passed ? "passes" : "is refused", wfs_driver_names[which]);
+                    fprintf(stderr, "wf_bench --self-test FAIL: %s%s %s as %s\n", wfs_test_kinds[kind].what, alone != 0u ? "" : " behind three that are right", passed ? "passes" : "is refused", wfs_side_label(&sides[0]));
                     ok = false;
                 }
             }
         }
     }
+    // Mixed per-side mode checks (independent of CPU 2 affinity): verify side-naming on swapped programs, buster-opt
+    // forced to -O2 where -O0 is timed, and buster-cc in place of buster-opt -O0.
+    static const struct
+    {
+        const char* what;
+        WfsSide sides[2];
+        size_t base_kind;
+        size_t head_kind;
+        bool expect_ok;
+        const char* expect_a;
+        const char* expect_b;
+        const char* forbid;
+    } side_cases[] = {
+        { "valid buster-cc -O0 vs buster-opt -O0", { { WFS_DRIVER_CC, (char*)"-O0" }, { WFS_DRIVER_OPT, (char*)"-O0" } }, 0u, 1u, true, NULL, NULL, NULL },
+        { "swapped programs", { { WFS_DRIVER_CC, (char*)"-O0" }, { WFS_DRIVER_OPT, (char*)"-O0" } }, 1u, 0u, false, "wf_bench: base (", "wf_bench: head (", NULL },
+        { "buster-opt -O2 for -O0 on head", { { WFS_DRIVER_CC, (char*)"-O0" }, { WFS_DRIVER_OPT, (char*)"-O0" } }, 0u, 3u, false, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (" },
+        { "buster-cc for buster-opt -O0 on head", { { WFS_DRIVER_CC, (char*)"-O0" }, { WFS_DRIVER_OPT, (char*)"-O0" } }, 0u, 0u, false, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (" },
+    };
+    const char* const err_path = wfb_text("%s/modes.err", work);
+    for (size_t c = 0u; ok && c < sizeof(side_cases) / sizeof(side_cases[0]); c += 1u)
+    {
+        const bool made = wfs_test_pair_drivers(directory, side_cases[c].base_kind, side_cases[c].head_kind);
+        fflush(stderr);
+        const int saved = dup(STDERR_FILENO);
+        const int fd = open(err_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (saved >= 0 && fd >= 0)
+        {
+            (void)dup2(fd, STDERR_FILENO);
+            close(fd);
+        }
+        const bool passed = made && wfs_shows_modes(directory, side_cases[c].sides, "buster-cc");
+        wfb_restore_stderr(saved);
+        size_t err_size = 0u;
+        char* const diag = wfs_bytes(err_path, &err_size);
+        const bool diag_ok = diag != NULL &&
+                             (side_cases[c].expect_a == NULL || strstr(diag, side_cases[c].expect_a) != NULL) &&
+                             (side_cases[c].expect_b == NULL || strstr(diag, side_cases[c].expect_b) != NULL) &&
+                             (side_cases[c].forbid == NULL || strstr(diag, side_cases[c].forbid) == NULL);
+        if (!made || passed != side_cases[c].expect_ok || !diag_ok)
+        {
+            fprintf(stderr, "wf_bench --self-test FAIL: per-side mode check (%s): passed=%d diag=%s\n", side_cases[c].what, (int)passed, diag != NULL ? diag : "(null)");
+            ok = false;
+        }
+        free(diag);
+    }
     return ok;
+}
+
+// Runs a hold in a child process, capturing its stderr into `diag` and returning whether it failed (non-zero exit)
+// and whether it reached the first cell (`timed`).
+static bool wfs_test_run_hold(const char* directory, const char* self, const char* diag_path, bool* out_failed, bool* out_timed)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int err_fd = open(diag_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        const int null_fd = open("/dev/null", O_WRONLY);
+        if (err_fd >= 0)
+        {
+            (void)dup2(err_fd, STDERR_FILENO);
+            close(err_fd);
+        }
+        if (null_fd >= 0)
+        {
+            (void)dup2(null_fd, STDOUT_FILENO);
+            close(null_fd);
+        }
+        _exit(wfs_hold(directory, self, NULL));
+    }
+    int status = 0;
+    const bool waited = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+    *out_failed = waited && WEXITSTATUS(status) != 0;
+    *out_timed = access(wfb_text("%s/timed", directory), F_OK) == 0;
+    return waited;
 }
 
 // The same where it counts. With one wrong build among four a hold fails before its first cell, and with four right ones it comes to that cell.
@@ -1840,49 +1939,621 @@ static bool wfs_test_holds(const char* work)
 {
     static const struct
     {
-        WfsDriver which;
+        WfsMode mode;
         const char* settings; // the corpus and the flag in the manifest
         uint32_t kind;        // of wfs_test_kinds
         bool timed;
     } cases[] = {
-        { WFS_DRIVER_CC, "sqlite3 -", 0u, true },
-        { WFS_DRIVER_CC, "sqlite3 -", 1u, false },
-        { WFS_DRIVER_CC, "sqlite3 -", 4u, false },
-        { WFS_DRIVER_OPT, "sqlite3 -O2", 1u, true },
-        { WFS_DRIVER_OPT, "sqlite3 -O2", 0u, false },
-        { WFS_DRIVER_OPT, "sqlite3 -O2", 3u, false },
-        { WFS_DRIVER_OPT, "sqlite3 -O2", 6u, false },
-        { WFS_DRIVER_CXX, "headers -", 2u, true },
-        { WFS_DRIVER_CXX, "headers -", 5u, false },
-        { WFS_DRIVER_CXX, "headers -", 9u, false },
+        { WFS_MODE_CC, "sqlite3 -", 0u, true },
+        { WFS_MODE_CC, "sqlite3 -", 1u, false },
+        { WFS_MODE_CC, "sqlite3 -", 5u, false },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 1u, true },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 0u, false },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 4u, false },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 7u, false },
+        { WFS_MODE_CXX, "headers -", 2u, true },
+        { WFS_MODE_CXX, "headers -", 6u, false },
+        { WFS_MODE_CXX, "headers -", 10u, false },
     };
     const char* const directory = wfb_text("%s/hold", work);
     const char* const self = wfb_text("%s/wf_bench", directory);
+    const char* const diag_path = wfb_text("%s/hold.err", work);
     bool ok = true;
     for (size_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {
-        const char* const only = cases[c].which == WFS_DRIVER_CXX ? BUSTER_WFB_HEADERS : "sqlite3";
-        const bool made = wfs_test_drivers(directory, cases[c].which, cases[c].kind, false) &&
+        const char* const only = cases[c].mode == WFS_MODE_CXX ? BUSTER_WFB_HEADERS : "sqlite3";
+        const bool made = wfs_test_drivers_mode(directory, cases[c].mode, cases[c].kind, false) &&
                           wfs_shell("cd '%s' && printf '#!/bin/sh\\n: > \"${0%%%%/*}/timed\"\\nexit 1\\n' > wf_bench && chmod +x wf_bench && echo x > wavefront-inputs/x && { echo '%s aaaa bbbb' && %s; } > manifest",
                                     directory, cases[c].settings, wfs_hashes(only)) == 0;
-        fflush(NULL);
-        const pid_t child = made ? fork() : -1;
-        if (child == 0)
+        bool failed = false;
+        bool timed = false;
+        const bool ran = made && wfs_test_run_hold(directory, self, diag_path, &failed, &timed);
+        if (!ran || !failed || timed != cases[c].timed)
         {
-            (void)wfb_silence_stderr();
-            (void)dup2(2, 1);
-            _exit(wfs_hold(directory, self, NULL));
-        }
-        int status = 0;
-        const bool failed = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) != 0;
-        const bool timed = access(wfb_text("%s/timed", directory), F_OK) == 0;
-        if (!failed || timed != cases[c].timed)
-        {
-            fprintf(stderr, "wf_bench --self-test FAIL: a hold of %s with %s among its builds %s\n", wfs_driver_names[cases[c].which], wfs_test_kinds[cases[c].kind].what,
+            fprintf(stderr, "wf_bench --self-test FAIL: a hold of %s with %s among its builds %s\n", wfs_side_label(&wfs_test_mode_sides[cases[c].mode]), wfs_test_kinds[cases[c].kind].what,
                     !failed ? "didn't run or ends well" : timed ? "times it" : "never comes to a cell");
             ok = false;
         }
     }
+    // Mixed two-program / one-revision holds (#7190): right pair reaches cell 1; swapped programs, buster-opt at -O2
+    // where -O0 is timed (on either side), buster-cc in place of buster-opt -O0 (on either side), and buster-opt in
+    // place of buster-cc -O0 all fail before cell 1 and name the offending side.
+    static const struct
+    {
+        const char* what;
+        const char* header;
+        size_t base_kind;
+        size_t head_kind;
+        bool timed;
+        const char* expect_side;
+        const char* expect_other;
+        const char* forbid_side;
+        bool transcript;
+    } mixed[] = {
+        { "buster-cc -O0 vs buster-opt -O0 (valid, one revision)", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 1u, true, NULL, NULL, NULL, false },
+        { "swapped programs (buster-opt on base, buster-cc on head)", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 1u, 0u, false, "wf_bench: base (", "wf_bench: head (", NULL, true },
+        { "buster-opt -O2 instead of timed -O0 on head", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 3u, false, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (", true },
+        { "buster-opt -O2 instead of timed -O0 on base", "sweep-v2 sqlite3 buster-opt -O0 buster-cc -O0 aaaa aaaa", 3u, 0u, false, "wf_bench: base (", "isn't buster-opt -O0", "wf_bench: head (", false },
+        { "buster-cc in place of buster-opt -O0 on head", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 0u, false, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (", true },
+        { "buster-cc in place of buster-opt -O0 on base", "sweep-v2 sqlite3 buster-opt -O0 buster-cc -O0 aaaa aaaa", 0u, 0u, false, "wf_bench: base (", "isn't buster-opt -O0", "wf_bench: head (", false },
+        { "buster-opt in place of buster-cc -O0 on base", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 1u, 1u, false, "wf_bench: base (", "isn't buster-cc -O0", "wf_bench: head (", false },
+        { "buster-opt -O2 vs buster-opt -O0 (valid, one revision)", "sweep-v2 sqlite3 buster-opt -O2 buster-opt -O0 aaaa aaaa", 1u, 1u, true, NULL, NULL, NULL, false },
+    };
+    for (size_t c = 0u; c < sizeof(mixed) / sizeof(mixed[0]); c += 1u)
+    {
+        const bool made = wfs_test_pair_drivers(directory, mixed[c].base_kind, mixed[c].head_kind) &&
+                          wfs_shell("cd '%s' && printf '#!/bin/sh\\n: > \"${0%%%%/*}/timed\"\\nexit 1\\n' > wf_bench && chmod +x wf_bench && echo x > wavefront-inputs/x && { echo '%s' && %s; } > manifest",
+                                    directory, mixed[c].header, wfs_hashes("sqlite3")) == 0;
+        bool failed = false;
+        bool timed = false;
+        const bool ran = made && wfs_test_run_hold(directory, self, diag_path, &failed, &timed);
+        size_t diag_size = 0u;
+        char* const diag = wfs_bytes(diag_path, &diag_size);
+        const bool diag_ok = diag != NULL && (mixed[c].expect_side == NULL || strstr(diag, mixed[c].expect_side) != NULL) &&
+                             (mixed[c].expect_other == NULL || strstr(diag, mixed[c].expect_other) != NULL) &&
+                             (mixed[c].forbid_side == NULL || strstr(diag, mixed[c].forbid_side) == NULL);
+        if (!ran || !failed || timed != mixed[c].timed || !diag_ok)
+        {
+            fprintf(stderr, "wf_bench --self-test FAIL: mixed hold (%s): failed=%d timed=%d (want %d) diag=%s\n",
+                    mixed[c].what, (int)failed, (int)timed, (int)mixed[c].timed, diag != NULL ? diag : "(null)");
+            ok = false;
+        }
+        else if (mixed[c].transcript)
+        {
+            printf("wf_bench --self-test: --sweep refusal [%s] (0 cells run):\n%s", mixed[c].what, diag);
+        }
+        free(diag);
+    }
+    return ok;
+}
+
+// Custom seekable stream for exercising wfs_bytes_stream on short reads, chunked reads, read errors and concurrent growth.
+typedef struct WfsTestCookie WfsTestCookie;
+struct WfsTestCookie
+{
+    const char* data;
+    size_t advertised;
+    size_t readable;
+    size_t chunk;
+    size_t pos;
+    bool fail_at_end;
+};
+
+static ssize_t wfs_test_cookie_read(void* cookie, char* buf, size_t size)
+{
+    WfsTestCookie* const c = (WfsTestCookie*)cookie;
+    ssize_t got = 0;
+    if (c->pos >= c->readable)
+    {
+        got = c->fail_at_end ? -1 : 0;
+    }
+    else
+    {
+        size_t avail = c->readable - c->pos;
+        if (c->chunk > 0u && avail > c->chunk)
+        {
+            avail = c->chunk;
+        }
+        if (avail > size)
+        {
+            avail = size;
+        }
+        memcpy(buf, c->data + c->pos, avail);
+        c->pos += avail;
+        got = (ssize_t)avail;
+    }
+    return got;
+}
+
+static int wfs_test_cookie_seek(void* cookie, off64_t* offset, int whence)
+{
+    WfsTestCookie* const c = (WfsTestCookie*)cookie;
+    int rc = 0;
+    off64_t next = -1;
+    if (whence == SEEK_SET)
+    {
+        next = *offset;
+    }
+    else if (whence == SEEK_CUR)
+    {
+        next = (off64_t)c->pos + *offset;
+    }
+    else if (whence == SEEK_END)
+    {
+        next = (off64_t)c->advertised + *offset;
+    }
+    if (next < 0)
+    {
+        rc = -1;
+    }
+    else
+    {
+        c->pos = (size_t)next;
+        *offset = next;
+    }
+    return rc;
+}
+
+static bool wfs_test_bytes(const char* work)
+{
+    const cookie_io_functions_t io = {
+        .read = wfs_test_cookie_read,
+        .write = NULL,
+        .seek = wfs_test_cookie_seek,
+        .close = NULL,
+    };
+    // Two distinct 16-byte objects whose first 11 bytes match: short reads of 11 bytes must both fail (return NULL, size 0),
+    // never comparing equal prefixes.
+    WfsTestCookie short_a = { .data = "same-prefix-AAAA", .advertised = 16u, .readable = 11u };
+    WfsTestCookie short_b = { .data = "same-prefix-BBBB", .advertised = 16u, .readable = 11u };
+    WfsTestCookie chunked = { .data = "0123456789abcdef", .advertised = 16u, .readable = 16u, .chunk = 7u };
+    WfsTestCookie err_end = { .data = "same-prefix-AAAA", .advertised = 16u, .readable = 11u, .fail_at_end = true };
+    WfsTestCookie grew = { .data = "0123456789abcdef", .advertised = 10u, .readable = 16u };
+    FILE* const fa = fopencookie(&short_a, "rb", io);
+    FILE* const fb = fopencookie(&short_b, "rb", io);
+    FILE* const fc = fopencookie(&chunked, "rb", io);
+    FILE* const fd = fopencookie(&err_end, "rb", io);
+    FILE* const fe = fopencookie(&grew, "rb", io);
+    size_t sa = 99u;
+    size_t sb = 99u;
+    size_t sc = 0u;
+    size_t sd = 99u;
+    size_t se = 99u;
+    char* const ba = fa != NULL ? wfs_bytes_stream(fa, &sa) : NULL;
+    char* const bb = fb != NULL ? wfs_bytes_stream(fb, &sb) : NULL;
+    char* const bc = fc != NULL ? wfs_bytes_stream(fc, &sc) : NULL;
+    char* const bd = fd != NULL ? wfs_bytes_stream(fd, &sd) : NULL;
+    char* const be = fe != NULL ? wfs_bytes_stream(fe, &se) : NULL;
+    if (fa != NULL)
+    {
+        fclose(fa);
+    }
+    if (fb != NULL)
+    {
+        fclose(fb);
+    }
+    if (fc != NULL)
+    {
+        fclose(fc);
+    }
+    if (fd != NULL)
+    {
+        fclose(fd);
+    }
+    if (fe != NULL)
+    {
+        fclose(fe);
+    }
+    const char* const reg_path = wfb_text("%s/bytes-reg", work);
+    const char* const empty_path = wfb_text("%s/bytes-empty", work);
+    const bool staged = wfs_test_file(reg_path, "abcdef") && wfs_test_file(empty_path, "");
+    size_t sreg = 0u;
+    size_t sempty = 99u;
+    size_t smiss = 99u;
+    char* const breg = staged ? wfs_bytes(reg_path, &sreg) : NULL;
+    char* const bempty = staged ? wfs_bytes(empty_path, &sempty) : NULL;
+    char* const bmiss = wfs_bytes(wfb_text("%s/bytes-missing", work), &smiss);
+    const bool ok = fa != NULL && fb != NULL && fc != NULL && fd != NULL && fe != NULL &&
+                    ba == NULL && sa == 0u && bb == NULL && sb == 0u &&
+                    bc != NULL && sc == 16u && strcmp(bc, "0123456789abcdef") == 0 &&
+                    bd == NULL && sd == 0u && be == NULL && se == 0u &&
+                    breg != NULL && sreg == 6u && strcmp(breg, "abcdef") == 0 &&
+                    bempty != NULL && sempty == 0u && bempty[0] == '\0' &&
+                    bmiss == NULL && smiss == 0u;
+    free(ba);
+    free(bb);
+    free(bc);
+    free(bd);
+    free(be);
+    free(breg);
+    free(bempty);
+    free(bmiss);
+    return ok;
+}
+
+static void wfs_test_settings_expect(const char* directory)
+{
+    (void)wfs_settings(directory);
+}
+
+static bool wfs_test_build_sides_case(const char* base_drv, const char* head_drv, const char* base_flag, const char* head_flag,
+                                      bool expect_ok, WfsDriver want_d0, const char* want_f0, WfsDriver want_d1, const char* want_f1, bool want_same)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        (void)wfb_silence_stderr();
+        (void)dup2(2, 1);
+        unsetenv("BUSTER_SWEEP_BASE_DRIVER");
+        unsetenv("BUSTER_SWEEP_DRIVER");
+        unsetenv("BUSTER_SWEEP_BASE_FLAG");
+        unsetenv("BUSTER_SWEEP_FLAG");
+        if (base_drv != NULL)
+        {
+            setenv("BUSTER_SWEEP_BASE_DRIVER", base_drv, 1);
+        }
+        if (head_drv != NULL)
+        {
+            setenv("BUSTER_SWEEP_DRIVER", head_drv, 1);
+        }
+        if (base_flag != NULL)
+        {
+            setenv("BUSTER_SWEEP_BASE_FLAG", base_flag, 1);
+        }
+        if (head_flag != NULL)
+        {
+            setenv("BUSTER_SWEEP_FLAG", head_flag, 1);
+        }
+        WfsSide sides[2];
+        wfs_build_sides(sides);
+        const bool match = sides[0].driver == want_d0 && strcmp(sides[0].flag, want_f0) == 0 &&
+                           sides[1].driver == want_d1 && strcmp(sides[1].flag, want_f1) == 0 &&
+                           wfs_side_same(&sides[0], &sides[1]) == want_same;
+        _exit(match ? 0 : 3);
+    }
+    int status = 0;
+    const bool waited = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+    return waited && (expect_ok ? WEXITSTATUS(status) == 0 : WEXITSTATUS(status) == 1);
+}
+
+static bool wfs_test_change_case(const char* repo, const char* rev, const char* base_env, bool allow_same, bool expect_ok)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        (void)wfb_silence_stderr();
+        (void)dup2(2, 1);
+        if (chdir(repo) != 0)
+        {
+            _exit(3);
+        }
+        setenv("BUSTER_SWEEP_BASE", base_env, 1);
+        char* base = NULL;
+        char* head = NULL;
+        wfs_change_ex(rev, "BUSTER_SWEEP_BASE", allow_same, &base, &head);
+        _exit(base[0] != '\0' && head[0] != '\0' ? 0 : 3);
+    }
+    int status = 0;
+    const bool waited = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+    return waited && (expect_ok ? WEXITSTATUS(status) == 0 : WEXITSTATUS(status) == 1);
+}
+
+// Tests per-side build configuration, single-revision acceptance/refusal, and sweep-v2/legacy manifest parsing.
+static bool wfs_test_mixed_config(const char* work)
+{
+    bool ok = true;
+    ok = ok && wfs_test_build_sides_case(NULL, NULL, NULL, NULL, true, WFS_DRIVER_CC, "", WFS_DRIVER_CC, "", true);
+    ok = ok && wfs_test_build_sides_case(NULL, "buster-opt", NULL, NULL, true, WFS_DRIVER_OPT, "-O2", WFS_DRIVER_OPT, "-O2", true);
+    ok = ok && wfs_test_build_sides_case(NULL, "buster-cxx", NULL, NULL, true, WFS_DRIVER_CXX, "", WFS_DRIVER_CXX, "", true);
+    ok = ok && wfs_test_build_sides_case("buster-cc", "buster-opt", NULL, "-O0", true, WFS_DRIVER_CC, "-O0", WFS_DRIVER_OPT, "-O0", false);
+    ok = ok && wfs_test_build_sides_case("buster-opt", "buster-cc", "-O0", NULL, true, WFS_DRIVER_OPT, "-O0", WFS_DRIVER_CC, "-O0", false);
+    ok = ok && wfs_test_build_sides_case("buster-cc", "buster-opt", "-", "-O0", true, WFS_DRIVER_CC, "", WFS_DRIVER_OPT, "-O0", false);
+    ok = ok && wfs_test_build_sides_case("buster-opt", "buster-opt", "-O2", "-O0", true, WFS_DRIVER_OPT, "-O2", WFS_DRIVER_OPT, "-O0", false);
+    ok = ok && wfs_test_build_sides_case(NULL, "buster-opt", NULL, "-O0", true, WFS_DRIVER_OPT, "-O0", WFS_DRIVER_OPT, "-O0", true);
+    ok = ok && wfs_test_build_sides_case("buster-cc", "buster-cc", "-", "-O0", true, WFS_DRIVER_CC, "", WFS_DRIVER_CC, "-O0", true);
+    ok = ok && wfs_test_build_sides_case(NULL, "buster-cc", NULL, "-O2", false, WFS_DRIVER_CC, "", WFS_DRIVER_CC, "", false);
+    ok = ok && wfs_test_build_sides_case(NULL, "buster-opt", NULL, "-", false, WFS_DRIVER_OPT, "", WFS_DRIVER_OPT, "", false);
+    ok = ok && wfs_test_build_sides_case("buster-cc", "buster-cxx", NULL, NULL, false, WFS_DRIVER_CC, "", WFS_DRIVER_CXX, "", false);
+    ok = ok && wfs_test_build_sides_case("bogus", "buster-cc", NULL, NULL, false, WFS_DRIVER_CC, "", WFS_DRIVER_CC, "", false);
+
+    // wfs_change_ex on a disposable two-commit git repository: same revision allowed iff allow_same is true.
+    const char* const repo = wfb_text("%s/repo", work);
+    const bool repo_made = ok && wfs_shell("mkdir -p '%s' && cd '%s' && git init -q && git config user.name test && git config user.email test@example.invalid && "
+                                           "echo a > f && git add f && git commit -q -m first && echo b > f && git add f && git commit -q -m second",
+                                           repo, repo) == 0;
+    ok = repo_made &&
+         wfs_test_change_case(repo, "HEAD", "HEAD", true, true) &&
+         wfs_test_change_case(repo, "HEAD", "HEAD", false, false) &&
+         wfs_test_change_case(repo, "HEAD", "HEAD~1", false, true);
+
+    // Manifest reading: tagged sweep-v2 and unambiguous legacy formats, plus refusals.
+    const char* const mdir = wfb_text("%s/manifest-check", work);
+    const bool mdir_made = ok && wfs_shell("mkdir -p '%s'", mdir) == 0;
+    if (mdir_made && wfs_test_file(wfb_text("%s/manifest", mdir), "sweep-v2 sqlite3,shell buster-cc -O0 buster-opt -O0 aaaa1111 aaaa1111\n"))
+    {
+        const WfsSettings s = wfs_settings(mdir);
+        ok = !s.legacy && !wfs_is_pr_evidence(&s) && s.corpus_count == 2u &&
+             wfs_driver_of(&s, 0u) == WFS_DRIVER_CC && strcmp(s.sides[0].flag, "-O0") == 0 &&
+             wfs_driver_of(&s, 1u) == WFS_DRIVER_OPT && strcmp(s.sides[1].flag, "-O0") == 0 &&
+             strcmp(s.base, "aaaa1111") == 0 && strcmp(s.head, "aaaa1111") == 0;
+    }
+    else
+    {
+        ok = false;
+    }
+    if (ok && wfs_test_file(wfb_text("%s/manifest", mdir), "sqlite3,shell -O2 aaaa1111 bbbb2222\n"))
+    {
+        const WfsSettings s = wfs_settings(mdir);
+        ok = s.legacy && wfs_is_pr_evidence(&s) &&
+             wfs_driver_of(&s, 0u) == WFS_DRIVER_OPT && strcmp(s.sides[0].flag, "-O2") == 0 &&
+             wfs_driver_of(&s, 1u) == WFS_DRIVER_OPT && strcmp(s.sides[1].flag, "-O2") == 0;
+    }
+    else
+    {
+        ok = false;
+    }
+    static const char* const bad_manifests[] = {
+        "sweep-v2 sqlite3 buster-cc -O0 buster-cc -O0 aaaa aaaa\n",
+        "sweep-v2 sqlite3 buster-cc - buster-cc -O0 aaaa aaaa\n",
+        "sweep-v2 sqlite3 buster-opt -O0 buster-opt -O0 aaaa aaaa\n",
+        "sweep-v2 sqlite3 buster-cc -O2 buster-opt -O0 aaaa aaaa\n",
+        "sweep-v2 sqlite3 buster-cc - buster-opt - aaaa aaaa\n",
+        "sweep-v2 sqlite3 buster-cc -O0 buster-cxx - aaaa aaaa\n",
+        "sweep-v2 sqlite3 buster-cc -O0\n",
+        "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa bbbb extra\n",
+    };
+    for (size_t i = 0u; ok && i < sizeof(bad_manifests) / sizeof(bad_manifests[0]); i += 1u)
+    {
+        ok = wfs_test_file(wfb_text("%s/manifest", mdir), bad_manifests[i]) && wfs_test_refuses(wfs_test_settings_expect, mdir);
+    }
+
+    // wfb_corpora_run passes each arm its own command in balanced order (main, head, head-again, main-again).
+    if (ok)
+    {
+        const char* const stub = wfb_text("%s/fake-wf-bench", work);
+        const char* const argv_log = wfb_text("%s/corpora-argv.txt", work);
+        const bool made = wfs_test_file(stub, wfb_text("#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\n", argv_log)) && chmod(stub, 0755) == 0;
+        const WfbCorpora run = {
+            .self = stub,
+            .cpu = "0",
+            .reps = "1",
+            .mode = "balanced",
+            .head = "/tmp/head/buster-cc",
+            .base = "/tmp/base/buster-cc",
+            .work = work,
+            .copies = "2",
+            .raw = "",
+            .sweep_receipt = NULL,
+        };
+        WfbWords common = { 0 };
+        wfb_words(&common, "-c", "unit.c", "-o", "unit.o", NULL);
+        WfbWords base_cmd = wfb_corpora_side_command(run.base, "", &common, "-");
+        WfbWords head_cmd = wfb_corpora_side_command(run.head, "cc", &common, "-O0");
+        const int saved = wfb_silence_stderr();
+        const int saved_out = dup(STDOUT_FILENO);
+        const int null_fd = open("/dev/null", O_WRONLY);
+        if (saved_out >= 0 && null_fd >= 0)
+        {
+            (void)dup2(null_fd, STDOUT_FILENO);
+            close(null_fd);
+        }
+        const int rc = made ? wfb_corpora_run(&run, "sqlite3", "10", work, &base_cmd, &head_cmd) : 1;
+        if (saved_out >= 0)
+        {
+            fflush(stdout);
+            (void)dup2(saved_out, STDOUT_FILENO);
+            close(saved_out);
+        }
+        wfb_restore_stderr(saved);
+        size_t log_size = 0u;
+        char* const log = rc == 0 ? wfs_bytes(argv_log, &log_size) : NULL;
+        ok = rc == 0 && log != NULL &&
+             strstr(log, "main\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n:::\nhead\n/tmp/head/buster-cc\ncc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nhead-again\n/tmp/head/buster-cc\ncc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nmain-again\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n") != NULL;
+        free(log);
+        free(base_cmd.items);
+        free(head_cmd.items);
+        free(common.items);
+    }
+    return ok;
+}
+
+static bool wfs_test_write_elf(const char* path, const WfbHotSet* set, const uint64_t addrs[BUSTER_WFB_HOT_SYM_COUNT], uint32_t sym_count)
+{
+    uint8_t elf[4096];
+    const size_t len = wfb_make_test_elf(elf, sizeof(elf), ET_EXEC, set, addrs, sym_count);
+    FILE* const file = len > 0u ? fopen(path, "wb") : NULL;
+    const bool written = file != NULL && fwrite(elf, 1u, len, file) == len;
+    return file != NULL && fclose(file) == 0 && written;
+}
+
+static bool wfs_test_run_places_sides(const char* directory, bool same_program)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        (void)wfb_silence_stderr();
+        (void)dup2(2, 1);
+        const WfsPlaces base_p = {
+            .program = "buster-cc",
+            .names = wfs_pads,
+            .count = BUSTER_WFS_PADS,
+            .set = &wfb_hot_driver,
+        };
+        const WfsPlaces head_p = {
+            .program = "buster-cc",
+            .names = wfs_pads,
+            .count = BUSTER_WFS_PADS,
+            .set = same_program ? &wfb_hot_driver : &wfb_hot_optimizer,
+        };
+        wfs_places_sides(directory, base_p, head_p, same_program);
+        _exit(0);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// Tests per-side 8-pad placement verification: collisions across differing programs are allowed, while within-side
+// collisions or missing optimizer symbols fail.
+static bool wfs_test_mixed_places(const char* work)
+{
+    const char* const pdir = wfb_text("%s/places", work);
+    bool ok = wfs_shell("rm -rf '%s'", pdir) == 0;
+    uint64_t base_a[BUSTER_WFS_PADS][BUSTER_WFB_HOT_SYM_COUNT];
+    uint64_t head_a[BUSTER_WFS_PADS][BUSTER_WFB_HOT_SYM_COUNT];
+    for (uint32_t p = 0u; ok && p < BUSTER_WFS_PADS; p += 1u)
+    {
+        ok = wfs_shell("mkdir -p '%s/base/p%s' '%s/head/p%s'", pdir, wfs_pads[p], pdir, wfs_pads[p]) == 0;
+        const uint64_t step = (uint64_t)p * 528u;
+        for (uint32_t k = 0u; k < BUSTER_WFB_HOT_SYM_COUNT; k += 1u)
+        {
+            // Deliberately give base and head identical low-12 offsets across shared symbols.
+            base_a[p][k] = 0x401000u + (uint64_t)k * 0x80u + step;
+            head_a[p][k] = 0x501000u + (uint64_t)k * 0x80u + step;
+        }
+        ok = ok && wfs_test_write_elf(wfb_text("%s/base/p%s/buster-cc", pdir, wfs_pads[p]), &wfb_hot_driver, base_a[p], BUSTER_WFB_HOT_ENGINE_REQUIRED) &&
+             wfs_test_write_elf(wfb_text("%s/head/p%s/buster-cc", pdir, wfs_pads[p]), &wfb_hot_optimizer, head_a[p], BUSTER_WFB_HOT_SYM_COUNT);
+    }
+    // 1. Differing programs with 8 distinct pads each and cross-program low-12 collisions -> PASS.
+    ok = ok && wfs_test_run_places_sides(pdir, false);
+    // 2. Within-side collision on head (wf_sink_walk_expr at p1 matches p0 mod 4096) -> FAIL.
+    uint64_t bad_head[BUSTER_WFB_HOT_SYM_COUNT];
+    memcpy(bad_head, head_a[1], sizeof(bad_head));
+    bad_head[7] = head_a[0][7] + 0x1000u;
+    ok = ok && wfs_test_write_elf(wfb_text("%s/head/p%s/buster-cc", pdir, wfs_pads[1]), &wfb_hot_optimizer, bad_head, BUSTER_WFB_HOT_SYM_COUNT) &&
+         !wfs_test_run_places_sides(pdir, false) &&
+         wfs_test_write_elf(wfb_text("%s/head/p%s/buster-cc", pdir, wfs_pads[1]), &wfb_hot_optimizer, head_a[1], BUSTER_WFB_HOT_SYM_COUNT);
+    // 3. Within-side collision on base (wf_eval_expr at p1 matches p0 mod 4096) -> FAIL.
+    uint64_t bad_base[BUSTER_WFB_HOT_SYM_COUNT];
+    memcpy(bad_base, base_a[1], sizeof(bad_base));
+    bad_base[0] = base_a[0][0] + 0x2000u;
+    ok = ok && wfs_test_write_elf(wfb_text("%s/base/p%s/buster-cc", pdir, wfs_pads[1]), &wfb_hot_driver, bad_base, BUSTER_WFB_HOT_ENGINE_REQUIRED) &&
+         !wfs_test_run_places_sides(pdir, false) &&
+         wfs_test_write_elf(wfb_text("%s/base/p%s/buster-cc", pdir, wfs_pads[1]), &wfb_hot_driver, base_a[1], BUSTER_WFB_HOT_ENGINE_REQUIRED);
+    // 4. buster-cc ELF placed in head where buster-opt symbols are required -> FAIL.
+    ok = ok && wfs_test_write_elf(wfb_text("%s/head/p%s/buster-cc", pdir, wfs_pads[0]), &wfb_hot_driver, base_a[0], BUSTER_WFB_HOT_ENGINE_REQUIRED) &&
+         !wfs_test_run_places_sides(pdir, false);
+    // 5. Same-program mode still checks both sides (succeeds when both are valid 8-pad buster-cc, fails on collision).
+    for (uint32_t p = 0u; ok && p < BUSTER_WFS_PADS; p += 1u)
+    {
+        ok = wfs_test_write_elf(wfb_text("%s/head/p%s/buster-cc", pdir, wfs_pads[p]), &wfb_hot_driver, base_a[p], BUSTER_WFB_HOT_ENGINE_REQUIRED);
+    }
+    ok = ok && wfs_test_run_places_sides(pdir, true);
+    ok = ok && wfs_test_write_elf(wfb_text("%s/head/p%s/buster-cc", pdir, wfs_pads[1]), &wfb_hot_driver, bad_base, BUSTER_WFB_HOT_ENGINE_REQUIRED) &&
+         !wfs_test_run_places_sides(pdir, true);
+    return ok;
+}
+
+static char* wfs_test_capture_print(const char* results, const WfsSettings* settings, const char* out_path, int* out_rc)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        const int fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0)
+        {
+            (void)dup2(fd, STDOUT_FILENO);
+            close(fd);
+        }
+        const int rc = wfs_print(results, settings);
+        fflush(stdout);
+        _exit(rc);
+    }
+    int status = 0;
+    *out_rc = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    size_t size = 0u;
+    return wfs_bytes(out_path, &size);
+}
+
+// Tests mixed reports in partial, finished-within, and finished-over-with-retest states: names both programs and
+// levels, and emits zero "evidence result speed" lines. Also verifies legacy reports still emit evidence lines.
+static bool wfs_test_mixed_reports(const char* work)
+{
+    const char* const rdir = wfb_text("%s/reports", work);
+    bool ok = wfs_shell("rm -rf '%s' && mkdir -p '%s/raw'", rdir, rdir) == 0 &&
+              wfs_test_file(wfb_text("%s/machine", rdir), "AMD Ryzen 7 9700X 8-Core Processor\n") &&
+              wfs_test_file(wfb_text("%s/manifest", rdir), "sweep-v2 sqlite3,shell buster-cc -O0 buster-opt -O0 aaaa1111 aaaa1111\n");
+    const WfsSettings mixed = ok ? wfs_settings(rdir) : (WfsSettings){ 0 };
+    const WfsFault none = { 0 };
+    // 1. Partial mixed sweep: exit 3, zero "evidence result speed".
+    int rc_partial = -1;
+    char* const partial = ok ? wfs_test_capture_print(rdir, &mixed, wfb_text("%s/partial.txt", work), &rc_partial) : NULL;
+    ok = ok && rc_partial == 3 && partial != NULL && strstr(partial, "evidence result speed") == NULL;
+    free(partial);
+
+    // 2. Finished mixed sweep with a retest cell over 1%: exit 1, names both programs/levels, includes retest table,
+    // zero "evidence result speed".
+    for (uint32_t i = 0u; ok && i < 2u * BUSTER_WFS_PADS; i += 1u)
+    {
+        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+        const unsigned head = i == 3u ? 20u : 2u;
+        ok = wfs_test_samples(wfb_text("%s/raw/%s.raw", rdir, wfs_name(&mixed, cell)), BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, head, none, wfs_receipt(&mixed, cell));
+    }
+    const WfsCell over = { .pad = 1u, .corpus = 1u, .again = true };
+    ok = ok && wfs_test_samples(wfb_text("%s/raw/%s.raw", rdir, wfs_name(&mixed, over)), BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 20u, none, wfs_receipt(&mixed, over));
+    int rc_retest = -1;
+    char* const retest = ok ? wfs_test_capture_print(rdir, &mixed, wfb_text("%s/retest.txt", work), &rc_retest) : NULL;
+    ok = ok && rc_retest == 1 && retest != NULL &&
+         strstr(retest, "`buster-opt -O0` over `buster-cc -O0` at revision `aaaa1111`") != NULL &&
+         strstr(retest, "Timed again with twice the copies:") != NULL &&
+         strstr(retest, "evidence result speed") == NULL && strstr(retest, "evidence ") == NULL;
+    free(retest);
+
+    // 3. Finished mixed sweep within 1%: exit 0, names both programs/levels, zero "evidence result speed".
+    ok = ok && wfs_test_samples(wfb_text("%s/raw/%s.raw", rdir, wfs_name(&mixed, over)), BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 2u, none, wfs_receipt(&mixed, over));
+    int rc_within = -1;
+    char* const within = ok ? wfs_test_capture_print(rdir, &mixed, wfb_text("%s/within.txt", work), &rc_within) : NULL;
+    ok = ok && rc_within == 0 && within != NULL &&
+         strstr(within, "`buster-opt -O0` over `buster-cc -O0` at revision `aaaa1111`") != NULL &&
+         strstr(within, "evidence result speed") == NULL && strstr(within, "evidence ") == NULL;
+    free(within);
+
+    // 3b. Mixed diagnostic revision footer names both sides and emits zero evidence lines.
+    ok = ok && wfs_test_file(wfb_text("%s/revisions", rdir), "aaaa1111 tttt1111\naaaa1111 tttt1111\n");
+    if (ok)
+    {
+        const char* const rev_out_path = wfb_text("%s/diag-rev.txt", work);
+        fflush(NULL);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            const int fd = open(rev_out_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (fd >= 0)
+            {
+                (void)dup2(fd, STDOUT_FILENO);
+                close(fd);
+            }
+            wfs_print_diagnostic_revisions(rdir, &mixed);
+            fflush(stdout);
+            _exit(0);
+        }
+        int status = 0;
+        const bool waited = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        size_t rev_size = 0u;
+        char* const rev_out = waited ? wfs_bytes(rev_out_path, &rev_size) : NULL;
+        ok = rev_out != NULL && strstr(rev_out, "base `buster-cc -O0`") != NULL && strstr(rev_out, "head `buster-opt -O0`") != NULL &&
+             strstr(rev_out, "evidence result speed") == NULL && strstr(rev_out, "evidence ") == NULL;
+        free(rev_out);
+    }
+
+    // 4. Legacy single-program sweep still emits evidence result speed lines.
+    ok = ok && wfs_test_file(wfb_text("%s/manifest", rdir), "sqlite3,shell - aaaa1111 bbbb2222\n");
+    const WfsSettings leg = ok ? wfs_settings(rdir) : (WfsSettings){ 0 };
+    for (uint32_t i = 0u; ok && i < 2u * BUSTER_WFS_PADS; i += 1u)
+    {
+        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+        ok = wfs_test_samples(wfb_text("%s/raw/%s.raw", rdir, wfs_name(&leg, cell)), BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 2u, none, wfs_receipt(&leg, cell));
+    }
+    int rc_leg = -1;
+    char* const leg_out = ok ? wfs_test_capture_print(rdir, &leg, wfb_text("%s/leg.txt", work), &rc_leg) : NULL;
+    ok = ok && rc_leg == 0 && leg_out != NULL &&
+         strstr(leg_out, "`buster-cc`, head `bbbb2222` over its base `aaaa1111`") != NULL &&
+         strstr(leg_out, "evidence result speed buster-cc sqlite3 within ") != NULL &&
+         strstr(leg_out, "evidence result speed buster-cc shell within ") != NULL;
+    free(leg_out);
     return ok;
 }
 
@@ -1928,6 +2599,26 @@ static int wfb_self_test_sweep(void)
     };
     char work[] = "/tmp/wf-bench-sweep.XXXXXX";
     bool ok = mkdtemp(work) != NULL && wfs_shell("mkdir '%s/raw'", work) == 0;
+    if (ok && !wfs_test_bytes(work))
+    {
+        fputs("wf_bench --self-test FAIL: wfs_bytes short-read and file checks\n", stderr);
+        ok = false;
+    }
+    if (ok && !wfs_test_mixed_config(work))
+    {
+        fputs("wf_bench --self-test FAIL: two-program/level config, single-revision and manifest checks\n", stderr);
+        ok = false;
+    }
+    if (ok && !wfs_test_mixed_places(work))
+    {
+        fputs("wf_bench --self-test FAIL: per-side 8-pad placement checks\n", stderr);
+        ok = false;
+    }
+    if (ok && !wfs_test_mixed_reports(work))
+    {
+        fputs("wf_bench --self-test FAIL: mixed and legacy report checks\n", stderr);
+        ok = false;
+    }
     ok = ok && wfs_test_modes(work);
     cpu_set_t cpus;
     const bool pinned = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 && CPU_ISSET(2, &cpus);
@@ -2069,7 +2760,7 @@ static int wfb_self_test_sweep(void)
     ok = ok && ordered && apart && flags_ok;
     (void)wfs_shell("rm -rf '%s'", work);
     printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
-           "with a retest cut short; 13 kinds of drivers pass only as what their timed copies are, and a hold with a wrong one times nothing; two bases of one head stay apart; the line for the 9700X: the shortest first and the oldest every fourth turn, whoever's request is granted; controllers and servers that end or are stopped; %zu per-revision buster-opt flag cases)\n",
+           "with a retest cut short; 14 kinds of drivers across 4 modes including buster-opt -O0, and mixed holds refuse swapped programs, buster-opt -O2 for -O0, and buster-cc for buster-opt -O0 by side before cell 1; wfs_bytes rejects short reads; single-revision and sweep-v2/legacy manifests; per-side 8-pad placements; mixed reports emit zero speed evidence lines; two bases of one head stay apart; the line for the 9700X: the shortest first and the oldest every fourth turn, whoever's request is granted; controllers and servers that end or are stopped; %zu per-revision buster-opt flag cases)\n",
            ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
     return ok ? 0 : 1;
 }
