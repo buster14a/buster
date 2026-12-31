@@ -365,7 +365,9 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     const char* fail = NULL;
     if (mix == 0u && !is_complex)
     {
-        fail = "type specifier missing (implicit int is not supported in C99 and later)";
+        fail = (words & WF_SPEC_AUTO) != 0u && wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23
+                   ? "C23 'auto' type inference is not yet supported (#6763)"
+                   : "type specifier missing (implicit int is not supported in C99 and later)";
     }
     else if (is_complex && mix == WF_SPEC_NAMED && !wf_ty_is_half_float(type.word)) // which has its own message below
     {
@@ -549,6 +551,12 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         more = p != at && p < limit;
     }
     wf_spec_set_end(&set);
+    // Before C99 an omitted type in a block declaration defaults to int.
+    if (BUSTER_UNLIKELY(place == WF_SPEC_IN_BLOCK && (set.words & (WF_SPEC_MIX | WF_SPEC_COMPLEX | WF_SPEC_STORAGE)) == WF_SPEC_AUTO &&
+                        wf_c_std_effective(eng->pp_c_std) < WF_C_STD_99))
+    {
+        set.words |= WF_SPEC_INT;
+    }
     uint32_t words = set.words;
     if ((words & ~(uint32_t)WF_SPEC_EXTENSION) != 0u || attributes)
     {
