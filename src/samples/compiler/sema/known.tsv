@@ -9,7 +9,6 @@
 // T2
 //
 // No slice
-#6496	-	expr	_Generic(0, int: r)	accepted	address
 #6496	-	expr	rs.a[1]	accepted	address
 #6496	-	expr	ra	accepted	auto
 #6496	-	expr	ra[1]	accepted	type	address	sizeof	alignof	promoted	typeof	auto	assigned	null

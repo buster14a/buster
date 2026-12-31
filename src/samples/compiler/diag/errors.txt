@@ -2382,6 +2382,21 @@ spec_ok_proto_neighbours|ok||typedef int T; typedef int *IP; int f(register int 
 spec_ok_proto_3cvr_neighbours|ok||typedef int T; int f(const volatile register int a, const volatile register int *p, const volatile register T b, const volatile register T *q, const volatile register T, int (*fp)(const volatile register int *z));
 spec_ok_inline_macro|ok||#define DECL_OK(N) _Alignas(16) int N = 1\nstatic inline __attribute__((always_inline)) int h(int *restrict p) { DECL_OK(v); for (register int i = 0; i < 1; i++) v += *p; return v; }\nstatic int s(int *restrict p) { return h(p); }\nint entry(int *restrict p) { return s(p); }
 
+register_ok_operand_1|ok||int f(register int r, int x) { return sizeof(&_Generic(0, int: x, default: 1 & r)); }
+register_ok_operand_2|ok||int f(register int r, int x) { return sizeof(&_Generic(0, default: 1 & r, int: x)); }
+register_operand_3|the address of a 'register' variable cannot be taken||int f(register int r, int x) { return sizeof(&_Generic(0, int: r, default: 1 & x)); }
+register_operand_4|the address of a 'register' variable cannot be taken||int *f(register int r, int x) { return &_Generic(0, default: 1 & x, int: (r)); }
+register_ok_operand_5|ok||int *pick(int); int f(register int r) { return sizeof(&*pick(1 & r)); }
+register_ok_operand_6|ok||int *f(int *p, register int i) { return &*(p + (1 & i)); }
+register_ok_operand_7|ok||int *f(int *p, register int i) { return &p[(1 & (i))]; }
+register_ok_operand_8|ok||struct S { int a; }; int *f(register struct S *p, register int i) { return &(p + (1 & i))->a; }
+register_ok_operand_9|ok||int *f(register int r, int x) { return &__builtin_choose_expr(1, x, 1 & r); }
+register_operand_10|the address of a 'register' variable cannot be taken||int *f(register int r, int x) { return &__builtin_choose_expr(0, x, __extension__ (r)); }
+register_operand_11|the address of a 'register' variable cannot be taken||int f(register int r) { return sizeof((&(r))); }
+register_operand_12|the address of a 'register' variable cannot be taken||struct S { struct { int b; } c; }; long f(register struct S r) { return (long)&((r.c)).b; }
+register_operand_13|the address of a 'register' variable cannot be taken||void f(register int r) { { } &r; }
+register_ok_operand_14|ok||struct S { int a; }; int f(register int r) { return (struct S){ 1 }.a & (r); }
+
 place_sum|the left side of an assignment is not an lvalue||struct T { int z; const int cz; }; struct S { int x; struct S* n; int a[3]; int* q; const int c; const struct S* k; struct { int z; } in; }; struct S fs(void); int* fq(int); extern const int gc; void f(int x, int* q, struct S s, struct S* p, struct S** ps, const struct S* k, const int* cq, const int c) { (x + 1) = 2; }
 place_sum_without_parentheses|the left side of an assignment is not an lvalue||struct T { int z; const int cz; }; struct S { int x; struct S* n; int a[3]; int* q; const int c; const struct S* k; struct { int z; } in; }; struct S fs(void); int* fq(int); extern const int gc; void f(int x, int* q, struct S s, struct S* p, struct S** ps, const struct S* k, const int* cq, const int c) { x + 1 = 2; }
 place_assignment|the left side of an assignment is not an lvalue||struct T { int z; const int cz; }; struct S { int x; struct S* n; int a[3]; int* q; const int c; const struct S* k; struct { int z; } in; }; struct S fs(void); int* fq(int); extern const int gc; void f(int x, int* q, struct S s, struct S* p, struct S** ps, const struct S* k, const int* cq, const int c) { (x = 1) = 2; }

@@ -337,22 +337,106 @@ static bool wf_place_is_register_cold(WfEngine* eng, uint32_t id)
     return result;
 }
 
-// The operand of a `&` ends in front of token END. If that is a name or a member of it, `&x`, `&(x)` or `&(x.y).z`, it is no `register` variable.
+// The name that the operand [s, e) designates, alone or by a member of it: `x`, `(x.y).z`, or what a `_Generic` or `__builtin_choose_expr` chose of these. UINT32_MAX if it is
+// anything else, such as `*p`, `x[i]`, `x->y` or a call.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static uint32_t wf_place_named_cold(WfEngine* eng, uint32_t s, uint32_t e)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const WfNames names = wf_names_now(eng);
+    uint32_t result = UINT32_MAX;
+    bool more = true;
+    while (more && s < e && !eng->failed)
+    {
+        const uint8_t k = kinds[s];
+        const uint32_t open = s + (k == WF_TOK_LPAREN ? 0u : 1u);
+        const bool whole = open < e && kinds[open] == WF_TOK_LPAREN && wf_group_end(kinds, open, e) == e;
+        uint32_t other = 0u;
+        more = false;
+        if (e >= s + 3u && kinds[e - 1u] == WF_TOK_IDENT && kinds[e - 2u] == WF_TOK_DOT)
+        {
+            e -= 2u;
+            more = true;
+        }
+        else if (k == WF_TOK_KW_EXTENSION)
+        {
+            s += 1u;
+            more = true;
+        }
+        else if (k == WF_TOK_IDENT && e == s + 1u)
+        {
+            result = eng->tile->data[s];
+        }
+        else if (k == WF_TOK_LPAREN && whole)
+        {
+            s += 1u;
+            e -= 1u;
+            more = true;
+        }
+        else if (k == WF_TOK_KW_GENERIC && whole)
+        {
+            more = wf_generic_const_pick_cold(eng, s, e, &s, &e, &other);
+        }
+        else if (whole && wf_is_named_builtin(eng, s, WF_BUILTIN_CHOOSE_EXPR))
+        {
+            more = wf_choose_split_cold(eng, open, e - 1u, &s, &e, &other, &other);
+        }
+    }
+    wf_names_take_back(eng, names);
+    return result;
+}
+
+// Whether the `&` at token P is the prefix operator: `(T)&x`, `if (c) &x` and `{ } &x`, but not `x & y`, `f(x) & y`, `(T){ x } & y` or `x++ & y`.
+BUSTER_WF_PRESERVE_END_COLD_OZ
+static bool wf_place_is_prefix_cold(WfEngine* eng, uint32_t p)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint8_t before = p != 0u ? kinds[p - 1u] : (uint8_t)WF_TOK_SEMI;
+    bool result = !wf_place_ends_operand(before) && !wf_place_is_step(before);
+    if (before == WF_TOK_RPAREN)
+    {
+        const uint32_t open = wf_place_open_cold(eng, p - 1u);
+        result = open != 0u && (wf_place_is_control(kinds[open - 1u]) || wf_place_is_cast(eng, open, p - 1u));
+    }
+    else if (before == WF_TOK_RBRACE)
+    {
+        // Behind a block, but not behind a compound literal, whose braces follow a cast.
+        const uint32_t open = wf_place_open_cold(eng, p - 1u);
+        result = open < 2u || kinds[open - 1u] != WF_TOK_RPAREN || !wf_place_is_cast(eng, wf_place_open_cold(eng, open - 1u), open - 1u);
+    }
+    return result;
+}
+
+// The operand of a `&` ends in front of token END, or in front of the `)` there that are around the operator. If it is a name or a member of it, `&x`, `&(x)` or `&(x.y).z`, that
+// is no `register` variable.
 BUSTER_WF_PRESERVE_END_COLD_OZ
 static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end)
 {
     const uint8_t* const kinds = eng->tile->kind;
-    uint32_t t = end - 1u;
-    while (kinds[t] == WF_TOK_RPAREN || (kinds[t] == WF_TOK_IDENT && kinds[t - 1u] == WF_TOK_DOT))
+    uint32_t name = UINT32_MAX;
+    bool more = end > 1u;
+    while (more)
     {
-        t -= kinds[t] == WF_TOK_RPAREN ? 1u : 2u;
+        // Where such an operand starts. Of any other, the token in front is no `&`, or what lies between is no name.
+        uint32_t s = end - 1u;
+        while (s > 2u && kinds[s] == WF_TOK_IDENT && kinds[s - 1u] == WF_TOK_DOT)
+        {
+            s -= 2u;
+        }
+        if (kinds[s] == WF_TOK_RPAREN)
+        {
+            s = wf_place_open_cold(eng, s);
+            s -= s != 0u && (kinds[s - 1u] == WF_TOK_KW_GENERIC || wf_is_named_builtin(eng, s - 1u, WF_BUILTIN_CHOOSE_EXPR)) ? 1u : 0u;
+        }
+        while (s != 0u && kinds[s - 1u] == WF_TOK_KW_EXTENSION)
+        {
+            s -= 1u;
+        }
+        name = s != 0u && kinds[s - 1u] == WF_TOK_AMP && wf_place_is_prefix_cold(eng, s - 1u) ? wf_place_named_cold(eng, s, end) : UINT32_MAX;
+        end -= 1u;
+        more = name == UINT32_MAX && end > 1u && kinds[end] == WF_TOK_RPAREN;
     }
-    uint32_t a = t - 1u;
-    while (kinds[a] == WF_TOK_LPAREN)
-    {
-        a -= 1u;
-    }
-    if (kinds[t] == WF_TOK_IDENT && kinds[a] == WF_TOK_AMP && wf_place_is_register_cold(eng, eng->tile->data[t]) && wf_checks_on(eng))
+    if (name != UINT32_MAX && wf_place_is_register_cold(eng, name) && wf_checks_on(eng))
     {
         wf_fail_cold(eng, "the address of a 'register' variable cannot be taken");
     }
