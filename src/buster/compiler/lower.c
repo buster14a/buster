@@ -7424,6 +7424,7 @@ struct WfStructFrame
     uint8_t pack;
     // `is_packed` or `pack`: its members don't simply take their type's alignment.
     bool packs;
+    bool saved_decl_ext;
     // The run of bit-fields that is open (wf_end_bitfield_run_cold): its end in bits, or 0 for none, its first byte, and
     // the struct's last fields before the run and in it.
     uint32_t run_begin;
@@ -8256,6 +8257,7 @@ static void wf_parse_struct_body_cold(
     const uint32_t saved_req = eng->decl_req_align;
     const uint32_t saved_alignas = eng->decl_alignas;
     const bool saved_has_alignas = eng->decl_has_alignas;
+    const bool saved_entry_ext = eng->diag_decl_extension;
     static const WfMemberAsk asks_nothing = { 0 };
     while (sp > 0u && p < limit)
     {
@@ -8275,7 +8277,13 @@ static void wf_parse_struct_body_cold(
         const uint32_t member_lead_start = p;
         if (BUSTER_UNLIKELY(wf_is_attr_tok(kinds[p])))
         {
+            const bool saved_lead_ext = eng->diag_decl_extension;
+            if (kinds[p] == WF_TOK_KW_EXTENSION)
+            {
+                eng->diag_decl_extension = true;
+            }
             wf_read_spec_attr_cold(eng, &p, limit, &lead);
+            eng->diag_decl_extension = saved_lead_ext;
             lead_alignas = eng->decl_alignas;
             lead_has_alignas = eng->decl_has_alignas;
             lead_packed = eng->decl_is_packed;
@@ -8287,11 +8295,19 @@ static void wf_parse_struct_body_cold(
             wf_expect(eng, lead.vector == 0u || wf_can_start_type(eng, kinds[p], datas[p]), p);
         }
         bool member_ext = false;
-        for (uint32_t q = member_lead_start; q < p; q += 1u)
+        for (uint32_t q = member_lead_start; q < p;)
         {
-            if (kinds[q] == WF_TOK_KW_EXTENSION)
+            if (kinds[q] == WF_TOK_LPAREN)
             {
-                member_ext = true;
+                q = wf_group_end(kinds, q, p);
+            }
+            else
+            {
+                if (kinds[q] == WF_TOK_KW_EXTENSION)
+                {
+                    member_ext = true;
+                }
+                q += 1u;
             }
         }
         if (kinds[p] == WF_TOK_PRAGMA_PACK)
@@ -8301,7 +8317,10 @@ static void wf_parse_struct_body_cold(
         }
         if (BUSTER_UNLIKELY(kinds[p] == WF_TOK_KW_STATIC_ASSERT))
         {
+            const bool saved_sa_ext = eng->diag_decl_extension;
+            eng->diag_decl_extension = saved_sa_ext || member_ext;
             p = wf_static_assert_cold(eng, p, limit);
+            eng->diag_decl_extension = saved_sa_ext;
             continue;
         }
         if (kinds[p] == WF_TOK_RBRACE)
@@ -8313,6 +8332,7 @@ static void wf_parse_struct_body_cold(
                 break;
             }
             p = wf_attach_nested_cold(eng, fr - 1, fr, p, limit);
+            eng->diag_decl_extension = fr->saved_decl_ext;
             continue;
         }
 
@@ -8354,6 +8374,8 @@ static void wf_parse_struct_body_cold(
                 {
                     (void)wf_type_vector_cold(eng, wf_type_make(BUSTER_WF_TY_STRUCT, 0u), lead.vector); // a struct, so that is an error
                 }
+                stk[sp].saved_decl_ext = eng->diag_decl_extension;
+                eng->diag_decl_extension = eng->diag_decl_extension || member_ext;
                 sp += 1u;
                 p = body;
                 continue;
@@ -8477,6 +8499,7 @@ static void wf_parse_struct_body_cold(
     eng->decl_req_align = saved_req;
     eng->decl_alignas = saved_alignas;
     eng->decl_has_alignas = saved_has_alignas;
+    eng->diag_decl_extension = saved_entry_ext;
     eng->fail_stays = eng->fail_stays || (eng->failed && !was_failed);
     *pos_io = p;
 }
