@@ -637,6 +637,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_off = tok_off,
             .data_off = data_off,
             .tok_count = body,
+            .body_src_off = datas[tail],
             .inl_flags = base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
@@ -644,6 +645,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
             .protos_known = wf_protos_known(eng),
+            .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
         };
         eng->inl_def_count += 1u;
@@ -679,6 +681,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .tok_off = tok_off,
             .data_off = data_off,
             .tok_count = body,
+            .body_src_off = datas[tail],
             .inl_flags = BUSTER_WF_INL_PARAMS_LAZY | base_inl,
             .emitted = false,
             .fenv_access = eng->pragma_fenv_access,
@@ -686,6 +689,7 @@ static inline __attribute__((always_inline)) uint32_t wf_fs_store_inline(
             .pack = eng->pragma_pack,
             .tags_known = wf_tags_known(eng),
             .protos_known = wf_protos_known(eng),
+            .places_known = wf_places_known(eng),
             .ov_limit = wf_ov_capture_limit(eng),
         };
         eng->inl_def_count += 1u;
@@ -1048,6 +1052,7 @@ static uint32_t wf_fs_define(WfEngine* eng, const WfPhraseMemo* f, uint32_t id, 
                 .nparams = (uint8_t)n,
                 .tags_known = wf_tags_known(eng),
                 .protos_known = wf_protos_known(eng),
+                .places_known = wf_places_known(eng),
             };
             eng->qfn_count += 1u;
             eng->late_watch = UINT32_MAX;

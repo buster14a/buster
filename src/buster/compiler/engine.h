@@ -2112,6 +2112,7 @@ struct WfLinkedName
 #define BUSTER_WF_LINKED_OPEN 2u     // one was `int f();`
 #define BUSTER_WF_LINKED_EMPTY 4u    // the file has `int f() { ... }` and a prototype behind it with parameters
 #define BUSTER_WF_LINKED_FILES 8u    // one may be the file's own: no name without linkage hid a static function there
+#define BUSTER_WF_LINKED_FRONT 16u   // the file had not declared the name in front of one, which has parameters if it is a function
 
 // What a declaration in a function changed: a row as it was, or one that is new, whose id was 0.
 typedef struct WfLinkedChange WfLinkedChange;
@@ -2121,6 +2122,15 @@ struct WfLinkedChange
     uint32_t row;
 };
 #define BUSTER_WF_MAX_LINKED_CHANGES 262144u
+
+// Names in the order in which the file defines them, and the number of each one's first place, from 1 on, for those that are indexed.
+#define BUSTER_WF_FEW_PLACES 16u
+typedef struct WfPlaces WfPlaces;
+struct WfPlaces
+{
+    uint32_t ids[BUSTER_WF_MAX_IDENTS];
+    uint32_t number_of[BUSTER_WF_MAX_IDENTS];
+};
 
 // One row for each name, and where each name's is, plus one. Both are zero behind linked_count.
 typedef struct WfLinkedNames WfLinkedNames;
@@ -2171,6 +2181,32 @@ struct WfStatementNames
 };
 #define BUSTER_WF_MAX_STATEMENT_NAMES 1024u // twice the control stack's frames
 
+// A string literal in the initializer of a `const` object of a function, which is read twice: for the object, and for its value when a constant
+// expression asks. It is one array with one address in both (C17 6.4.5p6).
+typedef struct WfConstString WfConstString;
+struct WfConstString
+{
+    uint32_t token; // its first one: adjacent ones behind it have an entry that nothing asks for
+    uint32_t image; // where its bytes are in const_images
+    uint32_t size;  // how many, with the terminator, or 0 while nothing has read its value
+    uint32_t width; // of an element
+    uint32_t base;  // that of its address, .rodata's or an object's of buster-opt, or 0 while it has none
+    uint32_t at;    // its offset from there
+};
+#define BUSTER_WF_MAX_CONST_STRINGS 16384u
+
+// Those of one declaration, from its first `const` object with an initializer on. The others behind it share them.
+typedef struct WfConstStrings WfConstStrings;
+struct WfConstStrings
+{
+    const struct WfTile* tile;
+    uint32_t from;  // that initializer's first token
+    uint32_t size;  // and how many there are up to the declaration's end
+    uint32_t first; // its literals in const_strings
+    uint32_t end;
+    uint32_t used;  // how many const_strings has, with those of other initializers
+};
+
 // The rows of the two undo logs that wf_hide_rows_cold has put aside: how many, and where they began. With no_room there are none, the unit has
 // failed, and the names are still bound, so the caller leaves the declaration as it is, unread.
 typedef struct WfHiddenRows WfHiddenRows;
@@ -2181,6 +2217,7 @@ struct WfHiddenRows
     uint32_t name_mark;
     uint32_t tag_mark;
     uint32_t consts;  // const_local_first
+    WfConstStrings strings; // const_strings
     bool consts_wait; // const_locals_wait
     bool no_room;
 };
@@ -2319,10 +2356,8 @@ struct WfConstLocal
     uint32_t relocs_end;   // up to here
     uint32_t notes;        // what its initializer noted about unions, in const_image_notes: from this one
     uint32_t notes_end;
-    uint32_t strings;      // the string literals of its initializer, in const_images too
-    uint32_t strings_size;
-    uint32_t strings_at;   // where they are in .rodata, or UINT32_MAX while no address needs them there
-    uint32_t strings_base; // or where they are in this object of buster-opt's (BUSTER_WF_CE_SYM_IR), if it isn't 0
+    WfConstStrings strings; // the string literals of its declaration
+    WfConstStrings around;  // and what the engine's const_strings was before
     uint32_t base;         // that of its addresses if it is static, which only buster-opt notes here (BUSTER_WF_CE_SYM_IR), or 0
     uint16_t undo;         // its entry in the undo log
     uint16_t hidden;       // which const_local_level put that aside, or 0
@@ -2418,6 +2453,7 @@ struct WfConstTables
     _Alignas(4096) WfConstLit const_lits[BUSTER_WF_MAX_CONST_LITS]; // of the expressions being read now, a stack
     _Alignas(4096) WfConstLeaf const_leaves[BUSTER_WF_MAX_CONST_LEAVES];
     _Alignas(4096) WfConstLocal const_locals[BUSTER_WF_MAX_CONST_LOCALS]; // of the function that is being lowered
+    _Alignas(4096) WfConstString const_strings[BUSTER_WF_MAX_CONST_STRINGS];
     _Alignas(4096) uint8_t const_images[BUSTER_WF_CONST_IMAGE_BYTES];
     _Alignas(4096) WfObjReloc const_image_relocs[BUSTER_WF_CONST_IMAGE_RELOCS];
     WfInitNote const_image_notes[BUSTER_WF_CONST_IMAGE_NOTES];
@@ -3278,6 +3314,14 @@ struct WfJumpExpr
     bool placed;
 };
 
+// The scope that wf_scope_of_token_cold found for a token of a body, whose neighbours in one declaration have the same one. At 0 nothing is known.
+typedef struct WfScopeNote WfScopeNote;
+struct WfScopeNote
+{
+    uint32_t at;
+    uint64_t scope;
+};
+
 typedef struct WfJumpFacts WfJumpFacts;
 struct WfJumpFacts
 {
@@ -3304,6 +3348,9 @@ struct WfJumpFacts
     WfJumpTarget* targets;
     WfJumpScope* scopes;
     WfJumpExpr expr;
+    const uint8_t* text; // the body's kinds, which the two notes are about: for names declared again, and for where they were declared before
+    WfScopeNote scope_notes[2];
+    uint32_t scope_steps; // of the walks to a scope's start, for wf_test_type_work
 #if BUSTER_WF_OPT
     const uint8_t* stored;
     uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit
@@ -3785,6 +3832,7 @@ struct WfFnJob
     uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
@@ -4142,6 +4190,7 @@ struct WfEngine
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
     bool unity_checked;
+    bool tile_data_packed; // current tile's data[] came from wf_inl_expand_data_cold (stripped punctuators carry 0)
     uint32_t unit_text_start;
     uint32_t unit_text_len;
     uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
@@ -4856,6 +4905,7 @@ struct WfEngine
     uint32_t tags_known;
     uint32_t late_proto;
     uint32_t protos_known; // lazy_proto_count + 1 where a queued or held-back function stood, else 0 (#6732)
+    uint32_t places_known; // the same for place_count
     uint32_t link_log_count;
     uint32_t link_log_cap;
     uint32_t* link_log;
@@ -4870,6 +4920,8 @@ struct WfEngine
     uint32_t const_local_count; // each goes with its scope
     uint32_t const_local_first; // those before were there when rows went aside, and stay until these are back (wf_hide_rows_cold)
     uint32_t const_local_level; // how many times rows are aside now
+    WfConstStrings const_strings;  // of the `const` object of a function that was noted last, or that is being evaluated
+    uint32_t const_strings_placed; // none of the tables' const_strings has a place in .rodata from here on
     uint32_t const_image_used;
     uint32_t const_image_reloc_count;
     uint32_t const_image_note_count;
@@ -5099,6 +5151,12 @@ struct WfEngine
     uint32_t type_probes;    // answers that these looked at
     uint32_t type_kept;      // answers
     uint32_t type_slices;    // how often the buffer for bodies that wait has got other tokens
+    // The names whose definitions have a place, in the text's order: `int f() { ... }`, and `int x[] = { 1, 2 };` (wf_note_place_cold). The first
+    // BUSTER_WF_FEW_PLACES are here, and with more of them all are in places.
+    uint32_t place_count;
+    uint32_t places_indexed; // of those in places
+    uint32_t few_places[BUSTER_WF_FEW_PLACES];
+    WfPlaces* places; // mapped when it is needed
     uint32_t const_depth;    // readings of constant expressions inside one another, by wf_ce_expr_cold
     // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
     // it, with what its pushes keep.
@@ -5494,6 +5552,12 @@ static inline uint32_t wf_tags_known(const WfEngine* eng)
 static inline uint32_t wf_protos_known(const WfEngine* eng)
 {
     return eng->protos_known != 0u ? eng->protos_known : eng->lazy_proto_count + 1u;
+}
+
+// The same for place_count.
+static inline uint32_t wf_places_known(const WfEngine* eng)
+{
+    return eng->places_known != 0u ? eng->places_known : eng->place_count + 1u;
 }
 
 static inline bool wf_proto_is_known(const WfEngine* eng, uint16_t pidx)
@@ -6676,6 +6740,7 @@ struct WfDeferredInline
     uint32_t tok_off;
     uint32_t data_off;
     uint32_t tok_count;
+    uint32_t body_src_off; // source byte offset of the body's opening '{'
     uint8_t inl_flags;
     bool emitted;
     uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
@@ -6684,6 +6749,7 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     uint32_t ov_limit; // overload candidate count at definition time (#6927)
 };
 
@@ -7438,6 +7504,8 @@ struct WfCensus
     uint64_t jump_lists;
     uint64_t jump_copies;
     uint64_t redecl_updates; // binding updates in deferred-inline redeclaration rewind/restore (#6584)
+    uint64_t const_strings; // the string literals that the declarations of functions' `const` objects were searched for (#7010),
+    uint64_t const_string_windows; // and the vectors of 64 tokens that this took
     uint64_t member_steps; // the members that a list of them was read for: to find one, or to give all a place in eng->members (#6592)
     uint64_t fs_fn_decl;
     uint64_t fs_fn_def;

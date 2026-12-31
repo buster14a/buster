@@ -129,3 +129,31 @@ block_prototype_then_none_in_a_list|0||void inside(void) { long f(long); _Static
 block_prototype_then_another_block|0||void inside(void) { long f(long); _Static_assert(_Generic(&f, long (*)(int): 1, default: 2) == 2, "inside"); }\nvoid behind(void) { long f(); _Static_assert(_Generic(&f, long (*)(int): 1, default: 2) == 1, "behind"); }\nint main(void) { return 0; }
 block_none_then_prototype|0||void inside(void) { long f(); _Static_assert(_Generic(&f, long (*)(int): 1, default: 2) == 1, "inside"); }\nlong f(long);\nvoid behind(void) { _Static_assert(_Generic(&f, long (*)(int): 1, default: 2) == 2, "behind"); }\nint main(void) { return 0; }
 block_none_then_another_block|0||void inside(void) { long f(); _Static_assert(_Generic(&f, long (*)(int): 1, default: 2) == 1, "inside"); }\nvoid behind(void) { long f(long); _Static_assert(_Generic(&f, long (*)(int): 1, default: 2) == 2, "behind"); }\nint main(void) { return 0; }
+#
+# `int f() { ... }` as the file's first declaration of f, and a block's prototype of it in front (C17 6.7.6.3p15). A function that is read late knows
+# on which side of the definition it stands.
+block_prototype_before_empty|'f' is declared again with another type||int g(void) { int f(int); return f(1); }\nint f() { return 7; }\nint main(void) { return g(); }
+block_prototype_before_empty_again|'f' is declared again with another type||int g(void) { int f(int); return f(1); }\nint f() { return 7; }\nint f();\nint main(void) { return g(); }
+block_prototype_and_empty_before_empty|'f' is declared again with another type||int g(void) { int f(int); return f(1); }\nint h(void) { int f(); return f(); }\nint f() { return 7; }\nint main(void) { return g() + h(); }
+nested_block_prototype_before_empty|'f' is declared again with another type||int g(int a) { for (;;) { if (a) { int f(int, ...); return f(1); } } }\nint f() { return 7; }\nint main(void) { return g(1); }
+static_block_prototype_before_empty|'f' is declared again with another type||static int g(void) { int f(int, int); return f(1, 2); }\nint f() { return 7; }\nint main(void) { return g(); }
+inline_block_prototype_before_empty|'f' is declared again with another type||static inline int g(void) { int f(int); return f(1); }\nint f() { return 7; }\nint main(void) { return g(); }
+inline_block_prototype_before_empty_used_twice|'f' is declared again with another type||static inline int g(void) { int f(int); return f(1); }\nint f() { return 7; }\nint h(void) { int f(); return f(); }\nint main(void) { return g() + h(); }
+expanded_block_prototype_before_empty|'f' is declared again with another type||static inline __attribute__((always_inline)) int g(void) { int f(int); return f(1); }\nint f() { return 7; }\nint main(void) { return g(); }
+block_void_prototype_before_empty|7||int g(void) { int f(void); return f(); }\nint f() { return 7; }\nint main(void) { return g(); }
+block_empty_before_empty|7||int g(void) { int f(); return f(); }\nint f() { return 7; }\nint f();\nint main(void) { return g(); }
+block_prototype_before_parameters|7||static inline int g(void) { int f(int); return f(7); }\nint h(void) { int f(); return f(0); }\nint f(int a) { return a; }\nint main(void) { return g() + h(); }
+block_prototype_before_old_style|7||int g(void) { int f(int); return f(7); }\nint f(a) int a; { return a; }\nint f();\nint main(void) { return g(); }
+block_prototype_of_another_before_empty|7||static inline int g(void) { int h(int); return h(3); }\nint f() { return 4; }\nint h(int a) { return a; }\nint main(void) { return g() + f(); }
+late_block_prototype_behind_forgotten_empty|7||int f() { return 7; }\nint e(void) { int f(); return f(); }\nstatic inline int g(void) { int f(int); return 0; }\nint f(int);\nint main(void) { return e() + g(); }
+#
+# `int x[] = { 1, 2, 7 };` gives x its size. A block in front of it can have declared another one, and none behind it can.
+block_array_behind_counted|'x' is declared again with another type||int x[] = { 1, 2, 7 };\nint g(void) { extern int x[4]; return x[2]; }\nint main(void) { return g(); }
+inline_block_array_behind_counted|'x' is declared again with another type||int x[] = { 1, 2, 7 };\nstatic inline int g(void) { extern int x[4]; return x[2]; }\nint main(void) { return g(); }
+hidden_block_array_behind_counted|'x' is declared again with another type||int x[] = { 1, 2, 7 };\nint g(int x) { { extern int x[4]; return x[2]; } }\nint main(void) { return g(1); }
+block_string_behind_counted|'x' is declared again with another type||static inline int f(void) { extern char x[]; return x[1]; }\nchar x[] = "ab";\nint g(void) { extern char x[4]; return x[2]; }\nint main(void) { return g() + f(); }
+two_block_arrays_before_counted|'x' is declared again with another type||int f(void) { extern int x[4]; return x[0]; }\nstatic inline int g(void) { extern int x[3]; return x[2]; }\nint x[] = { 1, 2, 7 };\nint main(void) { return g() + f(); }
+block_array_before_counted|7||int g(void) { extern int x[4]; return x[2]; }\nint x[] = { 1, 2, 7 };\nint main(void) { return g(); }
+inline_block_array_before_counted|7||static inline int g(void) { extern int x[4]; return x[2]; }\nint x[] = { 1, 2, 7 };\nint f(void) { extern int x[3]; return x[0]; }\nint main(void) { return g() + f() - 1; }
+expanded_block_array_before_counted|7||static inline __attribute__((always_inline)) int g(void) { extern int x[4]; return x[2]; }\nextern int x[];\nint x[] = { 1, 2, 7 };\nint h(void) { extern int x[]; return x[1]; }\nint main(void) { return g() + h() - 2; }
+block_array_behind_counted_same|7||int x[] = { 1, 2, 7 };\nstatic inline int g(void) { extern int x[3]; return x[2]; }\nint main(void) { return g(); }

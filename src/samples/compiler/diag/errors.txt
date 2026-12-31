@@ -1518,6 +1518,22 @@ atomic_signal_fence_missing_operand|expected an expression after '('||void f(voi
 member_dot_non_ident_rparen|unexpected ')' after '.'||struct S { int a; }; void g(void*); void f(struct S s) { g(&s.); }
 member_dot_non_ident_dot|unexpected '.' after '.'||struct S { int a; }; int f(struct S s) { return s..a; }
 member_arrow_non_ident_rparen|unexpected ')' after '->'||struct S { int a; }; void g(void*); void f(struct S* p) { g(&p->); }
+member_dot_number_402|unexpected '402' after '.'||struct MyS { int fieldZ; }; int f(struct MyS s) { return s. 402; }
+member_dot_number_403|unexpected '403' after '.'||struct MyS { int fieldZ; }; int f(struct MyS s) { return s. 403; }
+member_dot_number_524690|unexpected '524690' after '.'||struct MyS { int fieldZ; }; int f(struct MyS s) { return s. 524690; }
+member_arrow_number_402|unexpected '402' after '->'||struct MyS { int fieldZ; }; int f(struct MyS *s) { return s-> 402; }
+member_sizeof_number_402|unexpected '402' after '.'||struct MyS { int fieldZ; }; int f(struct MyS s) { return sizeof(s. 402); }
+member_sizeof_compound_number|unexpected '100000' after '.'||struct MyS { int a; }; int f(void) { return 0; } int arr[sizeof((struct MyS){0}. 100000)];
+member_dot_ellipsis_member|unexpected '.' after '.'||struct MyS { int a; }; int f(struct MyS s) { return s...a; }
+member_dot_bare_close|unexpected ')' after '.'||int f(int x) { return (x.); }
+member_ok_variadic_proto|ok||int f(int n, ...);
+member_ok_case_range|ok||int f(int x) { switch (x) { case 1 ... 3: return 1; default: return 0; } }
+member_ok_designator_range|ok||int a[4] = { [0 ... 3] = 1 };
+member_ok_member_named_typedef|ok||typedef int T; struct S { int T; }; int f(struct S s) { return s.T; }
+member_ok_constant_pointer_member|ok||struct S { int a; }; unsigned long f(void) { return (unsigned long)&((struct S*)0)->a; }
+member_ok_sizeof_member|ok||struct S { int a; }; int f(struct S s) { return sizeof(s.a); }
+member_ok_alignof_member|ok||struct S { int a; }; int f(struct S s) { return (int)_Alignof(s.a); }
+member_ok_generic_member|ok||struct S { int a; }; int f(struct S s) { return _Generic(s.a, int: 1, default: 0); }
 
 # Calls are checked together, those of many functions at once (#6492): many of them, deep in one another or in one expression, with pragmas and expansions between them, and with wide literals.
 call_log_1|a structure, a union or a vector as the argument for a parameter that is none||struct S { int a; }; int g(int, int);\n#define G4(x) g(g(g(g(x, 1), 1), 1), 1)\n#define G64(x) G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(G4(x))))))))))))))))\nint f(struct S s) { return G64(s); }
