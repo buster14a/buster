@@ -2718,4 +2718,9 @@ generic_no_expression_constant|unexpected ')' after ':'||int k = _Generic(0, int
 generic_no_expression_unread|unexpected ')' after ':'||int k = sizeof(_Generic(0, int: 1, char:));
 generic_no_colon|unexpected ')' after 'char'||int f(void) { return _Generic(0, int: 1, char); }
 generic_no_colon_default|unexpected ')' after 'default'||int f(void) { return _Generic(0, int: 1, default); }
+generic_key_value|unexpected 'x' after ','||int f(int x) { return _Generic(0, int: 1, x: 2); }
+generic_key_number|unexpected '5' after ','||int f(void) { return _Generic(0, int: 1, 5: 2); }
+generic_key_shadowed|unexpected 'T' after ','||typedef long T; int f(int T) { return _Generic(0, int: 1, T: 2) + T; }
+generic_key_unknown|unexpected 'nope' after ','||int k = _Generic(0, int: 1, nope: 2);
+generic_ok_key_typedef|ok||typedef long T; int f(int x) { return _Generic(0, int: 1, T: 2, T *: 3, T (*)(T): 4) + x; }
 generic_no_type|unexpected ':' after ','||int f(void) { return _Generic(0, : 1, int: 2); }
