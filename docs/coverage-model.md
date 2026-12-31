@@ -86,22 +86,23 @@ three axes make a million triples. What needs a unit of its own, such as an inva
 
 | Relation | Required observation | Planted wrong answer |
 | --- | --- | --- |
-| Arithmetic, conversion | The predicted value, with inputs for which a plausible wrong rule gives another | Computed in the narrow type |
+| Arithmetic, conversion | The predicted value, with inputs for which a plausible wrong rule gives another. C leaves the sign and fraction of a NaN open, so they are left out | Computed in the narrow type |
 | Unevaluated operand, `sizeof(x++)` | Type and size, and no side effect | The increment runs |
 | Side effects | Their number, and their order where C fixes it | One is left out or repeated |
-| Constant expression | Accepted where C needs a constant, and equal to the run-time value | Folded at another width |
+| Constant expression | Accepted where C needs a constant, and equal to the value at run time in the default FP environment | Folded at another width |
 | Initializer, layout | The bytes that C specifies, size and offsets. Padding and other unspecified bytes are left out, as `wf_gen` does today | A value in the neighbour |
 | Declaration, scope | Which entity the name means | The outer one |
 | Preprocessing | The tokens and their spelling | A lost space |
 | Invalid construct ([#5636](https://github.com/buster14a/buster/issues/5636)) | The diagnostic of the clause, each driver's promise, and a valid control that compiles | No message, or both halves refused |
-| ABI | Execution with caller and callee from different compilers | Both sides share a mistake |
+| ABI | Execution with caller and callee from different compilers. Where clang and gcc differ, System V's rule decides | Both sides share a mistake |
 | Symbol, relocation, section | A property of the object or of the linked image | A reference that isn't needed |
-| Batch, replayed header, other settings before, host version | The same object as alone | State from the unit before |
-| Joined or rebuilt engine | At `-O0`, the same bytes as the frozen program's | One rule of the front end differs |
-| Optimization level | The same answer at every level | A level drops a side effect |
-| Incremental link, daemon | The same image as a clean link | A stale section |
+| Batch, replayed header, other settings before, host version | The same object as alone, in the same mode | State from the unit before |
+| Joined or rebuilt engine | At `-O0`, the same bytes as [the reference for that mode](#one-engine-for-all-levels) | One rule of the front end differs |
+| Optimization level | The same answer at every level, for a program that doesn't ask for its mode and in which C leaves no choice, such as contraction | A level drops a side effect |
+| A question about the mode, such as `__OPTIMIZE__` or `__PIE__` | The value that this mode has to give. clang confirms it, and exceptions are listed | The value of another mode |
+| Daemon, `--incremental` | The bytes of a fresh link with the same command line. Where a section was patched at a new size, the same run, symbols and line tables ([guide](commands/driver.md#the-buster-ld-daemon)) | A stale section |
 | Limit | Right below it, refused by name above it, bounded growth | A counter that wraps |
-| FP environment | The flags raised | A quiet comparison |
+| FP environment | The flags raised, under `FENV_ACCESS ON`. Without it, a program that reads them is undefined | A quiet comparison |
 
 **Invalid programs** keep the three kinds of [#5564](https://github.com/buster14a/buster/issues/5564) apart: a message
 that C requires, a warning, and an extension that needs a message under `-pedantic`. clang and gcc confirm a pair. They
@@ -149,7 +150,8 @@ itself stays until someone fills it.
 ## The linker
 
 The same tape, states, contract and rules, with tables of its own: option, output kind, input kind, symbol, relocation
-and script feature, against GNU ld and lld. A daemon's or an incremental link has to equal a clean one.
+and script feature, against GNU ld and lld. A daemon's or an incremental link is held to a fresh one, as
+[above](#what-has-to-be-observed).
 
 ## The search
 
@@ -208,9 +210,20 @@ every level and `buster-cc` is gone. Its steps wait for the owner. This design h
   what message, and which one crashes. Most defects are in both, and with one front end there is little left to compare.
   So it gets clang, gcc and the clauses as its reference (step 3) before the front ends are joined, which is step 2 of
   #7187.
-- **The programs of before are a reference for the change itself.** At `-O0` the joined engine has to write their bytes.
-  The model's programs can check that without clang and gcc. Our compiler is 2% to 5% of a case's cost, so the same CPU
-  time gives an estimated 13 to 22 times as many cases.
+
+**The programs of before are a reference for the change itself,** at `-O0`. Neither of them is right in every mode, so
+#7187 names one for each. This is its rule of 31 December. Where the two differ, #7187 counts:
+
+| `-O0` with | Reference for the bytes |
+| --- | --- |
+| None of the options below | The frozen `buster-cc` |
+| `-march` or an `-m` option | The frozen `buster-opt -O0` |
+| PIE | The one of these two that fits the other options, called without the PIC and PIE options. It gets the four macros by `-D`, in front of the user's own `-D` and `-U` |
+| Anything that no frozen command gets right, such as a command with 250 to 253 definitions of the user's own | An expected value that is written down |
+
+So the model's programs can check the change without clang and gcc. At `-O0` our compiler is 2% to 3% of the cost of an
+initializer or an expression, and the same CPU time gives an estimated 13 to 22 times as many cases. With wide types it
+is 20%, and the estimate is about twice as many.
 
 ## When the old gate may go
 
