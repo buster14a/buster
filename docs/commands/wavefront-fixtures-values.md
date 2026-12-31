@@ -11,8 +11,8 @@ Part of [the wavefront guide](wavefront.md).
 
 - `math_rel.c` and `math_rel_atomic.c` ([#6742](https://github.com/buster14a/buster/issues/6742)) check the six
   `<math.h>` comparisons, quiet NaNs, constant folding and single evaluation of wide atomic operands.
-- `sse_shift.c` ([#6787](https://github.com/buster14a/buster/issues/6787)): SSE2 scalar-count dword shifts, `<emmintrin.h>`
-  wrappers, queries, static initializers and ABI.
+- `sse_shift.c` (#6787) tests SSE2 scalar-count dword shifts, `<emmintrin.h>` wrappers, queries, static
+  initializers and ABI.
 - `long_double.c` ([#5559](https://github.com/buster14a/buster/issues/5559)): `l`/`L` floating constants have
   type `long double` in `sizeof`, `_Generic`, usual arithmetic conversions and prototyped calls; their 80-bit
   x87 values (including `0.1L`, `1.0L / 3`, `1e4000L`, a denormal, `LDBL_MAX`, `LDBL_MIN` and `LDBL_EPSILON`)
