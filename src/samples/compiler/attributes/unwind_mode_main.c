@@ -5,6 +5,7 @@
 #include <unwind.h>
 
 int uw_marker(void);
+int uw_statement_modes(void);
 int uw_ptr_compat(unsigned long* up, long* sp);
 _Unwind_Word uw_unsigned_step(_Unwind_Word a, _Unwind_Word b);
 _Unwind_Sword uw_signed_step(_Unwind_Sword a, _Unwind_Sword b);
@@ -37,6 +38,7 @@ int main(void)
     const _Unwind_Reason_Code rc2 = uw_inspect_exception(&ex, _UA_CLEANUP_PHASE, 0xdeadbeef00000003UL);
     _Unwind_Word stop_sum = 0UL;
     const _Unwind_Reason_Code rc3 = uw_call_stop(uw_test_stop, _UA_FORCE_UNWIND, &ex, &stop_sum);
+    printf("statement modes=%d\n", uw_statement_modes());
     printf("marker=%d compat=%d u=%lu s=%ld\n", uw_marker(), compat, u, s);
     printf("ures=%lx sres=%ld\n", ures, sres);
     printf("ex=%lx %lx rc=%d %d %d stop=%lx align=%zu size=%zu\n", ex.private_1, ex.private_2, (int)rc1, (int)rc2, (int)rc3,
