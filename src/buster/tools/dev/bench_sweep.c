@@ -47,6 +47,15 @@
 #define BUSTER_WFS_MEDIAN (BUSTER_WFS_ROUNDS / 2 + 1)
 #define BUSTER_WFS_HOLD_NS UINT64_C(100000000000)
 #define BUSTER_WFS_MANIFEST_TAG "sweep-v2"
+#define BUSTER_WFS_ORDER_ALT BUSTER_WFB_SWEEP_ORDER_ALT
+
+typedef enum WfsOrder WfsOrder;
+enum WfsOrder
+{
+    WFS_ORDER_NONE = 0,
+    WFS_ORDER_FIXED,
+    WFS_ORDER_ALTERNATING,
+};
 
 typedef enum WfsDriver WfsDriver;
 enum WfsDriver
@@ -91,11 +100,12 @@ static const char* const wfs_labels[BUSTER_WFS_ARMS] = { "main", "head", "head-a
 typedef struct WfsRatio WfsRatio;
 struct WfsRatio
 {
-    double ratio;   // the head's copies' mean over the main's
-    double control; // main-again's over main's
-    double spread;  // the main copies' slowest over their fastest, less one
+    double ratio;    // the head's copies' mean over the main's
+    double control;  // main-again's over main's
+    double spread;   // the main copies' slowest over their fastest, less one
     double round_ns; // mean time for a complete round, including the runs after another copy
     int rounds;
+    WfsOrder order;
     bool read;
 };
 
@@ -138,21 +148,31 @@ static bool wfs_clear(const WfsSamples* samples, int rounds)
 }
 
 // The pair runner still has the same fresh files and the next round follows the last if the bound is inconclusive.
-// Skip warm-up (round zero), then take only the second run of each copy. A retest always takes all 25 rounds.
+// Verify warm-up (round zero) and rounds 1..rounds follow the alternating-sets schedule and predecessor chain, then
+// take only the second run of each copy. A retest always takes all 25 rounds.
 static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* labels, int arms, const WfbPairSample* samples, int rounds)
 {
     bool eligible = wfs_checkpoint(rounds) && config->reps == BUSTER_WFS_ROUNDS && config->repeat == 2 && config->copies == BUSTER_WFS_COPIES && arms == (int)BUSTER_WFS_ARMS;
+    for (uint32_t arm = 0u; eligible && arm < BUSTER_WFS_ARMS; arm += 1u)
+    {
+        eligible = strcmp(labels[arm], wfs_labels[arm]) == 0;
+    }
     WfsSamples seen;
     const uint32_t units = BUSTER_WFS_ARMS * BUSTER_WFS_COPIES;
-    for (uint32_t unit = 0u; eligible && unit < units; unit += 1u)
+    const uint32_t slots = 2u * units;
+    uint32_t prev = units - 1u;
+    for (int r = 0; eligible && r <= rounds; r += 1)
     {
-        const uint32_t arm = unit % BUSTER_WFS_ARMS;
-        eligible = strcmp(labels[arm], wfs_labels[arm]) == 0;
-        for (int r = 1; eligible && r <= rounds; r += 1)
+        for (uint32_t slot = 0u; eligible && slot < slots; slot += 1u)
         {
-            const WfbPairSample* const sample = &samples[2u * ((uint32_t)r * units + unit) + 1u];
-            eligible = sample->arm == unit && sample->prev == unit && sample->round == (uint32_t)r && sample->wall_ns != 0u;
-            seen.self[arm][unit / BUSTER_WFS_ARMS][r - 1] = sample->wall_ns;
+            const uint32_t unit = wfb_pair_order_sweep(slot, 2u, true);
+            const WfbPairSample* const sample = &samples[(uint32_t)r * slots + slot];
+            eligible = sample->arm == unit && sample->prev == prev && sample->round == (uint32_t)r && sample->wall_ns != 0u;
+            if (eligible && r > 0 && (slot & 1u) != 0u)
+            {
+                seen.self[unit % BUSTER_WFS_ARMS][unit / BUSTER_WFS_ARMS][r - 1] = sample->wall_ns;
+            }
+            prev = unit;
         }
     }
     return eligible && wfs_clear(&seen, rounds);
@@ -426,11 +446,22 @@ static const char* wfs_side_level(const WfsSide* side)
     return level;
 }
 
-static const char* wfs_side_label(const WfsSide* side)
+static bool wfs_side_label_buf(char* out, size_t cap, const WfsSide* side)
 {
     const char* const name = wfs_driver_names[side->driver];
     const char* const level = wfs_side_level(side);
-    return level[0] != '\0' ? wfb_text("%s %s", name, level) : wfb_text("%s", name);
+    const int n = level[0] != '\0' ? snprintf(out, cap, "%s %s", name, level) : snprintf(out, cap, "%s", name);
+    return n > 0 && (size_t)n < cap;
+}
+
+static const char* wfs_side_label(const WfsSide* side)
+{
+    char buf[128];
+    if (!wfs_side_label_buf(buf, sizeof(buf), side))
+    {
+        wfb_corpora_die("side label too long");
+    }
+    return wfb_text("%s", buf);
 }
 
 static WfsMode wfs_side_mode(const WfsSide* side)
@@ -480,12 +511,16 @@ static const char* wfs_corpora(const char* names);
 
 static WfsSettings wfs_settings(const char* directory)
 {
-    FILE* file = fopen(wfb_text("%s/manifest", directory), "r");
+    char* const manifest_path = wfb_text("%s/manifest", directory);
+    FILE* file = fopen(manifest_path, "r");
+    free(manifest_path);
     char line[1024] = "";
     char only[512] = "";
     char base[64] = "";
     char head[64] = "";
-    char* identity = wfb_corpora_ask(wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory));
+    char* const hash_cmd = wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory);
+    char* identity = wfb_corpora_ask(hash_cmd);
+    free(hash_cmd);
     const bool got_line = file != NULL && fgets(line, sizeof(line), file) != NULL && strlen(identity) == 16u;
     if (file != NULL)
     {
@@ -561,71 +596,323 @@ static WfsSettings wfs_settings(const char* directory)
     return settings;
 }
 
+static void wfs_settings_free(WfsSettings* settings)
+{
+    if (settings != NULL)
+    {
+        free(settings->only);
+        free(settings->sides[0].flag);
+        free(settings->sides[1].flag);
+        free(settings->base);
+        free(settings->head);
+        free(settings->identity);
+        for (uint32_t i = 0u; i < settings->corpus_count; i += 1u)
+        {
+            free(settings->corpora[i]);
+        }
+        memset(settings, 0, sizeof(*settings));
+    }
+}
+
 static int wfs_copies(WfsCell cell)
 {
     return cell.again ? BUSTER_WFS_COPIES_AGAIN : BUSTER_WFS_COPIES;
 }
 
+static bool wfs_name_buf(char* out, size_t cap, const WfsSettings* settings, WfsCell cell)
+{
+    const int n = snprintf(out, cap, "p%s-%s%s", wfs_pads[cell.pad], settings->corpora[cell.corpus], cell.again ? "-again" : "");
+    return n > 0 && (size_t)n < cap;
+}
+
 static const char* wfs_name(const WfsSettings* settings, WfsCell cell)
 {
-    return wfb_text("p%s-%s%s", wfs_pads[cell.pad], settings->corpora[cell.corpus], cell.again ? "-again" : "");
+    char buf[256];
+    if (!wfs_name_buf(buf, sizeof(buf), settings, cell))
+    {
+        wfb_corpora_die("cell name too long");
+    }
+    return wfb_text("%s", buf);
+}
+
+// The legacy receipt prefix without an order token (for reading both archived legacy receipts and new receipts).
+static bool wfs_receipt_base_buf(char* out, size_t cap, const WfsSettings* settings, WfsCell cell)
+{
+    char name[256];
+    const bool named = wfs_name_buf(name, sizeof(name), settings, cell);
+    const int n = named ? snprintf(out, cap, "complete sweep=%s cell=%s copies=%d", settings->identity, name, wfs_copies(cell)) : -1;
+    return named && n > 0 && (size_t)n < cap;
 }
 
 // The pair runner adds its actual round count and writes this last, only on success.
-static const char* wfs_receipt(const WfsSettings* settings, WfsCell cell)
+static bool wfs_receipt_buf(char* out, size_t cap, const WfsSettings* settings, WfsCell cell)
 {
-    return wfb_text("complete sweep=%s cell=%s copies=%d", settings->identity, wfs_name(settings, cell), wfs_copies(cell));
+    char base[512];
+    const bool has_base = wfs_receipt_base_buf(base, sizeof(base), settings, cell);
+    const int n = has_base ? snprintf(out, cap, "%s order=%s", base, BUSTER_WFS_ORDER_ALT) : -1;
+    return has_base && n > 0 && (size_t)n < cap;
 }
 
-// The ratio of samples that are whole: each round's runs in the order that wf_bench makes them, every arm's copy 0 after
-// another arm and then after itself, then their copies 1 and so on, for all the rounds; and the receipt last.
+static const char* wfs_receipt(const WfsSettings* settings, WfsCell cell)
+{
+    char buf[512];
+    if (!wfs_receipt_buf(buf, sizeof(buf), settings, cell))
+    {
+        wfb_corpora_die("sweep receipt too long");
+    }
+    return wfb_text("%s", buf);
+}
+
+// Reads one newline-terminated line into a bounded buffer, stripping '\n'.
+// Returns 1 on a valid line, 0 on clean EOF, -1 on I/O error, embedded NUL, missing '\n', or line >= cap.
+static int wfs_read_line(FILE* file, char* buf, size_t cap, size_t* out_len)
+{
+    int status = -1;
+    size_t len = 0u;
+    if (file != NULL && buf != NULL && cap > 1u)
+    {
+        int ch = fgetc(file);
+        if (ch == EOF)
+        {
+            status = ferror(file) == 0 ? 0 : -1;
+        }
+        else
+        {
+            bool saw_nl = false;
+            bool bad = false;
+            while (ch != EOF && !saw_nl && !bad)
+            {
+                if (ch == '\0')
+                {
+                    bad = true;
+                }
+                else if (ch == '\n')
+                {
+                    saw_nl = true;
+                }
+                else if (len + 1u < cap)
+                {
+                    buf[len] = (char)ch;
+                    len += 1u;
+                }
+                else
+                {
+                    bad = true;
+                }
+                if (!saw_nl && !bad)
+                {
+                    ch = fgetc(file);
+                }
+            }
+            if (!bad && saw_nl && ferror(file) == 0)
+            {
+                buf[len] = '\0';
+                status = 1;
+            }
+        }
+    }
+    if (out_len != NULL)
+    {
+        *out_len = status == 1 ? len : 0u;
+    }
+    return status;
+}
+
+// The ratio of samples that are whole: each round's runs in the order declared by the closing receipt, validated
+// strictly against the actual arm/copy sequence. Legacy receipts without an order token require fixed order (every
+// set main, head, head-again, main-again); new receipts carry `order=alternating-sets` and require even sets in
+// fixed order, odd sets as head-again, main-again, main, head, and exact first/warmup/sample predecessor chains.
+// Unknown or malformed order tokens, embedded NULs, overlong lines, and out-of-range/signed numeric fields fail closed.
 static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
 {
-    WfsSamples samples;
-    const int slots = 2 * (int)BUSTER_WFS_ARMS * copies;
-    bool expected = file != NULL && (copies == BUSTER_WFS_COPIES || copies == BUSTER_WFS_COPIES_AGAIN);
+    WfsSamples samples_fixed;
+    WfsSamples samples_alt;
+    const bool copies_ok = copies == BUSTER_WFS_COPIES || copies == BUSTER_WFS_COPIES_AGAIN;
+    const int units = copies_ok ? (int)BUSTER_WFS_ARMS * copies : 0;
+    const int slots = 2 * units;
+    bool expected = copies_ok && file != NULL && receipt != NULL && receipt[0] != '\0';
     bool complete = false;
+    bool match_fixed = true;
+    bool match_alt = true;
+    bool first_alt_ok = true;
+    bool warmup_alt_ok = true;
+    int first_count = 0;
+    int warmup_count = 0;
     int count = 0;
     int rounds = 0;
+    WfsOrder order = WFS_ORDER_NONE;
     double elapsed = 0.0;
-    char line[512];
-    while (expected && fgets(line, sizeof(line), file) != NULL)
+    char line[1024];
+    size_t line_len = 0u;
+    int lr = 0;
+    while (expected && (lr = wfs_read_line(file, line, sizeof(line), &line_len)) == 1)
     {
-        if (complete || strchr(line, '\n') == NULL)
+        if (complete || line_len == 0u)
         {
             expected = false;
         }
         else if (strncmp(line, "sample ", 7u) == 0)
         {
-            int round = 0;
-            int slot = -1;
-            int copy = -1;
-            char label[64] = "";
-            char state[16] = "";
-            unsigned long long wall_ns = 0u;
-            const int matched = sscanf(line, "sample round=%d slot=%d label=%63s prev=%*s state=%15s wall_ns=%llu faults=%*d rss_kb=%*d copy=%d", &round, &slot, label, state, &wall_ns, &copy);
-            const int arm = count % slots / 2 % (int)BUSTER_WFS_ARMS;
+            char* toks[16];
+            const int nt = wfb_split_spaces(line, toks, 16);
+            uint32_t round = 0u;
+            uint32_t slot = 0u;
+            uint32_t copy = 0u;
+            uint32_t prev_copy = 0u;
+            uint64_t wall_ns = 0u;
+            long faults = 0;
+            long rss_kb = 0;
+            const char* v_round = NULL;
+            const char* v_slot = NULL;
+            const char* v_label = NULL;
+            const char* v_prev = NULL;
+            const char* v_state = NULL;
+            const char* v_wall = NULL;
+            const char* v_faults = NULL;
+            const char* v_rss = NULL;
+            const char* v_copy = NULL;
+            const char* v_prev_copy = NULL;
+            const bool fields_ok = nt >= 10 && strcmp(toks[0], "sample") == 0 &&
+                                   wfb_parse_kv(toks[1], "round", &v_round) && wfb_parse_u32_exact(v_round, &round) &&
+                                   wfb_parse_kv(toks[2], "slot", &v_slot) && wfb_parse_u32_exact(v_slot, &slot) &&
+                                   wfb_parse_kv(toks[3], "label", &v_label) && wfb_parse_kv(toks[4], "prev", &v_prev) &&
+                                   wfb_parse_kv(toks[5], "state", &v_state) &&
+                                   wfb_parse_kv(toks[6], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) &&
+                                   wfb_parse_kv(toks[7], "faults", &v_faults) && wfb_parse_nonneg_long_exact(v_faults, &faults) &&
+                                   wfb_parse_kv(toks[8], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb) &&
+                                   wfb_parse_kv(toks[9], "copy", &v_copy) && wfb_parse_u32_exact(v_copy, &copy);
+            const bool prev_copy_ok = nt == 11 && fields_ok && wfb_parse_kv(toks[10], "prev_copy", &v_prev_copy) && wfb_parse_u32_exact(v_prev_copy, &prev_copy);
             const bool self = count % 2 != 0;
-            expected = matched == 6 && count < BUSTER_WFS_ROUNDS * slots && round == count / slots + 1 && slot == count % slots && copy == slot / 2 / (int)BUSTER_WFS_ARMS && wall_ns != 0u &&
-                       strcmp(label, wfs_labels[arm]) == 0 && strcmp(state, self ? "self" : "other") == 0;
-            if (expected && self)
+            const bool base_ok = fields_ok && (nt == 10 || prev_copy_ok) && count < BUSTER_WFS_ROUNDS * slots &&
+                                 round == (uint32_t)(count / slots + 1) && slot == (uint32_t)(count % slots) &&
+                                 copy == slot / 2u / BUSTER_WFS_ARMS && wall_ns != 0u &&
+                                 strcmp(v_state, self ? "self" : "other") == 0;
+            const uint32_t unit_fixed = base_ok ? wfb_pair_order_sweep(slot, 2u, false) : 0u;
+            const uint32_t arm_fixed = unit_fixed % BUSTER_WFS_ARMS;
+            const bool is_fixed = base_ok && strcmp(v_label, wfs_labels[arm_fixed]) == 0;
+            const uint32_t unit_alt = base_ok ? wfb_pair_order_sweep(slot, 2u, true) : 0u;
+            const uint32_t prev_slot_alt = base_ok ? (slot == 0u ? (uint32_t)(slots - 1) : slot - 1u) : 0u;
+            const uint32_t prev_unit_alt = base_ok ? wfb_pair_order_sweep(prev_slot_alt, 2u, true) : 0u;
+            const uint32_t arm_alt = unit_alt % BUSTER_WFS_ARMS;
+            const bool is_alt = base_ok && prev_copy_ok && strcmp(v_label, wfs_labels[arm_alt]) == 0 &&
+                                strcmp(v_prev, wfs_labels[prev_unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                prev_copy == prev_unit_alt / BUSTER_WFS_ARMS;
+            match_fixed = match_fixed && is_fixed;
+            match_alt = match_alt && is_alt;
+            expected = match_fixed || match_alt;
+            if (match_fixed && self)
             {
-                samples.self[arm][copy][round - 1] = wall_ns;
+                samples_fixed.self[arm_fixed][copy][round - 1u] = wall_ns;
+            }
+            if (match_alt && self)
+            {
+                samples_alt.self[arm_alt][copy][round - 1u] = wall_ns;
             }
             elapsed += (double)wall_ns;
             count += 1;
         }
-        else if (count != 0 || (strncmp(line, "first ", 6u) != 0 && strncmp(line, "warmup ", 7u) != 0))
+        else if (count == 0 && strncmp(line, "first ", 6u) == 0)
         {
-            char last[512];
+            if (first_count < units)
+            {
+                char* toks[8];
+                const int nt = wfb_split_spaces(line, toks, 8);
+                uint64_t wall_ns = 0u;
+                long faults = 0;
+                uint32_t copy = 0u;
+                const char* v_label = NULL;
+                const char* v_wall = NULL;
+                const char* v_faults = NULL;
+                const char* v_copy = NULL;
+                const bool ok_first = warmup_count == 0 && nt == 5 && strcmp(toks[0], "first") == 0 &&
+                                      wfb_parse_kv(toks[1], "label", &v_label) &&
+                                      wfb_parse_kv(toks[2], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns != 0u &&
+                                      wfb_parse_kv(toks[3], "faults", &v_faults) && wfb_parse_nonneg_long_exact(v_faults, &faults) &&
+                                      wfb_parse_kv(toks[4], "copy", &v_copy) && wfb_parse_u32_exact(v_copy, &copy) &&
+                                      copy == (uint32_t)first_count / BUSTER_WFS_ARMS &&
+                                      strcmp(v_label, wfs_labels[(uint32_t)first_count % BUSTER_WFS_ARMS]) == 0;
+                first_alt_ok = first_alt_ok && ok_first;
+                first_count += 1;
+            }
+            else
+            {
+                first_alt_ok = false;
+            }
+        }
+        else if (count == 0 && strncmp(line, "warmup ", 7u) == 0)
+        {
+            if (warmup_count < slots)
+            {
+                char* toks[16];
+                const int nt = wfb_split_spaces(line, toks, 16);
+                uint32_t round = 0u;
+                uint32_t slot = 0u;
+                uint32_t copy = 0u;
+                uint32_t prev_copy = 0u;
+                uint64_t wall_ns = 0u;
+                long faults = 0;
+                long rss_kb = 0;
+                const char* v_round = NULL;
+                const char* v_slot = NULL;
+                const char* v_label = NULL;
+                const char* v_prev = NULL;
+                const char* v_state = NULL;
+                const char* v_wall = NULL;
+                const char* v_faults = NULL;
+                const char* v_rss = NULL;
+                const char* v_copy = NULL;
+                const char* v_prev_copy = NULL;
+                const uint32_t unit_alt = wfb_pair_order_sweep((uint32_t)warmup_count, 2u, true);
+                const uint32_t prev_unit_alt = warmup_count == 0 ? (uint32_t)(units - 1) : wfb_pair_order_sweep((uint32_t)(warmup_count - 1), 2u, true);
+                const bool self = (warmup_count % 2) != 0;
+                const bool ok_warm = nt == 11 && strcmp(toks[0], "warmup") == 0 &&
+                                     wfb_parse_kv(toks[1], "round", &v_round) && wfb_parse_u32_exact(v_round, &round) && round == 0u &&
+                                     wfb_parse_kv(toks[2], "slot", &v_slot) && wfb_parse_u32_exact(v_slot, &slot) && slot == (uint32_t)warmup_count &&
+                                     wfb_parse_kv(toks[3], "label", &v_label) && wfb_parse_kv(toks[4], "prev", &v_prev) &&
+                                     wfb_parse_kv(toks[5], "state", &v_state) &&
+                                     wfb_parse_kv(toks[6], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns != 0u &&
+                                     wfb_parse_kv(toks[7], "faults", &v_faults) && wfb_parse_nonneg_long_exact(v_faults, &faults) &&
+                                     wfb_parse_kv(toks[8], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb) &&
+                                     wfb_parse_kv(toks[9], "copy", &v_copy) && wfb_parse_u32_exact(v_copy, &copy) &&
+                                     wfb_parse_kv(toks[10], "prev_copy", &v_prev_copy) && wfb_parse_u32_exact(v_prev_copy, &prev_copy) &&
+                                     copy == unit_alt / BUSTER_WFS_ARMS && prev_copy == prev_unit_alt / BUSTER_WFS_ARMS &&
+                                     strcmp(v_label, wfs_labels[unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                     strcmp(v_prev, wfs_labels[prev_unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                     strcmp(v_state, self ? "self" : "other") == 0;
+                warmup_alt_ok = warmup_alt_ok && ok_warm;
+                warmup_count += 1;
+            }
+            else
+            {
+                warmup_alt_ok = false;
+            }
+        }
+        else
+        {
+            char last_old[512];
+            char last_new[512];
             rounds = count / slots;
-            const int size = snprintf(last, sizeof(last), "%s rounds=%d\n", receipt, rounds);
-            complete = count == rounds * slots && size > 0 && size < (int)sizeof(last) && strcmp(line, last) == 0;
+            const int size_old = snprintf(last_old, sizeof(last_old), "%s rounds=%d", receipt, rounds);
+            const int size_new = snprintf(last_new, sizeof(last_new), "%s order=%s rounds=%d", receipt, BUSTER_WFS_ORDER_ALT, rounds);
+            const bool whole_rounds = count > 0 && count == rounds * slots;
+            if (whole_rounds && size_old > 0 && size_old < (int)sizeof(last_old) && strcmp(line, last_old) == 0 && match_fixed)
+            {
+                order = WFS_ORDER_FIXED;
+                complete = true;
+            }
+            else if (whole_rounds && size_new > 0 && size_new < (int)sizeof(last_new) && strcmp(line, last_new) == 0 &&
+                     match_alt && first_alt_ok && first_count == units && warmup_alt_ok && warmup_count == slots)
+            {
+                order = WFS_ORDER_ALTERNATING;
+                complete = true;
+            }
             expected = complete;
         }
     }
+    const WfsSamples* const samples = order == WFS_ORDER_ALTERNATING ? &samples_alt : &samples_fixed;
     // Recompute the bound from the raw times. A short receipt alone never authorizes a pass.
-    complete = complete && expected && ferror(file) == 0 && (rounds == BUSTER_WFS_ROUNDS || (copies == BUSTER_WFS_COPIES && wfs_checkpoint(rounds) && wfs_clear(&samples, rounds)));
+    complete = complete && expected && lr == 0 && order != WFS_ORDER_NONE && ferror(file) == 0 &&
+               (rounds == BUSTER_WFS_ROUNDS || (copies == BUSTER_WFS_COPIES && wfs_checkpoint(rounds) && wfs_clear(samples, rounds)));
     double sums[BUSTER_WFS_ARMS] = { 0 };
     double slowest = 0.0;
     double fastest = 0.0;
@@ -633,7 +920,7 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
     {
         for (int copy = 0; copy < copies; copy += 1)
         {
-            const double median = wfb_median_u64(samples.self[arm][copy], rounds);
+            const double median = wfb_median_u64(samples->self[arm][copy], rounds);
             const bool main_arm = arm == 0u || arm == 3u;
             sums[arm] += median;
             slowest = main_arm && median > slowest ? median : slowest;
@@ -646,14 +933,21 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
         .spread = complete ? slowest / fastest - 1.0 : 0.0,
         .round_ns = complete ? elapsed / rounds : 0.0,
         .rounds = complete ? rounds : 0,
+        .order = complete ? order : WFS_ORDER_NONE,
         .read = complete,
     };
 }
 
 static WfsRatio wfs_ratio(const char* directory, const WfsSettings* settings, WfsCell cell)
 {
-    FILE* file = fopen(wfb_text("%s/raw/%s.raw", directory, wfs_name(settings, cell)), "r");
-    const WfsRatio ratio = wfs_read(file, wfs_receipt(settings, cell), wfs_copies(cell));
+    char name[256];
+    char path[4096];
+    char receipt[512];
+    const bool ready = wfs_name_buf(name, sizeof(name), settings, cell) &&
+                       wfs_receipt_base_buf(receipt, sizeof(receipt), settings, cell) &&
+                       snprintf(path, sizeof(path), "%s/raw/%s.raw", directory, name) < (int)sizeof(path);
+    FILE* const file = ready ? fopen(path, "r") : NULL;
+    const WfsRatio ratio = file != NULL ? wfs_read(file, receipt, wfs_copies(cell)) : (WfsRatio){ 0 };
     if (file != NULL)
     {
         fclose(file);
@@ -734,10 +1028,14 @@ static const char* wfs_corpora(const char* names)
         }
         if (!found)
         {
-            wfb_corpora_die("no corpus '%s'", name);
+            char bad[128];
+            snprintf(bad, sizeof(bad), "%s", name);
+            free(list);
+            wfb_corpora_die("no corpus '%s'", bad);
         }
         count += 1u;
     }
+    free(list);
     if (count == 0u || count > BUSTER_WFS_CORPORA)
     {
         wfb_corpora_die("name 1 to %u corpora, not %u", BUSTER_WFS_CORPORA, count);
@@ -1260,13 +1558,18 @@ static int wfs_time(const char* directory, const WfsSettings* settings, WfsCell 
         setenv("BENCH_WAVEFRONT_FLAGS", settings->sides[1].flag, 1);
     }
     setenv("BENCH_WAVEFRONT_RAW", part, 1);
+    char receipt[512];
+    int status = wfs_receipt_buf(receipt, sizeof(receipt), settings, cell) ? 0 : 1;
     printf("sweep: %s\n", name);
-    int status = wfs_shell("rm -rf '%s' && mkdir -p '%s' && '%s' --sweep time '%s'", part, part, self, wfs_receipt(settings, cell));
+    if (status == 0)
+    {
+        status = wfs_shell("rm -rf '%s' && mkdir -p '%s' && '%s' --sweep time '%s'", part, part, self, receipt);
+    }
     if (status == 0)
     {
         status = wfs_shell("mv '%s/%s.raw' '%s/raw/%s.raw' && rmdir '%s'", part, corpus, here, name, part);
     }
-    if (status == 0 && !wfs_ratio(directory, settings, cell).read)
+    if (status == 0 && wfs_ratio(directory, settings, cell).order != WFS_ORDER_ALTERNATING)
     {
         fprintf(stderr, "sweep: the samples of %s aren't whole\n", name);
         status = 1;
@@ -1323,10 +1626,27 @@ struct WfsCellClock
     int status;
 };
 
+static bool wfs_has_fixed_order(const char* directory, const WfsSettings* settings)
+{
+    bool found = false;
+    const uint32_t count = BUSTER_WFS_PADS * settings->corpus_count;
+    for (uint32_t i = 0u; !found && i < 2u * count; i += 1u)
+    {
+        const WfsCell cell = {
+            .index = i,
+            .pad = i % count / settings->corpus_count,
+            .corpus = i % settings->corpus_count,
+            .again = i >= count,
+        };
+        found = wfs_ratio(directory, settings, cell).order == WFS_ORDER_FIXED;
+    }
+    return found;
+}
+
 static int wfs_hold(const char* directory, const char* self, const char* key)
 {
     const uint64_t start = wfb_now_ns();
-    const WfsSettings settings = wfs_settings(wfs_plain(directory));
+    WfsSettings settings = wfs_settings(wfs_plain(directory));
     cpu_set_t cpus;
     CPU_ZERO(&cpus);
     CPU_SET(2, &cpus);
@@ -1340,6 +1660,11 @@ static int wfs_hold(const char* directory, const char* self, const char* key)
     else if (wfs_shell("cd '%s' && { head -n 1 manifest && %s; } | cmp -s - manifest", directory, wfs_hashes(settings.only)) != 0)
     {
         fputs("sweep: the files here aren't the manifest's\n", stderr);
+        status = 1;
+    }
+    else if (wfs_has_fixed_order(directory, &settings))
+    {
+        fputs("sweep: directory has legacy-order cells; refusing to mix orders\n", stderr);
         status = 1;
     }
     else if (!wfs_shows_modes(directory, settings.sides, "buster-cc"))
@@ -1386,6 +1711,7 @@ static int wfs_hold(const char* directory, const char* self, const char* key)
     }
     printf("sweep: held %.2f s: %.2f s timing %u cells, %.2f s checking the files against the manifest, %.2f s reading samples\n", 1e-9 * (double)held, 1e-9 * (double)timing, cells,
            1e-9 * (double)checking, 1e-9 * (double)(held - timing - checking));
+    wfs_settings_free(&settings);
     return status;
 }
 
@@ -1506,92 +1832,128 @@ static int wfs_print(const char* results, const WfsSettings* settings)
     int result = 3;
     if (next.left)
     {
-        const char* name = wfs_name(settings, next);
-        const bool there = access(wfb_text("%s/raw/%s.raw", results, name), F_OK) == 0;
-        printf("sweep: not finished; next is %s%s\n", name, there ? ", whose samples aren't whole or are another sweep's" : "");
+        char name[256];
+        char path[4096];
+        const bool named = wfs_name_buf(name, sizeof(name), settings, next);
+        const bool there = named && snprintf(path, sizeof(path), "%s/raw/%s.raw", results, name) < (int)sizeof(path) && access(path, F_OK) == 0;
+        printf("sweep: not finished; next is %s%s\n", named ? name : "?", there ? ", whose samples aren't whole or are another sweep's" : "");
     }
     else
     {
-        bool over = false;
-        double worst = 0.0;
-        const bool pr_evidence = wfs_is_pr_evidence(settings);
-        const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
-        if (pr_evidence)
-        {
-            printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
-                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
-                   "Controls and spreads use the observed rounds only.\n\n",
-                   settings->sides[1].flag[0] != '\0' ? "buster-opt " : wfs_driver_names[wfs_driver_of(settings, 1u)], settings->sides[1].flag, settings->head, settings->base,
-                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
-                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
-        }
-        else if (strcmp(settings->base, settings->head) == 0)
-        {
-            printf("`%s` over `%s` at revision `%.9s` on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order main, head, head, main, "
-                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
-                   "Controls and spreads use the observed rounds only.\n\n",
-                   wfs_side_label(&settings->sides[1]), wfs_side_label(&settings->sides[0]), settings->head,
-                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
-                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
-        }
-        else
-        {
-            printf("`%s` (head `%.9s`) over `%s` (base `%.9s`) on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order main, head, head, main, "
-                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
-                   "Controls and spreads use the observed rounds only.\n\n",
-                   wfs_side_label(&settings->sides[1]), settings->head, wfs_side_label(&settings->sides[0]), settings->base,
-                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
-                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
-        }
-        printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
-               "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+        WfsRatio first[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
         WfsRatio again[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
-        double slowest[BUSTER_WFS_CORPORA] = { 0.0 };
+        WfsOrder sweep_order = WFS_ORDER_NONE;
+        bool mixed_order = false;
         for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
         {
-            WfsRatio first[BUSTER_WFS_PADS];
             for (uint32_t pad = 0u; pad < BUSTER_WFS_PADS; pad += 1u)
             {
-                first[pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus });
-                if (first[pad].ratio > BUSTER_WFS_LIMIT)
+                first[corpus][pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus });
+                if (sweep_order == WFS_ORDER_NONE)
+                {
+                    sweep_order = first[corpus][pad].order;
+                }
+                else if (first[corpus][pad].order != sweep_order)
+                {
+                    mixed_order = true;
+                }
+                if (first[corpus][pad].ratio > BUSTER_WFS_LIMIT)
                 {
                     again[corpus][pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus, .again = true });
-                }
-            }
-            slowest[corpus] = wfs_print_row(settings->corpora[corpus], first, again[corpus], &over, &worst);
-        }
-        const char* before = "\nTimed again with twice the copies:\n\n| cell | ratio | main again | main copies' spread |\n| --- | --- | --- | --- |\n";
-        for (uint32_t i = 0u; i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
-        {
-            const WfsRatio* cell = &again[i / BUSTER_WFS_PADS][i % BUSTER_WFS_PADS];
-            if (cell->read)
-            {
-                printf("%s| %s at p%s | %.4f | %.4f | %.2f%% |\n", before, settings->corpora[i / BUSTER_WFS_PADS], wfs_pads[i % BUSTER_WFS_PADS], cell->ratio, cell->control, 100.0 * cell->spread);
-                before = "";
-            }
-        }
-        printf("\n%s: the slowest placement reads %.4f.\n", over ? "**Over the 1% gate**" : "Within the 1% gate", worst);
-        if (pr_evidence)
-        {
-            // For src/buster/tools/ci/receipt.c, whose other lines wfs_print_evidence has. Each hold has checked the
-            // corpora's hashes.
-            for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
-            {
-                printf("evidence result speed %s %s %s %.4f\n", wfs_driver_names[wfs_driver_of(settings, 1u)], settings->corpora[corpus], slowest[corpus] > BUSTER_WFS_LIMIT ? "over" : "within", slowest[corpus]);
-                for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
-                {
-                    if (strcmp(settings->corpora[corpus], wf_corpus_kinds[c].label) == 0)
+                    if (again[corpus][pad].order != sweep_order)
                     {
-                        printf("evidence input %s %s\n", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash);
+                        mixed_order = true;
                     }
                 }
             }
         }
+        if (mixed_order || sweep_order == WFS_ORDER_NONE)
+        {
+            printf("sweep: not finished; cells mix old and new orders\n");
+        }
         else
         {
-            printf("Diagnostic comparison only: not pull-request speed evidence.\n");
+            bool over = false;
+            double worst = 0.0;
+            const bool pr_evidence = wfs_is_pr_evidence(settings);
+            char machine_cmd[4096];
+            char* const machine = snprintf(machine_cmd, sizeof(machine_cmd), "cat '%s/machine'", results) < (int)sizeof(machine_cmd) ? wfb_corpora_ask(machine_cmd) : NULL;
+            const char* const machine_name = (machine != NULL && machine[0] != '\0') ? machine : "machine that gave no name";
+            const char* const order_text = sweep_order == WFS_ORDER_ALTERNATING
+                                               ? "main, head, head-again, main-again (even sets) and head-again, main-again, main, head (odd sets)"
+                                               : "main, head, head, main";
+            char base_side[128] = "";
+            char head_side[128] = "";
+            (void)wfs_side_label_buf(base_side, sizeof(base_side), &settings->sides[0]);
+            (void)wfs_side_label_buf(head_side, sizeof(head_side), &settings->sides[1]);
+            if (pr_evidence)
+            {
+                printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order %s, "
+                       "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                       "Controls and spreads use the observed rounds only.\n\n",
+                       settings->sides[1].flag[0] != '\0' ? "buster-opt " : wfs_driver_names[wfs_driver_of(settings, 1u)], settings->sides[1].flag, settings->head, settings->base,
+                       machine_name, settings->identity, order_text, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                       BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+            }
+            else if (strcmp(settings->base, settings->head) == 0)
+            {
+                printf("`%s` over `%s` at revision `%.9s` on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order %s, "
+                       "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                       "Controls and spreads use the observed rounds only.\n\n",
+                       head_side, base_side, settings->head,
+                       machine_name, settings->identity, order_text, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                       BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+            }
+            else
+            {
+                printf("`%s` (head `%.9s`) over `%s` (base `%.9s`) on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order %s, "
+                       "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                       "Controls and spreads use the observed rounds only.\n\n",
+                       head_side, settings->head, base_side, settings->base,
+                       machine_name, settings->identity, order_text, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                       BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+            }
+            free(machine);
+            printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
+                   "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+            double slowest[BUSTER_WFS_CORPORA] = { 0.0 };
+            for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
+            {
+                slowest[corpus] = wfs_print_row(settings->corpora[corpus], first[corpus], again[corpus], &over, &worst);
+            }
+            const char* before = "\nTimed again with twice the copies:\n\n| cell | ratio | main again | main copies' spread |\n| --- | --- | --- | --- |\n";
+            for (uint32_t i = 0u; i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
+            {
+                const WfsRatio* cell = &again[i / BUSTER_WFS_PADS][i % BUSTER_WFS_PADS];
+                if (cell->read)
+                {
+                    printf("%s| %s at p%s | %.4f | %.4f | %.2f%% |\n", before, settings->corpora[i / BUSTER_WFS_PADS], wfs_pads[i % BUSTER_WFS_PADS], cell->ratio, cell->control, 100.0 * cell->spread);
+                    before = "";
+                }
+            }
+            printf("\n%s: the slowest placement reads %.4f.\n", over ? "**Over the 1% gate**" : "Within the 1% gate", worst);
+            if (pr_evidence)
+            {
+                // For src/buster/tools/ci/receipt.c, whose other lines wfs_print_evidence has. Each hold has checked the
+                // corpora's hashes.
+                for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
+                {
+                    printf("evidence result speed %s %s %s %.4f\n", wfs_driver_names[wfs_driver_of(settings, 1u)], settings->corpora[corpus], slowest[corpus] > BUSTER_WFS_LIMIT ? "over" : "within", slowest[corpus]);
+                    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+                    {
+                        if (strcmp(settings->corpora[corpus], wf_corpus_kinds[c].label) == 0)
+                        {
+                            printf("evidence input %s %s\n", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                printf("Diagnostic comparison only: not pull-request speed evidence.\n");
+            }
+            result = over ? 1 : 0;
         }
-        result = over ? 1 : 0;
     }
     return result;
 }
@@ -1647,36 +2009,52 @@ struct WfsFault
     int slots[2];
 };
 
-// Writes the samples of `copies` copies and `rounds` rounds whose every arm is 4 ns slower than the arm before it in the
-// round: the arms' order alone, which the balanced order cancels. The heads are `head` ns slower than that. Then comes
-// `last`.
+// Writes the samples of `copies` copies and `rounds` rounds whose every place in the quartet is 4 ns slower than the
+// place before it: the arms' order alone, which the balanced order cancels. When `last` carries the alternating-sets
+// order token, writes the #7192 alternating-sets schedule; otherwise writes the legacy fixed order. The heads are
+// `head` ns slower than that. Then comes `last`.
 static bool wfs_test_samples(const char* path, int copies, int rounds, unsigned head, WfsFault fault, const char* last)
 {
     FILE* file = fopen(path, "w");
-    const int slots = 2 * (int)BUSTER_WFS_ARMS * copies;
-    if (file != NULL)
+    const int units = (int)BUSTER_WFS_ARMS * copies;
+    const int slots = 2 * units;
+    const bool alt = strstr(last, " order=" BUSTER_WFS_ORDER_ALT) != NULL;
+    for (int unit = 0; file != NULL && unit < units; unit += 1)
     {
-        fputs("first label=main wall_ns=1 faults=0 copy=0\nwarmup round=0 slot=0 label=main prev=- state=other wall_ns=1 faults=0 rss_kb=0 copy=0 prev_copy=-\n", file);
+        fprintf(file, "first label=%s wall_ns=1 faults=0 copy=%d\n", wfs_labels[unit % (int)BUSTER_WFS_ARMS], unit / (int)BUSTER_WFS_ARMS);
+    }
+    uint32_t prev_unit = (uint32_t)(units - 1);
+    for (int slot = 0; file != NULL && slot < slots; slot += 1)
+    {
+        const uint32_t unit = wfb_pair_order_sweep((uint32_t)slot, 2u, alt);
+        fprintf(file, "warmup round=0 slot=%d label=%s prev=%s state=%s wall_ns=1 faults=0 rss_kb=0 copy=%u prev_copy=%u\n",
+                slot, wfs_labels[unit % BUSTER_WFS_ARMS], wfs_labels[prev_unit % BUSTER_WFS_ARMS],
+                unit == prev_unit ? "self" : "other", unit / BUSTER_WFS_ARMS, prev_unit / BUSTER_WFS_ARMS);
+        prev_unit = unit;
     }
     for (int i = 0; file != NULL && i < rounds * slots; i += 1)
     {
         const int round = i / slots + 1;
         const int slot = i % slots;
-        const int arm = slot / 2 % (int)BUSTER_WFS_ARMS;
-        const int copy = slot / 2 / (int)BUSTER_WFS_ARMS;
-        const unsigned wall_ns = 1000u + 4u * (unsigned)(copy + arm) + (arm == 1 || arm == 2 ? head : 0u) + (slot % 2 == 0 ? 500u : 0u);
+        const uint32_t unit = wfb_pair_order_sweep((uint32_t)slot, 2u, alt);
+        const int arm = (int)(unit % BUSTER_WFS_ARMS);
+        const int copy = (int)(unit / BUSTER_WFS_ARMS);
+        const int place = (slot / 2) % (int)BUSTER_WFS_ARMS;
+        const unsigned wall_ns = 1000u + 4u * (unsigned)(copy + place) + (arm == 1 || arm == 2 ? head : 0u) + (slot % 2 == 0 ? 500u : 0u);
         const bool faulty = round >= fault.rounds[0] && round <= fault.rounds[1] && slot >= fault.slots[0] && slot <= fault.slots[1];
         const char kind = faulty ? fault.kind : '\0';
         if (kind != 'd')
         {
-            fprintf(file, "sample round=%d slot=%d label=%s prev=x state=%s wall_ns=", round - (kind == 'r'), slot - (kind == 's'), wfs_labels[arm - (kind == 'a')],
-                    (slot % 2 != 0) != (kind == 't') ? "self" : "other");
+            const int write_arm = (arm - (kind == 'a') + (int)BUSTER_WFS_ARMS) % (int)BUSTER_WFS_ARMS;
+            fprintf(file, "sample round=%d slot=%d label=%s prev=%s state=%s wall_ns=", round - (kind == 'r'), slot - (kind == 's'), wfs_labels[write_arm],
+                    wfs_labels[prev_unit % BUSTER_WFS_ARMS], (slot % 2 != 0) != (kind == 't') ? "self" : "other");
             if (kind != 'u')
             {
-                fprintf(file, "%u faults=0 rss_kb=0 copy=%d prev_copy=0", wall_ns, copy - (kind == 'c'));
+                fprintf(file, "%u faults=0 rss_kb=0 copy=%d prev_copy=%u", wall_ns, copy - (kind == 'c'), prev_unit / BUSTER_WFS_ARMS);
             }
             fputc('\n', file);
         }
+        prev_unit = unit;
     }
     const bool written = file != NULL && (*last == '\0' || fprintf(file, "%s rounds=%d\n", last, rounds + (fault.kind == 'n' ? 2 : 0)) > 0);
     return file != NULL && fclose(file) == 0 && written;
@@ -1696,7 +2074,8 @@ static bool wfs_test_next(const char* work, const WfsSettings* settings, WfsCell
     return next.left && next.pad == wanted.pad && next.corpus == wanted.corpus && next.again == wanted.again && wfs_left(work, settings) > 0.0;
 }
 
-// Exercise the live runner's indexing as well as the file reader. Only after-itself times are nonzero.
+// Exercise the live runner's indexing as well as the file reader. Populates warmup round 0 and rounds 1..15 in the
+// alternating-sets schedule, verifying exact boundary behavior and refusal of old-order buffers.
 static bool wfs_test_limits(void)
 {
     WfbPairConfig config = {
@@ -1704,29 +2083,38 @@ static bool wfs_test_limits(void)
         .repeat = 2,
         .copies = 2,
     };
+    static const uint8_t literal_two[16] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u,
+    };
     WfbPairSample samples[16 * 16] = { 0 };
-    for (uint32_t r = 1u; r <= 15u; r += 1u)
+    uint32_t prev = 7u;
+    for (uint32_t r = 0u; r <= 15u; r += 1u)
     {
-        for (uint8_t unit = 0u; unit < 8u; unit += 1u)
+        for (uint32_t slot = 0u; slot < 16u; slot += 1u)
         {
+            const uint8_t unit = literal_two[slot];
             const uint32_t arm = unit % 4u;
-            samples[16u * r + 2u * unit + 1u] = (WfbPairSample){
-                .wall_ns = arm == 1u || arm == 2u ? 4029u : 4000u,
+            const bool self = (slot & 1u) != 0u;
+            samples[16u * r + slot] = (WfbPairSample){
+                .wall_ns = self ? (arm == 1u || arm == 2u ? 4029u : 4000u) : 6000u,
                 .round = r,
                 .arm = unit,
-                .prev = unit,
+                .prev = (uint8_t)prev,
             };
+            prev = unit;
         }
     }
     bool ok = !wfs_pair_clear(&config, wfs_labels, 4, samples, 12) && wfs_pair_clear(&config, wfs_labels, 4, samples, 13);
-    // Just one late head copy puts the worst possible ratio exactly at 1.0075. Two more rounds rule that out.
-    WfbPairSample* const head = &samples[16 + 13];
+    // Just one late head copy (round 1, slot 9 = H'1) puts the worst possible ratio exactly at 1.0075. Two more rounds rule that out.
+    WfbPairSample* const head = &samples[16 + 9];
     head->wall_ns += 4u;
     ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 13) && wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
     // A very fast head can move the ratio too far the other way, even with a certain pass.
     head->wall_ns = 3800u;
     ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 13) && wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
-    samples[16 + 15].wall_ns = 3900u;
+    // Round 1, slot 11 = M'1.
+    samples[16 + 11].wall_ns = 3900u;
     head->wall_ns = 4029u;
     ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 13);
     config.copies = 4;
@@ -2048,6 +2436,36 @@ static bool wfs_test_holds(const char* work)
         }
         free(got_env);
         free(diag);
+    }
+    // Refusing to mix legacy-order cells with new alternating-sets cells in one hold.
+    if (ok)
+    {
+        const bool made = wfs_test_drivers_mode(directory, WFS_MODE_CC, 0u, false) &&
+                          wfs_test_file(self, stub_script) && chmod(self, 0755) == 0 &&
+                          wfs_shell("cd '%s' && echo x > wavefront-inputs/x && { echo 'sqlite3 - aaaa bbbb' && %s; } > manifest",
+                                    directory, wfs_hashes("sqlite3")) == 0;
+        WfsSettings hs = made ? wfs_settings(directory) : (WfsSettings){ 0 };
+        const WfsCell first_cell = { .pad = 0u, .corpus = 0u };
+        const WfsFault none = { 0 };
+        char hname[256];
+        char hraw[4096];
+        char hrcpt[512];
+        const bool seeded = made && wfs_name_buf(hname, sizeof(hname), &hs, first_cell) &&
+                            wfs_receipt_base_buf(hrcpt, sizeof(hrcpt), &hs, first_cell) &&
+                            snprintf(hraw, sizeof(hraw), "%s/raw/%s.raw", directory, hname) < (int)sizeof(hraw) &&
+                            wfs_test_samples(hraw, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 0u, none, hrcpt);
+        bool failed = false;
+        bool timed = false;
+        const bool ran = seeded && wfs_test_run_hold(directory, self, diag_path, &failed, &timed);
+        size_t diag_size = 0u;
+        char* const diag = ran ? wfs_bytes(diag_path, &diag_size) : NULL;
+        if (!ran || !failed || timed || diag == NULL || strstr(diag, "refusing to mix orders") == NULL)
+        {
+            fprintf(stderr, "wf_bench --self-test FAIL: hold with legacy-order cell was not refused before cell 1 (diag=%s)\n", diag != NULL ? diag : "(null)");
+            ok = false;
+        }
+        free(diag);
+        wfs_settings_free(&hs);
     }
     return ok;
 }
@@ -2777,6 +3195,1087 @@ static bool wfs_test_mixed_reports(const char* work)
     return ok;
 }
 
+// Writes a synthetic raw file from an independent literal schedule array (length 8*copies) using exact scaled integer
+// arithmetic: main = 10000 * f_bp[place] (100000000 ns at factor 1.0), head = q_bp * f_bp[place] (+ 2000000 ns on the
+// first `elevated_rounds` rounds to trigger early stop at a later legal checkpoint). First repeats (state=other) carry
+// strongly biased times so any accidental inclusion of first-repeat timings fails immediately.
+static bool wfs_test_write_exact_raw(const char* path, int copies, int rounds, uint64_t q_bp, const uint64_t f_bp[4],
+                                     const uint8_t* warmup_sched, const uint8_t* sample_sched, int wrong_round,
+                                     const uint8_t* wrong_sched, int elevated_rounds, const char* receipt_bytes, size_t receipt_len)
+{
+    FILE* const file = fopen(path, "wb");
+    const int units = (int)BUSTER_WFS_ARMS * copies;
+    const int slots = 2 * units;
+    bool ok = file != NULL;
+    for (int unit = 0; ok && unit < units; unit += 1)
+    {
+        ok = fprintf(file, "first label=%s wall_ns=150000000 faults=0 copy=%d\n", wfs_labels[unit % (int)BUSTER_WFS_ARMS], unit / (int)BUSTER_WFS_ARMS) > 0;
+    }
+    uint32_t prev = (uint32_t)(units - 1);
+    for (int slot = 0; ok && slot < slots; slot += 1)
+    {
+        const uint32_t unit = warmup_sched[slot];
+        ok = fprintf(file, "warmup round=0 slot=%d label=%s prev=%s state=%s wall_ns=160000000 faults=0 rss_kb=0 copy=%u prev_copy=%u\n",
+                     slot, wfs_labels[unit % BUSTER_WFS_ARMS], wfs_labels[prev % BUSTER_WFS_ARMS],
+                     unit == prev ? "self" : "other", unit / BUSTER_WFS_ARMS, prev / BUSTER_WFS_ARMS) > 0;
+        prev = unit;
+    }
+    for (int r = 1; ok && r <= rounds; r += 1)
+    {
+        const uint8_t* const sched = (wrong_round == r && wrong_sched != NULL) ? wrong_sched : sample_sched;
+        for (int slot = 0; ok && slot < slots; slot += 1)
+        {
+            const uint32_t unit = sched[slot];
+            const uint32_t arm = unit % BUSTER_WFS_ARMS;
+            const uint32_t place = ((uint32_t)slot / 2u) % BUSTER_WFS_ARMS;
+            const bool self = (slot & 1) != 0;
+            const bool is_head = arm == 1u || arm == 2u;
+            const uint64_t wall_ns = !self ? (is_head ? UINT64_C(110000000) : UINT64_C(190000000))
+                                           : (is_head ? (q_bp * f_bp[place] + (r <= elevated_rounds ? UINT64_C(2000000) : UINT64_C(0)))
+                                                      : (UINT64_C(10000) * f_bp[place]));
+            ok = fprintf(file, "sample round=%d slot=%d label=%s prev=%s state=%s wall_ns=%llu faults=0 rss_kb=0 copy=%u prev_copy=%u\n",
+                         r, slot, wfs_labels[arm], wfs_labels[prev % BUSTER_WFS_ARMS], self ? "self" : "other",
+                         (unsigned long long)wall_ns, unit / BUSTER_WFS_ARMS, prev / BUSTER_WFS_ARMS) > 0;
+            prev = unit;
+        }
+    }
+    if (ok && receipt_bytes != NULL && receipt_len > 0u)
+    {
+        ok = fwrite(receipt_bytes, 1u, receipt_len, file) == receipt_len;
+    }
+    return file != NULL && fclose(file) == 0 && ok;
+}
+
+static void wfs_test_fill_pair_buf(WfbPairSample* out, int copies, int rounds, uint64_t q_bp, const uint64_t f_bp[4],
+                                   const uint8_t* sched, int elevated_rounds)
+{
+    const uint32_t units = BUSTER_WFS_ARMS * (uint32_t)copies;
+    const uint32_t slots = 2u * units;
+    uint32_t prev = units - 1u;
+    for (int r = 0; r <= rounds; r += 1)
+    {
+        for (uint32_t slot = 0u; slot < slots; slot += 1u)
+        {
+            const uint32_t unit = sched[slot];
+            const uint32_t arm = unit % BUSTER_WFS_ARMS;
+            const uint32_t place = (slot / 2u) % BUSTER_WFS_ARMS;
+            const bool self = (slot & 1u) != 0u;
+            const bool is_head = arm == 1u || arm == 2u;
+            const uint64_t wall_ns = r == 0 ? UINT64_C(160000000)
+                                   : !self  ? (is_head ? UINT64_C(110000000) : UINT64_C(190000000))
+                                            : (is_head ? (q_bp * f_bp[place] + (r <= elevated_rounds ? UINT64_C(2000000) : UINT64_C(0)))
+                                                       : (UINT64_C(10000) * f_bp[place]));
+            out[(uint32_t)r * slots + slot] = (WfbPairSample){
+                .wall_ns = wall_ns,
+                .round = (uint32_t)r,
+                .arm = (uint8_t)unit,
+                .prev = (uint8_t)prev,
+            };
+            prev = unit;
+        }
+    }
+}
+
+static WfsRatio wfs_test_read_file(const char* path, const char* receipt_base, int copies)
+{
+    FILE* const file = fopen(path, "rb");
+    const WfsRatio got = wfs_read(file, receipt_base, copies);
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+    return got;
+}
+
+// Done when 1 (#7192): checks all four exact issue-#7192 table rows on first pass (2 sets), retest (4 sets), and
+// every early-stop checkpoint 13..23 (all four have q >= 1.008 and must refuse early stop and fake short receipts),
+// plus all four slow-place patterns at q = 1.0060 for genuine early stopping at 13 and all other legal checkpoints
+// 15..23 (first pass only, full retest only), single-slot odd-set checks and asymmetric slow-middle checks at
+// q = 1.0060, exact boundary equality at 1.0075 (refuse early stop) and 1.0100 (within gate), and unrounded gate
+// comparison (1.01004 prints 1.0100 yet fails the 1.01 gate).
+static bool wfs_test_alt_table(const char* work)
+{
+    static const uint8_t literal_two[16] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u,
+    };
+    static const uint8_t literal_four[32] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u,
+        8u, 8u, 9u, 9u, 10u, 10u, 11u, 11u,
+        14u, 14u, 15u, 15u, 12u, 12u, 13u, 13u,
+    };
+    static const uint8_t literal_old_two[16] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        4u, 4u, 5u, 5u, 6u, 6u, 7u, 7u,
+    };
+    static const struct
+    {
+        const char* label;
+        uint64_t q_bp;
+        uint64_t f_bp[4];
+        const char* old_4dp;
+        const char* new_6dp;
+        bool over;
+    } rows[4] = {
+        { "[1.0035,1,1,1.0035]", 10120u, { 10035u, 10000u, 10000u, 10035u }, "1.0085", "1.012000", true },
+        { "[1.007,1,1,1]      ", 10120u, { 10070u, 10000u, 10000u, 10000u }, "1.0085", "1.012000", true },
+        { "[1.0035,1,1,1.0035]", 10105u, { 10035u, 10000u, 10000u, 10035u }, "1.0070", "1.010500", true },
+        { "[1,1.007,1,1]      ", 10080u, { 10000u, 10070u, 10000u, 10000u }, "1.0115", "1.008000", false },
+    };
+    static const int checkpoints[6] = { 13, 15, 17, 19, 21, 23 };
+    char raw_path[4096];
+    const bool path_ok = snprintf(raw_path, sizeof(raw_path), "%s/alt-table.raw", work) < (int)sizeof(raw_path);
+    const char* const rcpt_base_2 = "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2";
+    const char* const rcpt_base_4 = "complete sweep=0123456789abcdef cell=p0-sqlite3-again copies=4";
+    WfbPairSample buf[26 * 32];
+    const WfbPairConfig cfg2 = { .reps = BUSTER_WFS_ROUNDS, .repeat = 2, .copies = BUSTER_WFS_COPIES };
+    const WfbPairConfig cfg4 = { .reps = BUSTER_WFS_ROUNDS, .repeat = 2, .copies = BUSTER_WFS_COPIES_AGAIN };
+    bool ok_rows = path_ok;
+    printf("wf_bench --self-test: #7192 four-row table (exact integer ns, base=100000000):\n");
+    for (size_t i = 0u; ok_rows && i < 4u; i += 1u)
+    {
+        const uint64_t* const f = rows[i].f_bp;
+        const double want_q = (double)rows[i].q_bp / 10000.0;
+        const double want_ctrl = (double)(f[3] + f[1]) / (double)(f[0] + f[2]);
+        // Independent recomputation from sums of per-copy medians for a balanced pair of sets.
+        const double indep_main = (double)(UINT64_C(10000) * (f[0] + f[2] + f[3] + f[1]));
+        const double indep_head = (double)(rows[i].q_bp * (f[1] + f[3] + f[2] + f[0]));
+        const double indep_ratio = indep_head / indep_main;
+        char rcpt_old[256];
+        char rcpt_new2[256];
+        char rcpt_new4[256];
+        snprintf(rcpt_old, sizeof(rcpt_old), "%s rounds=25\n", rcpt_base_2);
+        snprintf(rcpt_new2, sizeof(rcpt_new2), "%s order=%s rounds=25\n", rcpt_base_2, BUSTER_WFS_ORDER_ALT);
+        snprintf(rcpt_new4, sizeof(rcpt_new4), "%s order=%s rounds=25\n", rcpt_base_4, BUSTER_WFS_ORDER_ALT);
+        ok_rows = wfs_test_write_exact_raw(raw_path, 2, 25, rows[i].q_bp, f, literal_old_two, literal_old_two, 0, NULL, 0, rcpt_old, strlen(rcpt_old));
+        const WfsRatio old_got = ok_rows ? wfs_test_read_file(raw_path, rcpt_base_2, 2) : (WfsRatio){ 0 };
+        char old_fmt[32];
+        snprintf(old_fmt, sizeof(old_fmt), "%.4f", old_got.ratio);
+        ok_rows = ok_rows && old_got.read && old_got.order == WFS_ORDER_FIXED && old_got.rounds == 25 && strcmp(old_fmt, rows[i].old_4dp) == 0;
+        ok_rows = ok_rows && wfs_test_write_exact_raw(raw_path, 2, 25, rows[i].q_bp, f, literal_two, literal_two, 0, NULL, 0, rcpt_new2, strlen(rcpt_new2));
+        const WfsRatio new2 = ok_rows ? wfs_test_read_file(raw_path, rcpt_base_2, 2) : (WfsRatio){ 0 };
+        char new2_fmt[32];
+        snprintf(new2_fmt, sizeof(new2_fmt), "%.6f", new2.ratio);
+        ok_rows = ok_rows && new2.read && new2.order == WFS_ORDER_ALTERNATING && new2.rounds == 25 &&
+                  strcmp(new2_fmt, rows[i].new_6dp) == 0 && fabs(new2.ratio - want_q) < 1e-12 &&
+                  fabs(new2.ratio - indep_ratio) < 1e-12 && fabs(new2.control - want_ctrl) < 1e-12 &&
+                  (new2.ratio > BUSTER_WFS_LIMIT) == rows[i].over;
+        ok_rows = ok_rows && wfs_test_write_exact_raw(raw_path, 4, 25, rows[i].q_bp, f, literal_four, literal_four, 0, NULL, 0, rcpt_new4, strlen(rcpt_new4));
+        const WfsRatio new4 = ok_rows ? wfs_test_read_file(raw_path, rcpt_base_4, 4) : (WfsRatio){ 0 };
+        char new4_fmt[32];
+        snprintf(new4_fmt, sizeof(new4_fmt), "%.6f", new4.ratio);
+        ok_rows = ok_rows && new4.read && new4.order == WFS_ORDER_ALTERNATING && new4.rounds == 25 &&
+                  strcmp(new4_fmt, rows[i].new_6dp) == 0 && fabs(new4.ratio - want_q) < 1e-12 &&
+                  fabs(new4.ratio - indep_ratio) < 1e-12 && fabs(new4.control - want_ctrl) < 1e-12 &&
+                  (new4.ratio > BUSTER_WFS_LIMIT) == rows[i].over;
+        wfs_test_fill_pair_buf(buf, 2, 25, rows[i].q_bp, f, literal_two, 0);
+        for (size_t c = 0u; ok_rows && c < 6u; c += 1u)
+        {
+            const int cp = checkpoints[c];
+            char fake_short[256];
+            snprintf(fake_short, sizeof(fake_short), "%s order=%s rounds=%d\n", rcpt_base_2, BUSTER_WFS_ORDER_ALT, cp);
+            const bool live_stop = wfs_pair_clear(&cfg2, wfs_labels, 4, buf, cp);
+            const bool wrote = wfs_test_write_exact_raw(raw_path, 2, cp, rows[i].q_bp, f, literal_two, literal_two, 0, NULL, 0, fake_short, strlen(fake_short));
+            const WfsRatio fake = wrote ? wfs_test_read_file(raw_path, rcpt_base_2, 2) : (WfsRatio){ 0 };
+            ok_rows = wrote && !live_stop && !fake.read;
+        }
+        printf("  q=%.4f %s | old=%.4f new2=%.6f new4=%.6f ctrl=%.6f gate=%s early_stop=refused(13..23)\n",
+               want_q, rows[i].label, old_got.ratio, new2.ratio, new4.ratio, new2.control, new2.ratio > BUSTER_WFS_LIMIT ? "over" : "within");
+    }
+    // David's 2026-12-31 clarification: same four slow-place patterns with q=1.0060 for genuine early stopping at
+    // round 13 and every other legal checkpoint 15..23, and full 25-round retest only. Tracked independently of
+    // ok_rows so genuine early-stop and single-slot failures always report on their own.
+    bool ok_10060 = path_ok;
+    printf("wf_bench --self-test: #7192 genuine early-stop rows (q=1.0060, same four slow-place patterns):\n");
+    for (size_t i = 0u; ok_10060 && i < 4u; i += 1u)
+    {
+        const uint64_t* const f = rows[i].f_bp;
+        const double want_ctrl = (double)(f[3] + f[1]) / (double)(f[0] + f[2]);
+        for (size_t c = 0u; ok_10060 && c < 6u; c += 1u)
+        {
+            const int cp = checkpoints[c];
+            const int elevated = cp - BUSTER_WFS_MEDIAN; // 13 baseline rounds appear only at exact checkpoint cp
+            wfs_test_fill_pair_buf(buf, 2, cp, 10060u, f, literal_two, elevated);
+            ok_10060 = !wfs_pair_clear(&cfg2, wfs_labels, 4, buf, 12);
+            for (size_t prev_c = 0u; ok_10060 && prev_c < c; prev_c += 1u)
+            {
+                const int pcp = checkpoints[prev_c];
+                char early_rcpt[256];
+                snprintf(early_rcpt, sizeof(early_rcpt), "%s order=%s rounds=%d\n", rcpt_base_2, BUSTER_WFS_ORDER_ALT, pcp);
+                ok_10060 = !wfs_pair_clear(&cfg2, wfs_labels, 4, buf, pcp) &&
+                           wfs_test_write_exact_raw(raw_path, 2, pcp, 10060u, f, literal_two, literal_two, 0, NULL, elevated, early_rcpt, strlen(early_rcpt)) &&
+                           !wfs_test_read_file(raw_path, rcpt_base_2, 2).read;
+            }
+            char good_rcpt[256];
+            snprintf(good_rcpt, sizeof(good_rcpt), "%s order=%s rounds=%d\n", rcpt_base_2, BUSTER_WFS_ORDER_ALT, cp);
+            ok_10060 = ok_10060 && wfs_pair_clear(&cfg2, wfs_labels, 4, buf, cp) &&
+                       wfs_test_write_exact_raw(raw_path, 2, cp, 10060u, f, literal_two, literal_two, 0, NULL, elevated, good_rcpt, strlen(good_rcpt));
+            const WfsRatio got = ok_10060 ? wfs_test_read_file(raw_path, rcpt_base_2, 2) : (WfsRatio){ 0 };
+            ok_10060 = ok_10060 && got.read && got.order == WFS_ORDER_ALTERNATING && got.rounds == cp &&
+                       fabs(got.ratio - 1.006) < 1e-12 && fabs(got.control - want_ctrl) < 1e-12 && got.ratio <= BUSTER_WFS_LIMIT;
+            if (ok_10060 && c == 0u)
+            {
+                printf("  q=1.0060 %s | stop13=%.6f (rounds=%d) checkpoints(15..23)=1.006000 ctrl=%.6f gate=within retest=25-only\n",
+                       rows[i].label, got.ratio, got.rounds, got.control);
+            }
+        }
+        // Retest (4 sets) must never stop early even at q=1.0060; only full 25 rounds are accepted.
+        wfs_test_fill_pair_buf(buf, 4, 25, 10060u, f, literal_four, 0);
+        for (size_t c = 0u; ok_10060 && c < 6u; c += 1u)
+        {
+            const int cp = checkpoints[c];
+            char short4[256];
+            snprintf(short4, sizeof(short4), "%s order=%s rounds=%d\n", rcpt_base_4, BUSTER_WFS_ORDER_ALT, cp);
+            ok_10060 = !wfs_pair_clear(&cfg4, wfs_labels, 4, buf, cp) &&
+                       wfs_test_write_exact_raw(raw_path, 4, cp, 10060u, f, literal_four, literal_four, 0, NULL, 0, short4, strlen(short4)) &&
+                       !wfs_test_read_file(raw_path, rcpt_base_4, 4).read;
+        }
+        char full4[256];
+        snprintf(full4, sizeof(full4), "%s order=%s rounds=25\n", rcpt_base_4, BUSTER_WFS_ORDER_ALT);
+        ok_10060 = ok_10060 && wfs_test_write_exact_raw(raw_path, 4, 25, 10060u, f, literal_four, literal_four, 0, NULL, 0, full4, strlen(full4));
+        const WfsRatio ret4 = ok_10060 ? wfs_test_read_file(raw_path, rcpt_base_4, 4) : (WfsRatio){ 0 };
+        ok_10060 = ok_10060 && ret4.read && ret4.order == WFS_ORDER_ALTERNATING && ret4.rounds == 25 && fabs(ret4.ratio - 1.006) < 1e-12;
+    }
+    // Single-slot odd-set checks and asymmetric slow-middle check at q=1.0060:
+    // If wfs_pair_clear accumulates set 1 by physical quartet place instead of logical arm:
+    // 1) [1,1.016,1,1] at q=1.0060 reads (1.016+1)/2 = 1.008000 >= 1.0075 (wrongly refuses a clear stop);
+    // 2) on flat q=1.0060, placing all of set 1 in physical buckets puts one main pair and one head pair on each side
+    //    (401.2M ns per side before the +0.7M bump):
+    //    slots 9 (H'1) & 15 (H1) read true 403.1M/400.0M = 1.007750 (must refuse) vs mutant 401.2M/401.9M = 0.998258 (wrongly allows);
+    //    slots 11 (M'1) & 13 (M1) read true 402.4M/400.7M = 1.004243 (must allow) vs mutant 401.9M/401.2M = 1.001745 (also allows;
+    //    contrasts true verdicts between odd head slots and odd main slots).
+    bool ok_slot_flip = path_ok;
+    const uint64_t f_asym[4] = { 10000u, 10160u, 10000u, 10000u };
+    char asym_rcpt[256];
+    snprintf(asym_rcpt, sizeof(asym_rcpt), "%s order=%s rounds=13\n", rcpt_base_2, BUSTER_WFS_ORDER_ALT);
+    wfs_test_fill_pair_buf(buf, 2, 13, 10060u, f_asym, literal_two, 0);
+    const WfsRatio asym_got = (ok_slot_flip && wfs_test_write_exact_raw(raw_path, 2, 13, 10060u, f_asym, literal_two, literal_two, 0, NULL, 0, asym_rcpt, strlen(asym_rcpt)))
+                                  ? wfs_test_read_file(raw_path, rcpt_base_2, 2)
+                                  : (WfsRatio){ 0 };
+    ok_slot_flip = ok_slot_flip && wfs_pair_clear(&cfg2, wfs_labels, 4, buf, 13) && asym_got.read &&
+                   asym_got.order == WFS_ORDER_ALTERNATING && asym_got.rounds == 13 && fabs(asym_got.ratio - 1.006) < 1e-12;
+    const uint64_t f_flat_one[4] = { 10000u, 10000u, 10000u, 10000u };
+    static const struct
+    {
+        uint32_t slot;
+        bool want_clear;
+    } slot_flips[4] = {
+        { 9u, false },  // H'1 at phys 0 (logical head): +0.7M -> true 403.1M/400.0M = 1.007750 (refuse), mutant 401.2M/401.9M = 0.998258 (wrongly allow)
+        { 11u, true },  // M'1 at phys 1 (logical main): +0.7M -> true 402.4M/400.7M = 1.004243 (allow),  mutant 401.9M/401.2M = 1.001745 (also allow)
+        { 13u, true },  // M1  at phys 2 (logical main): +0.7M -> true 402.4M/400.7M = 1.004243 (allow),  mutant 401.9M/401.2M = 1.001745 (also allow)
+        { 15u, false }, // H1  at phys 3 (logical head): +0.7M -> true 403.1M/400.0M = 1.007750 (refuse), mutant 401.2M/401.9M = 0.998258 (wrongly allow)
+    };
+    for (size_t s = 0u; ok_slot_flip && s < 4u; s += 1u)
+    {
+        wfs_test_fill_pair_buf(buf, 2, 13, 10060u, f_flat_one, literal_two, 0);
+        for (int r = 1; r <= 13; r += 1)
+        {
+            buf[(uint32_t)r * 16u + slot_flips[s].slot].wall_ns += UINT64_C(700000);
+        }
+        ok_slot_flip = wfs_pair_clear(&cfg2, wfs_labels, 4, buf, 13) == slot_flips[s].want_clear;
+    }
+    printf("wf_bench --self-test: #7192 genuine early-stop single-slot/asymmetric checks (q=1.0060): %s\n", ok_slot_flip ? "PASS" : "FAIL");
+    // Exact boundary equality: 1.0075 refuses early stop at every checkpoint; 1.0100 is within the 1.01 gate.
+    bool ok_bounds = path_ok;
+    const uint64_t* const f_ends = rows[0].f_bp;
+    static const struct
+    {
+        uint64_t q_bp;
+        const char* fmt;
+        bool expect_over;
+    } boundaries[2] = {
+        { 10075u, "1.007500", false },
+        { 10100u, "1.010000", false },
+    };
+    for (size_t b = 0u; ok_bounds && b < 2u; b += 1u)
+    {
+        wfs_test_fill_pair_buf(buf, 2, 25, boundaries[b].q_bp, f_ends, literal_two, 0);
+        for (size_t c = 0u; ok_bounds && c < 6u; c += 1u)
+        {
+            const int cp = checkpoints[c];
+            char fake_short[256];
+            snprintf(fake_short, sizeof(fake_short), "%s order=%s rounds=%d\n", rcpt_base_2, BUSTER_WFS_ORDER_ALT, cp);
+            ok_bounds = !wfs_pair_clear(&cfg2, wfs_labels, 4, buf, cp) &&
+                        wfs_test_write_exact_raw(raw_path, 2, cp, boundaries[b].q_bp, f_ends, literal_two, literal_two, 0, NULL, 0, fake_short, strlen(fake_short)) &&
+                        !wfs_test_read_file(raw_path, rcpt_base_2, 2).read;
+        }
+        char full2[256];
+        snprintf(full2, sizeof(full2), "%s order=%s rounds=25\n", rcpt_base_2, BUSTER_WFS_ORDER_ALT);
+        ok_bounds = ok_bounds && wfs_test_write_exact_raw(raw_path, 2, 25, boundaries[b].q_bp, f_ends, literal_two, literal_two, 0, NULL, 0, full2, strlen(full2));
+        const WfsRatio got = ok_bounds ? wfs_test_read_file(raw_path, rcpt_base_2, 2) : (WfsRatio){ 0 };
+        char fmt[32];
+        snprintf(fmt, sizeof(fmt), "%.6f", got.ratio);
+        ok_bounds = ok_bounds && got.read && got.order == WFS_ORDER_ALTERNATING && got.rounds == 25 &&
+                    strcmp(fmt, boundaries[b].fmt) == 0 && (got.ratio > BUSTER_WFS_LIMIT) == boundaries[b].expect_over;
+    }
+    printf("wf_bench --self-test: #7192 boundary equality: 1.007500 early_stop=refused(13..23) gate=within; 1.010000 early_stop=refused(13..23) gate=within (%s)\n", ok_bounds ? "PASS" : "FAIL");
+    // End-to-end wfs_next/wfs_print gate check at exact 1.0100 (allowed, no retest, exit 0), unrounded 1.01004
+    // (prints 1.0100 yet exceeds 1.01 -> requires retest and exits 1), and 1.0105 (over, exit 1).
+    char gdir[4096];
+    char sub[4096];
+    char out_path[4096];
+    bool ok_gate = snprintf(gdir, sizeof(gdir), "%s/alt-gate", work) < (int)sizeof(gdir) &&
+                   wfs_shell("rm -rf '%s' && mkdir -p '%s/raw'", gdir, gdir) == 0 &&
+                   snprintf(sub, sizeof(sub), "%s/machine", gdir) < (int)sizeof(sub) &&
+                   wfs_test_file(sub, "AMD Ryzen 7 9700X 8-Core Processor\n") &&
+                   snprintf(sub, sizeof(sub), "%s/manifest", gdir) < (int)sizeof(sub) &&
+                   wfs_test_file(sub, "sqlite3 - aaaa1111 bbbb2222\n");
+    WfsSettings gs = ok_gate ? wfs_settings(gdir) : (WfsSettings){ 0 };
+    for (uint32_t pad = 0u; ok_gate && pad < BUSTER_WFS_PADS; pad += 1u)
+    {
+        const WfsCell cell = { .pad = pad, .corpus = 0u };
+        char cname[256];
+        char rbuf[512];
+        char rline[544];
+        ok_gate = wfs_name_buf(cname, sizeof(cname), &gs, cell) && wfs_receipt_buf(rbuf, sizeof(rbuf), &gs, cell) &&
+                  snprintf(rline, sizeof(rline), "%s rounds=25\n", rbuf) < (int)sizeof(rline) &&
+                  snprintf(sub, sizeof(sub), "%s/raw/%s.raw", gdir, cname) < (int)sizeof(sub) &&
+                  wfs_test_write_exact_raw(sub, 2, 25, 10100u, f_ends, literal_two, literal_two, 0, NULL, 0, rline, strlen(rline));
+    }
+    int rc_eq = -1;
+    char* const eq_out = (ok_gate && snprintf(out_path, sizeof(out_path), "%s/alt-gate-eq.txt", work) < (int)sizeof(out_path))
+                             ? wfs_test_capture_print(gdir, &gs, out_path, &rc_eq)
+                             : NULL;
+    ok_gate = ok_gate && !wfs_next(gdir, &gs, 0u).left && rc_eq == 0 && eq_out != NULL &&
+              strstr(eq_out, "Within the 1% gate: the slowest placement reads 1.0100.") != NULL &&
+              strstr(eq_out, "evidence result speed buster-cc sqlite3 within 1.0100\n") != NULL;
+    free(eq_out);
+    // Unrounded 1.01004 (prints 1.0100 yet > 1.01) triggers retest and fails the gate.
+    const WfsCell p0 = { .pad = 0u, .corpus = 0u };
+    const WfsCell p0_again = { .pad = 0u, .corpus = 0u, .again = true };
+    char p0_name[256];
+    char p0a_name[256];
+    char rbuf_p0[512];
+    char rbuf_p0a[512];
+    char r_p0[544];
+    char r_p0a[544];
+    char p0_path[4096];
+    char p0a_path[4096];
+    ok_gate = ok_gate && wfs_name_buf(p0_name, sizeof(p0_name), &gs, p0) && wfs_name_buf(p0a_name, sizeof(p0a_name), &gs, p0_again) &&
+              wfs_receipt_buf(rbuf_p0, sizeof(rbuf_p0), &gs, p0) && wfs_receipt_buf(rbuf_p0a, sizeof(rbuf_p0a), &gs, p0_again) &&
+              snprintf(r_p0, sizeof(r_p0), "%s rounds=25\n", rbuf_p0) < (int)sizeof(r_p0) &&
+              snprintf(r_p0a, sizeof(r_p0a), "%s rounds=25\n", rbuf_p0a) < (int)sizeof(r_p0a) &&
+              snprintf(p0_path, sizeof(p0_path), "%s/raw/%s.raw", gdir, p0_name) < (int)sizeof(p0_path) &&
+              snprintf(p0a_path, sizeof(p0a_path), "%s/raw/%s.raw", gdir, p0a_name) < (int)sizeof(p0a_path);
+    // Write p0 with head=101004000, main=100000000 (ratio 1.01004, prints 1.0100, unrounded > 1.01).
+    const uint64_t f_unrounded[4] = { 10000u, 10000u, 10000u, 10000u };
+    ok_gate = ok_gate && wfs_test_write_exact_raw(p0_path, 2, 25, 10100u, f_unrounded, literal_two, literal_two, 0, NULL, 0, r_p0, strlen(r_p0)) &&
+              wfs_shell("sed -i 's/wall_ns=101000000 /wall_ns=101004000 /g' '%s'", p0_path) == 0 &&
+              wfs_test_next(gdir, &gs, p0_again) &&
+              wfs_test_write_exact_raw(p0a_path, 4, 25, 10100u, f_unrounded, literal_four, literal_four, 0, NULL, 0, r_p0a, strlen(r_p0a)) &&
+              wfs_shell("sed -i 's/wall_ns=101000000 /wall_ns=101004000 /g' '%s'", p0a_path) == 0;
+    int rc_unr = -1;
+    char* const unr_out = (ok_gate && snprintf(out_path, sizeof(out_path), "%s/alt-gate-unr.txt", work) < (int)sizeof(out_path))
+                              ? wfs_test_capture_print(gdir, &gs, out_path, &rc_unr)
+                              : NULL;
+    ok_gate = ok_gate && rc_unr == 1 && unr_out != NULL &&
+              strstr(unr_out, "**Over the 1% gate**: the slowest placement reads 1.0100.") != NULL &&
+              strstr(unr_out, "evidence result speed buster-cc sqlite3 over 1.0100\n") != NULL;
+    free(unr_out);
+    ok_gate = ok_gate && wfs_test_write_exact_raw(p0_path, 2, 25, 10105u, f_ends, literal_two, literal_two, 0, NULL, 0, r_p0, strlen(r_p0)) &&
+              wfs_test_write_exact_raw(p0a_path, 4, 25, 10105u, f_ends, literal_four, literal_four, 0, NULL, 0, r_p0a, strlen(r_p0a));
+    int rc_over = -1;
+    char* const over_out = (ok_gate && snprintf(out_path, sizeof(out_path), "%s/alt-gate-over.txt", work) < (int)sizeof(out_path))
+                               ? wfs_test_capture_print(gdir, &gs, out_path, &rc_over)
+                               : NULL;
+    ok_gate = ok_gate && rc_over == 1 && over_out != NULL &&
+              strstr(over_out, "**Over the 1% gate**: the slowest placement reads 1.0105.") != NULL &&
+              strstr(over_out, "evidence result speed buster-cc sqlite3 over 1.0105\n") != NULL;
+    free(over_out);
+    wfs_settings_free(&gs);
+    return ok_rows && ok_10060 && ok_slot_flip && ok_bounds && ok_gate;
+}
+
+// Runs wfb_pair_main in an isolated child process with a tracer script that logs each executed copy's inode and path,
+// then verifies independent file identity and the exact literal per-round execution schedule across first, warmup and
+// counted rounds.
+static bool wfs_test_live_schedule_case(const char* work, const char* tag, int copies, int reps, const char* sweep_receipt, const uint8_t* literal_sched)
+{
+    char tracer[4096];
+    char trace_log[4096];
+    char raw_log[4096];
+    const bool staged = snprintf(tracer, sizeof(tracer), "%s/trace-%s.sh", work, tag) < (int)sizeof(tracer) &&
+                        snprintf(trace_log, sizeof(trace_log), "%s/trace-%s.log", work, tag) < (int)sizeof(trace_log) &&
+                        snprintf(raw_log, sizeof(raw_log), "%s/trace-%s.raw", work, tag) < (int)sizeof(raw_log) &&
+                        wfs_test_file(tracer, "#!/bin/sh\nstat -c '%i %n' \"$0\" >> \"$WF_TRACE_LOG\"\n") && chmod(tracer, 0755) == 0;
+    bool ok = staged;
+    if (ok)
+    {
+        (void)unlink(trace_log);
+        (void)unlink(raw_log);
+        fflush(NULL);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            const int null_fd = open("/dev/null", O_WRONLY);
+            if (null_fd >= 0)
+            {
+                (void)dup2(null_fd, STDOUT_FILENO);
+                (void)dup2(null_fd, STDERR_FILENO);
+                close(null_fd);
+            }
+            setenv("WF_TRACE_LOG", trace_log, 1);
+            char* groups[] = {
+                (char*)"main", tracer, (char*)":::",
+                (char*)"head", tracer, (char*)":::",
+                (char*)"head-again", tracer, (char*)":::",
+                (char*)"main-again", tracer, NULL,
+            };
+            const WfbPairConfig cfg = {
+                .cpu = 0,
+                .reps = reps,
+                .repeat = 2,
+                .copies = copies,
+                .copy_dir = work,
+                .raw_path = raw_log,
+                .sweep_receipt = sweep_receipt,
+                .sibling = -1,
+                .sib_max = 100.0,
+            };
+            _exit(wfb_pair_main(groups, (int)(sizeof(groups) / sizeof(groups[0])) - 1, &cfg));
+        }
+        int status = 0;
+        ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+    if (ok)
+    {
+        const uint32_t units = BUSTER_WFS_ARMS * (uint32_t)copies;
+        const uint32_t slots = 2u * units;
+        const uint32_t want_lines = units + (uint32_t)(reps + 1) * slots;
+        unsigned long long unit_inos[16] = { 0 };
+        char unit_paths[16][512];
+        FILE* const tf = fopen(trace_log, "r");
+        ok = tf != NULL;
+        uint32_t line_no = 0u;
+        char buf[1024];
+        while (ok && fgets(buf, sizeof(buf), tf) != NULL)
+        {
+            unsigned long long ino = 0u;
+            char pbuf[512] = "";
+            ok = sscanf(buf, "%llu %511s", &ino, pbuf) == 2 && ino != 0u && line_no < want_lines;
+            if (ok && line_no < units)
+            {
+                unit_inos[line_no] = ino;
+                snprintf(unit_paths[line_no], sizeof(unit_paths[line_no]), "%s", pbuf);
+                for (uint32_t j = 0u; ok && j < line_no; j += 1u)
+                {
+                    ok = unit_inos[j] != ino && strcmp(unit_paths[j], pbuf) != 0 && strlen(unit_paths[j]) == strlen(pbuf);
+                }
+            }
+            else if (ok)
+            {
+                const uint32_t slot = (line_no - units) % slots;
+                const uint32_t want_unit = literal_sched[slot];
+                ok = unit_inos[want_unit] == ino && strcmp(unit_paths[want_unit], pbuf) == 0;
+            }
+            line_no += 1u;
+        }
+        ok = ok && line_no == want_lines;
+        if (tf != NULL)
+        {
+            fclose(tf);
+        }
+        // Independently verify every written raw line (first, warmup, sample, closing receipt) and predecessor chain.
+        FILE* const rf = ok ? fopen(raw_log, "r") : NULL;
+        ok = ok && rf != NULL;
+        uint32_t prev = units - 1u;
+        for (uint32_t u = 0u; ok && u < units; u += 1u)
+        {
+            char lbl[64] = "";
+            unsigned long long w = 0u;
+            long flt = 0;
+            int cp = -1;
+            ok = fgets(buf, sizeof(buf), rf) != NULL && sscanf(buf, "first label=%63s wall_ns=%llu faults=%ld copy=%d", lbl, &w, &flt, &cp) == 4 &&
+                 w != 0u && cp == (int)(u / BUSTER_WFS_ARMS) && strcmp(lbl, wfs_labels[u % BUSTER_WFS_ARMS]) == 0;
+        }
+        for (int r = 0; ok && r <= reps; r += 1)
+        {
+            for (uint32_t slot = 0u; ok && slot < slots; slot += 1u)
+            {
+                const uint32_t u = literal_sched[slot];
+                const bool self = (slot & 1u) != 0u;
+                int rd = -1;
+                int sl = -1;
+                int cp = -1;
+                int pcp = -1;
+                char lbl[64] = "";
+                char plbl[64] = "";
+                char st[16] = "";
+                unsigned long long w = 0u;
+                long flt = 0;
+                long rss = 0;
+                const char* const fmt = r == 0 ? "warmup round=%d slot=%d label=%63s prev=%63s state=%15s wall_ns=%llu faults=%ld rss_kb=%ld copy=%d prev_copy=%d"
+                                               : "sample round=%d slot=%d label=%63s prev=%63s state=%15s wall_ns=%llu faults=%ld rss_kb=%ld copy=%d prev_copy=%d";
+                ok = fgets(buf, sizeof(buf), rf) != NULL && sscanf(buf, fmt, &rd, &sl, lbl, plbl, st, &w, &flt, &rss, &cp, &pcp) == 10 &&
+                     rd == r && sl == (int)slot && w != 0u && cp == (int)(u / BUSTER_WFS_ARMS) && pcp == (int)(prev / BUSTER_WFS_ARMS) &&
+                     strcmp(lbl, wfs_labels[u % BUSTER_WFS_ARMS]) == 0 && strcmp(plbl, wfs_labels[prev % BUSTER_WFS_ARMS]) == 0 &&
+                     strcmp(st, self ? "self" : "other") == 0;
+                prev = u;
+            }
+        }
+        if (ok && sweep_receipt != NULL)
+        {
+            char want_last[544];
+            ok = snprintf(want_last, sizeof(want_last), "%s rounds=%d\n", sweep_receipt, reps) < (int)sizeof(want_last) &&
+                 fgets(buf, sizeof(buf), rf) != NULL && strcmp(buf, want_last) == 0 && fgets(buf, sizeof(buf), rf) == NULL;
+        }
+        else if (ok)
+        {
+            ok = fgets(buf, sizeof(buf), rf) == NULL;
+        }
+        if (rf != NULL)
+        {
+            fclose(rf);
+        }
+    }
+    return ok;
+}
+
+// Verifies that wfb_pair_main refuses a bad or mismatched --sweep-receipt with exit 2, zero spawns and no raw file.
+static bool wfs_test_live_receipt_refusal(const char* work, const char* tag, int copies, int repeat, int arms, const char* sweep_receipt)
+{
+    char tracer[4096];
+    char trace_log[4096];
+    char raw_log[4096];
+    bool ok = snprintf(tracer, sizeof(tracer), "%s/refuse-%s.sh", work, tag) < (int)sizeof(tracer) &&
+              snprintf(trace_log, sizeof(trace_log), "%s/refuse-%s.log", work, tag) < (int)sizeof(trace_log) &&
+              snprintf(raw_log, sizeof(raw_log), "%s/refuse-%s.raw", work, tag) < (int)sizeof(raw_log) &&
+              wfs_test_file(tracer, "#!/bin/sh\necho spawned >> \"$WF_TRACE_LOG\"\n") && chmod(tracer, 0755) == 0;
+    if (ok)
+    {
+        (void)unlink(trace_log);
+        (void)unlink(raw_log);
+        fflush(NULL);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            const int null_fd = open("/dev/null", O_WRONLY);
+            if (null_fd >= 0)
+            {
+                (void)dup2(null_fd, STDOUT_FILENO);
+                (void)dup2(null_fd, STDERR_FILENO);
+                close(null_fd);
+            }
+            setenv("WF_TRACE_LOG", trace_log, 1);
+            char* groups2[] = { (char*)"main", tracer, (char*)":::", (char*)"head", tracer, NULL };
+            char* groups4[] = {
+                (char*)"main", tracer, (char*)":::",
+                (char*)"head", tracer, (char*)":::",
+                (char*)"head-again", tracer, (char*)":::",
+                (char*)"main-again", tracer, NULL,
+            };
+            const WfbPairConfig cfg = {
+                .cpu = 0,
+                .reps = 2,
+                .repeat = repeat,
+                .copies = copies,
+                .copy_dir = work,
+                .raw_path = raw_log,
+                .sweep_receipt = sweep_receipt,
+                .sibling = -1,
+                .sib_max = 100.0,
+            };
+            _exit(arms == 2 ? wfb_pair_main(groups2, 5, &cfg) : wfb_pair_main(groups4, 11, &cfg));
+        }
+        int status = 0;
+        ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 2 &&
+             access(trace_log, F_OK) != 0 && access(raw_log, F_OK) != 0;
+    }
+    return ok;
+}
+
+static int wfs_main(const char* self, int count, char** arguments);
+
+// Done when 2 (#7192): independent schedule/predecessor verification (literal tables + live 2-set, 4-set, legacy
+// untagged --sweep-receipt, full 25-round production readback, and standalone --pair invariance), plus strict refusals
+// (old-under-new, new-under-old, single wrong set in 2-set and 4-set retests, single wrong round, unknown/malformed
+// order tokens, numeric overflow/wrap/whitespace/overlong inputs, warmup/predecessor faults, live wfs_pair_clear
+// faults, live CLI/--sweep-receipt/--sweep time refusals, and mixed-regime sweeps).
+static bool wfs_test_alt_refusals(const char* work)
+{
+    static const uint8_t literal_two[16] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u,
+    };
+    static const uint8_t literal_four[32] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u,
+        8u, 8u, 9u, 9u, 10u, 10u, 11u, 11u,
+        14u, 14u, 15u, 15u, 12u, 12u, 13u, 13u,
+    };
+    static const uint8_t literal_old_two[16] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        4u, 4u, 5u, 5u, 6u, 6u, 7u, 7u,
+    };
+    static const uint8_t literal_old_four[32] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        4u, 4u, 5u, 5u, 6u, 6u, 7u, 7u,
+        8u, 8u, 9u, 9u, 10u, 10u, 11u, 11u,
+        12u, 12u, 13u, 13u, 14u, 14u, 15u, 15u,
+    };
+    bool ok = true;
+    // 1. Independent check of schedule mapping functions against literal arrays and receipt-order classification.
+    for (uint32_t s = 0u; ok && s < 16u; s += 1u)
+    {
+        ok = wfb_pair_order_sweep(s, 2u, true) == literal_two[s] &&
+             wfb_pair_order_sweep(s, 2u, false) == literal_old_two[s] &&
+             wfb_pair_order(s, 2u) == literal_old_two[s];
+    }
+    for (uint32_t s = 0u; ok && s < 32u; s += 1u)
+    {
+        ok = wfb_pair_order_sweep(s, 2u, true) == literal_four[s] &&
+             wfb_pair_order_sweep(s, 2u, false) == literal_old_four[s] &&
+             wfb_pair_order(s, 2u) == literal_old_four[s];
+    }
+    int parsed_c = -9;
+    ok = ok && wfb_sweep_receipt_order(NULL, &parsed_c) == WFB_SWEEP_RECEIPT_NONE && parsed_c == -1 &&
+         wfb_sweep_receipt_order("sweep-done", &parsed_c) == WFB_SWEEP_RECEIPT_LEGACY && parsed_c == -1 &&
+         wfb_sweep_receipt_order("complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2", &parsed_c) == WFB_SWEEP_RECEIPT_LEGACY && parsed_c == 2 &&
+         wfb_sweep_receipt_order("complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=" BUSTER_WFS_ORDER_ALT, &parsed_c) == WFB_SWEEP_RECEIPT_ALT && parsed_c == 2 &&
+         wfb_sweep_receipt_order("", NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order(" done order=" BUSTER_WFS_ORDER_ALT, NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done  order=" BUSTER_WFS_ORDER_ALT, NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done order=fixed", NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done order=legacy", NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done order=", NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done order=" BUSTER_WFS_ORDER_ALT " extra=1", NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done order=" BUSTER_WFS_ORDER_ALT " order=" BUSTER_WFS_ORDER_ALT, NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done rounds=25", NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done copies=4294967298 order=" BUSTER_WFS_ORDER_ALT, NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done copies=2 copies=2 order=" BUSTER_WFS_ORDER_ALT, NULL) == WFB_SWEEP_RECEIPT_INVALID &&
+         wfb_sweep_receipt_order("done order=" BUSTER_WFS_ORDER_ALT "\n", NULL) == WFB_SWEEP_RECEIPT_INVALID;
+    // 2. Live execution verification with independent per-copy inodes: 2-set sweep, 4-set retest, untagged legacy
+    // prefix (must keep fixed schedule!), standalone --pair, plus pre-spawn CLI refusals and --sweep time guard.
+    ok = ok && wfs_test_live_schedule_case(work, "sweep2", 2, 2, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=" BUSTER_WFS_ORDER_ALT, literal_two);
+    ok = ok && wfs_test_live_schedule_case(work, "sweep4", 4, 2, "complete sweep=0123456789abcdef cell=p0-sqlite3-again copies=4 order=" BUSTER_WFS_ORDER_ALT, literal_four);
+    ok = ok && wfs_test_live_schedule_case(work, "legacy2", 2, 2, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2", literal_old_two);
+    ok = ok && wfs_test_live_schedule_case(work, "pair2", 2, 1, NULL, literal_old_two);
+    ok = ok && wfs_test_live_receipt_refusal(work, "ord-fixed", 2, 2, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=fixed") &&
+         wfs_test_live_receipt_refusal(work, "ord-bogus", 2, 2, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=bogus") &&
+         wfs_test_live_receipt_refusal(work, "ord-extra", 2, 2, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=" BUSTER_WFS_ORDER_ALT " extra=1") &&
+         wfs_test_live_receipt_refusal(work, "has-rounds", 2, 2, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 rounds=25") &&
+         wfs_test_live_receipt_refusal(work, "bad-copies", 2, 2, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=4 order=" BUSTER_WFS_ORDER_ALT) &&
+         wfs_test_live_receipt_refusal(work, "legacy-copies", 2, 2, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=4") &&
+         wfs_test_live_receipt_refusal(work, "shape-c1", 1, 2, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=1 order=" BUSTER_WFS_ORDER_ALT) &&
+         wfs_test_live_receipt_refusal(work, "shape-r1", 2, 1, 4, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=" BUSTER_WFS_ORDER_ALT) &&
+         wfs_test_live_receipt_refusal(work, "shape-a2", 2, 2, 2, "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=" BUSTER_WFS_ORDER_ALT);
+    // Internal `--sweep time` must refuse untagged legacy or malformed receipts with exit 2 (no silent fallback).
+    if (ok)
+    {
+        static const char* const bad_time_rcpts[2] = {
+            "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2",
+            "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2 order=fixed",
+        };
+        for (size_t t = 0u; ok && t < 2u; t += 1u)
+        {
+            fflush(NULL);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                const int null_fd = open("/dev/null", O_WRONLY);
+                if (null_fd >= 0)
+                {
+                    (void)dup2(null_fd, STDOUT_FILENO);
+                    (void)dup2(null_fd, STDERR_FILENO);
+                    close(null_fd);
+                }
+                char* args[2] = { (char*)"time", (char*)bad_time_rcpts[t] };
+                _exit(wfs_main("wf_bench", 2, args));
+            }
+            int status = 0;
+            ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 2;
+        }
+    }
+    // Live 25-round untagged legacy prefix writes fixed-order samples + legacy receipt and reads back as WFS_ORDER_FIXED.
+    if (ok)
+    {
+        char leg25_raw[4096];
+        const char* const leg25_base = "complete sweep=0123456789abcdef cell=p0-sqlite3 copies=2";
+        ok = snprintf(leg25_raw, sizeof(leg25_raw), "%s/leg25.raw", work) < (int)sizeof(leg25_raw);
+        if (ok)
+        {
+            fflush(NULL);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                const int null_fd = open("/dev/null", O_WRONLY);
+                if (null_fd >= 0)
+                {
+                    (void)dup2(null_fd, STDOUT_FILENO);
+                    (void)dup2(null_fd, STDERR_FILENO);
+                    close(null_fd);
+                }
+                char* groups[] = {
+                    (char*)"main", (char*)"/bin/true", (char*)":::",
+                    (char*)"head", (char*)"/bin/true", (char*)":::",
+                    (char*)"head-again", (char*)"/bin/true", (char*)":::",
+                    (char*)"main-again", (char*)"/bin/true", NULL,
+                };
+                const WfbPairConfig cfg = {
+                    .cpu = 0,
+                    .reps = BUSTER_WFS_ROUNDS,
+                    .repeat = 2,
+                    .copies = BUSTER_WFS_COPIES,
+                    .copy_dir = work,
+                    .raw_path = leg25_raw,
+                    .sweep_receipt = leg25_base,
+                    .sibling = -1,
+                    .sib_max = 100.0,
+                };
+                _exit(wfb_pair_main(groups, (int)(sizeof(groups) / sizeof(groups[0])) - 1, &cfg));
+            }
+            int status = 0;
+            const bool ran = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            const WfsRatio leg_got = ran ? wfs_test_read_file(leg25_raw, leg25_base, BUSTER_WFS_COPIES) : (WfsRatio){ 0 };
+            ok = ran && leg_got.read && leg_got.order == WFS_ORDER_FIXED && leg_got.rounds == BUSTER_WFS_ROUNDS;
+        }
+    }
+    // Live end-to-end 25-round (or legal early-stop) sweep cell using actual production wfs_receipt_buf and read back
+    // through production wfs_ratio.
+    if (ok)
+    {
+        char pdir[4096];
+        char psub[4096];
+        char praw[4096];
+        char pname[256];
+        char prcpt[512];
+        ok = snprintf(pdir, sizeof(pdir), "%s/live-prod", work) < (int)sizeof(pdir) &&
+             wfs_shell("rm -rf '%s' && mkdir -p '%s/raw'", pdir, pdir) == 0 &&
+             snprintf(psub, sizeof(psub), "%s/manifest", pdir) < (int)sizeof(psub) &&
+             wfs_test_file(psub, "sqlite3 - aaaa1111 bbbb2222\n");
+        WfsSettings ps = ok ? wfs_settings(pdir) : (WfsSettings){ 0 };
+        const WfsCell pcell = { .pad = 0u, .corpus = 0u };
+        ok = ok && wfs_name_buf(pname, sizeof(pname), &ps, pcell) && wfs_receipt_buf(prcpt, sizeof(prcpt), &ps, pcell) &&
+             snprintf(praw, sizeof(praw), "%s/raw/%s.raw", pdir, pname) < (int)sizeof(praw);
+        if (ok)
+        {
+            fflush(NULL);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                const int null_fd = open("/dev/null", O_WRONLY);
+                if (null_fd >= 0)
+                {
+                    (void)dup2(null_fd, STDOUT_FILENO);
+                    (void)dup2(null_fd, STDERR_FILENO);
+                    close(null_fd);
+                }
+                char* groups[] = {
+                    (char*)"main", (char*)"/bin/true", (char*)":::",
+                    (char*)"head", (char*)"/bin/true", (char*)":::",
+                    (char*)"head-again", (char*)"/bin/true", (char*)":::",
+                    (char*)"main-again", (char*)"/bin/true", NULL,
+                };
+                const WfbPairConfig cfg = {
+                    .cpu = 0,
+                    .reps = BUSTER_WFS_ROUNDS,
+                    .repeat = 2,
+                    .copies = BUSTER_WFS_COPIES,
+                    .copy_dir = work,
+                    .raw_path = praw,
+                    .sweep_receipt = prcpt,
+                    .sibling = -1,
+                    .sib_max = 100.0,
+                };
+                _exit(wfb_pair_main(groups, (int)(sizeof(groups) / sizeof(groups[0])) - 1, &cfg));
+            }
+            int status = 0;
+            const bool ran = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            const WfsRatio live_got = ran ? wfs_ratio(pdir, &ps, pcell) : (WfsRatio){ 0 };
+            ok = ran && live_got.read && live_got.order == WFS_ORDER_ALTERNATING &&
+                 (live_got.rounds == BUSTER_WFS_ROUNDS || wfs_checkpoint(live_got.rounds));
+            if (ok)
+            {
+                printf("wf_bench --self-test: #7192 live 2-set sweep readback PASS (rounds=%d, ratio=%.4f, order=alternating-sets)\n", live_got.rounds, live_got.ratio);
+            }
+        }
+        wfs_settings_free(&ps);
+    }
+    char raw_path[4096];
+    ok = ok && snprintf(raw_path, sizeof(raw_path), "%s/alt-refuse.raw", work) < (int)sizeof(raw_path);
+    const uint64_t f_flat[4] = { 10000u, 10000u, 10000u, 10000u };
+    // 3. Old order under new receipt & new order under old receipt (2-set 25 & 13 rounds, 4-set 25 rounds).
+    const char* const r_old_25 = "done rounds=25\n";
+    const char* const r_new_25 = "done order=" BUSTER_WFS_ORDER_ALT " rounds=25\n";
+    const char* const r_old_13 = "done rounds=13\n";
+    const char* const r_new_13 = "done order=" BUSTER_WFS_ORDER_ALT " rounds=13\n";
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_old_two, literal_old_two, 0, NULL, 0, r_new_25, strlen(r_new_25)) && !wfs_test_read_file(raw_path, "done", 2).read;
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 13, 10000u, f_flat, literal_old_two, literal_old_two, 0, NULL, 0, r_new_13, strlen(r_new_13)) && !wfs_test_read_file(raw_path, "done", 2).read;
+    ok = ok && wfs_test_write_exact_raw(raw_path, 4, 25, 10000u, f_flat, literal_old_four, literal_old_four, 0, NULL, 0, r_new_25, strlen(r_new_25)) && !wfs_test_read_file(raw_path, "done", 4).read;
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_two, literal_two, 0, NULL, 0, r_old_25, strlen(r_old_25)) && !wfs_test_read_file(raw_path, "done", 2).read;
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 13, 10000u, f_flat, literal_two, literal_two, 0, NULL, 0, r_old_13, strlen(r_old_13)) && !wfs_test_read_file(raw_path, "done", 2).read;
+    ok = ok && wfs_test_write_exact_raw(raw_path, 4, 25, 10000u, f_flat, literal_four, literal_four, 0, NULL, 0, r_old_25, strlen(r_old_25)) && !wfs_test_read_file(raw_path, "done", 4).read;
+
+    // 4. Single wrong set amid valid sets (both 2-set and 4-set retest, under both new and old receipts).
+    for (int copies = 2; ok && copies <= 4; copies += 2)
+    {
+        const uint8_t* const base_alt = copies == 2 ? literal_two : literal_four;
+        const uint8_t* const base_old = copies == 2 ? literal_old_two : literal_old_four;
+        for (int bad_set = 0; ok && bad_set < copies; bad_set += 1)
+        {
+            uint8_t flipped_alt[32];
+            uint8_t flipped_old[32];
+            memcpy(flipped_alt, base_alt, (size_t)(8 * copies));
+            memcpy(flipped_old, base_old, (size_t)(8 * copies));
+            for (int k = 0; k < 8; k += 1)
+            {
+                const int idx = 8 * bad_set + k;
+                flipped_alt[idx] = (uint8_t)(flipped_alt[idx] ^ 2u);
+                flipped_old[idx] = (uint8_t)(flipped_old[idx] ^ 2u);
+            }
+            ok = wfs_test_write_exact_raw(raw_path, copies, 25, 10000u, f_flat, flipped_alt, flipped_alt, 0, NULL, 0, r_new_25, strlen(r_new_25)) && !wfs_test_read_file(raw_path, "done", copies).read;
+            ok = ok && wfs_test_write_exact_raw(raw_path, copies, 25, 10000u, f_flat, flipped_old, flipped_old, 0, NULL, 0, r_old_25, strlen(r_old_25)) && !wfs_test_read_file(raw_path, "done", copies).read;
+        }
+    }
+    // Single wrong round amid 25 valid rounds (round 13 fixed amid alternating rounds).
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_two, literal_two, 13, literal_old_two, 0, r_new_25, strlen(r_new_25)) && !wfs_test_read_file(raw_path, "done", 2).read;
+    ok = ok && wfs_test_write_exact_raw(raw_path, 4, 25, 10000u, f_flat, literal_four, literal_four, 13, literal_old_four, 0, r_new_25, strlen(r_new_25)) && !wfs_test_read_file(raw_path, "done", 4).read;
+
+    // 5. Unknown or malformed order tokens fail closed against BOTH alternating and fixed samples.
+    static const char* const bad_receipts[] = {
+        "done order=fixed rounds=25\n",
+        "done order=legacy rounds=25\n",
+        "done order=alt rounds=25\n",
+        "done order=both rounds=25\n",
+        "done order= rounds=25\n",
+        "done order=alternating-sets-v2 rounds=25\n",
+        "done order=alternating-sets extra=1 rounds=25\n",
+        "done order=alternating-sets order=alternating-sets rounds=25\n",
+        "done rounds=25 order=alternating-sets\n",
+        "done order=alternating-sets\n",
+        "done order=alternating-sets rounds=25",
+        "done order=alternating-sets rounds=25 \n",
+    };
+    for (size_t i = 0u; ok && i < sizeof(bad_receipts) / sizeof(bad_receipts[0]); i += 1u)
+    {
+        const size_t len = strlen(bad_receipts[i]);
+        ok = wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_two, literal_two, 0, NULL, 0, bad_receipts[i], len) && !wfs_test_read_file(raw_path, "done", 2).read;
+        ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_old_two, literal_old_two, 0, NULL, 0, bad_receipts[i], len) && !wfs_test_read_file(raw_path, "done", 2).read;
+    }
+    // Embedded NUL byte in receipt line fails closed.
+    static const char nul_receipt[] = "done order=alternating-sets\0 rounds=25\n";
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_two, literal_two, 0, NULL, 0, nul_receipt, sizeof(nul_receipt) - 1u) && !wfs_test_read_file(raw_path, "done", 2).read;
+
+    // 6. Warmup, predecessor boundary, and numeric overflow/wrap/whitespace/overlong faults (UBSan-clean).
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_old_two, literal_two, 0, NULL, 0, r_new_25, strlen(r_new_25)) && !wfs_test_read_file(raw_path, "done", 2).read;
+    static const char* const sed_faults[] = {
+        "s/^warmup round=0 slot=0 label=main prev=main-again /warmup round=0 slot=0 label=main prev=head /",
+        "s/^warmup round=0 slot=0 \\(.*\\) prev_copy=1$/warmup round=0 slot=0 \\1 prev_copy=0/",
+        "/^warmup round=0 slot=15 /d",
+        "/^first label=main-again wall_ns=150000000 faults=0 copy=1$/d",
+        "s/^sample round=1 slot=0 label=main prev=head /sample round=1 slot=0 label=main prev=main-again /",
+        "s/^sample round=2 slot=0 \\(.*\\) prev_copy=1$/sample round=2 slot=0 \\1 prev_copy=0/",
+        "s/^sample round=1 slot=8 label=head-again prev=main-again /sample round=1 slot=8 label=head-again prev=head /",
+        "s/^sample round=1 slot=9 label=head-again prev=head-again /sample round=1 slot=9 label=head-again prev=main /",
+        "s/^sample round=1 slot=0 /sample round=1 slot=-2147483648 /",
+        "s/^sample round=1 slot=0 /sample round=1 slot=4294967296 /",
+        "s/^sample round=1 slot=0 /sample round=4294967297 slot=0 /",
+        "s/^sample round=1 slot=8 \\(.*\\) copy=1 prev_copy=0$/sample round=1 slot=8 \\1 copy=4294967297 prev_copy=0/",
+        "s/^sample round=1 slot=9 \\(.*\\) copy=1 prev_copy=1$/sample round=1 slot=9 \\1 copy=1 prev_copy=4294967297/",
+        "s/^sample round=1 slot=0 \\(.*\\) wall_ns=190000000 /sample round=1 slot=0 \\1 wall_ns=18446744073709551616 /",
+        "s/^sample round=1 slot=0 \\(.*\\) wall_ns=190000000 /sample round=1 slot=0 \\1 wall_ns=-1 /",
+        "s/^sample round=1 slot=0 \\(.*\\) wall_ns=190000000 /sample round=1 slot=0 \\1 wall_ns= -1 /",
+        "s/^sample round=1 slot=0 /sample round=1 slot= -1 /",
+        "s/^sample round=1 slot=8 \\(.*\\) copy=1 /sample round=1 slot=8 \\1 copy= -1 /",
+        "s/^sample round=1 slot=9 \\(.*\\) prev_copy=1$/sample round=1 slot=9 \\1 prev_copy= -1/",
+        "s/^sample round=1 slot=0 \\(.*\\) copy=0 /sample round=1 slot=0 \\1 copy=+0 /",
+        "s/^sample round=1 slot=0 \\(.*\\) copy=0 /sample round=1 slot=0 \\1 copy= 0 /",
+        "s/^sample round=1 slot=0 \\(.*\\) wall_ns=190000000 /sample round=1 slot=0 \\1 wall_ns=+190000000 /",
+        "s/^first label=main wall_ns=150000000 faults=0 copy=0$/first label=main wall_ns=18446744073709551616 faults=0 copy=0/",
+        "s/^first label=main wall_ns=150000000 faults=0 copy=0$/first label=main wall_ns=150000000 faults=0 copy=4294967296/",
+        "s/^first label=main wall_ns=150000000 faults=0 copy=0$/first label=main wall_ns= -1 faults=0 copy=0/",
+        "s/^warmup round=0 slot=0 /warmup round=0 slot=-2147483648 /",
+        "s/^warmup round=0 slot=8 \\(.*\\) copy=1 /warmup round=0 slot=8 \\1 copy=4294967297 /",
+        "s/^warmup round=0 slot=9 \\(.*\\) prev_copy=1$/warmup round=0 slot=9 \\1 prev_copy=4294967297/",
+        "s/^warmup round=0 slot=0 \\(.*\\) wall_ns=160000000 /warmup round=0 slot=0 \\1 wall_ns=18446744073709551616 /",
+        "s/^first label=main-again wall_ns=150000000 faults=0 copy=1$/&\\n&/",
+        "s/^warmup round=0 slot=15 .*/&\\n&/",
+    };
+    for (size_t i = 0u; ok && i < sizeof(sed_faults) / sizeof(sed_faults[0]); i += 1u)
+    {
+        ok = wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_two, literal_two, 0, NULL, 0, r_new_25, strlen(r_new_25)) &&
+             wfs_shell("sed -i '%s' '%s'", sed_faults[i], raw_path) == 0 && !wfs_test_read_file(raw_path, "done", 2).read;
+    }
+    // Surplus first/warmup lines are still tolerated under legacy receipts (bounded counters, no overflow); invalid
+    // copies values (INT_MAX, -1) fail closed before computing units/slots (no signed overflow under UBSan).
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_old_two, literal_old_two, 0, NULL, 0, r_old_25, strlen(r_old_25)) &&
+         wfs_shell("sed -i 's/^first label=main-again wall_ns=150000000 faults=0 copy=1$/&\\n&/; s/^warmup round=0 slot=15 .*/&\\n&/' '%s'", raw_path) == 0 &&
+         wfs_test_read_file(raw_path, "done", 2).order == WFS_ORDER_FIXED &&
+         !wfs_test_read_file(raw_path, "done", INT_MAX).read &&
+         !wfs_test_read_file(raw_path, "done", -1).read;
+    // Numeric overflow/wrap faults under legacy receipt also fail closed cleanly (no UBSan).
+    static const char* const legacy_num_faults[] = {
+        "s/^sample round=1 slot=0 /sample round=1 slot=-2147483648 /",
+        "s/^sample round=1 slot=8 \\(.*\\) copy=1 /sample round=1 slot=8 \\1 copy=4294967297 /",
+        "s/^sample round=1 slot=0 \\(.*\\) wall_ns=190000000 /sample round=1 slot=0 \\1 wall_ns=18446744073709551616 /",
+    };
+    for (size_t i = 0u; ok && i < sizeof(legacy_num_faults) / sizeof(legacy_num_faults[0]); i += 1u)
+    {
+        ok = wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_old_two, literal_old_two, 0, NULL, 0, r_old_25, strlen(r_old_25)) &&
+             wfs_shell("sed -i '%s' '%s'", legacy_num_faults[i], raw_path) == 0 && !wfs_test_read_file(raw_path, "done", 2).read;
+    }
+    // Overlong line (> 1024 bytes) fails closed with bounded stack storage (no heap growth).
+    if (ok)
+    {
+        FILE* const ovf = fopen(raw_path, "w");
+        ok = ovf != NULL;
+        if (ok)
+        {
+            fputs("sample ", ovf);
+            for (int k = 0; k < 2048; k += 1)
+            {
+                fputc('x', ovf);
+            }
+            fputc('\n', ovf);
+            ok = fclose(ovf) == 0 && !wfs_test_read_file(raw_path, "done", 2).read;
+        }
+    }
+
+    // 7. Live wfs_pair_clear rejects old-order buffer and predecessor boundary faults.
+    WfbPairSample pbuf[16 * 16];
+    const WfbPairConfig cfg2 = { .reps = BUSTER_WFS_ROUNDS, .repeat = 2, .copies = BUSTER_WFS_COPIES };
+    wfs_test_fill_pair_buf(pbuf, 2, 13, 10060u, f_flat, literal_old_two, 0);
+    ok = ok && !wfs_pair_clear(&cfg2, wfs_labels, 4, pbuf, 13);
+    wfs_test_fill_pair_buf(pbuf, 2, 13, 10060u, f_flat, literal_two, 0);
+    ok = ok && wfs_pair_clear(&cfg2, wfs_labels, 4, pbuf, 13);
+    pbuf[0].prev = 5u; // wrong first->warmup boundary predecessor (must be 7)
+    ok = ok && !wfs_pair_clear(&cfg2, wfs_labels, 4, pbuf, 13);
+    pbuf[0].prev = 7u;
+    pbuf[16].prev = 7u; // wrong warmup->round1 boundary predecessor (must be 5)
+    ok = ok && !wfs_pair_clear(&cfg2, wfs_labels, 4, pbuf, 13);
+    pbuf[16].prev = 5u;
+    pbuf[16 + 8].prev = 7u; // wrong set0->set1 boundary predecessor (must be 3)
+    ok = ok && !wfs_pair_clear(&cfg2, wfs_labels, 4, pbuf, 13);
+
+    // 8. Mixed regimes within one sweep directory refused; consistent old/new ordinary & sweep-v2 reports keep exact
+    // order text and PR-vs-diagnostic evidence rules.
+    char rdir[4096];
+    char rsub[4096];
+    char cap_path[4096];
+    char cname[256];
+    char rbuf[512];
+    const WfsFault none = { 0 };
+    ok = ok && snprintf(rdir, sizeof(rdir), "%s/regime-check", work) < (int)sizeof(rdir) &&
+         wfs_shell("rm -rf '%s' && mkdir -p '%s/raw'", rdir, rdir) == 0 &&
+         snprintf(rsub, sizeof(rsub), "%s/machine", rdir) < (int)sizeof(rsub) &&
+         wfs_test_file(rsub, "AMD Ryzen 7 9700X 8-Core Processor\n") &&
+         snprintf(rsub, sizeof(rsub), "%s/manifest", rdir) < (int)sizeof(rsub) &&
+         wfs_test_file(rsub, "sqlite3,shell - aaaa1111 bbbb2222\n");
+    WfsSettings ord = ok ? wfs_settings(rdir) : (WfsSettings){ 0 };
+    for (uint32_t i = 0u; ok && i < 2u * BUSTER_WFS_PADS; i += 1u)
+    {
+        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+        ok = wfs_name_buf(cname, sizeof(cname), &ord, cell) && wfs_receipt_buf(rbuf, sizeof(rbuf), &ord, cell) &&
+             snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+             wfs_test_samples(rsub, BUSTER_WFS_COPIES, i == 0u ? 13 : BUSTER_WFS_ROUNDS, i == 3u ? 20u : 2u, none, rbuf);
+    }
+    const WfsCell retest_cell = { .pad = 1u, .corpus = 1u, .again = true };
+    ok = ok && wfs_name_buf(cname, sizeof(cname), &ord, retest_cell) && wfs_receipt_buf(rbuf, sizeof(rbuf), &ord, retest_cell) &&
+         snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+         wfs_test_samples(rsub, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 2u, none, rbuf);
+    ok = ok && !wfs_has_fixed_order(rdir, &ord);
+    int rc_out = -1;
+    char* out_txt = (ok && snprintf(cap_path, sizeof(cap_path), "%s/ord-new.txt", work) < (int)sizeof(cap_path))
+                        ? wfs_test_capture_print(rdir, &ord, cap_path, &rc_out)
+                        : NULL;
+    ok = ok && rc_out == 0 && out_txt != NULL &&
+         strstr(out_txt, "in the order main, head, head-again, main-again (even sets) and head-again, main-again, main, head (odd sets), 4 fresh copies a build,") != NULL &&
+         strstr(out_txt, "evidence result speed buster-cc sqlite3 within ") != NULL &&
+         strstr(out_txt, "evidence result speed buster-cc shell within ") != NULL;
+    free(out_txt);
+    // Replace ONLY the retest cell with a legacy-order cell -> mixed regime -> exit 3, zero evidence.
+    ok = ok && wfs_name_buf(cname, sizeof(cname), &ord, retest_cell) && wfs_receipt_base_buf(rbuf, sizeof(rbuf), &ord, retest_cell) &&
+         snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+         wfs_test_samples(rsub, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 2u, none, rbuf) &&
+         wfs_has_fixed_order(rdir, &ord);
+    out_txt = (ok && snprintf(cap_path, sizeof(cap_path), "%s/ord-mix-ret.txt", work) < (int)sizeof(cap_path))
+                  ? wfs_test_capture_print(rdir, &ord, cap_path, &rc_out)
+                  : NULL;
+    ok = ok && rc_out == 3 && out_txt != NULL && strstr(out_txt, "cells mix old and new orders") != NULL && strstr(out_txt, "evidence ") == NULL;
+    free(out_txt);
+    // Restore retest to new order, replace one first-pass cell with legacy order -> mixed regime -> exit 3, zero evidence.
+    const WfsCell first_cell = { .pad = 0u, .corpus = 0u };
+    ok = ok && wfs_name_buf(cname, sizeof(cname), &ord, retest_cell) && wfs_receipt_buf(rbuf, sizeof(rbuf), &ord, retest_cell) &&
+         snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+         wfs_test_samples(rsub, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 2u, none, rbuf) &&
+         wfs_name_buf(cname, sizeof(cname), &ord, first_cell) && wfs_receipt_base_buf(rbuf, sizeof(rbuf), &ord, first_cell) &&
+         snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+         wfs_test_samples(rsub, BUSTER_WFS_COPIES, 13, 2u, none, rbuf) &&
+         wfs_has_fixed_order(rdir, &ord);
+    out_txt = (ok && snprintf(cap_path, sizeof(cap_path), "%s/ord-mix-first.txt", work) < (int)sizeof(cap_path))
+                  ? wfs_test_capture_print(rdir, &ord, cap_path, &rc_out)
+                  : NULL;
+    ok = ok && rc_out == 3 && out_txt != NULL && strstr(out_txt, "cells mix old and new orders") != NULL && strstr(out_txt, "evidence ") == NULL;
+    free(out_txt);
+    // All cells legacy order -> exact old report text + PR evidence; then flip one cell to new order -> exit 3.
+    for (uint32_t i = 0u; ok && i < 2u * BUSTER_WFS_PADS; i += 1u)
+    {
+        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+        ok = wfs_name_buf(cname, sizeof(cname), &ord, cell) && wfs_receipt_base_buf(rbuf, sizeof(rbuf), &ord, cell) &&
+             snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+             wfs_test_samples(rsub, BUSTER_WFS_COPIES, i == 0u ? 13 : BUSTER_WFS_ROUNDS, i == 3u ? 20u : 2u, none, rbuf);
+    }
+    ok = ok && wfs_name_buf(cname, sizeof(cname), &ord, retest_cell) && wfs_receipt_base_buf(rbuf, sizeof(rbuf), &ord, retest_cell) &&
+         snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+         wfs_test_samples(rsub, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 2u, none, rbuf);
+    out_txt = (ok && snprintf(cap_path, sizeof(cap_path), "%s/ord-old.txt", work) < (int)sizeof(cap_path))
+                  ? wfs_test_capture_print(rdir, &ord, cap_path, &rc_out)
+                  : NULL;
+    ok = ok && rc_out == 0 && out_txt != NULL &&
+         strstr(out_txt, "in the order main, head, head, main, 4 fresh copies a build,") != NULL &&
+         strstr(out_txt, "evidence result speed buster-cc sqlite3 within ") != NULL;
+    free(out_txt);
+    ok = ok && wfs_name_buf(cname, sizeof(cname), &ord, retest_cell) && wfs_receipt_buf(rbuf, sizeof(rbuf), &ord, retest_cell) &&
+         snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+         wfs_test_samples(rsub, BUSTER_WFS_COPIES_AGAIN, BUSTER_WFS_ROUNDS, 2u, none, rbuf);
+    out_txt = (ok && snprintf(cap_path, sizeof(cap_path), "%s/ord-old-mix.txt", work) < (int)sizeof(cap_path))
+                  ? wfs_test_capture_print(rdir, &ord, cap_path, &rc_out)
+                  : NULL;
+    ok = ok && rc_out == 3 && out_txt != NULL && strstr(out_txt, "cells mix old and new orders") != NULL && strstr(out_txt, "evidence ") == NULL;
+    free(out_txt);
+    wfs_settings_free(&ord);
+    // sweep-v2 diagnostic manifest works with all-old receipts (old order text, zero evidence) and all-new receipts
+    // (new order text, zero evidence).
+    ok = ok && snprintf(rsub, sizeof(rsub), "%s/manifest", rdir) < (int)sizeof(rsub) &&
+         wfs_test_file(rsub, "sweep-v2 sqlite3,shell buster-cc -O0 buster-opt -O0 aaaa1111 aaaa1111\n");
+    WfsSettings diag = ok ? wfs_settings(rdir) : (WfsSettings){ 0 };
+    for (uint32_t i = 0u; ok && i < 2u * BUSTER_WFS_PADS; i += 1u)
+    {
+        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+        ok = wfs_name_buf(cname, sizeof(cname), &diag, cell) && wfs_receipt_base_buf(rbuf, sizeof(rbuf), &diag, cell) &&
+             snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+             wfs_test_samples(rsub, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 2u, none, rbuf);
+    }
+    out_txt = (ok && snprintf(cap_path, sizeof(cap_path), "%s/diag-old.txt", work) < (int)sizeof(cap_path))
+                  ? wfs_test_capture_print(rdir, &diag, cap_path, &rc_out)
+                  : NULL;
+    ok = ok && rc_out == 0 && out_txt != NULL &&
+         strstr(out_txt, "in the order main, head, head, main, 4 fresh copies a build,") != NULL &&
+         strstr(out_txt, "Diagnostic comparison only") != NULL && strstr(out_txt, "evidence ") == NULL;
+    free(out_txt);
+    for (uint32_t i = 0u; ok && i < 2u * BUSTER_WFS_PADS; i += 1u)
+    {
+        const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+        ok = wfs_name_buf(cname, sizeof(cname), &diag, cell) && wfs_receipt_buf(rbuf, sizeof(rbuf), &diag, cell) &&
+             snprintf(rsub, sizeof(rsub), "%s/raw/%s.raw", rdir, cname) < (int)sizeof(rsub) &&
+             wfs_test_samples(rsub, BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 2u, none, rbuf);
+    }
+    out_txt = (ok && snprintf(cap_path, sizeof(cap_path), "%s/diag-new.txt", work) < (int)sizeof(cap_path))
+                  ? wfs_test_capture_print(rdir, &diag, cap_path, &rc_out)
+                  : NULL;
+    ok = ok && rc_out == 0 && out_txt != NULL &&
+         strstr(out_txt, "in the order main, head, head-again, main-again (even sets) and head-again, main-again, main, head (odd sets), 4 fresh copies a build,") != NULL &&
+         strstr(out_txt, "Diagnostic comparison only") != NULL && strstr(out_txt, "evidence ") == NULL;
+    free(out_txt);
+    wfs_settings_free(&diag);
+    printf("wf_bench --self-test: #7192 schedule, refusals and regime isolation %s (literal 2-set/4-set + live inode traces + legacy prefix + standalone --pair invariance, 9 CLI/--sweep-receipt + 2 --sweep time refusals, old/new mismatch, 12 single-wrong-set + 2 single-wrong-round, %zu unknown/malformed/NUL order refusals, %zu warmup/predecessor/surplus/numeric-overflow/invalid-copies/overlong faults, 4 live wfs_pair_clear faults, mixed-regime sweep refusals)\n",
+           ok ? "PASS" : "FAIL",
+           2u * (sizeof(bad_receipts) / sizeof(bad_receipts[0])) + 1u,
+           1u + (sizeof(sed_faults) / sizeof(sed_faults[0])) + 2u + (sizeof(legacy_num_faults) / sizeof(legacy_num_faults[0])) + 1u);
+    return ok;
+}
+
 static int wfb_self_test_sweep(void)
 {
     static const struct
@@ -2839,6 +4338,16 @@ static int wfb_self_test_sweep(void)
         fputs("wf_bench --self-test FAIL: mixed and legacy report checks\n", stderr);
         ok = false;
     }
+    if (ok && !wfs_test_alt_table(work))
+    {
+        fputs("wf_bench --self-test FAIL: #7192 four-row table and early-stop checks\n", stderr);
+        ok = false;
+    }
+    if (ok && !wfs_test_alt_refusals(work))
+    {
+        fputs("wf_bench --self-test FAIL: #7192 schedule, order refusal and regime checks\n", stderr);
+        ok = false;
+    }
     ok = ok && wfs_test_modes(work);
     cpu_set_t cpus;
     const bool pinned = sched_getaffinity(0, sizeof(cpus), &cpus) == 0 && CPU_ISSET(2, &cpus);
@@ -2854,23 +4363,45 @@ static int wfb_self_test_sweep(void)
         ok = false;
     }
     const char* path = wfb_text("%s/samples", work);
-    for (size_t i = 0u; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+    for (int alt_pass = 0; ok && alt_pass < 2; alt_pass += 1)
     {
-        ok = wfs_test_samples(path, cases[i].copies, cases[i].rounds, cases[i].head, cases[i].fault, cases[i].last);
-        FILE* file = ok ? fopen(path, "r") : NULL;
-        if (file != NULL && cases[i].fault.kind == 'e')
+        for (size_t i = 0u; ok && i < sizeof(cases) / sizeof(cases[0]); i += 1u)
         {
-            fputc('x', file); // which fails, and the stream keeps the error
-        }
-        const WfsRatio got = wfs_read(file, "done", BUSTER_WFS_COPIES);
-        ok = file != NULL && got.read == (cases[i].ratio != 0.0) && fabs(got.ratio - cases[i].ratio) < 0.0001 && got.rounds == (got.read ? cases[i].rounds : 0);
-        if (file != NULL)
-        {
-            fclose(file);
-        }
-        if (!ok)
-        {
-            fprintf(stderr, "wf_bench --self-test FAIL: --sweep with %s reads %.4f\n", cases[i].what, got.ratio);
+            char last_buf[128];
+            const char* last = cases[i].last;
+            if (alt_pass != 0 && last[0] != '\0')
+            {
+                if (strchr(last, '\n') != NULL)
+                {
+                    last = "done order=" BUSTER_WFS_ORDER_ALT "\nsweep";
+                }
+                else if (strcmp(last, "done") == 0)
+                {
+                    last = "done order=" BUSTER_WFS_ORDER_ALT;
+                }
+                else
+                {
+                    snprintf(last_buf, sizeof(last_buf), "%s order=%s", last, BUSTER_WFS_ORDER_ALT);
+                    last = last_buf;
+                }
+            }
+            ok = wfs_test_samples(path, cases[i].copies, cases[i].rounds, cases[i].head, cases[i].fault, last);
+            FILE* file = ok ? fopen(path, "r") : NULL;
+            if (file != NULL && cases[i].fault.kind == 'e')
+            {
+                fputc('x', file); // which fails, and the stream keeps the error
+            }
+            const WfsRatio got = wfs_read(file, "done", BUSTER_WFS_COPIES);
+            const WfsOrder want_order = cases[i].ratio == 0.0 ? WFS_ORDER_NONE : (alt_pass != 0 ? WFS_ORDER_ALTERNATING : WFS_ORDER_FIXED);
+            ok = file != NULL && got.read == (cases[i].ratio != 0.0) && got.order == want_order && fabs(got.ratio - cases[i].ratio) < 0.0001 && got.rounds == (got.read ? cases[i].rounds : 0);
+            if (file != NULL)
+            {
+                fclose(file);
+            }
+            if (!ok)
+            {
+                fprintf(stderr, "wf_bench --self-test FAIL: --sweep (%s) with %s reads %.4f\n", alt_pass != 0 ? "alt" : "legacy", cases[i].what, got.ratio);
+            }
         }
     }
     // wfs_keep_revisions writes one commit and tree per line.
@@ -2979,9 +4510,9 @@ static int wfb_self_test_sweep(void)
     }
     ok = ok && ordered && apart && flags_ok;
     (void)wfs_shell("rm -rf '%s'", work);
-    printf("wf_bench --self-test: --sweep %s (%zu sets of samples: the arms' order cancels, and those that aren't whole or have another receipt don't count; the order of work, "
-           "with a retest cut short; 14 kinds of drivers across 4 modes including buster-opt -O0, and mixed holds refuse swapped programs, buster-opt -O2 for -O0, and buster-cc for buster-opt -O0 by side before cell 1; wfs_bytes rejects short reads; single-revision and sweep-v2/legacy manifests; per-side 8-pad placements; mixed reports emit zero speed evidence lines; two bases of one head stay apart; the line for the 9700X: the shortest first and the oldest every fourth turn, whoever's request is granted; controllers and servers that end or are stopped; %zu per-revision buster-opt flag cases)\n",
-           ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
+    printf("wf_bench --self-test: --sweep %s (%zu legacy + %zu alternating-sets sample cases; #7192 four-row table, q=1.0060 early-stop checkpoints 13..23, 1.0075/1.0100 boundaries, live inode schedule and regime refusals; the order of work, "
+           "with a retest cut short; 14 kinds of drivers across 4 modes including buster-opt -O0, and mixed holds refuse swapped programs, buster-opt -O2 for -O0, buster-cc for buster-opt -O0, and legacy-order mixing by side before cell 1; wfs_bytes rejects short reads; single-revision and sweep-v2/legacy manifests; per-side 8-pad placements; mixed reports emit zero speed evidence lines; two bases of one head stay apart; the line for the 9700X: the shortest first and the oldest every fourth turn, whoever's request is granted; controllers and servers that end or are stopped; %zu per-revision buster-opt flag cases)\n",
+           ok ? "PASS" : "FAIL", sizeof(cases) / sizeof(cases[0]), sizeof(cases) / sizeof(cases[0]), sizeof(flag_cases) / sizeof(flag_cases[0]));
     return ok ? 0 : 1;
 }
 
@@ -3037,7 +4568,15 @@ static int wfs_main(const char* self, int count, char** arguments)
     else if (strcmp(step, "time") == 0 && count == 2)
     {
         // Internal to a hold. Only this invocation passes a completion receipt to the paired runner.
-        result = wfb_corpora_main(self, false, arguments[1]);
+        if (wfb_sweep_receipt_order(arguments[1], NULL) != WFB_SWEEP_RECEIPT_ALT)
+        {
+            fputs("sweep: internal receipt lacks order=" BUSTER_WFS_ORDER_ALT "\n", stderr);
+            result = 2;
+        }
+        else
+        {
+            result = wfb_corpora_main(self, false, arguments[1]);
+        }
     }
     else
     {
