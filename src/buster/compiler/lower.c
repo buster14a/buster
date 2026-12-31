@@ -10077,7 +10077,13 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
                     depth += kinds[i] == WF_TOK_RPAREN ? 1u : 0u;
                     depth -= kinds[i] == WF_TOK_LPAREN ? 1u : 0u;
                 }
-                const bool is_cast = depth == 0u && i + 1u < rp && wf_can_start_type(eng, kinds[i + 1u], datas[i + 1u]);
+                const uint8_t before_lp = depth == 0u && i > 0u ? kinds[i - 1u] : WF_TOK_EOF;
+                const bool operand_group = before_lp == WF_TOK_KW_SIZEOF || before_lp == WF_TOK_KW_ALIGNOF ||
+                                           before_lp == WF_TOK_KW_TYPEOF || before_lp == WF_TOK_KW_GENERIC ||
+                                           before_lp == WF_TOK_IDENT || before_lp == WF_TOK_KW_IF ||
+                                           before_lp == WF_TOK_KW_WHILE || before_lp == WF_TOK_KW_SWITCH ||
+                                           before_lp == WF_TOK_KW_FOR;
+                const bool is_cast = depth == 0u && !operand_group && i + 1u < rp && wf_can_start_type(eng, kinds[i + 1u], datas[i + 1u]);
                 if (!is_cast)
                 {
                     seen_expr_break = true;

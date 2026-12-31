@@ -1432,7 +1432,9 @@ static void wf_dr_pedantic(WfFx* fx)
           "    int bad1 = (int)(__extension__ 1 + sizeof(void));\n"
           "    int bad2 = (int)(__extension__ (1) + sizeof(void));\n"
           "    int bad3 = (int)sizeof(__extension__ *vp);\n"
-          "    return a + b + c + d + e + h + x1 + x2 + x3 + bad1 + bad2 + bad3 + g1;\n"
+          "    int bad4 = (int)(__extension__ sizeof(int) + sizeof(void));\n"
+          "    int bad5 = (int)_Generic(0, int: 1, double: __extension__ sizeof(int) + sizeof(void));\n"
+          "    return a + b + c + d + e + h + x1 + x2 + x3 + bad1 + bad2 + bad3 + bad4 + bad5 + g1;\n"
           "}\n" },
         { "ped/sys_ok.c",
           "#include <sysh.h>\n"
@@ -1443,8 +1445,13 @@ static void wf_dr_pedantic(WfFx* fx)
           "    int x1 = __extension__ (int)sizeof(void);\n"
           "    int x2 = (int)(__extension__ (sizeof(void) + sizeof(void)));\n"
           "    int x3 = __extension__ ({ int z = 1; (int)sizeof(void); });\n"
-          "    return g1 + x1 + x2 + x3;\n"
+          "    int x4 = (int)(__extension__ (sizeof(int) + sizeof(void)));\n"
+          "    return g1 + x1 + x2 + x3 + x4;\n"
           "}\n" },
+        { "ped/ext_bin.c",
+          "int f(void) { return (int)(__extension__ sizeof(int) + sizeof(void)); }\n" },
+        { "ped/ext_bin_gen.c",
+          "int f(void) { return (int)_Generic(0, int: 1, double: __extension__ sizeof(int) + sizeof(void)); }\n" },
         { "ped/spec.c",
           "struct S { int a[4]; };\n"
           "int spec(int x) {\n"
@@ -1604,8 +1611,9 @@ static void wf_dr_pedantic(WfFx* fx)
         {
             wf_fx_need(fx, wf_copy_file(fx->log, wf_dr_at(fx, "ped/mac_%u.log", di)) ? 0 : 1, "copy mac log");
             const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
-            if (n != 13u || !wf_file_has(fx->log, "mac.c:9: warning:") || !wf_file_has(fx->log, "mac.c:17: warning:") ||
+            if (n != 15u || !wf_file_has(fx->log, "mac.c:9: warning:") || !wf_file_has(fx->log, "mac.c:17: warning:") ||
                 !wf_file_has(fx->log, "mac.c:18: warning:") || !wf_file_has(fx->log, "mac.c:19: warning:") ||
+                !wf_file_has(fx->log, "mac.c:20: warning:") || !wf_file_has(fx->log, "mac.c:21: warning:") ||
                 !wf_file_has(fx->log, "usrh.h:3: warning:") || wf_file_has(fx->log, "sysh.h"))
             {
                 wf_fx_fail(fx, "%s ped/mac.c: unexpected warning set (count=%u)", wf_dr_name(drivers[di]), n);
@@ -1614,6 +1622,28 @@ static void wf_dr_pedantic(WfFx* fx)
         }
         wf_dr_need(fx, "ped/sys_ok -pedantic-errors", drivers[di], "ped", "%s -std=c17 -pedantic-errors -isystem sys -c sys_ok.c -o sys_ok.o", verify_flags[di]);
         wf_dr_need(fx, "ped/ext_ok -pedantic-errors", drivers[di], "ped", "%s -std=c17 -pedantic-errors -c ext_ok.c -o ext_ok.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_bin -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_bin.c -o ext_bin.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_bin.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_bin.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_bin.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_bin.c -o ext_bin_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_bin_gen -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_bin_gen.c -o ext_bin_gen.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_bin_gen.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_bin_gen.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_bin_gen.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_bin_gen.c -o ext_bin_gen_e.o", extra_flags[di]);
         if (wf_dr_need(fx, "ped/spec -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c spec.c -o spec.o", extra_flags[di]))
         {
             const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
