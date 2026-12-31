@@ -511,12 +511,16 @@ static const char* wfs_corpora(const char* names);
 
 static WfsSettings wfs_settings(const char* directory)
 {
-    FILE* file = fopen(wfb_text("%s/manifest", directory), "r");
+    char* const manifest_path = wfb_text("%s/manifest", directory);
+    FILE* file = fopen(manifest_path, "r");
+    free(manifest_path);
     char line[1024] = "";
     char only[512] = "";
     char base[64] = "";
     char head[64] = "";
-    char* identity = wfb_corpora_ask(wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory));
+    char* const hash_cmd = wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory);
+    char* identity = wfb_corpora_ask(hash_cmd);
+    free(hash_cmd);
     const bool got_line = file != NULL && fgets(line, sizeof(line), file) != NULL && strlen(identity) == 16u;
     if (file != NULL)
     {
@@ -723,9 +727,10 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
 {
     WfsSamples samples_fixed;
     WfsSamples samples_alt;
-    const int units = (int)BUSTER_WFS_ARMS * copies;
+    const bool copies_ok = copies == BUSTER_WFS_COPIES || copies == BUSTER_WFS_COPIES_AGAIN;
+    const int units = copies_ok ? (int)BUSTER_WFS_ARMS * copies : 0;
     const int slots = 2 * units;
-    bool expected = file != NULL && receipt != NULL && receipt[0] != '\0' && (copies == BUSTER_WFS_COPIES || copies == BUSTER_WFS_COPIES_AGAIN);
+    bool expected = copies_ok && file != NULL && receipt != NULL && receipt[0] != '\0';
     bool complete = false;
     bool match_fixed = true;
     bool match_alt = true;
@@ -808,66 +813,79 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
         }
         else if (count == 0 && strncmp(line, "first ", 6u) == 0)
         {
-            char* toks[8];
-            const int nt = wfb_split_spaces(line, toks, 8);
-            uint64_t wall_ns = 0u;
-            long faults = 0;
-            uint32_t copy = 0u;
-            const char* v_label = NULL;
-            const char* v_wall = NULL;
-            const char* v_faults = NULL;
-            const char* v_copy = NULL;
-            const bool ok_first = warmup_count == 0 && first_count < units && nt == 5 && strcmp(toks[0], "first") == 0 &&
-                                  wfb_parse_kv(toks[1], "label", &v_label) &&
-                                  wfb_parse_kv(toks[2], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns != 0u &&
-                                  wfb_parse_kv(toks[3], "faults", &v_faults) && wfb_parse_nonneg_long_exact(v_faults, &faults) &&
-                                  wfb_parse_kv(toks[4], "copy", &v_copy) && wfb_parse_u32_exact(v_copy, &copy) &&
-                                  copy == (uint32_t)first_count / BUSTER_WFS_ARMS &&
-                                  strcmp(v_label, wfs_labels[(uint32_t)first_count % BUSTER_WFS_ARMS]) == 0;
-            first_alt_ok = first_alt_ok && ok_first;
-            first_count += 1;
+            if (first_count < units)
+            {
+                char* toks[8];
+                const int nt = wfb_split_spaces(line, toks, 8);
+                uint64_t wall_ns = 0u;
+                long faults = 0;
+                uint32_t copy = 0u;
+                const char* v_label = NULL;
+                const char* v_wall = NULL;
+                const char* v_faults = NULL;
+                const char* v_copy = NULL;
+                const bool ok_first = warmup_count == 0 && nt == 5 && strcmp(toks[0], "first") == 0 &&
+                                      wfb_parse_kv(toks[1], "label", &v_label) &&
+                                      wfb_parse_kv(toks[2], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns != 0u &&
+                                      wfb_parse_kv(toks[3], "faults", &v_faults) && wfb_parse_nonneg_long_exact(v_faults, &faults) &&
+                                      wfb_parse_kv(toks[4], "copy", &v_copy) && wfb_parse_u32_exact(v_copy, &copy) &&
+                                      copy == (uint32_t)first_count / BUSTER_WFS_ARMS &&
+                                      strcmp(v_label, wfs_labels[(uint32_t)first_count % BUSTER_WFS_ARMS]) == 0;
+                first_alt_ok = first_alt_ok && ok_first;
+                first_count += 1;
+            }
+            else
+            {
+                first_alt_ok = false;
+            }
         }
         else if (count == 0 && strncmp(line, "warmup ", 7u) == 0)
         {
-            char* toks[16];
-            const int nt = wfb_split_spaces(line, toks, 16);
-            uint32_t round = 0u;
-            uint32_t slot = 0u;
-            uint32_t copy = 0u;
-            uint32_t prev_copy = 0u;
-            uint64_t wall_ns = 0u;
-            long faults = 0;
-            long rss_kb = 0;
-            const char* v_round = NULL;
-            const char* v_slot = NULL;
-            const char* v_label = NULL;
-            const char* v_prev = NULL;
-            const char* v_state = NULL;
-            const char* v_wall = NULL;
-            const char* v_faults = NULL;
-            const char* v_rss = NULL;
-            const char* v_copy = NULL;
-            const char* v_prev_copy = NULL;
-            const bool in_range = warmup_count < slots;
-            const uint32_t unit_alt = in_range ? wfb_pair_order_sweep((uint32_t)warmup_count, 2u, true) : 0u;
-            const uint32_t prev_unit_alt = warmup_count == 0 ? (uint32_t)(units - 1) : (in_range ? wfb_pair_order_sweep((uint32_t)(warmup_count - 1), 2u, true) : 0u);
-            const bool self = (warmup_count % 2) != 0;
-            const bool ok_warm = in_range && nt == 11 && strcmp(toks[0], "warmup") == 0 &&
-                                 wfb_parse_kv(toks[1], "round", &v_round) && wfb_parse_u32_exact(v_round, &round) && round == 0u &&
-                                 wfb_parse_kv(toks[2], "slot", &v_slot) && wfb_parse_u32_exact(v_slot, &slot) && slot == (uint32_t)warmup_count &&
-                                 wfb_parse_kv(toks[3], "label", &v_label) && wfb_parse_kv(toks[4], "prev", &v_prev) &&
-                                 wfb_parse_kv(toks[5], "state", &v_state) &&
-                                 wfb_parse_kv(toks[6], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns != 0u &&
-                                 wfb_parse_kv(toks[7], "faults", &v_faults) && wfb_parse_nonneg_long_exact(v_faults, &faults) &&
-                                 wfb_parse_kv(toks[8], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb) &&
-                                 wfb_parse_kv(toks[9], "copy", &v_copy) && wfb_parse_u32_exact(v_copy, &copy) &&
-                                 wfb_parse_kv(toks[10], "prev_copy", &v_prev_copy) && wfb_parse_u32_exact(v_prev_copy, &prev_copy) &&
-                                 copy == unit_alt / BUSTER_WFS_ARMS && prev_copy == prev_unit_alt / BUSTER_WFS_ARMS &&
-                                 strcmp(v_label, wfs_labels[unit_alt % BUSTER_WFS_ARMS]) == 0 &&
-                                 strcmp(v_prev, wfs_labels[prev_unit_alt % BUSTER_WFS_ARMS]) == 0 &&
-                                 strcmp(v_state, self ? "self" : "other") == 0;
-            warmup_alt_ok = warmup_alt_ok && ok_warm;
-            warmup_count += 1;
+            if (warmup_count < slots)
+            {
+                char* toks[16];
+                const int nt = wfb_split_spaces(line, toks, 16);
+                uint32_t round = 0u;
+                uint32_t slot = 0u;
+                uint32_t copy = 0u;
+                uint32_t prev_copy = 0u;
+                uint64_t wall_ns = 0u;
+                long faults = 0;
+                long rss_kb = 0;
+                const char* v_round = NULL;
+                const char* v_slot = NULL;
+                const char* v_label = NULL;
+                const char* v_prev = NULL;
+                const char* v_state = NULL;
+                const char* v_wall = NULL;
+                const char* v_faults = NULL;
+                const char* v_rss = NULL;
+                const char* v_copy = NULL;
+                const char* v_prev_copy = NULL;
+                const uint32_t unit_alt = wfb_pair_order_sweep((uint32_t)warmup_count, 2u, true);
+                const uint32_t prev_unit_alt = warmup_count == 0 ? (uint32_t)(units - 1) : wfb_pair_order_sweep((uint32_t)(warmup_count - 1), 2u, true);
+                const bool self = (warmup_count % 2) != 0;
+                const bool ok_warm = nt == 11 && strcmp(toks[0], "warmup") == 0 &&
+                                     wfb_parse_kv(toks[1], "round", &v_round) && wfb_parse_u32_exact(v_round, &round) && round == 0u &&
+                                     wfb_parse_kv(toks[2], "slot", &v_slot) && wfb_parse_u32_exact(v_slot, &slot) && slot == (uint32_t)warmup_count &&
+                                     wfb_parse_kv(toks[3], "label", &v_label) && wfb_parse_kv(toks[4], "prev", &v_prev) &&
+                                     wfb_parse_kv(toks[5], "state", &v_state) &&
+                                     wfb_parse_kv(toks[6], "wall_ns", &v_wall) && wfb_parse_u64_exact(v_wall, &wall_ns) && wall_ns != 0u &&
+                                     wfb_parse_kv(toks[7], "faults", &v_faults) && wfb_parse_nonneg_long_exact(v_faults, &faults) &&
+                                     wfb_parse_kv(toks[8], "rss_kb", &v_rss) && wfb_parse_nonneg_long_exact(v_rss, &rss_kb) &&
+                                     wfb_parse_kv(toks[9], "copy", &v_copy) && wfb_parse_u32_exact(v_copy, &copy) &&
+                                     wfb_parse_kv(toks[10], "prev_copy", &v_prev_copy) && wfb_parse_u32_exact(v_prev_copy, &prev_copy) &&
+                                     copy == unit_alt / BUSTER_WFS_ARMS && prev_copy == prev_unit_alt / BUSTER_WFS_ARMS &&
+                                     strcmp(v_label, wfs_labels[unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                     strcmp(v_prev, wfs_labels[prev_unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                     strcmp(v_state, self ? "self" : "other") == 0;
+                warmup_alt_ok = warmup_alt_ok && ok_warm;
+                warmup_count += 1;
+            }
+            else
+            {
+                warmup_alt_ok = false;
+            }
         }
         else
         {
@@ -1010,10 +1028,14 @@ static const char* wfs_corpora(const char* names)
         }
         if (!found)
         {
-            wfb_corpora_die("no corpus '%s'", name);
+            char bad[128];
+            snprintf(bad, sizeof(bad), "%s", name);
+            free(list);
+            wfb_corpora_die("no corpus '%s'", bad);
         }
         count += 1u;
     }
+    free(list);
     if (count == 0u || count > BUSTER_WFS_CORPORA)
     {
         wfb_corpora_die("name 1 to %u corpora, not %u", BUSTER_WFS_CORPORA, count);
@@ -3268,7 +3290,7 @@ static WfsRatio wfs_test_read_file(const char* path, const char* receipt_base, i
 // Done when 1 (#7192): checks all four exact issue-#7192 table rows on first pass (2 sets), retest (4 sets), and
 // every early-stop checkpoint 13..23 (all four have q >= 1.008 and must refuse early stop and fake short receipts),
 // plus all four slow-place patterns at q = 1.0060 for genuine early stopping at 13 and all other legal checkpoints
-// 15..23 (first pass only, full retest only), single-slot odd-set flip checks and asymmetric slow-middle checks at
+// 15..23 (first pass only, full retest only), single-slot odd-set checks and asymmetric slow-middle checks at
 // q = 1.0060, exact boundary equality at 1.0075 (refuse early stop) and 1.0100 (within gate), and unrounded gate
 // comparison (1.01004 prints 1.0100 yet fails the 1.01 gate).
 static bool wfs_test_alt_table(const char* work)
@@ -3363,7 +3385,7 @@ static bool wfs_test_alt_table(const char* work)
     }
     // David's 2026-12-31 clarification: same four slow-place patterns with q=1.0060 for genuine early stopping at
     // round 13 and every other legal checkpoint 15..23, and full 25-round retest only. Tracked independently of
-    // ok_rows so genuine early-stop and single-slot flip failures always report on their own.
+    // ok_rows so genuine early-stop and single-slot failures always report on their own.
     bool ok_10060 = path_ok;
     printf("wf_bench --self-test: #7192 genuine early-stop rows (q=1.0060, same four slow-place patterns):\n");
     for (size_t i = 0u; ok_10060 && i < 4u; i += 1u)
@@ -3415,12 +3437,14 @@ static bool wfs_test_alt_table(const char* work)
         const WfsRatio ret4 = ok_10060 ? wfs_test_read_file(raw_path, rcpt_base_4, 4) : (WfsRatio){ 0 };
         ok_10060 = ok_10060 && ret4.read && ret4.order == WFS_ORDER_ALTERNATING && ret4.rounds == 25 && fabs(ret4.ratio - 1.006) < 1e-12;
     }
-    // Single-slot odd-set flip checks and asymmetric slow-middle check at q=1.0060:
-    // If wfs_pair_clear accumulates set 1 by physical quartet place instead of logical arm,
-    // 1) [1,1.016,1,1] at q=1.0060 reads (1.016+1)/2 = 1.0080 >= 1.0075 (wrongly refuses a clear stop);
-    // 2) elevating ONE counted odd-set slot by +700,000 ns flips every single odd-set slot's verdict:
-    //    slot 9 (H'1 at phys 0) & slot 15 (H1 at phys 3) push true upper to 403.1M/400.0M = 1.00775 (must refuse),
-    //    slot 11 (M'1 at phys 1) & slot 13 (M1 at phys 2) push true upper to 402.4M/400.7M = 1.00424 (must allow).
+    // Single-slot odd-set checks and asymmetric slow-middle check at q=1.0060:
+    // If wfs_pair_clear accumulates set 1 by physical quartet place instead of logical arm:
+    // 1) [1,1.016,1,1] at q=1.0060 reads (1.016+1)/2 = 1.008000 >= 1.0075 (wrongly refuses a clear stop);
+    // 2) on flat q=1.0060, placing all of set 1 in physical buckets puts one main pair and one head pair on each side
+    //    (401.2M ns per side before the +0.7M bump):
+    //    slots 9 (H'1) & 15 (H1) read true 403.1M/400.0M = 1.007750 (must refuse) vs mutant 401.2M/401.9M = 0.998258 (wrongly allows);
+    //    slots 11 (M'1) & 13 (M1) read true 402.4M/400.7M = 1.004243 (must allow) vs mutant 401.9M/401.2M = 1.001745 (also allows;
+    //    contrasts true verdicts between odd head slots and odd main slots).
     bool ok_slot_flip = path_ok;
     const uint64_t f_asym[4] = { 10000u, 10160u, 10000u, 10000u };
     char asym_rcpt[256];
@@ -3437,10 +3461,10 @@ static bool wfs_test_alt_table(const char* work)
         uint32_t slot;
         bool want_clear;
     } slot_flips[4] = {
-        { 9u, false },  // H'1 at phys 0 (logical head): +0.7M -> true 1.00775 (refuse), phys-bucket 1.00424 (wrongly allow)
-        { 11u, true },  // M'1 at phys 1 (logical main): +0.7M -> true 1.00424 (allow), phys-bucket 1.00775 (wrongly refuse)
-        { 13u, true },  // M1  at phys 2 (logical main): +0.7M -> true 1.00424 (allow), phys-bucket 1.00775 (wrongly refuse)
-        { 15u, false }, // H1  at phys 3 (logical head): +0.7M -> true 1.00775 (refuse), phys-bucket 1.00424 (wrongly allow)
+        { 9u, false },  // H'1 at phys 0 (logical head): +0.7M -> true 403.1M/400.0M = 1.007750 (refuse), mutant 401.2M/401.9M = 0.998258 (wrongly allow)
+        { 11u, true },  // M'1 at phys 1 (logical main): +0.7M -> true 402.4M/400.7M = 1.004243 (allow),  mutant 401.9M/401.2M = 1.001745 (also allow)
+        { 13u, true },  // M1  at phys 2 (logical main): +0.7M -> true 402.4M/400.7M = 1.004243 (allow),  mutant 401.9M/401.2M = 1.001745 (also allow)
+        { 15u, false }, // H1  at phys 3 (logical head): +0.7M -> true 403.1M/400.0M = 1.007750 (refuse), mutant 401.2M/401.9M = 0.998258 (wrongly allow)
     };
     for (size_t s = 0u; ok_slot_flip && s < 4u; s += 1u)
     {
@@ -4065,12 +4089,21 @@ static bool wfs_test_alt_refusals(const char* work)
         "s/^warmup round=0 slot=8 \\(.*\\) copy=1 /warmup round=0 slot=8 \\1 copy=4294967297 /",
         "s/^warmup round=0 slot=9 \\(.*\\) prev_copy=1$/warmup round=0 slot=9 \\1 prev_copy=4294967297/",
         "s/^warmup round=0 slot=0 \\(.*\\) wall_ns=160000000 /warmup round=0 slot=0 \\1 wall_ns=18446744073709551616 /",
+        "s/^first label=main-again wall_ns=150000000 faults=0 copy=1$/&\\n&/",
+        "s/^warmup round=0 slot=15 .*/&\\n&/",
     };
     for (size_t i = 0u; ok && i < sizeof(sed_faults) / sizeof(sed_faults[0]); i += 1u)
     {
         ok = wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_two, literal_two, 0, NULL, 0, r_new_25, strlen(r_new_25)) &&
              wfs_shell("sed -i '%s' '%s'", sed_faults[i], raw_path) == 0 && !wfs_test_read_file(raw_path, "done", 2).read;
     }
+    // Surplus first/warmup lines are still tolerated under legacy receipts (bounded counters, no overflow); invalid
+    // copies values (INT_MAX, -1) fail closed before computing units/slots (no signed overflow under UBSan).
+    ok = ok && wfs_test_write_exact_raw(raw_path, 2, 25, 10000u, f_flat, literal_old_two, literal_old_two, 0, NULL, 0, r_old_25, strlen(r_old_25)) &&
+         wfs_shell("sed -i 's/^first label=main-again wall_ns=150000000 faults=0 copy=1$/&\\n&/; s/^warmup round=0 slot=15 .*/&\\n&/' '%s'", raw_path) == 0 &&
+         wfs_test_read_file(raw_path, "done", 2).order == WFS_ORDER_FIXED &&
+         !wfs_test_read_file(raw_path, "done", INT_MAX).read &&
+         !wfs_test_read_file(raw_path, "done", -1).read;
     // Numeric overflow/wrap faults under legacy receipt also fail closed cleanly (no UBSan).
     static const char* const legacy_num_faults[] = {
         "s/^sample round=1 slot=0 /sample round=1 slot=-2147483648 /",
@@ -4236,8 +4269,10 @@ static bool wfs_test_alt_refusals(const char* work)
          strstr(out_txt, "Diagnostic comparison only") != NULL && strstr(out_txt, "evidence ") == NULL;
     free(out_txt);
     wfs_settings_free(&diag);
-    printf("wf_bench --self-test: #7192 schedule, refusals and regime isolation %s (literal 2-set/4-set + live inode traces + legacy prefix + standalone --pair invariance, 9 CLI/--sweep-receipt + 2 --sweep time refusals, old/new mismatch, 12 single-wrong-set + 2 single-wrong-round, 25 unknown/malformed/NUL order refusals, 31 warmup/predecessor/numeric-overflow/overlong faults, 4 live wfs_pair_clear faults, mixed-regime sweep refusals)\n",
-           ok ? "PASS" : "FAIL");
+    printf("wf_bench --self-test: #7192 schedule, refusals and regime isolation %s (literal 2-set/4-set + live inode traces + legacy prefix + standalone --pair invariance, 9 CLI/--sweep-receipt + 2 --sweep time refusals, old/new mismatch, 12 single-wrong-set + 2 single-wrong-round, %zu unknown/malformed/NUL order refusals, %zu warmup/predecessor/surplus/numeric-overflow/invalid-copies/overlong faults, 4 live wfs_pair_clear faults, mixed-regime sweep refusals)\n",
+           ok ? "PASS" : "FAIL",
+           2u * (sizeof(bad_receipts) / sizeof(bad_receipts[0])) + 1u,
+           1u + (sizeof(sed_faults) / sizeof(sed_faults[0])) + 2u + (sizeof(legacy_num_faults) / sizeof(legacy_num_faults[0])) + 1u);
     return ok;
 }
 
