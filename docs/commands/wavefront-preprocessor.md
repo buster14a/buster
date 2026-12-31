@@ -202,6 +202,7 @@ floating-point `DECIMAL_DIG` macros through `<float.h>` and direct values, the l
 target macros, the atomic lock-free and width macros, and `__CHAR32_TYPE__`; it prints every value for comparison
 with clang's. `wf_opt_test`'s predefine matrix checks the long-double integer values and 16-byte literal sizes in
 every optimizing target profile.
+Clang’s C23 `<limits.h>` uses `__BOOL_WIDTH__` (1) for `BOOL_WIDTH` (#6884).
 
 `wf_vl_features` in `src/tests/compiler/gates_values.c` pairs each feature macro with a program that uses the feature.
 For `buster-cc`, and for `--wf-opt -O2` at every `-march`, a macro that promises the feature means that the program
