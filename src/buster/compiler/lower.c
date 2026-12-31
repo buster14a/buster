@@ -37363,23 +37363,28 @@ static uint32_t wf_show_queued_names(WfEngine* eng, uint32_t row, uint32_t fn)
     while (row < count && (names[row].behind & mask) <= fn)
     {
         binds[names[row].id] = names[row].bind;
-        eng->fn_proto_idx[names[row].id] = (uint16_t)names[row].proto;
         names[row].behind = lazy ? held : names[row].behind & ~mask; // no queued function is left in front of it
         row += 1u;
     }
     return row;
 }
 
-// Hides those from the end down to row ROW, which are shown.
+// Hides those from the end down to row ROW, which are shown. A prototype that waits to be read is read before that, while all that its types name is there: a body that sees the function
+// may not see those, where it doesn't use them itself. So no name that is shown again has one.
 static void wf_hide_late_names(WfEngine* eng, uint32_t end, uint32_t row)
 {
+    for (uint32_t i = row; i < end; i += 1u)
+    {
+        if (BUSTER_UNLIKELY(eng->fn_proto_idx[eng->late_names[i].id] != 0u))
+        {
+            wf_materialize_fn_proto_cold(eng, eng->late_names[i].id);
+        }
+    }
     for (uint32_t i = end; i > row; i -= 1u)
     {
         WfLateName* const name = &eng->late_names[i - 1u];
         name->bind = eng->binds[name->id];
-        name->proto = eng->fn_proto_idx[name->id];
         eng->binds[name->id] = 0u;
-        eng->fn_proto_idx[name->id] = 0u;
     }
 }
 
@@ -39707,7 +39712,6 @@ static void wf_late_names_move_cold(WfEngine* eng, uint32_t* pos_io, uint32_t he
     while (pos < eng->late_name_count && eng->late_names[pos].behind >> BUSTER_WF_LATE_FNS_BITS <= held)
     {
         eng->binds[eng->late_names[pos].id] = eng->late_names[pos].bind;
-        eng->fn_proto_idx[eng->late_names[pos].id] = (uint16_t)eng->late_names[pos].proto;
         pos += 1u;
     }
     *pos_io = pos;

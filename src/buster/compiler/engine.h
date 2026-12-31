@@ -3878,7 +3878,6 @@ struct WfLateName
     WfBind bind; // what it is, while a body that doesn't see it is read
     uint32_t id;
     uint32_t behind; // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
-    uint32_t proto;  // its number in fn_proto_idx, as BIND
 };
 #define BUSTER_WF_LATE_FNS_BITS 10u
 _Static_assert(BUSTER_WF_MAX_QFN < 1u << BUSTER_WF_LATE_FNS_BITS, "the number of queued functions fits");

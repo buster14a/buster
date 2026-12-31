@@ -41,3 +41,19 @@ int iw_all(void)
 {
     return iw_plain(6) * 1000 + iw_both(8) * 100 + iw_second(0) * 10 + iw_first(5);
 }
+
+// The one declaration of iw_scaled stands behind a body that has its name, and that of the type of its parameter, for locals. The body that is expanded there passes a double.
+static inline __attribute__((always_inline)) int iw_behind(void);
+static inline int iw_in_front(void)
+{
+    int iw_scaled = 2;
+    int IwReal = 1;
+    return iw_scaled + IwReal + iw_behind();
+}
+typedef double IwReal;
+int iw_scaled(IwReal a);
+static inline __attribute__((always_inline)) int iw_behind(void)
+{
+    return iw_scaled(3);
+}
+int (*const iw_pointer)(void) = iw_in_front;

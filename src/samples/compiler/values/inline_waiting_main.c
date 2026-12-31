@@ -9,9 +9,15 @@ int iw_both(int a);
 int iw_plain(int a);
 int iw_last(int a);
 int iw_all(void);
+extern int (*const iw_pointer)(void);
+
+int iw_scaled(double a)
+{
+    return (int)(a * 100.0);
+}
 
 int main(void)
 {
-    printf("%d %d %d %d %d %d\n", iw_first(1), iw_second(2), iw_both(3), iw_plain(4), iw_last(5), iw_all());
+    printf("%d %d %d %d %d %d %d\n", iw_first(1), iw_second(2), iw_both(3), iw_plain(4), iw_last(5), iw_all(), iw_pointer());
     return 0;
 }
