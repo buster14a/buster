@@ -8193,7 +8193,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         }
         else if (BUSTER_LIKELY(wf_b1_ok(&fc) && wf_b1_finalize_func(&fc, sym_id, p_irtys, p_aggs, np, &out_fi)))
         {
-            if (BUSTER_UNLIKELY(fc.calls_self))
+            if (BUSTER_UNLIKELY(fc.calls_self) && (fc.opt == NULL || !fc.opt->cfg.no_sibling_calls))
             {
                 wf_tail_try(&fc, &mc->mod->funcs[out_fi]);
             }

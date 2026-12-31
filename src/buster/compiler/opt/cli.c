@@ -305,6 +305,10 @@ static bool wf_opt_cli_take(WfCli* cli, WfOptCfg* cfg, int argc, char** argv, in
     {
         cfg->wrapv = false;
     }
+    else if (strcmp(a, "-fno-optimize-sibling-calls") == 0 || strcmp(a, "-foptimize-sibling-calls") == 0)
+    {
+        cfg->no_sibling_calls = strcmp(a, "-fno-optimize-sibling-calls") == 0;
+    }
     else if (strcmp(a, "-fno-inline") == 0 || strcmp(a, "-finline") == 0)
     {
         cfg->no_inline = strcmp(a, "-fno-inline") == 0;

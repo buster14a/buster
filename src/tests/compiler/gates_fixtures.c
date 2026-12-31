@@ -4,7 +4,7 @@
 // output
 // (#5992), which tests/compiler/gates.c includes. Run from the repository's root:
 //   wf_gates --fixture SUITE BUSTER_WF_CC [CLANG [EXTRA]]
-// SUITE is pragma, cond, attributes (EXTRA: a buster-ld, or a level for linkage.c alone), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
+// SUITE is pragma, cond, attributes (EXTRA: a buster-ld, or a level for linkage, overloads, K&R and ms_abi), diag (EXTRA: the pairs' report), required, pptok, sema (EXTRA:
 // the driver's level, -O2), errors, names, references or tables (EXTRA: a buster-opt), batch, options or driver (EXTRA: a
 // buster-wf), target, or values. The self gate starts each as a process of its own, so that they run at once and keep their logs.
 // Each works in a temporary directory, prints FAIL lines and a summary, and exits 1 after a failure.
@@ -1256,8 +1256,13 @@ static void wf_fx_cond(WfFx* fx)
 // ms_abi and vectorcall, vector and mismatched modes, a function's section, a weak local, ifunc and alias without a
 // target or a definition, cleanup in the forms the engine doesn't have, target_clones, naked, bad attribute arguments,
 // aliases of functions, thread-locals and renamed objects, and a function's alignment raised after its definition.
-static const char* const wf_fx_attribute_refused[] = {
+static const char* const wf_fx_ms_abi[] = {
     "__attribute__((ms_abi)) int ar_ms(int a, int b);\nint ar_call(void) { return ar_ms(1, 2); }",
+    "typedef int (__attribute__((ms_abi)) *Ms)(int);\nint ar_call(Ms p, int x) { return p(x); }",
+    "int ar_sys(int);\n__attribute__((__ms_abi__)) int ar_call(int x) { return ar_sys(x); }",
+};
+
+static const char* const wf_fx_attribute_refused[] = {
     "int ar_vc(double a) __attribute__((vectorcall));",
     "typedef float ar_sf __attribute__((mode(SF)));",
     "typedef double ar_v __attribute__((mode(V2SI)));",
@@ -1855,7 +1860,7 @@ static void wf_fx_kr_attrs(WfFx* fx, const char* level)
 }
 
 // linkage.c, and sections.c adds clang's sections (name, type and flags of each .init_array/.fini_array[.N], named section
-// and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c, kr_attrs.c and overloadable.c alone.
+// and its .rela). EXTRA is buster-ld, or a level of the optimizer, for linkage.c, kr_attrs.c, overloadable.c and the ms_abi refusals.
 static void wf_fx_attributes(WfFx* fx)
 {
     char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
@@ -1880,7 +1885,7 @@ static void wf_fx_attributes(WfFx* fx)
     static const char* const words[9] = { "attribute", "alias", "ifunc", "weak", "cleanup", "overloadable", "overloaded", "matching", "unavailable" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 9u);
     printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c , overloadable.c and unwind_mode.c against clang%s, %u refused units)\n", fx->bad,
-           fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused));
+           fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused) + BUSTER_WF_FX_COUNT(wf_fx_ms_abi));
 }
 
 // outside.c takes the addresses of functions and weak symbols from outside (#6106): the ones that it reads from the global
@@ -4501,12 +4506,15 @@ static int wf_fx_main(int argc, char** argv)
             case 0u: wf_fx_pragma(&fx, fx.extra); break;
             case 1u: wf_fx_cond(&fx); break;
             case 2u:
+                // Both drivers must refuse a Win64 caller, callee and indirect target before selecting a SysV transfer.
+                wf_fx_refused(&fx, fx.extra[0] == '-' ? fx.extra : "", wf_fx_ms_abi, BUSTER_WF_FX_COUNT(wf_fx_ms_abi),
+                              (const char* const[]){ "ms_abi" }, 1u);
                 if (fx.extra[0] == '-')
                 {
                     wf_fx_linkage(&fx, fx.extra);
                     wf_fx_overloadable(&fx, fx.extra);
                     wf_fx_kr_attrs(&fx, fx.extra);
-                    printf("attribute fixtures: %u failures (linkage.c, overloadable.c and kr_attrs.c against clang)\n", fx.bad);
+                    printf("attribute fixtures: %u failures (linkage.c, overloadable.c and kr_attrs.c against clang and ms_abi refusals)\n", fx.bad);
                 }
                 else
                 {
