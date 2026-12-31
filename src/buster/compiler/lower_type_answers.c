@@ -10,12 +10,12 @@
 // An answer counts for the same tokens, asked for in the same way, if
 // - the question can't end elsewhere this time, because of its limit;
 // - what its tokens declare is still declared. Where a trial's names are taken back, the next reading has to declare them again;
-// - const_undecided is as it was, and either both times something had failed already or neither time.
+// - const_undecided is as it was, either both times something had failed already or neither time, and `&` asked for `register` variables or didn't.
 // What the reading did to const_undecided is done again, and it fails again with the same message: a trial that fails is followed by another one.
 // wf_type_answers_drop forgets all where the tokens' meaning can change, when a `const` object of a function gets its value: at most twice for each.
 //
-// There is room for four answers for each token of the largest buffer. A question is known by its first token, its kind and four states, so a unit
-// that needs more has tokens whose names are declared and taken back again and again. It is refused by name.
+// There is room for four answers for each token of the largest buffer. A question is known by its first token, its kind and the three things that
+// wf_type_state has, of which few change while an outermost question is answered. A unit that needs more has tokens whose names are declared and taken back again and again. It is refused by name.
 
 // How a question is asked: a type name, the operand of `sizeof` or of `_Alignof`, or else the last token of a range, plus this.
 #define BUSTER_WF_ASKS_NAME 0u
@@ -44,7 +44,8 @@ static inline void wf_type_answers_drop(WfEngine* eng)
 
 static inline uint8_t wf_type_state(const WfEngine* eng)
 {
-    return (uint8_t)((eng->const_undecided ? BUSTER_WF_TYPE_UNDECIDED : 0u) | (eng->failed ? BUSTER_WF_TYPE_FAILED : 0u));
+    return (uint8_t)((eng->const_undecided ? BUSTER_WF_TYPE_UNDECIDED : 0u) | (eng->failed ? BUSTER_WF_TYPE_FAILED : 0u) |
+                     ((eng->place_mark & BUSTER_WF_PLACE_REGISTER) != 0u ? BUSTER_WF_TYPE_REGISTER : 0u));
 }
 
 // Begins the question HOW about the tokens from AT on, which ends in front of LIMIT.
