@@ -25,9 +25,9 @@ struct_step_later|arithmetic on a pointer to an incomplete struct or union||stru
 struct_size_later|sizeof or _Alignof of an incomplete struct or union type||struct S;\nint f(void) { return sizeof(struct S); }\nstruct S { int a; };
 struct_object_later|a variable has an incomplete struct or union type||struct S;\nint f(void) { struct S s; return 0; }\nstruct S { int a; };
 struct_tag_later|sizeof or _Alignof of an incomplete struct or union type||int f(void) { return sizeof(struct S); }\nstruct S { int a; };
-enum_tag_later|*|cc accepts, #6172 and #5564|int f(void) { enum E x = 1; return x; }\nenum E { A = 1 };
-enum_tag_later_attribute|*|cc accepts, #6172 and #5564|int f(void) { enum __attribute__((unused)) E x = 1; return x; }\nenum E { A = 1 };
-enum_tag_later_attribute_cast|*|cc accepts, #6172 and #5564|int f(int x) { return (enum __attribute__((unused)) E)x; }\nenum E { A = 1 };
+enum_tag_later|an object of incomplete type||int f(void) { enum E x = 1; return x; }\nenum E { A = 1 };
+enum_tag_later_attribute|an object of incomplete type||int f(void) { enum __attribute__((unused)) E x = 1; return x; }\nenum E { A = 1 };
+enum_tag_later_attribute_cast|a cast to an incomplete type||int f(int x) { return (enum __attribute__((unused)) E)x; }\nenum E { A = 1 };
 enum_tag_attribute|2||enum E { A = 1 };\nstatic int f(void) { enum E { B = 1, C }; enum __attribute__((unused)) E x = C; return x; }\nint main(void) { enum __attribute__((unused)) E y = A; return (int)y + f() - 1; }
 held_back_struct_later|*|cc accepts, #6172 and #5564|struct S;\nextern struct S* p;\nstatic inline int f(void) { return p->a; }\nstruct S { int a; };\nint u(void) { return f(); }
 prototype_between|call of undeclared function 'g'||int f(void) { return g(); }\nint g(void);\nint h(void) { return g(); }\nint g(void) { return 2; }

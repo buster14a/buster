@@ -21,6 +21,7 @@ static inline void wf_jump_begin(WfEngine* eng, uint32_t start, uint32_t end, bo
     j->scope_notes[0].at = 0u;
     j->scope_notes[1].at = 0u;
     j->scope_steps = 0u;
+    j->stmt_steps = 0u;
 #if !BUSTER_WF_OPT
     (void)stored;
 #else

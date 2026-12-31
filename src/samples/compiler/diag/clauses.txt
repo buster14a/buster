@@ -571,3 +571,24 @@
 6.7.5p3|alignas_incomplete_type|_Alignas of an incomplete or function type|_Alignas(void) int x;|_Alignas(int) int x;
 6.7.5p4|alignas_less_strict|requested alignment is less than minimum alignment of the type|_Alignas(1) int x;|_Alignas(4) int x;
 6.8.5p3|for_static|a declaration in a for statement that declares no automatic object|int f(void) { for (static int i = 0; i < 1; i++) { } return 0; }|int f(void) { for (int i = 0; i < 1; i++) { } return 0; }
+# 6.5, 6.7 What stands in an operand that is not evaluated and has no say in its type, and in a prototype that nothing uses (#6202, T4)
+6.5.1p2|undeclared_in_unread_list|use of undeclared identifier 'nope'|int f(void) { return sizeof((int[]){ 1, nope }); }|int f(void) { int nope = 2; return sizeof((int[]){ 1, nope }); }
+6.5.1p2|undeclared_in_unread_list_of_file|use of undeclared identifier 'nope'|int a[sizeof((int[]){ 1, nope })];|enum { nope = 2 }; int a[sizeof((int[]){ 1, nope })];
+6.5.1p2|undeclared_in_unread_list_of_member|use of undeclared identifier 'nope'|struct S { char c[sizeof((int[]){ nope })]; };|enum { nope }; struct S { char c[sizeof((int[]){ nope })]; };
+6.5.1p2|undeclared_in_unread_designator|use of undeclared identifier 'nope'|int f(void) { return sizeof((int[4]){ [nope] = 1 }); }|int f(void) { enum { nope }; return sizeof((int[4]){ [nope] = 1 }); }
+6.5.3.2p2|unread_list_star|indirection requires a pointer operand|int f(int v) { return sizeof((int[]){ *v }); }|int f(int *v) { return sizeof((int[]){ *v }); }
+6.5.2.2p2|unread_list_arguments|too many arguments to function call|int g(int); int f(void) { return sizeof((int[]){ g(1, 2) }); }|int g(int); int f(void) { return sizeof((int[]){ g(1) }); }
+6.5.2.3p1|unread_list_member|no member named 'z'|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s.z }); }|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s.x }); }
+6.5.6p2|unread_list_sum|invalid operands to a binary operator: a struct or union value|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s + 1 }); }|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s.x + 1 }); }
+6.7.9p11|unread_list_record_for_scalar|a struct or union value cannot be converted to a scalar type|struct P { int x; }; int f(struct P s) { return sizeof((int[]){ s }); }|struct P { int x; }; int f(struct P s) { return sizeof((struct P[]){ s }); }
+6.7.9p11|unread_list_double_for_pointer|a floating value and a pointer cannot be converted to each other|struct P { int *x; }; int f(void) { return sizeof((struct P){ 1.5 }); }|struct P { double x; }; int f(void) { return sizeof((struct P){ 1.5 }); }
+6.7.9p7|unread_list_unknown_member|no member named 'z'|struct P { int x; }; int f(void) { return sizeof((struct P){ .z = 1 }); }|struct P { int x; }; int f(void) { return sizeof((struct P){ .x = 1 }); }
+6.5.2.5p3|unread_list_of_file_reads_object|initializer element is not a compile-time constant: it reads an object 'v'|extern int v; int a[sizeof((int[]){ v })];|extern int v; int *a[sizeof((int *[]){ &v })];
+6.5.2.2p4|unread_call_incomplete_parameter|a function takes or returns an incomplete type|struct S; int d(struct S); int f(void) { return sizeof(d(0)); }|struct S { int a; }; int d(struct S); int f(struct S s) { return sizeof(d(s)); }
+6.7.2.3p3|unused_prototype_other_kind|'S' is the tag of another kind of type|struct S { int a; }; int d(union S *p);|struct S { int a; }; int d(struct S *p);
+6.7.2.3p3|unused_prototype_enum_for_struct|'S' is the tag of another kind of type|struct S { int a; }; int d(int a, enum S *p);|enum S { A }; int d(int a, enum S *p);
+6.7.2.3p3|unused_prototype_struct_for_enum|'S' is the tag of another kind of type|enum S { A }; int d(struct S *p);|enum T { A }; struct S { int a; }; int d(struct S *p);
+6.7.2.3p3|unused_prototype_two_kinds|'S' is the tag of another kind of type|int d(struct S { int a; } *p, union S *q);|int d(struct S { int a; } *p, struct S *q);
+6.7.2.3p3|unused_static_prototype_other_kind|'S' is the tag of another kind of type|union S { int a; }; static int d(const struct S *p); int f(void) { return 1; }|struct S { int a; }; static int d(const struct S *p); int f(void) { return 1; }
+6.7.2.3p3|unused_prototype_of_inner_list|'S' is the tag of another kind of type|struct S { int a; }; int d(int (*g)(union S *));|struct S { int a; }; int d(int (*g)(struct S *));
+6.7.2.3p3|unused_prototype_beside_own_tag|'S' is the tag of another kind of type|struct S { int a; }; int d(struct S { int b; } *p, union S *q);|struct S { int a; }; int d(union S { int b; } *p, union S *q);

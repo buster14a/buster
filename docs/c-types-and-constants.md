@@ -1000,10 +1000,22 @@ only then:
 
   Two readers of constants that take turns, and a trial that failed, take their names back (`wf_names_take_back`).
 - **An operand that isn't evaluated** declares what stands in it (6.2.1p4), also in a part that has no say in its type:
-  the list of a compound literal behind `sizeof`, the associations of a `_Generic` that its control doesn't pick, the operand
-  that `__builtin_choose_expr` leaves out, those of `__builtin_constant_p` and `__builtin_assume`. Whoever steps over such a
-  part calls `wf_declare_operand` on it, in the text's order: `_Generic(1, int: K, default: sizeof(enum { K }))` has the
-  outer K in front. It is a reader, too: what the part has declared before is forgotten first.
+  the list of a compound literal behind `sizeof`, the operand that `__builtin_choose_expr` leaves out, those of
+  `__builtin_constant_p` and `__builtin_assume`, the associations of a `_Generic` that its control doesn't pick.
+  Whoever steps over such a part has it checked, too, in the text's order (`compiler/lower_unread.c`):
+  - An expression is asked for its type (`wf_type_operand`), which refuses what the evaluator would, and declares.
+  - A list goes through the one walk of initializers, with the use `WF_INIT_TYPES`: each value has to convert to its place's
+    type, and at file scope to be constant (6.5.2.5p3). Nothing is stored.
+  - A value without a place, as the last in `int a[2] = { 1, 2, x }`, is asked for its type wherever the list stands. No
+    other reader sees it.
+  - The statements of a statement expression are read with their scopes (`wf_type_statement_cold`): expressions, declarations,
+    conditions, labels, `case` values, assertions, a `return`'s value and the operands of an `asm`. A statement that controls
+    others is a scope, and so is each of those, braces or not. Nobody looks ahead for a statement's end: a stack says what ends where
+    one does, and what stands in tail position shares a frame. Not checked: whether a `case`, `break` or `continue` stands in a
+    statement that has them, and whether two `case` values are equal.
+
+  The rest of a `_Generic` still only declares (`wf_declare_operand`, #6489): `_Generic(1, int: K, default: sizeof(enum { K }))`
+  has the outer K in front. All of these are readers, too: what the part has declared before is forgotten first.
   A tag that a part only names is declared by that, too (6.7.2.3p8): in a block behind `sizeof((int[]){ sizeof(struct S *) })`, `struct S *p;`
   means that `S`, and `struct S { int a; };` another one.
 - **Whoever looks ahead** needs the names that stand between, and takes them back, since the text is read in its order afterwards:
@@ -1049,6 +1061,9 @@ only then:
 - **Two parameters of one name** show in one `vpconflictd` over the list's names (`wf_check_param_names`). For a prototype
   that stays unread, `wf_proto_names_repeat` takes what looks like a name from the list's kinds, and the list is read when two are
   alike.
+- **A tag of another kind in a prototype that stays unread** (6.7.2.3p3) shows in the same pass, once a tile: the kinds have the
+  list's `struct`, `union` and `enum`, and the tag's entry its own kind and how many prototypes stood in front of it
+  (`wf_proto_has_other_tag`). A tag that the file declares behind the prototype is another one, for an `enum` as for the others.
 - **A parameter is in scope in the rest of its list** (C17 6.2.1p7): `int f(char x, __typeof__(x) y)`. The plain reader
   meets no use of a name. The other one binds what its parameter names (`wf_enter_params_cold`).
 - **A tag's body** notes its token at the tag's entry, since some constants are read twice. A second body, or an enumerator's
