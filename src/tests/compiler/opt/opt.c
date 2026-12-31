@@ -2294,6 +2294,8 @@ static bool test_opt1_predef_key_reuse(void)
         { "-O2 -fwrapv", { "-O2", "-fwrapv", NULL, NULL }, false, 0u, 0u },
         { "internal(-O2 arch=v2 isa=x86-64)", { "-O2", NULL, NULL, NULL }, true, WF_OPT_ARCH_V2, BUSTER_WF_ISA_MASK_X86_64 },
         { "internal(-O2 arch=x86-64 isa=v2)", { "-O2", NULL, NULL, NULL }, true, WF_OPT_ARCH_X86_64, BUSTER_WF_ISA_MASK_V2 },
+        { "-O2 -fpic", { "-O2", "-fpic", NULL, NULL }, false, 0u, 0u },
+        { "-O2 -fpie", { "-O2", "-fpie", NULL, NULL }, false, 0u, 0u },
     };
     const uint32_t n = (uint32_t)(sizeof(specs) / sizeof(specs[0]));
     const uint32_t total_pairs = n * (n - 1u);
@@ -2457,33 +2459,31 @@ static bool test_opt1_predef_key_reuse(void)
             }
         }
 
-        // Verify -fpic and -fpie CLI behavior explicitly (current -fpie remains level 2, untouched per #7193).
+        // Verify -fpic/-fpie fresh level-2 values and exact aliasing with -fPIC/-fPIE (direct + header, untouched per #7193).
         if (ok)
         {
-            static const WfOptReuseCase pic_pie_cases[2] = {
-                { "-O2 -fpic", { "-O2", "-fpic", NULL, NULL }, false, 0u, 0u },
-                { "-O2 -fpie", { "-O2", "-fpie", NULL, NULL }, false, 0u, 0u },
-            };
+            static const uint32_t alias_pairs[2][2] = { { 10u, 26u }, { 11u, 27u } };
             for (uint32_t ci = 0u; ok && ci < 2u; ci += 1u)
             {
-                WfOptCfg pcfg;
-                int got_e[BUSTER_WF_REUSE_ENUM_COUNT];
-                int want_e[BUSTER_WF_REUSE_ENUM_COUNT];
-                ok = wf_opt_reuse_build_cfg(&pic_pie_cases[ci], &pcfg) &&
-                     wf_opt_reuse_init_engine(&t_eng, &t_opt, &pcfg, NULL, false) &&
-                     wf_compile_unit(&t_eng, direct_path, false) &&
-                     wf_opt_reuse_read_enums(&t_eng, got_e, pic_pie_cases[ci].label);
-                if (ok)
+                const uint32_t upper = alias_pairs[ci][0];
+                const uint32_t lower = alias_pairs[ci][1];
+                const int want_pie = ci == 1u ? 2 : 0;
+                const int* const de = ref_direct_enums[lower];
+                const int* const he = ref_header_enums[lower];
+                if (cfgs[lower].pic != cfgs[upper].pic || cfgs[lower].pie != cfgs[upper].pie ||
+                    de[6] != 2 || de[7] != 2 || de[8] != want_pie || de[9] != want_pie ||
+                    he[6] != 2 || he[7] != 2 || he[8] != want_pie || he[9] != want_pie)
                 {
-                    wf_opt_reuse_expected_enums(&pcfg, want_e);
-                    const int want_pie = ci == 1u ? 2 : 0;
-                    ok = wf_opt_reuse_compare_enums(want_e, got_e, pic_pie_cases[ci].label) &&
-                         got_e[6] == 2 && got_e[7] == 2 && got_e[8] == want_pie && got_e[9] == want_pie;
-                    if (!ok)
-                    {
-                        fprintf(stderr, "FAIL [%s]: PIC/PIE level check failed (PIC=%d PIE=%d want_PIE=%d)\n",
-                                pic_pie_cases[ci].label, got_e[6], got_e[8], want_pie);
-                    }
+                    fprintf(stderr, "FAIL [%s]: PIC/PIE level-2 alias check failed (direct PIC=%d PIE=%d header PIC=%d PIE=%d want_PIE=%d)\n",
+                            specs[lower].label, de[6], de[8], he[6], he[8], want_pie);
+                    ok = false;
+                }
+                else
+                {
+                    ok = wf_opt_reuse_compare_enums(ref_direct_enums[upper], de, specs[lower].label) &&
+                         wf_opt_reuse_compare_enums(ref_header_enums[upper], he, specs[lower].label) &&
+                         wf_opt_macro_snap_equal(&ref_direct[upper], &ref_direct[lower], specs[lower].label) &&
+                         wf_opt_macro_snap_equal(&ref_header[upper], &ref_header[lower], specs[lower].label);
                 }
             }
         }
@@ -2597,9 +2597,12 @@ static bool test_opt1_predef_key_reuse(void)
             { 9u, 8u },   // fast_math: -O2 -fno-math-errno <-> -O2 -ffast-math
             { 2u, 9u },   // no_math_errno: -O2 <-> -O2 -fno-math-errno
             { 2u, 10u },  // pic: -O2 <-> -O2 -fPIC
+            { 2u, 26u },  // pic spelling: -O2 <-> -O2 -fpic
             { 2u, 11u },  // pie: -O2 <-> -O2 -fPIE
+            { 2u, 27u },  // pie spelling: -O2 <-> -O2 -fpie
             { 12u, 0u },  // pie at -O0: -O0 -fPIE <-> -O0
             { 10u, 11u }, // pic vs pie: -O2 -fPIC <-> -O2 -fPIE
+            { 26u, 27u }, // pic vs pie spellings: -O2 -fpic <-> -O2 -fpie
             { 2u, 24u },  // arch only (equal isa_mask=x86-64): -O2 <-> internal(arch=v2)
             { 13u, 25u }, // arch only (equal isa_mask=v2): -O2 -march=x86-64-v2 <-> internal(arch=x86-64)
             { 2u, 19u },  // isa_mask only (equal arch=x86-64, cx16=0): -O2 <-> -O2 -march=x86-64 -mavx2
