@@ -303,8 +303,31 @@ and the other compiler's fails there, as one between clang's and gcc's does:
 `opt/exec/wide_abi.c` passes 43 types, five of them in 40 more structures (#6956), between every two of clang, gcc and both of `buster-opt`'s paths, and what the first
 three rows name between gcc and `buster-opt` alone. Both sides take an explicit width selector (`-DWIDE=32` for `x86-64-v3`, `-DWIDE=64` for `x86-64-v4`) rather than
 testing `__AVX512F__`, so compilers with different predefined macros select the same interface and link cleanly (#7194; `-march` macros are tested independently by
-`wf_dr_march_macros` in `src/tests/compiler/gates_driver.c`). `opt/exec/abi_main.c` (`-DWIDE_PROBE`) adds SysV x86-64 assembly location probes (`--probe`) for callee
-arguments, caller arguments, callee results and caller results over the six core shapes (`V32`, `One32`, `WithFloat`, `V64`, `One64`, `WithInts`) and the documented
-clang exceptions (`WithNothing`, `NoneFirst`, `NamedVarV32`, plus clang's v3 `ymm0+ymm1` return of `V64`), checked alongside independent register, memory (modeling
-`buster-cc` and scratch-register copies), split-register and malformed assembly control stubs and flipped-expectation refusals (`--flip-row`, `--flip-control`). A CPU
-without AVX-512 still builds and links all `x86-64-v4` objects and executables and executes none of them; `buster-cc` stays out of the four-compiler gate until step 2.
+`wf_dr_march_macros` in `src/tests/compiler/gates_driver.c`). Without `-DWIDE_PROBE`, `opt/exec/abi_main.c` and `wide_abi.c` carry no probe code, globals or assembly
+(so `wf_opt_abi` with `abi.c` and ordinary `wide_abi.c` builds with only `-DWIDE` link cleanly). With `-DWIDE_PROBE` on `abi_main.c` and both `wide_abi.c` sides,
+`--probe` runs SysV x86-64 assembly location probes for callee arguments, caller arguments, callee results and caller results over the six core shapes (`V32`, `One32`,
+`WithFloat`, `V64`, `One64`, `WithInts`) and the documented clang exceptions (`WithNothing`, `NoneFirst`, `NamedVarV32`, plus clang's v3 `ymm0+ymm1` return of `V64`),
+checked alongside independent register, memory (modeling `buster-cc` and scratch-register copies), split-register, 8-register snapshot (`ymm0..7` / `zmm0..7`), and
+malformed assembly control stubs, flipped-expectation refusals (`--flip-row`, `--flip-control`), and rejected invalid flip selectors. A CPU without AVX-512 still builds
+and links all `x86-64-v4` objects and executables and executes none of them; `buster-cc` stays out of the four-compiler gate until step 2.
+
+To reproduce the manual `x86-64-v4` link and independent location observation between `buster-cc` (no forced feature macros) and `buster-opt` (both directions):
+
+```sh
+clang -DWIDE_PROBE -Wall -Wextra -Werror -c src/samples/compiler/opt/exec/abi_main.c -o build/abi_main.o
+build/buster-cc -std=gnu17 -w -march=x86-64-v4 -DWIDE=64 -DWIDE_PROBE -DSIDE=a -DOTHER=b -DALL -c src/samples/compiler/opt/exec/wide_abi.c -o build/cc_a.o
+build/buster-cc -std=gnu17 -w -march=x86-64-v4 -DWIDE=64 -DWIDE_PROBE -DSIDE=b -DOTHER=a -DALL -c src/samples/compiler/opt/exec/wide_abi.c -o build/cc_b.o
+build/buster-opt -O2 -std=gnu17 -w -march=x86-64-v4 -DWIDE=64 -DWIDE_PROBE -DSIDE=a -DOTHER=b -DALL -c src/samples/compiler/opt/exec/wide_abi.c -o build/opt_a.o
+build/buster-opt -O2 -std=gnu17 -w -march=x86-64-v4 -DWIDE=64 -DWIDE_PROBE -DSIDE=b -DOTHER=a -DALL -c src/samples/compiler/opt/exec/wide_abi.c -o build/opt_b.o
+# Both link directions exit 0 (same explicit -DWIDE=64 interface, no forced __AVX512F__):
+clang -no-pie build/cc_a.o build/opt_b.o build/abi_main.o -o build/cc_a_opt_b
+clang -no-pie build/opt_a.o build/cc_b.o build/abi_main.o -o build/opt_a_cc_b
+# Observe each side's actual locations independently of mixed-compiler execution (status 0 in report mode):
+build/cc_a_opt_b --probe --side a --width 64 --compiler buster-cc --config "-march=x86-64-v4 -DWIDE=64" --mode report
+build/cc_a_opt_b --probe --side b --width 64 --compiler "buster-opt -O2" --config "-march=x86-64-v4 -DWIDE=64" --mode psabi
+build/opt_a_cc_b --probe --side b --width 64 --compiler buster-cc --config "-march=x86-64-v4 -DWIDE=64" --mode report
+build/opt_a_cc_b --probe --side a --width 64 --compiler "buster-opt -O2" --config "-march=x86-64-v4 -DWIDE=64" --mode psabi
+```
+
+Every `buster-cc` observation reports `observed=memory` (all 34 observations per side, exit 0 in `--mode report`; exit 1 under `--mode psabi`), while `buster-opt -O2`
+passes all 34 psABI expectations (exit 0).
