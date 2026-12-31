@@ -333,6 +333,30 @@ _Static_assert(sizeof(struct PplPick34) == 16, "34 raw tokens restored");
 PPL_PAIR(PplPick70);
 _Static_assert(sizeof(struct PplPick70) == 16, "70 raw tokens restored");
 
+// 15. Ignored #pragma pack crossing the 64-token output buffer must not double-increment __COUNTER__ (#6809).
+enum
+{
+    PPL_CTR_BASE = __COUNTER__
+};
+#pragma pack(__COUNTER__,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+enum
+{
+    PPL_CTR_AFTER_30 = __COUNTER__
+};
+#pragma pack(__COUNTER__,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+enum
+{
+    PPL_CTR_AFTER_31 = __COUNTER__
+};
+#pragma pack(__COUNTER__,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
+enum
+{
+    PPL_CTR_AFTER_32 = __COUNTER__
+};
+_Static_assert(PPL_CTR_AFTER_30 - PPL_CTR_BASE == 2, "63-token pragma advances __COUNTER__ once");
+_Static_assert(PPL_CTR_AFTER_31 - PPL_CTR_AFTER_30 == 2, "65-token pragma advances __COUNTER__ once");
+_Static_assert(PPL_CTR_AFTER_32 - PPL_CTR_AFTER_31 == 2, "67-token pragma advances __COUNTER__ once");
+
 const unsigned long ppl_layouts[] = {
     PPL_CI(PplReproPacked),
     PPL_CD(PplReproRestored),

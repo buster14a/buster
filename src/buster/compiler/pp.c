@@ -14168,6 +14168,7 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
             }
         }
         bool truncated = false;
+        const uint32_t saved_counter = eng->pp_counter;
         uint32_t ne = (cap_ok && nr > 0u) ? wf_pp_expand_stream_cold(eng, raw, nr, exp, exp_cap, false, NULL, &truncated) : 0u;
         while (cap_ok && truncated)
         {
@@ -14187,6 +14188,7 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
                 exp = next_exp;
                 exp_cap = next_cap;
                 truncated = false;
+                eng->pp_counter = saved_counter;
                 ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, exp_cap, false, NULL, &truncated);
             }
         }
