@@ -164,10 +164,12 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     ```
 
     When `buster-cc` is paired with `buster-opt -O0` and `BUSTER_SWEEP_BASE_FLAG` is unset, `buster-cc` also receives
-    `-O0` so both sides run identical arguments. Whenever paired arms differ in argument count, argument length or
-    executable path length (for instance `BUSTER_SWEEP_BASE_FLAG=-` or a future subcommand such as `buster cc`),
-    `wf_bench --pair` adds `BUSTER_SWEEP_PAD_*` environment variables so every arm starts with the same initial stack
-    footprint (`argc + envc` pointers and `exec_path + argv + envp` string bytes, #445). The manifest begins with
+    `-O0` so both sides run identical arguments. Whenever paired arms in `--corpora` or `--sweep` differ in argument
+    count, argument length or executable path length (for instance `BUSTER_SWEEP_BASE_FLAG=-` with
+    `BUSTER_SWEEP_FLAG=-O0`), `wf_bench` adds non-colliding `BUSTER_SWEEP_PAD_*` environment variables (chunked below
+    Linux's per-string `execve` limit) so every arm starts with the same initial stack footprint (`argc + envc` pointers
+    and `exec_path + argv + envp` string bytes, #445). Equal-argument sweeps and standalone `--pair` invocations keep
+    their environment unchanged. The manifest begins with
     `sweep-v2` naming both sides' drivers and flags (ordinary PR sweeps keep the 4-word manifest, and `report` reads
     legacy directories byte for byte as before). Before cell 1, each side's binaries are checked independently against
     that side's program and timed level: `buster-opt -O0` must emit `-O0` code under its exact timed arguments and
