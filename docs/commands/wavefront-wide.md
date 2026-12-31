@@ -301,4 +301,10 @@ and the other compiler's fails there, as one between clang's and gcc's does:
 | a variadic function's unnamed union of a vector and a shorter member | memory | gcc: a register, and its own `va_arg` crashes gcc |
 
 `opt/exec/wide_abi.c` passes 43 types, five of them in 40 more structures (#6956), between every two of clang, gcc and both of `buster-opt`'s paths, and what the first
-three rows name between gcc and `buster-opt` alone.
+three rows name between gcc and `buster-opt` alone. Both sides take an explicit width selector (`-DWIDE=32` for `x86-64-v3`, `-DWIDE=64` for `x86-64-v4`) rather than
+testing `__AVX512F__`, so compilers with different predefined macros select the same interface and link cleanly (#7194; `-march` macros are tested independently by
+`wf_dr_march_macros` in `src/tests/compiler/gates_driver.c`). `opt/exec/abi_main.c` (`-DWIDE_PROBE`) adds SysV x86-64 assembly location probes (`--probe`) for callee
+arguments, caller arguments, callee results and caller results over the six core shapes (`V32`, `One32`, `WithFloat`, `V64`, `One64`, `WithInts`) and the documented
+clang exceptions (`WithNothing`, `NoneFirst`, `NamedVarV32`, plus clang's v3 `ymm0+ymm1` return of `V64`), checked alongside independent register, memory (modeling
+`buster-cc` and scratch-register copies), split-register and malformed assembly control stubs and flipped-expectation refusals (`--flip-row`, `--flip-control`). A CPU
+without AVX-512 still builds and links all `x86-64-v4` objects and executables and executes none of them; `buster-cc` stays out of the four-compiler gate until step 2.
