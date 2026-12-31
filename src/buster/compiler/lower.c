@@ -3928,100 +3928,6 @@ static inline bool wf_init_str_may_start(const WfEngine* eng, uint32_t p, uint32
             eng->ident_str_len[eng->tile->data[p]] == 21u);
 }
 
-// Checks the untaken operand [s, e) of `__builtin_choose_expr` without evaluating it: names must be declared,
-// string literals well-formed, and casts/operands valid. Unwraps nested `__builtin_choose_expr` using #6672's
-// shared wf_choose_split_cold, always pushing the larger arm onto the work stack and looping on the smaller arm
-// so stack depth stays <= log2(tile tokens) <= 20 regardless of left- or right-leaning nesting (#6722).
-BUSTER_WF_PRESERVE_COLD
-static void wf_check_choose_untaken_cold(WfEngine* eng, uint32_t s, uint32_t e)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    uint32_t stack_s[32];
-    uint32_t stack_e[32];
-    uint32_t sp = 0u;
-    uint32_t lo = s;
-    uint32_t hi = e;
-    bool have = lo < hi;
-    while (have && !eng->failed)
-    {
-        bool unwrap = true;
-        while (unwrap && lo < hi)
-        {
-            if (kinds[lo] == WF_TOK_KW_EXTENSION)
-            {
-                lo += 1u;
-            }
-            else if (kinds[lo] == WF_TOK_LPAREN && lo + 1u < hi && kinds[lo + 1u] != WF_TOK_LBRACE &&
-                     wf_group_end(kinds, lo, hi) == hi && kinds[hi - 1u] == WF_TOK_RPAREN)
-            {
-                lo += 1u;
-                hi -= 1u;
-            }
-            else
-            {
-                unwrap = false;
-            }
-        }
-        uint32_t arm_s = 0u;
-        uint32_t arm_e = 0u;
-        uint32_t other_s = 0u;
-        uint32_t other_e = 0u;
-        const bool is_choose = lo + 2u < hi && kinds[lo + 1u] == WF_TOK_LPAREN &&
-                               wf_is_named_builtin(eng, lo, WF_BUILTIN_CHOOSE_EXPR) &&
-                               wf_group_end(kinds, lo + 1u, hi) == hi && kinds[hi - 1u] == WF_TOK_RPAREN;
-        if (is_choose && wf_choose_split_cold(eng, lo + 1u, hi - 1u, &arm_s, &arm_e, &other_s, &other_e))
-        {
-            const uint32_t len_a = arm_e > arm_s ? arm_e - arm_s : 0u;
-            const uint32_t len_b = other_e > other_s ? other_e - other_s : 0u;
-            if (len_a >= len_b)
-            {
-                if (sp < 32u)
-                {
-                    stack_s[sp] = arm_s;
-                    stack_e[sp] = arm_e;
-                    sp += 1u;
-                }
-                lo = other_s;
-                hi = other_e;
-            }
-            else
-            {
-                if (sp < 32u)
-                {
-                    stack_s[sp] = other_s;
-                    stack_e[sp] = other_e;
-                    sp += 1u;
-                }
-                lo = arm_s;
-                hi = arm_e;
-            }
-            have = lo < hi;
-            if (!have && sp > 0u)
-            {
-                sp -= 1u;
-                lo = stack_s[sp];
-                hi = stack_e[sp];
-                have = true;
-            }
-        }
-        else
-        {
-            if (!is_choose && lo < hi)
-            {
-                wf_check_strs_cold(eng, lo, hi);
-                (void)wf_infer_expr_type_cold(eng, lo, hi, NULL);
-            }
-            have = sp > 0u;
-            if (have)
-            {
-                sp -= 1u;
-                lo = stack_s[sp];
-                hi = stack_e[sp];
-            }
-        }
-    }
-}
-
 // Unwraps a string literal that is the whole initializer value at token p within [p, limit): bare `"..."`, balanced
 // parentheses, `__extension__`, `_Generic(...)`, and `__builtin_choose_expr(...)`, nested in any order (#5892, #6722).
 BUSTER_WF_PRESERVE_COLD
@@ -4080,7 +3986,6 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
             if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e) &&
                 wf_generic_const_pick_cold(eng, cur_s, cur_e, &sel_s, &sel_e, &next) && next == close && sel_e > sel_s)
             {
-                wf_generic_check_cold(eng, sel_e, close - 1u);
                 outer_end = outer ? close : outer_end;
                 outer = false;
                 cur_s = sel_s;
@@ -4103,10 +4008,6 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
             if (closed && (outer ? wf_init_value_ends(kinds, close, limit) : close == cur_e) &&
                 wf_choose_split_cold(eng, cur_s + 1u, close - 1u, &arm_s, &arm_e, &other_s, &other_e))
             {
-                if (wf_checks_on(eng))
-                {
-                    wf_check_choose_untaken_cold(eng, other_s, other_e);
-                }
                 outer_end = outer ? close : outer_end;
                 outer = false;
                 cur_s = arm_s;
@@ -4122,11 +4023,12 @@ static bool wf_init_str_unwrap_cold(WfEngine* eng, uint32_t p, uint32_t limit, W
             keep_going = false;
         }
     }
-    // What is around the literal declares its names in the text's order, once it is known that nothing else reads it.
+    // What is around the literal is checked and declares its names in the text's order, once it is known that nothing else reads it: the reader of any other
+    // value does so itself, and what stands behind the part that is chosen can name what that part declares.
     wf_names_take_back(eng, names);
-    if (res.ok)
+    if (res.ok && !outer)
     {
-        wf_declare_operand(eng, p, res.end);
+        wf_type_operand(eng, p, res.end);
     }
     *out = res;
     return res.ok;
@@ -11888,12 +11790,16 @@ static inline __attribute__((always_inline)) bool wf_convert_differs(uint32_t ds
     return dst != src && ((dst | src) & odd) != 0u;
 }
 
-// The bits above the low three in which the type SRC of the value V isn't DST. The words of two integers, and of two pointers to one type, have
+// Pointers of two levels or more, and those to functions, have what they point to in the low three bits of their words, too: `void **` and `char **`, and `int (*)(void)`
+// and `int (**)(void)`. For integers, and between `char *` and `void *`, these bits say nothing about whether one converts to the other.
+#define BUSTER_WF_TY_LOW_BITS_COUNT ((BUSTER_WF_TY_PTR_MASK & ~(1u << BUSTER_WF_TY_PTR_SHIFT)) | BUSTER_WF_TY_VOID)
+
+// The bits in which the type SRC of the value V isn't DST, but for the low three where they don't count. The words of two integers, and of two pointers to one type, have
 // none, and neither has the constant 0 for a pointer. The inlined assignments, for integers and pointers, leave every other pair to
 // wf_expr_binop_io_cold.
 static inline __attribute__((always_inline)) uint32_t wf_types_differ(uint32_t dst, uint32_t src, WfVal v)
 {
-    return (dst ^ (v == BUSTER_WF_VAL_NULL ? dst : src)) & ~7u;
+    return (dst ^ (v == BUSTER_WF_VAL_NULL ? dst : src)) & ((dst & BUSTER_WF_TY_LOW_BITS_COUNT) != 0u ? ~0u : ~7u);
 }
 
 // Whether V is the constant 0 for a pointer DST: most of what wf_convert_may_fail stops.
@@ -12093,7 +11999,7 @@ static void wf_calls_check_some_cold(WfEngine* eng, uint32_t first, uint64_t whi
 }
 
 // Checks the calls of eng->call_log, eight at a time, against the prototypes of their functions. The types of the arguments are compared with the
-// parameters' all at once. Those of most are the same, in all but the low three bits. A `void*` for another pointer and the constant 0 for one are fine
+// parameters' all at once. Those of most are the same, but for the low three bits where they don't count (wf_types_differ). A `void*` for another pointer and the constant 0 for one are fine
 // (wf_convert_may_fail), and so are more arguments than a variadic function names. The other calls are looked at one by one. It runs once for many
 // functions, whose code would otherwise push its own out of the cache each time.
 __attribute__((noinline, section(".text.wf_warm_be")))
@@ -12145,7 +12051,9 @@ static void wf_calls_check_warm(WfEngine* eng)
             const __m512i high = _mm512_permutex2var_epi32(first, highs, second);
             const __m512i from = _mm512_srli_epi32(low, 8);
             const __m512i to = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_loadu_si256((const __m256i*)(const void*)words[k])), _mm256_loadu_si256((const __m256i*)(const void*)words[k + 1u]), 1);
-            const __mmask16 other = _mm512_test_epi32_mask(_mm512_xor_si512(from, to), _mm512_set1_epi32((int)(BUSTER_WF_PARAM_WORD_TY_MASK & ~7u)));
+            const __m512i apart = _mm512_xor_si512(from, to);
+            const __mmask16 other = _mm512_test_epi32_mask(apart, _mm512_set1_epi32((int)(BUSTER_WF_PARAM_WORD_TY_MASK & ~7u))) |
+                                    _mm512_mask_test_epi32_mask(_mm512_test_epi32_mask(to, _mm512_set1_epi32((int)BUSTER_WF_TY_LOW_BITS_COUNT)), apart, _mm512_set1_epi32(7));
             const __mmask16 generic = _mm512_cmpeq_epi32_mask(_mm512_and_si512(to, _mm512_set1_epi32((int)BUSTER_WF_PARAM_WORD_TY_MASK)), to_void) |
                                       _mm512_cmpeq_epi32_mask(from, to_void);
             const __mmask16 null = _mm512_mask_cmpeq_epi32_mask(_mm512_testn_epi32_mask(high, high), low, _mm512_set1_epi32((int)BUSTER_WF_VAL_NULL));
