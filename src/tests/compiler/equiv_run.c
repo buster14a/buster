@@ -80,6 +80,7 @@ struct EqFunction
     uint64_t end;
     uint32_t first; // its instructions
     uint32_t count;
+    uint32_t indirect_jumps;
     bool local; // static
 };
 
@@ -4669,14 +4670,19 @@ static void eq_do_computed_jump(EqRun* run, EqWalk* w, EqState* s, const EqInsn*
                 }
             }
         }
-        // C allows no other place. clang's IR lists the labels, some of which the search for them may have missed.
-        const EqIrFunction* const fn = s->side == 0u ? eq_facts_of(run, s->function) : NULL;
-        const bool all = s->side == 0u ? fn != NULL && fn->labels == labels : !eq_stands(run, s, rest);
-        if (!all)
+        // With jump tables off, clang's sole indirect jump can use the sole indirectbr's list if nothing else could
+        // have emitted that jump. This matters for a mutable table, whose contents are unknown. Otherwise the address
+        // on this path must itself rule out every other destination, on either side.
+        const EqIrFunction* const fn = s->side == 0u && f->indirect_jumps == 1u && labels != 0u ? eq_facts_of(run, s->function) : NULL;
+        const bool local = fn != NULL && fn->jump_sites == 1u && fn->labels == labels;
+        if (!local && eq_stands(run, s, rest))
         {
-            eq_undecided(s, "a computed jump to a place that isn't known");
+            eq_undecided(s, "an indirect jump may leave the function or reach an unknown label");
         }
-        s->end = EQ_IS_UNDEFINED; // the paths that wait go on
+        else if (s->undecided == NULL && q->stop == EQ_GO_ON)
+        {
+            s->end = EQ_IS_UNDEFINED; // only the paths queued for the labels remain
+        }
     }
 }
 
