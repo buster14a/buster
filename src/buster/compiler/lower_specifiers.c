@@ -456,7 +456,8 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
 {
     const uint8_t* const kinds = eng->tile->kind;
     const uint32_t* const datas = eng->tile->data;
-    uint32_t p = *pos_io;
+    const uint32_t start = *pos_io;
+    uint32_t p = start;
     WfSpecSet set = { 0 };
     bool written = false; // the type is in __typeof__() or _Atomic()
     bool attributes = false;
@@ -601,6 +602,11 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
             type = wf_type_vector_cold(eng, type, asked.vector);
         }
         words |= attributes ? WF_SPEC_EXTENSION : 0u;
+        if (BUSTER_UNLIKELY((words & WF_SPEC_REGISTER) != 0u) && place == WF_SPEC_IN_BLOCK)
+        {
+            eng->place_start |= BUSTER_WF_PLACE_REGISTER;
+            eng->place_mark |= BUSTER_WF_PLACE_REGISTER;
+        }
     }
     else
     {

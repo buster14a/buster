@@ -851,8 +851,10 @@ give 0.
 - **A search of the log skips what was set aside.** In
   `const int a = 10; const int b = a + 1; { const int a = 20; static int z = b; }`, reading `b` again must find the
   outer `a`, though the inner one still lies in the log above it.
-- **String literals** of such an initializer stay in the scratch image. One is copied to `.rodata` when a static object
-  gets its address.
+- **String literals** of such an initializer have an entry each (`WfConstString`), made when the object is declared. The code that
+  initializes the object notes there where it has put the literal, and that's its address in the value, too, since one literal is one
+  array ([#7010](https://github.com/buster14a/buster/issues/7010)). Its bytes go into the scratch image when the value is read. One
+  that no code has put anywhere, in a block that can't run, goes to `.rodata` when a static object gets its address.
 - **It defines nothing twice,** by the rule for [operands that are read twice](#evaluated-or-only-read). The body in
   `struct S; const int a = sizeof(struct S { enum { K = 5 } x; }) + K;` is still read, because `K` is used behind it.
   Its tags and enumerators are bound for the reading, and `S` keeps its members.
@@ -955,14 +957,20 @@ only then:
 - **An old-style definition** has no prototype, but one behind it has to agree with its parameters (C17 6.7.6.3p15). So the
   function's signature keeps the words of all of them, and a binding with the number `BUSTER_WF_FUNC_NO_PARAMS_SIG` says that a
   definition's list was empty.
-- **A size that only an initializer gives** doesn't conflict with a block's: `extern int x[4];` in a block, then `int x[] = { 1, 2, 3 };`.
-  clang and gcc compare the block's declaration with the open one. `BUSTER_WF_LINK_LOG_COUNTED` marks such a name. A block
-  behind the initializer is taken, too, where both of them refuse it: a body that is read late can't tell on which side it is.
+- **A size that only an initializer gives** doesn't conflict with that of a block in front: `extern int x[4];` in a block, then
+  `int x[] = { 1, 2, 3 };`. clang and gcc compare the block's declaration with the open one. `BUSTER_WF_LINK_LOG_COUNTED` marks such a
+  name. The blocks in front have to agree with each other, and one behind the initializer with the file.
+- **On which side a late body stands:** it sees a definition behind it already. So such an array, if a body waits, and `int f() { ... }`
+  take a place in the text's order (`wf_note_place_cold`), and each queued or held-back body knows how many there were in front of it
+  (`places_known`). `wf_note_linked_cold` compares the two. The places are a list of their own, whose index by name is made
+  when somebody asks. For the optimizer the names have the meanings from each place.
 - **Looser than C17 for an empty list:** `int f() { ... } int f(); int f(int);` breaks 6.7p4, but clang and gcc both forget the
   definition's list at the `f()`. So we do, too, by the rule for errors below. The `f()` can also stand in a block, which is
   read later. So `int f(int);` leaves a note, `BUSTER_WF_LINKED_EMPTY`, and `wf_check_linked_cold` refuses it at the unit's
-  end if no block had an `f()` and every function was read. A block's `int f(int);` in front of `int f() { ... }` is an
-  error that isn't found.
+  end if no block had an `f()` and every function was read.
+- **A block's `int f(int);` in front of `int f() { ... }`** is an error if that definition is the file's first declaration of `f`
+  (6.7.6.3p15). It comes at the unit's end. clang takes the block's prototype if another block has said `int f();` before it; gcc
+  and C17 don't.
 - **A parameter list is a scope** (6.2.1p4). `struct S { ... }`, a first `struct S *` and an enumerator in it end with it, as
   its parameters do, and the body of a definition goes on with them. They go into the undo logs of blocks, where
   `eng->undo_base` says which entries are the list's, and `wf_leave_list_cold` takes them back at the `)`. Those of a
@@ -992,10 +1000,22 @@ only then:
 
   Two readers of constants that take turns, and a trial that failed, take their names back (`wf_names_take_back`).
 - **An operand that isn't evaluated** declares what stands in it (6.2.1p4), also in a part that has no say in its type:
-  the list of a compound literal behind `sizeof`, the associations of a `_Generic` that its control doesn't pick, the operand
-  that `__builtin_choose_expr` leaves out, those of `__builtin_constant_p` and `__builtin_assume`. Whoever steps over such a
-  part calls `wf_declare_operand` on it, in the text's order: `_Generic(1, int: K, default: sizeof(enum { K }))` has the
-  outer K in front. It is a reader, too: what the part has declared before is forgotten first.
+  the list of a compound literal behind `sizeof`, the operand that `__builtin_choose_expr` leaves out, those of
+  `__builtin_constant_p` and `__builtin_assume`, the associations of a `_Generic` that its control doesn't pick.
+  Whoever steps over such a part has it checked, too, in the text's order (`compiler/lower_unread.c`):
+  - An expression is asked for its type (`wf_type_operand`), which refuses what the evaluator would, and declares.
+  - A list goes through the one walk of initializers, with the use `WF_INIT_TYPES`: each value has to convert to its place's
+    type, and at file scope to be constant (6.5.2.5p3). Nothing is stored.
+  - A value without a place, as the last in `int a[2] = { 1, 2, x }`, is asked for its type wherever the list stands. No
+    other reader sees it.
+  - The statements of a statement expression are read with their scopes (`wf_type_statement_cold`): expressions, declarations,
+    conditions, labels, `case` values, assertions, a `return`'s value and the operands of an `asm`. A statement that controls
+    others is a scope, and so is each of those, braces or not. Nobody looks ahead for a statement's end: a stack says what ends where
+    one does, and what stands in tail position shares a frame. Not checked: whether a `case`, `break` or `continue` stands in a
+    statement that has them, and whether two `case` values are equal.
+
+  The rest of a `_Generic` is read for its types behind the result (`wf_generic_check_cold`, #6489): `_Generic(1, int: K, default: sizeof(enum { K }))`
+  has the outer K in front. All of these are readers, too: what the part has declared before is forgotten first.
   A tag that a part only names is declared by that, too (6.7.2.3p8): in a block behind `sizeof((int[]){ sizeof(struct S *) })`, `struct S *p;`
   means that `S`, and `struct S { int a; };` another one.
 - **Whoever looks ahead** needs the names that stand between, and takes them back, since the text is read in its order afterwards:
@@ -1041,6 +1061,9 @@ only then:
 - **Two parameters of one name** show in one `vpconflictd` over the list's names (`wf_check_param_names`). For a prototype
   that stays unread, `wf_proto_names_repeat` takes what looks like a name from the list's kinds, and the list is read when two are
   alike.
+- **A tag of another kind in a prototype that stays unread** (6.7.2.3p3) shows in the same pass, once a tile: the kinds have the
+  list's `struct`, `union` and `enum`, and the tag's entry its own kind and how many prototypes stood in front of it
+  (`wf_proto_has_other_tag`). A tag that the file declares behind the prototype is another one, for an `enum` as for the others.
 - **A parameter is in scope in the rest of its list** (C17 6.2.1p7): `int f(char x, __typeof__(x) y)`. The plain reader
   meets no use of a name. The other one binds what its parameter names (`wf_enter_params_cold`).
 - **A tag's body** notes its token at the tag's entry, since some constants are read twice. A second body, or an enumerator's
@@ -1297,7 +1320,7 @@ steps, in any order (`wf_test_member_work`). Units start with the places that th
 - `src/samples/compiler/values/init_variables.c` has 28 of these forms for good, and `wf_opt_b1_test` the lists that the lexer packs. 19 faults planted in
   O2's code, a lane that isn't written or zeros that go too early for example, are found by these two and the older fixtures.
 - **`wf_equiv`** named two mistakes that none of these shows. Two `static` pointers that get one string literal's address through `const` objects had a
-  copy of the text each: `WfConstLocal.strings_base` says now where the first one put it. And `(T){ v }` of a large vector was `v` itself, so `*to = (T){ *from }`
+  copy of the text each: they share it since then. And `(T){ v }` of a large vector was `v` itself, so `*to = (T){ *from }`
   went wrong where a `T` of small alignment lets the two overlap: the literal has its own copy now.
 - A build with sanitizers finds nothing in 4,866, 3,746 and 8,136 more of these, and in 332 of the samples.
 - `volatile`: 24 forms have the stores that they had, but one: a vector without braces of its own lost its `volatile`, and has clang's now.
@@ -1312,8 +1335,6 @@ follows. clang has two faults there. After `.m = (S){ a }, .m.x = 0` `x` stays `
   of the corpora asks it.
 - **`T x = (T){ … };`** makes the literal beside `x` and copies it. The walk could make it in place, as it does for arrays. Ten functions
   would change, one of them in the corpora.
-- **Errors in an association that `_Generic` doesn't choose** belong to
-  [#6489](https://github.com/buster14a/buster/issues/6489). Since O2 its fix reaches both drivers, since the engine picks for both.
 
 ## Cost
 
