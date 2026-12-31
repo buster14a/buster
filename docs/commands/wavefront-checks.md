@@ -664,11 +664,11 @@ control: exit 0 with a fresh object and depfile.
   token that appears only in a file or directory name or before the label, a stale object and a leftover depfile
   after a refusal, a warning without a refusal and a crash, and each must fail. It also checks pairs that reject both halves. Then `true` runs as the
   candidate, and it must miss all six diagnostics and fail all six controls.
-- **Pairs by clause:** `diag/clauses.txt` has 501 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
+- **Pairs by clause:** `diag/clauses.txt` has 574 more, a line each: `CLAUSE|NAME|MESSAGE|INVALID|VALID`, from 6.4 to 6.10. It is where a new
   pair goes. The `diag` suite has Clang (`-std=c17 -pedantic-errors`) and `buster-cc -std=c17` refuse the invalid unit and compile the valid
   one. `buster-cc` must say MESSAGE and leave no object. The `errors` suite asks the same of `buster-opt -O2`. A violation that `main` accepts
   has no pair: the issues under [#5564](https://github.com/buster14a/buster/issues/5564) add theirs.
-- **Count:** the suite prints `diagnostics: 507 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
+- **Count:** the suite prints `diagnostics: 580 C17 pairs`, the six and those by clause, and fails below issue #5636's target of 200. The
   units of `wf_fx_diagnostics` (`gates_fixtures.c`) and `tokens-bad.txt` are required too, but don't count: some need GNU extensions, such as
   case ranges, and several test one rule.
   GNU-profile checks, optional warnings and invalid programs without a diagnostic obligation stay outside that count.
