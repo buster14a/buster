@@ -24941,7 +24941,7 @@ static void wf_pp_seed_cli_predefs_cold(WfEngine* eng)
 #if BUSTER_WF_OPT
         if (has_opt_predefs)
         {
-            wf_opt_seed_predefs_cold(eng);
+            wf_opt_seed_predefs_cold(eng, wf_opt_predef_key(&eng->opt->cfg));
         }
         else
 #endif

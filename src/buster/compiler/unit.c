@@ -796,10 +796,10 @@ static uint64_t wf_predef_cfg_hash_cold(const WfEngine* eng)
 #if BUSTER_WF_OPT
     if (eng->opt != NULL && eng->opt->cfg.opt_active)
     {
-        h = (h ^ (uint64_t)eng->opt->cfg.opt_level ^ ((uint64_t)eng->opt->cfg.fast_math << 8) ^
-             ((uint64_t)eng->opt->cfg.no_math_errno << 9)) *
-            UINT64_C(0x100000001b3);
-        h = (h ^ eng->opt->cfg.isa_mask) * UINT64_C(0x100000001b3);
+        const WfOptPredefKey key = wf_opt_predef_key(&eng->opt->cfg);
+        const uint64_t bits = (uint64_t)key.opt_level | ((uint64_t)key.arch << 8) | ((uint64_t)(key.no_inline ? 1u : 0u) << 16) | ((uint64_t)(key.fast_math ? 1u : 0u) << 17) | ((uint64_t)(key.no_math_errno ? 1u : 0u) << 18) | ((uint64_t)(key.pic ? 1u : 0u) << 19) | ((uint64_t)(key.pie ? 1u : 0u) << 20) | (UINT64_C(1) << 24);
+        h = (h ^ bits) * UINT64_C(0x100000001b3);
+        h = (h ^ key.isa_mask) * UINT64_C(0x100000001b3);
     }
 #endif
     const uint32_t dcnt = eng->cli_define_count;
