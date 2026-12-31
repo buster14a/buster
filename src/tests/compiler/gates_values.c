@@ -736,6 +736,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "pragma_in_body", true },
     { "pragma_op", true },
     { "pragma_pack_body", false },
+    { "pragma_pack_label", true },
     { "predefines", false },
     { "prefetch", false },
     { "prototypes", true },
@@ -2297,7 +2298,37 @@ static const WfVlRow wf_vl_pragma[] = {
     { "#define CAT(a,b) a##b\n#define RESTORE CAT(_Pra,gma)(\"pop_macro(\\\"X\\\")\")\nRESTORE int x;", NULL, false },
     { "_Pragma(1) int x;", NULL, false },
     { "int x = 1 _Pragma(\"pack(1)\") + 2;", NULL, false },
+    { "int x = 1 _Pragma(\"pack(push, outer, 2)\") + 2;", NULL, false },
+    { "int x = 1 _Pragma(\"pack(pop, outer)\") + 2;", NULL, false },
     { "int x; _Pragma", NULL, false },
+};
+
+// The `#pragma pack` stack limit stays 16 frames with labelled pushes and pops (#6809): 16 pushes popped to 0
+// by a named outer pop accept 16 more, while a 17th live push via `#pragma` or `_Pragma` fails explicitly.
+static const WfVlRow wf_vl_pack_stack[] = {
+    { "#pragma pack(push, a01, 1)\n#pragma pack(push, a02, 2)\n#pragma pack(push, a03, 4)\n#pragma pack(push, a04, 8)\n"
+      "#pragma pack(push, a05, 1)\n#pragma pack(push, a06, 2)\n#pragma pack(push, a07, 4)\n#pragma pack(push, a08, 8)\n"
+      "#pragma pack(push, a09, 1)\n#pragma pack(push, a10, 2)\n#pragma pack(push, a11, 4)\n#pragma pack(push, a12, 8)\n"
+      "#pragma pack(push, a13, 1)\n#pragma pack(push, a14, 2)\n#pragma pack(push, a15, 4)\n#pragma pack(push, a16, 1)\n"
+      "#pragma pack(pop, a01)\n"
+      "#pragma pack(push, b01, 2)\n#pragma pack(push, b02, 1)\n#pragma pack(push, b03, 4)\n#pragma pack(push, b04, 8)\n"
+      "#pragma pack(push, b05, 2)\n#pragma pack(push, b06, 1)\n#pragma pack(push, b07, 4)\n#pragma pack(push, b08, 8)\n"
+      "#pragma pack(push, b09, 2)\n#pragma pack(push, b10, 1)\n#pragma pack(push, b11, 4)\n#pragma pack(push, b12, 8)\n"
+      "#pragma pack(push, b13, 2)\n#pragma pack(push, b14, 1)\n#pragma pack(push, b15, 4)\n#pragma pack(push, b16, 2)\n"
+      "#pragma pack(pop, b01)\nstruct s { char c; double d; };\n_Static_assert(sizeof(struct s) == 16, \"ok\");",
+      NULL, true },
+    { "#pragma pack(push, a01, 1)\n#pragma pack(push, a02, 2)\n#pragma pack(push, a03, 4)\n#pragma pack(push, a04, 8)\n"
+      "#pragma pack(push, a05, 1)\n#pragma pack(push, a06, 2)\n#pragma pack(push, a07, 4)\n#pragma pack(push, a08, 8)\n"
+      "#pragma pack(push, a09, 1)\n#pragma pack(push, a10, 2)\n#pragma pack(push, a11, 4)\n#pragma pack(push, a12, 8)\n"
+      "#pragma pack(push, a13, 1)\n#pragma pack(push, a14, 2)\n#pragma pack(push, a15, 4)\n#pragma pack(push, a16, 1)\n"
+      "#pragma pack(push, a17, 2)\nint x;",
+      NULL, false },
+    { "#pragma pack(push, a01, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a03, 4)\n#pragma pack(push, 8)\n"
+      "#pragma pack(push, a05, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a07, 4)\n#pragma pack(push, 8)\n"
+      "#pragma pack(push, a09, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a11, 4)\n#pragma pack(push, 8)\n"
+      "#pragma pack(push, a13, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a15, 4)\n#pragma pack(push, a16, 1)\n"
+      "_Pragma(\"pack(push, a17, 2)\") int x;",
+      NULL, false },
 };
 
 static const WfVlRow wf_vl_address[] = {
@@ -4088,6 +4119,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "string escape", BUSTER_WF_VL_ROWS(wf_vl_string_escape), .pattern = "hex digits|universal character name|invalid universal character|character encoding" },
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
+    // Labelled `#pragma pack` stack depth limit stays 16 (#6809).
+    { "pragma pack stack", BUSTER_WF_VL_ROWS(wf_vl_pack_stack), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "pragma pack stack overflow" },
     // Address expressions no relocation can hold (#5577).
     { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED,
       .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant|invalid operand|is not an lvalue|a const object cannot be changed|cannot be converted|cannot be used as a value|complex",

@@ -4749,6 +4749,42 @@ struct WfEngine
 #define BUSTER_WF_OPT_STDC_VAL_DEFAULT 0u
 #define BUSTER_WF_OPT_STDC_VAL_ON 1u
 #define BUSTER_WF_OPT_STDC_VAL_OFF 2u
+
+// A WF_TOK_PRAGMA_PACK with bits 27-31 clear (reserved for state, allow, opt STDC, visibility, weak; bit 26 free)
+// is #pragma pack (#6809): op in bits 24-25 (0 set, 1 push, 2 pop), optional 19-bit label ident_id in bits 5-23
+// (0 = unnamed), and alignment in bits 0-4 (0, 1, 2, 4, 8, 16, or BUSTER_WF_PRAGMA_PACK_NO_VAL = 31 when omitted).
+#define BUSTER_WF_PRAGMA_PACK_OP_SHIFT 24u
+#define BUSTER_WF_PRAGMA_PACK_OP_MASK 3u
+#define BUSTER_WF_PRAGMA_PACK_SET 0u
+#define BUSTER_WF_PRAGMA_PACK_PUSH 1u
+#define BUSTER_WF_PRAGMA_PACK_POP 2u
+#define BUSTER_WF_PRAGMA_PACK_LBL_SHIFT 5u
+#define BUSTER_WF_PRAGMA_PACK_LBL_MASK 0x7ffffu
+#define BUSTER_WF_PRAGMA_PACK_VAL_MASK BUSTER_WF_PRAGMA_PACKING
+#define BUSTER_WF_PRAGMA_PACK_NO_VAL 31u
+_Static_assert(16u < BUSTER_WF_PRAGMA_PACK_NO_VAL && BUSTER_WF_PRAGMA_PACK_NO_VAL <= BUSTER_WF_PRAGMA_PACK_VAL_MASK,
+               "pragma pack omitted sentinel fits in packing bits above max alignment");
+_Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PRAGMA_PACK_LBL_MASK + 1u, "pragma pack label holds any identifier");
+_Static_assert(BUSTER_WF_PRAGMA_PACK_SET <= BUSTER_WF_PRAGMA_PACK_OP_MASK &&
+               BUSTER_WF_PRAGMA_PACK_PUSH <= BUSTER_WF_PRAGMA_PACK_OP_MASK &&
+               BUSTER_WF_PRAGMA_PACK_POP <= BUSTER_WF_PRAGMA_PACK_OP_MASK,
+               "pragma pack op codes fit in op mask");
+_Static_assert((BUSTER_WF_PRAGMA_PACK_VAL_MASK & (BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT)) == 0u &&
+               (BUSTER_WF_PRAGMA_PACK_VAL_MASK & (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) == 0u &&
+               ((BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) & (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) == 0u,
+               "pragma pack value, label and op masks are pairwise disjoint");
+_Static_assert((BUSTER_WF_PRAGMA_PACK_VAL_MASK |
+                (BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) |
+                (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) < (UINT32_C(1) << 26),
+               "pragma pack field union stays strictly below bit 26");
+_Static_assert(((BUSTER_WF_PRAGMA_PACK_VAL_MASK |
+                 (BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) |
+                 (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) &
+                (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_OPT_STDC_BIT | (UINT32_C(1) << 28) | (UINT32_C(1) << 27))) == 0u &&
+               (BUSTER_WF_PRAGMA_WEAK_BIT & BUSTER_WF_PRAGMA_VIS_BIT) == 0u &&
+               ((BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT) & (BUSTER_WF_PRAGMA_OPT_STDC_BIT | (UINT32_C(1) << 28) | (UINT32_C(1) << 27) | (UINT32_C(1) << 26))) == 0u &&
+               (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_OPT_STDC_BIT | (UINT32_C(1) << 28) | (UINT32_C(1) << 27)) == UINT32_C(0xf8000000),
+               "pragma pack fields stay disjoint from reserved bits 27..31 and free bit 26");
     uint32_t pragma_weak_count;
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
     // (#5495).
@@ -5165,6 +5201,8 @@ struct WfEngine
     uint8_t pp_allowed;
     uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
     uint32_t pp_allowed_sp;
+    // Each live pack stack slot has a label identifier or zero for an unnamed push (#6809).
+    _Alignas(64) uint32_t pragma_pack_lbl[16];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
