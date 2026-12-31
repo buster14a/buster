@@ -307,6 +307,32 @@ int ppl_fn_body_cross(int x)
     return r;
 }
 
+// 14. Macro-expanded operands crossing 30, 32, 34, and 70 raw tokens (#6809).
+#define PPL_PICK(x, ...) x
+#pragma pack(push, pick_outer30, 2)
+#pragma pack(push, pick_inner30, 1)
+#pragma pack(pop, PPL_PICK(pick_outer30,0,0,0,0,0,0,0,0,0,0,0))
+PPL_PAIR(PplPick30);
+_Static_assert(sizeof(struct PplPick30) == 16, "30 raw tokens restored");
+
+#pragma pack(push, pick_outer32, 2)
+#pragma pack(push, pick_inner32, 1)
+#pragma pack(pop, PPL_PICK(pick_outer32,0,0,0,0,0,0,0,0,0,0,0,0))
+PPL_PAIR(PplPick32);
+_Static_assert(sizeof(struct PplPick32) == 16, "32 raw tokens restored");
+
+#pragma pack(push, pick_outer34, 2)
+#pragma pack(push, pick_inner34, 1)
+#pragma pack(pop, PPL_PICK(pick_outer34,0,0,0,0,0,0,0,0,0,0,0,0,0))
+PPL_PAIR(PplPick34);
+_Static_assert(sizeof(struct PplPick34) == 16, "34 raw tokens restored");
+
+#pragma pack(push, pick_outer70, 2)
+#pragma pack(push, pick_inner70, 1)
+#pragma pack(pop, PPL_PICK(pick_outer70,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
+PPL_PAIR(PplPick70);
+_Static_assert(sizeof(struct PplPick70) == 16, "70 raw tokens restored");
+
 const unsigned long ppl_layouts[] = {
     PPL_CI(PplReproPacked),
     PPL_CD(PplReproRestored),
@@ -363,6 +389,10 @@ const unsigned long ppl_layouts[] = {
     PPL_CD(PplAfterUnusedInline),
     PPL_CD(PplAfterDeferredPop),
     PPL_CD(PplAfterAlwaysInline),
+    PPL_CD(PplPick30),
+    PPL_CD(PplPick32),
+    PPL_CD(PplPick34),
+    PPL_CD(PplPick70),
 };
 
 unsigned long ppl_layout_count(void)

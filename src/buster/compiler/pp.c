@@ -14138,12 +14138,59 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
     p = wf_pp_skip_ws(src, p, next);
     if (p < next)
     {
-        WfPpTok raw[32];
-        WfPpTok exp[32];
-        const uint32_t nr = wf_pp_lex_buffer_cold(eng, src + p, (uint32_t)(next - p), (uint32_t)p, false, raw, 32u);
+        WfPpTok raw_stk[64];
+        WfPpTok exp_stk[64];
+        WfPpTok* raw = raw_stk;
+        WfPpTok* exp = exp_stk;
+        uint32_t raw_cap = 64u;
+        uint32_t exp_cap = 64u;
+        const uint32_t slen = (uint32_t)(next - p);
+        uint32_t nr = wf_pp_lex_buffer_cold(eng, src + p, slen, (uint32_t)p, false, raw, raw_cap);
+        bool cap_ok = true;
+        while (nr == raw_cap && cap_ok)
+        {
+            const uint32_t next_cap = raw_cap <= (1u << 20) ? raw_cap * 2u : 0u;
+            WfPpTok* const next_raw = next_cap != 0u ? (WfPpTok*)malloc((size_t)next_cap * sizeof(WfPpTok)) : NULL;
+            if (next_raw == NULL)
+            {
+                wf_fail_cold(eng, "#pragma pack token buffer capacity exceeded");
+                cap_ok = false;
+            }
+            else
+            {
+                if (raw != raw_stk)
+                {
+                    free(raw);
+                }
+                raw = next_raw;
+                raw_cap = next_cap;
+                nr = wf_pp_lex_buffer_cold(eng, src + p, slen, (uint32_t)p, false, raw, raw_cap);
+            }
+        }
         bool truncated = false;
-        const uint32_t ne = (nr > 0u && nr < 32u) ? wf_pp_expand_stream_cold(eng, raw, nr, exp, 32u, false, NULL, &truncated) : 0u;
-        if (!truncated && ne >= 2u && exp[0].kind == WF_TOK_LPAREN && exp[ne - 1u].kind == WF_TOK_RPAREN)
+        uint32_t ne = (cap_ok && nr > 0u) ? wf_pp_expand_stream_cold(eng, raw, nr, exp, exp_cap, false, NULL, &truncated) : 0u;
+        while (cap_ok && truncated)
+        {
+            const uint32_t next_cap = exp_cap < 65536u ? exp_cap * 2u : 0u;
+            WfPpTok* const next_exp = next_cap != 0u ? (WfPpTok*)malloc((size_t)next_cap * sizeof(WfPpTok)) : NULL;
+            if (next_exp == NULL)
+            {
+                wf_fail_cold(eng, "#pragma pack macro expansion capacity exceeded");
+                cap_ok = false;
+            }
+            else
+            {
+                if (exp != exp_stk)
+                {
+                    free(exp);
+                }
+                exp = next_exp;
+                exp_cap = next_cap;
+                truncated = false;
+                ne = wf_pp_expand_stream_cold(eng, raw, nr, exp, exp_cap, false, NULL, &truncated);
+            }
+        }
+        if (cap_ok && !truncated && ne >= 2u && exp[0].kind == WF_TOK_LPAREN && exp[ne - 1u].kind == WF_TOK_RPAREN)
         {
             const WfPpTok* const args = exp + 1u;
             const uint32_t argc = ne - 2u;
@@ -14200,6 +14247,14 @@ static uint32_t wf_pp_pragma_pack_code_cold(WfEngine* eng, uint64_t p, uint64_t 
                        ((lbl & BUSTER_WF_PRAGMA_PACK_LBL_MASK) << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) |
                        ((uint32_t)val & BUSTER_WF_PRAGMA_PACK_VAL_MASK);
             }
+        }
+        if (raw != raw_stk)
+        {
+            free(raw);
+        }
+        if (exp != exp_stk)
+        {
+            free(exp);
         }
     }
     return code;
