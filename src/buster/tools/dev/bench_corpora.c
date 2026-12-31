@@ -13,7 +13,9 @@
 // BUSTER_WAVEFRONT_REPS is the count of rounds, 11 by default. It runs on the first CPU it may use. --sweep
 // (tools/dev/bench_sweep.c) sets the rest: BENCH_WAVEFRONT_COPIES, the fresh copies an arm (1); BENCH_WAVEFRONT_ONLY,
 // the corpora to run, by label and separated by commas, where `shell` adds SQLite's shell.c; BENCH_WAVEFRONT_RAW, a
-// directory for each corpus's samples; and BENCH_WAVEFRONT_FLAGS, one more flag for the compiler.
+// directory for each corpus's samples; BENCH_WAVEFRONT_FLAGS and BENCH_WAVEFRONT_BASE_FLAGS, per-side compiler flags
+// (defaulting base to head when unset, "-" for none); and BENCH_WAVEFRONT_PREFIX and BENCH_WAVEFRONT_BASE_PREFIX,
+// optional per-side subcommand tokens before the corpus flags.
 //
 // `wf_bench --corpora check` times nothing: it prints what this machine's eight corpora have, and fails if one differs.
 // Layout: wfb_words (arguments), wfb_corpora_roots (where the corpora are, and the headers of the RAD Debugger's libraries),
@@ -158,8 +160,10 @@ struct WfbCorpora
     const char* sweep_receipt;
 };
 
-// Benchmarks one corpus, `arguments` to the compiler from `directory`: 0, or the status of the wf_bench that failed.
-static int wfb_corpora_run(const WfbCorpora* run, const char* label, const char* bytes, const char* directory, const WfbWords* arguments)
+// Benchmarks one corpus, passing each arm its own command (executable and arguments) from `directory`: 0, or the status of the wf_bench that failed.
+// In paired mode, wf_bench --pair gives every copy an equal-length path and pads the environment when arms differ in
+// argument count or length so both sides start with the same stack footprint (#445, #7190).
+static int wfb_corpora_run(const WfbCorpora* run, const char* label, const char* bytes, const char* directory, const WfbWords* base_command, const WfbWords* head_command)
 {
     WfbWords command = { 0 };
     wfb_words(&command, run->self, "--cpu", run->cpu, "--reps", run->reps, NULL);
@@ -177,26 +181,26 @@ static int wfb_corpora_run(const WfbCorpora* run, const char* label, const char*
         {
             wfb_words(&command, "--sweep-receipt", run->sweep_receipt, NULL);
         }
-        wfb_words(&command, "--pair", "--", "main", run->base, NULL);
-        wfb_words_all(&command, arguments);
-        wfb_words(&command, ":::", "head", run->head, NULL);
-        wfb_words_all(&command, arguments);
+        wfb_words(&command, "--pair", "--", "main", NULL);
+        wfb_words_all(&command, base_command);
+        wfb_words(&command, ":::", "head", NULL);
+        wfb_words_all(&command, head_command);
         const bool balanced = strcmp(run->mode, "balanced") == 0;
         if (balanced)
         {
-            wfb_words(&command, ":::", "head-again", run->head, NULL);
-            wfb_words_all(&command, arguments);
+            wfb_words(&command, ":::", "head-again", NULL);
+            wfb_words_all(&command, head_command);
         }
         if (balanced || strcmp(run->mode, "compare") == 0)
         {
-            wfb_words(&command, ":::", "main-again", run->base, NULL);
-            wfb_words_all(&command, arguments);
+            wfb_words(&command, ":::", "main-again", NULL);
+            wfb_words_all(&command, base_command);
         }
     }
     else
     {
-        wfb_words(&command, "--sibling-max", "2", "--bytes", bytes, "-C", directory, "--", run->head, NULL);
-        wfb_words_all(&command, arguments);
+        wfb_words(&command, "--sibling-max", "2", "--bytes", bytes, "-C", directory, "--", NULL);
+        wfb_words_all(&command, head_command);
     }
     printf("wavefront-corpus %s\n", label);
     fflush(NULL);
@@ -211,6 +215,29 @@ static int wfb_corpora_run(const WfbCorpora* run, const char* label, const char*
     while (waited < 0 && started && errno == EINTR);
     free(command.items);
     return !started || waited != child ? 1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+static void wfb_corpora_add_tokens(WfbWords* words, const char* text)
+{
+    if (text != NULL && text[0] != '\0' && strcmp(text, "-") != 0)
+    {
+        char* copy = wfb_text("%s", text);
+        char* rest = NULL;
+        for (char* token = strtok_r(copy, " \t", &rest); token != NULL; token = strtok_r(NULL, " \t", &rest))
+        {
+            wfb_word(words, token);
+        }
+    }
+}
+
+static WfbWords wfb_corpora_side_command(const char* binary, const char* prefix, const WfbWords* common, const char* flags)
+{
+    WfbWords command = { 0 };
+    wfb_word(&command, binary);
+    wfb_corpora_add_tokens(&command, prefix);
+    wfb_words_all(&command, common);
+    wfb_corpora_add_tokens(&command, flags);
+    return command;
 }
 
 static const char* wfb_corpora_setting(const char* name, const char* fallback)
@@ -309,7 +336,12 @@ static int wfb_corpora_main(const char* self, bool check, const char* sweep_rece
     const char* own = wfb_text("%s/build/buster-cc", here);
     const bool pair = wfb_corpora_setting("BENCH_HEAD_BINARY", "")[0] != '\0';
     const char* only = check ? "sqlite3,shell,lua33,musl1336,ctest220,raddbg,radbin,lnk" : wfb_corpora_setting("BENCH_WAVEFRONT_ONLY", "");
-    const char* flag = wfb_corpora_setting("BENCH_WAVEFRONT_FLAGS", "");
+    const char* head_flag = wfb_corpora_setting("BENCH_WAVEFRONT_FLAGS", "");
+    const char* base_flag_env = getenv("BENCH_WAVEFRONT_BASE_FLAGS");
+    const char* base_flag = base_flag_env != NULL ? base_flag_env : head_flag;
+    const char* head_prefix = wfb_corpora_setting("BENCH_WAVEFRONT_PREFIX", "");
+    const char* base_prefix_env = getenv("BENCH_WAVEFRONT_BASE_PREFIX");
+    const char* base_prefix = base_prefix_env != NULL ? base_prefix_env : head_prefix;
     const WfCorporaRoots roots = wfb_corpora_roots();
     WfCorpus corpora[WF_CORPORA];
     bool right = true;
@@ -363,11 +395,12 @@ static int wfb_corpora_main(const char* self, bool check, const char* sweep_rece
             {
                 wfb_words(&arguments, "-o", wfb_text("%s/%s.o", made[i], label), NULL);
             }
-            if (flag[0] != '\0')
-            {
-                wfb_word(&arguments, flag);
-            }
-            result = wfb_corpora_run(&run, label, corpus->kind->bytes, corpus->directory != NULL ? corpus->directory : made[i], &arguments);
+            WfbWords base_command = wfb_corpora_side_command(run.base, base_prefix, &arguments, base_flag);
+            WfbWords head_command = wfb_corpora_side_command(run.head, head_prefix, &arguments, head_flag);
+            result = wfb_corpora_run(&run, label, corpus->kind->bytes, corpus->directory != NULL ? corpus->directory : made[i], &base_command, &head_command);
+            free(base_command.items);
+            free(head_command.items);
+            free(arguments.items);
         }
     }
     if (right && !check && wfb_corpora_named(only, BUSTER_WFB_HEADERS))
@@ -380,7 +413,12 @@ static int wfb_corpora_main(const char* self, bool check, const char* sweep_rece
         }
         WfbWords arguments = { 0 };
         wfb_words(&arguments, "-std=c++17", "--index", unit, NULL);
-        result = wfb_corpora_run(&run, BUSTER_WFB_HEADERS, "0", work, &arguments);
+        WfbWords base_command = wfb_corpora_side_command(run.base, base_prefix, &arguments, base_flag);
+        WfbWords head_command = wfb_corpora_side_command(run.head, head_prefix, &arguments, head_flag);
+        result = wfb_corpora_run(&run, BUSTER_WFB_HEADERS, "0", work, &base_command, &head_command);
+        free(base_command.items);
+        free(head_command.items);
+        free(arguments.items);
         (void)unlink(unit);
     }
     if (right && !check)
