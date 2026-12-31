@@ -6782,7 +6782,13 @@ static void wf_vl_unwinding(WfFx* fx)
         }
         char opt_driver[BUSTER_WF_FX_PATH];
         snprintf(opt_driver, sizeof(opt_driver), "%.*sbuster-opt", (int)(wf_dr_name(fx->cc) - fx->cc), fx->cc);
-        if (access(opt_driver, X_OK) == 0 && wf_dr_need(fx, "unwind.c (-O2)", fx->cc, "", "--wf-opt -O2 -c -w '%s' -o wf_opt.o", src) &&
+        // Without it the -O2 half would go untested and nobody would hear of it. Only a buster-cc has one beside it.
+        const bool sibling = access(opt_driver, X_OK) == 0;
+        if (!sibling && strcmp(wf_dr_name(fx->cc), "buster-cc") == 0)
+        {
+            wf_fx_fail(fx, "unwind: no buster-opt beside %s, so -O2 can't be tested", fx->cc);
+        }
+        if (sibling && wf_dr_need(fx, "unwind.c (-O2)", fx->cc, "", "--wf-opt -O2 -c -w '%s' -o wf_opt.o", src) &&
             wf_dr_need(fx, "linking -O2 unwind.c", cxx, "", "-no-pie main.o wf_opt.o -o got_opt"))
         {
             const char* const opt_out = wf_dr_at(fx, "step_o2.txt");

@@ -1417,7 +1417,7 @@ struct Program
 
 static const Program same_programs[] = {
     { "buster-cc", "$rev_cc", true, { BUSTER_WF_HOT_ENGINE } },
-    { "buster-opt", "$rev_opt", true, { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER } },
+    { "buster-opt", "$rev_opt", true, { BUSTER_WF_HOT_OPTIMIZER } },
     { "buster-cxx", "$rev_cxx", true, { BUSTER_WF_HOT_CXX } },
     { "buster-ld", "$rev_ld", false, { BUSTER_WF_HOT_LINKER } },
     { "buster-ldc", "$rev_ldc", false, { BUSTER_WF_HOT_CLIENT } },

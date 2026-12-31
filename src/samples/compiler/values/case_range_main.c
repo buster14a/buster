@@ -17,6 +17,10 @@ int cr_empty_unsigned(unsigned long);
 int cr_schar(signed char);
 int cr_large(int);
 int cr_nested(int, int);
+int cr_bitfield_u3(unsigned);
+int cr_bitfield_s4(int);
+int cr_bitfield_ul20(unsigned long);
+int cr_bitfield_ul33(unsigned long);
 
 static void probes_int(const char* name, int (*fn)(int), const int* values, unsigned count)
 {
@@ -91,6 +95,26 @@ int main(void)
         {
             printf("nested %d %d %d\n", av[i], bv[j], cr_nested(av[i], bv[j]));
         }
+    }
+    const unsigned b3v[] = { 0u, 1u, 6u, 7u };
+    for (unsigned i = 0; i < sizeof b3v / sizeof b3v[0]; i += 1)
+    {
+        printf("bitfield u3 %u %d\n", b3v[i], cr_bitfield_u3(b3v[i]));
+    }
+    const int b4v[] = { -8, -4, -1, 0, 3, 7 };
+    for (unsigned i = 0; i < sizeof b4v / sizeof b4v[0]; i += 1)
+    {
+        printf("bitfield s4 %d %d\n", b4v[i], cr_bitfield_s4(b4v[i]));
+    }
+    static const unsigned long b20v[] = { 0UL, 1UL, 0xfffffUL };
+    for (unsigned i = 0; i < sizeof b20v / sizeof b20v[0]; i += 1)
+    {
+        printf("bitfield ul20 %lu %d\n", b20v[i], cr_bitfield_ul20(b20v[i]));
+    }
+    static const unsigned long b33v[] = { 0UL, 0xffffffffUL, 0x1ffffffffUL };
+    for (unsigned i = 0; i < sizeof b33v / sizeof b33v[0]; i += 1)
+    {
+        printf("bitfield ul33 %lu %d\n", b33v[i], cr_bitfield_ul33(b33v[i]));
     }
     return 0;
 }

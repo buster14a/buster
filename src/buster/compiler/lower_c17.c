@@ -3683,6 +3683,80 @@ static inline bool wf_attr_is(const uint8_t* name, uint32_t len, const char* wan
     return (size_t)len == wl && memcmp(name, want, wl) == 0;
 }
 
+typedef struct WfAttrIntMode WfAttrIntMode;
+struct WfAttrIntMode
+{
+    const char* name;
+    uint8_t len;
+    uint8_t bytes;
+};
+
+// Integer modes accepted by `__attribute__((mode(...)))` on x86-64 (#5572, #6788).
+// Each entry maps a bare mode name (after stripping optional surrounding `__...__`) to its x86-64 byte width;
+// signedness and canonical integer rank come from wf_type_mode_cold using the typedef's underlying integer type.
+// On x86-64 Linux (LP64), `DI`, `word`, `pointer` and `unwind_word` are 8 bytes (`long` / `unsigned long`, 8-byte aligned).
+static const WfAttrIntMode wf_attr_int_modes[] = {
+    {
+        .name = "QI",
+        .len = 2u,
+        .bytes = 1u,
+    },
+    {
+        .name = "byte",
+        .len = 4u,
+        .bytes = 1u,
+    },
+    {
+        .name = "HI",
+        .len = 2u,
+        .bytes = 2u,
+    },
+    {
+        .name = "SI",
+        .len = 2u,
+        .bytes = 4u,
+    },
+    {
+        .name = "DI",
+        .len = 2u,
+        .bytes = 8u,
+    },
+    {
+        .name = "word",
+        .len = 4u,
+        .bytes = (uint8_t)BUSTER_WF_TARGET_WORD_BYTES,
+    },
+    {
+        .name = "pointer",
+        .len = 7u,
+        .bytes = (uint8_t)BUSTER_WF_TARGET_POINTER_BYTES,
+    },
+    {
+        .name = "unwind_word",
+        .len = 11u,
+        .bytes = (uint8_t)BUSTER_WF_TARGET_UNWIND_WORD_BYTES,
+    },
+    {
+        .name = "TI",
+        .len = 2u,
+        .bytes = 16u,
+    },
+};
+
+BUSTER_WF_COLD
+static uint8_t wf_attr_int_mode_bytes_cold(const uint8_t* name, uint32_t len)
+{
+    uint8_t bytes = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(wf_attr_int_modes) / sizeof(wf_attr_int_modes[0])) && bytes == 0u; i += 1u)
+    {
+        if (len == (uint32_t)wf_attr_int_modes[i].len && memcmp(name, wf_attr_int_modes[i].name, wf_attr_int_modes[i].len) == 0)
+        {
+            bytes = wf_attr_int_modes[i].bytes;
+        }
+    }
+    return bytes;
+}
+
 enum WfAttrKind
 {
     WF_ATTR_NONE = 0,
@@ -4781,16 +4855,11 @@ static void wf_apply_attr_item_cold(WfEngine* eng, uint32_t kind, const uint8_t*
                 ms += 2u;
                 ml -= 4u;
             }
-            msz = wf_attr_is(ms, ml, "QI") || wf_attr_is(ms, ml, "byte") ? 1u
-                  : wf_attr_is(ms, ml, "HI")                              ? 2u
-                  : wf_attr_is(ms, ml, "SI")                              ? 4u
-                  : wf_attr_is(ms, ml, "DI") || wf_attr_is(ms, ml, "word") || wf_attr_is(ms, ml, "pointer") ? 8u
-                  : wf_attr_is(ms, ml, "TI")                              ? 16u
-                                                                          : 0u;
+            msz = wf_attr_int_mode_bytes_cold(ms, ml);
         }
         if (msz == 0u)
         {
-            wf_fail_cold(eng, "mode attribute is supported only for the integer modes QI, HI, SI, DI, TI, byte, word and pointer");
+            wf_fail_cold(eng, "mode attribute is supported only for the integer modes QI, HI, SI, DI, TI, byte, word, pointer and unwind_word");
         }
         eng->decl_attr_mode = msz;
     }
@@ -5363,9 +5432,24 @@ static bool wf_ty_varies_cold(const WfEngine* eng, uint32_t t, bool unknown)
     bool more = true;
     while (more && !result)
     {
-        // What a pointer to an atomic pointer points to counts, too.
-        const uint32_t last = (t & ~BUSTER_WF_TY_PTR_MASK) | (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
-        t = (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_is_atomic_pointer(last) ? wf_ty_unatomic(eng, last) : t;
+        // Unwrap arbitrary nesting of deep-pointer (>7 levels) and _Atomic pointer stand-in structs (#7013).
+        uint32_t prev_sid = eng->struct_count + 1u;
+        bool unwrapping = BUSTER_UNLIKELY(eng->stand_in_count != 0u);
+        while (unwrapping)
+        {
+            const uint32_t last = (t & ~BUSTER_WF_TY_PTR_MASK) | (UINT32_C(1) << BUSTER_WF_TY_PTR_SHIFT);
+            const uint32_t probe = (t & BUSTER_WF_TY_PTR_MASK) != 0u && wf_ty_is_atomic_pointer(last) ? last : t;
+            const uint32_t sid = (probe & BUSTER_WF_TY_STRUCT) != 0u ? ((probe & BUSTER_WF_TY_SID_MASK) >> BUSTER_WF_TY_ID_SHIFT) : 0u;
+            if (sid != 0u && sid < prev_sid && (eng->structs[sid].overlap_flags & BUSTER_WF_STRUCT_IS_POINTER) != 0u)
+            {
+                prev_sid = sid;
+                t = eng->structs[sid].vec_elem_ty;
+            }
+            else
+            {
+                unwrapping = false;
+            }
+        }
         const bool is_array = (t & BUSTER_WF_TY_STRUCT) == 0u && (t & (BUSTER_WF_TY_ARRAY | BUSTER_WF_TY_COMPLEX_ARR)) != 0u;
         const uint32_t id = is_array || wf_ty_is_fnptr(t) || wf_ty_is_fn_type(t) ? (t & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT : 0u;
         more = id != 0u && id <= eng->arr_count;
