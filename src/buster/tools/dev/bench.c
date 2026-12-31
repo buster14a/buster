@@ -1177,6 +1177,17 @@ static uint32_t wfb_pair_order(uint32_t position, uint32_t repeat)
     return result;
 }
 
+#define BUSTER_WFB_SWEEP_ORDER_ALT "alternating-sets"
+
+typedef enum WfbSweepReceiptOrder WfbSweepReceiptOrder;
+enum WfbSweepReceiptOrder
+{
+    WFB_SWEEP_RECEIPT_NONE = 0,
+    WFB_SWEEP_RECEIPT_LEGACY,
+    WFB_SWEEP_RECEIPT_ALT,
+    WFB_SWEEP_RECEIPT_INVALID,
+};
+
 // Ordinary --sweep order (#7192): even sets (0, 2) run main, head, head-again, main-again; odd sets (1, 3) run
 // head-again, main-again, main, head so any slow place in the quartet hits main and head equally. With
 // alternating=false, matches legacy fixed order (every set runs main, head, head-again, main-again).
@@ -3913,6 +3924,66 @@ static bool wfb_pair_env_setup(WfbPairEnv* pe, char** const* unit_argv, uint32_t
     return ok;
 }
 
+// Classifies a --sweep-receipt prefix unambiguously before spawning anything (#7192):
+// - NULL -> NONE
+// - Valid space-separated tokens with no order= or rounds= -> LEGACY (preserves fixed schedule)
+// - Valid tokens ending in exact order=alternating-sets (single order= token, no rounds=) -> ALT
+// - Any malformed whitespace/control/overlong text, unknown/duplicate/misplaced order=, embedded rounds=,
+//   or invalid/duplicate copies= token -> INVALID (fail closed with exit 2).
+static WfbSweepReceiptOrder wfb_sweep_receipt_order(const char* receipt, int* copies_out)
+{
+    WfbSweepReceiptOrder order = WFB_SWEEP_RECEIPT_NONE;
+    int parsed_copies = -1;
+    if (receipt != NULL)
+    {
+        const size_t len = strlen(receipt);
+        char copy[480];
+        bool ok = len > 0u && len < sizeof(copy);
+        if (ok)
+        {
+            memcpy(copy, receipt, len + 1u);
+            char* toks[16];
+            const int nt = wfb_split_spaces(copy, toks, 16);
+            ok = nt > 0;
+            bool saw_alt = false;
+            bool saw_copies = false;
+            for (int i = 0; ok && i < nt; i += 1)
+            {
+                const char* val = NULL;
+                if (strncmp(toks[i], "rounds=", 7u) == 0)
+                {
+                    ok = false;
+                }
+                else if (strncmp(toks[i], "order=", 6u) == 0)
+                {
+                    ok = !saw_alt && i == nt - 1 && strcmp(toks[i] + 6u, BUSTER_WFB_SWEEP_ORDER_ALT) == 0;
+                    saw_alt = ok;
+                }
+                else if (strncmp(toks[i], "copies=", 7u) == 0)
+                {
+                    uint32_t cval = 0u;
+                    ok = !saw_copies && wfb_parse_kv(toks[i], "copies", &val) && wfb_parse_u32_exact(val, &cval) && cval <= (uint32_t)INT_MAX;
+                    if (ok)
+                    {
+                        parsed_copies = (int)cval;
+                        saw_copies = true;
+                    }
+                }
+            }
+            order = !ok ? WFB_SWEEP_RECEIPT_INVALID : saw_alt ? WFB_SWEEP_RECEIPT_ALT : WFB_SWEEP_RECEIPT_LEGACY;
+        }
+        else
+        {
+            order = WFB_SWEEP_RECEIPT_INVALID;
+        }
+    }
+    if (copies_out != NULL)
+    {
+        *copies_out = parsed_copies;
+    }
+    return order;
+}
+
 // Only the sweep's first pass can end before the requested number of rounds (tools/dev/bench_sweep.c).
 static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* labels, int arms, const WfbPairSample* samples, int rounds);
 
@@ -3969,6 +4040,32 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
         fprintf(stderr, "wf_bench: --pair takes 1 to %d arms of LABEL cmd..., and with --copies N at most %d copies in all\n", BUSTER_WFB_MAX_VARIANTS, BUSTER_WFB_MAX_UNITS);
         result = 2;
         done = true;
+    }
+    int receipt_copies = -1;
+    const WfbSweepReceiptOrder receipt_order = (!done && !config->both_orders) ? wfb_sweep_receipt_order(config->sweep_receipt, &receipt_copies) : WFB_SWEEP_RECEIPT_NONE;
+    if (!done && !config->both_orders && receipt_order != WFB_SWEEP_RECEIPT_NONE)
+    {
+        const bool sweep_shape = nv == 4 && config->repeat == 2 && (copies == 2 || copies == 4) &&
+                                 strcmp(var_label[0], "main") == 0 && strcmp(var_label[1], "head") == 0 &&
+                                 strcmp(var_label[2], "head-again") == 0 && strcmp(var_label[3], "main-again") == 0;
+        if (receipt_order == WFB_SWEEP_RECEIPT_INVALID)
+        {
+            fprintf(stderr, "wf_bench: --sweep-receipt has an invalid or unsupported order token\n");
+            result = 2;
+            done = true;
+        }
+        else if (receipt_order == WFB_SWEEP_RECEIPT_ALT && (!sweep_shape || (receipt_copies >= 0 && receipt_copies != copies)))
+        {
+            fprintf(stderr, "wf_bench: --sweep-receipt order=%s requires 4 sweep arms, --repeat 2 and matching --copies 2 or 4\n", BUSTER_WFB_SWEEP_ORDER_ALT);
+            result = 2;
+            done = true;
+        }
+        else if (receipt_order == WFB_SWEEP_RECEIPT_LEGACY && receipt_copies >= 0 && receipt_copies != copies)
+        {
+            fprintf(stderr, "wf_bench: --sweep-receipt copies=%d does not match --copies %d\n", receipt_copies, copies);
+            result = 2;
+            done = true;
+        }
     }
     if (!done)
     {
@@ -4247,9 +4344,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
         }
         else if (!done)
         {
-            const bool sweep_alt = config->sweep_receipt != NULL && nv == 4 && config->repeat == 2 && (copies == 2 || copies == 4) &&
-                                   strcmp(var_label[0], "main") == 0 && strcmp(var_label[1], "head") == 0 &&
-                                   strcmp(var_label[2], "head-again") == 0 && strcmp(var_label[3], "main-again") == 0;
+            const bool sweep_alt = receipt_order == WFB_SWEEP_RECEIPT_ALT;
             const uint32_t round_runs = unit_count * (uint32_t)config->repeat;
             WfbSibling sw;
             wfb_sibling_begin(&sw, config->sibling);
@@ -4286,7 +4381,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
                     fprintf(raw, "%s\n", line);
                     prev = v;
                 }
-                if (!done && config->sweep_receipt != NULL && wfs_pair_clear(config, var_label, nv, samples, r))
+                if (!done && sweep_alt && wfs_pair_clear(config, var_label, nv, samples, r))
                 {
                     rounds = r;
                 }
