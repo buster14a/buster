@@ -158,6 +158,10 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
+    Then each driver shows that it is the one of this sweep, since all are called `buster-cc` and the timed copies have names
+    of their own (#7174). `buster-cc` makes `-O0`'s code of a small unit under `-O2`, too, `buster-opt` optimizes it and
+    `--opt-list` says so, and `buster-cxx` reads C++. A driver that doesn't ends the hold, and already ends `--sweep build`
+    where the CPU runs the drivers. A new way to choose the compiler or its mode needs its question in `wfs_shows_mode`.
     Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
     descriptor uses the same implementation as `fetch-suite` on x86-64 with SHA, SSSE3 and SSE4.1, and
     the portable object-record implementation elsewhere. No digest is cached across cells.
@@ -170,8 +174,8 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   can
   still build an old revision and a new one. They compile each side from its own tree's description, so a change to how the
   programs are built can break them without anybody noticing. It builds `buster-cc` and `buster-opt` at two pads and
-  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, checks the places and times
-  nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
+  `buster-ld` at its four places, of `REV` (`HEAD`) and of each revision that the file names, asks the drivers what they are
+  as a sweep does, checks the places and times nothing: 77 s on four CPUs. `comparison-builds.yml` runs it on pull requests that change what the comparisons read. A step
   of [the restructuring](../structure.md) that changes how a revision is built adds the last one before it.
 - **`wf_bench --corpora`** (`src/buster/tools/dev/bench_corpora.c`) runs it once for each of the seven pinned corpora,
   as
@@ -184,16 +188,20 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (17 cases).
+    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (18 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
     `wf_handle_directive` and `wf_warp_inactive_if`, each have pairwise distinct `addr & 0xfff` across an arm's
-    binaries, and so must B1's `wf_opt_ssa_finalize` where they have it: `buster-opt` does. Where none does, the last line
-    says that B1's code is unchecked, and a `--sweep` of `buster-opt` ends. With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
+    binaries. In `buster-opt` the first two are wrappers of 84 and 35 bytes, and its list has the walks behind them instead:
+    `wf_eval_expr_base` and `wf_lower_function_body_base` for `-O0`'s code, B1's `wf_sink_walk_expr` and
+    `wf_sink_walk_body`, and `wf_opt_ssa_finalize` for the rest of B1 (#7174). One program with any function that only
+    `buster-opt` has makes all of them a `buster-opt`, so one that has lost a name is refused. If none has such a function, the
+    last line says that a `buster-opt`'s walks would be unchecked, and a `--sweep` of `buster-opt` ends.
+    With a second arm after `:::`, the head's binaries at the base's pads in the same order, each symbol
     must also have the same `addr & 0xfff` in both arms at each pad (#5237). It names every collision and mismatch.
     `--line-places N` in front of the binaries also asks for `N` different places of each in its 64-byte line, and `--linker`
-    reads the hot functions of `buster-ld` instead. All three lists are in `src/buster/tools/dev/hot_functions.h`.
+    reads the hot functions of `buster-ld` instead. All lists are in `src/buster/tools/dev/hot_functions.h`.
   - `--perproc-list FILE` times one command a line; with `--perf-reps` the whole list is counted
     through `--run-list-once`.
   - `--pair -- LABEL cmd... ::: LABEL cmd...` interleaves builds round by round. It takes 1 to 8 arms; more exit 2
@@ -343,7 +351,7 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
 
   In `buster-opt`, B1's code (`.text.wf_opt_b1`, `.text.wf_opt_ssa`) comes after the hot sections. So `wf_pad.o`
   alone never moves it within its page, and two pads can leave it at one place in its cache line, as 0 and 528 do at
-  `c1bdd07`. `--check-placements` compares its `wf_opt_ssa_finalize` too.
+  `c1bdd07`. `--check-placements` compares its two walks and `wf_opt_ssa_finalize` too.
 
   In `buster-cxx` two hot functions are marked cold, since C seldom runs them. They stand in `.text.unlikely`, in
   front of everything that `wf_pad.o` moves. So `--sweep` pads that section there, and all behind it moves along.

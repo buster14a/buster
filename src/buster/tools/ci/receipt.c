@@ -502,7 +502,7 @@ struct ShippedProgram
 };
 
 static const char* const hot_cc[] = { BUSTER_WF_HOT_ENGINE, NULL };
-static const char* const hot_opt[] = { BUSTER_WF_HOT_ENGINE, BUSTER_WF_HOT_OPTIMIZER, NULL };
+static const char* const hot_opt[] = { BUSTER_WF_HOT_OPTIMIZER, NULL };
 static const char* const hot_cxx[] = { BUSTER_WF_HOT_CXX, NULL };
 static const char* const hot_ld[] = { BUSTER_WF_HOT_LINKER, NULL };
 static const char* const hot_ldc[] = { BUSTER_WF_HOT_CLIENT, NULL };

@@ -637,6 +637,29 @@ static bool wfs_commands(char* const* commands, uint32_t count)
     return good;
 }
 
+// Whether each side's builds of a driver, DIR/SIDE/pPAD/PROGRAM, are that driver. Nothing about a file says what it does: a sweep has them
+// all under one name, and the copies that it times have names of their own. So each compiles a small unit and shows its mode (#7174):
+// buster-cc makes -O0's code under -O2, too, buster-opt optimizes the function and says so, and only buster-cxx reads C++. The first
+// one that is something else is named.
+static bool wfs_shows_mode(const char* directory, WfsDriver which, const char* program)
+{
+    // Each is asked under -O2. Without it a buster-opt writes buster-cc's object.
+    static const char* const asks[WFS_DRIVERS] = {
+        "\"$driver\" -O2 -c mode.c -o mode.o > said 2>&1 && grep -aq wf_bench_plain mode.o && ! grep -aq wf_bench_optimized mode.o",
+        "\"$driver\" -O2 --opt-list -c mode.c -o mode.o > said 2>&1 && grep -aq wf_bench_optimized mode.o && grep -Eq '^wf_opt_fn: 0 wf_bench_optimized optimized' said",
+        "\"$driver\" --declarations mode.cpp > said 2>&1 && grep -q wf_bench_space said",
+    };
+    return wfs_shell("cd '%s' && at=$(pwd -P) && room=$(mktemp -d) && trap 'rm -rf \"$room\"' EXIT && cd \"$room\" && "
+                     "printf '#ifdef __OPTIMIZE__\\nint wf_bench_optimized(int x) { return x + 1; }\\n#else\\nint wf_bench_plain(int x) { return x + 1; }\\n#endif\\n' > mode.c && "
+                     "echo 'namespace wf_bench_space { struct mode; }' > mode.cpp && "
+                     "for driver in \"$at\"/base/p*/%s \"$at\"/head/p*/%s\n"
+                     "do\n"
+                     "rm -f mode.o said\n"
+                     "%s || { echo \"wf_bench: $driver isn't %s in the mode that is timed. It said:\" >&2; head -c 400 said >&2; exit 1; }\n"
+                     "done",
+                     directory, program, program, asks[which], wfs_driver_names[which]) == 0;
+}
+
 // How a program's builds are placed: the names of the places, its hot functions, and in how many places of the 64-byte line
 // each has to be, if that counts.
 typedef struct WfsPlaces WfsPlaces;
@@ -716,6 +739,11 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
     }
     wfs_expect(wfs_commands(commands, 2u * BUSTER_WFS_PADS) ? 0 : 1, "building the drivers");
     // A buster-opt without the function that stands for B1's code ends it too.
+    // A hold asks them again. Here it saves the wait for one, if this CPU runs them at all.
+    if (__builtin_cpu_supports("avx512vbmi2"))
+    {
+        wfs_expect(wfs_shows_mode(directory, which, "buster-cc") ? 0 : 1, "asking the drivers what they are");
+    }
     wfs_places(directory, (WfsPlaces){ .program = "buster-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = which == WFS_DRIVER_OPT ? &wfb_hot_optimizer : which == WFS_DRIVER_CXX ? &wfb_hot_cxx : &wfb_hot_driver });
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
     wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s %s' && %s; } > manifest", directory, corpora, which == WFS_DRIVER_OPT ? "-O2" : "-", base, head, wfs_hashes(corpora)), "writing the manifest");
@@ -832,6 +860,10 @@ static int wfs_hold(const char* directory, const char* self, const char* key)
     else if (wfs_shell("cd '%s' && { head -n 1 manifest && %s; } | cmp -s - manifest", directory, wfs_hashes(settings.only)) != 0)
     {
         fputs("sweep: the files here aren't the manifest's\n", stderr);
+        status = 1;
+    }
+    else if (!wfs_shows_mode(directory, wfs_driver_of(&settings), "buster-cc"))
+    {
         status = 1;
     }
     const uint64_t checking = wfb_now_ns() - start;
@@ -1186,6 +1218,57 @@ static bool wfs_test_corpus_hash(void)
     return ok;
 }
 
+// Eight kinds of drivers, each a few lines of shell, in the place of each driver that a sweep can be of. Only the right kind passes, alone and
+// behind three that are right.
+static bool wfs_test_modes(const char* work)
+{
+    static const struct
+    {
+        const char* what;
+        const char* body;
+        bool passes[WFS_DRIVERS];
+    } kinds[] = {
+        { "a buster-cc", "case \" $* \" in *' --opt-list '*|*' --declarations '*) echo 'unsupported option'; exit 1 ;; esac; echo wf_bench_plain > \"$last\"", { true, false, false } },
+        { "a buster-opt", "case \" $* \" in *' --declarations '*) exit 1 ;; *' --opt-list '*) echo 'wf_opt_fn: 0 wf_bench_optimized optimized' ;; esac; echo wf_bench_optimized > \"$last\"", { false, true, false } },
+        { "a buster-opt that keeps to -O0's code", "echo 'wf_opt_fn: 0 wf_bench_optimized O0'; echo wf_bench_optimized > \"$last\"", { false, false, false } },
+        { "a buster-opt that takes no -O2", "echo wf_bench_plain > \"$last\"", { true, false, false } },
+        { "a buster-cxx", "case \" $* \" in *' --declarations '*) echo 'namespace wf_bench_space' ;; *) exit 1 ;; esac", { false, false, true } },
+        { "one that does nothing", ":", { false, false, false } },
+        { "one that fails behind its work", "echo wf_bench_plain | tee \"$last\"; echo wf_bench_space; exit 1", { false, false, false } },
+        { "one that can't start", NULL, { false, false, false } },
+    };
+    bool ok = true;
+    for (size_t kind = 0u; kind < sizeof(kinds) / sizeof(kinds[0]); kind += 1u)
+    {
+        for (uint32_t which = 0u; which < WFS_DRIVERS; which += 1u)
+        {
+            for (uint32_t others = 0u; others < 2u; others += 1u)
+            {
+                static const uint32_t right[WFS_DRIVERS] = { 0u, 1u, 4u };
+                bool made = wfs_shell("rm -rf '%s/modes' && mkdir -p '%s/modes/base/p0' '%s/modes/base/p528' '%s/modes/head/p0' '%s/modes/head/p528'", work, work, work, work, work) == 0;
+                static const char* const places[4] = { "base/p0", "base/p528", "head/p0", "head/p528" };
+                for (uint32_t place = 0u; made && place < 4u; place += 1u)
+                {
+                    const char* const body = kinds[others != 0u && place != 3u ? right[which] : kind].body;
+                    const char* const path = wfb_text("%s/modes/%s/driver", work, places[place]);
+                    FILE* const file = fopen(path, "w");
+                    made = file != NULL && (body == NULL || fprintf(file, "#!/bin/sh\nfor last; do :; done\n%s\n", body) > 0);
+                    made = file != NULL && fclose(file) == 0 && made && (body == NULL || chmod(path, 0755) == 0);
+                }
+                const int saved = wfb_silence_stderr();
+                const bool passed = made && wfs_shows_mode(wfb_text("%s/modes", work), (WfsDriver)which, "driver");
+                wfb_restore_stderr(saved);
+                if (!made || passed != kinds[kind].passes[which])
+                {
+                    fprintf(stderr, "wf_bench --self-test FAIL: %s%s %s as %s\n", kinds[kind].what, others != 0u ? " behind three that are right" : "", passed ? "passes" : "is refused", wfs_driver_names[which]);
+                    ok = false;
+                }
+            }
+        }
+    }
+    return ok;
+}
+
 static int wfb_self_test_sweep(void)
 {
     static const struct
@@ -1228,6 +1311,7 @@ static int wfb_self_test_sweep(void)
     };
     char work[] = "/tmp/wf-bench-sweep.XXXXXX";
     bool ok = mkdtemp(work) != NULL && wfs_shell("mkdir '%s/raw'", work) == 0;
+    ok = ok && wfs_test_modes(work);
     if (!wfs_test_limits())
     {
         fputs("wf_bench --self-test FAIL: --sweep's early stopping bounds\n", stderr);
