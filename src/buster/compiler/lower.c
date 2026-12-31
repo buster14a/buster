@@ -37183,10 +37183,15 @@ static void wf_materialize_any_proto_cold(WfEngine* eng, uint32_t name_id, uint3
 #endif
                 const WfFailure was = wf_failure_now(eng);
                 const bool stays = eng->fail_stays;
-                (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp->ret_type, &pr);
+                // `int (T)` has a type T or declares T, so what the calling body hides is shown before a list with parentheses is read. Any other list without its types fails.
+                const bool hides = eng->late_name_count != 0u;
+                const bool groups = hides && memchr(lt->kind + base, WF_TOK_LPAREN, lp->tok_len) != NULL;
                 uint32_t shown[BUSTER_WF_PROTO_SHOWN];
-                const uint32_t n = eng->failed && eng->late_name_count != 0u ? wf_show_proto_names_cold(eng, name_id, lt->kind + base, lt->data + base, lp->tok_len, shown) : 0u;
-                if (n != 0u)
+                uint32_t n = groups ? wf_show_proto_names_cold(eng, name_id, lt->kind + base, lt->data + base, lp->tok_len, shown) : 0u;
+                (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp->ret_type, &pr);
+                const bool again = eng->failed && hides && !groups;
+                n = again ? wf_show_proto_names_cold(eng, name_id, lt->kind + base, lt->data + base, lp->tok_len, shown) : n;
+                if (again && n != 0u)
                 {
                     eng->fail_stays = stays;
                     wf_failure_take_back(eng, was);
@@ -39847,7 +39852,7 @@ static bool wf_least_late_ids_cold(WfEngine* eng)
             const __m512i behind = _mm512_loadu_si512((const void*)(eng->late_behind + row));
             const __m512i next = _mm512_loadu_si512((const void*)(eng->late_behind + row + 1u));
             sorted = sorted && _mm512_mask_cmpgt_epu32_mask(wf_first_rows(count - row - 1u), behind, next) == 0u;
-            least = _mm512_mask_min_epu32(least, wf_first_rows(count - row), least, _mm512_loadu_si512((const void*)(ids + row)));
+            least = _mm512_min_epu32(least, _mm512_mask_mov_epi32(none, wf_first_rows(count - row), _mm512_loadu_si512((const void*)(ids + row))));
         }
         eng->late_least[from / 64u] = _mm512_reduce_min_epu32(least);
     }
@@ -39892,10 +39897,10 @@ static inline __attribute__((always_inline)) uint32_t wf_hide_names_behind(WfEng
         for (uint32_t some = has | (first == row / 64u ? 1u : 0u); some != 0u; some &= some - 1u)
         {
             const uint32_t from = (first + (uint32_t)__builtin_ctz(some)) * 64u;
-            const uint64_t a = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from)), last);
-            const uint64_t b = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from + 16u)), last);
-            const uint64_t c = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from + 32u)), last);
-            const uint64_t d = _mm512_cmple_epu32_mask(_mm512_loadu_si512((const void*)(ids + from + 48u)), last);
+            const uint64_t a = _mm512_mask_cmple_epu32_mask(0xffffu, _mm512_loadu_si512((const void*)(ids + from)), last);
+            const uint64_t b = _mm512_mask_cmple_epu32_mask(0xffffu, _mm512_loadu_si512((const void*)(ids + from + 16u)), last);
+            const uint64_t c = _mm512_mask_cmple_epu32_mask(0xffffu, _mm512_loadu_si512((const void*)(ids + from + 32u)), last);
+            const uint64_t d = _mm512_mask_cmple_epu32_mask(0xffffu, _mm512_loadu_si512((const void*)(ids + from + 48u)), last);
             const uint64_t rows = ~UINT64_C(0) << (row > from ? row - from : 0u) & _bzhi_u64(~UINT64_C(0), count - from < 64u ? count - from : 64u);
             for (uint64_t left = (d << 48 | c << 32 | b << 16 | a) & rows; left != 0u; left &= left - 1u)
             {

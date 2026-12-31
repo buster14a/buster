@@ -887,7 +887,7 @@ static bool wf_ai_find_late_rows_cold(const WfEngine* eng, WfAlwaysInline* st, W
             const uint32_t row = first * 64u + (uint32_t)__builtin_ctzll(some) * 16u;
             const __m512i words = _mm512_loadu_si512((const void*)(ids + row));
             const __m512i bit = _mm512_sllv_epi32(one, _mm512_and_si512(words, low));
-            const __mmask16 may = _mm512_mask_test_epi32_mask(_mm512_cmple_epu32_mask(words, last), bit, _mm512_permutexvar_epi32(_mm512_srli_epi32(words, 5), bits));
+            const __mmask16 may = _mm512_mask_test_epi32_mask(_mm512_mask_cmple_epu32_mask(0xffffu, words, last), bit, _mm512_permutexvar_epi32(_mm512_srli_epi32(words, 5), bits));
             for (uint32_t left = BUSTER_LIKELY(may == 0u) || row >= count ? 0u : may & wf_first_rows(count - row); left != 0u && used < BUSTER_WF_AI_LATE_ROWS; left &= left - 1u)
             {
                 const uint32_t at = row + (uint32_t)__builtin_ctz(left);
