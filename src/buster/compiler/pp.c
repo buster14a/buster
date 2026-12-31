@@ -15666,6 +15666,9 @@ static int64_t wf_pp_eval_has_query_resolved_cold(WfEngine* eng, uint32_t qid, c
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || wf_sync_has_builtin_cold(s, sl) ||
                           strcmp(s, "__builtin_fabs") == 0 || strcmp(s, "__builtin_fabsf") == 0 ||
+                          strcmp(s, "__builtin_isgreater") == 0 || strcmp(s, "__builtin_isgreaterequal") == 0 ||
+                          strcmp(s, "__builtin_isless") == 0 || strcmp(s, "__builtin_islessequal") == 0 ||
+                          strcmp(s, "__builtin_islessgreater") == 0 || strcmp(s, "__builtin_isunordered") == 0 ||
                           wf_library_builtin_find_cold(s, sl) != NULL || wf_atomic_has_builtin_cold(s, sl) ||
                           wf_c11_atomic_find_cold(s, sl) != NULL)
                              ? 1

@@ -477,6 +477,64 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     return ty;
 }
 
+// Materializes the first operand of a C17 FP relational builtin before the second operand runs (#6742), preserving
+// immediates and refusing binary128/wide _Atomic operands to -O0 where their dedicated lowering runs.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_b1_fp_rel_arg0(WfB1FnCtx* fc, WfB1Val v)
+{
+    WfB1Val out = v;
+    const uint8_t vk = wf_b1_v_kind(v);
+    if (vk != WF_B1_V_IMM_I && vk != WF_B1_V_IMM_F)
+    {
+        const WfB1Val v0 = (v.wf_ty & (BUSTER_WF_TY_BITFIELD | BUSTER_WF_B1_TY_FUNCTION_NAME)) != 0u ? wf_b1_operand_cold(fc, v) : v;
+        if (wf_ty_is_real_scalar(v0.wf_ty) && !wf_b1_refuse_type(fc, wf_ty_strip_bitfield(v0.wf_ty)))
+        {
+            const uint32_t id0 = wf_b1_materialize_rval(fc, v0);
+            if (wf_b1_ok(fc) && id0 != BUSTER_WF_IR_VAL_NONE)
+            {
+                out = wf_b1_make_rval(id0, wf_ty_strip_atomic(wf_ty_strip_bitfield(v0.wf_ty)), 0u);
+            }
+        }
+    }
+    return out;
+}
+
+// Common B1 lowering for __builtin_isgreater..__builtin_isunordered (#6742): validates real operands, converts to the
+// common real floating type (float, double or x87 long double; binary128 refuses to -O0) and emits one quiet FCMP.
+BUSTER_WF_OPT_B1_COLD_OZ
+static WfB1Val wf_b1_emit_fp_rel(WfB1FnCtx* fc, WfNamedBuiltin which, WfB1Val lhs, WfB1Val rhs)
+{
+    static const uint8_t preds[6] = {
+        WF_IR_FCMP_OGT,
+        WF_IR_FCMP_OGE,
+        WF_IR_FCMP_OLT,
+        WF_IR_FCMP_OLE,
+        WF_IR_FCMP_ONE,
+        WF_IR_FCMP_UNO,
+    };
+    WfB1Val res = wf_b1_v_none();
+    if (BUSTER_UNLIKELY(((lhs.wf_ty | rhs.wf_ty) & (BUSTER_WF_TY_BITFIELD | BUSTER_WF_B1_TY_FUNCTION_NAME)) != 0u))
+    {
+        lhs = wf_b1_operand_cold(fc, lhs);
+        rhs = wf_b1_operand_cold(fc, rhs);
+    }
+    const uint32_t lty = (lhs.wf_ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, lhs.wf_ty) : lhs.wf_ty;
+    const uint32_t rty = (rhs.wf_ty & BUSTER_WF_TY_ARRAY) != 0u ? wf_ty_decay_array(fc->eng, rhs.wf_ty) : rhs.wf_ty;
+    if (!wf_fp_rel_invalid_cold(fc->eng, lty, rty) && !wf_b1_refuse_type(fc, lty) && !wf_b1_refuse_type(fc, rty) && wf_b1_ok(fc))
+    {
+        const uint32_t cty = wf_ty_common(wf_ty_strip_atomic(wf_ty_strip_bitfield(lty)), wf_ty_strip_atomic(wf_ty_strip_bitfield(rty)));
+        const uint32_t l = wf_b1_materialize_as(fc, lhs, cty);
+        const uint32_t r = wf_b1_materialize_as(fc, rhs, cty);
+        if (wf_b1_ok(fc) && l != BUSTER_WF_IR_VAL_NONE && r != BUSTER_WF_IR_VAL_NONE)
+        {
+            const uint32_t id = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fc->fp_flags, l, r, BUSTER_WF_IR_VAL_NONE,
+                                                   preds[which - WF_BUILTIN_ISGREATER], 0u, 0u);
+            res = wf_b1_make_cmp_i1(id);
+        }
+    }
+    return res;
+}
+
 // The value of the expression [S, E), a part of a larger one that the engine has divided.
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_part(WfB1SinkCtx* sink, uint32_t s, uint32_t e)
@@ -602,7 +660,11 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         else
         {
             last = p + 1u;
-            const WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
+            WfB1Val v = wf_sink_eval_expr_val(sink, p + 1u, 0u, &p);
+            if (n == 0u && wf_named_builtin_is_fp_rel(which) && wf_b1_ok(fc))
+            {
+                v = wf_b1_fp_rel_arg0(fc, v);
+            }
             if (n < 4u)
             {
                 args[n] = v;
@@ -705,6 +767,12 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             }
             break;
             case WF_BUILTIN_COMPLEX: wf_b1_refuse(fc, WF_B1_REFUSE_COMPLEX_TYPE, "a complex value"); break;
+            case WF_BUILTIN_ISGREATER:
+            case WF_BUILTIN_ISGREATEREQUAL:
+            case WF_BUILTIN_ISLESS:
+            case WF_BUILTIN_ISLESSEQUAL:
+            case WF_BUILTIN_ISLESSGREATER:
+            case WF_BUILTIN_ISUNORDERED: *out = wf_b1_emit_fp_rel(fc, which, args[0], args[1]); break;
             case WF_BUILTIN_ROTATELEFT32:
             case WF_BUILTIN_ROTATELEFT64:
             case WF_BUILTIN_ROTATERIGHT32:

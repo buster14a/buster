@@ -37,8 +37,10 @@ BUSTER_WF_COLD_OZ static uint32_t wf_parse_type_name_cold(WfEngine* eng, uint32_
 BUSTER_WF_WARM_OZ static WfVal wf_lower_expr_slice_ex(WfEngine* eng, uint32_t start, uint32_t end, uint8_t dst_reg, uint32_t outer_live);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_atomic_read_cold(WfEngine* eng, WfVal v);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_atomic_argument_cold(WfEngine* eng, WfVal av, uint32_t pty);
-// What outer_live may say besides, to have an object's place and not what an atomic one has (compiler/lower_atomic.c).
+// What outer_live may say besides, to have an object's place and not what an atomic one has (compiler/lower_atomic.c),
+// or for an expression whose value nobody uses.
 #define BUSTER_WF_LIVE_PLACE (UINT32_C(1) << 30)
+#define BUSTER_WF_LIVE_UNUSED (UINT32_C(1) << 31)
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_convert_cold(WfEngine* eng, WfVal v, uint32_t cty);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_to_real_cold(WfEngine* eng, WfVal v, uint32_t dst_ty, uint8_t dst_reg);
 BUSTER_WF_PRESERVE_COLD static WfVal wf_cx_truth_cold(WfEngine* eng, WfVal v, uint8_t dst_reg);
@@ -8772,6 +8774,231 @@ static WfVal wf_eval_builtin_complex_cold(WfEngine* eng, uint32_t lparen, uint32
     return result;
 }
 
+// Captures a real scalar operand's value into a fresh frame slot before the second operand of a relational builtin runs,
+// so each argument is evaluated once in order without aliasing or register clobber (#6742). Wide _Atomic operands
+// (_Atomic long double, _Atomic __float128, _Atomic __int128) go through wf_emit_atomic_read_cold (__atomic_load)
+// before any qualifier removal; <= 8B _Atomic scalars load atomically through wf_emit_load_lval.
+BUSTER_WF_PRESERVE_COLD
+static WfVal wf_fp_rel_snapshot_cold(WfEngine* eng, WfVal v, uint32_t raw_ty)
+{
+    WfVal out = v;
+    if (BUSTER_UNLIKELY(wf_has_atomic_objects(eng) && wf_val_is_lval(v) && !wf_val_is_imm(v) && wf_ty_is_atomic_wide(raw_ty)))
+    {
+        out = wf_emit_atomic_read_cold(eng, v);
+    }
+    else if (!wf_val_is_imm(v))
+    {
+        const uint32_t plain = wf_ty_strip_atomic(wf_ty_strip_bitfield(raw_ty));
+        if (wf_ty_is_ldouble(plain) || wf_ty_is_i128(plain))
+        {
+            const int32_t slot = wf_i128_alloc_temp_cold(eng);
+            const uint8_t base = wf_val_is_stack(v) ? WF_REG_RBP : wf_val_reg(v);
+            wf_emit_xmm_mem16_cold(eng, false, 0u, base, wf_val_disp(v));
+            wf_emit_xmm_mem16_cold(eng, true, 0u, WF_REG_RBP, slot);
+            out = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, plain, slot);
+        }
+        else
+        {
+            const uint32_t sty = wf_ty_is_bitfield(raw_ty) ? wf_ty_promote_bitfield(raw_ty) : plain;
+            wf_emit_load_lval(eng, v, WF_REG_RAX);
+            eng->fn_next_slot -= 8;
+            const int32_t slot = eng->fn_next_slot;
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
+            out = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, sty, slot);
+        }
+    }
+    return out;
+}
+
+typedef struct WfFpRelDesc WfFpRelDesc;
+struct WfFpRelDesc
+{
+    bool swap;
+    uint8_t setcc;
+    uint8_t f128_setcc;
+    const char* f128_fn;
+};
+
+// Common lowering for __builtin_isgreater, isgreaterequal, isless, islessequal, islessgreater and isunordered (#6742):
+// evaluates both real operands once, converts to their common real floating type and leaves 0 or 1 in eax without raising
+// FE_INVALID on quiet NaNs (ucomis* for float/double, fucomip for x87 long double, __unordtf2-guarded helpers for __float128).
+BUSTER_WF_PRESERVE_COLD
+static void wf_emit_fp_rel_cold(WfEngine* eng, WfNamedBuiltin which, const uint32_t* as, const uint32_t* ae, uint32_t outer_live)
+{
+    static const WfFpRelDesc descs[6] = {
+        {
+            .swap = false,
+            .setcc = 0x97u,
+            .f128_setcc = 0x9Fu,
+            .f128_fn = "__gttf2",
+        },
+        {
+            .swap = false,
+            .setcc = 0x93u,
+            .f128_setcc = 0x9Du,
+            .f128_fn = "__getf2",
+        },
+        {
+            .swap = true,
+            .setcc = 0x97u,
+            .f128_setcc = 0x9Cu,
+            .f128_fn = "__lttf2",
+        },
+        {
+            .swap = true,
+            .setcc = 0x93u,
+            .f128_setcc = 0x9Eu,
+            .f128_fn = "__letf2",
+        },
+        {
+            .swap = false,
+            .setcc = 0x95u,
+            .f128_setcc = 0x95u,
+            .f128_fn = "__eqtf2",
+        },
+        {
+            .swap = false,
+            .setcc = 0x9Au,
+            .f128_setcc = 0x95u,
+            .f128_fn = NULL,
+        },
+    };
+    if (!eng->failed)
+    {
+        // Keep BUSTER_WF_LIVE_PLACE set so wf_fp_rel_snapshot_cold is the single atomic materialization point for each
+        // operand in order (even in discarded calls, where outer_live may carry BUSTER_WF_LIVE_UNUSED).
+        const uint32_t arg_live = (outer_live & ~BUSTER_WF_LIVE_UNUSED) | BUSTER_WF_LIVE_PLACE;
+        WfVal lhs = wf_lower_expr_slice_ex(eng, as[0], ae[0], WF_REG_RAX, arg_live);
+        const uint32_t raw_lty = wf_val_type(lhs);
+        if (!eng->failed && wf_ty_is_real_scalar(raw_lty))
+        {
+            lhs = wf_fp_rel_snapshot_cold(eng, lhs, raw_lty);
+        }
+        WfVal rhs = wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_scalar(2u, false), 0);
+        if (!eng->failed)
+        {
+            rhs = wf_lower_expr_slice_ex(eng, as[1], ae[1], WF_REG_RAX, arg_live);
+        }
+        const uint32_t raw_rty = wf_val_type(rhs);
+        if (!eng->failed && !wf_fp_rel_invalid_cold(eng, raw_lty, raw_rty))
+        {
+            rhs = wf_fp_rel_snapshot_cold(eng, rhs, raw_rty);
+            const uint32_t lty = wf_ty_strip_atomic(wf_ty_strip_bitfield(raw_lty));
+            const uint32_t rty = wf_ty_strip_atomic(wf_ty_strip_bitfield(raw_rty));
+            const uint32_t cty = wf_ty_common(lty, rty);
+            const WfFpRelDesc desc = descs[which - WF_BUILTIN_ISGREATER];
+            if (wf_ty_is_float128(cty))
+            {
+                const WfVal cl = wf_ty_is_float128(lty) ? lhs : wf_emit_f128_cast_cold(eng, lhs, cty, WF_REG_RAX);
+                const WfVal cr = wf_ty_is_float128(rty) ? rhs : wf_emit_f128_cast_cold(eng, rhs, cty, WF_REG_RCX);
+                const int32_t lslot = wf_val_disp(cl);
+                const int32_t rslot = wf_val_disp(cr);
+                wf_call_save_regs_cold(eng, BUSTER_WF_F128_SAVE_MASK);
+                wf_emit_xmm_mem16_cold(eng, false, 0u, WF_REG_RBP, lslot);
+                wf_emit_xmm_mem16_cold(eng, false, 1u, WF_REG_RBP, rslot);
+                wf_emit_f128_call_cold(eng, "__unordtf2");
+                if (desc.f128_fn == NULL)
+                {
+                    const uint8_t cmp[8] = {
+                        0x85u,
+                        0xC0u,
+                        0x0Fu,
+                        desc.f128_setcc,
+                        0xC0u,
+                        0x0Fu,
+                        0xB6u,
+                        0xC0u,
+                    };
+                    wf_emit_raw_cold(eng, cmp, 8u);
+                }
+                else
+                {
+                    // Guard the ordered libgcc call so quiet NaNs return 0 without raising FE_INVALID.
+                    const uint32_t lbl_done = eng->label_count++;
+                    static const uint8_t test_zero[7] = {
+                        0x85u,
+                        0xC0u,
+                        0xB8u,
+                        0x00u,
+                        0x00u,
+                        0x00u,
+                        0x00u,
+                    };
+                    wf_emit_raw_cold(eng, test_zero, 7u);
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+                    wf_emit_xmm_mem16_cold(eng, false, 0u, WF_REG_RBP, lslot);
+                    wf_emit_xmm_mem16_cold(eng, false, 1u, WF_REG_RBP, rslot);
+                    wf_emit_f128_call_cold(eng, desc.f128_fn);
+                    const uint8_t cmp[8] = {
+                        0x85u,
+                        0xC0u,
+                        0x0Fu,
+                        desc.f128_setcc,
+                        0xC0u,
+                        0x0Fu,
+                        0xB6u,
+                        0xC0u,
+                    };
+                    wf_emit_raw_cold(eng, cmp, 8u);
+                    wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_done));
+                }
+                wf_f128_gp_result_cold(eng, 2u, WF_REG_RAX);
+            }
+            else if (wf_ty_is_ldouble(cty))
+            {
+                const WfVal cl = wf_ty_is_x87(lty) ? lhs : wf_emit_ldouble_cast_cold(eng, lhs, cty, WF_REG_RAX);
+                const WfVal cr = wf_ty_is_x87(rty) ? rhs : wf_emit_ldouble_cast_cold(eng, rhs, cty, WF_REG_RCX);
+                wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, desc.swap ? wf_val_disp(cl) : wf_val_disp(cr));
+                wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, desc.swap ? wf_val_disp(cr) : wf_val_disp(cl));
+                const uint8_t code[10] = {
+                    0xDFu,
+                    0xE9u,
+                    0xDDu,
+                    0xD8u,
+                    0x0Fu,
+                    desc.setcc,
+                    0xC0u,
+                    0x0Fu,
+                    0xB6u,
+                    0xC0u,
+                };
+                wf_emit_raw_cold(eng, code, 10u);
+            }
+            else
+            {
+                const bool is_f64 = wf_ty_is_f64(cty);
+                const uint32_t fsz = is_f64 ? 3u : 2u;
+                const WfVal cl = wf_emit_cast_cold(eng, lhs, cty, WF_REG_RAX);
+                wf_emit_load_lval(eng, cl, WF_REG_RAX);
+                eng->fn_next_slot -= 8;
+                const int32_t cslot = eng->fn_next_slot;
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, fsz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, cslot));
+                const WfVal cr = wf_emit_cast_cold(eng, rhs, cty, WF_REG_RCX);
+                wf_emit_load_lval(eng, cr, WF_REG_RCX);
+                wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, fsz, WF_REG_RAX, WF_REG_RBP, 0u, 0u, cslot));
+                wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 0u, WF_REG_RAX);
+                wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 1u, WF_REG_RCX);
+                uint8_t b[12];
+                uint32_t n = 0u;
+                if (is_f64)
+                {
+                    b[n++] = 0x66u;
+                }
+                b[n++] = 0x0Fu;
+                b[n++] = 0x2Eu;
+                b[n++] = desc.swap ? 0xC8u : 0xC1u;
+                b[n++] = 0x0Fu;
+                b[n++] = desc.setcc;
+                b[n++] = 0xC0u;
+                b[n++] = 0x0Fu;
+                b[n++] = 0xB6u;
+                b[n++] = 0xC0u;
+                wf_emit_raw_cold(eng, b, n);
+            }
+        }
+    }
+}
+
 // ++ and -- on a complex object add or subtract 1 from its real part; the postfix forms give the old value.
 BUSTER_WF_PRESERVE_COLD
 static WfVal wf_emit_cx_incdec_cold(WfEngine* eng, WfVal v, bool is_inc, bool is_post)
@@ -9635,6 +9862,17 @@ static bool wf_eval_named_builtin_cold(
         }
         break;
         case WF_BUILTIN_COMPLEX: *out_val = wf_eval_builtin_complex_cold(eng, lparen, rparen, dst_reg, outer_live); break;
+        case WF_BUILTIN_ISGREATER:
+        case WF_BUILTIN_ISGREATEREQUAL:
+        case WF_BUILTIN_ISLESS:
+        case WF_BUILTIN_ISLESSEQUAL:
+        case WF_BUILTIN_ISLESSGREATER:
+        case WF_BUILTIN_ISUNORDERED:
+        {
+            wf_emit_fp_rel_cold(eng, which, as, ae, outer_live);
+            in_rax = true;
+        }
+        break;
         case WF_BUILTIN_ROTATELEFT32:
         case WF_BUILTIN_ROTATELEFT64:
         case WF_BUILTIN_ROTATERIGHT32:

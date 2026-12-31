@@ -895,6 +895,31 @@ pointers_to_function_pointers|ok||int f(int (*a[2])(void), int (**p)(void), int 
 operators_of_all_kinds|ok||typedef int V __attribute__((vector_size(16))); int g(void); void h(void); struct S { int n; }; struct S t(void); int f(int x, double d, _Complex double z, V v, int* p, const int* q, struct S s, void* w, enum E { A } * e, unsigned* u) { (void)(~v + -v); (void)(~z - -z); x ? h() : (void)0; (void)(x ? s : t()); (void)(x ? p : 0); (void)(x ? w : p); return !d + !p + !z + -x + ~x + (*g)() + (**g)() + (int)(p - q) + (int)(w - w) + (int)(e - u) + (x || p) + (d && z) + ((struct S)s).n; }
 arms_void_and_struct|ok||void g(void); struct S { int n; }; void f(int x, struct S s) { x ? g() : s; x ? s : g(); 1 ? g() : s; 0 ? g() : s; }
 arms_void_and_wide|ok||void g(void); void f(int c, long double x, __int128 w, _Complex double z) { c ? g() : x; c ? x : g(); c ? g() : w; c ? w : g(); c ? z : g(); (void)(c ? (void)0 : x); }
+# C17 unordered-aware floating-point comparison builtins (#6742): real operands with at least one real floating type, exact arity 2.
+fp_rel_int_int|floating point comparison requires real operands with at least one floating point type||int f(int a, int b) { return __builtin_isgreater(a, b); }
+fp_rel_int_int_unordered|floating point comparison requires real operands with at least one floating point type||int f(int a, int b) { return __builtin_isunordered(a, b); }
+fp_rel_ptr|floating point comparison requires real operands with at least one floating point type||int f(int* p, double d) { return __builtin_isless(p, d); }
+fp_rel_complex_lhs|floating point comparison requires real operands with at least one floating point type||int f(_Complex double z, double d) { return __builtin_islessequal(z, d); }
+fp_rel_complex_rhs|floating point comparison requires real operands with at least one floating point type||int f(_Complex double z, double d) { return __builtin_islessequal(d, z); }
+fp_rel_struct|floating point comparison requires real operands with at least one floating point type||struct S { int a; }; int f(struct S s, double d) { return __builtin_isgreaterequal(s, d); }
+fp_rel_vector|floating point comparison requires real operands with at least one floating point type||typedef double V __attribute__((vector_size(16))); int f(V v, double d) { return __builtin_islessgreater(v, d); }
+fp_rel_array|floating point comparison requires real operands with at least one floating point type||int f(double d) { double a[2] = { 1.0, 2.0 }; return __builtin_isgreater(a, d); }
+fp_rel_fn_designator|floating point comparison requires real operands with at least one floating point type||int g(void); int f(double d) { return __builtin_isgreater(g, d); }
+fp_rel_void|floating point comparison requires real operands with at least one floating point type||void g(void); int f(double d) { return __builtin_isgreater(g(), d); }
+fp_rel_arity_0|too few arguments to function call||int f(void) { return __builtin_isgreater(); }
+fp_rel_arity_1|too few arguments to function call||int f(double a) { return __builtin_isless(a); }
+fp_rel_arity_3|too many arguments to function call||int f(double a) { return __builtin_isunordered(a, a, a); }
+fp_rel_no_parens|unknown builtin '__builtin_isgreater' is not supported||int f(void) { __builtin_isgreater; return 0; }
+fp_rel_sizeof_int_int|floating point comparison requires real operands with at least one floating point type||int f(int a, int b) { return sizeof(__builtin_isgreater(a, b)); }
+fp_rel_sizeof_ptr|floating point comparison requires real operands with at least one floating point type||int f(int* p, double d) { return sizeof(__builtin_isunordered(p, d)); }
+fp_rel_sizeof_arity_1|too few arguments to function call||int f(double a) { return sizeof(__builtin_isless(a)); }
+fp_rel_sizeof_arity_3|too many arguments to function call||int f(double a) { return sizeof(__builtin_isless(a, a, a)); }
+fp_rel_static_int_int|floating point comparison requires real operands with at least one floating point type||int f(void) { static int x = __builtin_isgreater(1, 2); return x; }
+fp_rel_static_ptr|floating point comparison requires real operands with at least one floating point type||int f(void) { static int x = __builtin_isgreater((void*)0, 1.0); return x; }
+fp_rel_static_complex|floating point comparison requires real operands with at least one floating point type||int f(void) { static int x = __builtin_isless(1.0 + 2.0i, 1.0); return x; }
+fp_rel_static_nonconst|initializer element is not a compile-time constant: it reads an object 'a'||int f(double a) { static int x = __builtin_isgreater(a, 1.0); return x; }
+fp_rel_valid_mix|ok||int f(int i, float a, double b, long double c, __float128 q) { static int k = __builtin_islessgreater(1.0, 2.0); return k + __builtin_isgreater(i, a) + __builtin_isgreaterequal(a, b) + __builtin_isless(b, c) + __builtin_islessequal(c, i) + __builtin_islessgreater(q, i) + __builtin_isunordered(a, q) + (int)sizeof(__builtin_islessgreater(i, b)); }
+fp_rel_valid_math_h|ok||#include <math.h>\nint f(double a, double b) { return isgreater(a, b) + isgreaterequal(a, b) + isless(a, b) + islessequal(a, b) + islessgreater(a, b) + isunordered(a, b); }
 # Records that stand for another one: an _Atomic struct whose layout differs, and a vector with an alignment of its own.
 atomic_records|ok||struct S { char c; int i; }; struct S b; _Atomic(struct S) a; struct S g(int k) { return k ? a : b; } struct S h(void) { return (struct S)a; } int k(void) { return ((struct S)a).i; }
 vectors_with_two_alignments|ok||typedef int V __attribute__((vector_size(16))); typedef V W __attribute__((aligned(32))); long f(V* p, W* q) { return p - q; } int g(V* p) { return _Generic(p, W*: 1, default: 2); }
