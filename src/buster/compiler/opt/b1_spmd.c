@@ -1098,14 +1098,100 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
         loop->storage = (uint8_t*)(void*)(bindings + slots);
         uint32_t header_end = 0u;
         uint32_t scope_end = 0u;
+        uint32_t stmt_end_stk[64];
+        uint32_t stmt_sp = 0u;
+        uint32_t sub_start_stk[64];
+        uint32_t sub_sp = 0u;
+        uint32_t overflow_until = 0u;
         for (uint32_t i = 1u; i < end; i += 1u)
         {
-            if (k[i] == WF_TOK_KW_FOR && i + 1u < end && k[i + 1u] == WF_TOK_LPAREN)
+            while (stmt_sp > 0u && i >= stmt_end_stk[stmt_sp - 1u])
             {
-                header_end = wf_group_end(k, i + 1u, end);
-                scope_end = wf_whole_stmt_end_cold(eng, i, end);
+                stmt_sp -= 1u;
             }
-            if (k[i] == WF_TOK_KW_ENUM)
+            while (sub_sp > 0u && i > sub_start_stk[sub_sp - 1u])
+            {
+                sub_sp -= 1u;
+            }
+            if (overflow_until != 0u && i >= overflow_until)
+            {
+                overflow_until = 0u;
+            }
+            if (sub_sp > 0u && i == sub_start_stk[sub_sp - 1u])
+            {
+                sub_sp -= 1u;
+                if (k[i] != WF_TOK_LBRACE)
+                {
+                    const uint32_t sub_end = wf_whole_stmt_end_cold(eng, i, end);
+                    const uint32_t lim = stmt_sp > 0u && stmt_end_stk[stmt_sp - 1u] < sub_end ? stmt_end_stk[stmt_sp - 1u] : sub_end;
+                    if (stmt_sp < 64u)
+                    {
+                        stmt_end_stk[stmt_sp++] = lim;
+                    }
+                    else if (lim > overflow_until)
+                    {
+                        overflow_until = lim;
+                    }
+                }
+            }
+            const bool is_cond_stmt = (k[i] == WF_TOK_KW_IF || k[i] == WF_TOK_KW_SWITCH ||
+                                       k[i] == WF_TOK_KW_WHILE || k[i] == WF_TOK_KW_FOR) &&
+                                      i + 1u < end && k[i + 1u] == WF_TOK_LPAREN;
+            if (is_cond_stmt)
+            {
+                const uint32_t whole = wf_whole_stmt_end_cold(eng, i, end);
+                const uint32_t h_end = wf_group_end(k, i + 1u, end);
+                if (k[i] == WF_TOK_KW_FOR)
+                {
+                    header_end = h_end;
+                    scope_end = whole;
+                }
+                const uint32_t lim = stmt_sp > 0u && stmt_end_stk[stmt_sp - 1u] < whole ? stmt_end_stk[stmt_sp - 1u] : whole;
+                if (stmt_sp < 64u)
+                {
+                    stmt_end_stk[stmt_sp++] = lim;
+                }
+                else if (lim > overflow_until)
+                {
+                    overflow_until = lim;
+                }
+                if (h_end < lim)
+                {
+                    if (sub_sp < 64u)
+                    {
+                        sub_start_stk[sub_sp++] = h_end;
+                    }
+                    else if (lim > overflow_until)
+                    {
+                        overflow_until = lim;
+                    }
+                }
+            }
+            else if (k[i] == WF_TOK_KW_DO || (k[i] == WF_TOK_KW_ELSE && i + 1u < end))
+            {
+                const uint32_t whole = wf_whole_stmt_end_cold(eng, k[i] == WF_TOK_KW_DO ? i : i + 1u, end);
+                const uint32_t lim = stmt_sp > 0u && stmt_end_stk[stmt_sp - 1u] < whole ? stmt_end_stk[stmt_sp - 1u] : whole;
+                if (stmt_sp < 64u)
+                {
+                    stmt_end_stk[stmt_sp++] = lim;
+                }
+                else if (lim > overflow_until)
+                {
+                    overflow_until = lim;
+                }
+                if (k[i] == WF_TOK_KW_DO && i + 1u < lim)
+                {
+                    if (sub_sp < 64u)
+                    {
+                        sub_start_stk[sub_sp++] = i + 1u;
+                    }
+                    else if (lim > overflow_until)
+                    {
+                        overflow_until = lim;
+                    }
+                }
+            }
+            if (k[i] == WF_TOK_KW_ENUM && overflow_until == 0u)
             {
                 uint32_t ep = i + 1u;
                 if (ep < end && k[ep] == WF_TOK_IDENT)
@@ -1116,13 +1202,14 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                 {
                     const uint32_t eend = wf_group_end(k, ep, end);
                     const uint8_t edepth = ep + 1u < eend ? eng->tile->brace_depth[ep + 1u] : 0u;
+                    const uint32_t enum_limit = stmt_sp > 0u && stmt_end_stk[stmt_sp - 1u] < end ? stmt_end_stk[stmt_sp - 1u] : end;
                     for (uint32_t ei = ep + 1u; ei < eend; ei += 1u)
                     {
                         if (k[ei] == WF_TOK_IDENT && eng->tile->brace_depth[ei] == edepth &&
                             (ei == ep + 1u || k[ei - 1u] == WF_TOK_COMMA))
                         {
                             loop->storage[ei] = WF_TOK_KW_ENUM;
-                            wf_spmd_bind_name(eng, bindings, ei, i, end);
+                            wf_spmd_bind_name(eng, bindings, ei, i, enum_limit);
                         }
                     }
                 }
