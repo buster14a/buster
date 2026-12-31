@@ -6500,6 +6500,10 @@ static int64_t wf_offsetof_walk_cold(
         }
         p = end_p < limit ? end_p + 1u : limit;
     }
+    else
+    {
+        wf_fail_cold(eng, BUSTER_WF_BUILTIN_NO_ARGS);
+    }
     if (out_next != NULL)
     {
         *out_next = p;

@@ -57,6 +57,11 @@ function or a pointer to one. A variadic function needs its named ones. A functi
 takes any count and type but void. What counts is the declaration that the calling body has seen: one that is read late doesn't know a
 prototype from behind it ([second declarations](wavefront-language.md)).
 
+Both drivers require a call for the value-returning `__atomic_*` keywords, `__builtin_inf`, `__builtin_inff`, `__builtin_huge_val`
+and `__builtin_offsetof` ([#7185](https://github.com/buster14a/buster/issues/7185)). Even a call that takes no arguments needs
+its parentheses. The shared `offsetof` reader checks this in constant expressions too. The [library builtins](wavefront-language.md#builtins)
+keep their ordinary function addresses.
+
 ## Switches
 
 ([#6500](https://github.com/buster14a/buster/issues/6500), 6.8.4.2, 6.8.1p2)
