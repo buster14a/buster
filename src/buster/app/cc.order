@@ -23,17 +23,17 @@ wf_flush_and_patch_tile
 wf_cli_apply
 strlen
 wf_cc_compile
-memcpy
 strcmp
+memcpy
 wf_read_input_names_cold
 wf_tables
 wf_ask_inputs_cold
 host_tier_start
 wf_eh_frame_measure
 wf_find_unnamed_symbols
+wf_front_places
 wf_restore_spelled_ints_range
 wf_structure_tile
-wf_front_places
 wf_pp_seed_cli_predefs_cold
 wf_open_elf_out_cold
 wf_src_arena_alloc_cold
@@ -262,6 +262,8 @@ wf_attr_kind
 wf_pp_phase2_slow_stop_cold
 wf_eval_direct_call_after_materialize_cold
 wf_attr_memo_learn_cold
+wf_unescape_adj_str_cold
+wf_str_adj_width
 wf_emit_cond
 wf_expr_unary_io_cold
 wf_fn_sig_set_params_cold
@@ -362,7 +364,6 @@ wf_make_array_type_cold
 wf_type_array_with
 wf_fs_odd_param_tokens_cold
 wf_const_read_cold
-wf_str_adj_width
 wf_expr_call_slow_cold
 wf_expr_lparen_type_io_cold
 wf_intern_batch_t1l
@@ -376,7 +377,6 @@ wf_pp_stringify_soa_cold
 wf_src_arena_copy_literal_cold
 wf_str_lit_prefix
 wf_intern_medium_far
-wf_unescape_adj_str_cold
 wf_eval_call_1nl_pm
 strstr
 wf_path_has_interior_dotdot
@@ -516,6 +516,7 @@ wf_emit_incdec_warm
 wf_eval_sizeof_size_cold
 wf_type_target
 wf_emit_load_other_rare
+wf_emit_str_lit_cold
 wf_declare_fn_alike_cold
 wf_type_array_of
 wf_type_pointer_to_deep
@@ -531,7 +532,6 @@ wf_after_jump_cold
 wf_grow_alloc_cold
 wf_dead_end_cold
 wf_expr_tern_reduce_cold
-wf_leaf_slow
 wf_emit_branch_if_false
 wf_integer_to_void_pointer_cold
 wf_tok_is_pos_zero_cold
@@ -968,6 +968,7 @@ wf_cond_chosen_cold
 wf_cond_reduce_known_cold
 wf_cond_colon_known_cold
 wf_holds_type_cold
+wf_leaf_slow
 wf_soft_unpack
 wf_sysv_struct_info_cold
 wf_bind_weak_labels
@@ -1228,7 +1229,7 @@ wf_attr_is_packed_cold
 wf_lower_inline_asm_cold.bsr64
 wf_lower_inline_asm_cold.x63
 wf_lower_inline_asm_cold.b
-wf_lower_inline_asm_cold.b.1774
+wf_lower_inline_asm_cold.b.1772
 wf_dm_holds
 wf_hdr_rec_plain_cold
 wf_hdr_rec_use_macro_cold
@@ -1420,8 +1421,8 @@ wf_ce_label_cold
 wf_init_member_designator_cold
 wf_num_covers_cold
 wf_pp_lit_src_spell_cold
-wf_pp_build_quoted_file_cold
 wf_skip_star_spliced_cold
+wf_pp_build_quoted_file_cold
 wf_init_flat_struct_u128_rows_cold
 wf_hdr_cont_fallback_cold
 wf_expr_null_constant_cold
@@ -1449,8 +1450,8 @@ wf_pp_copy_spliced_cold
 wf_is_known_ident_builtin_cold
 wf_splice_join_tokens_cold
 wf_note_linked_cold
-wf_jump_labels_cold
 wf_init_take_anon_cold
+wf_jump_labels_cold
 wf_lower_stmt_other_cold.jmp_rax
 wf_data_reloc_find_cold
 wf_lex_string_line_cold
@@ -1492,8 +1493,8 @@ wf_note_const_leaf_cold
 wf_cleanup_goto_cold
 wf_pp_number_over_cold
 wf_inl_store_body
-wf_const_neg_i64_cold
 wf_vla_count_cold
+wf_const_neg_i64_cold
 wf_elf_map_begin_cold
 wf_builtin_type_cold
 wf_bind_block_proto_cold
