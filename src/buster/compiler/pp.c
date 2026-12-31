@@ -10817,6 +10817,25 @@ static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t star
 }
 
 // Detect classic MI include guard (`#ifndef GUARD` + `#define GUARD` ... matching `#endif` at EOF).
+static inline bool wf_guard_hash_before_ambiguous(const uint8_t* src, uint32_t floor, uint32_t hpos)
+{
+    uint32_t b = hpos;
+    while (b > floor && (src[b - 1u] == ' ' || src[b - 1u] == '\t' || src[b - 1u] == '\v' || src[b - 1u] == '\f'))
+    {
+        b -= 1u;
+    }
+    return b > floor && (src[b - 1u] == '/' || src[b - 1u] == '\\');
+}
+
+static inline bool wf_guard_name_spliced(const uint8_t* src, uint32_t q, uint32_t end)
+{
+    while (q < end && wf_pp_is_ident_cont(src[q]))
+    {
+        q += 1u;
+    }
+    return q < end && (src[q] == '\\' || (src[q] == '?' && q + 1u < end && src[q + 1u] == '?'));
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uint32_t end, uint32_t* out_off)
 {
@@ -10845,6 +10864,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
 
                             const __m512i v_nl = _mm512_set1_epi8('\n');
                             const __m512i v_bs = _mm512_set1_epi8('\\');
+                            const __m512i v_slash = _mm512_set1_epi8('/');
 
                             // Keep in_bc on the fast path (zero slow-path exits across multiline /*...*/ comments!).
                             while (!done && p + 65u <= end && depth > 0u)
@@ -10854,6 +10874,13 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                 const __m512i flags = wf_skip_events(cur, next);
                                 const uint64_t opens = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(1));
                                 const uint64_t closes = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(2));
+                                const uint64_t bs_cur = (uint64_t)_mm512_cmpeq_epi8_mask(cur, v_bs);
+                                const uint64_t bs_next = (uint64_t)_mm512_cmpeq_epi8_mask(next, v_bs);
+                                const uint64_t slash_bs = (uint64_t)_mm512_cmpeq_epi8_mask(cur, v_slash) & bs_next;
+                                if (BUSTER_UNLIKELY((((in_bc || opens != 0u) && (bs_cur | bs_next) != 0u) || slash_bs != 0u)))
+                                {
+                                    break;
+                                }
                                 const uint64_t pairs = opens | closes;
                                 const uint64_t stops = _mm512_test_epi8_mask(flags, _mm512_set1_epi8(4 | 8 | 16 | 32));
                                 const uint64_t overlaps = pairs & ((pairs >> 1) | (UINT64_C(1) << 63));
@@ -10937,23 +10964,38 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         break;
                                     }
                                     remaining = ev & (ev - 1u);
+                                    if (src[hpos] == '%')
+                                    {
+                                        // A '%:' directive (#5303): read the header in full, not taken for a guarded one.
+                                        result = 0u;
+                                        done = true;
+                                        break;
+                                    }
+                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line))
+                                    {
+                                        if (BUSTER_UNLIKELY(wf_guard_hash_before_ambiguous(src, start, hpos)))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
+                                        }
+                                        continue;
+                                    }
                                     uint32_t q = hpos + 1u;
                                     uint8_t c0 = src[q];
                                     if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
                                     {
-                                        if (c0 != ' ' && c0 != '\t')
+                                        if (c0 == '/' || c0 == '\\' || (c0 == '?' && q + 1u < end && src[q + 1u] == '?'))
                                         {
-                                            if (src[hpos] == '%')
-                                            {
-                                                // A '%:' directive (#5303): the header is read in full, not taken for a
-                                                // guarded one.
-                                                result = 0u;
-                                                done = true;
-                                                break;
-                                            }
+                                            result = 0u;
+                                            done = true;
+                                            break;
+                                        }
+                                        if (c0 != ' ' && c0 != '\t' && c0 != '\v' && c0 != '\f')
+                                        {
                                             continue;
                                         }
-                                        while (q < end && (src[q] == ' ' || src[q] == '\t'))
+                                        while (q < end && (src[q] == ' ' || src[q] == '\t' || src[q] == '\v' || src[q] == '\f'))
                                         {
                                             q += 1u;
                                         }
@@ -10962,14 +11004,22 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             break;
                                         }
                                         c0 = src[q];
+                                        if (c0 == '/' || c0 == '\\' || (c0 == '?' && q + 1u < end && src[q + 1u] == '?'))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
+                                        }
                                         if (c0 != 'e' && c0 != 'i')
                                         {
                                             continue;
                                         }
                                     }
-                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line))
+                                    if (BUSTER_UNLIKELY(wf_guard_name_spliced(src, q, end)))
                                     {
-                                        continue;
+                                        result = 0u;
+                                        done = true;
+                                        break;
                                     }
                                     uint16_t d2 = 0u;
                                     if (q + 1u < end)
@@ -10998,7 +11048,9 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                     else if (depth == 1u && d2 == (uint16_t)('e' | ('l' << 8)))
                                     {
                                         if ((q + 4u <= end && memcmp(src + q + 2u, "se", 2u) == 0 && (q + 4u == end || !wf_pp_is_ident_cont(src[q + 4u]))) ||
-                                            (q + 4u <= end && memcmp(src + q + 2u, "if", 2u) == 0 && (q + 4u == end || !wf_pp_is_ident_cont(src[q + 4u]))))
+                                            (q + 4u <= end && memcmp(src + q + 2u, "if", 2u) == 0 && (q + 4u == end || !wf_pp_is_ident_cont(src[q + 4u]))) ||
+                                            (q + 7u <= end && memcmp(src + q + 2u, "ifdef", 5u) == 0 && (q + 7u == end || !wf_pp_is_ident_cont(src[q + 7u]))) ||
+                                            (q + 8u <= end && memcmp(src + q + 2u, "ifndef", 6u) == 0 && (q + 8u == end || !wf_pp_is_ident_cont(src[q + 8u]))))
                                         {
                                             result = 0u;
                                             done = true;
@@ -11036,6 +11088,12 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         p = wf_guard_skip_line(src, p + 2u, end);
                                         continue;
                                     }
+                                    if (c == '/' && p + 1u < end && src[p + 1u] == '\\')
+                                    {
+                                        result = 0u;
+                                        done = true;
+                                        break;
+                                    }
                                     if (c == '"' || c == '\'')
                                     {
                                         p = (uint32_t)wf_spl_literal(src, (uint64_t)p, (uint64_t)end).end;
@@ -11047,17 +11105,40 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         done = true;
                                         break;
                                     }
-                                    if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
+                                    if (c == '#')
                                     {
+                                        if (!wf_skip_hash_line_start(src, start, p, &skip_line))
+                                        {
+                                            if (BUSTER_UNLIKELY(wf_guard_hash_before_ambiguous(src, start, p)))
+                                            {
+                                                result = 0u;
+                                                done = true;
+                                                break;
+                                            }
+                                            p += 1u;
+                                            continue;
+                                        }
                                         uint32_t q = p + 1u;
-                                        while (q < end && (src[q] == ' ' || src[q] == '\t'))
+                                        while (q < end && (src[q] == ' ' || src[q] == '\t' || src[q] == '\v' || src[q] == '\f'))
                                         {
                                             q += 1u;
+                                        }
+                                        if (q < end && (src[q] == '/' || src[q] == '\\' || (src[q] == '?' && q + 1u < end && src[q + 1u] == '?')))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
                                         }
                                         const uint32_t ds = q;
                                         while (q < end && wf_pp_is_ident_cont(src[q]))
                                         {
                                             q += 1u;
+                                        }
+                                        if (q < end && (src[q] == '\\' || (src[q] == '?' && q + 1u < end && src[q + 1u] == '?')))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
                                         }
                                         const uint32_t dl = q - ds;
                                         if ((dl == 2u && memcmp(src + ds, "if", 2u) == 0) ||
@@ -11077,7 +11158,9 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             continue;
                                         }
                                         else if (depth == 1u && ((dl == 4u && memcmp(src + ds, "else", 4u) == 0) ||
-                                                                 (dl == 4u && memcmp(src + ds, "elif", 4u) == 0)))
+                                                                 (dl == 4u && memcmp(src + ds, "elif", 4u) == 0) ||
+                                                                 (dl == 7u && memcmp(src + ds, "elifdef", 7u) == 0) ||
+                                                                 (dl == 8u && memcmp(src + ds, "elifndef", 8u) == 0)))
                                         {
                                             result = 0u;
                                             done = true;
@@ -11125,7 +11208,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
 
 static inline const uint8_t* wf_cond_skip_hws(const uint8_t* p, const uint8_t* e)
 {
-    while (p < e && (*p == ' ' || *p == '\t'))
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\v' || *p == '\f'))
     {
         p += 1u;
     }
@@ -11139,7 +11222,7 @@ static inline bool wf_cond_has_non_ws(const uint8_t* p, const uint8_t* e)
     while (p < e)
     {
         const uint8_t c = *p++;
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n')
+        if (c != ' ' && c != '\t' && c != '\v' && c != '\f' && c != '\r' && c != '\n')
         {
             result = true;
             done = true;
@@ -11475,7 +11558,7 @@ static void wf_cond_hdr_build_cold(
             {
                 const uint8_t c0 = src[i];
                 const uint8_t c1 = src[i + 1u];
-                if ((c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
+                if (c0 == '\v' || c0 == '\f' || (c0 == '?' && c1 == '?') || (c0 == '\\' && (c1 == '\n' || c1 == '\r' || wf_nl_tail_lut[c1] != 0u)) || (c0 == '/' && c1 == '*'))
                 {
                     ok = false;
                 }
@@ -11644,7 +11727,9 @@ static void wf_cond_hdr_build_cold(
                             depth += 1u;
                         }
                         else if ((kw_len == 4u && memcmp(kw, "else", 4u) == 0) ||
-                                 (kw_len == 4u && memcmp(kw, "elif", 4u) == 0))
+                                 (kw_len == 4u && memcmp(kw, "elif", 4u) == 0) ||
+                                 (kw_len == 7u && memcmp(kw, "elifdef", 7u) == 0) ||
+                                 (kw_len == 8u && memcmp(kw, "elifndef", 8u) == 0))
                         {
                             if (depth == 0u)
                             {
@@ -11654,8 +11739,10 @@ static void wf_cond_hdr_build_cold(
                             {
                                 in_cond = false;
                             }
-                            else if (in_wrap && depth != 1u)
+                            else if (in_wrap && (depth != 1u || kw_len > 4u))
                             {
+                                // The inner guards cannot tell when an outer #elifdef or #elifndef needs
+                                // its operand checked. Keep the whole group on the normal reader.
                                 in_wrap = false;
                             }
                         }

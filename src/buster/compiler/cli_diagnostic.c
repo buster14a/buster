@@ -300,7 +300,9 @@ static void wf_diag_view(WfDiagSource* unit)
             }
             const uint8_t* const word = src + name;
             const bool elif = n == 4u && memcmp(word, "elif", 4u) == 0;
-            const bool branch = elif || (n == 4u && memcmp(word, "else", 4u) == 0);
+            const bool elifdef = (n == 7u && memcmp(word, "elifdef", 7u) == 0) ||
+                                 (n == 8u && memcmp(word, "elifndef", 8u) == 0);
+            const bool branch = elif || elifdef || (n == 4u && memcmp(word, "else", 4u) == 0);
             const bool close = n == 5u && memcmp(word, "endif", 5u) == 0;
             const bool begin = (n == 2u && memcmp(word, "if", 2u) == 0) || (n == 5u && memcmp(word, "ifdef", 5u) == 0) ||
                                (n == 6u && memcmp(word, "ifndef", 6u) == 0);
