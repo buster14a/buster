@@ -1244,6 +1244,56 @@ static void wf_fx_cond_trailing(WfFx* fx)
     }
 }
 
+// The wrapper index can skip the entire group when none of the four inner names is defined.
+// Its bits say nothing about the alternative on the outer #if. Check cold and warm reads.
+static void wf_fx_cond_wrapper(WfFx* fx)
+{
+    static const char* const tails[] = { "elifdef", "elifndef", "elifdef KEY extra", "elifndef KEY extra" };
+    static const char* const messages[] = {
+        "macro name missing",
+        "macro name missing",
+        "extra tokens at end of #elifdef directive",
+        "extra tokens at end of #elifndef directive",
+    };
+    char dir[BUSTER_WF_FX_PATH], first[BUSTER_WF_FX_PATH], second[BUSTER_WF_FX_PATH];
+    char path[BUSTER_WF_FX_PATH], object[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, dir, "wrapped");
+    wf_fx_out(fx, path, "wrapped/outer.h");
+    wf_fx_out(fx, first, "wrapped/warm.c");
+    wf_fx_out(fx, second, "wrapped/cold.c");
+    wf_fx_out(fx, object, "wrapped/cold.o");
+    const bool ready = wf_mkdir_p(dir) && wf_write_text(first, "#define OUTER 1\n#define WARM_0\n#include \"outer.h\"\nint first;\n") &&
+                       wf_write_text(second, "#define OUTER 0\n#include \"outer.h\"\nint second;\n");
+    if (wf_fx_need(fx, ready ? 0 : 1, "writing wrapped/"))
+    {
+        for (uint32_t t = 0u; t < BUSTER_WF_FX_COUNT(tails); t += 1u)
+        {
+            char text[1024] = "#if OUTER + 0\n";
+            for (uint32_t i = 0u; i < 4u; i += 1u)
+            {
+                const size_t used = strlen(text);
+                snprintf(text + used, sizeof(text) - used, "#ifdef WARM_%u\nint item_%u;%112s\n#endif\n", i, i, "");
+            }
+            const size_t used = strlen(text);
+            snprintf(text + used, sizeof(text) - used, "#%s\n#endif\n", tails[t]);
+            if (wf_fx_need(fx, wf_write_text(path, text) ? 0 : 1, "writing outer.h"))
+            {
+                wf_fx_need(fx, BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=c17", "-c", first), "skipped alternative");
+                for (uint32_t warm = 0u; warm < 2u; warm += 1u)
+                {
+                    (void)unlink(object);
+                    const int rc = warm != 0u ? BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=c17", "-c", first, second)
+                                              : BUSTER_WF_FX_RUN(dir, fx->log, fx->cc, "-std=c17", "-c", second);
+                    if (!wf_fx_exited_refusing(rc) || !wf_file_has(fx->log, messages[t]) || wf_path_exists(object))
+                    {
+                        wf_fx_fail(fx, "wrapper #%s warm=%u: expected %s and no cold.o (exit %d)", tails[t], warm, messages[t], rc);
+                    }
+                }
+            }
+        }
+    }
+}
+
 static void wf_fx_cond(WfFx* fx)
 {
     static const char* const units[4] = { "good_deep", "good_skip", "good_skip_crlf", "good_long" };
@@ -1259,6 +1309,7 @@ static void wf_fx_cond(WfFx* fx)
     {
         wf_fx_cond_malformed(fx);
         wf_fx_cond_trailing(fx);
+        wf_fx_cond_wrapper(fx);
         for (uint32_t i = 0u; i < 4u; i += 1u)
         {
             char src[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];

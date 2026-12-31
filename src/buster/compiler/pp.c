@@ -11660,8 +11660,10 @@ static void wf_cond_hdr_build_cold(
                             {
                                 in_cond = false;
                             }
-                            else if (in_wrap && depth != 1u)
+                            else if (in_wrap && (depth != 1u || kw_len > 4u))
                             {
+                                // The inner guards cannot tell when an outer #elifdef or #elifndef needs
+                                // its operand checked. Keep the whole group on the normal reader.
                                 in_wrap = false;
                             }
                         }
