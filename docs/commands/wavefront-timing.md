@@ -149,7 +149,44 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     `BUSTER_SWEEP_BASE` names another base. All eight corpora at eight pads give 64 cells before retests. Each hold aims
     for 100 s. To decide whether another cell fits, the runner uses that corpus's time per round and allows for all
     25 rounds with the planned copy count. Until the corpus has run once, it uses the longest cell in the hold.
-  - **What counts.** `DIR/manifest` has the corpora, the driver's flag, both revisions and the hashes of `wf_bench`, the drivers
+  - **Comparing two programs or levels (#7190).** Set `BUSTER_SWEEP_BASE_DRIVER` and `BUSTER_SWEEP_DRIVER` (and
+    optionally `BUSTER_SWEEP_BASE_FLAG` and `BUSTER_SWEEP_FLAG`) to give each side its own program, optimization level,
+    timed command and hot-function list; without these variables everything stays as before. One revision is allowed
+    when the two sides differ in program or optimization level (`BUSTER_SWEEP_BASE=HEAD` or a commit SHA), and still
+    refused when both sides have the same program and level. To time `buster-cc` against `buster-opt -O0` at one
+    revision on `sqlite3,shell` at all eight pads:
+
+    ```sh
+    BUSTER_SWEEP_BASE=HEAD BUSTER_SWEEP_BASE_DRIVER=buster-cc BUSTER_SWEEP_DRIVER=buster-opt BUSTER_SWEEP_FLAG=-O0 \
+      build/wf_bench --sweep build build/sweep-cc-vs-opt0 /tmp/wf-inputs
+    build/wf_bench --sweep send build/sweep-cc-vs-opt0 OWNER TITLE LINK
+    build/wf_bench --sweep report build/sweep-cc-vs-opt0
+    ```
+
+    When `buster-cc` is paired with `buster-opt -O0` and `BUSTER_SWEEP_BASE_FLAG` is unset, `buster-cc` also receives
+    `-O0` so both sides run identical arguments. Whenever paired arms in `--corpora` or `--sweep` differ in argument
+    count, argument length or executable path length (for instance `BUSTER_SWEEP_BASE_FLAG=-` with
+    `BUSTER_SWEEP_FLAG=-O0`), `wf_bench` adds non-colliding `BUSTER_SWEEP_PAD_*` environment variables (chunked below
+    Linux's per-string `execve` limit) so every arm starts with the same initial stack footprint (`argc + envc` pointers
+    and `exec_path + argv + envp` string bytes, #445). Equal-argument sweeps and standalone `--pair` invocations keep
+    their environment unchanged. The manifest begins with
+    `sweep-v2` naming both sides' drivers and flags (ordinary PR sweeps keep the 4-word manifest, and `report` reads
+    legacy directories byte for byte as before). Before cell 1, each side's binaries are checked independently against
+    that side's program and timed level: `buster-opt -O0` must emit `-O0` code under its exact timed arguments and
+    optimized code (matching `--opt-list`) when `-O2` is appended, telling it apart from `buster-cc`; a mismatch names
+    the offending side (`base` or `head`) and runs zero cells. When the programs differ, placements are checked for
+    eight distinct page offsets per hot function on each side independently with that side's hot list, with no
+    cross-program comparison.
+
+    **What a two-program or two-level sweep does not establish.** Its report names both programs and levels and marks
+    the run diagnostic only; it emits no `evidence result speed` lines, so neither `receipt` nor the merge queue accepts
+    it as pull-request speed evidence. It does not clear a pull request's 1% gate for `buster-cc` or `buster-opt -O2`,
+    nor does it prove object equivalence or generated-program runtime quality (compare objects separately and use the
+    runtime benchmarks for generated code). Because differing programs have different layouts and are not aligned to
+    each other at individual pads, no single pad isolates the code difference from code placement (read all eight pads
+    together). Finally, wall-time ratios do not separate front-end work, page faults, link flags or layout; use
+    `--perf-stages` or `wf_memtrace` to attribute a difference.
+  - **What counts.** `DIR/manifest` has the corpora, the driver's flag (or a `sweep-v2` header naming both sides), both revisions and the hashes of `wf_bench`, the drivers
     and the inputs. Its own hash names the sweep's directory on the 9700X and closes each corpus's samples at each pad, which
     count only with every run of every recorded round once, in order. Use the current `wf_bench` for `report`. It checks
     the receipt's `rounds=` against the samples and recomputes both bounds for short runs. Earlier 25-round receipts
@@ -158,11 +195,11 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
     both the sample count (`8 * copies * rounds`) and the medians. A retry has its own count. Historical `wall.c`,
     `split.c` and `cold.c` scripts with a fixed 25 belong with their original records. Each hold first pins itself
     to CPU 2 and checks the files there against the manifest in under 0.2 s. A mismatch stops the hold before timing.
-    Then each driver shows that it is the one of this sweep (#7174). All are called `buster-cc` there, and the timed copies have
+    Then each side's driver shows that it is the one of this sweep (#7174, #7190). All are called `buster-cc` there, and the timed copies have
     names of their own, `wf_bench-…`. So it is a copy with such a name that is asked, and first with the arguments of the
-    timing, on a small unit. A `buster-cc` makes `-O0`'s code of it, under `-O2` as well. A `buster-opt` optimizes it, and with
-    `--opt-list` it says so of the same object. A `buster-cxx` takes a good unit and refuses a broken one. A build that is
-    something else ends the hold before its first cell, and already ends `--sweep build` where the CPU runs the drivers. The
+    timing, on a small unit. A `buster-cc` makes `-O0`'s code of it, under `-O2` as well. A `buster-opt` at `-O2` optimizes it, and with
+    `--opt-list` it says so of the same object; at `-O0` it makes `-O0`'s code under its timed arguments and optimized code (matching `--opt-list`) when `-O2` is appended. A `buster-cxx` takes a good unit and refuses a broken one. A build that is
+    something else names the offending side, ends the hold before its first cell, and already ends `--sweep build` where the CPU runs the drivers. The
     copies are removed, and the timed ones are new files. A new way to choose the compiler or its mode needs its question in
     `wfs_asks`.
     Each timed cell also rechecks the selected corpus before taking any samples. SHA-256 of the files and
