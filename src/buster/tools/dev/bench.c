@@ -6012,10 +6012,12 @@ static bool wfb_test_capture_pair_print(const WfbPairConfig* cfg, const char* co
                 wfb_pair_print(cfg, labels, arm_count, samples, sample_count, summary, NULL, unit_count, 0.0);
                 fflush(stdout);
                 (void)dup2(saved, STDOUT_FILENO);
-                rewind(tmp);
-                const size_t got = fread(buf, 1u, cap - 1u, tmp);
-                buf[got] = '\0';
-                ok = got > 0u;
+                if (fseek(tmp, 0L, SEEK_SET) == 0)
+                {
+                    const size_t got = fread(buf, 1u, cap - 1u, tmp);
+                    buf[got] = '\0';
+                    ok = got > 0u;
+                }
             }
             close(saved);
         }
@@ -6700,10 +6702,12 @@ static bool wfb_test_capture_both_print(const WfbBothOrdersData* data, const Wfb
                 wfb_both_orders_print(data, wall_ci, cyc_ci, &cfg, 0.0, "fixture");
                 fflush(stdout);
                 (void)dup2(saved, STDOUT_FILENO);
-                rewind(tmp);
-                const size_t got = fread(buf, 1u, cap - 1u, tmp);
-                buf[got] = '\0';
-                ok = got > 0u;
+                if (fseek(tmp, 0L, SEEK_SET) == 0)
+                {
+                    const size_t got = fread(buf, 1u, cap - 1u, tmp);
+                    buf[got] = '\0';
+                    ok = got > 0u;
+                }
             }
             close(saved);
         }
@@ -6739,6 +6743,7 @@ static bool wfb_test_check_corrupt_raw(const char* base_path, const char* out_pa
     {
         char lines_buf[256][512];
         char* lines[256];
+        memset(lines, 0, sizeof(lines));
         uint32_t count = 0u;
         while (count < 256u && fgets(lines_buf[count], (int)sizeof(lines_buf[count]), bf) != NULL)
         {
@@ -6753,10 +6758,11 @@ static bool wfb_test_check_corrupt_raw(const char* base_path, const char* out_pa
         const uint32_t r3_idx = r2_idx + sets * 16u;
         const uint32_t end_idx = r3_idx + sets * 16u;
         char* out_lines[260];
+        memset(out_lines, 0, sizeof(out_lines));
         uint32_t out_n = 0u;
         char extra_line[512];
         extra_line[0] = '\0';
-        bool built = count == end_idx + 1u;
+        bool built = sets == 2u && rounds == 3u && count == end_idx + 1u && count <= 256u && lines[0] != NULL;
         if (built)
         {
             if (mut == 0u)
