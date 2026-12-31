@@ -1270,6 +1270,8 @@ static const char* const wf_fx_attribute_refused[] = {
     "typedef _Bool ar_uw_bool __attribute__((mode(unwind_word)));",
     "typedef int *ar_uw_ptr __attribute__((mode(unwind_word)));",
     "int ar_uw_var __attribute__((mode(unwind_word)));",
+    "int ar_uw_se_suf(void) { return (int)sizeof(({ int x __attribute__((mode(unwind_word))); x; })); }",
+    "int ar_uw_se_lead(void) { return (int)sizeof(({ int __attribute__((mode(unwind_word))) x; x; })); }",
     "__attribute__((section(\"ar_same\"))) int ar_fn(void) { return 1; }\n__attribute__((section(\"ar_same\"))) int ar_var = 2;",
     "__attribute__((section(\".data\"))) int ar_bad_sec(void) { return 1; }",
     "static int ar_ws __attribute__((weak));\nint *ar_p(void) { return &ar_ws; }",

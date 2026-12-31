@@ -22369,9 +22369,16 @@ static void wf_stmt_expr_declare_cold(WfEngine* eng, uint32_t p, uint32_t end)
                 {
                     t = wf_read_type_attr_cold(eng, &dp, end, t);
                 }
-                if (BUSTER_UNLIKELY(is_typedef && eng->decl_attr_mode != 0u))
+                if (BUSTER_UNLIKELY(eng->decl_attr_mode != 0u))
                 {
-                    t = wf_type_mode_cold(eng, t);
+                    if (is_typedef)
+                    {
+                        t = wf_type_mode_cold(eng, t);
+                    }
+                    else
+                    {
+                        wf_fail_cold(eng, "the mode attribute is supported only on typedefs");
+                    }
                 }
                 if (!is_typedef && !is_static && (is_extern || item.is_function || wf_ty_is_fn_type(t.word)))
                 {
