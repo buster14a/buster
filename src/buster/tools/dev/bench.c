@@ -1177,6 +1177,18 @@ static uint32_t wfb_pair_order(uint32_t position, uint32_t repeat)
     return result;
 }
 
+// Ordinary --sweep order (#7192): even sets (0, 2) run main, head, head-again, main-again; odd sets (1, 3) run
+// head-again, main-again, main, head so any slow place in the quartet hits main and head equally. With
+// alternating=false, matches legacy fixed order (every set runs main, head, head-again, main-again).
+static uint32_t wfb_pair_order_sweep(uint32_t position, uint32_t repeat, bool alternating)
+{
+    const uint32_t pair_index = position / repeat;
+    const uint32_t set = pair_index / 4u;
+    const uint32_t place = pair_index % 4u;
+    const uint32_t arm = (alternating && (set & 1u) != 0u) ? (place ^ 2u) : place;
+    return set * 4u + arm;
+}
+
 static WfbArmState wfb_arm_state(const uint64_t* values, uint32_t count)
 {
     WfbArmState result;
@@ -4235,6 +4247,9 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
         }
         else if (!done)
         {
+            const bool sweep_alt = config->sweep_receipt != NULL && nv == 4 && config->repeat == 2 && (copies == 2 || copies == 4) &&
+                                   strcmp(var_label[0], "main") == 0 && strcmp(var_label[1], "head") == 0 &&
+                                   strcmp(var_label[2], "head-again") == 0 && strcmp(var_label[3], "main-again") == 0;
             const uint32_t round_runs = unit_count * (uint32_t)config->repeat;
             WfbSibling sw;
             wfb_sibling_begin(&sw, config->sibling);
@@ -4243,7 +4258,7 @@ static int wfb_pair_main(char** groups, int ngroups_args, const WfbPairConfig* c
             {
                 for (uint32_t slot = 0u; slot < round_runs; slot += 1u)
                 {
-                    const uint32_t v = wfb_pair_order(slot, (uint32_t)config->repeat);
+                    const uint32_t v = sweep_alt ? wfb_pair_order_sweep(slot, (uint32_t)config->repeat, true) : wfb_pair_order(slot, (uint32_t)config->repeat);
                     const uint32_t arm_idx = v % (uint32_t)nv;
                     WfbRun cur;
                     if (!wfb_pair_out_before(&pair_out, arm_idx) || !wfb_spawn_wait4_env(unit_argv[v], pair_env.envps[v], cc.active ? &cc : NULL, &cur) ||

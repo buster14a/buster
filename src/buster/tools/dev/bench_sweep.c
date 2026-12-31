@@ -47,6 +47,15 @@
 #define BUSTER_WFS_MEDIAN (BUSTER_WFS_ROUNDS / 2 + 1)
 #define BUSTER_WFS_HOLD_NS UINT64_C(100000000000)
 #define BUSTER_WFS_MANIFEST_TAG "sweep-v2"
+#define BUSTER_WFS_ORDER_ALT "alternating-sets"
+
+typedef enum WfsOrder WfsOrder;
+enum WfsOrder
+{
+    WFS_ORDER_NONE = 0,
+    WFS_ORDER_FIXED,
+    WFS_ORDER_ALTERNATING,
+};
 
 typedef enum WfsDriver WfsDriver;
 enum WfsDriver
@@ -91,11 +100,12 @@ static const char* const wfs_labels[BUSTER_WFS_ARMS] = { "main", "head", "head-a
 typedef struct WfsRatio WfsRatio;
 struct WfsRatio
 {
-    double ratio;   // the head's copies' mean over the main's
-    double control; // main-again's over main's
-    double spread;  // the main copies' slowest over their fastest, less one
+    double ratio;    // the head's copies' mean over the main's
+    double control;  // main-again's over main's
+    double spread;   // the main copies' slowest over their fastest, less one
     double round_ns; // mean time for a complete round, including the runs after another copy
     int rounds;
+    WfsOrder order;
     bool read;
 };
 
@@ -138,21 +148,31 @@ static bool wfs_clear(const WfsSamples* samples, int rounds)
 }
 
 // The pair runner still has the same fresh files and the next round follows the last if the bound is inconclusive.
-// Skip warm-up (round zero), then take only the second run of each copy. A retest always takes all 25 rounds.
+// Verify warm-up (round zero) and rounds 1..rounds follow the alternating-sets schedule and predecessor chain, then
+// take only the second run of each copy. A retest always takes all 25 rounds.
 static bool wfs_pair_clear(const WfbPairConfig* config, const char* const* labels, int arms, const WfbPairSample* samples, int rounds)
 {
     bool eligible = wfs_checkpoint(rounds) && config->reps == BUSTER_WFS_ROUNDS && config->repeat == 2 && config->copies == BUSTER_WFS_COPIES && arms == (int)BUSTER_WFS_ARMS;
+    for (uint32_t arm = 0u; eligible && arm < BUSTER_WFS_ARMS; arm += 1u)
+    {
+        eligible = strcmp(labels[arm], wfs_labels[arm]) == 0;
+    }
     WfsSamples seen;
     const uint32_t units = BUSTER_WFS_ARMS * BUSTER_WFS_COPIES;
-    for (uint32_t unit = 0u; eligible && unit < units; unit += 1u)
+    const uint32_t slots = 2u * units;
+    uint32_t prev = units - 1u;
+    for (int r = 0; eligible && r <= rounds; r += 1)
     {
-        const uint32_t arm = unit % BUSTER_WFS_ARMS;
-        eligible = strcmp(labels[arm], wfs_labels[arm]) == 0;
-        for (int r = 1; eligible && r <= rounds; r += 1)
+        for (uint32_t slot = 0u; eligible && slot < slots; slot += 1u)
         {
-            const WfbPairSample* const sample = &samples[2u * ((uint32_t)r * units + unit) + 1u];
-            eligible = sample->arm == unit && sample->prev == unit && sample->round == (uint32_t)r && sample->wall_ns != 0u;
-            seen.self[arm][unit / BUSTER_WFS_ARMS][r - 1] = sample->wall_ns;
+            const uint32_t unit = wfb_pair_order_sweep(slot, 2u, true);
+            const WfbPairSample* const sample = &samples[(uint32_t)r * slots + slot];
+            eligible = sample->arm == unit && sample->prev == prev && sample->round == (uint32_t)r && sample->wall_ns != 0u;
+            if (eligible && r > 0 && (slot & 1u) != 0u)
+            {
+                seen.self[unit % BUSTER_WFS_ARMS][unit / BUSTER_WFS_ARMS][r - 1] = sample->wall_ns;
+            }
+            prev = unit;
         }
     }
     return eligible && wfs_clear(&seen, rounds);
@@ -571,27 +591,47 @@ static const char* wfs_name(const WfsSettings* settings, WfsCell cell)
     return wfb_text("p%s-%s%s", wfs_pads[cell.pad], settings->corpora[cell.corpus], cell.again ? "-again" : "");
 }
 
-// The pair runner adds its actual round count and writes this last, only on success.
-static const char* wfs_receipt(const WfsSettings* settings, WfsCell cell)
+// The legacy receipt prefix without an order token (for reading both archived legacy receipts and new receipts).
+static const char* wfs_receipt_base(const WfsSettings* settings, WfsCell cell)
 {
     return wfb_text("complete sweep=%s cell=%s copies=%d", settings->identity, wfs_name(settings, cell), wfs_copies(cell));
 }
 
-// The ratio of samples that are whole: each round's runs in the order that wf_bench makes them, every arm's copy 0 after
-// another arm and then after itself, then their copies 1 and so on, for all the rounds; and the receipt last.
+// The pair runner adds its actual round count and writes this last, only on success.
+static const char* wfs_receipt(const WfsSettings* settings, WfsCell cell)
+{
+    return wfb_text("%s order=%s", wfs_receipt_base(settings, cell), BUSTER_WFS_ORDER_ALT);
+}
+
+// The ratio of samples that are whole: each round's runs in the order declared by the closing receipt, validated
+// strictly against the actual arm/copy sequence. Legacy receipts without an order token require fixed order (every
+// set main, head, head-again, main-again); new receipts carry `order=alternating-sets` and require even sets in
+// fixed order, odd sets as head-again, main-again, main, head, and exact first/warmup/sample predecessor chains.
+// Unknown or malformed order tokens fail closed.
 static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
 {
-    WfsSamples samples;
-    const int slots = 2 * (int)BUSTER_WFS_ARMS * copies;
-    bool expected = file != NULL && (copies == BUSTER_WFS_COPIES || copies == BUSTER_WFS_COPIES_AGAIN);
+    WfsSamples samples_fixed;
+    WfsSamples samples_alt;
+    const int units = (int)BUSTER_WFS_ARMS * copies;
+    const int slots = 2 * units;
+    bool expected = file != NULL && receipt != NULL && receipt[0] != '\0' && (copies == BUSTER_WFS_COPIES || copies == BUSTER_WFS_COPIES_AGAIN);
     bool complete = false;
+    bool match_fixed = true;
+    bool match_alt = true;
+    bool first_alt_ok = true;
+    bool warmup_alt_ok = true;
+    int first_count = 0;
+    int warmup_count = 0;
     int count = 0;
     int rounds = 0;
+    WfsOrder order = WFS_ORDER_NONE;
     double elapsed = 0.0;
-    char line[512];
-    while (expected && fgets(line, sizeof(line), file) != NULL)
+    char* line = NULL;
+    size_t line_cap = 0u;
+    ssize_t line_len = 0;
+    while (expected && (line_len = getline(&line, &line_cap, file)) >= 0)
     {
-        if (complete || strchr(line, '\n') == NULL)
+        if (complete || line_len == 0 || line[line_len - 1] != '\n' || memchr(line, '\0', (size_t)line_len) != NULL)
         {
             expected = false;
         }
@@ -600,32 +640,118 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
             int round = 0;
             int slot = -1;
             int copy = -1;
+            int prev_copy = -1;
             char label[64] = "";
+            char prev_label[64] = "";
             char state[16] = "";
             unsigned long long wall_ns = 0u;
-            const int matched = sscanf(line, "sample round=%d slot=%d label=%63s prev=%*s state=%15s wall_ns=%llu faults=%*d rss_kb=%*d copy=%d", &round, &slot, label, state, &wall_ns, &copy);
-            const int arm = count % slots / 2 % (int)BUSTER_WFS_ARMS;
+            long faults = 0;
+            long rss_kb = 0;
+            int end_pos = 0;
+            const int matched = sscanf(line, "sample round=%d slot=%d label=%63s prev=%63s state=%15s wall_ns=%llu faults=%ld rss_kb=%ld copy=%d",
+                                       &round, &slot, label, prev_label, state, &wall_ns, &faults, &rss_kb, &copy);
+            const int matched_full = sscanf(line, "sample round=%d slot=%d label=%63s prev=%63s state=%15s wall_ns=%llu faults=%ld rss_kb=%ld copy=%d prev_copy=%d%n",
+                                            &round, &slot, label, prev_label, state, &wall_ns, &faults, &rss_kb, &copy, &prev_copy, &end_pos);
             const bool self = count % 2 != 0;
-            expected = matched == 6 && count < BUSTER_WFS_ROUNDS * slots && round == count / slots + 1 && slot == count % slots && copy == slot / 2 / (int)BUSTER_WFS_ARMS && wall_ns != 0u &&
-                       strcmp(label, wfs_labels[arm]) == 0 && strcmp(state, self ? "self" : "other") == 0;
-            if (expected && self)
+            const bool base_ok = matched == 9 && count < BUSTER_WFS_ROUNDS * slots && round == count / slots + 1 && slot == count % slots &&
+                                 copy == slot / 2 / (int)BUSTER_WFS_ARMS && wall_ns != 0u && strstr(line, " wall_ns=-") == NULL &&
+                                 strcmp(state, self ? "self" : "other") == 0;
+            const uint32_t unit_fixed = base_ok ? wfb_pair_order_sweep((uint32_t)slot, 2u, false) : 0u;
+            const int arm_fixed = (int)(unit_fixed % BUSTER_WFS_ARMS);
+            const bool is_fixed = base_ok && strcmp(label, wfs_labels[arm_fixed]) == 0;
+            const uint32_t unit_alt = base_ok ? wfb_pair_order_sweep((uint32_t)slot, 2u, true) : 0u;
+            const uint32_t prev_slot_alt = slot == 0 ? (uint32_t)(slots - 1) : (uint32_t)(slot - 1);
+            const uint32_t prev_unit_alt = base_ok ? wfb_pair_order_sweep(prev_slot_alt, 2u, true) : 0u;
+            const int arm_alt = (int)(unit_alt % BUSTER_WFS_ARMS);
+            const bool is_alt = base_ok && matched_full == 10 && end_pos == (int)line_len - 1 &&
+                                strcmp(label, wfs_labels[arm_alt]) == 0 &&
+                                strcmp(prev_label, wfs_labels[prev_unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                prev_copy == (int)(prev_unit_alt / BUSTER_WFS_ARMS);
+            match_fixed = match_fixed && is_fixed;
+            match_alt = match_alt && is_alt;
+            expected = match_fixed || match_alt;
+            if (match_fixed && self)
             {
-                samples.self[arm][copy][round - 1] = wall_ns;
+                samples_fixed.self[arm_fixed][copy][round - 1] = wall_ns;
+            }
+            if (match_alt && self)
+            {
+                samples_alt.self[arm_alt][copy][round - 1] = wall_ns;
             }
             elapsed += (double)wall_ns;
             count += 1;
         }
-        else if (count != 0 || (strncmp(line, "first ", 6u) != 0 && strncmp(line, "warmup ", 7u) != 0))
+        else if (count == 0 && strncmp(line, "first ", 6u) == 0)
         {
-            char last[512];
+            char label[64] = "";
+            unsigned long long wall_ns = 0u;
+            long faults = 0;
+            int copy = -1;
+            int end_pos = 0;
+            const int matched = sscanf(line, "first label=%63s wall_ns=%llu faults=%ld copy=%d%n", label, &wall_ns, &faults, &copy, &end_pos);
+            const bool ok_first = warmup_count == 0 && first_count < units && matched == 4 && end_pos == (int)line_len - 1 &&
+                                  wall_ns != 0u && strstr(line, " wall_ns=-") == NULL &&
+                                  copy == first_count / (int)BUSTER_WFS_ARMS &&
+                                  strcmp(label, wfs_labels[first_count % (int)BUSTER_WFS_ARMS]) == 0;
+            first_alt_ok = first_alt_ok && ok_first;
+            first_count += 1;
+        }
+        else if (count == 0 && strncmp(line, "warmup ", 7u) == 0)
+        {
+            int round = -1;
+            int slot = -1;
+            int copy = -1;
+            int prev_copy = -1;
+            char label[64] = "";
+            char prev_label[64] = "";
+            char state[16] = "";
+            unsigned long long wall_ns = 0u;
+            long faults = 0;
+            long rss_kb = 0;
+            int end_pos = 0;
+            const int matched = sscanf(line, "warmup round=%d slot=%d label=%63s prev=%63s state=%15s wall_ns=%llu faults=%ld rss_kb=%ld copy=%d prev_copy=%d%n",
+                                       &round, &slot, label, prev_label, state, &wall_ns, &faults, &rss_kb, &copy, &prev_copy, &end_pos);
+            const bool in_range = warmup_count < slots;
+            const uint32_t unit_alt = in_range ? wfb_pair_order_sweep((uint32_t)warmup_count, 2u, true) : 0u;
+            const uint32_t prev_unit_alt = warmup_count == 0 ? (uint32_t)(units - 1) : (in_range ? wfb_pair_order_sweep((uint32_t)(warmup_count - 1), 2u, true) : 0u);
+            const bool self = (warmup_count % 2) != 0;
+            const bool ok_warm = in_range && matched == 10 && end_pos == (int)line_len - 1 && round == 0 && slot == warmup_count &&
+                                 wall_ns != 0u && strstr(line, " wall_ns=-") == NULL &&
+                                 copy == (int)(unit_alt / BUSTER_WFS_ARMS) &&
+                                 prev_copy == (int)(prev_unit_alt / BUSTER_WFS_ARMS) &&
+                                 strcmp(label, wfs_labels[unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                 strcmp(prev_label, wfs_labels[prev_unit_alt % BUSTER_WFS_ARMS]) == 0 &&
+                                 strcmp(state, self ? "self" : "other") == 0;
+            warmup_alt_ok = warmup_alt_ok && ok_warm;
+            warmup_count += 1;
+        }
+        else
+        {
+            char last_old[512];
+            char last_new[512];
             rounds = count / slots;
-            const int size = snprintf(last, sizeof(last), "%s rounds=%d\n", receipt, rounds);
-            complete = count == rounds * slots && size > 0 && size < (int)sizeof(last) && strcmp(line, last) == 0;
+            const int size_old = snprintf(last_old, sizeof(last_old), "%s rounds=%d\n", receipt, rounds);
+            const int size_new = snprintf(last_new, sizeof(last_new), "%s order=%s rounds=%d\n", receipt, BUSTER_WFS_ORDER_ALT, rounds);
+            const bool whole_rounds = count > 0 && count == rounds * slots;
+            if (whole_rounds && size_old > 0 && size_old < (int)sizeof(last_old) && strcmp(line, last_old) == 0 && match_fixed)
+            {
+                order = WFS_ORDER_FIXED;
+                complete = true;
+            }
+            else if (whole_rounds && size_new > 0 && size_new < (int)sizeof(last_new) && strcmp(line, last_new) == 0 &&
+                     match_alt && first_alt_ok && first_count == units && warmup_alt_ok && warmup_count == slots)
+            {
+                order = WFS_ORDER_ALTERNATING;
+                complete = true;
+            }
             expected = complete;
         }
     }
+    free(line);
+    const WfsSamples* const samples = order == WFS_ORDER_ALTERNATING ? &samples_alt : &samples_fixed;
     // Recompute the bound from the raw times. A short receipt alone never authorizes a pass.
-    complete = complete && expected && ferror(file) == 0 && (rounds == BUSTER_WFS_ROUNDS || (copies == BUSTER_WFS_COPIES && wfs_checkpoint(rounds) && wfs_clear(&samples, rounds)));
+    complete = complete && expected && order != WFS_ORDER_NONE && ferror(file) == 0 &&
+               (rounds == BUSTER_WFS_ROUNDS || (copies == BUSTER_WFS_COPIES && wfs_checkpoint(rounds) && wfs_clear(samples, rounds)));
     double sums[BUSTER_WFS_ARMS] = { 0 };
     double slowest = 0.0;
     double fastest = 0.0;
@@ -633,7 +759,7 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
     {
         for (int copy = 0; copy < copies; copy += 1)
         {
-            const double median = wfb_median_u64(samples.self[arm][copy], rounds);
+            const double median = wfb_median_u64(samples->self[arm][copy], rounds);
             const bool main_arm = arm == 0u || arm == 3u;
             sums[arm] += median;
             slowest = main_arm && median > slowest ? median : slowest;
@@ -646,6 +772,7 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
         .spread = complete ? slowest / fastest - 1.0 : 0.0,
         .round_ns = complete ? elapsed / rounds : 0.0,
         .rounds = complete ? rounds : 0,
+        .order = complete ? order : WFS_ORDER_NONE,
         .read = complete,
     };
 }
@@ -653,7 +780,7 @@ static WfsRatio wfs_read(FILE* file, const char* receipt, int copies)
 static WfsRatio wfs_ratio(const char* directory, const WfsSettings* settings, WfsCell cell)
 {
     FILE* file = fopen(wfb_text("%s/raw/%s.raw", directory, wfs_name(settings, cell)), "r");
-    const WfsRatio ratio = wfs_read(file, wfs_receipt(settings, cell), wfs_copies(cell));
+    const WfsRatio ratio = wfs_read(file, wfs_receipt_base(settings, cell), wfs_copies(cell));
     if (file != NULL)
     {
         fclose(file);
@@ -1266,7 +1393,7 @@ static int wfs_time(const char* directory, const WfsSettings* settings, WfsCell 
     {
         status = wfs_shell("mv '%s/%s.raw' '%s/raw/%s.raw' && rmdir '%s'", part, corpus, here, name, part);
     }
-    if (status == 0 && !wfs_ratio(directory, settings, cell).read)
+    if (status == 0 && wfs_ratio(directory, settings, cell).order != WFS_ORDER_ALTERNATING)
     {
         fprintf(stderr, "sweep: the samples of %s aren't whole\n", name);
         status = 1;
@@ -1323,6 +1450,23 @@ struct WfsCellClock
     int status;
 };
 
+static bool wfs_has_fixed_order(const char* directory, const WfsSettings* settings)
+{
+    bool found = false;
+    const uint32_t count = BUSTER_WFS_PADS * settings->corpus_count;
+    for (uint32_t i = 0u; !found && i < 2u * count; i += 1u)
+    {
+        const WfsCell cell = {
+            .index = i,
+            .pad = i % count / settings->corpus_count,
+            .corpus = i % settings->corpus_count,
+            .again = i >= count,
+        };
+        found = wfs_ratio(directory, settings, cell).order == WFS_ORDER_FIXED;
+    }
+    return found;
+}
+
 static int wfs_hold(const char* directory, const char* self, const char* key)
 {
     const uint64_t start = wfb_now_ns();
@@ -1340,6 +1484,11 @@ static int wfs_hold(const char* directory, const char* self, const char* key)
     else if (wfs_shell("cd '%s' && { head -n 1 manifest && %s; } | cmp -s - manifest", directory, wfs_hashes(settings.only)) != 0)
     {
         fputs("sweep: the files here aren't the manifest's\n", stderr);
+        status = 1;
+    }
+    else if (wfs_has_fixed_order(directory, &settings))
+    {
+        fputs("sweep: directory has legacy-order cells; refusing to mix orders\n", stderr);
         status = 1;
     }
     else if (!wfs_shows_modes(directory, settings.sides, "buster-cc"))
@@ -1512,86 +1661,113 @@ static int wfs_print(const char* results, const WfsSettings* settings)
     }
     else
     {
-        bool over = false;
-        double worst = 0.0;
-        const bool pr_evidence = wfs_is_pr_evidence(settings);
-        const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
-        if (pr_evidence)
-        {
-            printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
-                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
-                   "Controls and spreads use the observed rounds only.\n\n",
-                   settings->sides[1].flag[0] != '\0' ? "buster-opt " : wfs_driver_names[wfs_driver_of(settings, 1u)], settings->sides[1].flag, settings->head, settings->base,
-                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
-                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
-        }
-        else if (strcmp(settings->base, settings->head) == 0)
-        {
-            printf("`%s` over `%s` at revision `%.9s` on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order main, head, head, main, "
-                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
-                   "Controls and spreads use the observed rounds only.\n\n",
-                   wfs_side_label(&settings->sides[1]), wfs_side_label(&settings->sides[0]), settings->head,
-                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
-                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
-        }
-        else
-        {
-            printf("`%s` (head `%.9s`) over `%s` (base `%.9s`) on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order main, head, head, main, "
-                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
-                   "Controls and spreads use the observed rounds only.\n\n",
-                   wfs_side_label(&settings->sides[1]), settings->head, wfs_side_label(&settings->sides[0]), settings->base,
-                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
-                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
-        }
-        printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
-               "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+        WfsRatio first[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
         WfsRatio again[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
-        double slowest[BUSTER_WFS_CORPORA] = { 0.0 };
+        WfsOrder sweep_order = WFS_ORDER_NONE;
+        bool mixed_order = false;
         for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
         {
-            WfsRatio first[BUSTER_WFS_PADS];
             for (uint32_t pad = 0u; pad < BUSTER_WFS_PADS; pad += 1u)
             {
-                first[pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus });
-                if (first[pad].ratio > BUSTER_WFS_LIMIT)
+                first[corpus][pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus });
+                if (sweep_order == WFS_ORDER_NONE)
+                {
+                    sweep_order = first[corpus][pad].order;
+                }
+                else if (first[corpus][pad].order != sweep_order)
+                {
+                    mixed_order = true;
+                }
+                if (first[corpus][pad].ratio > BUSTER_WFS_LIMIT)
                 {
                     again[corpus][pad] = wfs_ratio(results, settings, (WfsCell){ .pad = pad, .corpus = corpus, .again = true });
-                }
-            }
-            slowest[corpus] = wfs_print_row(settings->corpora[corpus], first, again[corpus], &over, &worst);
-        }
-        const char* before = "\nTimed again with twice the copies:\n\n| cell | ratio | main again | main copies' spread |\n| --- | --- | --- | --- |\n";
-        for (uint32_t i = 0u; i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
-        {
-            const WfsRatio* cell = &again[i / BUSTER_WFS_PADS][i % BUSTER_WFS_PADS];
-            if (cell->read)
-            {
-                printf("%s| %s at p%s | %.4f | %.4f | %.2f%% |\n", before, settings->corpora[i / BUSTER_WFS_PADS], wfs_pads[i % BUSTER_WFS_PADS], cell->ratio, cell->control, 100.0 * cell->spread);
-                before = "";
-            }
-        }
-        printf("\n%s: the slowest placement reads %.4f.\n", over ? "**Over the 1% gate**" : "Within the 1% gate", worst);
-        if (pr_evidence)
-        {
-            // For src/buster/tools/ci/receipt.c, whose other lines wfs_print_evidence has. Each hold has checked the
-            // corpora's hashes.
-            for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
-            {
-                printf("evidence result speed %s %s %s %.4f\n", wfs_driver_names[wfs_driver_of(settings, 1u)], settings->corpora[corpus], slowest[corpus] > BUSTER_WFS_LIMIT ? "over" : "within", slowest[corpus]);
-                for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
-                {
-                    if (strcmp(settings->corpora[corpus], wf_corpus_kinds[c].label) == 0)
+                    if (again[corpus][pad].order != sweep_order)
                     {
-                        printf("evidence input %s %s\n", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash);
+                        mixed_order = true;
                     }
                 }
             }
         }
+        if (mixed_order || sweep_order == WFS_ORDER_NONE)
+        {
+            printf("sweep: not finished; cells mix old and new orders\n");
+        }
         else
         {
-            printf("Diagnostic comparison only: not pull-request speed evidence.\n");
+            bool over = false;
+            double worst = 0.0;
+            const bool pr_evidence = wfs_is_pr_evidence(settings);
+            const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
+            const char* const order_text = sweep_order == WFS_ORDER_ALTERNATING
+                                               ? "main, head, head-again, main-again (even sets) and head-again, main-again, main, head (odd sets)"
+                                               : "main, head, head, main";
+            if (pr_evidence)
+            {
+                printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order %s, "
+                       "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                       "Controls and spreads use the observed rounds only.\n\n",
+                       settings->sides[1].flag[0] != '\0' ? "buster-opt " : wfs_driver_names[wfs_driver_of(settings, 1u)], settings->sides[1].flag, settings->head, settings->base,
+                       machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, order_text, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                       BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+            }
+            else if (strcmp(settings->base, settings->head) == 0)
+            {
+                printf("`%s` over `%s` at revision `%.9s` on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order %s, "
+                       "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                       "Controls and spreads use the observed rounds only.\n\n",
+                       wfs_side_label(&settings->sides[1]), wfs_side_label(&settings->sides[0]), settings->head,
+                       machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, order_text, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                       BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+            }
+            else
+            {
+                printf("`%s` (head `%.9s`) over `%s` (base `%.9s`) on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order %s, "
+                       "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                       "Controls and spreads use the observed rounds only.\n\n",
+                       wfs_side_label(&settings->sides[1]), settings->head, wfs_side_label(&settings->sides[0]), settings->base,
+                       machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, order_text, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                       BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+            }
+            printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
+                   "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
+            double slowest[BUSTER_WFS_CORPORA] = { 0.0 };
+            for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
+            {
+                slowest[corpus] = wfs_print_row(settings->corpora[corpus], first[corpus], again[corpus], &over, &worst);
+            }
+            const char* before = "\nTimed again with twice the copies:\n\n| cell | ratio | main again | main copies' spread |\n| --- | --- | --- | --- |\n";
+            for (uint32_t i = 0u; i < BUSTER_WFS_PADS * settings->corpus_count; i += 1u)
+            {
+                const WfsRatio* cell = &again[i / BUSTER_WFS_PADS][i % BUSTER_WFS_PADS];
+                if (cell->read)
+                {
+                    printf("%s| %s at p%s | %.4f | %.4f | %.2f%% |\n", before, settings->corpora[i / BUSTER_WFS_PADS], wfs_pads[i % BUSTER_WFS_PADS], cell->ratio, cell->control, 100.0 * cell->spread);
+                    before = "";
+                }
+            }
+            printf("\n%s: the slowest placement reads %.4f.\n", over ? "**Over the 1% gate**" : "Within the 1% gate", worst);
+            if (pr_evidence)
+            {
+                // For src/buster/tools/ci/receipt.c, whose other lines wfs_print_evidence has. Each hold has checked the
+                // corpora's hashes.
+                for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
+                {
+                    printf("evidence result speed %s %s %s %.4f\n", wfs_driver_names[wfs_driver_of(settings, 1u)], settings->corpora[corpus], slowest[corpus] > BUSTER_WFS_LIMIT ? "over" : "within", slowest[corpus]);
+                    for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+                    {
+                        if (strcmp(settings->corpora[corpus], wf_corpus_kinds[c].label) == 0)
+                        {
+                            printf("evidence input %s %s\n", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash);
+                        }
+                    }
+                }
+            }
+            else
+            {
+                printf("Diagnostic comparison only: not pull-request speed evidence.\n");
+            }
+            result = over ? 1 : 0;
         }
-        result = over ? 1 : 0;
     }
     return result;
 }
@@ -1647,36 +1823,52 @@ struct WfsFault
     int slots[2];
 };
 
-// Writes the samples of `copies` copies and `rounds` rounds whose every arm is 4 ns slower than the arm before it in the
-// round: the arms' order alone, which the balanced order cancels. The heads are `head` ns slower than that. Then comes
-// `last`.
+// Writes the samples of `copies` copies and `rounds` rounds whose every place in the quartet is 4 ns slower than the
+// place before it: the arms' order alone, which the balanced order cancels. When `last` carries the alternating-sets
+// order token, writes the #7192 alternating-sets schedule; otherwise writes the legacy fixed order. The heads are
+// `head` ns slower than that. Then comes `last`.
 static bool wfs_test_samples(const char* path, int copies, int rounds, unsigned head, WfsFault fault, const char* last)
 {
     FILE* file = fopen(path, "w");
-    const int slots = 2 * (int)BUSTER_WFS_ARMS * copies;
-    if (file != NULL)
+    const int units = (int)BUSTER_WFS_ARMS * copies;
+    const int slots = 2 * units;
+    const bool alt = strstr(last, " order=" BUSTER_WFS_ORDER_ALT) != NULL;
+    for (int unit = 0; file != NULL && unit < units; unit += 1)
     {
-        fputs("first label=main wall_ns=1 faults=0 copy=0\nwarmup round=0 slot=0 label=main prev=- state=other wall_ns=1 faults=0 rss_kb=0 copy=0 prev_copy=-\n", file);
+        fprintf(file, "first label=%s wall_ns=1 faults=0 copy=%d\n", wfs_labels[unit % (int)BUSTER_WFS_ARMS], unit / (int)BUSTER_WFS_ARMS);
+    }
+    uint32_t prev_unit = (uint32_t)(units - 1);
+    for (int slot = 0; file != NULL && slot < slots; slot += 1)
+    {
+        const uint32_t unit = wfb_pair_order_sweep((uint32_t)slot, 2u, alt);
+        fprintf(file, "warmup round=0 slot=%d label=%s prev=%s state=%s wall_ns=1 faults=0 rss_kb=0 copy=%u prev_copy=%u\n",
+                slot, wfs_labels[unit % BUSTER_WFS_ARMS], wfs_labels[prev_unit % BUSTER_WFS_ARMS],
+                unit == prev_unit ? "self" : "other", unit / BUSTER_WFS_ARMS, prev_unit / BUSTER_WFS_ARMS);
+        prev_unit = unit;
     }
     for (int i = 0; file != NULL && i < rounds * slots; i += 1)
     {
         const int round = i / slots + 1;
         const int slot = i % slots;
-        const int arm = slot / 2 % (int)BUSTER_WFS_ARMS;
-        const int copy = slot / 2 / (int)BUSTER_WFS_ARMS;
-        const unsigned wall_ns = 1000u + 4u * (unsigned)(copy + arm) + (arm == 1 || arm == 2 ? head : 0u) + (slot % 2 == 0 ? 500u : 0u);
+        const uint32_t unit = wfb_pair_order_sweep((uint32_t)slot, 2u, alt);
+        const int arm = (int)(unit % BUSTER_WFS_ARMS);
+        const int copy = (int)(unit / BUSTER_WFS_ARMS);
+        const int place = (slot / 2) % (int)BUSTER_WFS_ARMS;
+        const unsigned wall_ns = 1000u + 4u * (unsigned)(copy + place) + (arm == 1 || arm == 2 ? head : 0u) + (slot % 2 == 0 ? 500u : 0u);
         const bool faulty = round >= fault.rounds[0] && round <= fault.rounds[1] && slot >= fault.slots[0] && slot <= fault.slots[1];
         const char kind = faulty ? fault.kind : '\0';
         if (kind != 'd')
         {
-            fprintf(file, "sample round=%d slot=%d label=%s prev=x state=%s wall_ns=", round - (kind == 'r'), slot - (kind == 's'), wfs_labels[arm - (kind == 'a')],
-                    (slot % 2 != 0) != (kind == 't') ? "self" : "other");
+            const int write_arm = (arm - (kind == 'a') + (int)BUSTER_WFS_ARMS) % (int)BUSTER_WFS_ARMS;
+            fprintf(file, "sample round=%d slot=%d label=%s prev=%s state=%s wall_ns=", round - (kind == 'r'), slot - (kind == 's'), wfs_labels[write_arm],
+                    wfs_labels[prev_unit % BUSTER_WFS_ARMS], (slot % 2 != 0) != (kind == 't') ? "self" : "other");
             if (kind != 'u')
             {
-                fprintf(file, "%u faults=0 rss_kb=0 copy=%d prev_copy=0", wall_ns, copy - (kind == 'c'));
+                fprintf(file, "%u faults=0 rss_kb=0 copy=%d prev_copy=%u", wall_ns, copy - (kind == 'c'), prev_unit / BUSTER_WFS_ARMS);
             }
             fputc('\n', file);
         }
+        prev_unit = unit;
     }
     const bool written = file != NULL && (*last == '\0' || fprintf(file, "%s rounds=%d\n", last, rounds + (fault.kind == 'n' ? 2 : 0)) > 0);
     return file != NULL && fclose(file) == 0 && written;
@@ -1696,7 +1888,8 @@ static bool wfs_test_next(const char* work, const WfsSettings* settings, WfsCell
     return next.left && next.pad == wanted.pad && next.corpus == wanted.corpus && next.again == wanted.again && wfs_left(work, settings) > 0.0;
 }
 
-// Exercise the live runner's indexing as well as the file reader. Only after-itself times are nonzero.
+// Exercise the live runner's indexing as well as the file reader. Populates warmup round 0 and rounds 1..15 in the
+// alternating-sets schedule, verifying exact boundary behavior and refusal of old-order buffers.
 static bool wfs_test_limits(void)
 {
     WfbPairConfig config = {
@@ -1704,29 +1897,38 @@ static bool wfs_test_limits(void)
         .repeat = 2,
         .copies = 2,
     };
+    static const uint8_t literal_two[16] = {
+        0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u,
+        6u, 6u, 7u, 7u, 4u, 4u, 5u, 5u,
+    };
     WfbPairSample samples[16 * 16] = { 0 };
-    for (uint32_t r = 1u; r <= 15u; r += 1u)
+    uint32_t prev = 7u;
+    for (uint32_t r = 0u; r <= 15u; r += 1u)
     {
-        for (uint8_t unit = 0u; unit < 8u; unit += 1u)
+        for (uint32_t slot = 0u; slot < 16u; slot += 1u)
         {
+            const uint8_t unit = literal_two[slot];
             const uint32_t arm = unit % 4u;
-            samples[16u * r + 2u * unit + 1u] = (WfbPairSample){
-                .wall_ns = arm == 1u || arm == 2u ? 4029u : 4000u,
+            const bool self = (slot & 1u) != 0u;
+            samples[16u * r + slot] = (WfbPairSample){
+                .wall_ns = self ? (arm == 1u || arm == 2u ? 4029u : 4000u) : 6000u,
                 .round = r,
                 .arm = unit,
-                .prev = unit,
+                .prev = (uint8_t)prev,
             };
+            prev = unit;
         }
     }
     bool ok = !wfs_pair_clear(&config, wfs_labels, 4, samples, 12) && wfs_pair_clear(&config, wfs_labels, 4, samples, 13);
-    // Just one late head copy puts the worst possible ratio exactly at 1.0075. Two more rounds rule that out.
-    WfbPairSample* const head = &samples[16 + 13];
+    // Just one late head copy (round 1, slot 9 = H'1) puts the worst possible ratio exactly at 1.0075. Two more rounds rule that out.
+    WfbPairSample* const head = &samples[16 + 9];
     head->wall_ns += 4u;
     ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 13) && wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
     // A very fast head can move the ratio too far the other way, even with a certain pass.
     head->wall_ns = 3800u;
     ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 13) && wfs_pair_clear(&config, wfs_labels, 4, samples, 15);
-    samples[16 + 15].wall_ns = 3900u;
+    // Round 1, slot 11 = M'1.
+    samples[16 + 11].wall_ns = 3900u;
     head->wall_ns = 4029u;
     ok = ok && !wfs_pair_clear(&config, wfs_labels, 4, samples, 13);
     config.copies = 4;
