@@ -1712,7 +1712,11 @@ static bool wf_named_atomic_const_int_cold(WfEngine* eng, uint32_t s, uint32_t e
     return known;
 }
 
-// Evaluates [s, e) into RAX converted to DST_TY, storing to a newly allocated 8-byte frame slot if STORE_SLOT is true.
+// Zero is the type word for signed char. Keep the unconverted pointer case outside the 24-bit type words (#7184).
+#define BUSTER_WF_ATOMIC_NO_CAST UINT32_MAX
+_Static_assert(BUSTER_WF_ATOMIC_NO_CAST > BUSTER_WF_TY_MASK, "no cast must be distinct from every type word");
+
+// Evaluates [s, e) into RAX, converting to DST_TY if requested and saving to an 8-byte frame slot if STORE_SLOT is true.
 BUSTER_WF_PRESERVE_COLD
 static int32_t wf_named_atomic_eval_slot_cold(WfEngine* eng, uint32_t s, uint32_t e, uint32_t dst_ty, uint32_t arg_live, bool store_slot)
 {
@@ -1720,7 +1724,7 @@ static int32_t wf_named_atomic_eval_slot_cold(WfEngine* eng, uint32_t s, uint32_
     WfVal v = wf_lower_expr_slice_ex(eng, s, e, WF_REG_RAX, arg_live);
     if (!eng->failed)
     {
-        if (dst_ty != 0u && wf_val_type(v) != dst_ty)
+        if (dst_ty != BUSTER_WF_ATOMIC_NO_CAST && wf_val_type(v) != dst_ty)
         {
             v = wf_emit_cast_cold(eng, v, dst_ty, WF_REG_RAX);
         }
@@ -1890,7 +1894,7 @@ static WfVal wf_eval_atomic_unaligned_cold(
     }
     else if (op == WF_AV_CMPXCHG)
     {
-        const int32_t eslot = nargs >= 2u ? wf_named_atomic_eval_slot_cold(eng, args_s[1], args_e[1], 0u, arg_live, true) : 0;
+        const int32_t eslot = nargs >= 2u ? wf_named_atomic_eval_slot_cold(eng, args_s[1], args_e[1], BUSTER_WF_ATOMIC_NO_CAST, arg_live, true) : 0;
         const int32_t dslot = !eng->failed && nargs >= 3u ? wf_atomic_eval_val_to_slot_cold(eng, args_s[2], args_e[2], val_ty, arg_live) : 0;
         if (!eng->failed && nargs >= 4u)
         {

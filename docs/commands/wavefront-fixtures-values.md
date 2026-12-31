@@ -530,6 +530,8 @@ Part of [the wavefront guide](wavefront.md).
   pointer pairs, operand conversions, side-effecting memory-order/weak/size/pointer arguments, unevaluated
   `always_lock_free` pointers in constant and runtime contexts, used and unused results, and four-thread contention on
   spinlocks, bitwise RMWs, and 24-byte compare-exchange, on both drivers against clang and across tile targets 16 to 80.
+- `extra/atomic_char.c` (#7184) compares the returned and stored values of `{and,or,xor,nand}_fetch` with a float operand
+  for plain, signed and unsigned char in both drivers at `-O0` against clang and, where installed, gcc.
 - `sync_builtins.c` ([#5565](https://github.com/buster14a/buster/issues/5565)): all 16 legacy GNU `__sync_*`
   builtins (`fetch_and_{add,sub,or,and,xor,nand}`, `{add,sub,or,and,xor,nand}_and_fetch`,
   `{bool,val}_compare_and_swap`, `lock_test_and_set`, `lock_release`) plus `__sync_synchronize` across 1, 2, 4
