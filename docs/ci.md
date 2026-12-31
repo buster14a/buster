@@ -2259,10 +2259,9 @@ BUSTER_FUZZ_AVAILABLE=1 BUSTER_FUZZ_ENTRY=src/tests/fuzz_entry_override.c ./buil
 ./build/compiler --fuzz -runs=100 /absolute/elf-corpus/
 ```
 
-The file is included in the driver unit after the module interfaces, so it can
-call their APIs directly. Its definition is that unit's alone (#4616): every
-other unit's command is the same for every entry, so one fuzzing tree serves
-them all, and switching `BUSTER_FUZZ_ENTRY` recompiles `main.c` and relinks.
+The entry compiles as a separate object. Include the headers for the APIs
+it calls. One fuzzing tree serves all entries because switching
+`BUSTER_FUZZ_ENTRY` compiles only the selected file and relinks (#4616).
 The shipped override exercises the ELF object/shared header reader as a fast
 build-override proof. Do not retain borrowed input pointers after the callback
 returns.

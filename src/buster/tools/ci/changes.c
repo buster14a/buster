@@ -4583,13 +4583,11 @@ static const char* changes_step_holding(const char* after, const char* name, con
 // ledgers and verdict are the job's row's. The fuzz row's fl1 item runs the expanded linker fuzzer in one tree for the
 // explicit vector target, between the sanitizers' fatal policy with its detectors' proofs and the audit of every
 // report: the default entry (fuzz.c), its override (tests/fuzz_entry_override.c) and the crash-replay proof
-// (tests/fuzz_entry_probe.c),
-// each built on its own entry and checked to run an ordinary command, a later one's build compiling main.c alone; the
-// bounded inputs (100,000 on a schedule or dispatch), seeds and the proof with its planted abort and exact replay; a
-// later campaign once the tree is built, after an earlier one's failure too on a scheduled run. The fw1 item builds
+// (tests/fuzz_entry_probe.c). Each build must run an ordinary command. Later builds compile only the selected entry.
+// The check covers the input limit (100,000 on a schedule or dispatch), seeds, planted abort and exact replay.
+// On a scheduled run, once the tree builds, later campaigns must run even if an earlier one fails. The fw1 item builds
 // src/tests/compiler/fuzz.c with clang for the same target, seeds it from src/samples/compiler, fuzzes it and proves
-// its
-// planted crash preservation and exact replay. Every run keeps the campaigns' records, a failed one alone the
+// its planted crash preservation and exact replay. Every run keeps the campaigns' records, a failed one alone the
 // executables.
 // The wavefront row's items (#5466, #5966) run wf_gates' every gate between them, w1 all that w2 and w3 don't name, for the
 // explicit vector target, without LLVM's static
@@ -4760,7 +4758,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "\n          BUSTER_FUZZ_CAMPAIGN: linker\n          BUSTER_FUZZ_ENTRY: src/tests/fuzz.c\n",
         "\n        run: &fuzz-build |\n",
         "\n          \"$compiler\" --help > \"$campaign/help.txt\"\n",
-        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != linker ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
+        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != linker ] && ! grep -Eq '^build\\.sh: Release: 1 files compiled, ' \"$campaign/build.log\"; then\n",
         NULL,
     };
     static const char* const import_run[] = {
@@ -4953,7 +4951,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "then runs=100000; fi", "then runs=10000; fi", "the scheduled campaigns' inputs bounded as a candidate's" },
         { 0, "          clang -shared -fPIC \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/shared.elf\"\n", "", "a campaign without its shared library seed" },
         { 0, "          \"$compiler\" --help > \"$campaign/help.txt\"\n", "", "a fuzz build that runs no ordinary command" },
-        { 0, "! grep -Eq '^build\\.sh: Release: 1 units compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* units compiled, '", "a later campaign that may build the whole tree again" },
+        { 0, "! grep -Eq '^build\\.sh: Release: 1 files compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* files compiled, '", "a later campaign that may build the whole tree again" },
+        { 0, "Release: 1 files compiled, ", "Release: 1 units compiled, ", "a fuzz entry check looking for the old build summary" },
         { 0, "steps.fuzz-build-linker.outcome == 'success' && (success()", "steps.fuzz-build-linker.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
         { 0, "(success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "(success() || github.event_name != 'schedule') }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "a merge-queue candidate's campaign after an earlier one's failure" },
         { 0, "steps.fuzz-build-linker.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: linker-override", "steps.fuzz-build-linker.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: linker-override", "a scheduled run's later campaign skipped after an earlier one's failure" },
