@@ -6535,6 +6535,8 @@ static bool wf_generic_pick_cold(WfEngine* eng, uint32_t q, uint32_t end, WfType
         const uint32_t es = te < end ? te + 1u : end;
         const uint32_t ee = wf_find_comma(kinds, es, end);
         q = ee < end ? ee + 1u : end;
+        // Each has a type or `default`, a `:` and an expression (C17 6.5.1.1p1).
+        wf_expect(eng, te < end && te > ts && (!is_def || te == ts + 1u) && ee > es, te >= end || te == ts ? te : is_def && te != ts + 1u ? ts + 1u : ee);
 
         if (is_def)
         {
