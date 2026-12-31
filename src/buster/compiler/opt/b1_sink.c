@@ -5358,7 +5358,13 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         }
         if (p < init_e && wf_b1d_is_decl_stmt_start(fc, kinds, datas, p, body_end))
         {
+            const bool saved_decl_ext = eng->diag_decl_extension;
+            if (kinds[p] == WF_TOK_KW_EXTENSION)
+            {
+                eng->diag_decl_extension = true;
+            }
             (void)wf_sink_local_decl(sink, p, body_end, true);
+            eng->diag_decl_extension = saved_decl_ext;
         }
         else if (p < init_e)
         {
@@ -5689,8 +5695,21 @@ static uint64_t wf_sink_stmt_other(WfB1SinkCtx* sink, uint32_t p, uint32_t body_
         if (k == WF_TOK_PRAGMA_PACK)
         {
             eng->pragma_pack = (uint8_t)(datas[p] & 0xffu); // the capture left the packing itself (wf_opt_capture_pragmas_cold)
+            p += 1u;
         }
-        p += 1u;
+        else if (wf_b1d_is_decl_stmt_start(fc, kinds, datas, p, body_end))
+        {
+            wf_b1_ensure_open_bb(fc);
+            const bool saved_decl_ext = eng->diag_decl_extension;
+            eng->diag_decl_extension = true;
+            p = wf_sink_local_decl(sink, p, body_end, false);
+            eng->diag_decl_extension = saved_decl_ext;
+            finished_stmt = true;
+        }
+        else
+        {
+            p += 1u;
+        }
     }
     else
     {
@@ -7800,7 +7819,9 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     uint32_t* const saved_d = tile->data;
     const uint32_t saved_cnt = tile->count;
     const bool saved_fn_ext = eng->diag_fn_extension;
+    const bool saved_decl_ext = eng->diag_decl_extension;
     eng->diag_fn_extension = (fn->wf_fn_flags & BUSTER_WF_FN_EXTENSION_BIT) != 0u;
+    eng->diag_decl_extension = false;
     wf_inl_start(mc, fn_desc_idx);
     const WfLinkedReading reading = wf_linked_begin(eng, fn->name_id);
 
@@ -8171,6 +8192,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
     eng->tok_kind = saved_k;
     eng->tok_data = saved_d;
     eng->diag_fn_extension = saved_fn_ext;
+    eng->diag_decl_extension = saved_decl_ext;
     wf_linked_end(eng, &reading, ok);
     return ok;
 }

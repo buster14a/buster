@@ -8272,6 +8272,7 @@ static void wf_parse_struct_body_cold(
         eng->decl_is_packed = false;
         eng->decl_alignas = 0u;
         eng->decl_has_alignas = false;
+        const uint32_t member_lead_start = p;
         if (BUSTER_UNLIKELY(wf_is_attr_tok(kinds[p])))
         {
             wf_read_spec_attr_cold(eng, &p, limit, &lead);
@@ -8284,6 +8285,14 @@ static void wf_parse_struct_body_cold(
                 break;
             }
             wf_expect(eng, lead.vector == 0u || wf_can_start_type(eng, kinds[p], datas[p]), p);
+        }
+        bool member_ext = false;
+        for (uint32_t q = member_lead_start; q < p; q += 1u)
+        {
+            if (kinds[q] == WF_TOK_KW_EXTENSION)
+            {
+                member_ext = true;
+            }
         }
         if (kinds[p] == WF_TOK_PRAGMA_PACK)
         {
@@ -8320,6 +8329,7 @@ static void wf_parse_struct_body_cold(
         uint32_t scan = p;
         while (scan < limit && (kinds[scan] == WF_TOK_KW_CONST || kinds[scan] == WF_TOK_KW_VOLATILE || kinds[scan] == WF_TOK_KW_EXTENSION))
         {
+            member_ext = member_ext || kinds[scan] == WF_TOK_KW_EXTENSION;
             scan += 1u;
             // Attributes in front of the qualifiers were read above, so any here follow one.
             if (BUSTER_UNLIKELY(scan < limit && (kinds[scan] == WF_TOK_KW_ATTRIBUTE || kinds[scan] == WF_TOK_KW_ALIGNAS)))
@@ -8351,6 +8361,8 @@ static void wf_parse_struct_body_cold(
         }
 
         const uint32_t old_p = p;
+        const bool saved_member_ext = eng->diag_decl_extension;
+        eng->diag_decl_extension = saved_member_ext || member_ext;
         WfType ftype;
         eng->decl_req_align = 0u;
         eng->decl_alignas = 0u;
@@ -8361,6 +8373,7 @@ static void wf_parse_struct_body_cold(
             wf_census_skip(eng, WF_CSKIP_STRUCT_BAD_TYPE, 1u);
 #endif
             wf_fail_no_type_cold(eng, old_p);
+            eng->diag_decl_extension = saved_member_ext;
             p = old_p + 1u;
             continue;
         }
@@ -8458,6 +8471,7 @@ static void wf_parse_struct_body_cold(
         {
             p += 1u;
         }
+        eng->diag_decl_extension = saved_member_ext;
     }
 
     eng->decl_req_align = saved_req;
@@ -10000,15 +10014,6 @@ static bool wf_diag_is_unary_prefix_tok(uint8_t k)
            k == WF_TOK_KW_REAL || k == WF_TOK_KW_IMAG;
 }
 
-BUSTER_WF_COLD
-static bool wf_diag_is_decl_prefix_tok(const WfEngine* eng, uint8_t k, uint32_t data)
-{
-    return wf_can_start_type(eng, k, data) || k == WF_TOK_KW_STATIC || k == WF_TOK_KW_EXTERN ||
-           k == WF_TOK_KW_TYPEDEF || k == WF_TOK_KW_INLINE || k == WF_TOK_KW_REGISTER ||
-           k == WF_TOK_KW_AUTO || k == WF_TOK_KW_THREAD_LOCAL || k == WF_TOK_KW_NORETURN ||
-           k == WF_TOK_KW_ALIGNAS || k == WF_TOK_KW_ATTRIBUTE || k == WF_TOK_KW_EXTENSION;
-}
-
 static inline uint32_t wf_diag_tile_count(const WfEngine* eng)
 {
     uint32_t count = eng->tile->count;
@@ -10175,53 +10180,8 @@ static uint32_t wf_diag_extension_expr_end_cold(const WfEngine* eng, uint32_t ex
     return p;
 }
 
-// End token (exclusive) of the declaration or function definition starting at __extension__ EXT (#6493).
-BUSTER_WF_COLD
-static uint32_t wf_diag_extension_decl_end_cold(const WfEngine* eng, uint32_t ext, uint32_t count)
-{
-    const uint8_t* const kinds = eng->tile->kind;
-    uint32_t p = ext + 1u;
-    bool seen_assign = false;
-    uint32_t end = ext + 1u;
-    while (p < count && kinds[p] != WF_TOK_EOF)
-    {
-        const uint8_t k = kinds[p];
-        if (k == WF_TOK_SEMI)
-        {
-            end = p + 1u;
-            break;
-        }
-        if (k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET)
-        {
-            p = wf_group_end(kinds, p, count);
-        }
-        else if (k == WF_TOK_LBRACE)
-        {
-            const uint32_t after_rb = wf_group_end(kinds, p, count);
-            if (!seen_assign && p > ext && kinds[p - 1u] == WF_TOK_RPAREN)
-            {
-                end = after_rb;
-                break;
-            }
-            p = after_rb;
-        }
-        else
-        {
-            if (k == WF_TOK_ASSIGN)
-            {
-                seen_assign = true;
-            }
-            else if (k == WF_TOK_COMMA)
-            {
-                seen_assign = false;
-            }
-            p += 1u;
-        }
-    }
-    return end;
-}
-
-// Cold scan for an active GNU __extension__ enclosing token TOK (matching GCC/Clang).
+// Cold scan for an active expression-level GNU __extension__ enclosing token TOK (declaration-level
+// __extension__ is tracked directly by eng->diag_decl_extension / eng->diag_fn_extension from the readers).
 BUSTER_WF_COLD
 static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
 {
@@ -10231,7 +10191,6 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
     if (tok < count)
     {
         const uint8_t* const kinds = tile->kind;
-        const uint32_t* const datas = tile->data;
         const uint32_t floor = eng->diag_fn_floor != 0u ? eng->diag_fn_floor - 1u : 0u;
         const uint8_t tok_bdepth = tile->brace_depth[tok];
         uint32_t i = tok;
@@ -10243,23 +10202,17 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
             {
                 break;
             }
-            if (k == WF_TOK_SEMI && tok_bdepth == 0u && tile->brace_depth[i] == 0u)
+            if (k == WF_TOK_SEMI && tile->brace_depth[i] <= tok_bdepth && tile->paren_depth[i] == 0u)
             {
                 break;
             }
-            if (k == WF_TOK_KW_EXTENSION)
+            if (k == WF_TOK_LBRACE && tile->brace_depth[i] < tok_bdepth && (i == 0u || kinds[i - 1u] != WF_TOK_LPAREN))
             {
-                if (tok < wf_diag_extension_expr_end_cold(eng, i, count))
-                {
-                    suppressed = true;
-                }
-                else if (i + 1u < count && wf_diag_is_decl_prefix_tok(eng, kinds[i + 1u], datas[i + 1u]))
-                {
-                    const bool at_start = i == 0u || kinds[i - 1u] == WF_TOK_SEMI || kinds[i - 1u] == WF_TOK_LBRACE ||
-                                          kinds[i - 1u] == WF_TOK_RBRACE ||
-                                          wf_diag_is_decl_prefix_tok(eng, kinds[i - 1u], datas[i - 1u]);
-                    suppressed = at_start && tok < wf_diag_extension_decl_end_cold(eng, i, count);
-                }
+                break;
+            }
+            if (k == WF_TOK_KW_EXTENSION && tok < wf_diag_extension_expr_end_cold(eng, i, count))
+            {
+                suppressed = true;
             }
         }
     }
@@ -10520,7 +10473,7 @@ static void wf_diag_report_cold(WfEngine* eng, WfDiagFinding f)
         const WfDiagSeverity sev = wf_diag_resolve_severity_cold(eng, f);
         if (sev != WF_DIAG_SEV_IGNORE)
         {
-            const bool scope_ext = eng->diag_fn_floor != 0u ? eng->diag_fn_extension : (eng->diag_fn_extension || eng->diag_decl_extension);
+            const bool scope_ext = eng->diag_fn_extension || eng->diag_decl_extension;
             const bool ext_suppressed = f.cls == WF_DIAG_CLASS_EXTENSION && (scope_ext || wf_diag_has_extension_cold(eng, f.tok));
             if (!ext_suppressed)
             {
@@ -31195,17 +31148,22 @@ static uint32_t wf_lower_for_decl_cold(WfEngine* eng, uint32_t p)
     const WfTile* const tile = eng->tile;
     uint32_t result;
     uint32_t first = p;
+    bool saw_ext = false;
     while (first < eng->fn_body_end &&
            (tile->kind[first] == WF_TOK_KW_EXTENSION ||
             (tile->kind[first] == WF_TOK_KW_ATTRIBUTE && first + 1u < eng->fn_body_end && tile->kind[first + 1u] == WF_TOK_LPAREN)))
     {
+        saw_ext = saw_ext || tile->kind[first] == WF_TOK_KW_EXTENSION;
         first = tile->kind[first] == WF_TOK_KW_ATTRIBUTE
                     ? wf_find_rparen_depth(tile->kind, tile->paren_depth, first + 2u, eng->fn_body_end, tile->paren_depth[first + 1u]) + 1u
                     : first + 1u;
     }
     if (wf_can_start_type(eng, tile->kind[first], tile->data[first]))
     {
+        const bool saved_decl_ext = eng->diag_decl_extension;
+        eng->diag_decl_extension = saved_decl_ext || saw_ext;
         result = wf_lower_local_decl_cold(eng, p, true);
+        eng->diag_decl_extension = saved_decl_ext;
     }
     else
     {
@@ -32124,8 +32082,37 @@ static uint64_t wf_lower_stmt_other_cold(WfEngine* eng, uint32_t p, uint32_t ctr
 #if BUSTER_WF_ENABLE_TRACE
                                 wf_census_skip(eng, WF_CSKIP_STMT_EXTENSION, 1u);
 #endif
+                                uint32_t first = p;
+                                while (first < body_end &&
+                                       (kinds[first] == WF_TOK_KW_EXTENSION ||
+                                        (kinds[first] == WF_TOK_KW_ATTRIBUTE && first + 1u < body_end &&
+                                         kinds[first + 1u] == WF_TOK_LPAREN)))
+                                {
+                                    first = kinds[first] == WF_TOK_KW_ATTRIBUTE
+                                                ? wf_find_rparen_depth(kinds, pdepths, first + 2u, body_end,
+                                                                       pdepths[first + 1u]) + 1u
+                                                : first + 1u;
+                                }
+                                const bool is_label = first + 1u < body_end && kinds[first] == WF_TOK_IDENT &&
+                                                      kinds[first + 1u] == WF_TOK_COLON;
+                                if (first < body_end && !is_label &&
+                                    (wf_can_start_type(eng, kinds[first], datas[first]) ||
+                                     kinds[first] == WF_TOK_KW_STATIC || kinds[first] == WF_TOK_KW_EXTERN ||
+                                     kinds[first] == WF_TOK_KW_TYPEDEF || kinds[first] == WF_TOK_KW_REGISTER ||
+                                     kinds[first] == WF_TOK_KW_AUTO || kinds[first] == WF_TOK_KW_THREAD_LOCAL ||
+                                     kinds[first] == WF_TOK_KW_ALIGNAS))
+                                {
+                                    const bool saved_decl_ext = eng->diag_decl_extension;
+                                    eng->diag_decl_extension = true;
+                                    p = wf_lower_local_decl_cold(eng, p, false);
+                                    eng->diag_decl_extension = saved_decl_ext;
+                                }
+                                else
+                                {
+                                    p += 1u;
+                                }
                                 const uint32_t top_bd = ctrl_sp > 0u ? (uint32_t)ctrl[ctrl_sp - 1u].target_bdepth : 0u;
-                                result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)(p + 1u);
+                                result = ((uint64_t)((ctrl_sp << 8) | top_bd) << 32) | (uint64_t)p;
                             }
                             else
                             {
@@ -33822,7 +33809,9 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     }
     eng->undo_count = 0u;
     const uint32_t saved_fn_floor = eng->diag_fn_floor;
+    const bool saved_decl_ext = eng->diag_decl_extension;
     eng->diag_fn_floor = body_start + 1u;
+    eng->diag_decl_extension = false;
     eng->constants->text_types.count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth + 1u);
     eng->cur_fn_name_id = fn_id;
@@ -34086,6 +34075,7 @@ static void wf_lower_function(WfEngine* eng, uint32_t fn_id, uint32_t ret_type,
     eng->statement_count = 0u;
     eng->local_scope_depth = (uint16_t)(eng->local_scope_depth - 1u);
     eng->diag_fn_floor = saved_fn_floor;
+    eng->diag_decl_extension = saved_decl_ext;
     wf_finish_func_sym_cold(eng, fn_id, ret_type, is_static, fn_start_lbl, fn_end_lbl);
     wf_perf_pop(eng, prev_stg);
 }
