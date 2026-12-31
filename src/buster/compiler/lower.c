@@ -10026,7 +10026,100 @@ static inline uint32_t wf_diag_tile_count(const WfEngine* eng)
     return count;
 }
 
-// Cold backward scan for an active GNU __extension__ enclosing token TOK (matching GCC/Clang).
+// End token (exclusive) of the GNU __extension__ cast-expression starting at EXT, following C17/GNU C
+// cast/unary/primary/postfix grammar (#6493).
+BUSTER_WF_COLD
+static uint32_t wf_diag_extension_expr_end_cold(const WfEngine* eng, uint32_t ext, uint32_t count)
+{
+    const uint8_t* const kinds = eng->tile->kind;
+    const uint32_t* const datas = eng->tile->data;
+    uint32_t p = ext + 1u;
+    bool need_primary = true;
+    bool allow_postfix = true;
+    uint32_t steps = 0u;
+    while (need_primary && p < count && steps < 256u)
+    {
+        steps += 1u;
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_KW_SIZEOF || k == WF_TOK_KW_ALIGNOF)
+        {
+            if (p + 2u < count && kinds[p + 1u] == WF_TOK_LPAREN && wf_can_start_type(eng, kinds[p + 2u], datas[p + 2u]))
+            {
+                const uint32_t after_rp = wf_group_end(kinds, p + 1u, count);
+                if (after_rp < count && kinds[after_rp] == WF_TOK_LBRACE)
+                {
+                    p = wf_group_end(kinds, after_rp, count);
+                }
+                else
+                {
+                    p = after_rp;
+                    allow_postfix = false;
+                }
+                need_primary = false;
+            }
+            else
+            {
+                p += 1u;
+            }
+        }
+        else if (k == WF_TOK_LPAREN)
+        {
+            const uint32_t after_rp = wf_group_end(kinds, p, count);
+            const bool is_type = p + 1u < after_rp && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]);
+            if (is_type && after_rp < count && kinds[after_rp] == WF_TOK_LBRACE)
+            {
+                p = wf_group_end(kinds, after_rp, count);
+                need_primary = false;
+            }
+            else if (is_type)
+            {
+                p = after_rp;
+            }
+            else
+            {
+                p = after_rp;
+                need_primary = false;
+            }
+        }
+        else if (k == WF_TOK_KW_GENERIC && p + 1u < count && kinds[p + 1u] == WF_TOK_LPAREN)
+        {
+            p = wf_group_end(kinds, p + 1u, count);
+            need_primary = false;
+        }
+        else if (k == WF_TOK_KW_EXTENSION || wf_diag_is_unary_prefix_tok(k))
+        {
+            p += 1u;
+        }
+        else
+        {
+            p += 1u;
+            need_primary = false;
+        }
+    }
+    while (allow_postfix && p < count)
+    {
+        const uint8_t k = kinds[p];
+        if (k == WF_TOK_LPAREN || k == WF_TOK_LBRACKET)
+        {
+            p = wf_group_end(kinds, p, count);
+        }
+        else if ((k == WF_TOK_DOT || k == WF_TOK_ARROW) && p + 1u < count)
+        {
+            p += 2u;
+        }
+        else if (k == WF_TOK_INC || k == WF_TOK_DEC)
+        {
+            p += 1u;
+        }
+        else
+        {
+            break;
+        }
+    }
+    return p;
+}
+
+// Cold scan for an active GNU __extension__ enclosing token TOK (matching GCC/Clang).
 BUSTER_WF_COLD
 static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
 {
@@ -10043,7 +10136,6 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
             floor = eng->diag_fn_floor - 1u;
         }
         bool crossed_semi = false;
-        bool seen_expr_break = false;
         uint32_t i = tok;
         while (!suppressed && i > floor)
         {
@@ -10055,7 +10147,7 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
             }
             if (k == WF_TOK_KW_EXTENSION)
             {
-                if (!seen_expr_break)
+                if (tok < wf_diag_extension_expr_end_cold(eng, i, count))
                 {
                     suppressed = true;
                 }
@@ -10067,39 +10159,6 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
                     suppressed = at_start;
                 }
             }
-            else if (k == WF_TOK_RPAREN)
-            {
-                const uint32_t rp = i;
-                uint32_t depth = 1u;
-                while (i > floor && depth > 0u)
-                {
-                    i -= 1u;
-                    depth += kinds[i] == WF_TOK_RPAREN ? 1u : 0u;
-                    depth -= kinds[i] == WF_TOK_LPAREN ? 1u : 0u;
-                }
-                const uint8_t before_lp = depth == 0u && i > 0u ? kinds[i - 1u] : WF_TOK_EOF;
-                const bool operand_group = before_lp == WF_TOK_KW_SIZEOF || before_lp == WF_TOK_KW_ALIGNOF ||
-                                           before_lp == WF_TOK_KW_TYPEOF || before_lp == WF_TOK_KW_GENERIC ||
-                                           before_lp == WF_TOK_IDENT || before_lp == WF_TOK_KW_IF ||
-                                           before_lp == WF_TOK_KW_WHILE || before_lp == WF_TOK_KW_SWITCH ||
-                                           before_lp == WF_TOK_KW_FOR;
-                const bool is_cast = depth == 0u && !operand_group && i + 1u < rp && wf_can_start_type(eng, kinds[i + 1u], datas[i + 1u]);
-                if (!is_cast)
-                {
-                    seen_expr_break = true;
-                }
-            }
-            else if (k == WF_TOK_RBRACKET)
-            {
-                uint32_t depth = 1u;
-                while (i > floor && depth > 0u)
-                {
-                    i -= 1u;
-                    depth += kinds[i] == WF_TOK_RBRACKET ? 1u : 0u;
-                    depth -= kinds[i] == WF_TOK_LBRACKET ? 1u : 0u;
-                }
-                seen_expr_break = true;
-            }
             else if (k == WF_TOK_RBRACE)
             {
                 uint32_t depth = 1u;
@@ -10110,29 +10169,18 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
                     depth -= kinds[i] == WF_TOK_LBRACE ? 1u : 0u;
                 }
                 crossed_semi = true;
-                seen_expr_break = true;
             }
             else if (k == WF_TOK_SEMI)
             {
                 crossed_semi = true;
-                seen_expr_break = true;
             }
-            else if (k == WF_TOK_LPAREN)
+            else if (k == WF_TOK_LPAREN && i + 1u < count && kinds[i + 1u] == WF_TOK_LBRACE)
             {
-                if (i + 1u < count && kinds[i + 1u] == WF_TOK_LBRACE)
-                {
-                    crossed_semi = false;
-                }
-                seen_expr_break = false;
+                crossed_semi = false;
             }
             else if (k == WF_TOK_LBRACE)
             {
                 crossed_semi = false;
-                seen_expr_break = true;
-            }
-            else if (!wf_diag_is_unary_prefix_tok(k))
-            {
-                seen_expr_break = true;
             }
         }
     }
