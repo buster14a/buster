@@ -67,6 +67,14 @@ unsigned long long bi_bswap64(unsigned long long x)
     return __builtin_bswap64(x);
 }
 
+// Every rotate tested below must also be selectable by a header (#6756).
+#if !__has_builtin(__builtin_rotateleft32) || !__has_builtin(__builtin_rotateright32) || \
+    !__has_builtin(__builtin_rotateleft64) || !__has_builtin(__builtin_rotateright64)
+#error rotation builtins must be advertised
+#elif __has_builtin(__builtin_rotateleft320) || __has_builtin(__builtin_rotateright64_extra)
+#error a prefix match is not a builtin
+#endif
+
 unsigned bi_rotl32(unsigned x, int n)
 {
     return __builtin_rotateleft32(x, n);
