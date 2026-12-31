@@ -8115,6 +8115,7 @@ static uint32_t wf_open_nested_cold(
             .is_transparent = nested_transparent,
             .pack = (uint8_t)wf_packing(eng),
             .packs = nested_packed || wf_packing(eng) != 0u,
+            .saved_decl_ext = eng->diag_decl_extension,
             .fields_before = eng->structs[nsid].last_field,
         };
     }
@@ -8374,7 +8375,11 @@ static void wf_parse_struct_body_cold(
                 {
                     (void)wf_type_vector_cold(eng, wf_type_make(BUSTER_WF_TY_STRUCT, 0u), lead.vector); // a struct, so that is an error
                 }
-                stk[sp].saved_decl_ext = eng->diag_decl_extension;
+                if (body >= limit)
+                {
+                    p = body;
+                    break;
+                }
                 eng->diag_decl_extension = eng->diag_decl_extension || member_ext;
                 sp += 1u;
                 p = body;
@@ -10226,10 +10231,6 @@ static bool wf_diag_has_extension_cold(const WfEngine* eng, uint32_t tok)
                 break;
             }
             if (k == WF_TOK_SEMI && tile->brace_depth[i] <= tok_bdepth && tile->paren_depth[i] == 0u)
-            {
-                break;
-            }
-            if (k == WF_TOK_LBRACE && tile->brace_depth[i] < tok_bdepth && (i == 0u || kinds[i - 1u] != WF_TOK_LPAREN))
             {
                 break;
             }

@@ -1455,7 +1455,8 @@ static void wf_dr_pedantic(WfFx* fx)
           "    __extension__ struct __attribute__((packed)) { int i; } s = {(int)sizeof(void)};\n"
           "    int x9 = 0;\n"
           "    __extension__ (x9 = (int)sizeof(void));\n"
-          "    return g1 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + arr[0] + x8 + s.i + x9;\n"
+          "    int x10 = __extension__ (int[1][1]){{(int)sizeof(void)}}[0][0];\n"
+          "    return g1 + x1 + x2 + x3 + x4 + x5 + x6 + x7 + arr[0] + x8 + s.i + x9 + x10;\n"
           "}\n" },
         { "ped/ext_bin.c",
           "int f(void) { return (int)(__extension__ sizeof(int) + sizeof(void)); }\n" },
@@ -1476,6 +1477,8 @@ static void wf_dr_pedantic(WfFx* fx)
         { "ped/ext_alignas_arg.c",
           "struct B { _Alignas(__extension__ 4) int a[sizeof(void)]; };\n"
           "int f(void) { return (int)sizeof(struct B); }\n" },
+        { "ped/ext_nested_init_plus.c",
+          "int f(void) { return __extension__ (int[1][1]){{1}}[0][0] + (int)sizeof(void); }\n" },
         { "ped/spec.c",
           "struct S { int a[4]; };\n"
           "int spec(int x) {\n"
@@ -1734,6 +1737,17 @@ static void wf_dr_pedantic(WfFx* fx)
         }
         wf_dr_refuse(fx, "ext_alignas_arg.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
                      "%s -std=c17 -pedantic-errors -c ext_alignas_arg.c -o ext_alignas_arg_e.o", extra_flags[di]);
+        if (wf_dr_need(fx, "ped/ext_nested_init_plus -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c ext_nested_init_plus.c -o ext_nested_init_plus.o", extra_flags[di]))
+        {
+            const uint32_t n = wf_dr_count_in_file(fx->log, "ext_nested_init_plus.c:1: warning: invalid application of 'sizeof' to a void type");
+            if (n != 1u)
+            {
+                wf_fx_fail(fx, "%s ped/ext_nested_init_plus.c: expected 1 warning, got %u", wf_dr_name(drivers[di]), n);
+                wf_fx_print_file(fx->log);
+            }
+        }
+        wf_dr_refuse(fx, "ext_nested_init_plus.c:1: error: invalid application of 'sizeof' to a void type", drivers[di], "ped",
+                     "%s -std=c17 -pedantic-errors -c ext_nested_init_plus.c -o ext_nested_init_plus_e.o", extra_flags[di]);
         if (wf_dr_need(fx, "ped/spec -pedantic", drivers[di], "ped", "%s -std=c17 -pedantic -c spec.c -o spec.o", extra_flags[di]))
         {
             const uint32_t n = wf_dr_count_in_file(fx->log, rule_msg);
