@@ -1702,6 +1702,18 @@ static void wf_dr_c23_auto(WfFx* fx)
           "}\n"
           "int get(void) { return t_tern_extent(3) != 12; }\n" },
         { "auto_vla_gnu23.c",
+          "static int extents;\n"
+          "static int extent(void) { ++extents; return 3; }\n"
+          "static int values[3] = { 17, 23, 42 };\n"
+          "static int t_aligned(int n, ...)\n"
+          "{\n"
+          "    _Alignas(64) auto p = (int (*)[extent()])values;\n"
+          "    _Alignas(64) __auto_type q = (int (*)[extent()])values;\n"
+          "    if (((unsigned long)&p | (unsigned long)&q) & 63) { return 4; }\n"
+          "    if (p != (void *)values || q != p || &p == &q) { return 8; }\n"
+          "    if (sizeof *p != 12 || sizeof *q != 12 || extents != n) { return 16; }\n"
+          "    return (*p)[2] != 42 || (*q)[1] != 23;\n"
+          "}\n"
           "static int t_stmt_vla(int n)\n"
           "{\n"
           "    int k = 0;\n"
@@ -1715,7 +1727,7 @@ static void wf_dr_c23_auto(WfFx* fx)
           "    int d = 1, e[2] = { (int)sizeof(e), 0 };\n"
           "    return (a != (int)sizeof(long) || b != 1 || c != (int)sizeof(int) || d != 1 || e[0] != (int)(2u * sizeof(int))) ? 2 : 0;\n"
           "}\n"
-          "int get(void) { return t_stmt_vla(3) | t_leak_blk(); }\n" },
+          "int get(void) { return t_stmt_vla(3) | t_leak_blk() | t_aligned(2, 5); }\n" },
         { "auto_opt_meta.c",
           "static void void_target(int *out) { *out += 7; }\n"
           "auto fs_vfn = void_target;\n"

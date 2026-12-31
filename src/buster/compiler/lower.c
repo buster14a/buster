@@ -29644,7 +29644,9 @@ static uint32_t wf_lower_local_decl_loop_cold(
                             {
                                 declared = wf_take_sizes_cold(eng, declared, ity);
                                 var_ty = declared.word;
-                                final_bind = wf_bind_local_stack(slot_off, var_ty);
+                                // The initializer stored through the aligned address when the frame could not realign.
+                                final_bind = indirect_al != 0u ? wf_bind_local_aligned(slot_off, indirect_al, var_ty)
+                                                              : wf_bind_local_stack(slot_off, var_ty);
                                 if (!is_auto_infer)
                                 {
                                     eng->binds[vid] = final_bind;
