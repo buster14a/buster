@@ -1808,7 +1808,7 @@ BUSTER_WF_END_OZ static bool wf_pp_if_name_is_macro(WfEngine* eng, const uint8_t
 BUSTER_WF_END_OZ static bool wf_pp_if_dead_query_ok(WfEngine* eng, const uint8_t* name, uint32_t len, uint32_t query);
 BUSTER_WF_WARM_FE static uint64_t wf_pp_handle_include_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_next);
 BUSTER_WF_WARM_FE static void wf_pp_handle_pragma_cold(WfEngine* eng, uint64_t q, uint64_t next);
-BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next);
+BUSTER_WF_WARM_FE static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next, bool is_marker);
 BUSTER_WF_WARM_FE static bool wf_pp_pop_include_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_TAIL_COLD static void wf_pp_end_name_cold(WfEngine* eng);
 BUSTER_WF_PRESERVE_END_COLD static bool wf_pp_in_system_header_cold(const WfEngine* eng);
@@ -4576,6 +4576,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
     };
     uint32_t kind = DIR_NONE;
     bool is_elif = false;
+    bool is_line_marker = false;
     bool unclosed = false;
     uint32_t unknown_len = 0u;
     uint64_t unknown_at = 0u;
@@ -4606,8 +4607,9 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
         const uint64_t ds = q;
         if (q < len && src[q] >= '0' && src[q] <= '9')
         {
-            // A GNU line marker: `# 100 "file" [flags]` is `#line 100 "file"` (#5613).
+            // A GNU line marker: `# 100 "file" [flags]` is `#line 100 "file"` plus enter/return flags (#5613, #6798).
             kind = DIR_LINE;
+            is_line_marker = true;
         }
         else
         {
@@ -4842,7 +4844,7 @@ static uint64_t wf_handle_directive_slow_cold(WfEngine* eng, uint64_t pos, uint6
                 wf_pp_handle_pragma_cold(eng, q, next);
                 break;
             case DIR_LINE:
-                wf_pp_handle_line_cold(eng, q, next);
+                wf_pp_handle_line_cold(eng, q, next, is_line_marker);
                 break;
             default:
                 wf_pp_unknown_directive_cold(eng, src + unknown_at, unknown_len, next);

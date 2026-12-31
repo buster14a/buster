@@ -196,6 +196,7 @@ static __attribute__((noinline)) int wf_cc_compile(const void* argument)
     else
     {
         eng->elf_direct_data = true;
+        eng->envp = wf_cc_envp;
         wf_cli_apply(cli, eng);
         eng->tile_target = run->tile_target;
         eng->pipe_mode = run->pipe_mode;
@@ -406,6 +407,7 @@ static int wf_cc_main(int argc, char** argv)
             else
             {
                 eng->elf_direct_data = true;
+                eng->envp = wf_cc_envp;
                 wf_cli_apply(cli, eng);
                 if (manifest.any_dep)
                 {

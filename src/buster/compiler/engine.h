@@ -618,7 +618,7 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_TY_AUTO_MARK ((UINT32_C(1) << 21) | (UINT32_C(1) << 22))
 // The other words that aren't macros and have a kind of their own (wf_ident_kinds) are the last of the predefined names, from this
 // identifier id on in the order of wf_pp_seed_words_cold. So a name that is in no table is an identifier like any other.
-#define BUSTER_WF_FIRST_WORD_ID 388u
+#define BUSTER_WF_FIRST_WORD_ID 391u
 #define BUSTER_WF_WORD_COUNT 12u
 #define BUSTER_WF_TYPEOF_KW_ID (BUSTER_WF_FIRST_WORD_ID + 8u)
 
@@ -2803,6 +2803,15 @@ struct WfIncFrame
     uint32_t quoted_file_len;
     uint32_t quoted_file_virt_off;
     uint32_t quoted_file_virt_len;
+    uint32_t quoted_fname_off;
+    uint32_t quoted_fname_len;
+    uint32_t quoted_fname_virt_off;
+    uint32_t quoted_fname_virt_len;
+    uint32_t ts_off;
+    uint32_t ts_len;
+    uint32_t include_level;
+    uint32_t marker_depth;
+    uint8_t marker_class; // 0 uses the include search, 1 a user line marker, 2 a system line marker
     uint32_t if_depth_base;
     int32_t hdr_idx;
     uint32_t cr_end; // its cur_cr_end while another file is read
@@ -4674,6 +4683,15 @@ struct WfEngine
     uint8_t cond_active_cidx;
     uint8_t cond_active_inc_depth;
     uint16_t cond_ran_du_def_mask[BUSTER_WF_CH_MAX];
+
+#define BUSTER_WF_SDE_UNCHECKED 0u
+#define BUSTER_WF_SDE_ABSENT 1u
+#define BUSTER_WF_SDE_VALID 2u
+#define BUSTER_WF_SDE_INVALID 3u
+
+    char* const* envp;
+    uint64_t sde_epoch;
+    uint8_t sde_state;
 
     // The time that __DATE__ and __TIME__ have in this unit, once one of them was expanded.
     WfLocalTime pp_unit_time;

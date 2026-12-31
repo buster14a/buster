@@ -5693,6 +5693,7 @@ static int wf_dump_baked_predefs_cold(const char* out_path)
         {
             wf_pp_seed_auto_type_cold(&eng);
         }
+        wf_pp_seed_file_info_cold(&eng);
         for (uint32_t m = 1u; m <= eng.macro_count; m += 1u)
         {
             if (eng.macros[m].mac_kind == WF_MAC_LAZY)
@@ -7165,7 +7166,7 @@ static WfEngine* wf_specs_start(void)
     return wf_engine_init(&eng, BUSTER_WF_SLAB_BYTES) ? &eng : NULL;
 }
 
-int main(int argc, char** argv)
+int main(int argc, char** argv, char** envp)
 {
     int result = wf_specs_main(argc, argv, wf_specs_start);
     bool done = false;
@@ -7806,6 +7807,7 @@ int main(int argc, char** argv)
                                                                 wf_cli_take(cli, argc, argv, &i);
                                                             }
                                                         }
+                                                        eng.envp = envp;
                                                         wf_cli_apply(cli, &eng);
                                                         const uint32_t in_count = cli->in_count;
                                                         char* const* const in_files = cli->in_files;

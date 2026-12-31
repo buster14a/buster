@@ -32,6 +32,7 @@ static int wf_cc_main(int argc, char** argv);
 __attribute__((used)) static uintptr_t* wf_cc_entry_sp;
 #endif
 __attribute__((used)) static uintptr_t wf_cc_resume_sp;
+BUSTER_MAYBE_UNUSED static char* const* wf_cc_envp;
 
 // __libc_start_main(main, argc, argv, init, fini, rtld_fini, stack_end), the last of them on the stack. glibc finds the
 // environment and the auxiliary vector behind argv.
@@ -155,6 +156,7 @@ __attribute__((noreturn, noinline, used)) static void wf_cc_start_engine(uintptr
     wf_cc_nohuge_bss(entry_sp, (uintptr_t)&wf_cc_front);
 #endif
     wf_cc_entry_sp = entry_sp;
+    wf_cc_envp = (char* const*)(entry_sp + 2u + entry_sp[0]);
     wf_libc_late = true;
     wf_libc_late_environment = (char**)(entry_sp + 1u + entry_sp[0] + 1u);
     wf_libc_late_init = wf_cc_start_glibc;
@@ -271,7 +273,7 @@ BUSTER_HOST_BASELINE __attribute__((noinline)) static void wf_cc_protect(void)
 // Entered by glibc: at its late start, to return into the compile that started it, or as any program's main when the
 // link has no -Wl,-e,wf_cc_start. Baseline code as the rest of the start is, but in .text, at the size it had before
 // the check: the memory functions below keep their addresses.
-BUSTER_HOST_BASELINE_CODE int main(int argc, char** argv)
+BUSTER_HOST_BASELINE_CODE int main(int argc, char** argv, char** envp)
 {
     int result = 0;
     wf_cc_protect();
@@ -281,6 +283,7 @@ BUSTER_HOST_BASELINE_CODE int main(int argc, char** argv)
     }
     else
     {
+        wf_cc_envp = envp;
         result = wf_cc_main_checked(argc, argv);
     }
     return result;
