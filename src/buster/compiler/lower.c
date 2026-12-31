@@ -1639,7 +1639,7 @@ BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_prefix_cold(WfEngine* en
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_swapped_cold(WfEngine* eng, uint32_t t);
 static uint32_t wf_undo_of(const WfEngine* eng, uint32_t id);
 BUSTER_WF_PRESERVE_END_COLD_OZ static uint32_t wf_place_has_registers_cold(const WfEngine* eng, uint32_t fn);
-BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t end);
+BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_register_cold(WfEngine* eng, uint32_t s);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_ask_address_cold(WfEngine* eng, bool value);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_check_whole_cold(WfEngine* eng, uint32_t ty, bool step);
 BUSTER_WF_PRESERVE_END_COLD_OZ static void wf_place_mark_members_cold(WfEngine* eng);
@@ -19325,10 +19325,6 @@ static WfVal wf_expr_unary_io_cold(WfEngine* eng)
                 wf_place_check_whole_cold(eng, rty, true);
             }
         }
-        if (uop == WF_TOK_AMP && BUSTER_UNLIKELY((eng->place_mark & BUSTER_WF_PLACE_REGISTER) != 0u))
-        {
-            wf_place_ask_register_cold(eng, eng->place_end - 1u);
-        }
         if (uop == WF_TOK_AMP && (!wf_val_is_lval(vtop) || eng->place_value_end == eng->place_end ||
                                   ((eng->place_mark & BUSTER_WF_PLACE_ODD) != 0u && wf_place_is_member_of_group(eng->tok_kind, eng->place_end - 2u))))
         {
@@ -20761,7 +20757,7 @@ static WfApplied wf_apply_prefix_warm(WfEngine* eng, WfVal v, uint32_t op_packed
     const uint32_t rty = wf_val_type(v);
     const uint32_t cty = uop == 0xfeu ? eng->expr_cast_tys[eng->expr_cast_top + ((d_osp >> 20) & 15u) - 1u] : 0u;
     result.cc = 0u;
-    if (uop == WF_TOK_AMP && (v & BUSTER_WF_VAL_LVAL) != 0u && BUSTER_LIKELY((eng->place_mark & (BUSTER_WF_PLACE_ODD | BUSTER_WF_PLACE_REGISTER)) == 0u && eng->place_value_end != eng->place_end) &&
+    if (uop == WF_TOK_AMP && (v & BUSTER_WF_VAL_LVAL) != 0u && BUSTER_LIKELY((eng->place_mark & BUSTER_WF_PLACE_ODD) == 0u && eng->place_value_end != eng->place_end) &&
         ((rty & ~7u) == 0u || ((rty & BUSTER_WF_TY_STRUCT) != 0u && (rty & BUSTER_WF_TY_PTR_MASK) == 0u)))
     {
         const int32_t d = wf_val_disp(v);

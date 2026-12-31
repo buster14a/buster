@@ -2396,6 +2396,15 @@ register_operand_11|the address of a 'register' variable cannot be taken||int f(
 register_operand_12|the address of a 'register' variable cannot be taken||struct S { struct { int b; } c; }; long f(register struct S r) { return (long)&((r.c)).b; }
 register_operand_13|the address of a 'register' variable cannot be taken||void f(register int r) { { } &r; }
 register_ok_operand_14|ok||struct S { int a; }; int f(register int r) { return (struct S){ 1 }.a & (r); }
+register_ok_operand_15|ok||int *pick(int); int f(register int r) { return sizeof(&*pick(sizeof(int) & r)); }
+register_ok_operand_16|ok||int *pick(int); int *f(register int r) { return &*pick(_Alignof(int) & r); }
+register_operand_17|the address of a 'register' variable cannot be taken||void *f(register int r) { return (void *)&r; }
+register_operand_18|the address of a 'register' variable cannot be taken||int f(register int r) { return sizeof(&__real__ r); }
+register_operand_19|the address of a 'register' variable cannot be taken||double *f(register _Complex double z) { return &__imag__ (z); }
+register_ok_operand_20|ok||double *f(register _Complex double *z) { return &__imag__ *z; }
+register_operand_21|the address of a 'register' variable cannot be taken||int f(register int r) { { return sizeof(&_Generic(0, int: r, default: sizeof(enum { r = 3 }))); } }
+register_ok_operand_22|ok||int *f(register int r, int x) { { return &_Generic(sizeof(enum { r = 3 }), unsigned long: x, default: r); } }
+register_ok_operand_23|ok||int f(register int r) { { int r; return sizeof(&_Generic(0, int: r, default: 1)); } }
 
 place_sum|the left side of an assignment is not an lvalue||struct T { int z; const int cz; }; struct S { int x; struct S* n; int a[3]; int* q; const int c; const struct S* k; struct { int z; } in; }; struct S fs(void); int* fq(int); extern const int gc; void f(int x, int* q, struct S s, struct S* p, struct S** ps, const struct S* k, const int* cq, const int c) { (x + 1) = 2; }
 place_sum_without_parentheses|the left side of an assignment is not an lvalue||struct T { int z; const int cz; }; struct S { int x; struct S* n; int a[3]; int* q; const int c; const struct S* k; struct { int z; } in; }; struct S fs(void); int* fq(int); extern const int gc; void f(int x, int* q, struct S s, struct S* p, struct S** ps, const struct S* k, const int* cq, const int c) { x + 1 = 2; }

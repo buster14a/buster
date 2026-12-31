@@ -209,10 +209,6 @@ static void wf_sink_check_store_warm(WfEngine* eng, WfB1Val lhs, uint32_t end)
 BUSTER_WF_PRESERVE_WARM
 static void wf_sink_check_address_warm(WfEngine* eng, WfB1Val v)
 {
-    if (BUSTER_UNLIKELY((eng->place_mark & BUSTER_WF_PLACE_REGISTER) != 0u))
-    {
-        wf_place_ask_register_cold(eng, eng->place_end - 1u);
-    }
     const uint8_t kind = wf_b1_v_kind(v);
     const bool value = kind == WF_B1_V_IMM_I || kind == WF_B1_V_IMM_F || kind == WF_B1_V_SSA || kind == WF_B1_V_SSA_I1;
     // What is no value here is an object, but for that of a `,`, a cast, an assignment, a `?:` or a block, and a structure that a call returned.

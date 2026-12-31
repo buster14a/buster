@@ -275,6 +275,17 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #endif
                 if ((wf_role_lut[k] & BUSTER_WF_ROLE_UNARY) != 0u)
                 {
+                    if (BUSTER_UNLIKELY((eng->place_mark & BUSTER_WF_PLACE_REGISTER) != 0u) && k == WF_TOK_AMP)
+                    {
+#if BUSTER_WF_WALK_MOPS
+                        eng->expr_os = os;
+                        wf_place_ask_register_cold(eng, p + 1u);
+#else
+                        BUSTER_WF_WALK_LEAVE();
+                        wf_place_ask_register_cold(eng, p + 1u);
+                        BUSTER_WF_WALK_RETURN();
+#endif
+                    }
 #if !BUSTER_WF_WALK_MOPS
                     if (otop != 0u)
                     {
@@ -597,10 +608,6 @@ static WfExprOut wf_eval_expr(WfEngine* eng, uint32_t from, uint32_t d_osp)
 #else
                         BUSTER_WF_WALK_LEAVE();
                         d_osp -= uop == 0xfeu ? 0x100000u : 0u;
-                        if (BUSTER_UNLIKELY(uop == WF_TOK_AMP && (eng->place_mark & BUSTER_WF_PLACE_REGISTER) != 0u))
-                        {
-                            wf_place_ask_register_cold(eng, p - 1u);
-                        }
                         vtop = wf_type_unary_cold(eng, tw, uop, vtop, uop == 0xfeu ? &tw->casts[cast_base + ((d_osp >> 20) & 15u)] : NULL);
                         BUSTER_WF_WALK_RETURN();
 #endif
