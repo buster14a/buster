@@ -380,11 +380,12 @@ the linker and the order apart.
   Optional filters: `--only GATE[,GATE...]` of `build`, `self`, `tile`, `ctest`, `sqlite`, `lua`, `musl`, `rad`,
   `libraries`, `skip`, `tokfuzz`, `objcheck`, `opt`, `san`, `cxx`, `calls` (or `all`), `--except GATE[,GATE...]`, `--inputs DIR`, `--repo`, `--corpus`, `--ctest`, `--lua`, `--lua-scripts`, `--libraries`, `--rad`,
   `--rad-system-headers`, `--clang`, `--arch NAME`, `--host-flags FLAGS`, `--linker`, `--parent-cc PATH` with `--parent-opt PATH`,
+  `--candidate-cc PATH` with `--candidate-opt PATH` (`objcheck` with a parent),
   `--require-qemu`, `--tmp`, `--keep-tmp`. An unknown option or gate name fails (#5466).
 
-  A run's directory is `/dev/shm/wf_gates_PID_XXXXXX`, a new one, which is memory. It goes when the run ends, also when a signal or a
-  `timeout` ends it. When a gate fails, the logs and the files made since that gate began stay there, and the
-  run's last lines name it. `--keep-tmp` keeps everything; a directory given by `--tmp` is removed only after a pass.
+  Each run creates `/dev/shm/wf_gates_PID_XXXXXX` in memory and removes it on success, signal or `timeout`. On failure
+  it prints the directory and keeps the logs and files made since the failed gate began. `--keep-tmp` keeps everything.
+  A directory given by `--tmp` is removed only after a pass.
 
   <a id="wf_gates"></a>**On any AVX-512 host** ([#5466](https://github.com/buster14a/buster/issues/5466); CI's `w1` to `w3`,
   `m1` and `t1` items, [CI guide](../ci.md#wavefront-gates-on-hosted-runners)):

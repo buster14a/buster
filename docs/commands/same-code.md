@@ -88,7 +88,8 @@ move code too.
 ## The objects that the drivers write
 
 `wf_gates` compares those of two revisions, for every corpus and at both levels
-([guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)). `revisions` leaves the base's drivers in `base.out/`.
+([guide](wavefront-checks.md#the-object-checker-wf_objcheck-5837)). For a [receipt](receipt.md), use the drivers that
+`revisions` leaves in `base.out/` and `head.out/`.
 
 ## What it doesn't see
 
