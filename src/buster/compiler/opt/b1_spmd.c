@@ -56,8 +56,9 @@ static bool wf_spmd_ident(const uint8_t* k, uint32_t i)
 }
 
 // Whether a parenthesized group [LP, AFTER) following a unary operator inside sizeof is a C cast `(type-name)`.
-static bool wf_spmd_is_cast_paren(const WfEngine* eng, const uint8_t* k, const uint32_t* d, const uint32_t* bindings,
-                                  const uint8_t* storage, uint32_t lp, uint32_t after, uint32_t end)
+static bool wf_spmd_is_cast_paren(const WfEngine* eng, const WfB1ModuleCtx* mc, const uint8_t* k, const uint32_t* d,
+                                  const uint32_t* bindings, const uint8_t* storage, const uint32_t* pids,
+                                  uint32_t nparams, uint32_t lp, uint32_t after)
 {
     bool cast = false;
     uint32_t q = lp + 1u;
@@ -79,36 +80,14 @@ static bool wf_spmd_is_cast_paren(const WfEngine* eng, const uint8_t* k, const u
             {
                 cast = storage[bindings[q]] == WF_TOK_KW_TYPEDEF;
             }
-            else if (eng != NULL && d != NULL && d[q] != 0u && d[q] <= eng->ident_count &&
-                     wf_bind_sym_kind(eng->binds[d[q]]) == WF_SYM_TYPEDEF)
+            else if (eng != NULL && d != NULL && d[q] != 0u && d[q] <= eng->ident_count)
             {
-                cast = true;
-            }
-            else if (bindings == NULL && after < end)
-            {
-                const uint8_t next = k[after];
-                const bool starts_operand =
-                    next == WF_TOK_IDENT || (next >= WF_TOK_INT && next <= WF_TOK_FLOAT) ||
-                    next == WF_TOK_LNOT || next == WF_TOK_BITNOT || next == WF_TOK_KW_SIZEOF ||
-                    next == WF_TOK_KW_ALIGNOF || next == WF_TOK_KW_GENERIC || next == WF_TOK_KW_EXTENSION ||
-                    next == WF_TOK_KW_REAL || next == WF_TOK_KW_IMAG;
-                if (starts_operand)
+                bool shadowed = mc != NULL && wf_b1d_is_local_ident(mc, d[q]);
+                for (uint32_t pi = 0u; !shadowed && pi < nparams; pi += 1u)
                 {
-                    bool type_tail = true;
-                    for (uint32_t r = q + 1u; r + 1u < after && type_tail; r += 1u)
-                    {
-                        const uint8_t rt = k[r];
-                        if (rt == WF_TOK_LPAREN || rt == WF_TOK_LBRACKET)
-                        {
-                            r = wf_group_end(k, r, after) - 1u;
-                        }
-                        else if (rt != WF_TOK_STAR && !wf_b1d_is_decl_spec_kw(rt))
-                        {
-                            type_tail = false;
-                        }
-                    }
-                    cast = type_tail;
+                    shadowed = pids[pi] == d[q];
                 }
+                cast = !shadowed && wf_bind_sym_kind(eng->binds[d[q]]) == WF_SYM_TYPEDEF;
             }
         }
     }
@@ -117,8 +96,9 @@ static bool wf_spmd_is_cast_paren(const WfEngine* eng, const uint8_t* k, const u
 
 // End token (exclusive) of an unevaluated sizeof/_Alignof operand starting at I, or I if K[I] is not one.
 // The ordinary reader checks these operands for type errors; their assignments and calls do not execute.
-static uint32_t wf_spmd_unevaluated_end(const WfEngine* eng, const uint8_t* k, const uint32_t* d,
-                                        const uint32_t* bindings, const uint8_t* storage, uint32_t i, uint32_t end)
+static uint32_t wf_spmd_unevaluated_end(const WfEngine* eng, const WfB1ModuleCtx* mc, const uint8_t* k, const uint32_t* d,
+                                        const uint32_t* bindings, const uint8_t* storage, const uint32_t* pids,
+                                        uint32_t nparams, uint32_t i, uint32_t end)
 {
     uint32_t p = i;
     if (k[i] == WF_TOK_KW_ALIGNOF && i + 1u < end && k[i + 1u] == WF_TOK_LPAREN)
@@ -142,7 +122,7 @@ static uint32_t wf_spmd_unevaluated_end(const WfEngine* eng, const uint8_t* k, c
                     p = wf_group_end(k, after, end);
                     need_primary = false;
                 }
-                else if (saw_unary_op && wf_spmd_is_cast_paren(eng, k, d, bindings, storage, p, after, end))
+                else if (saw_unary_op && wf_spmd_is_cast_paren(eng, mc, k, d, bindings, storage, pids, nparams, p, after))
                 {
                     p = after;
                 }
@@ -624,7 +604,7 @@ static void wf_spmd_header(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t init, uint3
     const bool up = (k[cmp] <= WF_TOK_LE) == left;
     for (uint32_t i = left ? cmp + 1u : first; i < (left ? end : cmp) && !eng->failed; i += 1u)
     {
-        const uint32_t uend = wf_spmd_unevaluated_end(eng, k, d, loop->bindings, loop->storage, i, left ? end : cmp);
+        const uint32_t uend = wf_spmd_unevaluated_end(eng, fc->mc, k, d, loop->bindings, loop->storage, NULL, 0u, i, left ? end : cmp);
         if (uend > i)
         {
             i = uend - 1u;
@@ -797,7 +777,7 @@ static void wf_spmd_bound(WfSpmdBody* body, const WfSpmdAccess* dst, int64_t ele
     const uint8_t* const k = eng->tok_kind;
     for (uint32_t i = body->cond_first; i < body->cond_end && !eng->failed; i += 1u)
     {
-        const uint32_t uend = wf_spmd_unevaluated_end(eng, k, eng->tok_data, body->loop->bindings, body->loop->storage, i, body->cond_end);
+        const uint32_t uend = wf_spmd_unevaluated_end(eng, body->fc->mc, k, eng->tok_data, body->loop->bindings, body->loop->storage, NULL, 0u, i, body->cond_end);
         if (uend > i)
         {
             i = uend - 1u;
@@ -1734,7 +1714,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
             conditional = arm_end;
         }
         const uint8_t t = k[i];
-        const uint32_t uend = wf_spmd_unevaluated_end(eng, k, d, loop->bindings, loop->storage, i, loop->end);
+        const uint32_t uend = wf_spmd_unevaluated_end(eng, fc->mc, k, d, loop->bindings, loop->storage, NULL, 0u, i, loop->end);
         if (uend > i)
         {
             i = uend - 1u;
@@ -1913,7 +1893,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         }
         for (uint32_t i = 1u; i < body_end && !eng->failed; i += 1u)
         {
-            const uint32_t uend = wf_spmd_unevaluated_end(eng, k, d, loop->bindings, loop->storage, i, body_end);
+            const uint32_t uend = wf_spmd_unevaluated_end(eng, fc->mc, k, d, loop->bindings, loop->storage, NULL, 0u, i, body_end);
             if (uend > i)
             {
                 i = uend - 1u;

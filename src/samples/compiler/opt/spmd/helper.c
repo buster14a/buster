@@ -335,7 +335,7 @@ void stripe(int* cells, int n)
 }
 #endif
 
-#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 71)
+#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 73)
 int shared_counter;
 typedef int FileTypedef;
 struct HelperBox
@@ -467,7 +467,21 @@ static int local_binding(int value)
 #elif BUSTER_CASE == 71
     (void)sizeof -(int)unknown(value);
     return unknown(value);
+#elif BUSTER_CASE == 72
+    int T = 0;
+    if (value <= 0)
+    {
+        return 0;
+    }
+    (void)(sizeof -(T) + local_binding(value - 1));
+    return value;
 #else
+    typedef int T;
+    if (value < 0)
+    {
+        return 0;
+    }
+    (void)(sizeof -(T) + local_binding(value - 1));
     (void)sizeof ++shared_counter;
     (void)sizeof shared_counter++;
     (void)sizeof(++shared_counter);
@@ -521,12 +535,26 @@ static int after_block_helper(int value)
     return shared_counter;
 }
 
+static int param_shadow_helper(int FileTypedef)
+{
+#if BUSTER_CASE == 73
+    if (FileTypedef <= 0)
+    {
+        return 0;
+    }
+    (void)(sizeof -(FileTypedef) + param_shadow_helper(FileTypedef - 1));
+    return FileTypedef;
+#else
+    return FileTypedef;
+#endif
+}
+
 int local_sum(int n)
 {
     int sum = 0;
     _Foreach (int i = 0; i < n; ++i)
     {
-        sum += local_binding(i) + (first_stmt_helper(i) - i) + (after_block_helper(i) - i);
+        sum += local_binding(i) + (first_stmt_helper(i) - i) + (after_block_helper(i) - i) + (param_shadow_helper(i) - i);
     }
     return sum;
 }

@@ -1148,7 +1148,76 @@ struct WfSpmdPath
     uint32_t fn;
     uint32_t next;
     uint32_t end;
+    const uint32_t* bindings;
+    const uint8_t* storage;
+    const uint32_t* pids;
+    uint32_t nparams;
 };
+
+BUSTER_WF_COLD
+static void wf_spmd_path_locals(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi, WfSpmdPath* out)
+{
+    WfB1ModuleCtx* const mc = &cg->mc;
+    WfEngine* const eng = mc->eng;
+    WfTile* const tile = eng->tile;
+    WfOptUnitStore* const s = &eng->opt->store;
+    const WfOptFnDesc* const fn = &s->fns[fi];
+    uint8_t* const saved_tk = tile->kind;
+    uint32_t* const saved_td = tile->data;
+    const uint32_t saved_cnt = tile->count;
+    const uint8_t* const saved_ek = eng->tok_kind;
+    const uint32_t* const saved_ed = eng->tok_data;
+    const uint32_t* pids = s->param_ids + fn->param_off;
+    const uint32_t* pwtys = s->param_wf_tys + fn->param_off;
+    uint32_t nparams = fn->nparams;
+    bool is_variadic = (fn->flags & BUSTER_WF_OPT_FN_VARIADIC) != 0u;
+    bool vm_params = fn->wf_fn_flags >> BUSTER_WF_FN_VM_LIST_SHIFT != 0u;
+    if (BUSTER_UNLIKELY((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u))
+    {
+        wf_b1_sink_resolve_lazy_params_cold(eng, fn, cg->own_kind, cg->own_data, &pids, &pwtys, &nparams, &is_variadic, &vm_params);
+    }
+    const uint8_t* const kinds = s->tok_kind + fn->tok_off;
+    const uint32_t* const datas = s->tok_data + fn->data_off;
+    tile->kind = (uint8_t*)kinds;
+    tile->data = (uint32_t*)datas;
+    tile->count = fn->tok_count;
+    eng->tok_kind = kinds;
+    eng->tok_data = datas;
+    eng->carry_brace = 0u;
+    eng->carry_paren = 0u;
+    (void)wf_b1_sink_prescan(eng, fn->tok_count);
+    uint8_t saved_aux[BUSTER_WF_MAX_PARAMS];
+    const uint32_t np = nparams < BUSTER_WF_MAX_PARAMS ? nparams : BUSTER_WF_MAX_PARAMS;
+    for (uint32_t pi = 0u; pi < np; pi += 1u)
+    {
+        const uint32_t pid = pids[pi];
+        saved_aux[pi] = pid != 0u && pid < mc->ident_cap ? mc->loc_fast[pid].aux : 0u;
+        if (pid != 0u && pid < mc->ident_cap)
+        {
+            mc->loc_fast[pid].aux |= BUSTER_WF_B1_LOC_BIND_MASK;
+        }
+    }
+    WfB1FnCtx fc = { .mc = mc, .eng = eng };
+    WfSpmdLoop tmp = *loop;
+    tmp.bindings = wf_spmd_locals(&fc, &tmp, fn->tok_count - 1u);
+    for (uint32_t pi = np; pi > 0u; pi -= 1u)
+    {
+        const uint32_t pid = pids[pi - 1u];
+        if (pid != 0u && pid < mc->ident_cap)
+        {
+            mc->loc_fast[pid].aux = saved_aux[pi - 1u];
+        }
+    }
+    out->bindings = tmp.bindings;
+    out->storage = tmp.storage;
+    out->pids = pids;
+    out->nparams = nparams;
+    tile->kind = saved_tk;
+    tile->data = saved_td;
+    tile->count = saved_cnt;
+    eng->tok_kind = saved_ek;
+    eng->tok_data = saved_ed;
+}
 
 BUSTER_WF_COLD
 static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
@@ -1157,9 +1226,14 @@ static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
     WfEngine* const eng = mc->eng;
     WfOptUnitStore* const s = &eng->opt->store;
     const uint32_t names = wf_opt_names_for(eng, fi);
+    WfSpmdPath root_info = { 0 };
+    if (loop != NULL && !eng->failed)
+    {
+        wf_spmd_path_locals(cg, loop, fi, &root_info);
+    }
     for (; loop != NULL && !eng->failed; loop = loop->next)
     {
-        WfSpmdPath root = { NULL, fi, loop->body, loop->end };
+        WfSpmdPath root = { NULL, fi, loop->body, loop->end, root_info.bindings, root_info.storage, root_info.pids, root_info.nparams };
         WfSpmdPath* path = &root;
         while (path != NULL && !eng->failed)
         {
@@ -1178,7 +1252,7 @@ static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
             const uint8_t* const k = s->tok_kind + fn->tok_off;
             const uint32_t* const d = s->tok_data + fn->data_off;
             const uint32_t i = path->next++;
-            const uint32_t uend = wf_spmd_unevaluated_end(eng, k, d, NULL, NULL, i, path->end);
+            const uint32_t uend = wf_spmd_unevaluated_end(eng, mc, k, d, path->bindings, path->storage, path->pids, path->nparams, i, path->end);
             if (uend > i)
             {
                 path->next = uend;
@@ -1210,10 +1284,11 @@ static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
                         wf_spmd_error(eng, loop, id, "no room for the region's call path");
                         break;
                     }
-                    *child = (WfSpmdPath){ path, raw - 1u, 1u, next->tok_count - 1u };
+                    *child = (WfSpmdPath){ path, raw - 1u, 1u, next->tok_count - 1u, NULL, NULL, NULL, 0u };
                     path = child;
                     next->spmd_calls = WF_SPMD_ACTIVE;
                     (void)wf_opt_names_for(eng, path->fn);
+                    wf_spmd_path_locals(cg, loop, path->fn, child);
                 }
             }
         }
