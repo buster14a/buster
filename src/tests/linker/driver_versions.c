@@ -204,7 +204,7 @@ static void foreign_driver_test_version_binding(ForeignTestTally* tally, const c
     }
 }
 
-// A name with a version from the command line (-u) that nothing defines is refused by its whole name, also where the bare one is the
+// A name with a version from the command line (--require-defined) that nothing defines is refused by its whole name, also where the bare one is the
 // linker's or a section's bound. No object has a version here, so the name's own is all that says so.
 static void foreign_driver_test_version_asked(ForeignTestTally* tally, const char* directory, Arena* arena)
 {
@@ -219,8 +219,8 @@ static void foreign_driver_test_version_asked(ForeignTestTally* tally, const cha
     {
         const char* name = names[run / 2];
         char message[64];
-        snprintf(message, sizeof(message), "undefined symbol: %s\n", name);
-        char* inputs[] = { (char*)lanes[run & 1], (char*)"-u", (char*)name, object };
+        snprintf(message, sizeof(message), "required symbol `%s' not defined\n", name);
+        char* inputs[] = { (char*)lanes[run & 1], (char*)"--require-defined", (char*)name, object };
         const String8 diagnostic = foreign_driver_test_diagnostic(tally, directory, "versions_asked", inputs, BUSTER_ARRAY_LENGTH(inputs), arena);
         foreign_test_expect(tally, foreign_driver_test_contains(diagnostic, message), "a version that the command line asks for and nothing defines is refused by its name", name);
     }

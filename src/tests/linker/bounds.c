@@ -514,7 +514,7 @@ static void foreign_bounds_test_relink(ForeignTestTally* tally, const char* dire
             .pointer = path,
             .length = strlen(path),
         };
-        const bool written = built && foreign_relink_write(&output, &foreign, destination, NULL, arena).error == FOREIGN_LINK_ERROR_NONE;
+        const bool written = built && foreign_relink_write(&output, &foreign, destination, NULL, NULL, 0, arena).error == FOREIGN_LINK_ERROR_NONE;
         const String8 bytes = written ? foreign_test_read(arena, path) : (String8){ 0 };
         reference = run == 0 ? bytes : reference;
         char detail[64];

@@ -148,20 +148,16 @@ static ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const 
             symbols[state->roots.export_count] = input->dynamic.fini;
             state->roots.export_count += 1;
         }
-        const ForeignObject* command = foreign->object_count != 0 ? &foreign->objects[0] : 0;
         for (uint32_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < forced; i += 1)
         {
-            const uint32_t id = command->global_begin + i;
-            const ForeignRound* round = foreign_symbol_round(foreign, id);
-            const uint32_t name = round->symbols.name_id[id - round->first_symbol];
-            if (name >= foreign->names.count || input->names[name] == 0)
+            const uint32_t name = foreign_command_name(foreign, i);
+            const SymbolId symbol = name < foreign->names.count ? input->names[name] : 0;
+            const bool defined = symbol != 0 && (input->link.symbols.atom[symbol] != 0 || input->link.symbols.source[symbol] != BUSTER_LINK_SOURCE_NONE);
+            // An undefined name but the entry's is no root: it may stay undefined (foreign_link_undefined), unless a live
+            // relocation refers to it.
+            if (defined || (symbol != 0 && i + 1 == foreign->undefined_entry))
             {
-                result.error = FOREIGN_LINK_ERROR_UNDEFINED;
-                result.name = name + 1;
-            }
-            else
-            {
-                symbols[state->roots.export_count] = input->names[name];
+                symbols[state->roots.export_count] = symbol;
                 state->roots.export_count += 1;
             }
         }
@@ -819,7 +815,8 @@ static ForeignLinkResult foreign_gc_link_maps(ForeignGcLinkState* state, const F
         if (kept)
         {
             const uint8_t binding = link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_BINDING;
-            const bool shared_undefined = input->dynamic.shared && (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT;
+            const bool shared_undefined = input->dynamic.shared && !input->no_undefined &&
+                                          (link->symbols.flags[symbol] & BUSTER_LINK_SYMBOL_VISIBILITY) == BUSTER_LINK_SYMBOL_DEFAULT;
             // A static link's __tls_get_addr stays undefined for the writer's TLS relaxation (ExecutableRuntime.tls_get_addr).
             const bool relaxed = symbol == input->runtime.tls_get_addr;
             if (link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && binding != BUSTER_LINK_SYMBOL_WEAK && !shared_undefined && !relaxed)

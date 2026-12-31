@@ -1954,13 +1954,10 @@ static void foreign_link_lane(void* argument)
         }
         if (build->options.export_dynamic)
         {
-            // -E: this lane's names a regular object defines, as the exact finish marks them.
+            // This lane's names, as the exact finish marks them.
             for (uint32_t n = (uint32_t)mr.begin; n < mr.end; n += 1)
             {
-                const uint8_t resolution = foreign->names.resolution[n];
-                if ((resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_WEAK ||
-                     resolution == FOREIGN_RESOLUTION_COMMON) &&
-                    state->export_marked[n] == 0)
+                if (state->export_marked[n] == 0 && foreign_link_export_dynamic(output, foreign, n))
                 {
                     state->export_marked[n] = 1;
                     marked_any = 1;

@@ -146,10 +146,10 @@ struct ForeignLink
     String8* symver_versions;
     uint32_t symver_version_count;
     bool version_aliases_created;
-    // --allow-multiple-definition's and --exclude-libs' (ForeignLinkOptions'): foreign_link_decide_name reads them.
+    // --allow-multiple-definition's (ForeignLinkOptions'), and the inputs that --exclude-libs names (Foreign.excluded)
+    // but in a static executable, which exports nothing: foreign_link_decide_name reads them.
     bool allow_multiple;
-    const String8* exclude_libs;
-    uint32_t exclude_lib_count;
+    const uint8_t* excluded;
     // --no-undefined's (ForeignLinkOptions.no_undefined): foreign_link_decide_name reads it (#5043).
     bool no_undefined;
     // -z nocopyreloc and -z notext (ForeignLinkOptions', mirrored at build start).
@@ -260,10 +260,6 @@ struct ForeignLinkOptions
     uint32_t executable_stack;
     // --allow-multiple-definition / -z muldefs: the resolver's earliest strong definition wins where two meet.
     bool allow_multiple;
-    // --exclude-libs' libraries, borrowed: a definition from a matching archive member is hidden in a
-    // shared library, so it is not exported.
-    const String8* exclude_libs;
-    uint32_t exclude_lib_count;
     // --no-undefined / -z defs (#5043): a shared library's own strong references to nothing are refused
     // here instead of left to the loader.
     bool no_undefined;
@@ -947,12 +943,16 @@ static uint8_t foreign_link_linker_visibility(const uint8_t* bytes, uint32_t len
 }
 
 // A symbol table alone cannot tell whether an undefined reference survived COMDAT selection. Only the surviving
-// sections' relocations require a definition, together with explicit -u roots. The extra scan is needed only when
-// resolution left an ordinary strong name undefined or assigned it to an unneeded DSO; ordinary resolved links
+// sections' relocations require a definition, and the command line's reference to the entry. The extra scan is needed only
+// when resolution left an ordinary strong name undefined or assigned it to an unneeded DSO; ordinary resolved links
 // avoid it entirely. A shared library's own references require nothing of the output: the loader binds them among the
 // libraries, and a name only they refer to gets no symbol (lld's --allow-shlib-undefined, which is its default for an
 // executable whose libraries' dependencies it doesn't see).
-static bool foreign_link_undefined(const ForeignLink* output, const Foreign* foreign, RuntimeKind kind, Arena* arena, uint8_t** out_required)
+//
+// The command line's other references, -u's and a script's EXTERN's among them, bring in an archive's member but may stay
+// undefined, and then get no symbol, as in lld. With `relink` each of them gets one: that output hands its references on
+// to the last link.
+static bool foreign_link_undefined(const ForeignLink* output, const Foreign* foreign, RuntimeKind kind, bool relink, Arena* arena, uint8_t** out_required)
 {
     bool all_libraries_needed = true;
     for (uint32_t l = 0; all_libraries_needed && l < foreign->library_count; l += 1)
@@ -1010,7 +1010,7 @@ static bool foreign_link_undefined(const ForeignLink* output, const Foreign* for
             for (uint32_t i = 0; i < input->global_count; i += 1)
             {
                 const uint32_t at = input->global_begin - round->first_symbol + i;
-                required[round->symbols.name_id[at]] = 1;
+                required[round->symbols.name_id[at]] |= relink || i + 1 == foreign->undefined_entry;
             }
         }
         else if (input->library == 0)
@@ -1197,26 +1197,13 @@ static __attribute__((cold, noinline)) bool foreign_link_equal_absolutes(const F
     return equal && count >= 2;
 }
 
-// --exclude-libs: whether `object` is a member of an archive the caller excluded (by ALL, by the archive's
-// path or name as given, or by its file name), whose definitions a shared library then hides.
+// --exclude-libs: whether `object` is a member of an archive the caller excluded, whose definitions the output then hides.
 static bool foreign_link_excluded(const Foreign* foreign, const ForeignLink* output, uint32_t object)
 {
     bool excluded = false;
-    const uint32_t input = foreign->objects[object].input;
-    const ForeignInput* archive = input < foreign->input_count ? &foreign->inputs[input] : NULL;
-    if (archive != NULL && archive->kind == FOREIGN_KIND_ARCHIVE && !archive->lone)
+    if (output->excluded != NULL)
     {
-        const char* slash = archive->path.pointer != NULL ? strrchr(archive->path.pointer, '/') : NULL;
-        const String8 base = slash != NULL ? (String8){ .pointer = (char*)(slash + 1), .length = archive->path.length - (uint32_t)(slash + 1 - archive->path.pointer) } :
-                                             archive->path;
-        for (uint32_t i = 0; !excluded && i < output->exclude_lib_count; i += 1)
-        {
-            const String8 lib = output->exclude_libs[i];
-            const bool same = (lib.length == archive->name.length && memcmp(lib.pointer, archive->name.pointer, lib.length) == 0) ||
-                              (lib.length == archive->path.length && memcmp(lib.pointer, archive->path.pointer, lib.length) == 0) ||
-                              (lib.length == base.length && memcmp(lib.pointer, base.pointer, lib.length) == 0);
-            excluded = same || (lib.length == 3 && memcmp(lib.pointer, "ALL", 3) == 0);
-        }
+        excluded = output->excluded[foreign->objects[object].input] != 0;
     }
     return excluded;
 }
@@ -1434,10 +1421,10 @@ static inline __attribute__((always_inline)) ForeignLinkName foreign_link_decide
         flags = unique ? (uint8_t)((flags & ~BUSTER_LINK_SYMBOL_BINDING) | BUSTER_LINK_SYMBOL_UNIQUE) : flags;
         // -Bsymbolic (#5033, #5171): the writer binds the library's own definitions locally from the mode;
         // their .dynsym visibility stays the winner's (GNU ld keeps DEFAULT, so copy relocations still link).
-        // --exclude-libs: a shared library hides an excluded archive member's definition (its `hide` below),
-        // so it is not exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link
-        // check forbids another unit's reaching a local symbol, and the references stay.
-        if (kind == RUNTIME_KIND_SHARED && foreign_link_excluded(foreign, output, object_id))
+        // --exclude-libs: an excluded archive member's definition is hidden (its `hide` below), so it is not
+        // exported, as GNU ld and lld hide it. A hidden binding, not GNU ld's local one: the link check
+        // forbids another unit's reaching a local symbol, and the references stay.
+        if (foreign_link_excluded(foreign, output, object_id))
         {
             hide = true;
         }
@@ -4145,6 +4132,22 @@ static bool foreign_link_pattern_listed(const String8* patterns, uint32_t count,
     return result;
 }
 
+static uint32_t foreign_link_defsym_of(const ForeignLink* output, String8 name);
+
+// Whether -E exports name `n`: a regular object defines it (strong, weak or common), or --defsym does, as with GNU ld and
+// lld. An INSERT script's label, also in that list, isn't one.
+static bool foreign_link_export_dynamic(const ForeignLink* output, const Foreign* foreign, uint32_t n)
+{
+    const uint8_t resolution = foreign->names.resolution[n];
+    bool result = resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_WEAK || resolution == FOREIGN_RESOLUTION_COMMON;
+    if (!result && output->defsym_count != 0)
+    {
+        const uint32_t defsym = foreign_link_defsym_of(output, (String8){ .pointer = (char*)foreign->names.bytes[n], .length = foreign->names.length[n] });
+        result = defsym != output->defsym_count && !output->defsyms[defsym].label;
+    }
+    return result;
+}
+
 static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const Foreign* foreign, Arena* arena, ForeignLinkOptions options, bool position_dependent)
 {
     Scratch scratch = scratch_begin(arena);
@@ -4179,13 +4182,9 @@ static ForeignLinkError foreign_link_dynamic_finish(ForeignLink* output, const F
         }
         if (options.export_dynamic)
         {
-            // -E: every name a regular object defines (strong, weak or common), as GNU ld exports them.
             for (uint32_t n = 0; n < foreign->names.count; n += 1)
             {
-                const uint8_t resolution = foreign->names.resolution[n];
-                if ((resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_WEAK ||
-                     resolution == FOREIGN_RESOLUTION_COMMON) &&
-                    marked[n] == 0)
+                if (marked[n] == 0 && foreign_link_export_dynamic(output, foreign, n))
                 {
                     marked[n] = 1;
                     marked_count += 1;
@@ -4316,8 +4315,7 @@ static void foreign_link_build_start(ForeignLinkBuild* build)
     output->version_base = build->options.version_base;
     output->allow_multiple = build->options.allow_multiple;
     output->defer_copies = build->defer_copies;
-    output->exclude_libs = build->options.exclude_libs;
-    output->exclude_lib_count = build->options.exclude_lib_count;
+    output->excluded = kind != RUNTIME_KIND_STATIC ? foreign->excluded : 0;
     output->no_undefined = build->options.no_undefined;
     output->no_copy_reloc = build->options.no_copy_reloc;
     output->notext = build->options.notext;
@@ -4500,7 +4498,7 @@ static void foreign_link_build_required(ForeignLinkBuild* build)
 {
     if (build->result.error == FOREIGN_LINK_ERROR_NONE)
     {
-        if (!foreign_link_undefined(build->output, build->foreign, build->kind, build->scratch.arena, &build->required))
+        if (!foreign_link_undefined(build->output, build->foreign, build->kind, build->options.relink, build->scratch.arena, &build->required))
         {
             build->result.error = FOREIGN_LINK_ERROR_MEMORY;
         }
@@ -5653,7 +5651,7 @@ static void foreign_link_version_alias(ForeignLinkBuild* build, const ForeignSym
     const uint32_t twin = build->kind == RUNTIME_KIND_SHARED ? foreign_link_version_twin(foreign, records, count, record, &defined) : 0;
     const uint32_t shown = twin != 0 && output->names[twin - 1] != 0 ? twin - 1 : name;
     const SymbolId holder = output->names[shown];
-    const bool kept = foreign_link_version_kept(output, version & 0x7fff, &record->base) && !(build->kind == RUNTIME_KIND_SHARED && foreign_link_excluded(foreign, output, record->object));
+    const bool kept = foreign_link_version_kept(output, version & 0x7fff, &record->base) && !foreign_link_excluded(foreign, output, record->object);
     const uint8_t visibility = kept ? names->visibility[shown] : STV_HIDDEN;
     // A plain definition elsewhere can't have the version from the script, too: it isn't exported then, as with GNU ld and mold.
     const uint32_t plain = record->hidden && shown == name ? foreign_find_name(foreign, (const uint8_t*)record->base.pointer, (uint32_t)record->base.length, link_hash((const uint8_t*)record->base.pointer, record->base.length)) : 0;

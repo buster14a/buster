@@ -20259,6 +20259,16 @@ static bool executable_script_define(ExecutableScriptLayout* layout, Link* link)
             link->symbols.flags[symbol] = flags;
         }
     }
+    for (uint32_t i = 0; !layout->failed && i < layout->options->required_count; i += 1)
+    {
+        // The linker's own names (_end) have no value in this layout either, unless the script assigns them.
+        const SymbolId symbol = layout->options->required[i];
+        const uint8_t source = link->symbols.source[symbol];
+        if (source == BUSTER_LINK_SOURCE_NONE || source == BUSTER_LINK_SOURCE_LINKER)
+        {
+            executable_script_fail(layout, EXECUTABLE_ERROR_UNDEFINED, symbol, 0, 0);
+        }
+    }
     return !layout->failed;
 }
 

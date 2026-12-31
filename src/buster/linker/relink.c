@@ -2062,13 +2062,10 @@ static void relink_symtab_layout(RelinkState* state, RelinkSymtab* layout)
     {
         const String8 global_name = { .pointer = (char*)link->names.bytes[link->symbols.name[symbol]],
                                       .length = link->names.length[link->symbols.name[symbol]] };
-        const bool stray_entry = link->symbols.atom[symbol] == 0 && link->symbols.source[symbol] == BUSTER_LINK_SOURCE_NONE && global_name.length == 6 &&
-                                 memcmp(global_name.pointer, "_start", 6) == 0;
         const bool got_symbol = global_name.length == 21 && memcmp(global_name.pointer, "_GLOBAL_OFFSET_TABLE_", 21) == 0;
         // A hidden undefined (a script-defined name the final link provides, __pi__text among them) is no
         // pass's local either: it stands here as the undefined global it is.
-        if ((!relink_symbol_is_local(link->symbols.flags[symbol]) || got_symbol || link->symbols.atom[symbol] == 0) && !stray_entry &&
-            layout->sym_index[symbol] == 0)
+        if ((!relink_symbol_is_local(link->symbols.flags[symbol]) || got_symbol || link->symbols.atom[symbol] == 0) && layout->sym_index[symbol] == 0)
         {
             layout->sym_index[symbol] = next++;
             names += relink_symbol_name(state, symbol).length + 1;
@@ -2566,10 +2563,11 @@ static void relink_build_symtab(RelinkState* state, const RelinkSymtab* layout, 
 
 // The merged object: place, count and fill the relocations, build the tables, and write the file (sections in
 // merged order, each followed by its .rela, then .symtab, .strtab, .shstrtab), with a .note.gnu.build-id when
-// `build_id` asks for one. False-ish failures come back as ForeignLinkResult (unsupported for a refused shape,
-// memory for an allocation or write failure).
+// `build_id` asks for one. The `required` symbols are those that nothing defined before (link-foreign's --require-defined):
+// the script has to, or the write fails before it opens the output. False-ish failures come back as ForeignLinkResult
+// (undefined with the name of a required symbol, unsupported for a refused shape, memory for an allocation or write failure).
 static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignLink* converted, const Foreign* foreign, String8 output, const ForeignRelinkBuildId* build_id,
-                                                                      Arena* arena)
+                                                                      const SymbolId* required, uint32_t required_count, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     const Link* link = &converted->link;
@@ -2608,6 +2606,12 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
     if (!state.failed && state.converted->script != NULL)
     {
         relink_script_evaluate(&state);
+    }
+    SymbolId missing = 0;
+    for (uint32_t i = 0; !state.failed && i < required_count; i += 1)
+    {
+        state.failed = !relink_script_defined(&state, required[i]);
+        missing = state.failed ? required[i] : 0;
     }
     RelinkSymtab symtab_layout = { 0 };
     symtab_layout.sym_index = !state.failed ? BUSTER_ARENA_PUSH_ARRAY(arena, uint32_t, link->symbols.count != 0 ? link->symbols.count : 1) : 0;
@@ -2980,7 +2984,13 @@ static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_relink_write(const ForeignL
             }
         }
     }
-    if (state.failed)
+    if (missing != 0)
+    {
+        const NameId name = link->symbols.name[missing];
+        result.error = FOREIGN_LINK_ERROR_UNDEFINED;
+        result.symbol_name = (String8){ .pointer = (char*)link->names.bytes[name], .length = link->names.length[name] };
+    }
+    else if (state.failed)
     {
         result.error = state.excluded_object != 0 ? FOREIGN_LINK_ERROR_EXCLUDED : FOREIGN_LINK_ERROR_UNSUPPORTED;
         result.object = state.excluded_object;

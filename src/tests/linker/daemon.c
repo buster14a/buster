@@ -2599,7 +2599,7 @@ static void daemon_test_prints(DaemonTest* test, const char* option, const char*
     snprintf(fresh_output, sizeof(fresh_output), "%s/version-fresh", test->directory);
     snprintf(log, sizeof(log), "%s/version.log", test->directory);
     snprintf(fresh_log, sizeof(fresh_log), "%s/version-fresh.log", test->directory);
-    const bool links = input && strcmp(option, "--version") != 0;
+    const bool links = input && strcmp(option, "--version") != 0 && strcmp(option, "-version") != 0;
     unlink(output);
     unlink(fresh_output);
     const int fresh_status = daemon_test_spawn(test, arguments, environ, fresh_log);
@@ -2841,14 +2841,14 @@ int main(int argc, char** argv)
         daemon_test_expect(&test, !started || daemon_test_stop(&test), "the daemon of two entries stops with status 0", "after its links");
         const bool version_started = daemon_test_start(&test, NULL);
         daemon_test_expect(&test, version_started, "the daemon for the version options starts", test.socket);
-        static const char* const version_options[] = { "-v", "-V", "--version" };
-        for (uint32_t c = 0; version_started && c < 12; c += 1)
+        static const char* const version_options[] = { "-v", "-V", "--version", "-version" };
+        for (uint32_t c = 0; version_started && c < 4 * sizeof(version_options) / sizeof(version_options[0]); c += 1)
         {
             daemon_test_prints(&test, version_options[c / 4], "GNU ld-compatible", (c & 1) != 0, (c & 2) != 0);
         }
         // The files of the link and its map, which name the object.
-        static const char* const file_options[] = { "--trace", "-t", "--print-map" };
-        for (uint32_t c = 0; version_started && c < 6; c += 1)
+        static const char* const file_options[] = { "--trace", "-t", "--print-map", "-trace", "-print-map" };
+        for (uint32_t c = 0; version_started && c < 2 * sizeof(file_options) / sizeof(file_options[0]); c += 1)
         {
             char object[64];
             snprintf(object, sizeof(object), "%s.o", daemon_test_programs[1].name);

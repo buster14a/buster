@@ -239,6 +239,11 @@ struct ForeignCommand
     // -u's names: strong references from the command line, before every input.
     String8* undefined;
     uint32_t undefined_count;
+    // The entry's place among them plus one, or 0: the one that fails the link where nothing defines it. The others may
+    // stay undefined, as in GNU ld and lld.
+    uint32_t undefined_entry;
+    // How many of the last of them are weak: --defsym's own names, which no archive's member is loaded for.
+    uint32_t undefined_weak_count;
     // -m elf_i386: the inputs are ELF32 (widened at import) and the output is too.
     bool elf32;
     // How many records each partition of the exchange aims at: 0 for BUSTER_FOREIGN_PARTITION_RECORDS. The tests take
@@ -281,6 +286,9 @@ struct ForeignCommand
     ForeignDefsym* defsyms;
     uint32_t defsym_count;
 
+    // --exclude-libs' names (#5034): the archives whose members' definitions aren't exported.
+    const String8* exclude_libs;
+    uint32_t exclude_lib_count;
     // --wrap's symbols (#5034): an undefined reference to one resolves to __wrap_<name>, and to
     // __real_<name> resolves to the name itself (foreign_wrap_name).
     String8* wrap;
@@ -987,6 +995,10 @@ struct Foreign
     uint32_t script_directory_count;
     String8* script_undefined;
     uint32_t script_undefined_count;
+    // Which inputs are archives that --exclude-libs names, a byte for each; null without the option.
+    uint8_t* excluded;
+    // ForeignCommand.undefined_entry, among object 0's references.
+    uint32_t undefined_entry;
     ImportScriptAssignment* script_assignments;
     uint32_t script_assignment_count;
     String8* script_version_globals;
@@ -3147,6 +3159,34 @@ static void foreign_shadow_named(Foreign* foreign, uint32_t l)
 // symbols, groups and records get columns of their own once its headers have counted them (ForeignRound), and round 0's
 // count decides the partitions (foreign_partitions).
 
+// The name, by its id, of the command line's reference `index` (ForeignCommand.undefined's order), as the resolution matched
+// it: whoever asks for it again needn't know how a name is written or hashed there.
+static BUSTER_MAYBE_UNUSED uint32_t foreign_command_name(const Foreign* foreign, uint32_t index)
+{
+    const uint32_t symbol = foreign->objects[0].global_begin + index;
+    const ForeignRound* round = foreign_symbol_round(foreign, symbol);
+    return round->symbols.name_id[symbol - round->first_symbol];
+}
+
+// Whether --exclude-libs names the archive `path`: by ALL or by its file name, with its .a or without it, as GNU ld compares
+// them. lld takes only the whole name; neither takes a path or a -l name.
+static bool foreign_archive_excluded(const ForeignCommand* command, String8 path)
+{
+    const char* const slash = strrchr(path.pointer, '/');
+    const uint64_t directory = slash != 0 ? (uint64_t)(slash + 1 - path.pointer) : 0;
+    const char* const file = path.pointer + directory;
+    const uint64_t length = path.length - directory;
+    const uint64_t stem = length >= 2 && memcmp(file + length - 2, ".a", 2) == 0 ? length - 2 : length;
+    bool result = false;
+    for (uint32_t i = 0; !result && i < command->exclude_lib_count; i += 1)
+    {
+        const String8 name = command->exclude_libs[i];
+        result = ((name.length == length || name.length == stem) && memcmp(name.pointer, file, name.length) == 0) ||
+                 (name.length == 3 && memcmp(name.pointer, "ALL", 3) == 0);
+    }
+    return result;
+}
+
 // Lane 0: round 0's objects listed, and the objects and rounds pushed. Room for every object the link could load: the
 // command line's, the archives' members, and an object of references per shared library.
 static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
@@ -3178,21 +3218,29 @@ static bool foreign_first_round(Foreign* foreign, ForeignLane* lane)
         const uint64_t rounds = objects + 1 + 2 * (uint64_t)foreign->library_count;
         foreign->rounds = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignRound, rounds);
         foreign->round_capacity = (uint32_t)rounds;
-        result = foreign->objects != 0 && foreign->positions != 0 && foreign->discarding != 0 && foreign->rounds != 0;
+        const bool excluding = command->exclude_lib_count != 0;
+        foreign->excluded = excluding ? BUSTER_ARENA_PUSH_ARRAY(arena, uint8_t, foreign->input_count + 1) : 0;
+        result = foreign->objects != 0 && foreign->positions != 0 && foreign->discarding != 0 && foreign->rounds != 0 && (!excluding || foreign->excluded != 0);
         if (!result)
         {
             foreign_fail(lane, foreign_failure(FOREIGN_ERROR_MEMORY, 0, 0, 0));
         }
+        for (uint32_t i = 0; result && excluding && i < foreign->input_count; i += 1)
+        {
+            const ForeignInput* input = &foreign->inputs[i];
+            foreign->excluded[i] = input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && foreign_archive_excluded(command, input->path);
+        }
     }
     if (result)
     {
-        // Object 0: the command line's references, one strong undefined symbol each, which round 0's placement fills.
+        // Object 0: the command line's references, one undefined symbol each, which round 0's placement fills.
         foreign->objects[0] = (ForeignObject){
             .position = BUSTER_FOREIGN_COMMAND_POSITION,
             .input = UINT32_MAX,
             .global_count = command->undefined_count + foreign->script_undefined_count,
         };
         foreign->object_count = 1;
+        foreign->undefined_entry = command->undefined_entry;
         for (uint32_t i = 0; i < foreign->input_count; i += 1)
         {
             const ForeignInput* input = &foreign->inputs[i];
@@ -5050,7 +5098,8 @@ static bool foreign_round_columns(Foreign* foreign, ForeignRound* round)
             columns->hash[u] = versioned ? foreign_versioned_hash(copy, base, (uint32_t)name.length) : link_hash(copy, name.length);
             foreign->names.versioned = foreign->names.versioned || versioned;
             columns->section[u] = SHN_UNDEF;
-            columns->info[u] = ELF64_ST_INFO(STB_GLOBAL, STT_NOTYPE);
+            const bool weak = u < command->undefined_count && u >= command->undefined_count - command->undefined_weak_count;
+            columns->info[u] = ELF64_ST_INFO(weak ? STB_WEAK : STB_GLOBAL, STT_NOTYPE);
             columns->other[u] = STV_DEFAULT;
         }
     }
@@ -7445,7 +7494,8 @@ static void foreign_retain_providers(Foreign* foreign, uint8_t* needed, ForeignL
 }
 
 // After foreign_winners: only a surviving definition visible to the loader satisfies an unversioned reference.
-// Hidden/internal definitions and non-default versions cannot interpose on it; a versioned reference needs its version.
+// Hidden/internal definitions, an archive's that --exclude-libs names and non-default versions cannot interpose on it; a
+// versioned reference needs its version.
 static bool foreign_library_satisfied(const Foreign* foreign, const ForeignLibrary* library, uint32_t reference)
 {
     const ImportReferences* references = &library->library.references;
@@ -7455,7 +7505,8 @@ static bool foreign_library_satisfied(const Foreign* foreign, const ForeignLibra
     const uint8_t resolution = found != 0 ? names->resolution[found - 1] : FOREIGN_RESOLUTION_UNDEFINED;
     const bool defined = resolution == FOREIGN_RESOLUTION_STRONG || resolution == FOREIGN_RESOLUTION_COMMON || resolution == FOREIGN_RESOLUTION_WEAK;
     const uint8_t visibility = found != 0 ? names->visibility[found - 1] : STV_HIDDEN;
-    return defined && (visibility == STV_DEFAULT || visibility == STV_PROTECTED);
+    const bool excluded = defined && foreign->excluded != 0 && foreign->excluded[foreign->objects[names->winner[found - 1].object].input] != 0;
+    return defined && !excluded && (visibility == STV_DEFAULT || visibility == STV_PROTECTED);
 }
 
 // Whether the executable's definition that satisfies library `referrer`'s unversioned reference (foreign_library_satisfied)
