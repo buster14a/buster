@@ -23137,7 +23137,7 @@ static inline bool wf_starts_literal(uint8_t kind)
 }
 
 BUSTER_WF_PRESERVE_COLD
-static bool wf_match_compound_lit_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_lbrace, uint8_t* out_outer_p, WfType* out_type)
+static bool wf_match_compound_lit_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfWalk walk, uint32_t* out_lbrace, uint8_t* out_outer_p, WfType* out_type)
 {
     bool result;
     bool done = false;
@@ -23155,7 +23155,7 @@ static bool wf_match_compound_lit_cold(WfEngine* eng, uint32_t p, uint32_t limit
         if (p + 1u < limit && wf_can_start_type(eng, kinds[p + 1u], datas[p + 1u]))
         {
             WfType named = { 0 };
-            const uint32_t cn = wf_parse_type_name_cold(eng, p + 1u, limit, wf_walk_type(), &named);
+            const uint32_t cn = wf_parse_type_name_cold(eng, p + 1u, limit, walk, &named);
             if (cn != 0u && cn < limit && kinds[cn] == WF_TOK_LBRACE)
             {
                 uint32_t q = cn + 1u;
@@ -28444,6 +28444,19 @@ static uint32_t wf_init_global_struct_burst_cold(
     return p;
 }
 
+// Re-parses a matched compound literal's variably modified type with wf_walk_sizes when it has sizes or side effects (#6765).
+BUSTER_WF_COLD
+static void wf_eval_compound_lit_vm_cold(WfEngine* eng, uint32_t p, uint32_t cl_lbrace, uint32_t limit, uint32_t cl_ty)
+{
+    if (BUSTER_UNLIKELY(wf_type_runs_cold(eng, p, cl_lbrace, cl_ty)))
+    {
+        uint32_t dummy_lb = 0u;
+        uint8_t dummy_op = 0u;
+        WfType dummy_ty = { 0 };
+        (void)wf_match_compound_lit_cold(eng, p, limit, wf_walk_sizes(0u), &dummy_lb, &dummy_op, &dummy_ty);
+    }
+}
+
 #include <buster/compiler/lower_initializer.c>
 #include <buster/compiler/lower_unread.c>
 
@@ -29131,7 +29144,7 @@ static uint32_t wf_read_declarator_attrs(WfEngine* eng, uint32_t p, uint32_t end
 // gets the literal's. 0 for a string literal. Any other expression fails the unit: it has no value for an array. A static array has it
 // only for its size (#6664): wf_init_global_mem_cold finds the list itself.
 BUSTER_WF_PRESERVE_COLD_OZ
-static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared)
+static uint32_t wf_array_literal_init_ex_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared, bool eval_vm)
 {
     const WfTile* const tile = eng->tile;
     const uint8_t* const kinds = tile->kind;
@@ -29142,12 +29155,16 @@ static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t l
         uint32_t lb = 0u;
         uint8_t outer = 0u;
         WfType literal = { 0 };
-        bool ok = p < end && wf_match_compound_lit_cold(eng, p, end, &lb, &outer, &literal) && wf_group_end(kinds, lb, end) + outer == end;
+        bool ok = p < end && wf_match_compound_lit_cold(eng, p, end, wf_walk_type(), &lb, &outer, &literal) && wf_group_end(kinds, lb, end) + outer == end;
         literal = ok ? wf_literal_type_cold(eng, literal, lb, end) : literal;
         ok = ok && wf_type_is_array(literal) && !wf_ty_is_vla(eng, literal.word) &&
              wf_type_compatible(eng, wf_type_plain(eng, *declared), wf_type_plain(eng, literal));
         if (ok)
         {
+            if (eval_vm)
+            {
+                wf_eval_compound_lit_vm_cold(eng, p, lb, end, literal.word);
+            }
             lbrace = lb;
             const bool sized = wf_type_byte_size(eng, declared->word) != 0u || wf_type_array_has_none(eng, *declared);
             *declared = sized ? *declared : wf_type_array_with(eng, wf_type_element(eng, *declared), literal.word);
@@ -29158,6 +29175,12 @@ static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t l
         }
     }
     return lbrace;
+}
+
+BUSTER_WF_PRESERVE_COLD_OZ
+static uint32_t wf_array_literal_init_cold(WfEngine* eng, uint32_t p, uint32_t limit, WfType* declared)
+{
+    return wf_array_literal_init_ex_cold(eng, p, limit, declared, false);
 }
 
 // Declares the function that a declaration in a block has read into ITEM, `int f(char *);`, `F f;` (#5740) or `__typeof__(f) g;`
@@ -29374,7 +29397,7 @@ static uint32_t wf_lower_local_decl_loop_cold(
                 if (BUSTER_UNLIKELY(wf_type_is_array(declared)) && !unsized_str && !is_static && !is_tls && p + 1u < stmt_semi && kinds[p] == WF_TOK_ASSIGN &&
                     kinds[p + 1u] != WF_TOK_LBRACE)
                 {
-                    array_lit = wf_array_literal_init_cold(eng, p + 1u, stmt_semi, &declared);
+                    array_lit = wf_array_literal_init_ex_cold(eng, p + 1u, stmt_semi, &declared, true);
                 }
                 else if (BUSTER_UNLIKELY(unsized_init && !unsized_str && kinds[p + 1u] != WF_TOK_LBRACE))
                 {

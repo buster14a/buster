@@ -1585,6 +1585,132 @@ static bool wf_opt_test_type_work(const char* text, size_t length, const WfEngin
     return strlen(text) == length && wf_opt_test_compile_mem(text, &cfg, 0u);
 }
 
+// Opt-1 file-scope metadata & cross-mode isolation for C23 typeof and typeof_unqual (#6765).
+static bool test_opt1_c23_typeof(void)
+{
+    bool ok = false;
+    static const char src_c23[] =
+        "typedef int A3[3];\n"
+        "typedef const A3 CA3;\n"
+        "typedef _Atomic int AA3[3];\n"
+        "static int add_fn(int a, long b) { return a + (int)b; }\n"
+        "const volatile int g_cv = 1;\n"
+        "_Atomic int g_at = 2;\n"
+        "const int * const g_cpc = 0;\n"
+        "const int g_ca[3] = { 1, 2, 3 };\n"
+        "const _Atomic int g_caa[3] = { 1, 2, 3 };\n"
+        "const A3 g_ta = { 1, 2, 3 };\n"
+        "volatile A3 g_va = { 1, 2, 3 };\n"
+        "const AA3 g_taa = { 1, 2, 3 };\n"
+        "typeof_unqual(g_cv) u_cv = 3;\n"
+        "typeof_unqual(g_at) u_at = 4;\n"
+        "typeof_unqual(g_cpc) u_cpc = 0;\n"
+        "typeof_unqual(g_ca) u_ca = { 1, 2, 3 };\n"
+        "typeof_unqual(g_caa) u_caa = { 1, 2, 3 };\n"
+        "typeof_unqual(g_ta) u_ta = { 1, 2, 3 };\n"
+        "typeof_unqual(g_va) u_va = { 1, 2, 3 };\n"
+        "typeof_unqual(CA3) u_ca3 = { 1, 2, 3 };\n"
+        "typeof_unqual(g_taa) u_taa = { 1, 2, 3 };\n"
+        "const typeof(u_ta) g_cta = { 1, 2, 3 };\n"
+        "typeof_unqual(g_cta) u_cta = { 1, 2, 3 };\n"
+        "typeof(g_cv + 1L) u_wide = 5L;\n"
+        "typeof_unqual(const volatile long) u_cvl = 6L;\n"
+        "typeof_unqual(const long long) u_ll = 7LL;\n"
+        "typeof(volatile long long) u_vll = 10LL;\n"
+        "typeof_unqual(const unsigned long long) u_ull = 8ULL;\n"
+        "typeof_unqual(const signed char) u_sc = -1;\n"
+        "typeof(int (*)(int, long)) u_fp = add_fn;\n"
+        "typeof_unqual(int (* const)(int, long)) u_fp_u = add_fn;\n"
+        "extern typeof(int (int, long)) u_fn_decl;\n"
+        "_Static_assert(_Generic(&u_cv, int *: 1, default: 0), \"u_cv\");\n"
+        "_Static_assert(_Generic(&u_at, int *: 1, default: 0), \"u_at\");\n"
+        "_Static_assert(_Generic(&u_cpc, const int **: 1, default: 0), \"u_cpc\");\n"
+        "_Static_assert(_Generic(&u_ca, int (*)[3]: 1, default: 0), \"u_ca\");\n"
+        "_Static_assert(_Generic(&u_caa, _Atomic int (*)[3]: 1, default: 0), \"u_caa\");\n"
+        "_Static_assert(_Generic(&u_ta, int (*)[3]: 1, default: 0), \"u_ta\");\n"
+        "_Static_assert(_Generic(&u_va, int (*)[3]: 1, default: 0), \"u_va\");\n"
+        "_Static_assert(_Generic(&u_ca3, int (*)[3]: 1, default: 0), \"u_ca3\");\n"
+        "_Static_assert(_Generic(&u_taa, _Atomic int (*)[3]: 1, default: 0), \"u_taa\");\n"
+        "_Static_assert(_Generic(&u_cta, int (*)[3]: 1, default: 0), \"u_cta\");\n"
+        "_Static_assert(_Generic(&u_wide, long *: 1, default: 0), \"u_wide\");\n"
+        "_Static_assert(_Generic(&u_cvl, long *: 1, default: 0), \"u_cvl\");\n"
+        "_Static_assert(_Generic(&u_ll, long long *: 1, default: 0), \"u_ll\");\n"
+        "_Static_assert(_Generic(&u_vll, volatile long long *: 1, default: 0), \"u_vll\");\n"
+        "_Static_assert(_Generic(&u_ull, unsigned long long *: 1, default: 0), \"u_ull\");\n"
+        "_Static_assert(_Generic(&u_sc, signed char *: 1, default: 0), \"u_sc\");\n"
+        "_Static_assert(_Generic(&u_fp, int (**)(int, long): 1, default: 0), \"u_fp\");\n"
+        "_Static_assert(_Generic(&u_fp_u, int (**)(int, long): 1, default: 0), \"u_fp_u\");\n"
+        "_Static_assert(_Generic(&u_fn_decl, int (*)(int, long): 1, default: 0), \"u_fn_decl\");\n"
+        "extern int vm_param_proto(int n, typeof(int (*)[n]) a);\n"
+        "int f(void)\n"
+        "{\n"
+        "    const int seed = 4;\n"
+        "    typeof_unqual(seed) value = seed;\n"
+        "    typeof(seed + 1L) wide = 5L;\n"
+        "    value = 9;\n"
+        "    return value == 9 && sizeof(wide) == sizeof(long) && u_fp(1, 2L) == 3;\n"
+        "}\n";
+    wf_engine_destroy(&t_eng);
+    memset(&t_eng, 0, sizeof(t_eng));
+    memset(&t_opt, 0, sizeof(t_opt));
+    WfOptCfg cfg = wf_opt_test_default_cfg();
+    if (wf_engine_init_ex(&t_eng, BUSTER_WF_SLAB_BYTES, BUSTER_WF_INIT_BATCH) &&
+        wf_opt_init_cold(&t_eng, &t_opt, &cfg))
+    {
+        t_eng.pp_c_std = WF_C_STD_23;
+        t_eng.pp_strict_ansi = true;
+        if (wf_load_source_buf_into_slab(&t_eng, "opt_typeof_c23.c", (const uint8_t*)src_c23, (uint64_t)(sizeof(src_c23) - 1u)) &&
+            wf_compile_memory(&t_eng, false))
+        {
+            ok = t_opt.store.fn_count == 2u && wf_opt_test_find_fn(&t_eng, "f") != NULL &&
+                 wf_opt_test_find_fn(&t_eng, "add_fn") != NULL;
+            if (!ok)
+            {
+                fprintf(stderr, "FAIL [opt1_c23_typeof]: captured %u functions, expected f and add_fn\n", t_opt.store.fn_count);
+            }
+            else
+            {
+                // Verify warm reset into GNU23 and strict ISO C17 keeps dialect gating clean.
+                static const char src_gnu23[] = "int h(void) { const int c = 1; typeof_unqual(c) v = 2; v = 3; return v; }\n";
+                static const char src_c17[] = "int g(void) { int typeof = 3; int typeof_unqual = 4; return typeof + typeof_unqual; }\n";
+                wf_engine_reset_warm(&t_eng);
+                t_eng.pp_c_std = WF_C_STD_23;
+                t_eng.pp_strict_ansi = false;
+                if (!wf_load_source_buf_into_slab(&t_eng, "opt_typeof_gnu23.c", (const uint8_t*)src_gnu23, (uint64_t)(sizeof(src_gnu23) - 1u)) ||
+                    !wf_compile_memory(&t_eng, false) || t_opt.store.fn_count != 1u)
+                {
+                    fprintf(stderr, "FAIL [opt1_c23_typeof]: GNU23 warm reset failed (%s)\n",
+                            t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                    ok = false;
+                }
+                else
+                {
+                    wf_engine_reset_warm(&t_eng);
+                    t_eng.pp_c_std = WF_C_STD_17;
+                    t_eng.pp_strict_ansi = true;
+                    if (!wf_load_source_buf_into_slab(&t_eng, "opt_typeof_c17.c", (const uint8_t*)src_c17, (uint64_t)(sizeof(src_c17) - 1u)) ||
+                        !wf_compile_memory(&t_eng, false) || t_opt.store.fn_count != 1u)
+                    {
+                        fprintf(stderr, "FAIL [opt1_c23_typeof]: strict C17 fallback failed (%s)\n",
+                                t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+                        ok = false;
+                    }
+                }
+            }
+        }
+        else
+        {
+            fprintf(stderr, "FAIL [opt1_c23_typeof]: compile failed (%s)\n",
+                    t_eng.fail_reason != NULL ? t_eng.fail_reason : "(none)");
+        }
+    }
+    if (ok)
+    {
+        printf("  [opt1_c23_typeof] PASS (file-scope typeof/typeof_unqual types & C23/C17 isolation)\n");
+    }
+    return ok;
+}
+
 static bool wf_opt1_test_run(void)
 {
     printf("=== Wavefront Opt-1 (#5522) Unit & Negative Tests ===\n");
@@ -1600,11 +1726,12 @@ static bool wf_opt1_test_run(void)
     ok = test_opt1_prologue_check() && ok;
     ok = test_opt1_c_std_isolation() && ok;
     ok = test_opt1_predef_reuse_same_ptr() && ok;
+    ok = test_opt1_c23_typeof() && ok;
     ok = wf_test_type_work(wf_opt_test_type_work) && ok;
     wf_engine_destroy(&t_eng);
     if (ok)
     {
-        printf("=== Wavefront Opt-1 (#5522): ALL 12 TEST GROUPS PASS ===\n");
+        printf("=== Wavefront Opt-1 (#5522): ALL 13 TEST GROUPS PASS ===\n");
     }
     else
     {

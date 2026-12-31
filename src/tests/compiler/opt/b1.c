@@ -2703,6 +2703,10 @@ static const B1QualifierCase b1_qualifier_cases[] = {
     { "typeof_cast", "int @(int* p) { return *(__typeof__(vi)*)p; }", "load i32 volatile", NULL },
     { "typeof_qualified", "int @(int* p) { const __typeof__(vi)* q = p; return *q; }", "load i32 volatile", NULL },
     { "typeof_plain", "int @(int* p) { __typeof__(pi)* q = p; return *q; }", "load i32", NULL },
+    // Check both the precise shared type and the volatile access emitted for it.
+    { "typeof_volatile_llong", "long long @(long long* p) { __typeof__(volatile long long)* q = p; "
+                               "_Static_assert(_Generic(q, volatile long long*: 1, default: 0), \"typeof rank\"); return *q; }",
+      "load i64 volatile", NULL },
     // #6229: volatile qualifiers through members, arrays, compound literals, copies, atomics and __typeof__.
     { "anonymous_members", "int @(struct R* p) { return p->u + p->q + p->u; }", "load i32 volatile, load i32, load i32 volatile", NULL },
     { "anonymous_members_of_object", "int @(void) { return r.u + r.q + r.u; }", "load i32 volatile, load i32, load i32 volatile", NULL },

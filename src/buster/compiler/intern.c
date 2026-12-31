@@ -240,6 +240,13 @@ static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
     return id <= BUSTER_CXX_WORD_COUNT ? eng->cxx.kind_of_word[id] : (uint8_t)WF_TOK_IDENT;
 }
+
+static inline bool wf_tok_is_typeof_unqual(const WfEngine* eng, uint32_t id)
+{
+    BUSTER_UNUSED(eng);
+    BUSTER_UNUSED(id);
+    return false;
+}
 #else
 // Keyword ID's kind in the GNU modes.
 static inline uint8_t wf_word_kind(uint32_t id)
@@ -249,7 +256,41 @@ static inline uint8_t wf_word_kind(uint32_t id)
 
 static inline uint8_t wf_kw_kind_for_eng(const WfEngine* eng, uint32_t id)
 {
-    return (uint8_t)(wf_ident_kinds[eng->pp_strict_ansi][id < BUSTER_WF_IDENT_KINDS ? id : 0u] + WF_TOK_IDENT);
+    uint8_t kind = (uint8_t)(wf_ident_kinds[eng->pp_strict_ansi][id < BUSTER_WF_IDENT_KINDS ? id : 0u] + WF_TOK_IDENT);
+    if (BUSTER_UNLIKELY(id == BUSTER_WF_TYPEOF_KW_ID && wf_c23_typeof_enabled(eng)))
+    {
+        kind = WF_TOK_KW_TYPEOF;
+    }
+    else if (BUSTER_UNLIKELY(id >= BUSTER_WF_IDENT_KINDS && id <= eng->ident_count))
+    {
+        const uint32_t len = eng->ident_str_len[id];
+        const uint8_t* const name = wf_ident_ptr(eng, id);
+        if ((len == 13u && wf_c23_typeof_enabled(eng) && memcmp(name, "typeof_unqual", 13u) == 0) ||
+            (len == 15u && memcmp(name, "__typeof_unqual", 15u) == 0) ||
+            (len == 17u && memcmp(name, "__typeof_unqual__", 17u) == 0))
+        {
+            kind = WF_TOK_KW_TYPEOF;
+        }
+    }
+    return kind;
+}
+
+// Whether the WF_TOK_KW_TYPEOF token with identifier id is a typeof_unqual spelling (#6765).
+static inline bool wf_tok_is_typeof_unqual(const WfEngine* eng, uint32_t id)
+{
+    bool result = false;
+    if (id > BUSTER_WF_KW_COUNT && id <= eng->ident_count)
+    {
+        const uint32_t len = eng->ident_str_len[id];
+        if (len == 13u || len == 15u || len == 17u)
+        {
+            const uint8_t* const name = wf_ident_ptr(eng, id);
+            result = (len == 13u && memcmp(name, "typeof_unqual", 13u) == 0) ||
+                     (len == 15u && memcmp(name, "__typeof_unqual", 15u) == 0) ||
+                     (len == 17u && memcmp(name, "__typeof_unqual__", 17u) == 0);
+        }
+    }
+    return result;
 }
 #endif
 
@@ -2496,7 +2537,7 @@ static inline __attribute__((always_inline)) uint32_t wf_define_intern_impl(
                 wf_note_named(eng, hash);
                 eng->ident_str_len[new_id] = (uint16_t)nlen;
                 WfT1Entry* const dst = &setp->w[ins_w];
-                const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)WF_TOK_IDENT;
+                const uint64_t tk = tag_now ? (uint64_t)WF_TOK_MACRO_IDENT : (uint64_t)wf_kw_kind_for_eng(eng, new_id);
                 const uint64_t dk = (uint64_t)new_id | (tk << 32) | ((uint64_t)nlen << 40) | gen_hi;
                 _mm256_store_si256((__m256i*)dst, _mm256_insert_epi64(vk, (long long)dk, 3));
                 eng->t1_used += 1u;
@@ -2682,6 +2723,12 @@ static inline __attribute__((always_inline)) void wf_def_commit_macro(
         eng->is_macro_bits[id >> 6] |= id_bit;
         eng->is_defined_bits[id >> 6] |= id_bit;
         eng->defined_bloom[wf_bloom_word(hash)] |= wf_bloom_mask(hash);
+#if !BUSTER_WF_CXX
+        if (BUSTER_UNLIKELY(id > BUSTER_WF_KW_COUNT && wf_kw_kind_for_eng(eng, id) == WF_TOK_KW_TYPEOF))
+        {
+            wf_note_typeof_mac_id_cold(eng, id);
+        }
+#endif
     }
 }
 

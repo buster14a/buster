@@ -479,6 +479,119 @@ static WfType wf_type_plain(WfEngine* eng, WfType t)
     return result;
 }
 
+BUSTER_WF_PRESERVE_COLD static WfType wf_type_aligned_to(WfEngine* eng, WfType t, uint32_t align, uint32_t word);
+
+// The type with this code and word, its rows restamped for word. An evaluated typeof operand gives its type a word whose
+// variable sizes carry the slots that code computed, where the rows of wf_walk_type still have BUSTER_WF_VLA_UNKNOWN.
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_type_reword_cold(WfEngine* eng, WfTypeCode code, uint32_t word)
+{
+    // Each row refers to an earlier one. Save the changed prefix, then intern its replacement from
+    // the inside out. A long declarator uses space proportional to the unit's type rows, not C stack frames.
+    WfType local[32];
+    WfType* path = local;
+    const size_t bytes = (size_t)eng->type_row_count * sizeof(*path);
+    uint32_t depth = 0u;
+    while ((code & BUSTER_WF_TYPE_ROW) != 0u)
+    {
+        const WfTypeRow old = *wf_type_row_of(eng, code);
+        if (old.kind == WF_ROW_ENUM || old.word == word)
+        {
+            break;
+        }
+        if (BUSTER_UNLIKELY(depth == sizeof(local) / sizeof(local[0])))
+        {
+            void* const space = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (space == MAP_FAILED)
+            {
+                wf_fail_cold(eng, "no memory for the evaluated type");
+                break;
+            }
+            path = (WfType*)space;
+            memcpy(path, local, sizeof(local));
+        }
+        path[depth++] = wf_type_make(word, code);
+        code = old.of_code;
+        if (old.kind == WF_ROW_ARRAY || old.kind == WF_ROW_FUNCTION)
+        {
+            const uint32_t id = old.kind == WF_ROW_ARRAY ? wf_ty_arr_id(word) : (word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            word = wf_ty_fresh(eng, id != 0u && id <= eng->arr_count ? eng->arr_info[id].elem_type : old.of_word);
+        }
+        else if (old.kind == WF_ROW_ATOMIC)
+        {
+            word = wf_ty_unatomic(eng, word);
+        }
+        else if (old.kind == WF_ROW_POINTER)
+        {
+            word = wf_ty_is_fnptr(word) && (word & BUSTER_WF_TY_SIZE_MASK) == 3u ? wf_ty_fn_type_of_fnptr(word) : wf_ty_deref_ext(eng, word);
+        }
+        else if (old.kind == WF_ROW_ALIGNED && old.word != old.of_word)
+        {
+            word = old.of_word;
+        }
+    }
+    WfType result = wf_type_make(word, code);
+    while (depth != 0u && !eng->failed)
+    {
+        const WfType parent = path[--depth];
+        WfTypeRow row = *wf_type_row_of(eng, parent.code);
+        if (row.kind == WF_ROW_ARRAY || row.kind == WF_ROW_FUNCTION)
+        {
+            const uint32_t id = row.kind == WF_ROW_ARRAY ? wf_ty_arr_id(parent.word) : (parent.word & BUSTER_WF_TY_ID_MASK) >> BUSTER_WF_TY_ID_SHIFT;
+            if (id != 0u && id <= eng->arr_count)
+            {
+                row.number = id;
+            }
+        }
+        row.word = parent.word;
+        row.of_word = result.word;
+        row.of_code = (uint16_t)result.code;
+        result = wf_type_row_cold(eng, row);
+    }
+    if (path != local)
+    {
+        (void)munmap(path, bytes);
+    }
+    return result;
+}
+
+// The unqualified, non-atomic version of t for C23 typeof_unqual (6.7.2.5p4): strips top-level const,
+// volatile, restrict (recursively from array element types per 6.7.3p10) and, for non-array types,
+// top-level _Atomic. Nested qualifiers (pointee qualifiers, element _Atomic, member qualifiers) and
+// typedef alignment attributes are preserved (matching Clang 23).
+BUSTER_WF_PRESERVE_COLD
+static WfType wf_type_unqual_cold(WfEngine* eng, WfType t)
+{
+    WfType result = wf_type_plain(eng, t);
+    if (!wf_type_is_array(result))
+    {
+        const bool aligned = wf_type_kind(eng, result) == WF_ROW_ALIGNED;
+        const uint32_t align = aligned ? wf_type_row_of(eng, result.code)->number : 0u;
+        const WfType base = aligned ? wf_type_row_part(eng, wf_type_row_of(eng, result.code)) : result;
+        WfType unatomic = base;
+        bool stripped_atomic = false;
+        if (wf_type_kind(eng, base) == WF_ROW_ATOMIC)
+        {
+            unatomic = wf_type_row_part(eng, wf_type_row_of(eng, base.code));
+            stripped_atomic = true;
+        }
+        else
+        {
+            const uint32_t uword = wf_ty_unatomic(eng, base.word);
+            if (uword != base.word)
+            {
+                unatomic = wf_type_make(uword, base.code);
+                stripped_atomic = true;
+            }
+        }
+        if (stripped_atomic)
+        {
+            result = aligned ? wf_type_aligned_to(eng, unatomic, align, unatomic.word) : unatomic;
+        }
+    }
+    return result;
+}
+
 // The plain type of a variant, and its unqualified one: what tells whether two types are the same.
 static WfType wf_type_canonical(WfEngine* eng, WfType t)
 {
