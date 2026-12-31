@@ -682,6 +682,11 @@ static void wf_engine_destroy(WfEngine* eng)
         (void)munmap(eng->linked, sizeof(WfLinkedNames));
         eng->linked = NULL;
     }
+    if (eng->places != NULL)
+    {
+        (void)munmap(eng->places, sizeof(WfPlaces));
+        eng->places = NULL;
+    }
     if (eng->fn_target_bits != NULL)
     {
         (void)munmap(eng->fn_target_bits, BUSTER_WF_MAX_IDENTS);
@@ -1331,6 +1336,11 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->tags_known = 0u;
     eng->late_proto = 0u;
     eng->protos_known = 0u;
+    eng->places_known = 0u;
+    if (eng->place_count != 0u)
+    {
+        wf_forget_places_cold(eng);
+    }
     eng->link_log_count = 0u;
     eng->redeclared_count = 0u;
     eng->const_lit_count = 0u;
@@ -1362,6 +1372,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->expr_outer_live = 0u;
     eng->expr_ol_top = 0u;
     eng->call_leaf_top = 0u;
+    eng->call_log.count = 0u;
     eng->expr_cond_false_lbl = 0u;
     eng->qfn_count = 0u;
     eng->qfn_pused = 0u;
@@ -2747,6 +2758,7 @@ static void wf_prepare_unit_cold(WfEngine* eng)
         eng->unit_text_len = (uint32_t)(unit_len < 65536u ? unit_len : 65536u);
         eng->unity_checked = false;
         eng->lazy_static_fns = false;
+        eng->tile_data_packed = false;
     }
     if (eng->batch_mode)
     {

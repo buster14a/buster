@@ -1500,6 +1500,20 @@ typedef uint64_t WfVal;
 #define BUSTER_WF_VAL_FAST_LOCAL UINT64_C(0x80)
 #define BUSTER_WF_VAL_NULL (BUSTER_WF_VAL_IMM | (UINT64_C(2) << 8)) // the constant 0 of type int
 
+// The log of the direct calls that -O0 has read (WfEngine.call_log, wf_calls_check_warm): the reader of a call leaves the values of its first arguments, as
+// they were read, its function's binding and the number of arguments there, and compares nothing.
+#define BUSTER_WF_CALLS 128u     // they are checked before another one is noted
+#define BUSTER_WF_CALLS_MANY 64u // and behind a function that has left as many
+typedef struct WfCallLog WfCallLog;
+struct WfCallLog
+{
+    uint32_t count;
+    bool wide; // whether an argument may be a wide string literal, whose type isn't in its value
+    uint64_t fns[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64)));
+    uint64_t counts[BUSTER_WF_CALLS + 8u] __attribute__((aligned(64))); // of the arguments
+    WfVal args[BUSTER_WF_CALLS + 8u][8] __attribute__((aligned(64)));   // the first six
+};
+
 static inline __attribute__((always_inline)) WfVal wf_val_pack(uint8_t reg, uint32_t flags, uint32_t type, int32_t disp)
 {
     return ((uint64_t)(reg & 15u)) | ((uint64_t)(flags & 0xf0u)) |
@@ -2098,6 +2112,7 @@ struct WfLinkedName
 #define BUSTER_WF_LINKED_OPEN 2u     // one was `int f();`
 #define BUSTER_WF_LINKED_EMPTY 4u    // the file has `int f() { ... }` and a prototype behind it with parameters
 #define BUSTER_WF_LINKED_FILES 8u    // one may be the file's own: no name without linkage hid a static function there
+#define BUSTER_WF_LINKED_FRONT 16u   // the file had not declared the name in front of one, which has parameters if it is a function
 
 // What a declaration in a function changed: a row as it was, or one that is new, whose id was 0.
 typedef struct WfLinkedChange WfLinkedChange;
@@ -2107,6 +2122,15 @@ struct WfLinkedChange
     uint32_t row;
 };
 #define BUSTER_WF_MAX_LINKED_CHANGES 262144u
+
+// Names in the order in which the file defines them, and the number of each one's first place, from 1 on, for those that are indexed.
+#define BUSTER_WF_FEW_PLACES 16u
+typedef struct WfPlaces WfPlaces;
+struct WfPlaces
+{
+    uint32_t ids[BUSTER_WF_MAX_IDENTS];
+    uint32_t number_of[BUSTER_WF_MAX_IDENTS];
+};
 
 // One row for each name, and where each name's is, plus one. Both are zero behind linked_count.
 typedef struct WfLinkedNames WfLinkedNames;
@@ -3290,6 +3314,14 @@ struct WfJumpExpr
     bool placed;
 };
 
+// The scope that wf_scope_of_token_cold found for a token of a body, whose neighbours in one declaration have the same one. At 0 nothing is known.
+typedef struct WfScopeNote WfScopeNote;
+struct WfScopeNote
+{
+    uint32_t at;
+    uint64_t scope;
+};
+
 typedef struct WfJumpFacts WfJumpFacts;
 struct WfJumpFacts
 {
@@ -3316,6 +3348,10 @@ struct WfJumpFacts
     WfJumpTarget* targets;
     WfJumpScope* scopes;
     WfJumpExpr expr;
+    const uint8_t* text; // the body's kinds, which the two notes are about: for names declared again, and for where they were declared before
+    WfScopeNote scope_notes[2];
+    uint32_t scope_steps; // of the walks to a scope's start, for wf_test_type_work
+    uint32_t stmt_steps; // of the walks to a statement's end, and of the reader of statements that nobody evaluates, for the same
 #if BUSTER_WF_OPT
     const uint8_t* stored;
     uint64_t* repeat; // bit t - 1 marks a token that B1's stack allocator could revisit
@@ -3597,6 +3633,7 @@ typedef enum WfInitUse
     WF_INIT_STATIC, // bytes and relocations in the image of .data or .tdata
     WF_INIT_AUTO, // stores into a slot of the function's frame, whose bytes are 0
     WF_INIT_IR, // the same in buster-opt's IR (WfB1Init)
+    WF_INIT_TYPES, // to check them, for an object that nobody makes
 } WfInitUse;
 
 // One initializer being read by wf_init_next. Its frames are eng->init_stack->frames from `first` up to eng->init_frame_top, where a
@@ -3745,6 +3782,26 @@ struct WfGInitLevel
 // The aggregates that all initializers in progress may have open at once: braces nest up to 255 deep, and types whose braces are left out
 // as deep as the program defines them.
 #define BUSTER_WF_INIT_FRAMES 4096u
+// A statement or block that is open while statements are read that nobody evaluates (compiler/lower_unread.c).
+enum
+{
+    WF_UNREAD_BLOCK, // `{`, which only its `}` ends
+    WF_UNREAD_THEN,  // an `if`'s first statement, behind which an `else` can stand
+    WF_UNREAD_TAIL,  // what `else`, `while`, `for` or `switch` control: both end together
+    WF_UNREAD_DO,    // a `do`'s, behind which its `while` stands
+};
+
+#define BUSTER_WF_UNREAD_FRAMES 4096u
+typedef struct WfUnreadFrame WfUnreadFrame;
+struct WfUnreadFrame
+{
+    uint32_t kind;
+    uint32_t binds; // the names in front of it, as WfNames has them
+    uint32_t tags;
+    uint32_t inner_binds; // and in front of the statement that it controls
+    uint32_t inner_tags;
+};
+
 typedef struct WfInitStack WfInitStack;
 struct WfInitStack
 {
@@ -3797,6 +3854,7 @@ struct WfFnJob
     uint8_t keep; // `used`, `constructor` or `destructor`: lowered where it stands in a unity unit too
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     WfParamMask kr_promoted_mask; // an old-style definition's float parameters that arrive as double, and _Bool ones that arrive as int
 };
 
@@ -4141,6 +4199,7 @@ struct WfEngine
     // something names it, as it does a static inline one in every unit (#4961).
     bool lazy_static_fns;
     bool unity_checked;
+    bool tile_data_packed; // current tile's data[] came from wf_inl_expand_data_cold (stripped punctuators carry 0)
     uint32_t unit_text_start;
     uint32_t unit_text_len;
     uint32_t keep_fn_count; // the functions with BUSTER_WF_LINK_LOG_KEEP
@@ -4402,6 +4461,8 @@ struct WfEngine
     // Initializers in progress, mapped at the first one: the levels [0, ginit_top) of static ones (wf_init_global_run_cold), and the frames
     // [0, init_frame_top) of all.
     WfInitStack* init_stack;
+    WfUnreadFrame* unread; // made for the first one
+    uint32_t unread_count;
     // `__attribute__((overloadable))` and `__attribute__((unavailable))` (compiler/lower_overload.c, #6927), mapped on first use.
     struct WfOverloadTable* overloads;
     uint32_t const_scope_gen;
@@ -4849,6 +4910,7 @@ struct WfEngine
     uint32_t tags_known;
     uint32_t late_proto;
     uint32_t protos_known; // lazy_proto_count + 1 where a queued or held-back function stood, else 0 (#6732)
+    uint32_t places_known; // the same for place_count
     uint32_t link_log_count;
     uint32_t link_log_cap;
     uint32_t* link_log;
@@ -4986,6 +5048,7 @@ struct WfEngine
     // Then arrays that a small unit writes to only at the start, a page or less for each start. call_leaf_vals puts three starts into one page.
     WfIncFrame inc_stack[BUSTER_WF_MAX_INC_DEPTH];
     WfVal call_leaf_vals[128 + 4]; // wf_call_plain_values writes four at a time
+    WfCallLog call_log;
     WfStreamInit stream_init;
     uint32_t expr_ostk[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
     uint64_t is_macro_bits[BUSTER_WF_MAX_IDENTS / 64u] __attribute__((aligned(64)));
@@ -5033,6 +5096,8 @@ struct WfEngine
     // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506).
     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
     uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    // For each value of expr_vstk that is the first operand of a `&&`, `||` or `?:`, the token behind that operator (wf_val_folded_cold).
+    uint32_t expr_at[BUSTER_WF_EXPR_STACK_CAP + 1u];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
@@ -5091,6 +5156,12 @@ struct WfEngine
     uint32_t type_probes;    // answers that these looked at
     uint32_t type_kept;      // answers
     uint32_t type_slices;    // how often the buffer for bodies that wait has got other tokens
+    // The names whose definitions have a place, in the text's order: `int f() { ... }`, and `int x[] = { 1, 2 };` (wf_note_place_cold). The first
+    // BUSTER_WF_FEW_PLACES are here, and with more of them all are in places.
+    uint32_t place_count;
+    uint32_t places_indexed; // of those in places
+    uint32_t few_places[BUSTER_WF_FEW_PLACES];
+    WfPlaces* places; // mapped when it is needed
     uint32_t const_depth;    // readings of constant expressions inside one another, by wf_ce_expr_cold
     // The conversions without a cast that are allowed (BUSTER_WF_ALLOW_*): by the command line, and by `#pragma GCC diagnostic` as the preprocessor has
     // it, with what its pushes keep.
@@ -5486,6 +5557,12 @@ static inline uint32_t wf_tags_known(const WfEngine* eng)
 static inline uint32_t wf_protos_known(const WfEngine* eng)
 {
     return eng->protos_known != 0u ? eng->protos_known : eng->lazy_proto_count + 1u;
+}
+
+// The same for place_count.
+static inline uint32_t wf_places_known(const WfEngine* eng)
+{
+    return eng->places_known != 0u ? eng->places_known : eng->place_count + 1u;
 }
 
 static inline bool wf_proto_is_known(const WfEngine* eng, uint16_t pidx)
@@ -6653,6 +6730,7 @@ struct WfDeferredInline
     uint32_t tok_off;
     uint32_t data_off;
     uint32_t tok_count;
+    uint32_t body_src_off; // source byte offset of the body's opening '{'
     uint8_t inl_flags;
     bool emitted;
     uint8_t fenv_access : 1; // `#pragma STDC FENV_ACCESS` at the definition (#6796)
@@ -6661,6 +6739,7 @@ struct WfDeferredInline
     uint8_t pack; // `#pragma pack` at the definition: the body's own records are laid out under it
     uint32_t tags_known; // WfEngine's
     uint32_t protos_known; // WfEngine's (#6732)
+    uint32_t places_known; // WfEngine's
     uint32_t ov_limit; // overload candidate count at definition time (#6927)
 };
 

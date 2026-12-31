@@ -883,7 +883,7 @@ static void lane_test_arena_pool_writable_child(LaneTestTally* tally)
         const bool asks = asked == 0 && queries;
         Arena arena = arena_reserve(BUSTER_LANE_TEST_LARGE_ARENA);
         uint8_t* const bytes = arena.base != 0 ? arena_push(&arena, 3 * page, page) : 0;
-        uint8_t* const mapping = arena.base - arena.mapping_offset;
+        uint8_t* const mapping = arena.base != 0 ? arena.base - arena.mapping_offset : 0;
         if (bytes != 0)
         {
             memset(bytes, 0x5a, 3 * page);
@@ -893,7 +893,7 @@ static void lane_test_arena_pool_writable_child(LaneTestTally* tally)
                          "a pooled arena's writable prefix wasn't its commit, or the whole mapping without the query");
         const uint8_t* const base = arena.base;
         arena_release(&arena);
-        lane_test_expect(tally, pool.count == 1 && !lane_test_resident(bytes) && !lane_test_resident(bytes + 2 * page), "a pooled arena's written pages weren't freed");
+        lane_test_expect(tally, pool.count == 1 && bytes != 0 && !lane_test_resident(bytes) && !lane_test_resident(bytes + 2 * page), "a pooled arena's written pages weren't freed");
         // Taken again zero; then a copy commits past its commit and writes at the end of what it pushed.
         arena = arena_reserve(BUSTER_LANE_TEST_LARGE_ARENA);
         const uint8_t* const again = arena.base == base && base != 0 ? arena_push(&arena, 3 * page, page) : 0;
@@ -914,7 +914,7 @@ static void lane_test_arena_pool_writable_child(LaneTestTally* tally)
         lane_test_expect(tally, past && !lane_test_resident((const uint8_t*)((uintptr_t)far_page & ~(uintptr_t)(page - 1))), "a copy's page past its arena's commit wasn't freed");
         arena = arena_reserve(BUSTER_LANE_TEST_LARGE_ARENA);
         const uint8_t* const reused = arena.base == base && past ? arena_push(&arena, 2 * arena_end + 16 * page, page) : 0;
-        lane_test_expect(tally, reused != 0 && reused[(uint64_t)(far_page - bytes)] == 0, "a pooled arena whose copy committed past it wasn't taken again zero there");
+        lane_test_expect(tally, reused != 0 && bytes != 0 && far_page != 0 && reused[(uint64_t)(far_page - bytes)] == 0, "a pooled arena whose copy committed past it wasn't taken again zero there");
         arena_release(&arena);
     }
     arena_pool = 0;

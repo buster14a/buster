@@ -559,7 +559,7 @@ static uint64_t lane_test_scratch(LaneTest* test)
     // A conflict with the inner arena gets the outer one, whose next push follows a's.
     Scratch again = scratch_begin(inner.arena);
     const uint8_t* c = arena_push(again.arena, 1, 1);
-    failures += again.arena != outer.arena || c != a + 1000 ? 1 : 0;
+    failures += again.arena != outer.arena || a == 0 || c != a + 1000 ? 1 : 0;
     scratch_end(again);
     scratch_end(outer);
     failures += outer.arena->length != outer.length ? 1 : 0;
