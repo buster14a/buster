@@ -460,15 +460,19 @@ static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
     const WfTile* const tile = eng->tile;
     const uint32_t start = eng->unit_text_start;
     const uint32_t low = p < 64u ? 0u : p - 64u;
+    // Packed deferred-inline and always_inline bodies zero stripped punctuator offsets via _mm512_maskz_expand_epi32
+    // while keeping the body's opening '{' offset (> 0). Skip d == 0 only when the current tile is packed so real
+    // offset-0 punctuators in non-packed units still anchor directly and replay runs at most once (O(p)).
+    const bool packed = eng->tile_data_packed;
     uint32_t first = 0u;
     uint32_t off = start;
     const uint8_t* found = NULL;
     bool searching = true;
-    for (uint32_t q = p; searching && q > low; q -= 1u)
+    for (uint32_t q = p; searching && q > 0u; q -= 1u)
     {
         const uint8_t k = tile->kind[q - 1u];
         const uint32_t d = tile->data[q - 1u];
-        if (k >= WF_TOK_LPAREN && k <= WF_TOK_DOT && d >= start && d < eng->src_arena_cap &&
+        if (k >= WF_TOK_LPAREN && k <= WF_TOK_DOT && (!packed || d > 0u) && d >= start && d < eng->src_arena_cap &&
             eng->src[d] == (uint8_t)punct[k - WF_TOK_LPAREN])
         {
             searching = false;
@@ -477,7 +481,7 @@ static uint32_t wf_tile_tok_line_cold(const WfEngine* eng, uint32_t p)
             found = eng->src + d;
         }
     }
-    if (!searching || low == 0u)
+    if (!searching || (!packed && low == 0u))
     {
         const uint8_t* at = eng->src + off + (searching ? 0u : 1u);
         const uint32_t end = tile->kind[p] == WF_TOK_EOF ? p : p + 1u;
