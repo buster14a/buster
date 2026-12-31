@@ -59,6 +59,8 @@ int main(void)
            bi_rotr32(0x80000001u, 1), bi_rotr64(0x8000000000000001ull, 4),
            bi_floor_ceil(), bi_infs(), bi_offsetof(), bi_va_list_size(),
            bi_va(1, 2, 3), bi_atomic(), bi_trap_unreachable(5), bi_typeof(7));
+    printf("%u %u %llu %llu\n", bi_rotl32(0x80000001u, 32), bi_rotr32(3u, 33),
+           bi_rotl64(0x8000000000000001ull, 65), bi_rotr64(3ull, 64));
     const double ds[] = {-0.0, 0.0, -1.5, 1.5, -1e-320, 1e-320, -INFINITY, INFINITY, -NAN, NAN};
     const float fs[] = {-0.0f, 0.0f, -1.5f, 1.5f, -1e-40f, 1e-40f, -INFINITY, INFINITY, -NAN, NAN};
     const long double lds[] = {-0.0L, 0.0L, -1.5L, 1.5L, -1e-4900L, 1e-4900L, -INFINITY, INFINITY, -NAN, NAN};

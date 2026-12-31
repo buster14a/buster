@@ -127,3 +127,23 @@ int (*row)[3], (*fp)(int);
     return krd_many(1, x, 2, x, 3, x, 4, x, 5, x, 6, x, c, x, 8L, x, fp, x, row, 2.5, c, krd_half) +
            krd_fn(fp, c) + krd_row(row);
 }
+
+int (*krd_select_row(a, index))[3]
+int (*a)[3];
+char index;
+{
+    return a + index;
+}
+
+int (*(*krd_select_fn(pick, enabled))(int))(int)
+int (*(*pick)(int))(int);
+char enabled;
+{
+    return enabled ? pick : 0;
+}
+
+int (*(*krd_nested_rows(a))[3])[4]
+int a;
+{
+    return 0;
+}

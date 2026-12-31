@@ -170,6 +170,11 @@ struct WfVlUnit
 // later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 // taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 // either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// gnu_va_comma.c checks GNU `, ## __VA_ARGS__` and named GNU variadic `, ## tail` comma elision and retained-comma
+// whitespace (#6799): omitted vs explicitly empty vs expands-to-empty arguments, both spacing directions across
+// definition and invocation, standard variadic controls, zero-fixed-parameter variadics, raw substitution and recursion
+// hide sets, duplicate uses, `__VA_OPT__` and `__COUNTER__` interactions, digraph `%:%:`, and `#if` counts; checked at
+// every tile target too.
 // va_comma_raw.c checks GNU `, ## __VA_ARGS__` and named `, ## args` raw substitution and rescan hide sets (#6980):
 // omitted, explicitly empty, expands-to-empty, one, several and long (15/17/65-token) variable arguments, zero/one/two/15/16
 // fixed parameters, self and mutual recursion, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA`
@@ -266,6 +271,7 @@ struct WfVlUnit
 // braces around anonymous members (#6890), unions that start with unnamed bits, stand in a row or inside another one (#6912), the parts of
 // complex numbers (#6913), and values that replace others; at every tile target too.
 // init_variables.c has initializers of the scalars and structures that buster-opt keeps in variables, and constants in ordinary code (#6202).
+// literal_place.c has static objects that get a string literal's address through `const` ones, whose initializers are read again (#7010).
 // open_array.c holds arrays of unknown size and flexible array members that name compound literals (#5851): each literal
 // lies outside them, also in initializers longer than a tile, whose objects are the same at every tile target.
 // open_array_types.c declares types inside an initializer that is read twice; its object must be that of the same arrays
@@ -649,6 +655,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
+    { "gnu_va_comma", true },
     { "homes_start", false },
     { "hide_chain", true },
     { "high_fn_arg", false },
@@ -679,6 +686,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "line", true },
     { "line_marker", true },
     { "literal_init", true },
+    { "literal_place", true },
     { "lit_prefix", true },
     { "list_commas", true },
     { "literals", false },
@@ -759,6 +767,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "open_string_blank", true },
     { "dollar_names", true },
     { "condition_groups", true },
+    { "constant_arm", false },
     { "operand_blanks", true },
     { "pp_number", true },
     { "splice_comment", true },
@@ -2701,6 +2710,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE TWO(1)\nint a = USE;", "too few arguments", false },
     { "#if TWO(1)\n#endif", "too few arguments", false },
     { "int a = TWO(\n1\n);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G(1);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G();", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN(1);", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN();", "too few arguments", false },
     { "int a = ZERO() + ZERO( ) + ZERO(/* */) + ZERO(\n);", NULL, true },
     { "int a = 1 ONE() ONE( );", NULL, true },
     { "int a = 1 TWO(,) TWO(,+ 1);", NULL, true },
@@ -2713,6 +2726,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE(x) ZERO(x)\nint a = USE() + USE(NOTHING);", NULL, true },
     { "#define USE(x) UNUSED_TWO(x)\nint a = USE(PAIR);", NULL, true },
     { "#define USE(x, ...) ZERO(__VA_ARGS__)\nint a = USE(1);", NULL, true },
+    { "#define G(a, b, ...) (a, b, ##__VA_ARGS__)\nint a = G(1, 2) + G(1, 2, 3);", NULL, true },
+    { "#define GN(a, b, tail...) (a, b, ##tail)\nint a = GN(1, 2) + GN(1, 2, 3);", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define G(a, b, ...) a, b, ##__VA_ARGS__\nconst char a[] = S(G(1, 2)) S(G(1, 2,)) S(G(1, 2, 3));", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define GN(a, b, tail...) a, b, ##tail\nconst char a[] = S(GN(1, 2)) S(GN(1, 2,)) S(GN(1, 2, 3));", NULL, true },
     { "int a = UNUSED(ONE(1, 2)); char b[] = SPELL(TWO(1));", NULL, true },
     { "#define USE ONE(1, 2)\nint a;", NULL, true },
     { "#if 0\nONE(1, 2)\n#elif 1\n#elif TWO(1)\n#endif\n#pragma whatever ONE(1, 2)\nint a;", NULL, true },
@@ -4578,6 +4595,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "gnu_asm, GNU mode", BUSTER_WF_VL_SOURCE(fx, "gnu_asm.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_asm_main.c"), "-std=gnu17", "-pthread", NULL);
     // Strict C17 vs GNU comma elision and raw `, ## __VA_ARGS__` substitution (#6980).
     wf_vl_differential(fx, "va_comma_raw, -std=c17", BUSTER_WF_VL_SOURCE(fx, "va_comma_raw.c"), BUSTER_WF_VL_SOURCE(fx, "va_comma_raw_main.c"), "-std=c17", "-pthread", NULL);
+    wf_vl_differential(fx, "gnu_va_comma, -std=c17", BUSTER_WF_VL_SOURCE(fx, "gnu_va_comma.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_va_comma_main.c"), "-std=c17", "-pthread", NULL);
     // A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path and
     // off it, in case labels, static initializers and #if. The unit is written here, since the byte is not UTF-8.
     wf_dr_write(fx, "char_raw.c", wf_vl_char_raw);
@@ -6106,8 +6124,42 @@ static void wf_vl_prototype_declarators(WfFx* fx)
 static void wf_vl_old_declarators(WfFx* fx)
 {
     wf_vl_pairs(fx, "kr_declarator");
-    // A declaration list of 60 function pointers is about 720 tokens long. Tile targets that end inside it, up to its far end,
-    // must not cut it from its body: every object is the default target's (#5859).
+    wf_vl_tile(fx, "krd_pick", BUSTER_WF_VL_SOURCE(fx, "kr_declarator_callee.c"), "-std=c17", 135u, wf_dr_at(fx, "callee-wf.o"));
+
+    // The small reproducer at 26 and the same cut at the default target (#6486).
+    wf_dr_write(fx, "call_factory.c", "int use(void); int main(void) { return use() != 42; }\n");
+    const uint32_t callers = wf_dr_run(fx, "gcc", "", "--version") == 127 ? 1u : 2u;
+    for (uint32_t pad = 0u; pad < 2u; pad += 1u)
+    {
+        FILE* const file = fopen(wf_dr_at(fx, "factory.c"), "wb");
+        if (wf_fx_need(fx, file != NULL ? 0 : 1, "writing factory.c"))
+        {
+            for (uint32_t i = 0u; i < pad * 16376u; i += 1u)
+            {
+                fputs("int tentative;\n", file);
+            }
+            fputs("static int g(int n) { return n; }\n", file);
+            fprintf(file, "int (*factory(k))(int) char k;%*s{ return k ? g : 0; }\n", pad != 0u ? 128 : 1, "");
+            fputs("int use(void) { return factory(1)(42); }\n", file);
+            fclose(file);
+            if (wf_dr_need(fx, "factory", fx->cc, "", "-std=c17 -w -c factory.c -o factory.o"))
+            {
+                wf_vl_tile(fx, "factory", wf_dr_at(fx, "factory.c"), "-std=c17", pad != 0u ? 131072u : 26u, wf_dr_at(fx, "factory.o"));
+                const char* const cut = pad != 0u ? "factory.o" : "tile.o";
+                for (uint32_t c = 0u; c < callers; c += 1u)
+                {
+                    const char* const cc = c == 0u ? fx->clang : "gcc";
+                    if (wf_dr_need(fx, "factory caller", cc, "", "-std=c17 call_factory.c %s -o call_factory", cut))
+                    {
+                        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, wf_dr_at(fx, "call_factory")), "factory must return 42");
+                    }
+                }
+            }
+        }
+    }
+
+    // Nested function pointer parameters put the last declarations more than
+    // 1,024 tokens from the head. Every cut must give the uncut object (#5859, #6486).
     FILE* const fp = fopen(wf_dr_at(fx, "long.c"), "wb");
     if (wf_fx_need(fx, fp != NULL ? 0 : 1, "writing long.c"))
     {
@@ -6119,14 +6171,14 @@ static void wf_vl_old_declarators(WfFx* fx)
         fputs(")\n", fp);
         for (uint32_t i = 0u; i < 60u; i += 1u)
         {
-            fprintf(fp, "int (*f%u)(int, int*);\n", i);
+            fprintf(fp, "int (*f%u)(int, int*, int (*)(int, int*));\n", i);
         }
-        fputs("{ return f59(1, 0) * 10 + (*f0)(2, 0); }\n", fp);
+        fputs("{ return f59(1, 0, 0) * 10 + (*f0)(2, 0, 0); }\n", fp);
         fclose(fp);
         wf_vl_clang(fx, "a long declaration list", wf_dr_at(fx, "long.c"), "-std=c17", true);
         if (wf_dr_need(fx, "a long declaration list", fx->cc, "", "-std=c17 -w -c long.c -o long.o"))
         {
-            for (uint32_t t = 100u; t <= 900u; t += 10u)
+            for (uint32_t t = 100u; t <= 1500u; t += 10u)
             {
                 wf_vl_tile(fx, "a long declaration list", wf_dr_at(fx, "long.c"), "-std=c17", t, wf_dr_at(fx, "long.o"));
             }

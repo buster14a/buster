@@ -174,6 +174,7 @@ static WfExprInfo wf_type_arguments_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
         {
             const uint32_t word = callee.sig != NULL ? wf_fn_sig_param_word(eng, callee.sig, i) : eng->fn_sig_ext_words[callee.words + i];
             const uint32_t to = wf_param_word_type(eng, word);
+            wf_check_object_type(eng, to, BUSTER_WF_INCOMPLETE_CALL);
             if (BUSTER_UNLIKELY(arg.type.word == BUSTER_WF_TY_OV_SENTINEL))
             {
                 (void)wf_type_settled_cold(eng, arg, wf_type_make(to, 0u)); // the parameter says which one it is
@@ -289,10 +290,16 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         uint32_t other_end = 0u;
         if (wf_choose_split_cold(eng, p + 1u, close - 1u, &from, &to, &other, &other_end))
         {
-            wf_declare_operand(eng, other, other < from ? other_end : other);
+            if (other < from)
+            {
+                wf_type_operand(eng, other, other_end);
+            }
             x = wf_type_walk_expr(eng, tw, from, 0u);
             wf_expect(eng, tw->next == to, tw->next);
-            wf_declare_operand(eng, other, other > from ? other_end : other);
+            if (other > from)
+            {
+                wf_type_operand(eng, other, other_end);
+            }
         }
         *p_io = close;
     }
@@ -304,7 +311,7 @@ static WfExprInfo wf_type_builtin_name_cold(WfEngine* eng, WfTypeWalk* tw, uint3
         }
         else
         {
-            wf_declare_operand(eng, p + 2u, close - 1u);
+            wf_type_operand(eng, p + 2u, close - 1u);
         }
         x = wf_expr_value(folded);
         *p_io = close;
@@ -518,6 +525,7 @@ static WfExprInfo wf_type_rare_atom_cold(WfEngine* eng, WfTypeWalk* tw, uint32_t
     else if (k == WF_TOK_LAND && kinds[p + 1u] == WF_TOK_IDENT)
     {
         // GNU C's `&&label`
+        wf_type_label_cold(eng, eng->tile->data[p + 1u], false);
         x = wf_expr_value(wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u));
         *p_io = p + 2u;
     }
@@ -584,7 +592,7 @@ static WfExprInfo wf_type_literal_cold(WfEngine* eng, const WfTypeWalk* tw, WfTy
         const WfType element = wf_type_element(eng, named);
         named = wf_type_array_of(eng, element, wf_count_of_dim(wf_count_unsized_elems_cold(eng, element.word, lbrace, close)));
     }
-    wf_declare_operand(eng, lbrace + 1u, close - 1u);
+    wf_type_initializer_cold(eng, named.word, lbrace, close, eng->local_scope_depth == 0u);
     *p_io = close;
     return wf_expr_designated(named);
 }
@@ -663,19 +671,28 @@ static WfExprInfo wf_type_postfix_cold(WfEngine* eng, WfTypeWalk* tw, WfExprInfo
     }
     else if (k == WF_TOK_DOT || k == WF_TOK_ARROW)
     {
-        const bool arrow = k == WF_TOK_ARROW;
-        const bool points = (x.type.word & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_fnptr(x.type.word);
-        const WfExprInfo object = arrow && points ? wf_expr_deref(eng, x) : x;
-        const bool record = arrow == points && wf_expr_is_record(object.type);
-        if (BUSTER_LIKELY(record) || !wf_member_base_invalid_cold(eng, wf_expr_convert(eng, x).type.word, arrow))
+        if (BUSTER_UNLIKELY(p + 1u >= tw->limit || kinds[p + 1u] != WF_TOK_IDENT))
         {
-            x = wf_expr_member_cold(eng, object, eng->tile->data[p + 1u], tw->aligned);
+            wf_fail_unexpected_cold(eng, p + 1u < tw->limit ? p + 1u : tw->limit);
+            x = wf_type_int_value();
+            *p_io = p + 1u;
         }
         else
         {
-            x = wf_type_int_value();
+            const bool arrow = k == WF_TOK_ARROW;
+            const bool points = (x.type.word & BUSTER_WF_TY_PTR_MASK) != 0u && !wf_ty_is_fnptr(x.type.word);
+            const WfExprInfo object = arrow && points ? wf_expr_deref(eng, x) : x;
+            const bool record = arrow == points && wf_expr_is_record(object.type);
+            if (BUSTER_LIKELY(record) || !wf_member_base_invalid_cold(eng, wf_expr_convert(eng, x).type.word, arrow))
+            {
+                x = wf_expr_member_cold(eng, object, eng->tile->data[p + 1u], tw->aligned);
+            }
+            else
+            {
+                x = wf_type_int_value();
+            }
+            *p_io = p + 2u;
         }
-        *p_io = p + 2u;
     }
     else if (k == WF_TOK_LBRACKET)
     {
