@@ -76,6 +76,7 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         "r: the body assigns", "r: overlapping accesses", "r: overlapping accesses", "r: overlapping accesses",
         "r: overlapping accesses", "r: overlapping accesses", "r: every iteration",
         "r: overlapping accesses", "r: every iteration",
+        "shared_counter: every iteration", "shared_counter: every iteration",
     };
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(effects); i += 1u)
     {

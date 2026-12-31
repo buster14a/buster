@@ -23,6 +23,7 @@ struct WfSpmdLoop
     WfSpmdLoop* next;
     WfSpmdCarry* carries;
     uint32_t* bindings;
+    uint8_t* storage; // typedef or extern at a declaration, zero for an ordinary local
     uint32_t start;
     uint32_t body;
     uint32_t end;

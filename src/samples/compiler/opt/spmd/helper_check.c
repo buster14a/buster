@@ -8,6 +8,8 @@ struct Record
 void fields(struct Record*, int);
 int labels(struct Record*);
 int sum(int);
+int local_sum(int);
+extern int shared_counter;
 int outside(void);
 int write_elements(int*, int);
 void assign(int*, int);
@@ -98,5 +100,6 @@ int main(void)
             return 7;
         }
     }
-    return outside() != 13;
+    shared_counter = 41;
+    return outside() != 13 || local_sum(11) != 55 || shared_counter != 41;
 }

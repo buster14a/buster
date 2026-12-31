@@ -334,3 +334,31 @@ void stripe(int* cells, int n)
     }
 }
 #endif
+
+#if BUSTER_CASE == 0 || BUSTER_CASE == 45 || BUSTER_CASE == 46
+int shared_counter;
+
+static int local_binding(int value)
+{
+    typedef int LocalInt;
+#if BUSTER_CASE == 45
+    extern int shared_counter;
+#elif BUSTER_CASE == 46
+    extern LocalInt other_counter, shared_counter;
+#else
+    LocalInt shared_counter;
+#endif
+    shared_counter = value;
+    return shared_counter;
+}
+
+int local_sum(int n)
+{
+    int sum = 0;
+    _Foreach (int i = 0; i < n; ++i)
+    {
+        sum += local_binding(i);
+    }
+    return sum;
+}
+#endif

@@ -1066,14 +1066,16 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
     WfEngine* const eng = fc->eng;
     const uint8_t* const k = eng->tok_kind;
     const uint32_t* const d = eng->tok_data;
-    uint32_t* const bindings = wf_grow_alloc_cold(eng, (end + 1u) * sizeof(*bindings));
+    const size_t slots = (size_t)end + 1u;
+    uint32_t* const bindings = wf_grow_alloc_cold(eng, slots * (sizeof(*bindings) + sizeof(*loop->storage)));
     if (bindings == NULL)
     {
         wf_spmd_error(eng, loop, 0u, "no room for the region's bindings");
     }
     else
     {
-        memset(bindings, 0, (end + 1u) * sizeof(*bindings));
+        memset(bindings, 0, slots * (sizeof(*bindings) + sizeof(*loop->storage)));
+        loop->storage = (uint8_t*)(void*)(bindings + slots);
         uint32_t header_end = 0u;
         uint32_t scope_end = 0u;
         for (uint32_t i = 1u; i < end; i += 1u)
@@ -1092,7 +1094,30 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
             {
                 before -= 1u;
             }
-            bool decl = wf_b1d_is_decl_stmt_start(fc, k, d, before, i);
+            // The source walk runs before the helper's local typedefs reach B1.
+            // Resolve a nearer declaration before consulting the file's bindings.
+            bool decl = k[before] == WF_TOK_IDENT && bindings[before] != 0u
+                            ? loop->storage[bindings[before]] == WF_TOK_KW_TYPEDEF
+                            : wf_b1d_is_decl_stmt_start(fc, k, d, before, i);
+            if (decl && i + 1u < end && (k[i + 1u] == WF_TOK_IDENT || k[i + 1u] == WF_TOK_STAR))
+            {
+                continue; // a type name in the specifiers, as in extern T *p
+            }
+            if (decl)
+            {
+                for (uint32_t p = before; p > 0u; p -= 1u)
+                {
+                    if (k[p] == WF_TOK_KW_TYPEDEF || k[p] == WF_TOK_KW_EXTERN)
+                    {
+                        loop->storage[i] = k[p];
+                        break;
+                    }
+                    if (k[p] != WF_TOK_IDENT && !wf_b1d_is_decl_spec_kw(k[p]))
+                    {
+                        break;
+                    }
+                }
+            }
             if (k[before] == WF_TOK_COMMA)
             {
                 // Look for the preceding declarator in the same list. A
@@ -1109,6 +1134,10 @@ static uint32_t* wf_spmd_locals(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t end)
                         p = wf_group_start(k, p);
                     }
                     decl = bindings[p] == p;
+                    if (decl)
+                    {
+                        loop->storage[i] = loop->storage[p];
+                    }
                 }
             }
             if (decl)
@@ -1228,16 +1257,17 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
         {
             const uint32_t id = d[i];
             const WfB1LocFast loc = fc->mc->loc_fast[id];
-            const bool local = (loc.aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u;
+            const bool external = loop->storage[loop->bindings[i]] == WF_TOK_KW_EXTERN;
+            const bool local = !external && (loc.aux & BUSTER_WF_B1_LOC_HAS_VAR) != 0u;
             const WfSpmdPlace place = wf_spmd_place(eng, loop, i, loop->end);
             const WfSpmdUse use = place.use;
             const uint8_t op = use.op;
-            if (loop->bindings[i] >= loop->body)
+            if (!external && loop->bindings[i] >= loop->body)
             {
                 continue;
             }
             const uint32_t kind = wf_bind_sym_kind(eng->binds[id]);
-            const bool global = !local && ((loc.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u ||
+            const bool global = !local && (external || (loc.aux & BUSTER_WF_B1_LOC_HAS_SYM) != 0u ||
                                            kind == WF_SYM_GLOBAL_DATA || kind == WF_SYM_GLOBAL_RODATA ||
                                            kind == WF_SYM_GLOBAL_BSS || kind == WF_SYM_TLS);
             if (!body->helper && id != loop->index && !place.memory && op != 0u)
@@ -1283,7 +1313,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
                 }
                 if ((local || global) && !address && !place.unknown)
                 {
-                    const WfSpmdAccess access = { .id = id, .base = wf_spmd_base(body, id), .part = place.part,
+                    const WfSpmdAccess access = { .id = id, .base = external ? 0u : wf_spmd_base(body, id), .part = place.part,
                                                   .write = write, .guarded = i < conditional };
                     wf_spmd_access(body, access, place.first, place.end);
                 }
@@ -1426,8 +1456,10 @@ static WfSpmdLoop* wf_spmd_check(WfB1FnCtx* fc, uint32_t start, uint32_t init, u
         if (head->bindings == NULL)
         {
             head->bindings = wf_spmd_locals(fc, loop, end);
+            head->storage = loop->storage;
         }
         loop->bindings = head->bindings;
+        loop->storage = head->storage;
         if (loop->bindings != NULL)
         {
             wf_spmd_header(fc, loop, init, cond, close);
