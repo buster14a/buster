@@ -5852,19 +5852,22 @@ static inline bool wf_b1_cast_invalid(WfB1FnCtx* fc, WfB1Val v, uint32_t dst)
     return BUSTER_UNLIKELY(odd) && wf_b1_ok(fc) && wf_b1_cast_invalid_cold(fc, v, dst);
 }
 
-// Whether V is the integer constant 0, folded or not.
-static bool wf_b1_v_is_zero(const WfB1FnCtx* fc, WfB1Val v)
+// Whether a 0 of the statement that is being read may be no constant expression.
+static bool wf_b1_no_constant(const WfB1FnCtx* fc)
 {
-    uint64_t bits = 1u;
-    return wf_b1_v_kind(v) == WF_B1_V_IMM_I ? v.u == 0u : wf_b1_v_kind(v) == WF_B1_V_SSA && wf_b1_const_int(fc->ssa, wf_b1_v_id(v), &bits) && bits == 0u;
+    const WfB1SinkCtx* const sink = (const WfB1SinkCtx*)fc->eng->opt->b1_sink;
+    return sink != NULL && sink->expr_next_p <= sink->no_constant_to; // no expression has ended behind that statement
 }
 
+// Whether V is the integer constant 0 for sure. One that was folded, as `2 * n` for a variable n known to be 0, may be no constant expression, and
+// then -O0's reader tells.
 BUSTER_WF_COLD
 static bool wf_b1_convert_invalid_cold(WfB1FnCtx* fc, WfB1Val v, uint32_t dst, bool argument)
 {
     const uint32_t own = wf_b1_v_kind(v) == WF_B1_V_FN_SYM ? wf_b1_fn_ptr_type(fc, v) : v.wf_ty;
     const uint32_t src = wf_ty_decay_array(fc->eng, own); // most that come here are arrays for a pointer to their elements
-    const bool zero = wf_b1_v_is_zero(fc, v);
+    const bool zero = wf_b1_v_kind(v) == WF_B1_V_IMM_I && v.u == 0u;
+    fc->unread = fc->unread || (zero && wf_b1_no_constant(fc) && (dst & BUSTER_WF_TY_PTR_MASK) != 0u); // -O0's reader knows whether it is this one
     return wf_convert_may_fail(dst, src) && (argument ? wf_convert_arg_type_invalid_cold(fc->eng, dst, src, zero) : wf_convert_invalid_cold(fc->eng, dst, src, zero));
 }
 
@@ -6410,6 +6413,7 @@ static WfB1Val wf_b1_store_to_lval(WfB1FnCtx* fc, WfB1Val lhs, WfB1Val rhs)
                     ssa->draft_aux[dc0 + 1u] = (WfOptInstAux){ 0u, 0u, 0u };
                     ssa->draft_count = dc0 + 2u;
                     rv = dc0 + 1u;
+                    fc->unread |= wf_b1_no_constant(fc) && (rhs.wf_ty & BUSTER_WF_TY_PTR_MASK) == 0u; // as in wf_b1_convert_invalid_cold
                 }
             }
             if (BUSTER_LIKELY(rv != BUSTER_WF_IR_VAL_NONE))
@@ -7647,7 +7651,8 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
 {
     WfEngine* const eng = fc->eng;
     uint32_t sym_id = BUSTER_WF_IR_SYM_NONE;
-    const uint32_t width = wf_str_adj_width(eng, *pos_io, limit);
+    const uint32_t start = *pos_io;
+    const uint32_t width = wf_str_adj_width(eng, start, limit);
     const size_t mark = fc->ssa->scratch.used;
     // An element takes at least one byte of the source.
     size_t cap = 64u;
@@ -7671,6 +7676,10 @@ static uint32_t wf_b1_decode_str_to_rodata(WfB1FnCtx* fc, const uint8_t* kinds, 
         if (sym_id == BUSTER_WF_IR_SYM_NONE)
         {
             wf_b1_refuse(fc, WF_B1_REFUSE_OOM, "no memory for the module's string literals");
+        }
+        else
+        {
+            wf_const_string_is_at(eng, start, BUSTER_WF_CE_SYM_IR | sym_id, 0u);
         }
         if (out_len != NULL)
         {
@@ -8063,6 +8072,10 @@ static WfB1Val wf_b1_emit_call(WfB1FnCtx* fc, WfB1Val callee, const WfB1Val* arg
                     }
                     else
                     {
+                        if (BUSTER_UNLIKELY(wf_ty_is_incomplete(fc->eng, pty)))
+                        {
+                            wf_b1_error(fc->eng, BUSTER_WF_INCOMPLETE_CALL);
+                        }
                         aid = wf_b1_materialize_rval(fc, av);
                         passed_ty = wf_ty_is_vector(fc->eng, pty) ? pty : passed_ty;
                     }
