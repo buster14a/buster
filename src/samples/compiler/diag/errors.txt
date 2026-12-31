@@ -416,7 +416,29 @@ extension_for_empty_twice|unexpected ';' after '__extension__'||int f(int i) { f
 extension_for_empty_nested|unexpected ';' after '__extension__'||int f(int i) { if (i) for (__extension__; i < 3; i++) for (__extension__; i < 2; i++) ; return i; }
 extension_for_statement|unexpected 'return' after '__extension__'||int f(int i) { for (__extension__ return 1; i < 3; i++) { } return i; }
 va_end_without_arguments|expected an expression after '__builtin_va_end'||int f(int x) { return x * __builtin_va_end + 1; }
-fetch_add_without_arguments|a builtin without its arguments|cc accepts, #5564|int f(int x) { return x * __atomic_fetch_add + 1; }
+# A builtin's name alone cannot supply its call's value (#7185).
+load_n_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_load_n; }
+exchange_n_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_exchange_n; }
+compare_exchange_n_without_arguments|a builtin without its arguments||int f(int x) { return __atomic_compare_exchange_n & (x + 1); }
+fetch_add_without_arguments|a builtin without its arguments||int f(int x) { return x * __atomic_fetch_add + 1; }
+fetch_sub_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_fetch_sub; }
+fetch_and_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_fetch_and; }
+fetch_or_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_fetch_or; }
+fetch_xor_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_fetch_xor; }
+add_fetch_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_add_fetch; }
+sub_fetch_without_arguments|a builtin without its arguments||long f(void) { return (long)__atomic_sub_fetch; }
+inf_without_arguments|a builtin without its arguments||double f(void) { return __builtin_inf; }
+inff_without_arguments|a builtin without its arguments||float f(void) { return __builtin_inff; }
+huge_val_without_arguments|a builtin without its arguments||double f(void) { return __builtin_huge_val; }
+offsetof_without_arguments|a builtin without its arguments||long f(void) { return (long)__builtin_offsetof; }
+offsetof_without_arguments_static|a builtin without its arguments||unsigned long off = __builtin_offsetof;
+atomic_load_exchange_calls|ok||int f(int *p) { int x = __atomic_load_n(p, 0); return __atomic_exchange_n(p, x + 1, 0); }
+atomic_compare_exchange_call|ok||int f(int *p, int x) { return __atomic_compare_exchange_n(p, &x, 1, 0, 0, 0); }
+atomic_fetch_arithmetic_calls|ok||int f(int *p) { int x = __atomic_fetch_add(p, 2, 0); return __atomic_fetch_sub(p, x, 0); }
+atomic_fetch_bitwise_calls|ok||int f(int *p) { int x = __atomic_fetch_and(p, 3, 0); int y = __atomic_fetch_or(p, x, 0); return __atomic_fetch_xor(p, y, 0); }
+atomic_arithmetic_fetch_calls|ok||int f(int *p) { int x = __atomic_add_fetch(p, 2, 0); return __atomic_sub_fetch(p, x, 0); }
+infinity_calls|ok||double f(int x) { return x ? __builtin_huge_val() : __builtin_inf() + __builtin_inff(); }
+offsetof_calls|ok||struct S { int a[4]; }; unsigned long off = __builtin_offsetof(struct S, a[1]); unsigned long f(int i) { return __builtin_offsetof(struct S, a[i]); }
 array_string_with_operator|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[4] = "abc" + 1; return s[0]; }
 array_string_incremented|an array needs an initializer list, a string literal or a compound literal of its own type as its initializer||int f(void) { char s[] = "abc" ++; return s[0]; }
 vector_function_name_cast|a vector converts only to and from a vector or an integer of its size||typedef long long M __attribute__((vector_size(16))); M g(int); M f(void) { return (M)g; }

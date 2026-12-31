@@ -1951,6 +1951,10 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
             fc->unread = fc->unread || kinds[p + 1u] != WF_TOK_RPAREN;
             p = wf_b1d_skip_balanced(kinds, p, limit, WF_TOK_LPAREN, WF_TOK_RPAREN);
         }
+        else if (k != WF_TOK_KW_BUILTIN_NANF)
+        {
+            wf_b1_invalid(eng, BUSTER_WF_BUILTIN_NO_ARGS);
+        }
         if (k == WF_TOK_KW_BUILTIN_INF)
         {
             out = wf_b1_make_imm_f(UINT64_C(0x7FF0000000000000), wf_ty_float(true));
@@ -1989,7 +1993,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         p += 1u;
         if (kinds[p] != WF_TOK_LPAREN)
         {
-            wf_b1_error(eng, "a builtin without its arguments");
+            wf_b1_error(eng, BUSTER_WF_BUILTIN_NO_ARGS);
         }
         if (p < limit && kinds[p] == WF_TOK_LPAREN)
         {
@@ -2036,7 +2040,7 @@ static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)
         p += 1u;
         if (kinds[p] != WF_TOK_LPAREN || kinds[p + 1u] == WF_TOK_RPAREN)
         {
-            wf_b1_error(eng, "a builtin without its arguments");
+            wf_b1_error(eng, BUSTER_WF_BUILTIN_NO_ARGS);
         }
         WfB1Val args[8];
         uint32_t as[8] = { 0u };

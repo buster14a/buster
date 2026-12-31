@@ -5607,6 +5607,7 @@ static inline bool wf_checks_on(const WfEngine* eng)
 }
 
 #define BUSTER_WF_NO_LABEL_NAME "expected a label's name after '&&'"
+#define BUSTER_WF_BUILTIN_NO_ARGS "a builtin without its arguments"
 #define BUSTER_WF_VOID_VALUE "a void expression cannot be used as a value"
 #define BUSTER_WF_WRONG_VALUE "a value's type is incompatible with the structure or vector type of the object that it is for"
 #define BUSTER_WF_WRONG_RETURN "a returned value's type is incompatible with the function's structure or vector type"
@@ -17984,6 +17985,13 @@ static WfVal wf_eval_builtin_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit
     else
     {
         *out_next = p;
+        // These paths can produce a value without reading any arguments. __builtin_huge_val has INF's token.
+        // GCC permits the address of __builtin_nanf, which shares INFF's emitter (#7185).
+        if (kw == WF_TOK_KW_BUILTIN_INF || kw == WF_TOK_KW_BUILTIN_INFF || kw == WF_TOK_KW_ATOMIC_LOAD_N ||
+            (kw >= WF_TOK_KW_ATOMIC_EXCHANGE_N && kw <= WF_TOK_KW_ATOMIC_FETCH_XOR))
+        {
+            wf_fail_cold(eng, BUSTER_WF_BUILTIN_NO_ARGS);
+        }
     }
     if (arg_s != end_p)
     {
