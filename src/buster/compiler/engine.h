@@ -619,7 +619,7 @@ static inline const char* wf_stray_reason(uint8_t c)
 // The other words that aren't macros and have a kind of their own (wf_ident_kinds) are the last of the predefined names, from this
 // identifier id on in the order of wf_pp_seed_words_cold. So a name that is in no table is an identifier like any other.
 #define BUSTER_WF_FIRST_WORD_ID 388u
-#define BUSTER_WF_WORD_COUNT 12u
+#define BUSTER_WF_WORD_COUNT 13u
 #define BUSTER_WF_TYPEOF_KW_ID (BUSTER_WF_FIRST_WORD_ID + 8u)
 
 // A type's code: what its type word leaves out (docs/c-types-and-constants.md, "A type in the engine"). A level is a

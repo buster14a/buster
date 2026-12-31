@@ -54,7 +54,7 @@ words to tell whether two types match.
   (`names/names.txt`, `block_*`; step T4).
 - **Fixtures:** `src/samples/compiler/values/type_quals.c` names 286 types from every kind of declaration, call and expression,
   functions
-  included; `types.c` computes 186 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The `batch`
+  included; `types.c` computes 225 values with types that have rows, and `deep_pointers.c` reads through up to twelve levels; both against clang, at every tile target. The preamble
   suite's `rows`, `bodies`, `neighbours`, `siblings` and `links` hold the tables' life, and `wf_sema` the rules.
 
 ## Specifiers (#6202)

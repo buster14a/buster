@@ -7,8 +7,8 @@ _Static_assert(sizeof(WfStructInfo) == 24u, "baked WfStructInfo size mismatch");
 _Static_assert(sizeof(WfArrayInfo) == 16u, "baked WfArrayInfo size mismatch");
 
 #define BUSTER_WF_BAKED_BLOOM_COUNT 201u
-#define BUSTER_WF_BAKED_IDENT_COUNT 399u
-#define BUSTER_WF_BAKED_STR_USED 6341u
+#define BUSTER_WF_BAKED_IDENT_COUNT 400u
+#define BUSTER_WF_BAKED_STR_USED 6351u
 #define BUSTER_WF_BAKED_MACRO_COUNT 266u
 #define BUSTER_WF_BAKED_PP_TOK_USED 116u
 #define BUSTER_WF_BAKED_PP_PARAM_USED 0u
@@ -149,12 +149,12 @@ static const uint8_t wf_baked_medium_map[256] = {
     0u, 0u, 0u, 74u, 66u, 0u, 0u, 0u, 0u, 0u, 70u, 0u, 72u, 27u, 54u, 33u,
     19u, 15u, 0u, 0u, 0u, 0u, 2u, 9u, 4u, 0u, 0u, 0u, 0u, 0u, 30u, 0u,
     58u, 32u, 0u, 31u, 0u, 0u, 0u, 52u, 24u, 0u, 0u, 0u, 26u, 0u, 0u, 0u,
-    0u, 0u, 0u, 12u, 0u, 0u, 0u, 16u, 0u, 0u, 43u, 0u, 0u, 5u, 23u, 0u,
+    0u, 0u, 0u, 12u, 0u, 0u, 0u, 16u, 0u, 75u, 43u, 0u, 0u, 5u, 23u, 0u,
     65u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 41u, 59u, 48u, 0u, 0u, 0u, 0u, 28u,
     0u, 0u, 6u, 0u, 64u, 0u, 0u, 44u, 0u, 38u, 0u, 0u, 0u, 0u, 0u, 21u,
     0u, 0u, 0u, 36u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 10u, 34u, 0u, 0u,
 };
-static const uint64_t wf_baked_medium_entry[75][4] __attribute__((aligned(32))) = {
+static const uint64_t wf_baked_medium_entry[76][4] __attribute__((aligned(32))) = {
     { UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), },
     { UINT64_C(0x5f6369746174535f), UINT64_C(0x0000747265737361), UINT64_C(0x0000000000000000), UINT64_C(0x0000006600000026), },
     { UINT64_C(0x6269727474615f5f), UINT64_C(0x0000005f5f657475), UINT64_C(0x0000000000000000), UINT64_C(0x0000006700000027), },
@@ -230,6 +230,7 @@ static const uint64_t wf_baked_medium_entry[75][4] __attribute__((aligned(32))) 
     { UINT64_C(0x69746c6975625f5f), UINT64_C(0x69626e6769735f6e), UINT64_C(0x0000000000000074), UINT64_C(0x000000900000018d), },
     { UINT64_C(0x69746c6975625f5f), UINT64_C(0x69626e6769735f6e), UINT64_C(0x0000000000006674), UINT64_C(0x000000910000018e), },
     { UINT64_C(0x69746c6975625f5f), UINT64_C(0x69626e6769735f6e), UINT64_C(0x0000000000006c74), UINT64_C(0x000000920000018f), },
+    { UINT64_C(0x6f6e67696c615f5f), UINT64_C(0x0000000000000066), UINT64_C(0x0000000000000000), UINT64_C(0x0000006400000190), },
 };
 static const uint32_t wf_baked_id_factor[128] = {
     0xd533689au, 0xe3779b12u, 0x78dde6c6u, 0x78dde6c6u, 0x78dde6c6u, 0x78dde6c6u, 0xb54cda26u, 0xe3779b12u,
@@ -245,7 +246,7 @@ static const uint32_t wf_baked_id_factor[128] = {
     0x7c3c1046u, 0xe3779b12u, 0xb54cda26u, 0x98c47536u, 0x98c47536u, 0xb54cda26u, 0x00000000u, 0x98c47536u,
     0xa708a7aeu, 0xf1bbcd8au, 0xf1bbcd8au, 0x2e2ac0eau, 0xb54cda26u, 0x3c6ef362u, 0x2344b7f6u, 0x8a8042beu,
     0x3c6ef362u, 0xa708a7aeu, 0x6a99b44eu, 0x00000000u, 0x78dde6c6u, 0xf1bbcd8au, 0x78dde6c6u, 0x4e114f5eu,
-    0x2e2ac0eau, 0x3c6ef362u, 0xf1bbcd8au, 0x3c6ef362u, 0x3fcd1ce6u, 0x3c6ef362u, 0x00000000u, 0xb54cda26u,
+    0x2e2ac0eau, 0x3c6ef362u, 0xf1bbcd8au, 0x3c6ef362u, 0x3fcd1ce6u, 0x1fe68e72u, 0x00000000u, 0xb54cda26u,
     0x00000000u, 0x3c6ef362u, 0xf519f70au, 0x6a99b44eu, 0xc6ef3622u, 0x3188ea6eu, 0x6a99b44eu, 0x78dde6c6u,
     0xb54cda26u, 0x2e2ac0eau, 0x3c6ef362u, 0x6a99b44eu, 0x11a25bfau, 0xf1bbcd8au, 0x1500857eu, 0x78dde6c6u,
 };
@@ -258,7 +259,7 @@ static const uint16_t wf_baked_id_ht[512] = {
     38721u, 6730u, 60544u, 54130u, 44139u, 24249u, 49472u, 21835u, 40710u, 4301u, 11325u, 34044u, 0u, 6234u, 0u, 43781u,
     46200u, 0u, 17704u, 24593u, 0u, 49745u, 63683u, 0u, 8514u, 18244u, 1315u, 20116u, 0u, 58673u, 22302u, 63005u,
     56566u, 0u, 52414u, 32373u, 0u, 44863u, 6367u, 55505u, 18685u, 39266u, 8833u, 57911u, 55669u, 21542u, 0u, 17554u,
-    56533u, 54922u, 13581u, 19277u, 39257u, 62051u, 0u, 0u, 5944u, 0u, 43010u, 53622u, 0u, 0u, 3451u, 0u,
+    0u, 54922u, 13581u, 19277u, 39257u, 62051u, 0u, 56533u, 5944u, 0u, 43010u, 53622u, 0u, 0u, 3451u, 0u,
     31260u, 61148u, 32864u, 0u, 20672u, 53819u, 26198u, 45588u, 0u, 0u, 17579u, 55529u, 46836u, 17612u, 0u, 1888u,
     17750u, 35371u, 63848u, 0u, 26715u, 63581u, 48295u, 64097u, 18668u, 18034u, 15370u, 3605u, 60205u, 3672u, 41739u, 34071u,
     56523u, 27863u, 26838u, 52929u, 0u, 18439u, 0u, 59560u, 0u, 14459u, 62284u, 9529u, 19550u, 0u, 0u, 19131u,
@@ -279,7 +280,7 @@ static const uint16_t wf_baked_id_ht[512] = {
     0u, 29019u, 54597u, 0u, 32477u, 23725u, 39283u, 0u, 0u, 17247u, 53603u, 44157u, 51481u, 53871u, 44785u, 55835u,
     19586u, 64818u, 0u, 60463u, 47302u, 6384u, 3767u, 41836u, 30220u, 10529u, 43539u, 56499u, 43399u, 0u, 49866u, 0u,
     0u, 33968u, 2826u, 13486u, 64842u, 62055u, 30576u, 12084u, 20351u, 0u, 0u, 20489u, 2398u, 34688u, 46363u, 4797u,
-    36058u, 0u, 53519u, 36138u, 0u, 0u, 9435u, 45393u, 0u, 38927u, 0u, 0u, 51366u, 48207u, 13410u, 0u,
+    36058u, 0u, 53519u, 36138u, 0u, 0u, 9435u, 45393u, 0u, 38927u, 0u, 15248u, 51366u, 48207u, 13410u, 0u,
     0u, 0u, 47295u, 51475u, 59531u, 0u, 0u, 47312u, 65133u, 1102u, 3278u, 50202u, 0u, 0u, 50190u, 1657u,
     0u, 0u, 52106u, 7448u, 49285u, 37142u, 8780u, 307u, 10124u, 46140u, 44588u, 62487u, 5466u, 49466u, 24793u, 22640u,
 };
@@ -351,7 +352,7 @@ static const uint64_t wf_baked_bloom_val[201] = {
     UINT64_C(0x0000001010000020), UINT64_C(0x0000112450000888), UINT64_C(0x0000020000024000), UINT64_C(0x0000000001000104),
     UINT64_C(0x0000220000080000),
 };
-static const uint8_t wf_baked_str_pool[6341] = {
+static const uint8_t wf_baked_str_pool[6351] = {
     0x00u, 0x76u, 0x6fu, 0x69u, 0x64u, 0x00u, 0x63u, 0x68u, 0x61u, 0x72u, 0x00u, 0x73u, 0x68u, 0x6fu, 0x72u, 0x74u,
     0x00u, 0x69u, 0x6eu, 0x74u, 0x00u, 0x6cu, 0x6fu, 0x6eu, 0x67u, 0x00u, 0x75u, 0x6eu, 0x73u, 0x69u, 0x67u, 0x6eu,
     0x65u, 0x64u, 0x00u, 0x73u, 0x69u, 0x67u, 0x6eu, 0x65u, 0x64u, 0x00u, 0x73u, 0x74u, 0x72u, 0x75u, 0x63u, 0x74u,
@@ -748,9 +749,9 @@ static const uint8_t wf_baked_str_pool[6341] = {
     0x75u, 0x69u, 0x6cu, 0x74u, 0x69u, 0x6eu, 0x5fu, 0x73u, 0x69u, 0x67u, 0x6eu, 0x62u, 0x69u, 0x74u, 0x00u, 0x5fu,
     0x5fu, 0x62u, 0x75u, 0x69u, 0x6cu, 0x74u, 0x69u, 0x6eu, 0x5fu, 0x73u, 0x69u, 0x67u, 0x6eu, 0x62u, 0x69u, 0x74u,
     0x66u, 0x00u, 0x5fu, 0x5fu, 0x62u, 0x75u, 0x69u, 0x6cu, 0x74u, 0x69u, 0x6eu, 0x5fu, 0x73u, 0x69u, 0x67u, 0x6eu,
-    0x62u, 0x69u, 0x74u, 0x6cu, 0x00u,
+    0x62u, 0x69u, 0x74u, 0x6cu, 0x00u, 0x5fu, 0x5fu, 0x61u, 0x6cu, 0x69u, 0x67u, 0x6eu, 0x6fu, 0x66u, 0x00u,
 };
-static const uint32_t wf_baked_ident_str_off[400] = {
+static const uint32_t wf_baked_ident_str_off[401] = {
     0u, 1u, 6u, 11u, 17u, 21u, 26u, 35u, 42u, 49u, 55u, 60u, 68u, 75u, 82u, 88u,
     97u, 104u, 113u, 120u, 123u, 128u, 134u, 138u, 141u, 147u, 156u, 163u, 168u, 176u, 183u, 188u,
     194u, 200u, 207u, 212u, 221u, 230u, 239u, 254u, 268u, 282u, 290u, 299u, 308u, 318u, 332u, 341u,
@@ -776,8 +777,9 @@ static const uint32_t wf_baked_ident_str_off[400] = {
     5305u, 5326u, 5360u, 5395u, 5430u, 5465u, 5500u, 5519u, 5533u, 5551u, 5572u, 5590u, 5611u, 5633u, 5654u, 5677u,
     5701u, 5713u, 5733u, 5763u, 5793u, 5826u, 5860u, 5894u, 5927u, 5958u, 5987u, 6017u, 6048u, 6081u, 6097u, 6115u,
     6132u, 6149u, 6170u, 6191u, 6203u, 6214u, 6224u, 6236u, 6246u, 6255u, 6262u, 6271u, 6278u, 6285u, 6303u, 6322u,
+    6341u,
 };
-static const uint16_t wf_baked_ident_str_len[400] = {
+static const uint16_t wf_baked_ident_str_len[401] = {
     0u, 4u, 4u, 5u, 3u, 4u, 8u, 6u, 6u, 5u, 4u, 7u, 6u, 6u, 5u, 8u,
     6u, 8u, 6u, 2u, 4u, 5u, 3u, 2u, 5u, 8u, 6u, 4u, 7u, 6u, 4u, 5u,
     5u, 6u, 4u, 8u, 8u, 8u, 14u, 13u, 13u, 7u, 8u, 8u, 9u, 13u, 8u, 8u,
@@ -803,8 +805,9 @@ static const uint16_t wf_baked_ident_str_len[400] = {
     20u, 33u, 34u, 34u, 34u, 34u, 18u, 13u, 17u, 20u, 17u, 20u, 21u, 20u, 22u, 23u,
     11u, 19u, 29u, 29u, 32u, 33u, 33u, 32u, 30u, 28u, 29u, 30u, 32u, 15u, 17u, 16u,
     16u, 20u, 20u, 11u, 10u, 9u, 11u, 9u, 8u, 6u, 8u, 6u, 6u, 17u, 18u, 18u,
+    9u,
 };
-static const uint64_t wf_baked_binds[400] = {
+static const uint64_t wf_baked_binds[401] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
@@ -905,6 +908,7 @@ static const uint64_t wf_baked_binds[400] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
+    UINT64_C(0x0000000000000000),
 };
 static const uint8_t wf_baked_macros_raw[12816] __attribute__((aligned(8))) = {
     0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
@@ -1847,7 +1851,7 @@ static const uint64_t wf_baked_mac_fast[267] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x000003ea00040202), UINT64_C(0x0000000d000f0602), UINT64_C(0x0000000e00170602),
     UINT64_C(0x0000001000040202), UINT64_C(0x0000002000040202), UINT64_C(0x0000000000000000),
 };
-static const uint64_t wf_baked_mac_fast_id[400] = {
+static const uint64_t wf_baked_mac_fast_id[401] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
@@ -1948,6 +1952,7 @@ static const uint64_t wf_baked_mac_fast_id[400] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
     UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000), UINT64_C(0x0000000000000000),
+    UINT64_C(0x0000000000000000),
 };
 static const uint32_t wf_baked_macro_ident_id[267] = {
     0u, 105u, 106u, 107u, 108u, 109u, 110u, 111u, 112u, 113u, 114u, 115u, 116u, 117u, 118u, 119u,
@@ -1968,7 +1973,7 @@ static const uint32_t wf_baked_macro_ident_id[267] = {
     350u, 351u, 352u, 353u, 354u, 355u, 356u, 357u, 369u, 370u, 371u, 372u, 373u, 374u, 375u, 376u,
     377u, 378u, 379u, 380u, 381u, 382u, 383u, 384u, 385u, 386u, 387u,
 };
-static const uint16_t wf_baked_macro_of_ident[400] = {
+static const uint16_t wf_baked_macro_of_ident[401] = {
     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
@@ -1994,6 +1999,7 @@ static const uint16_t wf_baked_macro_of_ident[400] = {
     242u, 243u, 244u, 245u, 246u, 247u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
     0u, 248u, 249u, 250u, 251u, 252u, 253u, 254u, 255u, 256u, 257u, 258u, 259u, 260u, 261u, 262u,
     263u, 264u, 265u, 266u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+    0u,
 };
 static const uint64_t wf_baked_is_macro_bits[7] = {
     UINT64_C(0x0000000000000000), UINT64_C(0xfffffe0000000000), UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff),
@@ -2041,14 +2047,14 @@ static const uint32_t wf_baked_pp_tok_data[116] = {
     0x00000005u, 0x00000004u, 0x00000006u, 0x00000002u, 0x00000006u, 0x00000003u, 0x00000006u, 0x00000004u,
     0x00000005u, 0x00000006u, 0x00000004u, 0x00000007u, 0x00000002u, 0x00000005u, 0x00000004u, 0x00000006u,
     0x00000002u, 0x00000006u, 0x00000003u, 0x00000006u, 0x00000004u, 0x00000005u, 0x00000006u, 0x00000004u,
-    0x063002beu, 0x063002bfu, 0x7fffffffu, 0x063002cbu, 0x00000001u, 0x063002ceu, 0x00000000u, 0x00000000u,
-    0x00000000u, 0x00000000u, 0x0630061eu, 0x00000144u, 0x00000000u, 0x00000000u, 0x00000000u, 0x06300657u,
-    0x00000145u, 0x00000000u, 0x0630066fu, 0x00000146u, 0x00000000u, 0x06300687u, 0x00000144u, 0x00000000u,
-    0x063006a0u, 0x00000146u, 0x06300730u, 0x06300731u, 0x0000007du, 0x06300735u, 0x0630074bu, 0x0630074cu,
-    0x00000025u, 0x0630074fu, 0x063007f0u, 0x063007f1u, 0x000003fdu, 0x063007f6u, 0x0630080bu, 0x0630080cu,
-    0x00000133u, 0x06300810u, 0x063008d1u, 0x063008d2u, 0x00003ffdu, 0x063008d8u, 0x063008f4u, 0x063008f5u,
-    0x00001343u, 0x063008fau, 0x00000006u, 0x00000004u, 0x06300a53u, 0x06300a54u, 0x000000e8u, 0x06300a68u,
-    0x00000001u, 0x06300a6bu, 0x00000006u, 0x00000003u,
+    0x063014beu, 0x063014bfu, 0x7fffffffu, 0x063014cbu, 0x00000001u, 0x063014ceu, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x00000000u, 0x0630181eu, 0x00000144u, 0x00000000u, 0x00000000u, 0x00000000u, 0x06301857u,
+    0x00000145u, 0x00000000u, 0x0630186fu, 0x00000146u, 0x00000000u, 0x06301887u, 0x00000144u, 0x00000000u,
+    0x063018a0u, 0x00000146u, 0x06301930u, 0x06301931u, 0x0000007du, 0x06301935u, 0x0630194bu, 0x0630194cu,
+    0x00000025u, 0x0630194fu, 0x063019f0u, 0x063019f1u, 0x000003fdu, 0x063019f6u, 0x06301a0bu, 0x06301a0cu,
+    0x00000133u, 0x06301a10u, 0x06301ad1u, 0x06301ad2u, 0x00003ffdu, 0x06301ad8u, 0x06301af4u, 0x06301af5u,
+    0x00001343u, 0x06301afau, 0x00000006u, 0x00000004u, 0x06301c53u, 0x06301c54u, 0x000000e8u, 0x06301c68u,
+    0x00000001u, 0x06301c6bu, 0x00000006u, 0x00000003u,
 };
 static const uint32_t wf_baked_pp_param_ids[1] = {
     0u,
