@@ -1200,9 +1200,12 @@ static const EqPair eq_versions[] = {
       "unsigned choose_call(unsigned n) { return n ? 9 : 7; }" },
     { "choose_zero", '!', "unsigned choose_zero(unsigned n) { if (n == 0) return 7; __attribute__((musttail)) return action(n); }",
       "unsigned choose_zero(unsigned n) { return n ? 9 : 8; }" },
-    // The local jump reaches the tail call. Its labels say nothing about the destination of that second jump.
-    { "choose_mixed", 'j', "unsigned choose_mixed(unsigned n) { static void* const t[] = { &&zero, &&call }; goto *t[n != 0]; zero: return 7; call: { __attribute__((musttail)) return action(n); } }",
+    // The last table entry is tried first. Check that the local jump reaches zero before the other path's tail call
+    // leaves the result undecided. Stopping at the local jump would miss the changed return in choose_mixed_zero.
+    { "choose_mixed", 'j', "unsigned choose_mixed(unsigned n) { static void* const t[] = { &&call, &&zero }; goto *t[n == 0]; zero: return 7; call: { __attribute__((musttail)) return action(n); } }",
       "unsigned choose_mixed(unsigned n) { return n ? 9 : 7; }" },
+    { "choose_mixed_zero", '!', "unsigned choose_mixed_zero(unsigned n) { static void* const t[] = { &&call, &&zero }; goto *t[n == 0]; zero: return 7; call: { __attribute__((musttail)) return action(n); } }",
+      "unsigned choose_mixed_zero(unsigned n) { return n ? 9 : 8; }" },
     // The second version may read another byte only from a page that the first one uses.
     { "page_block", '=', "int page_block(const unsigned char* p) { return p[0]; }", "int page_block(const unsigned char* p) { (void)*(const volatile V*)((ul)p & ~31ul); return p[0]; }" },
     { "page_next_bad", '!', "int page_next_bad(const unsigned char* p) { return p[0]; }", "int page_next_bad(const unsigned char* p) { (void)*(const volatile unsigned char*)(p + 1); return p[0]; }" },
