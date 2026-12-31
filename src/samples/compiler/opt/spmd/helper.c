@@ -335,7 +335,7 @@ void stripe(int* cells, int n)
 }
 #endif
 
-#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 67)
+#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 71)
 int shared_counter;
 typedef int FileTypedef;
 struct HelperBox
@@ -460,10 +460,21 @@ static int local_binding(int value)
     (void)sizeof ++shared_counter;
     ++shared_counter;
     return value;
+#elif BUSTER_CASE == 70
+    (void)sizeof -(int)shared_counter++;
+    ++shared_counter;
+    return value;
+#elif BUSTER_CASE == 71
+    (void)sizeof -(int)unknown(value);
+    return unknown(value);
 #else
     (void)sizeof ++shared_counter;
     (void)sizeof shared_counter++;
     (void)sizeof(++shared_counter);
+    (void)sizeof -(int)shared_counter++;
+    (void)sizeof -(int)unknown(value);
+    (void)sizeof -(LocalInt)shared_counter++;
+    (void)sizeof -(FileTypedef)shared_counter++;
     (void)(value < 0 ? (void)0, shared_counter = 42 : 0);
     (void)(value < 0 ? ((void)0, shared_counter = 42) : 0);
     int (*fp)(int a[sizeof(enum { shared_counter = 2 })]) = 0;
@@ -480,12 +491,42 @@ static int local_binding(int value)
 #endif
 }
 
+static int first_stmt_helper(int value)
+{
+#if BUSTER_CASE == 68
+    int (*q)(int) = 0, (*fp)(int shared_counter) = 0;
+    (void)q;
+    (void)fp;
+    shared_counter = value;
+    return value;
+#elif BUSTER_CASE == 69
+    if (value < 0) {}
+    int (*q)(int) = 0, (*fp)(int shared_counter) = 0;
+    (void)q;
+    (void)fp;
+    shared_counter = value;
+    return value;
+#else
+    int next = 0, shared_counter;
+    shared_counter = value + next;
+    return shared_counter;
+#endif
+}
+
+static int after_block_helper(int value)
+{
+    if (value < 0) {}
+    int next = 0, shared_counter;
+    shared_counter = value + next;
+    return shared_counter;
+}
+
 int local_sum(int n)
 {
     int sum = 0;
     _Foreach (int i = 0; i < n; ++i)
     {
-        sum += local_binding(i);
+        sum += local_binding(i) + (first_stmt_helper(i) - i) + (after_block_helper(i) - i);
     }
     return sum;
 }
