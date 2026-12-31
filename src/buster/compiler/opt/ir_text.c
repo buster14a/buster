@@ -901,7 +901,7 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
     ob.cap = out_cap;
     ob.fn_inst_count = 0u;
     ob.fn_home_count = 0u;
-    ob.overflow = (out_buf == NULL || out_cap == 0u);
+    ob.overflow = (out_buf == NULL || out_cap == 0u || mod->globals_in_object);
     if (!ob.overflow)
     {
         ob.data[0] = '\0';
@@ -909,7 +909,7 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
     wf_ir_out_cstr(&ob, "; wf_opt_ir v1\n");
 
     // 1. Extern functions and globals
-    for (uint32_t si = 0u; si < mod->sym_count; si += 1u)
+    for (uint32_t si = 0u; si < mod->sym_count && !ob.overflow; si += 1u)
     {
         const WfOptSymbol* const s = &mod->syms[si];
         if (s->kind == WF_IR_SYM_FUNC_EXTERN)
@@ -1016,7 +1016,7 @@ static bool wf_opt_print_ir(const WfOptModule* mod, char* out_buf, size_t out_ca
     }
 
     // 2. Function definitions
-    for (uint32_t fi = 0u; fi < mod->func_count; fi += 1u)
+    for (uint32_t fi = 0u; fi < mod->func_count && !ob.overflow; fi += 1u)
     {
         wf_ir_print_one_func(&ob, mod, fi);
     }

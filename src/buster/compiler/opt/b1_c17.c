@@ -378,13 +378,9 @@ static uint32_t wf_b1d_lower_sym_to_mod(WfB1FnCtx* fc, uint32_t low)
     {
         result = wf_b1d_func_name_mod_sym(fc);
     }
-    else if (low != 0u && low < fc->mc->objsym_cap && low < fc->eng->sym_count)
+    else
     {
-        const uint32_t mapped_raw = fc->mc->objsym_to_sym[low];
-        if (mapped_raw != 0u && mapped_raw - 1u < fc->mc->mod->sym_count)
-        {
-            result = mapped_raw - 1u;
-        }
+        result = wf_b1_imported_sym(fc->mc, low);
     }
     if (result == BUSTER_WF_IR_SYM_NONE && low != 0u && low < fc->eng->sym_count &&
         (fc->eng->syms[low].name_off & BUSTER_WF_IDENT_SRC_BIT) != 0u)

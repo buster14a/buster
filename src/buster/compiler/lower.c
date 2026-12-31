@@ -3137,6 +3137,39 @@ static inline __attribute__((always_inline)) bool wf_tls_init_active(const WfEng
     return eng->data_sec == eng->tdata;
 }
 
+// A read of the object's initializers, shared by constant evaluation and B1. Offsets in both the
+// symbols and the relocations are section relative. Keep indices across writes, since the table can grow.
+typedef struct WfInitView WfInitView;
+struct WfInitView
+{
+    const uint8_t* bytes;
+    const WfObjReloc* relocs;
+    uint32_t reloc_count;
+};
+
+// Fill VIEW and return the number of bytes in the section.
+static inline uint32_t wf_init_view(const WfEngine* eng, uint32_t section, WfInitView* view)
+{
+    uint32_t size = 0u;
+    if (section == BUSTER_WF_SH_DATA || section == BUSTER_WF_SH_TDATA)
+    {
+        // During a thread-local initializer .data is the section put aside. Outside it, .tdata's
+        // final length includes any flexible array member and any statics placed by the optimizer.
+        const bool tls = section == BUSTER_WF_SH_TDATA;
+        const bool other = tls != wf_tls_init_active(eng);
+        view->bytes = other ? eng->init_other.sec : eng->data_sec;
+        view->relocs = other ? eng->init_other.relocs : eng->data_relocs;
+        view->reloc_count = other ? eng->init_other.reloc_count : eng->data_reloc_count;
+        size = other ? (tls ? eng->tdata_used : eng->init_other.used) : eng->data_used;
+    }
+    else
+    {
+        *view = (WfInitView){ .bytes = section == BUSTER_WF_SH_RODATA ? eng->rodata : NULL };
+        size = section == BUSTER_WF_SH_RODATA ? eng->rodata_used : 0u;
+    }
+    return size;
+}
+
 // Points data_sec and data_relocs, where static initializers write, at .tdata, or back at .data (#5850).
 BUSTER_WF_COLD
 static void wf_tls_init_swap_cold(WfEngine* eng)
@@ -3540,8 +3573,8 @@ static void wf_init_note_forget_rep_cold(WfEngine* eng, const WfInitFrame* st, u
 BUSTER_WF_COLD static void wf_init_note(WfEngine* eng, int32_t base, uint32_t sid, uint32_t fi);
 BUSTER_WF_COLD_OZ static uint32_t wf_unescape_adj_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t* dst, uint32_t dst_cap);
 BUSTER_WF_PRESERVE_COLD static void wf_emit_packed_str_bytes_cold(WfEngine* eng, int32_t dst_off, const uint8_t* src, uint32_t ncpy, bool slot_known_zero);
-BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
-static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end);
+BUSTER_WF_PRESERVE_COLD static WfVal wf_emit_str_lit_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst);
+static uint32_t wf_str_adj_element(const WfEngine* eng, uint32_t p, uint32_t end, uint32_t width);
 static int64_t wf_eval_const_expr_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 static WfConst wf_eval_const_expr_typed_cold(WfEngine* eng, uint32_t p, uint32_t limit, uint32_t* out_next);
 BUSTER_WF_COLD static WfConst wf_const_expr_cold(WfEngine* eng, uint32_t s, uint32_t e);
@@ -10919,52 +10952,9 @@ static WfVal wf_leaf_slow(WfEngine* eng, uint32_t tok_i, uint8_t scratch_reg)
                 }
             }
         }
-        else if (k == WF_TOK_STR && wf_str_maybe_wide(eng->src[d - 1u]) && wf_str_lit_char_width(eng, d) > 1u)
-        {
-            uint32_t sp = tok_i;
-            result = wf_emit_wide_str_cold(eng, &sp, tok_i + 1u, scratch_reg);
-            done = true;
-        }
         else if (k == WF_TOK_STR)
         {
-            const uint32_t soff = d + 1u;
-            const uint32_t roff = eng->rodata_used;
-            const uint8_t* const sp = eng->src + soff;
-            uint8_t* const dp = eng->rodata + roff;
-            bool fast_done = false;
-            if (BUSTER_LIKELY((uint64_t)soff + 64u <= (uint64_t)eng->src_arena_cap && roff + 64u <= eng->rodata_cap))
-            {
-                const __m512i v = _mm512_loadu_si512((const void*)sp);
-                const uint64_t qm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('"'));
-                const uint64_t bm = (uint64_t)_mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8('\\'));
-                if (BUSTER_LIKELY(qm != 0u && (bm == 0u || (qm & (0u - qm)) < (bm & (0u - bm)))))
-                {
-                    const uint32_t slen = (uint32_t)__builtin_ctzll(qm);
-                    _mm512_storeu_si512((void*)dp, v);
-                    dp[slen] = 0;
-                    eng->rodata_used = roff + slen + 1u;
-                    fast_done = true;
-                }
-            }
-            if (BUSTER_UNLIKELY(!fast_done))
-            {
-                const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
-                const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
-                if (roff + slen + 1u <= eng->rodata_cap)
-                {
-                    const uint32_t ulen = wf_unescape_str_cold(eng, sp, slen, dp);
-                    dp[ulen] = 0;
-                    eng->rodata_used = roff + ulen + 1u;
-                }
-                else
-                {
-                    wf_fail_cold(eng, "rodata buffer capacity exceeded");
-                }
-            }
-            wf_const_string_placed(eng, tok_i, roff);
-            // Direct .rodata section-symbol PC32 relocation (aux=1, addend=roff-4): zero .symtab/.strtab overhead!
-            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, scratch_reg, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
-            result = wf_val_pack(scratch_reg, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
+            result = wf_emit_str_lit_val_warm(eng, tok_i, scratch_reg);
             done = true;
         }
         if (!done)
@@ -16047,7 +16037,8 @@ static WfVal wf_emit_str_lit_val_warm(WfEngine* eng, uint32_t tok_p, uint8_t dst
     if (BUSTER_UNLIKELY(wide) || !wf_emit_str_lit_fast(eng, tok_p, dst))
     {
         eng->call_log.wide = eng->call_log.wide || wide;
-        result = wf_leaf_slow(eng, tok_p, dst);
+        uint32_t p = tok_p;
+        result = wf_emit_str_lit_cold(eng, &p, tok_p + 1u, dst);
     }
     return result;
 }
@@ -18279,44 +18270,10 @@ static WfVal wf_expr_rare_atom_io_cold(WfEngine* eng)
         res = wf_eval_builtin_expr_cold(eng, p, end, sreg_v, outer_live, &np);
         res = k <= WF_TOK_KW_BUILTIN_SIGNBITL && wf_keyword_builtin(k)->result == WF_BT_VOID ? wf_val_pack(0u, BUSTER_WF_VAL_IMM, wf_ty_void(), 0) : res;
     }
-    else if (k == WF_TOK_STR && p + 1u < end && tile->kind[p + 1u] == WF_TOK_STR && wf_str_adj_width(eng, p, end) > 1u)
-    {
-        res = wf_emit_wide_str_cold(eng, &p, end, sreg_v);
-        np = p;
-    }
     else if (k == WF_TOK_STR && p + 1u < end && tile->kind[p + 1u] == WF_TOK_STR)
     {
-        const uint32_t roff = eng->rodata_used;
-        uint32_t cur = roff;
-        wf_const_string_placed(eng, p, roff);
-        while (p < end && tile->kind[p] == WF_TOK_STR)
-        {
-            const uint32_t d = tile->data[p];
-            const uint32_t raw_len = (uint32_t)(wf_scan_string(eng->src, d, eng->src_arena_cap) - d);
-            const uint32_t slen = raw_len >= 2u ? raw_len - 2u : 0u;
-            if (cur + slen + 1u <= eng->rodata_cap)
-            {
-                cur += wf_unescape_str_cold(eng, eng->src + d + 1u, slen, eng->rodata + cur);
-            }
-            else
-            {
-                wf_fail_cold(eng, "rodata buffer capacity exceeded");
-                break;
-            }
-            p += 1u;
-        }
-        if (cur < eng->rodata_cap)
-        {
-            eng->rodata[cur++] = 0;
-        }
-        else
-        {
-            wf_fail_cold(eng, "rodata buffer capacity exceeded");
-        }
-        eng->rodata_used = cur;
-        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, sreg_v, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
+        res = wf_emit_str_lit_cold(eng, &p, end, sreg_v);
         np = p;
-        res = wf_val_pack(sreg_v, 0u, wf_ty_ptr(wf_ty_scalar(0u, false), 0u), 0);
     }
     else if (k == WF_TOK_LAND && p + 1u < end && tile->kind[p + 1u] == WF_TOK_IDENT)
     {
@@ -22985,29 +22942,31 @@ static bool wf_braced_str_elems_cold(WfEngine* eng, uint32_t elem_ty, uint32_t l
     return result;
 }
 
-// A wide string literal in an expression (#5345): its adjacent pieces from token *pos_io go to .rodata as code units,
-// aligned to their width and ending in a NUL unit; loads the address into dst and moves *pos_io past the pieces.
-// Its type is a pointer to the element type wf_infer_expr_type_cold gives it.
+// The decoder returns what fit, since a character array can keep a prefix of a literal (#5606).
+// A literal in .rodata needs all the elements. Give the decoder the terminator's space too, so that
+// using it distinguishes a literal that is too long from one that just fits with its terminator.
 BUSTER_WF_PRESERVE_COLD
-static WfVal wf_emit_wide_str_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst)
+static WfVal wf_emit_str_lit_cold(WfEngine* eng, uint32_t* pos_io, uint32_t limit, uint8_t dst)
 {
     const uint32_t start = *pos_io;
     const uint32_t width = wf_str_adj_width(eng, start, limit);
-    const uint32_t roff = wf_rodata_align(eng, width);
-    const uint32_t avail = eng->rodata_cap > roff + width ? eng->rodata_cap - roff - width : 0u;
-    const uint32_t ulen = wf_unescape_adj_str_cold(eng, pos_io, limit, eng->rodata + roff, avail);
-    if (roff + ulen + width <= eng->rodata_cap)
+    const uint32_t aligned = wf_rodata_align(eng, width);
+    const uint32_t roff = aligned < eng->rodata_cap ? aligned : eng->rodata_cap;
+    const uint32_t room = eng->rodata_cap - roff;
+    const uint32_t bytes = wf_unescape_adj_str_cold(eng, pos_io, limit, eng->rodata + roff, room);
+    if (bytes + width <= room)
     {
-        memset(eng->rodata + roff + ulen, 0, width);
-        eng->rodata_used = roff + ulen + width;
+        memset(eng->rodata + roff + bytes, 0, width);
+        eng->rodata_used = roff + bytes + width;
     }
     else
     {
+        memset(eng->rodata + roff, 0, bytes);
         wf_fail_cold(eng, "rodata buffer capacity exceeded");
     }
     wf_const_string_placed(eng, start, roff);
     wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LEA_RIP, 3u, dst, 0u, 1u, BUSTER_WF_MOP_FLAG_RELOC, (int32_t)roff));
-    const uint32_t c_ty = width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, start, *pos_io)) : wf_ty_scalar(1u, true);
+    const uint32_t c_ty = wf_str_adj_element(eng, start, *pos_io, width);
     return wf_val_pack(dst, 0u, wf_ty_ptr(c_ty, 0u), 0);
 }
 
@@ -23252,7 +23211,6 @@ static uint32_t wf_find_comma(const uint8_t* kinds, uint32_t p, uint32_t end)
     return wf_find_outside(kinds, p, end, WF_TOK_COMMA);
 }
 
-// Whether the string literals [p, end) are char32_t's: their code units are unsigned, wchar_t's are not.
 static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end)
 {
     bool result = false;
@@ -23262,6 +23220,13 @@ static bool wf_str_adj_is_char32(const WfEngine* eng, uint32_t p, uint32_t end)
         result = result || (d > 0u && eng->src[d - 1u] == 'U');
     }
     return result;
+}
+
+// The element type of the adjacent string literals [p, end). char16_t is unsigned short.
+// The four-byte forms are unsigned for U (char32_t) and signed for L (wchar_t).
+static uint32_t wf_str_adj_element(const WfEngine* eng, uint32_t p, uint32_t end, uint32_t width)
+{
+    return width == 4u ? wf_ty_scalar(2u, wf_str_adj_is_char32(eng, p, end)) : wf_ty_scalar(width == 2u ? 1u : 0u, width == 2u);
 }
 
 // The array of a string literal (C17 6.4.5p6) that has converted to POINTER, of BYTES bytes with its terminator.
