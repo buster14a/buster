@@ -23,8 +23,8 @@ wf_flush_and_patch_tile
 wf_cli_apply
 strlen
 wf_cc_compile
-strcmp
 memcpy
+strcmp
 wf_read_input_names_cold
 wf_tables
 wf_ask_inputs_cold
@@ -77,8 +77,8 @@ wf_lower_function
 wf_flush_queued_fns
 wf_finish_func_sym_cold
 wf_eh_frame_write
-wf_show_queued_names
 wf_scan_addr_taken
+wf_show_queued_names
 wf_set_bind
 wf_epilog_mops
 wf_structure_tail_cold
@@ -642,7 +642,7 @@ wf_pp_plan_paste
 wf_pp_plan_chains
 wf_infer_expr_type_cold
 wf_emit_referenced_inlines_cold
-wf_last_name_warm
+wf_note_held_body
 wf_least_late_ids_cold
 wf_note_const_object_cold
 wf_stmt_done_cold
@@ -1449,9 +1449,9 @@ wf_array_literal_init_cold
 wf_pp_copy_spliced_cold
 wf_is_known_ident_builtin_cold
 wf_splice_join_tokens_cold
-wf_note_linked_cold
 wf_init_take_anon_cold
 wf_jump_labels_cold
+wf_note_linked_cold
 wf_lower_stmt_other_cold.jmp_rax
 wf_data_reloc_find_cold
 wf_lex_string_line_cold
@@ -1493,8 +1493,8 @@ wf_note_const_leaf_cold
 wf_cleanup_goto_cold
 wf_pp_number_over_cold
 wf_inl_store_body
-wf_vla_count_cold
 wf_const_neg_i64_cold
+wf_vla_count_cold
 wf_elf_map_begin_cold
 wf_builtin_type_cold
 wf_bind_block_proto_cold
@@ -1551,9 +1551,9 @@ wf_lex_tile_end_prefix_cold
 wf_pp_emit_or_spill_soa_cold
 wf_pp_spill_run_cold
 wf_eval_builtin_arg_cold
-wf_const_step
 wf_declare_param_cold
 wf_pp_string_kind
+wf_const_step
 wf_ce_string_type_cold
 wf_emit_floor_ceil_cold
 wf_tile_grow_cold
