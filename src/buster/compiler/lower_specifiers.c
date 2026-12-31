@@ -48,6 +48,7 @@ enum WfSpecWord : uint32_t
     WF_SPEC_NORETURN = 1u << 27,
     WF_SPEC_EXTENSION = 1u << 28,
     WF_SPEC_ALIGNAS = 1u << 29,
+    WF_SPEC_INFERRED = 1u << 30, // C23 auto without a type specifier
 
     // The words that a type is made of; `_Complex` changes the type of the others.
     WF_SPEC_MIX = WF_SPEC_COMPLEX - WF_SPEC_VOID,
@@ -363,9 +364,22 @@ static uint64_t wf_spec_rare_cold(WfEngine* eng, uint32_t words, uint32_t twice,
     const bool known = wf_spec_type_entry(mix)->mix == mix;
     const bool is_complex = (words & WF_SPEC_COMPLEX) != 0u;
     const char* fail = NULL;
-    if (mix == 0u && !is_complex)
+    if ((twice & WF_SPEC_AUTO) != 0u)
     {
-        fail = "type specifier missing (implicit int is not supported in C99 and later)";
+        fail = "duplicate 'auto' declaration specifier";
+    }
+    else if ((words & WF_SPEC_AUTO) != 0u && (place == WF_SPEC_IN_MEMBER || place == WF_SPEC_IN_PARAMETER || place == WF_SPEC_IN_TYPE_NAME))
+    {
+        fail = "'auto' is not allowed here";
+    }
+    else if ((words & WF_SPEC_AUTO) != 0u && place == WF_SPEC_IN_FILE && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_99)
+    {
+        fail = "illegal storage class 'auto' on file-scope declaration";
+    }
+    else if (mix == 0u && !is_complex)
+    {
+        fail = (words & WF_SPEC_AUTO) != 0u ? "type specifier missing in 'auto' declaration"
+                                            : "type specifier missing (implicit int is not supported in C99 and later)";
     }
     else if (is_complex && mix == WF_SPEC_NAMED && !wf_ty_is_half_float(type.word)) // which has its own message below
     {
@@ -548,6 +562,26 @@ static uint32_t wf_read_spec_list_cold(WfEngine* eng, uint32_t* pos_io, uint32_t
         more = p != at && p < limit;
     }
     wf_spec_set_end(&set);
+    // In C23 auto can supply the type. The other storage class, if any, still
+    // belongs to the object. Preserve the marker until its initializer ends.
+    if (BUSTER_UNLIKELY((set.words & (WF_SPEC_MIX | WF_SPEC_COMPLEX | WF_SPEC_AUTO)) == WF_SPEC_AUTO &&
+                        (place == WF_SPEC_IN_BLOCK || place == WF_SPEC_IN_FILE) && wf_c23_auto_enabled(eng)))
+    {
+        const uint32_t flags = set.words;
+        type = wf_deduce_c23_auto_cold(eng, p, limit, wf_spec_quals(flags), place == WF_SPEC_IN_FILE,
+                                      (flags & WF_SPEC_STATIC) != 0u, (flags & WF_SPEC_EXTERN) != 0u,
+                                      (flags & WF_SPEC_TYPEDEF) != 0u, (flags & WF_SPEC_REGISTER) != 0u,
+                                      (flags & WF_SPEC_THREAD_LOCAL) != 0u, (flags & WF_SPEC_INLINE) != 0u,
+                                      (flags & WF_SPEC_NORETURN) != 0u);
+        set.words = (flags & ~(uint32_t)WF_SPEC_AUTO) | WF_SPEC_NAMED | WF_SPEC_INFERRED;
+        written = true;
+    }
+    // Before C99 an omitted type in a block declaration defaults to int.
+    if (BUSTER_UNLIKELY(place == WF_SPEC_IN_BLOCK && (set.words & (WF_SPEC_MIX | WF_SPEC_COMPLEX | WF_SPEC_STORAGE)) == WF_SPEC_AUTO &&
+                        wf_c_std_effective(eng->pp_c_std) < WF_C_STD_99))
+    {
+        set.words |= WF_SPEC_INT;
+    }
     uint32_t words = set.words;
     if ((words & ~(uint32_t)WF_SPEC_EXTENSION) != 0u || attributes)
     {

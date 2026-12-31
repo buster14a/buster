@@ -582,7 +582,14 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
         }
         else if (!vectors && params[k] >= WF_BT_BOOL && params[k] <= WF_BT_POINTER)
         {
-            words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            if (which >= WF_BUILTIN_CLRSB && which <= WF_BUILTIN_CLRSBLL && wf_ty_is_vector(eng, arg_ty))
+            {
+                wf_b1_invalid(eng, BUSTER_WF_VEC_CAST_ERROR);
+            }
+            else
+            {
+                words[k] = wf_b1_materialize_as(fc, args[k], wf_builtin_type_cold(eng, params[k]).word);
+            }
         }
     }
     const bool is64 = params[0] == WF_BT_ULONG || params[0] == WF_BT_ULLONG;
@@ -604,6 +611,11 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
             case WF_BUILTIN_PARITYLL: *out = wf_b1_emit_binop(fc, WF_TOK_AMP, wf_b1_emit_popcount(fc, words[0], is64), wf_b1_make_imm_i(1, rty)); break;
             case WF_BUILTIN_CLZL: *out = wf_b1_emit_bitscan(fc, WF_TOK_KW_BUILTIN_CLZLL, args[0]); break;
             case WF_BUILTIN_CTZL: *out = wf_b1_emit_bitscan(fc, WF_TOK_KW_BUILTIN_CTZLL, args[0]); break;
+            case WF_BUILTIN_CLRSB:
+            case WF_BUILTIN_CLRSBL:
+            case WF_BUILTIN_CLRSBLL:
+                *out = wf_b1_emit_clrsb(fc, words[0], params[0] == WF_BT_LLONG || (params[0] == WF_BT_LONG && BUSTER_WF_TARGET_LONG_BYTES == 8u));
+                break;
             case WF_BUILTIN_FFS:
             case WF_BUILTIN_FFSL:
             case WF_BUILTIN_FFSLL: *out = wf_b1_emit_ffs(fc, words[0], params[0] != WF_BT_INT); break;
@@ -1043,7 +1055,12 @@ static WfB1Val wf_sink_eval_undeclared_ident_cold(WfB1SinkCtx* sink, uint32_t id
     const uint32_t nl = (uint32_t)eng->ident_str_len[id];
     uint32_t p = p_io != NULL ? *p_io : 0u;
 
-    if (eng->binds[id] == 0u && wf_library_builtin_bind_cold(eng, id) != 0u)
+    if (id <= eng->ident_count && wf_bind_sym_kind(eng->binds[id]) == WF_SYM_AUTO_SELF)
+    {
+        wf_b1_error(eng, "variable declared with 'auto' cannot appear in its own initializer");
+        iv = wf_b1_make_imm_i(0, wf_ty_scalar(2u, false));
+    }
+    else if (eng->binds[id] == 0u && wf_library_builtin_bind_cold(eng, id) != 0u)
     {
         fc->mc->ident_fn_cache[id < fc->mc->ident_cap ? id : 0u] = 0u; // from when the name had no meaning
         iv = wf_b1d_eval_ident_fast(fc, id);
@@ -6912,7 +6929,7 @@ static uint32_t wf_sink_local_decl_special_cold(WfB1SinkCtx* sink, const WfB1dDe
             const WfConstStrings around = has_value ? wf_const_strings_begin_cold(eng, init_s, init_e) : eng->const_strings;
             bool noted = false;
             const uint32_t sym = wf_b1d_add_static_local_global(fc, kinds, datas, v_id, &final_wty, &final_code,
-                                                                has_init, init_s, init_e, req_align);
+                                                                has_init, init_s, init_e, req_align, (ds->words & WF_SPEC_INFERRED) != 0u);
             if (v_id != 0u && sym != BUSTER_WF_IR_SYM_NONE)
             {
                 if (ds->is_thread_local)
@@ -7220,11 +7237,20 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                 wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "local var cap exceeded");
                 break;
             }
+            const uint32_t auto_loc_mark = fc->loc_undo_count;
+            const uint32_t auto_eng_mark = eng->undo_count;
             if (BUSTER_LIKELY(v_id != 0u))
             {
-                wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_code, split, 0u);
-                wf_note_own_align(eng, own_code);
-                wf_note_const_local(eng, v_id, wf_type_make(v_wty, v_code), has_init ? p : 0u, body_end);
+                if (BUSTER_UNLIKELY((ds->words & WF_SPEC_INFERRED) != 0u))
+                {
+                    wf_b1_loc_push(fc, v_id, wf_bind_sym(WF_SYM_AUTO_SELF, v_wty), 0u, UINT32_MAX, UINT32_MAX, v_wty, 0u, BUSTER_WF_B1_LOC_AUTO_SELF);
+                }
+                else
+                {
+                    wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_code, split, 0u);
+                    wf_note_own_align(eng, own_code);
+                    wf_note_const_local(eng, v_id, wf_type_make(v_wty, v_code), has_init ? p : 0u, body_end);
+                }
             }
             if (BUSTER_UNLIKELY(bound != 0u))
             {
@@ -7248,6 +7274,16 @@ static uint32_t wf_sink_local_decl_list_cold(WfB1SinkCtx* sink, const WfB1dDeclS
                     }
                 }
             }
+            if (BUSTER_UNLIKELY(((ds->words & WF_SPEC_INFERRED) != 0u) && v_id != 0u))
+            {
+                wf_b1_loc_pop_to(fc, auto_loc_mark);
+                wf_bind_pop_to(eng, auto_eng_mark);
+                if (wf_b1_ok(fc))
+                {
+                    wf_b1_loc_bind(fc, v_id, vid, UINT32_MAX, v_wty, v_code, split, 0u);
+                    wf_note_own_align(eng, own_code);
+                }
+            }
         }
 
         if (p < body_end && kinds[p] == WF_TOK_COMMA)
@@ -7268,13 +7304,25 @@ static uint32_t wf_sink_local_decl_slow_cold(WfB1SinkCtx* sink, uint32_t p, uint
     WfB1FnCtx* const fc = wf_sink_fc(sink);
     WfEngine* const eng = fc->eng;
     const uint8_t* const kinds = eng->tok_kind;
+    const uint8_t decl_bd = eng->tile->brace_depth[p];
     const WfB1dDeclSpec ds = wf_b1d_parse_decl_spec(fc, &p, body_end);
     const uint32_t spec_align = fc->decl_align;
 
     wf_expect(eng, ds.words != 0u, p);
     if (ds.words != 0u && wf_b1_ok(fc))
     {
-        if (p < body_end && kinds[p] == WF_TOK_SEMI)
+        if (BUSTER_UNLIKELY(eng->failed))
+        {
+            while (p < body_end && !(kinds[p] == WF_TOK_SEMI && eng->tile->brace_depth[p] == decl_bd))
+            {
+                p += 1u;
+            }
+            if (p < body_end)
+            {
+                p += 1u;
+            }
+        }
+        else if (p < body_end && kinds[p] == WF_TOK_SEMI)
         {
             p += 1u;
         }

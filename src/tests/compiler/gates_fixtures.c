@@ -803,28 +803,42 @@ static const WfFxMalformed wf_fx_malformed[] = {
     { "endif_without_if.c", NULL, "#endif without #if" },
     { "else_without_if.c", NULL, "#else without #if" },
     { "elif_without_if.c", NULL, "#elif without #if" },
+    { "elifdef_without_if.c", NULL, "#elifdef without #if" },
+    { "elifndef_without_if.c", NULL, "#elifndef without #if" },
     { "open_active.c", NULL, "unterminated conditional directive" },
     { "open_skipped.c", NULL, "unterminated conditional directive" },
     { "open_after_chain.c", NULL, "unterminated conditional directive" },
     { "elif_after_else.c", NULL, "#elif after #else" },
+    { "elifdef_after_else.c", NULL, "#elifdef after #else" },
+    { "elifndef_after_else.c", NULL, "#elifndef after #else" },
     { "else_after_else.c", NULL, "#else after #else" },
     { "else_after_else_taken.c", NULL, "#else after #else" },
     { "elif_after_else_skipped.c", NULL, "#elif after #else" },
+    { "elifdef_after_else_skipped.c", NULL, "#elifdef after #else" },
+    { "elifndef_after_else_skipped.c", NULL, "#elifndef after #else" },
     { "nested_else_after_else.c", NULL, "#else after #else" },
     { "nested_elif_after_else.c", NULL, "#elif after #else" },
+    { "nested_elifdef_after_else.c", NULL, "#elifdef after #else" },
+    { "nested_elifndef_after_else.c", NULL, "#elifndef after #else" },
     { "nested_else_after_taken.c", NULL, "#else after #else" },
     { "hdr_endif.c", NULL, "#endif without #if" },
     { "hdr_else.c", NULL, "#else without #if" },
     { "hdr_elif.c", NULL, "#elif without #if" },
+    { "hdr_elifdef.c", NULL, "#elifdef without #if" },
+    { "hdr_elifndef.c", NULL, "#elifndef without #if" },
     { "hdr_open.c", NULL, "unterminated conditional directive" },
     { "hdr_open_skipped.c", NULL, "unterminated conditional directive" },
     { "hdr_guard_extra.c", NULL, "#endif without #if" },
     { "hdr_guard_else.c", NULL, "#else after #else" },
     { "hdr_guard_else.c", "-DPREDEF_H", "#else after #else" },
+    { "hdr_guard_elifdef_else.c", NULL, "#elifdef after #else" },
+    { "hdr_guard_elifdef_else.c", "-DPREDEF_ED_H", "#elifdef after #else" },
     { "gen/deep63_else_after_else.c", NULL, "#else after #else" },
     { "gen/deep64_else_after_else.c", NULL, "#else after #else" },
     { "gen/deep69_else_after_else.c", NULL, "#else after #else" },
     { "gen/deep99_elif_after_else.c", NULL, "#elif after #else" },
+    { "gen/deep99_elifdef_after_else.c", NULL, "#elifdef after #else" },
+    { "gen/deep99_elifndef_after_else.c", NULL, "#elifndef after #else" },
     { "hdr_open_twice.c", NULL, "unterminated conditional directive" },
 };
 
@@ -863,21 +877,25 @@ static bool wf_fx_write_good_deep(const WfFx* fx)
     bool ok = fp != NULL;
     if (ok)
     {
-        fputs("#if 0\n", fp);
+        fputs("#define GOOD_DEEP_FLAG 1\n#if 0\n", fp);
         for (uint32_t i = 0u; i < 100u; i += 1u)
         {
-            fprintf(fp, "#if A%u\n#elif B%u\n#else\n", i, i);
+            fprintf(fp, "#if A%u\n#elif B%u\n#elifdef C%u\n#elifndef D%u\n#else\n", i, i, i, i);
         }
         for (uint32_t i = 0u; i < 100u; i += 1u)
         {
             fputs("#endif\n", fp);
         }
-        fputs("#elif 1\n", fp);
+        fputs("#elifdef GOOD_DEEP_FLAG\n", fp);
         for (uint32_t i = 0u; i < 60u; i += 1u)
         {
-            if (i % 2u == 0u)
+            if (i % 3u == 0u)
             {
                 fprintf(fp, "#if 0\nint deep_dead_%u;\n#elif 1\nint deep_live_%u;\n", i, i);
+            }
+            else if (i % 3u == 1u)
+            {
+                fprintf(fp, "#if 0\nint deep_dead_%u;\n#elifdef NOT_DEFINED_%u\nint deep_dead2_%u;\n#elifndef NOT_DEFINED_%u\nint deep_live_%u;\n", i, i, i, i, i);
             }
             else
             {
@@ -886,7 +904,7 @@ static bool wf_fx_write_good_deep(const WfFx* fx)
         }
         for (uint32_t i = 60u; i > 0u; i -= 1u)
         {
-            if ((i - 1u) % 2u == 0u)
+            if ((i - 1u) % 3u != 2u)
             {
                 fprintf(fp, "#else\nint deep_never_%u;\n#endif\n", i - 1u);
             }
@@ -926,6 +944,8 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
         "@\n#define A 1 \\\n#endif\n",
         ("@\n#  define M # #\t x\n% :endif\n#\t if 1\n#   el\\\nse\n#\tendif\n"
         "#                                                                \t  elif 1\n"),
+        ("@\n#elifdef NO_SUCH_MACRO\n#elif\\\ndef SKIP_FLAG\n"),
+        ("@\n%:elifdef NO_SUCH_MACRO\n#                                                                \t  elifndef NO_SUCH_MACRO\n"),
     };
     char path[BUSTER_WF_FX_PATH];
     wf_fx_out(fx, path, "gen/%s", crlf ? "good_skip_crlf.c" : "good_skip.c");
@@ -933,13 +953,14 @@ static bool wf_fx_write_good_skip(const WfFx* fx, bool crlf)
     bool ok = fp != NULL;
     if (ok)
     {
+        fputs(crlf ? "#define SKIP_FLAG 1\r\n" : "#define SKIP_FLAG 1\n", fp);
         for (uint32_t shift = 0u; shift < 64u; shift += 1u)
         {
             for (uint32_t g = 0u; g < BUSTER_WF_FX_COUNT(groups); g += 1u)
             {
                 char text[512];
-                // The groups e, f, h and n hold their own #else or true #elif.
-                const bool own_else = g == 4u || g == 5u || g == 7u || g == 13u;
+                // The groups e, f, h, n, o and p hold their own #else or true #elif/#elifdef/#elifndef.
+                const bool own_else = g == 4u || g == 5u || g == 7u || g == 13u || g == 14u || g == 15u;
                 snprintf(text, sizeof(text), "#if 0\n%s%sint skip_%c_%u;\n#endif\n", groups[g], own_else ? "" : "#else\n", (char)('a' + g), shift);
                 for (const char* c = text; *c != '\0'; c += 1)
                 {
@@ -1223,8 +1244,10 @@ static void wf_fx_cond(WfFx* fx)
     wf_fx_out(fx, gen, "gen");
     const bool written = wf_mkdir_p(gen) && wf_fx_write_deep(fx, "deep63_else_after_else.c", 63u, "#else\n#else\n") &&
                          wf_fx_write_deep(fx, "deep64_else_after_else.c", 64u, "#else\n#else\n") && wf_fx_write_deep(fx, "deep69_else_after_else.c", 69u, "#else\n#else\n") &&
-                         wf_fx_write_deep(fx, "deep99_elif_after_else.c", 99u, "#elif 1\n#else\n#elif 0\n") && wf_fx_write_good_deep(fx) && wf_fx_write_good_skip(fx, false) &&
-                         wf_fx_write_good_skip(fx, true) && wf_fx_write_good_long(fx);
+                         wf_fx_write_deep(fx, "deep99_elif_after_else.c", 99u, "#elif 1\n#else\n#elif 0\n") &&
+                         wf_fx_write_deep(fx, "deep99_elifdef_after_else.c", 99u, "#elifdef A\n#else\n#elifdef B\n") &&
+                         wf_fx_write_deep(fx, "deep99_elifndef_after_else.c", 99u, "#elifndef A\n#else\n#elifndef B\n") && wf_fx_write_good_deep(fx) &&
+                         wf_fx_write_good_skip(fx, false) && wf_fx_write_good_skip(fx, true) && wf_fx_write_good_long(fx);
     if (wf_fx_need(fx, written ? 0 : 1, "writing gen/"))
     {
         wf_fx_cond_malformed(fx);
@@ -1263,6 +1286,13 @@ static const char* const wf_fx_attribute_refused[] = {
     "typedef double ar_v __attribute__((mode(V2SI)));",
     "int ar_mv __attribute__((mode(QI)));",
     "typedef float ar_fm __attribute__((mode(DI)));",
+    "typedef int ar_uw_unknown __attribute__((mode(unwind_word2)));",
+    "typedef int ar_uw_partial __attribute__((mode(__unwind_word)));",
+    "typedef int ar_uw_case __attribute__((mode(UNWIND_WORD)));",
+    "typedef float ar_uw_float __attribute__((mode(unwind_word)));",
+    "typedef _Bool ar_uw_bool __attribute__((mode(unwind_word)));",
+    "typedef int *ar_uw_ptr __attribute__((mode(unwind_word)));",
+    "int ar_uw_var __attribute__((mode(unwind_word)));",
     "__attribute__((section(\"ar_same\"))) int ar_fn(void) { return 1; }\n__attribute__((section(\"ar_same\"))) int ar_var = 2;",
     "__attribute__((section(\".data\"))) int ar_bad_sec(void) { return 1; }",
     "static int ar_ws __attribute__((weak));\nint *ar_p(void) { return &ar_ws; }",
@@ -1698,6 +1728,56 @@ static void wf_fx_linkage(WfFx* fx, const char* level)
     }
 }
 
+// Public <unwind.h> and direct mode(unwind_word) / __mode__(__unwind_word__) compatibility (#6788): minimal header
+// compile under -std=gnu17 (-fhosted and -ffreestanding) and -std=c17 -pedantic, plus typed ABI execution against
+// clang.
+static void wf_fx_unwind_mode(WfFx* fx)
+{
+    static const char* const mode_flags[3][2] = {
+        { "-std=gnu17", "-fhosted" },
+        { "-std=gnu17", "-ffreestanding" },
+        { "-std=c17", "-pedantic" },
+    };
+    static const char* const mode_names[3] = {
+        "gnu17 hosted",
+        "gnu17 freestanding",
+        "c17 pedantic",
+    };
+    char minimal_c[BUSTER_WF_FX_PATH], minimal_o[BUSTER_WF_FX_PATH], minimal_clang_o[BUSTER_WF_FX_PATH];
+    char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, minimal_c, "unwind_minimal.c");
+    wf_fx_out(fx, minimal_o, "unwind_minimal.o");
+    wf_fx_out(fx, minimal_clang_o, "unwind_minimal.clang.o");
+    wf_fx_in(fx, src, "attributes/unwind_mode.c");
+    wf_fx_in(fx, main_c, "attributes/unwind_mode_main.c");
+    wf_fx_out(fx, clang_o, "unwind_mode.clang.o");
+    wf_fx_out(fx, main_o, "unwind_mode_main.o");
+    wf_fx_out(fx, wf_o, "unwind_mode.wf.o");
+    if (wf_fx_need(fx, wf_write_text(minimal_c, "#include <unwind.h>\nint marker(void) { return 7; }\n") ? 0 : 1, "unwind_minimal.c"))
+    {
+        for (uint32_t m = 0u; m < 3u; m += 1u)
+        {
+            char label[64];
+            snprintf(label, sizeof(label), "unwind_minimal.c (%s)", mode_names[m]);
+            (void)wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, mode_flags[m][0], mode_flags[m][1], "-c", minimal_c, "-o", minimal_clang_o), label);
+            (void)wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, mode_flags[m][0], mode_flags[m][1], "-c", minimal_c, "-o", minimal_o), label);
+        }
+    }
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-fhosted", "-c", src, "-o", clang_o), "clang's unwind_mode.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-fhosted", "-c", main_c, "-o", main_o), "unwind_mode_main.c"))
+    {
+        for (uint32_t m = 0u; m < 3u; m += 1u)
+        {
+            char label[64];
+            snprintf(label, sizeof(label), "unwind_mode.c (%s)", mode_names[m]);
+            if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, mode_flags[m][0], mode_flags[m][1], "-c", src, "-o", wf_o), label))
+            {
+                wf_fx_same_program(fx, label, main_o, clang_o, wf_o);
+            }
+        }
+    }
+}
+
 // fn_section.c's functions (#5792), linked with GNU ld and with buster-ld (both plain and --gc-sections), print clang's
 // values, carry .eh_frame records for every kept function, and drop fs_dead_gc under --gc-sections.
 static void wf_fx_fn_section(WfFx* fx)
@@ -1816,10 +1896,11 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_align_batch(fx);
     wf_fx_fn_section(fx);
     wf_fx_priority_batch(fx);
+    wf_fx_unwind_mode(fx);
     wf_fx_overloadable(fx, "");
     static const char* const words[9] = { "attribute", "alias", "ifunc", "weak", "cleanup", "overloadable", "overloaded", "matching", "unavailable" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 9u);
-    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c and overloadable.c against clang%s, %u refused units)\n", fx->bad,
+    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c , overloadable.c and unwind_mode.c against clang%s, %u refused units)\n", fx->bad,
            fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused));
 }
 
@@ -2878,6 +2959,13 @@ static const WfFxBatch wf_fx_batches[] = {
         .waits = true,
         .unit_count = 6u,
         .units = { "d1.c", "d2.c", "d3.c", "d4.c", "d5.c", "d6.c" },
+    },
+    // Labeled pack frames cross include boundaries and must survive repeated reads of the guardless pop header (#6809).
+    {
+        .name = "pack",
+        .object_text = "pack right",
+        .unit_count = 6u,
+        .units = { "u1.c", "u2.c", "u3.c", "u4.c", "u5.c", "u6.c" },
     },
     // An #include right behind a comment, whose header has only directives up to types.h, which each unit takes by its conditions: the
     // lexer comes back from the directive to an empty text, which says nothing of the comment.

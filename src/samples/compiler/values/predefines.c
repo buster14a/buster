@@ -6,6 +6,7 @@
 #include <float.h>
 
 _Static_assert(sizeof(__LDBL_MAX__) == sizeof(long double), "long double predefine size");
+_Static_assert(__BOOL_WIDTH__ == 1, "C23 limits.h uses the value width of _Bool");
 
 #if !defined(__FLT_DECIMAL_DIG__) || !defined(__DBL_DECIMAL_DIG__) || !defined(__LDBL_DECIMAL_DIG__)
 #error missing floating-point DECIMAL_DIG predefines

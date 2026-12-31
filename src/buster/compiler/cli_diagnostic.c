@@ -300,7 +300,9 @@ static void wf_diag_view(WfDiagSource* unit)
             }
             const uint8_t* const word = src + name;
             const bool elif = n == 4u && memcmp(word, "elif", 4u) == 0;
-            const bool branch = elif || (n == 4u && memcmp(word, "else", 4u) == 0);
+            const bool elifdef = (n == 7u && memcmp(word, "elifdef", 7u) == 0) ||
+                                 (n == 8u && memcmp(word, "elifndef", 8u) == 0);
+            const bool branch = elif || elifdef || (n == 4u && memcmp(word, "else", 4u) == 0);
             const bool close = n == 5u && memcmp(word, "endif", 5u) == 0;
             const bool begin = (n == 2u && memcmp(word, "if", 2u) == 0) || (n == 5u && memcmp(word, "ifdef", 5u) == 0) ||
                                (n == 6u && memcmp(word, "ifndef", 6u) == 0);
@@ -635,20 +637,25 @@ static bool wf_diag_control(const uint8_t* src, uint32_t first, uint32_t open)
 }
 
 // Keep a simple declarator, including its type and pointer stars. Removing a required
-// initializer (in particular __auto_type) would itself be a new error.
+// initializer (in particular __auto_type or C23 auto) would itself be a new error.
 BUSTER_WF_DIAG_COLD
 static bool wf_diag_declaration(const uint8_t* src, uint32_t first, uint32_t equal)
 {
     const uint32_t type_end = wf_name_end_padded(src, first, equal);
     const uint8_t* name = wf_skip_blank_cold(src + type_end);
     bool named = false;
-    bool ok = type_end > first && (type_end - first != 11u || memcmp(src + first, "__auto_type", 11u) != 0);
+    const uint32_t first_len = type_end - first;
+    bool ok = type_end > first && (first_len != 11u || memcmp(src + first, "__auto_type", 11u) != 0) &&
+              (first_len != 4u || memcmp(src + first, "auto", 4u) != 0);
     while (ok && name < src + equal)
     {
         const uint32_t start = (uint32_t)(name - src);
         const uint32_t end = wf_name_end_padded(src, start, equal);
         named = start < end;
-        ok = (named && (end - start != 11u || memcmp(name, "__auto_type", 11u) != 0)) || *name == '*';
+        const uint32_t len = end - start;
+        ok = (named && (len != 11u || memcmp(name, "__auto_type", 11u) != 0) &&
+              (len != 4u || memcmp(name, "auto", 4u) != 0)) ||
+             *name == '*';
         name = wf_skip_blank_cold(named ? src + end : name + 1u);
     }
     return ok && named && name == src + equal && src[equal + 1u] != '=';

@@ -170,6 +170,11 @@ struct WfVlUnit
 // later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 // taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 // either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// gnu_va_comma.c checks GNU `, ## __VA_ARGS__` and named GNU variadic `, ## tail` comma elision and retained-comma
+// whitespace (#6799): omitted vs explicitly empty vs expands-to-empty arguments, both spacing directions across
+// definition and invocation, standard variadic controls, zero-fixed-parameter variadics, raw substitution and recursion
+// hide sets, duplicate uses, `__VA_OPT__` and `__COUNTER__` interactions, digraph `%:%:`, and `#if` counts; checked at
+// every tile target too.
 // va_comma_raw.c checks GNU `, ## __VA_ARGS__` and named `, ## args` raw substitution and rescan hide sets (#6980):
 // omitted, explicitly empty, expands-to-empty, one, several and long (15/17/65-token) variable arguments, zero/one/two/15/16
 // fixed parameters, self and mutual recursion, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA`
@@ -601,6 +606,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "char_const_crlf", true },
     { "char_residual", true },
     { "cl_elide", true },
+    { "clrsb", true },
     { "compact_encode", true },
     { "compound_wide", false },
     { "cond", false },
@@ -650,6 +656,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
+    { "gnu_va_comma", true },
     { "homes_start", false },
     { "hide_chain", true },
     { "high_fn_arg", false },
@@ -729,6 +736,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "pragma_in_body", true },
     { "pragma_op", true },
     { "pragma_pack_body", false },
+    { "pragma_pack_label", true },
     { "predefines", false },
     { "prefetch", false },
     { "prototypes", true },
@@ -1494,7 +1502,6 @@ static const WfVlRow wf_vl_wrapped_str[] = {
 static const WfVlRow wf_vl_builtins[] = {
     { "int f(int x) { char *p = __builtin_alloca(x); return p != 0; }", "'__builtin_alloca'", false },
     { "int f(int x) { int r; return __builtin_sadd_overflow(x, 1, &r); }", "'__builtin_sadd_overflow'", false },
-    { "int f(long x) { return __builtin_clrsbl(x); }", "'__builtin_clrsbl'", false },
     { "int f(double x) { return __builtin_isfinite(x); }", "'__builtin_isfinite'", false },
     { "int f(const char* s) { return __builtin_strlenx(s); }", "'__builtin_strlenx'", false },
     { "int f(int x) { return __builtin_expect_with_probability(x, 1, 0.5); }", "'__builtin_expect_with_probability'", false },
@@ -2292,7 +2299,37 @@ static const WfVlRow wf_vl_pragma[] = {
     { "#define CAT(a,b) a##b\n#define RESTORE CAT(_Pra,gma)(\"pop_macro(\\\"X\\\")\")\nRESTORE int x;", NULL, false },
     { "_Pragma(1) int x;", NULL, false },
     { "int x = 1 _Pragma(\"pack(1)\") + 2;", NULL, false },
+    { "int x = 1 _Pragma(\"pack(push, outer, 2)\") + 2;", NULL, false },
+    { "int x = 1 _Pragma(\"pack(pop, outer)\") + 2;", NULL, false },
     { "int x; _Pragma", NULL, false },
+};
+
+// The `#pragma pack` stack limit stays 16 frames with labelled pushes and pops (#6809): 16 pushes popped to 0
+// by a named outer pop accept 16 more, while a 17th live push via `#pragma` or `_Pragma` fails explicitly.
+static const WfVlRow wf_vl_pack_stack[] = {
+    { "#pragma pack(push, a01, 1)\n#pragma pack(push, a02, 2)\n#pragma pack(push, a03, 4)\n#pragma pack(push, a04, 8)\n"
+      "#pragma pack(push, a05, 1)\n#pragma pack(push, a06, 2)\n#pragma pack(push, a07, 4)\n#pragma pack(push, a08, 8)\n"
+      "#pragma pack(push, a09, 1)\n#pragma pack(push, a10, 2)\n#pragma pack(push, a11, 4)\n#pragma pack(push, a12, 8)\n"
+      "#pragma pack(push, a13, 1)\n#pragma pack(push, a14, 2)\n#pragma pack(push, a15, 4)\n#pragma pack(push, a16, 1)\n"
+      "#pragma pack(pop, a01)\n"
+      "#pragma pack(push, b01, 2)\n#pragma pack(push, b02, 1)\n#pragma pack(push, b03, 4)\n#pragma pack(push, b04, 8)\n"
+      "#pragma pack(push, b05, 2)\n#pragma pack(push, b06, 1)\n#pragma pack(push, b07, 4)\n#pragma pack(push, b08, 8)\n"
+      "#pragma pack(push, b09, 2)\n#pragma pack(push, b10, 1)\n#pragma pack(push, b11, 4)\n#pragma pack(push, b12, 8)\n"
+      "#pragma pack(push, b13, 2)\n#pragma pack(push, b14, 1)\n#pragma pack(push, b15, 4)\n#pragma pack(push, b16, 2)\n"
+      "#pragma pack(pop, b01)\nstruct s { char c; double d; };\n_Static_assert(sizeof(struct s) == 16, \"ok\");",
+      NULL, true },
+    { "#pragma pack(push, a01, 1)\n#pragma pack(push, a02, 2)\n#pragma pack(push, a03, 4)\n#pragma pack(push, a04, 8)\n"
+      "#pragma pack(push, a05, 1)\n#pragma pack(push, a06, 2)\n#pragma pack(push, a07, 4)\n#pragma pack(push, a08, 8)\n"
+      "#pragma pack(push, a09, 1)\n#pragma pack(push, a10, 2)\n#pragma pack(push, a11, 4)\n#pragma pack(push, a12, 8)\n"
+      "#pragma pack(push, a13, 1)\n#pragma pack(push, a14, 2)\n#pragma pack(push, a15, 4)\n#pragma pack(push, a16, 1)\n"
+      "#pragma pack(push, a17, 2)\nint x;",
+      NULL, false },
+    { "#pragma pack(push, a01, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a03, 4)\n#pragma pack(push, 8)\n"
+      "#pragma pack(push, a05, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a07, 4)\n#pragma pack(push, 8)\n"
+      "#pragma pack(push, a09, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a11, 4)\n#pragma pack(push, 8)\n"
+      "#pragma pack(push, a13, 1)\n#pragma pack(push, 2)\n#pragma pack(push, a15, 4)\n#pragma pack(push, a16, 1)\n"
+      "_Pragma(\"pack(push, a17, 2)\") int x;",
+      NULL, false },
 };
 
 static const WfVlRow wf_vl_address[] = {
@@ -2704,6 +2741,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE TWO(1)\nint a = USE;", "too few arguments", false },
     { "#if TWO(1)\n#endif", "too few arguments", false },
     { "int a = TWO(\n1\n);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G(1);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G();", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN(1);", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN();", "too few arguments", false },
     { "int a = ZERO() + ZERO( ) + ZERO(/* */) + ZERO(\n);", NULL, true },
     { "int a = 1 ONE() ONE( );", NULL, true },
     { "int a = 1 TWO(,) TWO(,+ 1);", NULL, true },
@@ -2716,6 +2757,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE(x) ZERO(x)\nint a = USE() + USE(NOTHING);", NULL, true },
     { "#define USE(x) UNUSED_TWO(x)\nint a = USE(PAIR);", NULL, true },
     { "#define USE(x, ...) ZERO(__VA_ARGS__)\nint a = USE(1);", NULL, true },
+    { "#define G(a, b, ...) (a, b, ##__VA_ARGS__)\nint a = G(1, 2) + G(1, 2, 3);", NULL, true },
+    { "#define GN(a, b, tail...) (a, b, ##tail)\nint a = GN(1, 2) + GN(1, 2, 3);", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define G(a, b, ...) a, b, ##__VA_ARGS__\nconst char a[] = S(G(1, 2)) S(G(1, 2,)) S(G(1, 2, 3));", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define GN(a, b, tail...) a, b, ##tail\nconst char a[] = S(GN(1, 2)) S(GN(1, 2,)) S(GN(1, 2, 3));", NULL, true },
     { "int a = UNUSED(ONE(1, 2)); char b[] = SPELL(TWO(1));", NULL, true },
     { "#define USE ONE(1, 2)\nint a;", NULL, true },
     { "#if 0\nONE(1, 2)\n#elif 1\n#elif TWO(1)\n#endif\n#pragma whatever ONE(1, 2)\nint a;", NULL, true },
@@ -3251,6 +3296,24 @@ static const WfVlRow wf_vl_directive_name[] = {
     { "#ifndef @ /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
     { "#ifndef 1X /* a comment that carries the line past the 64 bytes that the fast path loads */\n#endif", NULL, false },
     { "#ifndef$Z\n#endif", NULL, false },
+    { "#if 0\n#elifdef@Z\n#endif", NULL, false },
+    { "#if 0\n#elifdef @\n#endif", NULL, false },
+    { "#if 0\n#elifdef 1X\n#endif", NULL, false },
+    { "#if 0\n#elifdef \"a\"\n#endif", NULL, false },
+    { "#if 0\n#elifdef (X)\n#endif", NULL, false },
+    { "#if 0\n#elifdef /**/ @\n#endif", NULL, false },
+    { "#if 0\n#elifdef\n#endif", NULL, false },
+    { "#if 0\n#elifdef \n#endif", NULL, false },
+    { "#if 0\n#elifdef // c\n#endif", NULL, false },
+    { "#if 0\n#elifdef /* c */\n#endif", NULL, false },
+    { "#if 0\n#elifndef@Z\n#endif", NULL, false },
+    { "#if 0\n#elifndef @\n#endif", NULL, false },
+    { "#if 0\n#elifndef 1X\n#endif", NULL, false },
+    { "#if 0\n#elifndef (X)\n#endif", NULL, false },
+    { "#if 0\n#elifndef\n#endif", NULL, false },
+    { "#if 0\n#elifndef /* c */\n#endif", NULL, false },
+    { "#if 1\n#elifdef$Z\n#endif", NULL, false },
+    { "#if 1\n#elifndef$Z\n#endif", NULL, false },
     { "#define A 1\n#define B 2\n#define 1C 3\n#define D 4", NULL, false },
     { "#define A 1\n#define B 2\n#define F(a b) 1\n#define D 4", NULL, false },
     { "#define F(a@) 1", NULL, false },
@@ -3306,6 +3369,8 @@ static const WfVlRow wf_vl_directive_end[] = {
     { "#@", NULL, false },
     { "#define", NULL, false },
     { "#ifdef", NULL, false },
+    { "#if 0\n#elifdef", NULL, false },
+    { "#if 0\n#elifndef", NULL, false },
     { "#undef @", NULL, false },
     { "#define F(", NULL, false },
     { "#define F(a", NULL, false },
@@ -4055,6 +4120,8 @@ static const WfVlGroup wf_vl_groups[] = {
     { "string escape", BUSTER_WF_VL_ROWS(wf_vl_string_escape), .pattern = "hex digits|universal character name|invalid universal character|character encoding" },
     // _Pragma operands the engine refuses (#5303).
     { "_Pragma", BUSTER_WF_VL_ROWS(wf_vl_pragma), .clang = WF_VL_CLANG_UNASKED, .pattern = "_Pragma" },
+    // Labelled `#pragma pack` stack depth limit stays 16 (#6809).
+    { "pragma pack stack", BUSTER_WF_VL_ROWS(wf_vl_pack_stack), .clang = WF_VL_CLANG_ACCEPTS, .pattern = "pragma pack stack overflow" },
     // Address expressions no relocation can hold (#5577).
     { "address", BUSTER_WF_VL_ROWS(wf_vl_address), .clang = WF_VL_CLANG_UNASKED,
       .pattern = "not a compile-time constant|statement expression not allowed at file scope|a weak declaration behind a constant|invalid operand|is not an lvalue|a const object cannot be changed|cannot be converted|cannot be used as a value|complex",
@@ -4581,6 +4648,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "gnu_asm, GNU mode", BUSTER_WF_VL_SOURCE(fx, "gnu_asm.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_asm_main.c"), "-std=gnu17", "-pthread", NULL);
     // Strict C17 vs GNU comma elision and raw `, ## __VA_ARGS__` substitution (#6980).
     wf_vl_differential(fx, "va_comma_raw, -std=c17", BUSTER_WF_VL_SOURCE(fx, "va_comma_raw.c"), BUSTER_WF_VL_SOURCE(fx, "va_comma_raw_main.c"), "-std=c17", "-pthread", NULL);
+    wf_vl_differential(fx, "gnu_va_comma, -std=c17", BUSTER_WF_VL_SOURCE(fx, "gnu_va_comma.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_va_comma_main.c"), "-std=c17", "-pthread", NULL);
     // A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path and
     // off it, in case labels, static initializers and #if. The unit is written here, since the byte is not UTF-8.
     wf_dr_write(fx, "char_raw.c", wf_vl_char_raw);

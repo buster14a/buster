@@ -618,7 +618,7 @@ static inline const char* wf_stray_reason(uint8_t c)
 #define BUSTER_WF_TY_AUTO_MARK ((UINT32_C(1) << 21) | (UINT32_C(1) << 22))
 // The other words that aren't macros and have a kind of their own (wf_ident_kinds) are the last of the predefined names, from this
 // identifier id on in the order of wf_pp_seed_words_cold. So a name that is in no table is an identifier like any other.
-#define BUSTER_WF_FIRST_WORD_ID 388u
+#define BUSTER_WF_FIRST_WORD_ID 389u
 #define BUSTER_WF_WORD_COUNT 12u
 #define BUSTER_WF_TYPEOF_KW_ID (BUSTER_WF_FIRST_WORD_ID + 8u)
 
@@ -1839,6 +1839,7 @@ enum WfSymKind
     WF_SYM_ENUM_CONST = 8,
     WF_SYM_TLS = 9,
     WF_SYM_VLA = 10, // an array of variable length (#5560): bits [32:63]=the frame slot that holds its address
+    WF_SYM_AUTO_SELF = 12, // C23 `auto` object while parsing its own initializer (6.2.1p7, #6763)
     WF_SYM_LOCAL_ALIGNED = 11, // over-aligned local or parameter in a 16-aligned frame (#6098, #6624): [32:59]=top>>4, [60:63]=log2(align)
 };
 
@@ -4106,6 +4107,19 @@ struct WfOwnText
     uint32_t to[BUSTER_WF_OWN_TEXTS];
 };
 
+// C language edition, orthogonal to pp_strict_ansi (strict ISO vs GNU extensions).
+// Zero selects the default edition (C17, so GNU17 when !pp_strict_ansi).
+typedef enum WfCStd
+{
+    WF_C_STD_DEFAULT = 0u,
+    WF_C_STD_90 = 1u, // ISO/IEC 9899:1990 (C89/C90): no __STDC_VERSION__
+    WF_C_STD_95 = 2u, // ISO/IEC 9899:1990/AMD1:1995 (iso9899:199409): 199409L
+    WF_C_STD_99 = 3u, // ISO/IEC 9899:1999: 199901L
+    WF_C_STD_11 = 4u, // ISO/IEC 9899:2011: 201112L
+    WF_C_STD_17 = 5u, // ISO/IEC 9899:2018: 201710L
+    WF_C_STD_23 = 6u, // ISO/IEC 9899:2024: 202311L
+} WfCStd;
+
 // Whole-compiler persistent state (all large buffers live in WfSlab; hot ring stays in L1D).
 typedef struct WfMemoryMap WfMemoryMap;
 typedef struct WfEngine WfEngine;
@@ -4371,6 +4385,7 @@ struct WfEngine
     uint32_t has_include_id;
     uint32_t has_include_next_id;
     bool pp_strict_ansi;
+    uint8_t pp_c_std; // WfCStd
     bool target_cx16;
     bool pp_inhibit_warnings;
     bool pp_nostdinc;
@@ -4612,8 +4627,6 @@ struct WfEngine
     // A _Pragma expanded (#5303): its WF_TOK_PRAGMA_OP ( string ) waits in the tile for wf_pp_pragma_ops_cold.
     bool pp_pragma_pending;
     // A batch opens its sources through these cached directory descriptors (#4961): see wf_open_source_cold.
-    uint64_t predef_cfg_print; // of the -D and -U lines whose hash predef_cfg_hash is
-    uint64_t predef_cfg_hash;
     uint32_t src_dir_next;
     int src_dir_fd[8];
     uint16_t src_dir_len[8];
@@ -4737,6 +4750,42 @@ struct WfEngine
 #define BUSTER_WF_OPT_STDC_VAL_DEFAULT 0u
 #define BUSTER_WF_OPT_STDC_VAL_ON 1u
 #define BUSTER_WF_OPT_STDC_VAL_OFF 2u
+
+// A WF_TOK_PRAGMA_PACK with bits 27-31 clear (reserved for state, allow, opt STDC, visibility, weak; bit 26 free)
+// is #pragma pack (#6809): op in bits 24-25 (0 set, 1 push, 2 pop), optional 19-bit label ident_id in bits 5-23
+// (0 = unnamed), and alignment in bits 0-4 (0, 1, 2, 4, 8, 16, or BUSTER_WF_PRAGMA_PACK_NO_VAL = 31 when omitted).
+#define BUSTER_WF_PRAGMA_PACK_OP_SHIFT 24u
+#define BUSTER_WF_PRAGMA_PACK_OP_MASK 3u
+#define BUSTER_WF_PRAGMA_PACK_SET 0u
+#define BUSTER_WF_PRAGMA_PACK_PUSH 1u
+#define BUSTER_WF_PRAGMA_PACK_POP 2u
+#define BUSTER_WF_PRAGMA_PACK_LBL_SHIFT 5u
+#define BUSTER_WF_PRAGMA_PACK_LBL_MASK 0x7ffffu
+#define BUSTER_WF_PRAGMA_PACK_VAL_MASK BUSTER_WF_PRAGMA_PACKING
+#define BUSTER_WF_PRAGMA_PACK_NO_VAL 31u
+_Static_assert(16u < BUSTER_WF_PRAGMA_PACK_NO_VAL && BUSTER_WF_PRAGMA_PACK_NO_VAL <= BUSTER_WF_PRAGMA_PACK_VAL_MASK,
+               "pragma pack omitted sentinel fits in packing bits above max alignment");
+_Static_assert(BUSTER_WF_MAX_IDENTS <= BUSTER_WF_PRAGMA_PACK_LBL_MASK + 1u, "pragma pack label holds any identifier");
+_Static_assert(BUSTER_WF_PRAGMA_PACK_SET <= BUSTER_WF_PRAGMA_PACK_OP_MASK &&
+               BUSTER_WF_PRAGMA_PACK_PUSH <= BUSTER_WF_PRAGMA_PACK_OP_MASK &&
+               BUSTER_WF_PRAGMA_PACK_POP <= BUSTER_WF_PRAGMA_PACK_OP_MASK,
+               "pragma pack op codes fit in op mask");
+_Static_assert((BUSTER_WF_PRAGMA_PACK_VAL_MASK & (BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT)) == 0u &&
+               (BUSTER_WF_PRAGMA_PACK_VAL_MASK & (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) == 0u &&
+               ((BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) & (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) == 0u,
+               "pragma pack value, label and op masks are pairwise disjoint");
+_Static_assert((BUSTER_WF_PRAGMA_PACK_VAL_MASK |
+                (BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) |
+                (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) < (UINT32_C(1) << 26),
+               "pragma pack field union stays strictly below bit 26");
+_Static_assert(((BUSTER_WF_PRAGMA_PACK_VAL_MASK |
+                 (BUSTER_WF_PRAGMA_PACK_LBL_MASK << BUSTER_WF_PRAGMA_PACK_LBL_SHIFT) |
+                 (BUSTER_WF_PRAGMA_PACK_OP_MASK << BUSTER_WF_PRAGMA_PACK_OP_SHIFT)) &
+                (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_OPT_STDC_BIT | (UINT32_C(1) << 28) | (UINT32_C(1) << 27))) == 0u &&
+               (BUSTER_WF_PRAGMA_WEAK_BIT & BUSTER_WF_PRAGMA_VIS_BIT) == 0u &&
+               ((BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT) & (BUSTER_WF_PRAGMA_OPT_STDC_BIT | (UINT32_C(1) << 28) | (UINT32_C(1) << 27) | (UINT32_C(1) << 26))) == 0u &&
+               (BUSTER_WF_PRAGMA_WEAK_BIT | BUSTER_WF_PRAGMA_VIS_BIT | BUSTER_WF_PRAGMA_OPT_STDC_BIT | (UINT32_C(1) << 28) | (UINT32_C(1) << 27)) == UINT32_C(0xf8000000),
+               "pragma pack fields stay disjoint from reserved bits 27..31 and free bit 26");
     uint32_t pragma_weak_count;
     // Bit d: the switch at depth d has a case value outside int32_t, which cmp's sign-extended imm32 cannot hold
     // (#5495).
@@ -4806,6 +4855,7 @@ struct WfEngine
     uint32_t init_self_ty;
     uint32_t init_self_off;
     bool init_self_local;
+    uint8_t auto_infer_depth;
     // Requested alignment (#5571). decl_req_align is the largest `_Alignas` or
     // `aligned` value among a declaration's specifiers and declarators; each consumer clears it before it parses a
     // declaration's specifiers. An aligned typedef's alignment is the type's (wf_type_alignment). fn_local_align is the largest alignment above 16 a local of the function being
@@ -5155,6 +5205,8 @@ struct WfEngine
     uint8_t pp_allowed;
     uint8_t pp_allowed_stk[BUSTER_WF_PP_ALLOWED_DEPTH];
     uint32_t pp_allowed_sp;
+    // Each live pack stack slot has a label identifier or zero for an unnamed push (#6809).
+    _Alignas(64) uint32_t pragma_pack_lbl[16];
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
@@ -5275,6 +5327,23 @@ static bool wf_opt_capture_fn_cold(
     bool is_deferred_inline, bool params_lazy, uint32_t lazy_param_off, uint32_t lazy_param_len,
     bool c99_inline_only, bool kr_definition, WfParamMask kr_promoted_mask);
 #endif
+
+static inline uint8_t wf_c_std_effective(uint8_t c_std)
+{
+    return c_std == WF_C_STD_DEFAULT ? WF_C_STD_17 : c_std;
+}
+
+// Trigraphs (C17 5.2.1.1) are replaced in strict ISO modes prior to C23, and removed in C23.
+static inline bool wf_pp_trigraphs_enabled(const WfEngine* eng)
+{
+    return eng->pp_strict_ansi && wf_c_std_effective(eng->pp_c_std) < WF_C_STD_23;
+}
+
+// C23 single-declarator `auto` object type inference (ISO/IEC 9899:2024 6.7.9) applies in ISO and GNU C23 modes (#6763).
+static inline bool wf_c23_auto_enabled(const WfEngine* eng)
+{
+    return wf_c_std_effective(eng->pp_c_std) >= WF_C_STD_23;
+}
 
 // Records that pool entry id of arr (eng->i64_src or eng->f64_src) is spelled at eng->src[off] (#5448).
 static inline void wf_lit_src_put(const WfEngine* eng, uint64_t* arr, uint32_t id, uint32_t off)
