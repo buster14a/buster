@@ -2722,6 +2722,7 @@ struct WfIncFrame
     uint32_t ts_len;
     uint32_t include_level;
     uint32_t marker_depth;
+    uint8_t marker_class; // 0 uses the include search, 1 a user line marker, 2 a system line marker
     uint32_t if_depth_base;
     int32_t hdr_idx;
     uint32_t cr_end; // its cur_cr_end while another file is read

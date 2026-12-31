@@ -5050,6 +5050,19 @@ static void wf_dr_fi_invalid(WfFx* fx, const char* opt_driver)
             wf_dr_need_absent(fx, bad_units[i].file, "fi6798/bad.o");
         }
     }
+    wf_dr_write(fx, "fi6798/lm_sys.c",
+                "# 1 \"sys.h\" 1 3 4\n#ifdef KEY extra\n#endif\n#line 7 \"alias.h\"\n#ifndef KEY extra\n#endif\n"
+                "# 2 \"parent.c\" 2\n_Static_assert(__INCLUDE_LEVEL__ == 0, \"restored\");\nint x;\n");
+    wf_dr_write(fx, "fi6798/lm_user.c",
+                "# 1 \"sys.h\" 1 3\n# 2 \"parent.c\" 2\n#ifdef KEY extra\n#endif\nint y;\n");
+    for (uint32_t d = 0u; d < 2u; d += 1u)
+    {
+        wf_dr_need(fx, "system line marker", progs[d], "", "-std=c17 -c fi6798/lm_sys.c -o fi6798/lm_sys.o");
+        (void)unlink(wf_dr_at(fx, "fi6798/lm_user.o"));
+        wf_dr_refuse_env(fx, "extra tokens at end of #ifdef directive", progs[d], "", env_utc, 2u,
+                         "-std=c17 -c fi6798/lm_user.c -o fi6798/lm_user.o");
+        wf_dr_need_absent(fx, "returned to a user file", "fi6798/lm_user.o");
+    }
     static const char* const sde_files[3] = { "fi6798/sde_ts.c", "fi6798/sde_date.c", "fi6798/sde_time.c" };
     for (uint32_t s = 0u; s < BUSTER_WF_FX_COUNT(bad_sde); s += 1u)
     {

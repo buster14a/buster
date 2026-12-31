@@ -682,9 +682,15 @@ BUSTER_WF_PRESERVE_END_COLD
 static bool wf_pp_in_system_header_cold(const WfEngine* eng)
 {
     bool sys = false;
-    for (uint32_t d = eng->inc_depth; !sys && d >= 1u; d -= 1u)
+    for (uint32_t i = eng->inc_depth + 1u; !sys && i != 0u; i -= 1u)
     {
-        sys = wf_dep_dir_is_sys(eng, eng->inc_stack[d].dir_idx);
+        const WfIncFrame* const fr = &eng->inc_stack[i - 1u];
+        if (fr->marker_class != 0u)
+        {
+            sys = fr->marker_class == 2u;
+            break;
+        }
+        sys = i > 1u && wf_dep_dir_is_sys(eng, fr->dir_idx);
     }
     return sys;
 }
@@ -5688,6 +5694,11 @@ static void wf_pp_eval_file_info_cold(WfEngine* eng, uint32_t kind, WfPpTok* out
         out->kind = WF_TOK_INT;
         out->data = level;
         out->len = (uint8_t)(level < 10u ? 1u : (level < 100u ? 2u : 3u));
+        // GNU markers can nest more deeply than physical includes.
+        for (uint32_t high = level; high >= 1000u; high /= 10u)
+        {
+            out->len += 1u;
+        }
     }
     else if (kind == BUSTER_WF_DYNAMIC_FILE_NAME)
     {
@@ -12441,6 +12452,7 @@ static uint64_t wf_pp_push_cached_hdr_cold(WfEngine* eng, int32_t hit, uint32_t 
                 nf->ts_off = 0u;
                 nf->ts_len = 0u;
                 nf->marker_depth = 0u;
+                nf->marker_class = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = hit;
                 nf->cr_end = wf_vfs_cr_end(eng, ce->vfs_idx);
@@ -12782,6 +12794,7 @@ static uint64_t wf_pp_push_fd_cold(
                 nf->ts_off = 0u;
                 nf->ts_len = 0u;
                 nf->marker_depth = 0u;
+                nf->marker_class = 0u;
                 nf->if_depth_base = eng->pp_if_depth;
                 nf->hdr_idx = cidx;
                 nf->cr_end = wf_vfs_cr_end(eng, (int16_t)vhit);
@@ -14059,6 +14072,7 @@ static uint64_t wf_pp_handle_include_impl_cold(
                     nf->ts_off = 0u;
                     nf->ts_len = 0u;
                     nf->marker_depth = 0u;
+                    nf->marker_class = 0u;
                     nf->if_depth_base = eng->pp_if_depth;
                     nf->hdr_idx = cidx;
                     nf->cr_end = wf_vfs_cr_end(eng, (int16_t)vidx);
@@ -15220,6 +15234,11 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next, boo
                     }
                 }
             }
+            // A GNU marker describes the new presumed file. An ordinary #line only remaps its name.
+            if (!eng->failed && is_marker)
+            {
+                fr->marker_class = 1u;
+            }
             if (!eng->failed && is_marker && ne > 2u)
             {
                 // GNU line marker flags: optional 1 (enter) or 2 (return), then optional 3 (system), then optional 4 (extern "C").
@@ -15254,6 +15273,7 @@ static void wf_pp_handle_line_cold(WfEngine* eng, uint64_t q, uint64_t next, boo
                         }
                     }
                 }
+                fr->marker_class = seen_sys ? 2u : 1u;
                 if (!flags_ok)
                 {
                     wf_fail_cold(eng, "invalid flag line marker directive");

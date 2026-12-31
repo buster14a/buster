@@ -1602,6 +1602,7 @@ static void wf_engine_reset_warm(WfEngine* eng)
     eng->inc_stack[0].ts_len = 0u;
     eng->inc_stack[0].include_level = 0u;
     eng->inc_stack[0].marker_depth = 0u;
+    eng->inc_stack[0].marker_class = 0u;
     eng->sde_state = BUSTER_WF_SDE_UNCHECKED;
     eng->pp_has_unit_time = false;
     {
