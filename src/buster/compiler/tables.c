@@ -175,11 +175,6 @@ typedef enum WfPlan
     X(QFN, qfn, sizeof(WfFnJob), DENSE, 6)                                       \
     X(QFN_PARAM, qfn_pids, sizeof(uint32_t), DENSE, 6)                           \
     X(QFN_PARAM, qfn_ptys, sizeof(uint32_t), DENSE, 6)                           \
-    X(LATE_NAME, late_names, sizeof(WfLateName), DENSE, 6)                       \
-    X(LATE_NAME, late_ids, sizeof(uint32_t), DENSE, 6)                           \
-    X(LATE_NAME, late_behind, sizeof(uint32_t), DENSE, 6)                        \
-    X(LATE_NAME, late_hidden, sizeof(uint32_t), DENSE, 6)                        \
-    X(LATE_NAME, late_least, sizeof(uint8_t), DENSE, 6)                          \
     X(STRUCT, structs, sizeof(WfStructInfo), DENSE, 6)                           \
     X(F64, f64_pool, sizeof(uint64_t), DENSE, 6)                                 \
     X(F64, f64_src, sizeof(uint64_t), DENSE, 6)                                  \
@@ -267,7 +262,12 @@ typedef enum WfPlan
     X(CONSTANTS, constants, 4096u, SLAB, 12)                                     \
     X(INIT_STACK, init_stack, 4096u, SLAB, 12)                                   \
     X(RO_STR, ro_str_memory, 1u, SLAB, 12)                                       \
-    X(ELF_WINDOW, elf_window, 1u, SLAB, 6)
+    X(ELF_WINDOW, elf_window, 1u, SLAB, 6)                                       \
+    X(LATE_NAME, late_names, sizeof(WfLateName), DENSE, 6)                       \
+    X(LATE_NAME, late_ids, sizeof(uint32_t), DENSE, 6)                           \
+    X(LATE_NAME, late_behind, sizeof(uint32_t), DENSE, 6)                        \
+    X(LATE_NAME, late_hidden, sizeof(uint32_t), DENSE, 6)                        \
+    X(LATE_NAME, late_least, sizeof(uint8_t), DENSE, 6)
 
 static const WfColumn wf_columns[] __attribute__((aligned(64))) = {
 #define BUSTER_WF_X(table_, field, bytes_, class_, align_) \

@@ -4247,17 +4247,6 @@ struct WfEngine
     WfFnJob* qfn;
     uint32_t* qfn_pids;
     uint32_t* qfn_ptys;
-    WfLateName* late_names; // in the file's order
-    uint32_t* late_ids;     // whose names they are
-    uint32_t* late_behind;  // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
-    uint32_t* late_hidden;  // the rows that the body being read hides
-    uint32_t* late_least;   // of each 64 of late_ids, the least, while the held-back bodies are read. It has a byte for each row.
-    uint32_t late_name_count;
-    uint32_t late_name_cap;
-    uint32_t late_name_moves; // how often rows have got other places, or the names of a unit began
-    uint32_t late_watch; // the names up to this identifier are noted when they are declared: all while functions are queued, else those up to held_ident, and none of a body's
-    uint32_t held_ident; // the last identifier, by number, in the held-back functions: they are numbered as they appear, so what appears behind those bodies has a higher number
-    uint32_t last_held;  // the last identifier, by number, in the function that was held back last
     bool fn_is_variadic;
     // A return is followed by other code even at the end of the text being lowered: in main, and in a statement expression.
     bool fn_return_jumps;
@@ -5087,6 +5076,8 @@ struct WfEngine
     uint32_t dm_edge;   // the edge that hdr_replay_var stands for, + 1 (demand.c)
     uint32_t dm_fill; // the tile's tokens before the ones that are being lexed
     struct WfDemand* dm;
+    uint32_t late_name_count; // of late_names. A table's are in the first 256 KiB, and here is room.
+    uint32_t late_name_cap;
     uint32_t addr_taken_ids[64 + 16] __attribute__((aligned(64))); // whole rows of 16 are written, the last one with names too many
     WfSwitchFrame switch_stack[16];
     // Static-initializer string-literal storage reuse pool (#6591).
@@ -5233,6 +5224,16 @@ struct WfEngine
     uint32_t place_whole[BUSTER_WF_PLACE_WHOLES]; // structs and unions that are known to have no `const` member, by the last bits of their numbers
     uint32_t place_fields; // so many of struct_fields have been looked at for it
     uint32_t place_member[BUSTER_WF_PLACE_MEMBERS / 16u] __attribute__((aligned(64))); // BUSTER_WF_PLACE_OWN and _BELOW, two bits for each name (wf_place_member_bits)
+    // The names behind waiting functions, at the tail so that no other field moves.
+    uint32_t late_watch __attribute__((aligned(64))); // the names up to this identifier are noted when they are declared: all while functions are queued, else those up to held_ident, and none of a body's
+    uint32_t late_name_moves; // how often rows have got other places, or the names of a unit began
+    uint32_t held_ident; // the last identifier, by number, in the held-back functions: they are numbered as they appear, so what appears behind those bodies has a higher number
+    uint32_t last_held;  // the last identifier, by number, in the function that was held back last
+    WfLateName* late_names; // in the file's order
+    uint32_t* late_ids;     // whose names they are
+    uint32_t* late_behind;  // HELD above BUSTER_WF_LATE_FNS_BITS bits for FNS
+    uint32_t* late_hidden;  // the rows that the body being read hides
+    uint32_t* late_least;   // of each 64 of late_ids, the least, while the held-back bodies are read. It has a byte for each row.
 #if BUSTER_WF_CXX
     CxxUnit cxx;
 #endif
