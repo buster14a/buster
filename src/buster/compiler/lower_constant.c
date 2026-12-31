@@ -3681,6 +3681,20 @@ static bool wf_ce_is_integer_cold(WfEngine* eng, WfCe* c, uint32_t ty, WfConst* 
     return taken;
 }
 
+// Fails the unit for an element of a static initializer that isn't constant for the reason WHY: NAME's object is read, unless that is 0.
+BUSTER_WF_COLD
+static void wf_ce_refuse_cold(WfEngine* eng, uint32_t name, uint32_t why)
+{
+    if (name != 0u && eng->binds[name] != 0u)
+    {
+        wf_fail_undeclared_cold(eng, name, wf_const_reason_text(why));
+    }
+    else
+    {
+        wf_fail_cold(eng, wf_const_reason_text(why));
+    }
+}
+
 // Evaluates the scalar of a static initializer at *pos_io, of the type target_ty at data_off: one constant expression, whose value is
 // stored, or a relocation. A compound literal in it has to be initialized first: then this reserves its .data, fills `lit_out`, leaves
 // `*pos_io` at its `{` and returns true, and is called again when that has been done (wf_init_global_run_cold). LITS is where those of
@@ -3770,14 +3784,9 @@ static bool wf_eval_global_scalar_cold(
     }
     else
     {
-        const uint32_t name = !wf_const_known(&r.c) ? r.c.name : 0u;
-        if (c.bad && name != 0u && eng->binds[name] != 0u)
+        if (c.bad)
         {
-            wf_fail_undeclared_cold(eng, name, wf_const_reason_text(c.why));
-        }
-        else if (c.bad)
-        {
-            wf_fail_cold(eng, wf_const_reason_text(c.why));
+            wf_ce_refuse_cold(eng, !wf_const_known(&r.c) ? r.c.name : 0u, c.why);
         }
         else
         {

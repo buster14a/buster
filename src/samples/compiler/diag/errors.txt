@@ -297,7 +297,7 @@ void_in_front_of_a_comma_in_an_extra_argument_in_sizeof_right|ok||void v(int); i
 overloaded_name_as_an_extra_argument_in_sizeof|'h': address of overloaded function is ambiguous||int __attribute__((overloadable)) h(int); double __attribute__((overloadable)) h(double); int g(int, ...); int f(void) { return sizeof(g(1, h)); }
 struct_behind_an_overloaded_call_in_sizeof|a structure, a union or a vector as the argument for a parameter that is none||int __attribute__((overloadable)) h(int); double __attribute__((overloadable)) h(double); struct S { int a; }; int p(int); int f(struct S s) { return sizeof((h)(1.0)) + sizeof(p(s)); }
 call_behind_an_overloaded_call_in_sizeof_right|ok||int __attribute__((overloadable)) h(int); double __attribute__((overloadable)) h(double); int p(int); int f(void) { return sizeof((h)(1.0)) + sizeof(p(1)) + sizeof((&h)(p(1))); }
-undeclared_in_assume|use of undeclared identifier 'nowhere'|cc accepts, opt accepts, #5564|int f(int a) { __builtin_assume(nowhere); return a; }
+undeclared_in_assume|use of undeclared identifier 'nowhere'||int f(int a) { __builtin_assume(nowhere); return a; }
 unknown_builtin_in_sizeof|unknown builtin '__builtin_nonesuch' is not supported||int f(int a) { return sizeof(__builtin_nonesuch(a)); }
 shuffle_of_ints_in_sizeof|__builtin_shufflevector takes two vectors of the same type||int f(int a) { return sizeof(__builtin_shufflevector(a, a, 0)); }
 shuffle_of_ints|__builtin_shufflevector takes two vectors of the same type||typedef int V4 __attribute__((vector_size(16))); V4 f(int a) { return __builtin_shufflevector(a, a, 0, 1, 2, 3); }
@@ -2644,3 +2644,102 @@ place_member_array|an array cannot be assigned to||struct S { int arr[3]; }; int
 place_right_step|ok||void f(int *a, char **b) { *++a = 1; *(int*)++a = 2; *--a += 3; **++b = 1; ++*++a; ++*a; *(int*)++*b = 1; }
 place_stars|ok||void f(int *const *const *a, int i) { ***a = 1; **a[i] = 2; *a[i][i] = 3; }
 place_stars_const|a const object cannot be changed||void f(int *const *const *a, int i) { **a = 0; }
+#
+# What nobody evaluates and no type needs is checked all the same (#6202, T4; compiler/lower_unread.c): each with its valid neighbour. The ones in ISO C are
+# in clauses.txt.
+excess_undeclared|use of undeclared identifier 'nope'||int f(void) { int a[2] = { 1, 2, nope }; return a[0]; }
+ok_excess_undeclared|ok||int f(int nope) { int a[2] = { 1, 2, nope }; return a[0]; }
+excess_undeclared_static|use of undeclared identifier 'nope'||int f(void) { static int a[2] = { 1, 2, nope }; return a[0]; }
+ok_excess_undeclared_static|ok||enum { nope }; int f(void) { static int a[2] = { 1, 2, nope }; return a[0]; }
+excess_undeclared_file|use of undeclared identifier 'nope'||int a[2] = { 1, 2, nope };
+ok_excess_undeclared_file|ok||enum { nope }; int a[2] = { 1, 2, nope };
+excess_star|indirection requires a pointer operand||struct P { int x; }; int f(int v) { struct P a = { 1, *v }; return a.x; }
+ok_excess_star|ok||struct P { int x; }; int f(int *v) { struct P a = { 1, *v }; return a.x; }
+excess_scalar|use of undeclared identifier 'nope'||int f(void) { int a = { 1, nope }; return a; }
+ok_excess_scalar|ok||int f(int nope) { int a = { 1, nope }; return a; }
+unread_statement_name|use of undeclared identifier 'nope'||int f(void) { return sizeof(({ nope; 1; })); }
+ok_unread_statement_name|ok||int f(int nope) { return sizeof(({ nope; 1; })); }
+unread_initializer|use of undeclared identifier 'nope'||int f(void) { return sizeof(({ int k = nope; k; })); }
+ok_unread_initializer|ok||int f(int nope) { return sizeof(({ int k = nope; k; })); }
+unread_initializer_list|indirection requires a pointer operand||struct P { int x; }; int f(int v) { return sizeof(({ struct P k = { .x = *v }; k; })); }
+ok_unread_initializer_list|ok||struct P { int x; }; int f(int *v) { return sizeof(({ struct P k = { .x = *v }; k; })); }
+unread_if|use of undeclared identifier 'nope'||int f(void) { return sizeof(({ if (nope) ; 1; })); }
+ok_unread_if|ok||int f(int nope) { return sizeof(({ if (nope) ; 1; })); }
+unread_if_record|a struct or union value cannot be converted to a scalar type||struct P { int x; }; int f(struct P s) { return sizeof(({ if (s) ; 1; })); }
+ok_unread_if_record|ok||struct P { int x; }; int f(struct P s) { return sizeof(({ if (s.x) ; 1; })); }
+unread_else|use of undeclared identifier 'nope'||int f(int a) { return sizeof(({ if (a) a = 1; else nope = 1; 1; })); }
+ok_unread_else|ok||int f(int a) { return sizeof(({ if (a) a = 1; else a = 2; 1; })); }
+unread_while|a void expression cannot be used as a value||void g(void); int f(void) { return sizeof(({ while (g()) ; 1; })); }
+ok_unread_while|ok||int g(void); int f(void) { return sizeof(({ while (g()) ; 1; })); }
+unread_do|use of undeclared identifier 'nope'||int f(int a) { return sizeof(({ do a = nope; while (a); 1; })); }
+ok_unread_do|ok||int f(int a) { return sizeof(({ do a = 1; while (a); 1; })); }
+unread_for|use of undeclared identifier 'i'||int f(void) { return sizeof(({ for (int i = 0; i < 3; i++) ; i; })); }
+ok_unread_for|ok||int f(int i) { return sizeof(({ for (int i = 0; i < 3; i++) ; i; })); }
+unread_for_step|use of undeclared identifier 'j'||int f(void) { return sizeof(({ for (int i = 0; i < 3; j++) ; 1; })); }
+ok_unread_for_step|ok||int f(void) { return sizeof(({ for (int i = 0; i < 3; i++) ; 1; })); }
+unread_switch_double|a switch on a value that is no integer||int f(double d) { return sizeof(({ switch (d) { case 1: ; } 1; })); }
+ok_unread_switch_double|ok||int f(int d) { return sizeof(({ switch (d) { case 1: ; } 1; })); }
+unread_case|use of undeclared identifier 'nope'||int f(int d) { return sizeof(({ switch (d) { case nope: ; } 1; })); }
+ok_unread_case|ok||int f(int d) { enum { nope }; return sizeof(({ switch (d) { case nope: ; } 1; })); }
+unread_block_ends|use of undeclared identifier 'b'||int f(void) { return sizeof(({ { int b = 1; b; } b; 1; })); }
+ok_unread_block_ends|ok||int f(int b) { return sizeof(({ { int b = 1; b; } b; 1; })); }
+unread_return|use of undeclared identifier 'nope'||int f(void) { return sizeof(({ return nope; 1; })); }
+ok_unread_return|ok||int f(int nope) { return sizeof(({ return nope; 1; })); }
+unread_goto|use of undeclared label 'out'||int f(void) { return sizeof(({ goto out; 1; })); }
+ok_unread_goto|ok||int f(void) { return sizeof(({ goto out; 1; })); out: return 2; }
+unread_label_address|use of undeclared label 'out'||int f(void) { return sizeof(&&out); }
+ok_unread_label_address|ok||int f(void) { return sizeof(&&out); out: return 2; }
+unread_asm_operand|use of undeclared identifier 'nope'||int f(void) { return sizeof(({ __asm__("" : : "r"(nope)); 1; })); }
+ok_unread_asm_operand|ok||int f(int nope) { return sizeof(({ __asm__("" : : "r"(nope)); 1; })); }
+choose_other|use of undeclared identifier 'nope'||int f(void) { return __builtin_choose_expr(1, 2, nope); }
+ok_choose_other|ok||int f(int nope) { return __builtin_choose_expr(1, 2, nope); }
+choose_other_first|indirection requires a pointer operand||int f(int v) { return __builtin_choose_expr(0, *v, 2); }
+ok_choose_other_first|ok||int f(int *v) { return __builtin_choose_expr(0, *v, 2); }
+choose_other_unread|indirection requires a pointer operand||int f(int v) { return sizeof(__builtin_choose_expr(1, 2, *v)); }
+ok_choose_other_unread|ok||int f(int *v) { return sizeof(__builtin_choose_expr(1, 2, *v)); }
+constant_p_star|indirection requires a pointer operand||int f(int v) { return __builtin_constant_p(*v); }
+ok_constant_p_star|ok||int f(int *v) { return __builtin_constant_p(*v); }
+constant_p_count|too many arguments to function call||int g(int); int f(void) { return __builtin_constant_p(g(1, 2)); }
+ok_constant_p_count|ok||int g(int); int f(void) { return __builtin_constant_p(g(1)); }
+constant_p_literal_with_union|too many arguments to function call||union U { int i; double d; }; struct Q { union U u; int b; }; int g(int); int f(union U u) { return __builtin_constant_p((struct Q){ .u = u, .b = g(1, 2) }); }
+ok_constant_p_literal_with_union|ok||union U { int i; double d; }; struct Q { union U u; int b; }; int g(int); int f(union U u) { return __builtin_constant_p((struct Q){ .u = u, .b = g(1) }); }
+unread_signbit|'->' of what is no pointer to a struct or union||int f(double *d) { return sizeof(__builtin_signbit(d->x)); }
+ok_unread_signbit|ok||int f(double *d) { return sizeof(__builtin_signbit(*d)); }
+call_own_enum_of_list|a function takes or returns an incomplete type||int d(enum S p);\nenum S { A };\nint f(void) { return d(A); }
+ok_call_own_enum_of_list|ok||enum S { A };\nint d(enum S p);\nint f(void) { return d(A); }
+call_own_struct_of_list|a function takes or returns an incomplete type||int d(struct S p);\nstruct S { int a; };\nint f(struct S s) { return d(s); }
+ok_call_own_struct_of_list|ok||struct S { int a; };\nint d(struct S p);\nint f(struct S s) { return d(s); }
+prototype_again_enum_behind|'d' is declared again with another type||int d(enum S *p);\nenum S { A };\nint d(enum S *p);
+ok_prototype_again_enum_behind|ok||enum S { A };\nint d(enum S *p);\nint d(enum S *p);
+unread_else_tag|sizeof or _Alignof of an incomplete struct or union type||int f(void) { return sizeof(({ if (sizeof(struct S { int a; })) ; else sizeof(struct T); 1; })); }
+ok_unread_else_tag|ok||int f(void) { return sizeof(({ if (sizeof(struct S { int a; })) ; else sizeof(struct S); 1; })); }
+unread_else_in_for|use of undeclared identifier 'i'||int f(void) { return sizeof(({ for (int i = 0; i < 1; i++) if (i) ; else (void)i; i; })); }
+ok_unread_else_in_for|ok||int f(int i) { return sizeof(({ for (int i = 0; i < 1; i++) if (i) ; else (void)i; i; })); }
+unread_substatement_tag|sizeof or _Alignof of an incomplete struct or union type||int f(int c) { return sizeof(({ if (c) sizeof(struct S { int a; }); else c = 2; sizeof(struct S); 1; })); }
+ok_unread_substatement_tag|ok||int f(int c) { return sizeof(({ { if (c) sizeof(struct S { int a; }); else sizeof(union S *); } 1; })); }
+unread_substatement_enumerator|use of undeclared identifier 'A'||int f(int c) { return sizeof(({ do sizeof(enum { A = 3 }); while (c); A; 1; })); }
+ok_unread_substatement_enumerator|ok||int f(int c) { return sizeof(({ do sizeof(enum { A = 3 }); while (c); int A = 1; A; })); }
+unread_condition_enumerator|use of undeclared identifier 'A'||int f(int c) { return sizeof(({ while (c && sizeof(enum { A = 3 })) c = A; A; 1; })); }
+ok_unread_condition_enumerator|ok||int f(int c) { return sizeof(({ while (c && sizeof(enum { A = 3 })) c = A; int A = 1; A; })); }
+unread_case_range|use of undeclared identifier 'nope'||int f(int x) { return sizeof(({ switch (x) { case sizeof(int (*)(int, ...)) ... nope: ; } 1; })); }
+ok_unread_case_range|ok||int f(int x) { return sizeof(({ switch (x) { case sizeof(int (*)(int, ...)) ... 10: ; } 1; })); }
+unread_case_variable|not a constant in an integer constant expression: 'x'||int f(int x) { return sizeof(({ switch (x) { case x: ; } 1; })); }
+ok_unread_case_variable|ok||int f(int x) { return sizeof(({ switch (x) { case sizeof(x): ; } 1; })); }
+unread_fallthrough|use of undeclared identifier 'nope'||int f(int x) { return sizeof(({ switch (x) { case 1: __attribute__((fallthrough)); case nope: ; } 1; })); }
+ok_unread_fallthrough|ok||int f(int x) { return sizeof(({ switch (x) { case 1: __attribute__((fallthrough)); case 2: ; } 1; })); }
+excess_old_designator|use of undeclared identifier 'nope'||struct S { int a; }; int f(void) { return sizeof((struct S[1]){ { 1 }, { a: nope } }); }
+ok_excess_old_designator|ok||struct S { int a; }; int f(void) { return sizeof((struct S[1]){ { 1 }, { a: 2 } }); }
+unread_static_not_constant|initializer element is not a compile-time constant: it calls a function||int g(void); int f(void) { return sizeof(({ static int x = g(); x; })); }
+ok_unread_static_not_constant|ok||int g(void); int f(void) { return sizeof(({ static int x = sizeof(g()); x; })); }
+unread_vla_initializer|an array of variable length cannot be initialized||int f(int n) { return sizeof(({ int a[n] = { 0 }; 1; })); }
+ok_unread_vla_initializer|ok||int f(int n) { return sizeof(({ int a[n]; int b[2] = { 0 }; 1; })); }
+unread_incomplete_object|a variable has an incomplete struct or union type||int f(void) { return sizeof(({ struct S; struct S x; 1; })); }
+ok_unread_incomplete_object|ok||int f(void) { return sizeof(({ struct S; extern struct S x; 1; })); }
+unread_label_twice|redefinition of label 'in'||int f(void) { return sizeof(({ in: ; { in: ; } 1; })); }
+ok_unread_label_twice|ok||int f(void) { return sizeof(({ in: ; { inner: ; } 1; })); }
+unread_asm_goto|use of undeclared label 'out'||int f(void) { return sizeof(({ __asm__ goto("" : : : : out); 1; })); }
+ok_unread_asm_goto|ok||int f(void) { return sizeof(({ __asm__ goto("" : : : : out); 1; })); out: return 1; }
+unread_assertion|static assertion failed: no||int f(void) { return sizeof(({ { _Static_assert(0, "no"); } 1; })); }
+ok_unread_assertion|ok||int f(void) { return sizeof(({ { _Static_assert(1, "no"); } 1; })); }
+unread_range_of_unions|no member named 'c'||union U { int a; double b; }; int f(void) { return sizeof((union U[]){ [0 ... 4194304].c = 1 }) != 0; }
+ok_unread_range_of_unions|ok||union U { int a; double b; }; int f(void) { return sizeof((union U[]){ [0 ... 4194304].a = 1 }) != 0; }
