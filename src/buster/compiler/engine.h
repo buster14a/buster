@@ -5081,6 +5081,8 @@ struct WfEngine
     // Tile-local `static inline` prefix cache for wf_fs_inline_run (compiler/lower_decl_phrase.c, #6506).
     WfFsInlPrefix inl_prefixes[BUSTER_WF_INL_PREFIXES];
     uint64_t expr_sc_meta[BUSTER_WF_EXPR_STACK_CAP] __attribute__((aligned(64)));
+    // For each value of expr_vstk that is the first operand of a `&&`, `||` or `?:`, the token behind that operator (wf_val_folded_cold).
+    uint32_t expr_at[BUSTER_WF_EXPR_STACK_CAP + 1u];
     WfGotoLabel goto_labels[BUSTER_WF_MAX_GOTO_LABELS];
     uint32_t ctrl_cont_lbl[BUSTER_WF_MAX_CONTROL];
     WfSymAlias sym_aliases[BUSTER_WF_MAX_SYM_ALIASES];
