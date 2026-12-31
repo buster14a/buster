@@ -10817,6 +10817,25 @@ static uint32_t wf_pp_detect_guard_prefix_cold(const uint8_t* src, uint32_t star
 }
 
 // Detect classic MI include guard (`#ifndef GUARD` + `#define GUARD` ... matching `#endif` at EOF).
+static inline bool wf_guard_hash_before_ambiguous(const uint8_t* src, uint32_t floor, uint32_t hpos)
+{
+    uint32_t b = hpos;
+    while (b > floor && (src[b - 1u] == ' ' || src[b - 1u] == '\t' || src[b - 1u] == '\v' || src[b - 1u] == '\f'))
+    {
+        b -= 1u;
+    }
+    return b > floor && (src[b - 1u] == '/' || src[b - 1u] == '\\');
+}
+
+static inline bool wf_guard_name_spliced(const uint8_t* src, uint32_t q, uint32_t end)
+{
+    while (q < end && wf_pp_is_ident_cont(src[q]))
+    {
+        q += 1u;
+    }
+    return q < end && (src[q] == '\\' || (src[q] == '?' && q + 1u < end && src[q + 1u] == '?'));
+}
+
 BUSTER_WF_WARM_FE
 static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uint32_t end, uint32_t* out_off)
 {
@@ -10937,19 +10956,35 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         break;
                                     }
                                     remaining = ev & (ev - 1u);
+                                    if (src[hpos] == '%')
+                                    {
+                                        // A '%:' directive (#5303): read the header in full, not taken for a guarded one.
+                                        result = 0u;
+                                        done = true;
+                                        break;
+                                    }
+                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line))
+                                    {
+                                        if (BUSTER_UNLIKELY(wf_guard_hash_before_ambiguous(src, start, hpos)))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
+                                        }
+                                        continue;
+                                    }
                                     uint32_t q = hpos + 1u;
                                     uint8_t c0 = src[q];
                                     if (BUSTER_UNLIKELY(c0 != 'e' && c0 != 'i'))
                                     {
+                                        if (c0 == '/' || c0 == '\\' || (c0 == '?' && q + 1u < end && src[q + 1u] == '?'))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
+                                        }
                                         if (c0 != ' ' && c0 != '\t' && c0 != '\v' && c0 != '\f')
                                         {
-                                            if (src[hpos] == '%' || ((c0 == '/' || c0 == '\\') && wf_skip_hash_line_start(src, start, hpos, &skip_line)))
-                                            {
-                                                // A '%:' directive (#5303) or comment/splice after '#': read the header in full.
-                                                result = 0u;
-                                                done = true;
-                                                break;
-                                            }
                                             continue;
                                         }
                                         while (q < end && (src[q] == ' ' || src[q] == '\t' || src[q] == '\v' || src[q] == '\f'))
@@ -10961,7 +10996,7 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             break;
                                         }
                                         c0 = src[q];
-                                        if ((c0 == '/' || c0 == '\\') && wf_skip_hash_line_start(src, start, hpos, &skip_line))
+                                        if (c0 == '/' || c0 == '\\' || (c0 == '?' && q + 1u < end && src[q + 1u] == '?'))
                                         {
                                             result = 0u;
                                             done = true;
@@ -10972,9 +11007,11 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                             continue;
                                         }
                                     }
-                                    if (!wf_skip_hash_line_start(src, start, hpos, &skip_line))
+                                    if (BUSTER_UNLIKELY(wf_guard_name_spliced(src, q, end)))
                                     {
-                                        continue;
+                                        result = 0u;
+                                        done = true;
+                                        break;
                                     }
                                     uint16_t d2 = 0u;
                                     if (q + 1u < end)
@@ -11054,14 +11091,25 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         done = true;
                                         break;
                                     }
-                                    if (c == '#' && wf_skip_hash_line_start(src, start, p, &skip_line))
+                                    if (c == '#')
                                     {
+                                        if (!wf_skip_hash_line_start(src, start, p, &skip_line))
+                                        {
+                                            if (BUSTER_UNLIKELY(wf_guard_hash_before_ambiguous(src, start, p)))
+                                            {
+                                                result = 0u;
+                                                done = true;
+                                                break;
+                                            }
+                                            p += 1u;
+                                            continue;
+                                        }
                                         uint32_t q = p + 1u;
                                         while (q < end && (src[q] == ' ' || src[q] == '\t' || src[q] == '\v' || src[q] == '\f'))
                                         {
                                             q += 1u;
                                         }
-                                        if (q < end && (src[q] == '/' || src[q] == '\\'))
+                                        if (q < end && (src[q] == '/' || src[q] == '\\' || (src[q] == '?' && q + 1u < end && src[q + 1u] == '?')))
                                         {
                                             result = 0u;
                                             done = true;
@@ -11071,6 +11119,12 @@ static uint32_t wf_pp_detect_guard_cold(const WfEngine* eng, uint32_t start, uin
                                         while (q < end && wf_pp_is_ident_cont(src[q]))
                                         {
                                             q += 1u;
+                                        }
+                                        if (q < end && (src[q] == '\\' || (src[q] == '?' && q + 1u < end && src[q + 1u] == '?')))
+                                        {
+                                            result = 0u;
+                                            done = true;
+                                            break;
                                         }
                                         const uint32_t dl = q - ds;
                                         if ((dl == 2u && memcmp(src + ds, "if", 2u) == 0) ||
