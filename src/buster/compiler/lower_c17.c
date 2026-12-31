@@ -7743,6 +7743,153 @@ static void wf_emit_overflow_cold(WfEngine* eng, uint8_t op, const uint32_t* as,
     }
 }
 
+// Evaluates a long double builtin argument into a dedicated 16-byte stack slot (10 value bytes + 6 zero bytes),
+// touching only RAX and RCX so no enclosing live register is clobbered and no x87 exception is raised on copy.
+BUSTER_WF_PRESERVE_COLD_OZ
+static int32_t wf_eval_num_extrema_ld_arg_cold(WfEngine* eng, uint32_t as, uint32_t ae, uint32_t outer_live)
+{
+    const WfVal v = wf_lower_expr_slice_ex(eng, as, ae, WF_REG_RAX, outer_live);
+    const WfVal conv = wf_emit_cast_cold(eng, v, wf_ty_ldouble(), WF_REG_RAX);
+    const int32_t slot = wf_i128_alloc_temp_cold(eng);
+    if (!eng->failed)
+    {
+        uint8_t base = wf_val_is_stack(conv) ? WF_REG_RBP : wf_val_reg(conv);
+        const int32_t disp = wf_val_disp(conv);
+        if (base == WF_REG_RAX)
+        {
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, 3u, WF_REG_RCX, WF_REG_RAX, 0u, 0u, 0));
+            base = WF_REG_RCX;
+        }
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, base, 0u, 0u, disp));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP16U, 2u, WF_REG_RAX, base, 0u, 0u, disp + 8));
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot + 8));
+    }
+    return slot;
+}
+
+// Inline -O0 lowering of __builtin_f{max,min}imum_num{,f,l} (#6880): evaluates both operands once in order,
+// orders -0.0 below +0.0, returns the numeric operand when one is NaN, returns a quiet NaN when both are NaN,
+// and raises FE_INVALID iff an operand is a signaling NaN (using ucomiss/ucomisd/fucomip, never comiss/maxss).
+BUSTER_WF_PRESERVE_COLD_OZ
+static WfVal wf_emit_num_extrema_cold(
+    WfEngine* eng, uint8_t param_bt, bool is_max, const uint32_t* as, const uint32_t* ae, uint32_t nargs, uint32_t rty,
+    uint32_t outer_live, bool* out_in_rax)
+{
+    WfVal result = wf_val_pack(WF_REG_RAX, 0u, rty, 0);
+    *out_in_rax = false;
+    if (eng->failed || nargs != 2u)
+    {
+        if (param_bt == WF_BT_LDOUBLE)
+        {
+            result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, wf_i128_alloc_temp_cold(eng));
+        }
+        else
+        {
+            *out_in_rax = true;
+        }
+    }
+    else if (param_bt == WF_BT_LDOUBLE)
+    {
+        const int32_t slot_a = wf_eval_num_extrema_ld_arg_cold(eng, as[0], ae[0], outer_live);
+        const int32_t slot_b = wf_eval_num_extrema_ld_arg_cold(eng, as[1], ae[1], outer_live);
+        if (!eng->failed)
+        {
+            wf_maybe_flush_mops(eng);
+            const uint32_t lbl_nan = eng->label_count++;
+            const uint32_t lbl_ret_b = eng->label_count++;
+            const uint32_t lbl_done = eng->label_count++;
+            static const uint8_t fucomip_pop[4] = { 0xDFu, 0xE9u, 0xDDu, 0xD8u }; // fucomip st(0), st(1); fstp st(0)
+            static const uint8_t dup_fucomip[6] = { 0xD9u, 0xC0u, 0xDFu, 0xE9u, 0xDDu, 0xD8u }; // fld st(0); fucomip; fstp
+            static const uint8_t test_sign16[5] = { 0xA9u, 0x00u, 0x80u, 0x00u, 0x00u }; // test eax, 0x8000
+            static const uint8_t faddp_ins[2] = { 0xDEu, 0xC1u }; // faddp st(1), st(0)
+
+            wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, slot_b); // st(1) = b
+            wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, slot_a); // st(0) = a
+            wf_emit_raw_cold(eng, fucomip_pop, 4u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_P, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_nan));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, is_max ? WF_CC_A : WF_CC_B, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, is_max ? WF_CC_B : WF_CC_A, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_ret_b));
+            // Equal ordered values: only +0.0L vs -0.0L differ in sign.
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP16U, 2u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_a + 8));
+            wf_emit_raw_cold(eng, test_sign16, 5u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, is_max ? WF_CC_E : WF_CC_NE, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_ret_b));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_b));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_a));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_b + 8));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_a + 8));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_nan));
+            wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, slot_b);
+            wf_emit_raw_cold(eng, dup_fucomip, 6u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NP, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_ret_b));
+            wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, slot_a);
+            wf_emit_raw_cold(eng, dup_fucomip, 6u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NP, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+            // Both operands are NaN: faddp quiets any sNaN without raising FE_INVALID on two qNaNs.
+            wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, slot_a);
+            wf_emit_x87_mem_cold(eng, 0xDBu, 5u, WF_REG_RBP, slot_b);
+            wf_emit_raw_cold(eng, faddp_ins, 2u);
+            wf_emit_x87_mem_cold(eng, 0xDBu, 7u, WF_REG_RBP, slot_a);
+
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_done));
+        }
+        result = wf_val_pack(WF_REG_RBP, BUSTER_WF_VAL_LVAL | BUSTER_WF_VAL_STACK, rty, slot_a);
+    }
+    else
+    {
+        const bool is_f64 = param_bt == WF_BT_DOUBLE;
+        wf_eval_builtin_arg_cold(eng, param_bt, as[0], ae[0], WF_REG_RAX, outer_live);
+        eng->fn_next_slot -= 8;
+        const int32_t slot_a = eng->fn_next_slot;
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_STORE_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_a));
+        wf_eval_builtin_arg_cold(eng, param_bt, as[1], ae[1], WF_REG_RCX, outer_live);
+        wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LOAD_DISP, 3u, WF_REG_RAX, WF_REG_RBP, 0u, 0u, slot_a));
+        if (!eng->failed)
+        {
+            wf_maybe_flush_mops(eng);
+            const uint32_t lbl_nan = eng->label_count++;
+            const uint32_t lbl_ret_b = eng->label_count++;
+            const uint32_t lbl_done = eng->label_count++;
+            const uint8_t ucomis_01[4] = { 0x66u, 0x0Fu, 0x2Eu, 0xC1u }; // ucomisd/ss xmm0, xmm1
+            const uint8_t ucomis_11[4] = { 0x66u, 0x0Fu, 0x2Eu, 0xC9u }; // ucomisd/ss xmm1, xmm1
+            const uint8_t ucomis_00[4] = { 0x66u, 0x0Fu, 0x2Eu, 0xC0u }; // ucomisd/ss xmm0, xmm0
+            const uint8_t test_a[3] = { 0x48u, 0x85u, 0xC0u };           // test rax/eax, rax/eax
+            const uint8_t add_01[4] = { is_f64 ? 0xF2u : 0xF3u, 0x0Fu, 0x58u, 0xC1u }; // addsd/ss xmm0, xmm1
+
+            wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 0u, WF_REG_RAX);
+            wf_emit_xmm_mov_gp_cold(eng, true, is_f64, 1u, WF_REG_RCX);
+            wf_emit_raw_cold(eng, is_f64 ? ucomis_01 : ucomis_01 + 1u, is_f64 ? 4u : 3u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_P, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_nan));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, is_max ? WF_CC_A : WF_CC_B, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, is_max ? WF_CC_B : WF_CC_A, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_ret_b));
+            // Equal ordered values: sign bit of RAX/EAX distinguishes +0.0 from -0.0.
+            wf_emit_raw_cold(eng, is_f64 ? test_a : test_a + 1u, is_f64 ? 3u : 2u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, is_max ? WF_CC_NS : WF_CC_S, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_ret_b));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_MOV_RR, is_f64 ? 3u : 2u, WF_REG_RAX, WF_REG_RCX, 0u, 0u, 0));
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JMP_REL32, 2u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_nan));
+            wf_emit_raw_cold(eng, is_f64 ? ucomis_11 : ucomis_11 + 1u, is_f64 ? 4u : 3u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NP, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_ret_b));
+            wf_emit_raw_cold(eng, is_f64 ? ucomis_00 : ucomis_00 + 1u, is_f64 ? 4u : 3u);
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_JCC_REL32, 2u, 0u, 0u, WF_CC_NP, BUSTER_WF_MOP_FLAG_BRANCH, (int32_t)lbl_done));
+            // Both operands are NaN: addss/addsd quiets any sNaN without raising FE_INVALID on two qNaNs.
+            wf_emit_raw_cold(eng, add_01, 4u);
+            wf_emit_xmm_mov_gp_cold(eng, false, is_f64, 0u, WF_REG_RAX);
+
+            wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_LABEL, 0u, 0u, 0u, 0u, BUSTER_WF_MOP_FLAG_LABEL, (int32_t)lbl_done));
+        }
+        *out_in_rax = true;
+    }
+    return result;
+}
+
 // The call of the builtin ROW, which has no keyword, with the arguments [lparen + 1, rparen). Returns false for a builtin that only
 // the optimizing path has.
 BUSTER_WF_PRESERVE_COLD
@@ -7939,6 +8086,17 @@ static bool wf_eval_named_builtin_cold(
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHL_RI, size, dst_reg, 0u, 0u, 0u, 1));
             wf_emit_mop_fast(eng, wf_mop_pack(WF_MOP_SHR_RI, size, dst_reg, 0u, 0u, 0u, 1));
             *out_val = wf_val_pack(dst_reg, 0u, rty, 0);
+        }
+        break;
+        case WF_BUILTIN_FMAXIMUM_NUM:
+        case WF_BUILTIN_FMAXIMUM_NUMF:
+        case WF_BUILTIN_FMAXIMUM_NUML:
+        case WF_BUILTIN_FMINIMUM_NUM:
+        case WF_BUILTIN_FMINIMUM_NUMF:
+        case WF_BUILTIN_FMINIMUM_NUML:
+        {
+            const bool is_max = which <= WF_BUILTIN_FMAXIMUM_NUML;
+            *out_val = wf_emit_num_extrema_cold(eng, params[0], is_max, as, ae, nargs, rty, outer_live, &in_rax);
         }
         break;
         case WF_BUILTIN_COMPLEX: *out_val = wf_eval_builtin_complex_cold(eng, lparen, rparen, dst_reg, outer_live); break;

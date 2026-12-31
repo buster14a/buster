@@ -7952,6 +7952,154 @@ static WfB1Val wf_b1_emit_ffs(WfB1FnCtx* fc, uint32_t x, bool is64)
     return res;
 }
 
+// Clang's C23 numeric extrema builtins (__builtin_f{max,min}imum_num{,f,l}, #6880) lowered directly in SSA IR.
+// Callers must freeze live outer expression operands (wf_sink_freeze_all_live) before calling since this splits blocks.
+BUSTER_WF_COLD
+static WfB1Val wf_b1_emit_num_extrema(WfB1FnCtx* fc, uint32_t a_in, uint32_t b_in, uint32_t rty, uint8_t ir_ty, bool is_max)
+{
+    WfB1Val res = wf_b1_v_none();
+    if (wf_b1_ok(fc))
+    {
+        if (fc->cur_terminated)
+        {
+            res = wf_b1_make_rval(a_in, rty, 0u);
+        }
+        else
+        {
+            WfOptSsaBuilder* const ssa = fc->ssa;
+            const uint32_t none = BUSTER_WF_IR_VAL_NONE;
+            const uint16_t fp_fl = fc->fp_flags;
+            const uint32_t a = wf_opt_ssa_freeze_read(ssa, a_in);
+            const uint32_t b = wf_opt_ssa_freeze_read(ssa, b_in);
+            const uint32_t bb_ord = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_le = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_eq = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_eq_neg = ir_ty == WF_IR_TY_F80 ? wf_opt_ssa_new_block(ssa) : 0u;
+            const uint32_t bb_eq_join = ir_ty == WF_IR_TY_F80 ? wf_opt_ssa_new_block(ssa) : 0u;
+            const uint32_t bb_le_join = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_ord_join = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_nan = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_nan_a = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_both_nan = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_nan_a_join = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_nan_join = wf_opt_ssa_new_block(ssa);
+            const uint32_t bb_join = wf_opt_ssa_new_block(ssa);
+            const uint32_t slot = ir_ty == WF_IR_TY_F80 ? wf_opt_ssa_emit_stack(ssa, 16u, 16u) : 0u;
+            const bool oom = bb_ord == BUSTER_WF_IR_BB_NONE || bb_le == BUSTER_WF_IR_BB_NONE || bb_eq == BUSTER_WF_IR_BB_NONE ||
+                             (ir_ty == WF_IR_TY_F80 && (bb_eq_neg == BUSTER_WF_IR_BB_NONE || bb_eq_join == BUSTER_WF_IR_BB_NONE || slot == none)) ||
+                             bb_le_join == BUSTER_WF_IR_BB_NONE || bb_ord_join == BUSTER_WF_IR_BB_NONE ||
+                             bb_nan == BUSTER_WF_IR_BB_NONE || bb_nan_a == BUSTER_WF_IR_BB_NONE ||
+                             bb_both_nan == BUSTER_WF_IR_BB_NONE || bb_nan_a_join == BUSTER_WF_IR_BB_NONE ||
+                             bb_nan_join == BUSTER_WF_IR_BB_NONE || bb_join == BUSTER_WF_IR_BB_NONE;
+            if (oom)
+            {
+                wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "no room for numeric extrema blocks");
+            }
+            else
+            {
+                // Unordered check first via ucomiss/ucomisd/fucomip (no signal flag): raises FE_INVALID iff an operand is sNaN.
+                const uint32_t uno = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fp_fl, a, b, none, WF_IR_FCMP_UNO, 0u, 0u);
+                wf_b1_emit_cond_br(fc, uno, bb_nan, bb_ord);
+
+                wf_opt_ssa_set_block(ssa, bb_ord);
+                fc->cur_terminated = false;
+                const uint32_t first_wins = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fp_fl, a, b, none,
+                                                               is_max ? WF_IR_FCMP_OGT : WF_IR_FCMP_OLT, 0u, 0u);
+                wf_b1_emit_cond_br(fc, first_wins, bb_ord_join, bb_le);
+
+                wf_opt_ssa_set_block(ssa, bb_le);
+                fc->cur_terminated = false;
+                const uint32_t second_wins = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fp_fl, a, b, none,
+                                                                is_max ? WF_IR_FCMP_OLT : WF_IR_FCMP_OGT, 0u, 0u);
+                wf_b1_emit_cond_br(fc, second_wins, bb_le_join, bb_eq);
+
+                wf_opt_ssa_set_block(ssa, bb_eq);
+                fc->cur_terminated = false;
+                uint32_t eq_res = a;
+                uint32_t eq_exit = bb_eq;
+                if (ir_ty != WF_IR_TY_F80)
+                {
+                    // Equal ordered binary32/binary64 values have identical bits except +0.0 vs -0.0: AND yields +0.0, OR yields -0.0.
+                    const uint8_t bits_ty = ir_ty == WF_IR_TY_F64 ? WF_IR_TY_I64 : WF_IR_TY_I32;
+                    const uint32_t ba = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, bits_ty, a);
+                    const uint32_t bb_bits = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, bits_ty, b);
+                    const uint32_t combined = wf_b1_emit_op2(fc, is_max ? WF_IR_OP_AND : WF_IR_OP_OR, bits_ty, ba, bb_bits);
+                    eq_res = wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, ir_ty, combined);
+                    wf_b1_emit_br(fc, bb_le_join);
+                }
+                else
+                {
+                    (void)wf_b1_emit_store(fc, 0u, slot, a, 0u, wf_ir_meta_pack(16u, 0u));
+                    const uint32_t se_ptr = wf_b1_emit_ptradd_const(fc, slot, 8);
+                    const uint32_t se16 = wf_b1_emit_checked(fc, WF_IR_OP_LOAD, WF_IR_TY_I16, 0u, se_ptr, none, none, 0u, 0u, wf_ir_meta_pack(2u, 0u));
+                    const uint32_t se32 = wf_b1_emit_op1(fc, WF_IR_OP_ZEXT, WF_IR_TY_I32, se16);
+                    const uint32_t sign = wf_b1_emit_op2(fc, WF_IR_OP_AND, WF_IR_TY_I32, se32, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0x8000u));
+                    const uint32_t is_neg = wf_b1_emit_icmp(fc, WF_IR_ICMP_NE, sign, wf_b1_emit_iconst(fc, WF_IR_TY_I32, 0u));
+                    wf_b1_emit_cond_br(fc, is_neg, bb_eq_neg, bb_eq_join);
+
+                    wf_opt_ssa_set_block(ssa, bb_eq_neg);
+                    fc->cur_terminated = false;
+                    wf_b1_emit_br(fc, bb_eq_join);
+
+                    wf_opt_ssa_set_block(ssa, bb_eq_join);
+                    fc->cur_terminated = false;
+                    eq_res = wf_opt_ssa_emit_direct_phi2(ssa, WF_IR_TY_F80, bb_eq, is_max ? a : b, bb_eq_neg, is_max ? b : a);
+                    eq_exit = bb_eq_join;
+                    wf_b1_emit_br(fc, bb_le_join);
+                }
+
+                wf_opt_ssa_set_block(ssa, bb_le_join);
+                fc->cur_terminated = false;
+                const uint32_t le_res = wf_opt_ssa_emit_direct_phi2(ssa, ir_ty, bb_le, b, eq_exit, eq_res);
+                wf_b1_emit_br(fc, bb_ord_join);
+
+                wf_opt_ssa_set_block(ssa, bb_ord_join);
+                fc->cur_terminated = false;
+                const uint32_t ord_res = wf_opt_ssa_emit_direct_phi2(ssa, ir_ty, bb_ord, a, bb_le_join, le_res);
+                wf_b1_emit_br(fc, bb_join);
+
+                wf_opt_ssa_set_block(ssa, bb_nan);
+                fc->cur_terminated = false;
+                const uint32_t b_ord = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fp_fl, b, b, none, WF_IR_FCMP_ORD, 0u, 0u);
+                wf_b1_emit_cond_br(fc, b_ord, bb_nan_join, bb_nan_a);
+
+                wf_opt_ssa_set_block(ssa, bb_nan_a);
+                fc->cur_terminated = false;
+                const uint32_t a_ord = wf_b1_emit_checked(fc, WF_IR_OP_FCMP, WF_IR_TY_I1, fp_fl, a, a, none, WF_IR_FCMP_ORD, 0u, 0u);
+                wf_b1_emit_cond_br(fc, a_ord, bb_nan_a_join, bb_both_nan);
+
+                wf_opt_ssa_set_block(ssa, bb_both_nan);
+                fc->cur_terminated = false;
+                const uint32_t qnan = wf_b1_emit_checked(fc, WF_IR_OP_FADD, ir_ty, fp_fl, a, b, none, 0u, 0u, 0u);
+                wf_b1_emit_br(fc, bb_nan_a_join);
+
+                wf_opt_ssa_set_block(ssa, bb_nan_a_join);
+                fc->cur_terminated = false;
+                const uint32_t nan_a_res = wf_opt_ssa_emit_direct_phi2(ssa, ir_ty, bb_nan_a, a, bb_both_nan, qnan);
+                wf_b1_emit_br(fc, bb_nan_join);
+
+                wf_opt_ssa_set_block(ssa, bb_nan_join);
+                fc->cur_terminated = false;
+                const uint32_t nan_res = wf_opt_ssa_emit_direct_phi2(ssa, ir_ty, bb_nan, b, bb_nan_a_join, nan_a_res);
+                wf_b1_emit_br(fc, bb_join);
+
+                wf_opt_ssa_set_block(ssa, bb_join);
+                fc->cur_terminated = false;
+                const uint32_t final_res = wf_opt_ssa_emit_direct_phi2(ssa, ir_ty, bb_ord_join, ord_res, bb_nan_join, nan_res);
+                if (eq_res == none || le_res == none || ord_res == none || nan_a_res == none || nan_res == none || final_res == none)
+                {
+                    wf_b1_refuse(fc, WF_B1_REFUSE_CAP_EXCEEDED, "numeric extrema phi2 cap");
+                }
+                else
+                {
+                    res = wf_b1_make_rval(final_res, rty, 0u);
+                }
+            }
+        }
+    }
+    return res;
+}
+
 // __builtin_add_overflow and its like: A TOK B is stored through POINTER as its type, and the result is whether that changed the value.
 // The exact result is computed in a type that holds it: a `long` for operands of up to 32 bits, and else an __int128, except where two
 // numbers of the result's own 64-bit type are added or subtracted. A product of two unsigned numbers can look negative in either,

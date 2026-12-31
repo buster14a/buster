@@ -3007,6 +3007,7 @@ typedef enum WfBuiltinType : uint8_t
     WF_BT_ULLONG,
     WF_BT_FLOAT,
     WF_BT_DOUBLE,
+    WF_BT_LDOUBLE,
     WF_BT_POINTER, // to void
     WF_BT_V16QI,   // the vectors: how many lanes, of char, int or long long
     WF_BT_V4SI,
@@ -3059,6 +3060,12 @@ typedef enum WfNamedBuiltin : uint8_t
     WF_BUILTIN_ALLOCA,
     WF_BUILTIN_FABS,
     WF_BUILTIN_FABSF,
+    WF_BUILTIN_FMAXIMUM_NUM,
+    WF_BUILTIN_FMAXIMUM_NUMF,
+    WF_BUILTIN_FMAXIMUM_NUML,
+    WF_BUILTIN_FMINIMUM_NUM,
+    WF_BUILTIN_FMINIMUM_NUMF,
+    WF_BUILTIN_FMINIMUM_NUML,
     WF_BUILTIN_COMPLEX,
     WF_BUILTIN_ROTATELEFT32,
     WF_BUILTIN_ROTATELEFT64,
@@ -3134,6 +3141,13 @@ static const WfNamedBuiltinRow wf_named_builtins[WF_BUILTIN_COUNT] __attribute__
     // Without a call, as clang and gcc have them: glibc's are in libm, which a program that only takes a magnitude may not link.
     [WF_BUILTIN_FABS] = { "fabs", { WF_BT_DOUBLE, 1u, 1u, { WF_BT_DOUBLE } }, 0u },
     [WF_BUILTIN_FABSF] = { "fabsf", { WF_BT_FLOAT, 1u, 1u, { WF_BT_FLOAT } }, 0u },
+    // Clang's C23 numeric extrema builtins, lowered inline without a libm call (#6880).
+    [WF_BUILTIN_FMAXIMUM_NUM] = { "fmaximum_num", { WF_BT_DOUBLE, 2u, 2u, { WF_BT_DOUBLE, WF_BT_DOUBLE } }, 0u },
+    [WF_BUILTIN_FMAXIMUM_NUMF] = { "fmaximum_numf", { WF_BT_FLOAT, 2u, 2u, { WF_BT_FLOAT, WF_BT_FLOAT } }, 0u },
+    [WF_BUILTIN_FMAXIMUM_NUML] = { "fmaximum_numl", { WF_BT_LDOUBLE, 2u, 2u, { WF_BT_LDOUBLE, WF_BT_LDOUBLE } }, 0u },
+    [WF_BUILTIN_FMINIMUM_NUM] = { "fminimum_num", { WF_BT_DOUBLE, 2u, 2u, { WF_BT_DOUBLE, WF_BT_DOUBLE } }, 0u },
+    [WF_BUILTIN_FMINIMUM_NUMF] = { "fminimum_numf", { WF_BT_FLOAT, 2u, 2u, { WF_BT_FLOAT, WF_BT_FLOAT } }, 0u },
+    [WF_BUILTIN_FMINIMUM_NUML] = { "fminimum_numl", { WF_BT_LDOUBLE, 2u, 2u, { WF_BT_LDOUBLE, WF_BT_LDOUBLE } }, 0u },
     [WF_BUILTIN_COMPLEX] = { "complex", { WF_BT_COMPLEX, 2u, 2u, { WF_BT_ANY, WF_BT_ANY } }, 0u },
     [WF_BUILTIN_ROTATELEFT32] = { "rotateleft32", { WF_BT_UINT, 2u, 2u, { WF_BT_UINT, WF_BT_UINT } }, 0u },
     [WF_BUILTIN_ROTATELEFT64] = { "rotateleft64", { WF_BT_ULONG, 2u, 2u, { WF_BT_ULONG, WF_BT_ULONG } }, 0u },
@@ -3365,6 +3379,7 @@ static WfType wf_builtin_type_cold(WfEngine* eng, uint8_t type)
             case WF_BT_ULLONG: result = wf_type_int(WF_RANK_LONG_LONG, true); break;
             case WF_BT_FLOAT: result = wf_type_make(wf_ty_float(false), 0u); break;
             case WF_BT_DOUBLE: result = wf_type_make(wf_ty_float(true), 0u); break;
+            case WF_BT_LDOUBLE: result = wf_type_make(wf_ty_ldouble(), 0u); break;
             case WF_BT_POINTER: result = wf_type_make(wf_ty_ptr(wf_ty_void(), 0u), 0u); break;
             default: wf_fail_untyped_cold(eng, "the type of a builtin that is not evaluated is not known"); break;
         }

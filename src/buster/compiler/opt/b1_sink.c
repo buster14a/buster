@@ -409,6 +409,9 @@ static uint32_t wf_sink_unevaluated_type(WfB1SinkCtx* sink, uint32_t s, uint32_t
     return ty;
 }
 
+// Forward declare the live-value freezer.
+static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uint32_t sb, uint32_t vsp);
+
 // The call of the builtin ROW, which has no keyword, with its parenthesis at *P_IO, which goes behind it, and OUT gets its value. The
 // ones that name an instruction ask for it, whatever the target has.
 BUSTER_WF_OPT_B1_COLD_OZ
@@ -557,6 +560,20 @@ static void wf_sink_named_builtin(WfB1SinkCtx* sink, const WfNamedBuiltinRow* ro
                 const uint32_t mask = wf_b1_emit_iconst(fc, bits, wide ? INT64_MAX : INT32_MAX);
                 const uint32_t v = wf_b1_emit_op2(fc, WF_IR_OP_AND, bits, wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, bits, words[0]), mask);
                 *out = wf_b1_make_rval(wf_b1_emit_op1(fc, WF_IR_OP_BITCAST, wide ? WF_IR_TY_F64 : WF_IR_TY_F32, v), rty, 0u);
+            }
+            break;
+            case WF_BUILTIN_FMAXIMUM_NUM:
+            case WF_BUILTIN_FMAXIMUM_NUMF:
+            case WF_BUILTIN_FMAXIMUM_NUML:
+            case WF_BUILTIN_FMINIMUM_NUM:
+            case WF_BUILTIN_FMINIMUM_NUMF:
+            case WF_BUILTIN_FMINIMUM_NUML:
+            {
+                const uint32_t level = sink->expr_depth;
+                wf_sink_freeze_all_live(sink, fc->ssa, level != 0u ? sink->vstk_sb[level - 1u] : 0u, level != 0u ? sink->vstk_vsp[level - 1u] : 0u);
+                const bool is_max = which <= WF_BUILTIN_FMAXIMUM_NUML;
+                const uint8_t fty = params[0] == WF_BT_FLOAT ? WF_IR_TY_F32 : (params[0] == WF_BT_DOUBLE ? WF_IR_TY_F64 : WF_IR_TY_F80);
+                *out = wf_b1_emit_num_extrema(fc, words[0], words[1], rty, fty, is_max);
             }
             break;
             case WF_BUILTIN_ALLOCA:
@@ -1408,9 +1425,6 @@ static WfB1Val wf_sink_offsetof_cold(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t
     sink->body_limit = body_limit;
     return result;
 }
-
-// Forward declare the live-value freezer.
-static void wf_sink_freeze_all_live(WfB1SinkCtx* sink, WfOptSsaBuilder* ssa, uint32_t sb, uint32_t vsp);
 
 BUSTER_WF_OPT_B1_COLD_OZ
 static WfB1Val wf_sink_eval_rare_atom(WfB1SinkCtx* sink, uint32_t* p_io)

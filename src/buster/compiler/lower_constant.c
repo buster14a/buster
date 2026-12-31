@@ -1867,6 +1867,8 @@ typedef enum WfCeBuiltin : uint8_t
     WF_CE_BUILTIN_SIGNBIT,
     WF_CE_BUILTIN_FABS,
     WF_CE_BUILTIN_COPYSIGN,
+    WF_CE_BUILTIN_FMAXIMUM_NUM,
+    WF_CE_BUILTIN_FMINIMUM_NUM,
     WF_CE_BUILTIN_COMPLEX, // of two values of one floating type, whatever that is
 } WfCeBuiltin;
 
@@ -1916,6 +1918,12 @@ static const WfCeBuiltinRow wf_ce_builtins[] = {
     { "copysign", WF_CE_BUILTIN_COPYSIGN, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u },
     { "copysignf", WF_CE_BUILTIN_COPYSIGN, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
     { "copysignl", WF_CE_BUILTIN_COPYSIGN, WF_BT_NONE, WF_BT_NONE, 2u },
+    { "fmaximum_num", WF_CE_BUILTIN_FMAXIMUM_NUM, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u },
+    { "fmaximum_numf", WF_CE_BUILTIN_FMAXIMUM_NUM, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
+    { "fmaximum_numl", WF_CE_BUILTIN_FMAXIMUM_NUM, WF_BT_LDOUBLE, WF_BT_LDOUBLE, 2u },
+    { "fminimum_num", WF_CE_BUILTIN_FMINIMUM_NUM, WF_BT_DOUBLE, WF_BT_DOUBLE, 2u },
+    { "fminimum_numf", WF_CE_BUILTIN_FMINIMUM_NUM, WF_BT_FLOAT, WF_BT_FLOAT, 2u },
+    { "fminimum_numl", WF_CE_BUILTIN_FMINIMUM_NUM, WF_BT_LDOUBLE, WF_BT_LDOUBLE, 2u },
     { "complex", WF_CE_BUILTIN_COMPLEX, WF_BT_NONE, WF_BT_NONE, 2u },
     { "rotateleft32", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_UINT, WF_BT_UINT, 2u },
     { "rotateleft64", WF_CE_BUILTIN_ROTATE_LEFT, WF_BT_ULONG, WF_BT_ULONG, 2u },
@@ -2063,6 +2071,14 @@ static WfConst wf_ce_apply_cold(WfEngine* eng, const WfCeBuiltinRow* row, WfCons
         {
             const bool negative = row->builtin == WF_CE_BUILTIN_COPYSIGN && wf_real_sign(format, b.real.re);
             r = wf_const_real(wf_real_sign(format, a.real.re) != negative ? wf_real_negate(format, a.real.re) : a.real.re, type, false);
+        }
+    }
+    else if (row->builtin == WF_CE_BUILTIN_FMAXIMUM_NUM || row->builtin == WF_CE_BUILTIN_FMINIMUM_NUM)
+    {
+        const WfRealFormat format = wf_type_real_format(type);
+        if (wf_const_known(&a) && a.kind == WF_CONST_FLOAT && wf_const_known(&b) && b.kind == WF_CONST_FLOAT)
+        {
+            r = wf_const_real(wf_real_num_extrema(format, a.real.re, b.real.re, row->builtin == WF_CE_BUILTIN_FMAXIMUM_NUM), type, false);
         }
     }
     else if (wf_const_is_integer(&a) && wf_const_is_integer(&b))

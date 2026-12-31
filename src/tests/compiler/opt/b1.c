@@ -1813,6 +1813,64 @@ static bool b1_run_op_families(bool dump_ir)
             "751449 61443\n"
             "751449 81444\n",
         },
+        {
+            // Clang numeric extrema builtins (#6880): signed zeros, NaNs, conversions, constant evaluation and all three real types.
+            "numeric_extrema_builtins",
+            "int printf(const char* format, ...);\n"
+            "void* memcpy(void* dst, const void* src, unsigned long n);\n"
+            "#if !__has_builtin(__builtin_fmaximum_num) || !__has_builtin(__builtin_fmaximum_numf) || !__has_builtin(__builtin_fmaximum_numl)\n"
+            "#error missing fmaximum_num\n"
+            "#endif\n"
+            "#if !__has_builtin(__builtin_fminimum_num) || !__has_builtin(__builtin_fminimum_numf) || !__has_builtin(__builtin_fminimum_numl)\n"
+            "#error missing fminimum_num\n"
+            "#endif\n"
+            "#if __has_builtin(fmaximum_num) || __has_builtin(fminimum_num)\n"
+            "#error unexpected bare C23 builtin\n"
+            "#endif\n"
+            "_Static_assert(_Generic(__builtin_fmaximum_numf(1, 2.0), float: 1, default: 0), \"f32\");\n"
+            "_Static_assert(_Generic(__builtin_fmaximum_num(1, 2.0f), double: 1, default: 0), \"f64\");\n"
+            "_Static_assert(_Generic(__builtin_fmaximum_numl(1, 2.0), long double: 1, default: 0), \"f80\");\n"
+            "_Static_assert(__builtin_fmaximum_num(3.0, -2.0) == 3.0 && __builtin_fminimum_num(3.0, -2.0) == -2.0, \"ce\");\n"
+            "static unsigned int f32b(float x) { unsigned int u = 0; memcpy(&u, &x, 4); return u; }\n"
+            "static float b32f(unsigned int u) { float x = 0; memcpy(&x, &u, 4); return x; }\n"
+            "static unsigned long long f64b(double x) { unsigned long long u = 0; memcpy(&u, &x, 8); return u; }\n"
+            "static double b64f(unsigned long long u) { double x = 0; memcpy(&x, &u, 8); return x; }\n"
+            "static unsigned short f80e(long double x) { unsigned short e = 0; memcpy(&e, (const char*)&x + 8, 2); return e; }\n"
+            "static unsigned long long f80m(long double x) { unsigned long long m = 0; memcpy(&m, &x, 8); return m; }\n"
+            "static long double b80f(unsigned long long m, unsigned short e) { long double x = 0; memcpy(&x, &m, 8); memcpy((char*)&x + 8, &e, 2); return x; }\n"
+            "static double ce_d = __builtin_fmaximum_num(-0.0, +0.0);\n"
+            "static float ce_f = __builtin_fminimum_numf(+0.0f, -0.0f);\n"
+            "static long double ce_l = __builtin_fmaximum_numl(__builtin_nanl(\"\"), -0.0L);\n"
+            "int main(void)\n"
+            "{\n"
+            "    volatile float fpz = 0.0f, fnz = -0.0f, fq = b32f(0x7fc00001u), fs = b32f(0x7f800003u);\n"
+            "    volatile double dpz = 0.0, dnz = -0.0, dq = b64f(0x7ff8000000000001ULL), ds = b64f(0x7ff0000000000003ULL);\n"
+            "    volatile long double lpz = 0.0L, lnz = -0.0L;\n"
+            "    volatile long double lq = b80f(0xc000000000000001ULL, 0x7fffu);\n"
+            "    volatile long double ls = b80f(0x8000000000000003ULL, 0x7fffu);\n"
+            "    unsigned int f_both = f32b(__builtin_fmaximum_numf(fs, fs));\n"
+            "    unsigned long long d_both = f64b(__builtin_fminimum_num(ds, ds));\n"
+            "    long double l_both = __builtin_fmaximum_numl(ls, ls);\n"
+            "    int quiet_ok = ((f_both & 0x7fc00000u) == 0x7fc00000u) && ((d_both & 0x7ff8000000000000ULL) == 0x7ff8000000000000ULL) &&\n"
+            "                   ((f80e(l_both) & 0x7fffu) == 0x7fffu) && ((f80m(l_both) & 0xc000000000000000ULL) == 0xc000000000000000ULL);\n"
+            "    printf(\"%08x %08x %08x %08x\\n\",\n"
+            "           f32b(__builtin_fmaximum_numf(fnz, fpz)), f32b(__builtin_fminimum_numf(fpz, fnz)),\n"
+            "           f32b(__builtin_fmaximum_numf(fq, fnz)), f32b(__builtin_fminimum_numf(3.0f, fs)));\n"
+            "    printf(\"%016llx %016llx %016llx %016llx\\n\",\n"
+            "           f64b(__builtin_fmaximum_num(dnz, dpz)), f64b(__builtin_fminimum_num(dpz, dnz)),\n"
+            "           f64b(__builtin_fmaximum_num(dq, dnz)), f64b(__builtin_fminimum_num(3.0, ds)));\n"
+            "    printf(\"%04x %04x %04x %04x\\n\",\n"
+            "           (unsigned)f80e(__builtin_fmaximum_numl(lnz, lpz)), (unsigned)f80e(__builtin_fminimum_numl(lpz, lnz)),\n"
+            "           (unsigned)f80e(__builtin_fmaximum_numl(lq, lnz)), (unsigned)f80e(__builtin_fminimum_numl(-0.0L, ls)));\n"
+            "    printf(\"%016llx %08x %04x %d\\n\", f64b(ce_d), f32b(ce_f), (unsigned)f80e(ce_l), quiet_ok);\n"
+            "    return 0;\n"
+            "}\n",
+            0,
+            "00000000 80000000 80000000 40400000\n"
+            "0000000000000000 8000000000000000 8000000000000000 4008000000000000\n"
+            "0000 8000 8000 8000\n"
+            "0000000000000000 80000000 8000 1\n",
+        },
     };
 
     bool ok = true;

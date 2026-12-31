@@ -1102,6 +1102,62 @@ static void number_test_environment(void)
     }
 }
 
+// Numeric extrema (C23 fmaximum_num / fminimum_num, #6880) across all four formats: signed zeros, infinities,
+// one-NaN recovery and quieted NaN propagation when both operands are NaN.
+static void number_test_num_extrema(void)
+{
+    for (uint32_t format = 0u; format < BUSTER_NUMBER_FORMATS; format += 1u)
+    {
+        const WfRealLayout layout = wf_real_layouts[format];
+        const uint32_t largest = number_largest(format);
+        const uint32_t bias = largest >> 1;
+        const NumberBits quiet_bit = (NumberBits)1u << (layout.digits - 2u);
+        const NumberBits pz = number_compose(format, false, 0u, 0u);
+        const NumberBits nz = number_compose(format, true, 0u, 0u);
+        const NumberBits p1 = number_compose(format, false, bias, 0u);
+        const NumberBits n1 = number_compose(format, true, bias, 0u);
+        const NumberBits pinf = number_compose(format, false, largest, 0u);
+        const NumberBits ninf = number_compose(format, true, largest, 0u);
+        const NumberBits q1 = number_compose(format, false, largest, quiet_bit | 1u);
+        const NumberBits q2 = number_compose(format, true, largest, quiet_bit | 2u);
+        const NumberBits s3 = number_compose(format, false, largest, 3u);
+        const NumberBits s4 = number_compose(format, true, largest, 4u);
+        const NumberBits qs4 = number_compose(format, true, largest, quiet_bit | 4u);
+        const struct
+        {
+            NumberBits a;
+            NumberBits b;
+            NumberBits max_want;
+            NumberBits min_want;
+        } cases[] = {
+            { pz, nz, pz, nz },
+            { nz, pz, pz, nz },
+            { nz, nz, nz, nz },
+            { pz, pz, pz, pz },
+            { p1, n1, p1, n1 },
+            { n1, p1, p1, n1 },
+            { pinf, ninf, pinf, ninf },
+            { q1, nz, nz, nz },
+            { nz, q1, nz, nz },
+            { s3, p1, p1, p1 },
+            { p1, s3, p1, p1 },
+            { q1, q2, q2, q2 },
+            { s3, q2, q2, q2 },
+            { q1, s4, qs4, qs4 },
+            { s3, s4, qs4, qs4 },
+        };
+        for (uint32_t i = 0u; i < sizeof(cases) / sizeof(cases[0]); i += 1u)
+        {
+            const WfReal ra = number_real(format, cases[i].a);
+            const WfReal rb = number_real(format, cases[i].b);
+            const NumberBits rmax = number_bits(format, wf_real_num_extrema((WfRealFormat)format, ra, rb, true));
+            const NumberBits rmin = number_bits(format, wf_real_num_extrema((WfRealFormat)format, ra, rb, false));
+            number_check("fmaximum_num", number_names[format], rmax, cases[i].max_want, cases[i].a, cases[i].b);
+            number_check("fminimum_num", number_names[format], rmin, cases[i].min_want, cases[i].a, cases[i].b);
+        }
+    }
+}
+
 int main(int argc, char** argv)
 {
     const bool print = argc == 2 && strcmp(argv[1], "--print") == 0;
@@ -1123,6 +1179,7 @@ int main(int argc, char** argv)
         number_test_names();
         number_test_ties();
         number_test_environment();
+        number_test_num_extrema();
         if (print)
         {
             printf("0x%016llx\n", (unsigned long long)hash);

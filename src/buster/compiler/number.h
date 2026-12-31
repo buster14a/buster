@@ -87,6 +87,7 @@ static WfReal wf_real_binary(WfRealFormat format, WfRealOp op, WfReal a, WfReal 
 static WfReal wf_real_fma(WfRealFormat format, WfReal a, WfReal b, WfReal c);
 static WfReal wf_real_negate(WfRealFormat format, WfReal a);
 static WfRealOrder wf_real_compare(WfRealFormat format, WfReal a, WfReal b);
+static WfReal wf_real_num_extrema(WfRealFormat format, WfReal a, WfReal b, bool is_max);
 static void wf_real_complex_mul(WfRealFormat format, const WfReal a[2], const WfReal b[2], WfReal out[2]);
 static void wf_real_complex_div(WfRealFormat format, const WfReal a[2], const WfReal b[2], WfReal out[2]);
 static void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes);

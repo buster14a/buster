@@ -445,6 +445,41 @@ static WfRealOrder wf_real_compare(WfRealFormat format, WfReal a, WfReal b)
     return result;
 }
 
+// C23 fmaximum_num / fminimum_num (IEEE 754-2019 maximumNumber / minimumNumber): returns the numeric operand when one is NaN,
+// quiets a NaN when both are NaN (matching clang's constant folding), and orders -0.0 strictly below +0.0.
+BUSTER_WF_REAL_COLD BUSTER_MAYBE_UNUSED
+static WfReal wf_real_num_extrema(WfRealFormat format, WfReal a, WfReal b, bool is_max)
+{
+    const WfSoft x = wf_soft_unpack(format, a);
+    const WfSoft y = wf_soft_unpack(format, b);
+    WfReal result = a;
+    if (x.kind == WF_SOFT_NAN && y.kind == WF_SOFT_NAN)
+    {
+        result = wf_soft_pack(format, y);
+    }
+    else if (x.kind == WF_SOFT_NAN)
+    {
+        result = b;
+    }
+    else if (y.kind == WF_SOFT_NAN)
+    {
+        result = a;
+    }
+    else
+    {
+        const WfRealOrder order = wf_real_compare(format, a, b);
+        if (order == WF_REAL_EQUAL)
+        {
+            result = (x.negative == is_max) ? b : a;
+        }
+        else
+        {
+            result = ((order == WF_REAL_GREATER) == is_max) ? a : b;
+        }
+    }
+    return result;
+}
+
 // A as an object of the target has it, the lowest byte first: 4, 8 or 16 bytes. The 6 behind x87's 10 are 0.
 BUSTER_WF_REAL_COLD BUSTER_MAYBE_UNUSED
 static void wf_real_store(WfRealFormat format, WfReal a, uint8_t* bytes)
