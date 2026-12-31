@@ -5,3 +5,10 @@ Diagnostics:
   Suppress: '*'
 Index:
   Background: Skip
+---
+# A program's own file includes all of its code and keeps it inside (docs/structure.md, "Build"). In clangd's index the definitions would count as other functions than the ones
+# that the headers declare, and no jump would find them.
+If:
+  PathMatch: src/buster/unity/.*
+Index:
+  Background: Skip

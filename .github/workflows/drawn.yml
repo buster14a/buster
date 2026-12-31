@@ -199,7 +199,7 @@ jobs:
       # Two items, fl1 (linker) and fw1 (Wavefront C17), run in parallel on their own drawn candidates. The linker item
       # builds the compiler for the explicit vector target once, with the expanded default entry
       # (src/tests/fuzz.c), its ELF/library/archive/script and compressed-debug seeds, the override entry and
-      # the planted crash-replay proof; each later entry recompiles main.c alone. The Wavefront item builds
+      # the planted crash-replay proof. Each later build compiles only the selected entry. The Wavefront item builds
       # src/tests/compiler/fuzz.c with clang alone for the same target, seeds it from src/samples/compiler and proves
       # its planted crash replay. A failure stops its candidate's later steps; on a scheduled or dispatched run, later
       # linker campaigns still run once the tree is built. Each campaign keeps its inputs, crashes and logs in
@@ -231,7 +231,7 @@ jobs:
 
       # The default entry (src/tests/fuzz.c): the expanded linker callback dispatches ELF imports, shared
       # libraries, archives, linker scripts and compressed debug streams by magic. This build makes the tree; every
-      # later linker campaign's entry is main.c's alone (BUSTER_FUZZ_ENTRY), so each recompiles that unit and relinks.
+      # later linker campaign replaces one object (BUSTER_FUZZ_ENTRY) and relinks.
       - name: Build the linker fuzzer's entry and check ordinary dispatch
         id: fuzz-build-linker
         if: env.BUSTER_SHARD != '' && inputs.row == 'fuzz' && env.BUSTER_VECTOR_ITEM == 'fl1'
@@ -247,10 +247,9 @@ jobs:
           test build/compiler -ef "$compiler"
           printf 'BUSTER_COMPILER=%s\n' "$compiler" >> "$GITHUB_ENV"
           "$compiler" --help > "$campaign/help.txt"
-          # A later campaign's entry is main.c's alone: its build recompiles that unit and relinks, or the job's budget
-          # would pay for the whole tree again.
-          if [ "$BUSTER_FUZZ_CAMPAIGN" != linker ] && ! grep -Eq '^build\.sh: Release: 1 units compiled, ' "$campaign/build.log"; then
-              printf '%s\n' "::error::switching the fuzz entry to $BUSTER_FUZZ_ENTRY compiled more than main.c's unit (#4616)"
+          # Switching entries must compile exactly one file and reuse the rest of the tree.
+          if [ "$BUSTER_FUZZ_CAMPAIGN" != linker ] && ! grep -Eq '^build\.sh: Release: 1 files compiled, ' "$campaign/build.log"; then
+              printf '%s\n' "::error::expected exactly one file to compile when switching to $BUSTER_FUZZ_ENTRY (#4616)"
               exit 1
           fi
 

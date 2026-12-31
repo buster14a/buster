@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The build's own steps, which CMakeLists.txt and cmake/BusterCodegen.cmake run (docs/commands/build.md):
+// The build's own steps, which CMakeLists.txt and the files in cmake/ run (docs/commands/build.md):
 //
-//   build_step split | merge | post-link | absent | call-graph | shift-padding | compile-commands NAME=VALUE...
+//   build_step ir | split | merge | post-link | absent | call-graph | shift-padding NAME=VALUE...
 //
 // Each step's comment has its settings; a list's elements are separated by semicolons, as CMake's are, and empty ones
 // are dropped. A step that fails says why, removes what it had begun to write and exits with 1. An output is written
@@ -386,6 +386,96 @@ static void publish(const char* directory, const char* name)
     free(output);
 }
 
+// The number behind `text`, up to `end`, and where it ends. It is UINT32_MAX if there is none.
+static uint32_t ir_number(const char** text, const char* end)
+{
+    uint64_t number = 0;
+    const char* at = *text;
+    while (at < end && *at >= '0' && *at <= '9' && number < UINT32_MAX)
+    {
+        number = number * 10 + (uint64_t)(*at - '0');
+        at += 1;
+    }
+    const bool found = at != *text && number < UINT32_MAX;
+    *text = at;
+    return found ? (uint32_t)number : UINT32_MAX;
+}
+
+// ir OUTPUT=FILE COMMAND=LIST
+//
+// The first step of a file's compile in Develop: COMMAND writes the file's LLVM IR as text to standard output, and OUTPUT gets it if it is another one than
+// before. An unchanged one keeps its time, so that Ninja doesn't optimize it again. The text of a file is the same after an edit that only moves its code in the
+// files that it includes, but for the places of inline assembly, which clang numbers through all of them (`!7 = !{i64 PLACE}` for a `!srcloc !7`) for messages
+// that no build here gives. Those become 0.
+static void step_ir(void)
+{
+    static const char mark[] = "!srcloc !";
+    char* output = required("OUTPUT");
+    const StepList command = split_text(required("COMMAND"), ';');
+    StepText text;
+    const int status = run(&command, 0, &text);
+    if (status != 0)
+    {
+        // The compiler has said why.
+        exit(1);
+    }
+    const char* const end = text.data + text.length;
+    uint32_t last = 0;
+    for (const char* at = memmem(text.data, text.length, mark, sizeof(mark) - 1); at != 0; at = memmem(at, (size_t)(end - at), mark, sizeof(mark) - 1))
+    {
+        at += sizeof(mark) - 1;
+        const uint32_t node = ir_number(&at, end);
+        last = node != UINT32_MAX && node > last ? node : last;
+    }
+    bool* const places = calloc((size_t)last + 1, sizeof(bool));
+    char* const kept = malloc(text.length + 1);
+    if (places == 0 || kept == 0)
+    {
+        step_fail("out of memory");
+    }
+    for (const char* at = memmem(text.data, text.length, mark, sizeof(mark) - 1); at != 0; at = memmem(at, (size_t)(end - at), mark, sizeof(mark) - 1))
+    {
+        at += sizeof(mark) - 1;
+        const uint32_t node = ir_number(&at, end);
+        places[node <= last ? node : 0] |= node <= last;
+    }
+    size_t length = 0;
+    for (const char* line = text.data; line < end;)
+    {
+        const char* const stop = memchr(line, '\n', (size_t)(end - line));
+        const char* const next = stop != 0 ? stop + 1 : end;
+        const char* at = line + 1;
+        const uint32_t node = line[0] == '!' ? ir_number(&at, next) : UINT32_MAX;
+        const bool place = node <= last && places[node];
+        for (at = line; at < next;)
+        {
+            // Each `i64 NUMBER` of such a line.
+            const char* const value = place ? memmem(at, (size_t)(next - at), "i64 ", 4) : 0;
+            const char* number = value != 0 ? value + 4 : next;
+            memcpy(kept + length, at, (size_t)(number - at));
+            length += (size_t)(number - at);
+            at = number;
+            if (value != 0 && ir_number(&at, next) != UINT32_MAX)
+            {
+                kept[length] = '0';
+                length += 1;
+            }
+        }
+        line = next;
+    }
+    char* const partial = step_format("%s.partial", output);
+    list_add(&step_partial, partial);
+    write_file(partial, kept, length);
+    if (same_files(partial, output))
+    {
+        remove_file(partial);
+    }
+    else
+    {
+        rename_file(partial, output);
+    }
+}
+
 // split INPUT=MODULE DIRECTORY=OUTPUTS SPLIT=SPLITTER NM=LLVM-NM PARTITIONS=N [OPTIONS=LIST]
 //
 // Splits one source module into PARTITIONS code parts and the part of its global variables, recording its public
@@ -697,25 +787,7 @@ static void step_merge(void)
     rename_file(partial, output);
 }
 
-// The address nm gives `symbol`, a code symbol of type T, into `address`: whether it has one.
-static bool text_symbol(const char* symbols, const char* symbol, int64_t* address)
-{
-    char* suffix = step_format(" T %s\n", symbol);
-    const char* found = strstr(symbols, suffix);
-    if (found != 0)
-    {
-        const char* line = found;
-        while (line != symbols && line[-1] != '\n')
-        {
-            line -= 1;
-        }
-        *address = (int64_t)strtoull(line, 0, 16);
-    }
-    free(suffix);
-    return found != 0;
-}
-
-// post-link INPUT=LINKED OUTPUT=EXECUTABLE NM=PATH [OBJECTS=LIST] [PADDING=1 [UNSHIFTED=EXECUTABLE [MOVED=1 SHIFT=BYTES]]]
+// post-link INPUT=LINKED OUTPUT=EXECUTABLE NM=PATH [OBJECTS=LIST] [PADDING=1 [UNSHIFTED=EXECUTABLE]]
 //
 // The step after each link: writes OUTPUT, a copy of the linked INPUT, which it leaves as it is, so that an unchanged
 // build links nothing. (The step baked the encoder's tables into the copy, #590, until #5396 deleted the encoder.)
@@ -724,12 +796,7 @@ static bool text_symbol(const char* symbols, const char* symbol, int64_t* addres
 // checks that the toolchain's configured default didn't add it back, in the compiler's own OBJECTS (a static link's
 // libc.a defines and calls __stack_chk_fail itself, as libc.so.6 does where the executable doesn't see it), or without
 // them in the executable. With PADDING, it is a shifted link (build.sh shifts): its padding must be in it, and with
-// UNSHIFTED, it must not be that executable byte for byte. With MOVED (a link with the start's code order, whose
-// padding also goes first in .text), main_unit_link, an entry in .text, must be SHIFT's multiple of 64 bytes later
-// than in UNSHIFTED, give or take whole pages (the C library's string functions, first in .text, and some of the units'
-// functions are aligned to 64, which takes up the rest, and the start's padding can push the page-aligned checker's
-// sections before .text by a page): before #2728 each unit's page-aligned checker section and .text's page alignment
-// absorbed every shift short of a page there.
+// UNSHIFTED, it must not be that executable byte for byte.
 //
 // OUTPUT is removed first and written last, by a rename of the finished file, so that a failed step leaves no
 // executable there, rather than one that the inputs no longer make.
@@ -785,26 +852,6 @@ static void step_post_link(void)
         {
             step_fail("build.sh shifts: the linker dropped %s's padding", output);
         }
-        if (enabled("MOVED"))
-        {
-            StepText before = { 0 };
-            const StepList read_before = command_of(2, nm, required("UNSHIFTED"));
-            int64_t from = 0;
-            int64_t to = 0;
-            const bool found = run(&read_before, 0, &before) == 0 && text_symbol(before.data, "main_unit_link", &from) &&
-                               text_symbol(symbols.data, "main_unit_link", &to);
-            const int64_t shift = strtoll(required("SHIFT"), 0, 10);
-            const int64_t expected = (shift - shift % 64) % 4096;
-            if (!found)
-            {
-                step_fail("build.sh shifts: can't find how far %s's .text moved, for want of main_unit_link", output);
-            }
-            if ((to - from) % 4096 != expected)
-            {
-                step_fail("build.sh shifts: %s's .text moved by %lld bytes, not %lld bytes and whole pages", output, (long long)(to - from),
-                          (long long)expected);
-            }
-        }
     }
     rename_file(partial, output);
 }
@@ -825,16 +872,12 @@ static size_t entry_length(const char* line)
 
 // absent OUTPUT=OBJECT SOURCES=LIST CLANG=PATH FLAGS=LIST [REASON=develop|sanitizer|omitted]
 //
-// The stand-ins for the benchmark units a build leaves out (docs/commands/build.md, "Develop"): the Develop
-// configuration's (REASON develop, BusterSettings.cmake's BUSTER_DEVELOP_ON_DEMAND), or every configuration of a
-// sanitizer tree's (REASON sanitizer, BUSTER_SANITIZER_ON_DEMAND, #2639) or a BUSTER_OMIT_BENCHMARKS=1 tree's (REASON
-// omitted, the same units, #4617).
+// The stand-ins for the benchmarks that a build leaves out (docs/commands/build.md, "Develop"): the Develop configuration's (REASON develop), or every
+// configuration's in a sanitizer's tree (REASON sanitizer, #2639) or in a BUSTER_OMIT_BENCHMARKS=1 tree (REASON omitted, #4617).
 //
-// Every entry point a left-out unit defines for main.c, `int run_NAME(int argc, char** argv)` at the start of a line,
-// gets a definition that says on standard error which configurations have its command, and fails: the executable then
-// links, and a benchmark command run on it names its remedy rather than failing to link. A unit with no such entry fails
-// the step, as does any other definition main.c takes from one, which the link then reports as undefined: such a unit
-// serves more than benchmarks and stays in Develop (test-floors-input's floors_benchmark.c does).
+// Every entry point that a left-out benchmark defines for app/main.c, `int run_NAME(int argc, char** argv)` at the start of a line, gets a definition that says on
+// standard error which configurations have its command, and fails: the executable then links, and a benchmark command run on it names its remedy rather than failing
+// to link. A file with no such entry fails the step.
 static void step_absent(void)
 {
     static const struct
@@ -927,14 +970,13 @@ static void step_absent(void)
 
 // call-graph COMPILER=EXECUTABLE IR=DIRECTORY
 //
-// The no-recursion rule on the compiler's call graph. DIRECTORY holds the call-graph-ir target's captures
-// (CMakeLists.txt): each translation unit's LLVM IR, NAME.ll, their names in units.txt in the sources' order
-// (BusterSettings.cmake), and capture/inline.ll and capture/strong.ll. The IR is clang's before any LLVM pass, so a call
-// in it is a call in the source, at the Release configuration's optimization level, so it holds every body the build
-// may inline (at -O0, clang doesn't emit an extern inline body at all). First EXECUTABLE checks the captures of
-// src/samples/tools/dev/call-graph, whose cycle runs through such a body, and the step fails if the check doesn't
-// report it; then it checks the units' IR, then buster-ld's unit alone (buster-ld/buster_ld.ll), and last each of the
-// wavefront engine's drivers alone (wavefront/NAME.ll, --wavefront).
+// The no-recursion rule on the compiler's call graph. DIRECTORY holds the call-graph-ir target's captures (CMakeLists.txt): the LLVM IR of each file of
+// build/compiler, their paths in units.txt in the sources' order, and capture/inline.ll and capture/strong.ll. The IR is clang's before any LLVM pass, so a call in
+// it is a call in the source. All but the tests' have optimization on, so that they hold every body the build may inline (at -O0, clang doesn't emit an extern
+// inline body at all).
+// First EXECUTABLE checks the captures of src/samples/tools/dev/call-graph, whose cycle runs through such a body, and the step fails if the check doesn't report
+// it; then it checks the files' IR, then buster-ld's one file alone (buster-ld/buster_ld.ll), and last each of the wavefront engine's drivers alone
+// (wavefront/NAME.ll, --wavefront).
 static void step_call_graph(void)
 {
     static const char expected[] = "cycle: inline.ll:recurse -> inline.ll:again -> inline.ll:recurse";
@@ -978,7 +1020,7 @@ static void step_call_graph(void)
     {
         step_fail("build.sh check-call-graph: the call graph breaks the no-recursion rule");
     }
-    // buster-ld's unit: the linker's sources again with app/ld.c's main, so it is checked in a run of its own, against
+    // buster-ld's one file: the linker's sources again with app/ld.c's main, so it is checked in a run of its own, against
     // the compiler's allowlist, whose cycles are all the linker's (#5465).
     const StepList linker = command_of(3, compiler, "check-call-graph", "buster_ld.ll");
     if (run(&linker, step_format("%s/buster-ld", ir), 0) != 0)
@@ -995,16 +1037,14 @@ static void step_call_graph(void)
     }
 }
 
-// shift-padding OBJECT=UNIT.o SOURCE=NAME SHIFT=BYTES OUTPUT=PADDING.o CLANG=PATH READELF=PATH [CLANG_FLAGS=LIST] [TEXT=1]
+// shift-padding OBJECT=UNIT.o SOURCE=NAME SHIFT=BYTES OUTPUT=PADDING.o CLANG=PATH READELF=PATH [CLANG_FLAGS=LIST]
 //
 // The padding of a shifted link (build.sh shifts): SHIFT bytes in a section of their own, .text.buster_shift_padding,
 // which the linkers put in .text in the objects' order, with UNIT.o's .text's alignment and SHF_GNU_RETAIN: wild
 // collects sections nothing refers to (0.10 even what -u names, which 0.11 keeps), and places .text's by their
 // alignment, the largest first, in the objects' order within each, so only padding of the same alignment goes right
 // before the unit's. The link puts it right before UNIT.o, the object of the source named SOURCE. Fails for a shift
-// that isn't a multiple of that alignment, which would round it up. With TEXT (a link with the start's code order,
-// BusterStartOrder.cmake), a second section of SHIFT bytes, .text.buster_shift_padding_text, which that link's symbol
-// ordering puts first in .text, moves every unit's code there.
+// that isn't a multiple of that alignment, which would round it up.
 static void step_shift_padding(void)
 {
     char* object = required("OBJECT");
@@ -1037,11 +1077,7 @@ static void step_shift_padding(void)
         step_fail("build.sh shifts: %s isn't a multiple of %s's .text's alignment, %lu", shift, source, alignment);
     }
     StepText text = { 0 };
-    static const char* const names[] = { "buster_shift_padding", "buster_shift_padding_text" };
-    for (size_t i = 0; i < (enabled("TEXT") ? 2 : 1); i += 1)
-    {
-        text_add(&text, "\t.section .text.%s,\"axR\",@progbits\n\t.balign %lu\n\t.globl %s\n%s:\n\t.skip %s\n", names[i], alignment, names[i], names[i], shift);
-    }
+    text_add(&text, "\t.section .text.buster_shift_padding,\"axR\",@progbits\n\t.balign %lu\n\t.globl buster_shift_padding\nbuster_shift_padding:\n\t.skip %s\n", alignment, shift);
     char* assembly = step_format("%s.s", output);
     list_add(&step_partial, assembly);
     list_add(&step_partial, output);
@@ -1062,121 +1098,6 @@ static void step_shift_padding(void)
     fprintf(stderr, "build.sh shifts: %s's code %s bytes later (its .text is aligned to %lu)\n", source, shift, alignment);
 }
 
-// A compile database is an array of flat objects whose members' values are strings. Each of these reads one part of it at
-// `at` and gives the text after it, or null where that part isn't there whole.
-static const char* json_space(const char* at)
-{
-    return at + strspn(at, " \t\r\n");
-}
-
-static const char* json_character(const char* at, char character)
-{
-    const char* begin = json_space(at);
-    return *begin == character ? begin + 1 : 0;
-}
-
-// A string's value without its quotes and as it is escaped, [value, value + length).
-static const char* json_string(const char* at, const char** value, size_t* length)
-{
-    const char* begin = json_character(at, '"');
-    const char* end = begin;
-    while (end != 0 && *end != 0 && *end != '"')
-    {
-        end += end[0] == '\\' && end[1] != 0 ? 2 : 1;
-    }
-    const bool whole = end != 0 && *end == '"';
-    *value = whole ? begin : "";
-    *length = whole ? (size_t)(end - begin) : 0;
-    return whole ? end + 1 : 0;
-}
-
-// An entry, with its `output` and `command` members' values, null where it lacks them.
-static const char* json_entry(const char* at, char** output, char** command)
-{
-    const char* next = json_character(at, '{');
-    bool more = next != 0;
-    *output = 0;
-    *command = 0;
-    while (more)
-    {
-        const char* name = 0;
-        const char* value = 0;
-        size_t name_length = 0;
-        size_t value_length = 0;
-        next = json_string(next, &name, &name_length);
-        next = next != 0 ? json_character(next, ':') : 0;
-        next = next != 0 ? json_string(next, &value, &value_length) : 0;
-        if (next != 0 && name_length == 6 && memcmp(name, "output", 6) == 0)
-        {
-            *output = step_format("%.*s", (int)value_length, value);
-        }
-        else if (next != 0 && name_length == 7 && memcmp(name, "command", 7) == 0)
-        {
-            *command = step_format("%.*s", (int)value_length, value);
-        }
-        const char* comma = next != 0 ? json_character(next, ',') : 0;
-        more = comma != 0;
-        next = more ? comma : next != 0 ? json_character(next, '}') : 0;
-    }
-    return next;
-}
-
-// compile-commands INPUT=TREE/compile_commands.json OUTPUT=FILE CONFIG=Debug|Release|Develop
-//
-// One configuration's compile commands. Ninja Multi-Config's compile_commands.json has every unit once per
-// configuration, which leaves an editor or a static analyzer to pick one of each by chance; build.sh publishes the
-// configuration it built, as build/compile_commands.json. Each entry is copied as CMake wrote it. An input that isn't a
-// whole database is refused, and the output stays as it was.
-static void step_compile_commands(void)
-{
-    const char* input = required("INPUT");
-    const char* output = required("OUTPUT");
-    char* directory = step_format(".dir/%s/", required("CONFIG"));
-    const StepText commands = read_file(input);
-    StepText selected = { 0 };
-    const char* next = json_character(commands.data, '[');
-    const char* end = next != 0 ? json_character(next, ']') : 0;
-    bool more = next != 0 && end == 0;
-    while (more)
-    {
-        const char* begin = json_space(next);
-        char* object = 0;
-        char* command = 0;
-        next = json_entry(begin, &object, &command);
-        if (next != 0 && object == 0)
-        {
-            // CMake 3.25's entries have no output member; the object is the command's -o argument.
-            const char* argument = command != 0 ? strstr(command, " -o ") : 0;
-            const char* path = argument != 0 ? argument + strlen(" -o ") : "";
-            object = step_format("%.*s", (int)strcspn(path, " "), path);
-        }
-        if (next != 0 && strstr(object, directory) != 0)
-        {
-            text_add(&selected, "%s%.*s", selected.length == 0 ? "[\n" : ",\n", (int)(next - begin), begin);
-        }
-        const char* comma = next != 0 ? json_character(next, ',') : 0;
-        more = comma != 0;
-        end = more || next == 0 ? 0 : json_character(next, ']');
-        next = comma;
-        free(object);
-        free(command);
-    }
-    if (end == 0 || (size_t)(json_space(end) - commands.data) != commands.length)
-    {
-        step_fail("%s isn't a whole compile database", input);
-    }
-    if (selected.length == 0)
-    {
-        step_fail("%s has no %s commands", input, required("CONFIG"));
-    }
-    text_add(&selected, "\n]\n");
-    // Keep an interrupted write from leaving a newer, partial cached output that Ninja could consider up to date.
-    char* partial = step_format("%s.tmp", output);
-    list_add(&step_partial, partial);
-    write_file(partial, selected.data, selected.length);
-    rename_file(partial, output);
-}
-
 int main(int argc, char** argv)
 {
     static const struct
@@ -1184,13 +1105,13 @@ int main(int argc, char** argv)
         const char* name;
         void (*run)(void);
     } steps[] = {
+        { "ir", step_ir },
         { "split", step_split },
         { "merge", step_merge },
         { "post-link", step_post_link },
         { "absent", step_absent },
         { "call-graph", step_call_graph },
         { "shift-padding", step_shift_padding },
-        { "compile-commands", step_compile_commands },
     };
     int result = 2;
     for (size_t i = 0; result != 0 && argc > 1 && i < sizeof(steps) / sizeof(steps[0]); i += 1)
@@ -1206,7 +1127,7 @@ int main(int argc, char** argv)
     }
     if (result != 0)
     {
-        fprintf(stderr, "usage: build_step split | merge | post-link | absent | call-graph | shift-padding | compile-commands NAME=VALUE...\n");
+        fprintf(stderr, "usage: build_step ir | split | merge | post-link | absent | call-graph | shift-padding NAME=VALUE...\n");
     }
     return result;
 }

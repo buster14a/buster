@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Private fixtures belong to the executable unit; the checker shares the file and runtime helpers in place.
-// Standalone source preprocessing, without a unity-unit selector, keeps the whole file.
+//
 // The foreign inputs' tests (linker/resolve.c), for the test-foreign command:
 //
 //   build/compiler test-foreign [--seed N] [--functions N] [--directory PATH] [--cross-check] [--keep]
 //
-// main.c includes this file after linker/resolve.c, and after tests/linker/link.c (link_test_program_options and its
-// sets' names), tests/process.c (test_run, test_read_file, test_write_file), link_program.c and runtime.c (the system's
-// C
-// runtime, runtime_linker_name). Every resolution runs by both paths and with groups of 1, 2, 3 and 8 lanes, which
+// It uses tests/linker/link.c (link_test_program_options and its sets' names), tests/process.c (test_run, test_read_file, test_write_file), link_program.c and
+// linker/runtime.c (the system's C runtime, runtime_linker_name). Every resolution runs by both paths and with groups of 1, 2, 3 and 8 lanes, which
 // must describe it alike, byte for byte (foreign_test_describe: the loaded objects, every name's resolution and
 // winner, every symbol's name id and every group's fate):
 //   - Programs: test-link's sets, each unit's object clang's (link_program.c), resolved four ways: every unit an
@@ -36,53 +33,74 @@
 // The inputs go in a new directory under --directory ($TMPDIR, or /tmp), removed at the end unless --keep. The exit
 // status is 1 if the arguments are invalid or a check fails.
 
+#include <tests/linker/resolve.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write_internal.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <tests/linker/bounds.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/copy.h>
+#include <tests/linker/debug.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/driver_dedup.h>
+#include <tests/linker/driver_pipeline.h>
+#include <tests/linker/dynamic.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/gc.h>
+#include <tests/linker/gc_link.h>
+#include <tests/linker/icf.h>
+#include <tests/linker/link.h>
+#include <tests/linker/link_program.h>
+#include <tests/linker/literals.h>
+#include <tests/linker/order.h>
+#include <tests/linker/place.h>
+#include <tests/linker/relink_frames.h>
+#include <tests/linker/section_flags.h>
+#include <tests/linker/section_order.h>
+#include <tests/linker/stack.h>
+#include <tests/linker/unwind.h>
+#include <tests/linker/unwind_runtime.h>
+#include <tests/linker/versions.h>
 #include <tests/paths.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <string.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdarg.h>
+#include <tests/process.h>
 #include <elf.h>
-
-// OS-dependent includes
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <unistd.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The tally
 
 #define BUSTER_FOREIGN_TEST_REPORTED 20
-#define BUSTER_FOREIGN_TEST_PATH_BYTES 4096
+
 #define BUSTER_FOREIGN_TEST_ARENA_BYTES (1ull << 34)
-#define BUSTER_FOREIGN_TEST_MAX_ARGUMENTS 4096
-typedef char ForeignTestPath[BUSTER_FOREIGN_TEST_PATH_BYTES];
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-// The lane counts every resolution runs with.
-static const uint32_t foreign_test_lanes[] = {
+
+const uint32_t foreign_test_lanes[] = {
     1,
     2,
     3,
     8,
 };
 
-typedef struct ForeignTestTally ForeignTestTally;
-struct ForeignTestTally
-{
-    const char* check;
-    uint64_t checked;
-    uint64_t failures;
-    // A tally of differences the case documents, counted but not printed.
-    bool quiet;
-};
-
-static void foreign_test_expect(ForeignTestTally* tally, bool condition, const char* what, const char* detail)
+void foreign_test_expect(ForeignTestTally* tally, bool condition, const char* what, const char* detail)
 {
     tally->checked += 1;
     if (!condition)
@@ -96,7 +114,7 @@ static void foreign_test_expect(ForeignTestTally* tally, bool condition, const c
 }
 
 // An .eh_frame atom's FDEs by the linker's walk, whose marks go to scratch memory; UINT32_MAX for an atom it refuses.
-static uint32_t foreign_test_frame_count(const Link* link, AtomId atom)
+uint32_t foreign_test_frame_count(const Link* link, AtomId atom)
 {
     Scratch scratch = scratch_begin(0);
     uint8_t* marks = BUSTER_ARENA_PUSH_ARRAY(scratch.arena, uint8_t, (uint64_t)link->atoms.fixup_count[atom] + 1);
@@ -106,7 +124,7 @@ static uint32_t foreign_test_frame_count(const Link* link, AtomId atom)
     return count;
 }
 
-static bool foreign_test_report(const ForeignTestTally* tally)
+bool foreign_test_report(const ForeignTestTally* tally)
 {
     printf("%s: %llu checks, %llu failures\n", tally->check, (unsigned long long)tally->checked, (unsigned long long)tally->failures);
     return tally->failures == 0;
@@ -304,17 +322,7 @@ static void foreign_test_describe(const Foreign* foreign, ForeignTestText* text)
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Resolving
-//
-// A case is a command line (the arguments foreign_arguments reads). foreign_test_resolve resolves it by both paths and
-// with every lane count, checks that every description is the first's, and keeps the exact path's on one lane in
-// `kept` for the caller's checks. Its partitions aim at BUSTER_FOREIGN_TEST_PARTITION_RECORDS records each, so that
-// the cases' few records spread over many partitions, and so over every lane.
-
-#define BUSTER_FOREIGN_TEST_PARTITION_RECORDS 16
-
-static bool foreign_test_command(ForeignCommand* command, char** arguments, uint32_t count, Arena* arena)
+bool foreign_test_command(ForeignCommand* command, char** arguments, uint32_t count, Arena* arena)
 {
     return foreign_arguments(command, (int)count, arguments, arena).error == FOREIGN_ERROR_NONE;
 }
@@ -359,7 +367,7 @@ static void foreign_test_resolve(ForeignTestTally* tally, const char* what, cons
 }
 
 // The name id of `text` in a resolution, plus 1, or 0.
-static uint32_t foreign_test_name(const Foreign* foreign, const char* text)
+uint32_t foreign_test_name(const Foreign* foreign, const char* text)
 {
     const uint64_t length = strlen(text);
     return foreign_find_name(foreign, (const uint8_t*)text, (uint32_t)length, link_hash((const uint8_t*)text, length));
@@ -374,17 +382,15 @@ static uint32_t foreign_test_name(const Foreign* foreign, const char* text)
 // writes it, long names in "//", and for a thin archive, the members' headers alone with their paths as names.
 
 #define BUSTER_FOREIGN_TEST_MAX_MEMBERS 1024
-#endif
-static String8 foreign_test_read(Arena* arena, const char* path)
+String8 foreign_test_read(Arena* arena, const char* path)
 {
     return test_read_file(arena, path);
 }
 
-static bool foreign_test_write(const char* path, const void* bytes, uint64_t size)
+bool foreign_test_write(const char* path, const void* bytes, uint64_t size)
 {
     return test_write_file(path, bytes, size);
 }
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // The global symbols an object defines, as GNU ar indexes them: their names' offsets in `names` (a copy, NUL after each).
 static uint32_t foreign_test_defined(String8 bytes, char* names, uint64_t capacity, uint64_t* used)
 {
@@ -412,7 +418,7 @@ static uint32_t foreign_test_defined(String8 bytes, char* names, uint64_t capaci
     return result;
 }
 
-static void foreign_test_header(char* header, const char* name, uint64_t size)
+void foreign_test_header(char* header, const char* name, uint64_t size)
 {
     char text[80];
     memset(header, ' ', BUSTER_IMPORT_ARCHIVE_HEADER_BYTES);
@@ -424,7 +430,7 @@ static void foreign_test_header(char* header, const char* name, uint64_t size)
 }
 
 // Writes an archive of the objects at `members` (paths) to `path`; a thin one names them by their paths as given.
-static bool foreign_test_write_archive(const char* path, char* const* members, uint32_t count, bool thin, Arena* arena)
+bool foreign_test_write_archive(const char* path, char* const* members, uint32_t count, bool thin, Arena* arena)
 {
     const uint64_t mark = arena->length;
     String8* contents = BUSTER_ARENA_PUSH_ARRAY(arena, String8, count + 1);
@@ -827,7 +833,7 @@ static uint32_t foreign_test_ranges(String8 map, bool bfd, ForeignTestRange* ran
 
 // A global or weak symbol's address in an executable, from its .symtab: false if it has none of that name. A TLS symbol's
 // value is its offset in the TLS segment, whose address (PT_TLS's) it adds.
-static bool foreign_test_symbol_value(String8 executable, const char* name, uint64_t* value)
+bool foreign_test_symbol_value(String8 executable, const char* name, uint64_t* value)
 {
     Elf64_Ehdr header;
     bool result = false;
@@ -890,7 +896,7 @@ static bool foreign_test_has_section(const ForeignTestRange* ranges, uint32_t co
 }
 
 // The columns of a global symbol, and its place in them.
-static const ForeignSymbols* foreign_test_symbols(const Foreign* foreign, uint32_t symbol, uint32_t* at)
+const ForeignSymbols* foreign_test_symbols(const Foreign* foreign, uint32_t symbol, uint32_t* at)
 {
     const ForeignRound* round = foreign_symbol_round(foreign, symbol);
     *at = symbol - round->first_symbol;
@@ -1213,28 +1219,8 @@ static void foreign_test_against(ForeignTestTally* tally, const char* what, cons
     arena_pop_to(arena, mark);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Generated programs
-//
-// test-link's sets of options, each program as objects (one per unit, which clang assembles) and resolved four
-// ways: every unit an object on the command line; the units after the first in an archive after it; split between an
-// archive and a thin archive; and an archive before the objects, which needs lld's back references. Each resolution's
-// every name must be defined (but libc's, for the sets that call it, which bind to libc.so.6), every unit's object
-// loaded where an archive holds it and something refers to it, and with --cross-check, the linkers must agree: the
-// static programs linked -static -e _start, those that call libc as a PIE against the system's crt objects and libc.
-
-#endif
-typedef struct ForeignTestSystem ForeignTestSystem;
-struct ForeignTestSystem
-{
-    // The crt objects (Scrt1.o, crti.o, crtbeginS.o, crtendS.o, crtn.o) and the -L directories GCC's driver searches.
-    char objects[RUNTIME_OBJECTS][BUSTER_FOREIGN_TEST_PATH_BYTES];
-    char directories[3][BUSTER_FOREIGN_TEST_PATH_BYTES + 2];
-    bool found;
-};
-
 // The system's C runtime, as runtime.c finds it.
-static void foreign_test_system(ForeignTestSystem* system)
+void foreign_test_system(ForeignTestSystem* system)
 {
     Runtime runtime;
     *system = (ForeignTestSystem){ 0 };
@@ -1253,17 +1239,7 @@ static void foreign_test_system(ForeignTestSystem* system)
     runtime_release(&runtime);
 }
 
-// A command line: the arguments for the resolution, and the linkers' (the same with their own options first).
-typedef struct ForeignTestLine ForeignTestLine;
-struct ForeignTestLine
-{
-    char* ours[BUSTER_FOREIGN_TEST_MAX_ARGUMENTS];
-    uint32_t our_count;
-    char* theirs[BUSTER_FOREIGN_TEST_MAX_ARGUMENTS];
-    uint32_t their_count;
-};
-
-static void foreign_test_add(ForeignTestLine* line, char* argument, bool ours, bool theirs)
+void foreign_test_add(ForeignTestLine* line, char* argument, bool ours, bool theirs)
 {
     if (ours && line->our_count < BUSTER_FOREIGN_TEST_MAX_ARGUMENTS)
     {
@@ -1278,7 +1254,7 @@ static void foreign_test_add(ForeignTestLine* line, char* argument, bool ours, b
 }
 
 // GCC's driver's line around a PIE's inputs: the linkers' options and the crt objects before them...
-static void foreign_test_pie_begin(ForeignTestLine* line, ForeignTestSystem* system)
+void foreign_test_pie_begin(ForeignTestLine* line, ForeignTestSystem* system)
 {
     foreign_test_add(line, (char*)"-pie", false, true);
     foreign_test_add(line, (char*)"-dynamic-linker", false, true);
@@ -1290,7 +1266,7 @@ static void foreign_test_pie_begin(ForeignTestLine* line, ForeignTestSystem* sys
 }
 
 // ... and libgcc, libc and the crt objects after them.
-static void foreign_test_pie_end(ForeignTestLine* line, ForeignTestSystem* system)
+void foreign_test_pie_end(ForeignTestLine* line, ForeignTestSystem* system)
 {
     static char* const libraries[] = {
         "-lgcc",
@@ -1317,9 +1293,8 @@ static void foreign_test_pie_end(ForeignTestLine* line, ForeignTestSystem* syste
     }
 }
 
-#if !defined(BUSTER_UNIT) || BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
 // Copies each unit's object of a generated program (clang's, link_program.c) into `directory` as <name>_u<unit>.o.
-static bool foreign_test_write_program(const LinkProgram* program, uint32_t unit_count, const char* directory, const char* name, ForeignTestPath* paths, Arena* arena)
+bool foreign_test_write_program(const LinkProgram* program, uint32_t unit_count, const char* directory, const char* name, ForeignTestPath* paths, Arena* arena)
 {
     BUSTER_UNUSED(arena);
     bool result = true;
@@ -1608,7 +1583,7 @@ static void foreign_test_compile(const char* directory, bool* c, bool* cplusplus
 }
 
 // A path in the test's directory.
-static char* foreign_test_path(const char* directory, const char* name, Arena* arena)
+char* foreign_test_path(const char* directory, const char* name, Arena* arena)
 {
     const uint64_t length = strlen(directory) + 1 + strlen(name) + 1;
     char* result = arena_push(arena, length, 1);
@@ -1620,7 +1595,7 @@ static char* foreign_test_path(const char* directory, const char* name, Arena* a
 }
 
 // An archive in the test's directory of the objects named (without directory), its path.
-static char* foreign_test_archive(const char* directory, const char* name, const char* const* objects, uint32_t count, bool thin, Arena* arena)
+char* foreign_test_archive(const char* directory, const char* name, const char* const* objects, uint32_t count, bool thin, Arena* arena)
 {
     char* members[16];
     char* result = foreign_test_path(directory, name, arena);
@@ -2326,31 +2301,7 @@ static bool foreign_test_compiled(bool cross_check, const char* directory, Forei
     return foreign_test_report(&tally);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Malformed inputs and page edges
-//
-// Inputs the resolution must refuse, each naming its place (the failure's error, input, member, and the reader's
-// error, section, symbol and offset), made from a compiled object by changing one field: a local symbol among the
-// global ones; a global SECTION symbol; a section index past the table; a common symbol aligned to 3; a name past the
-// string table; the symbol table's first global past its count; a relocation section linked to another section than
-// the symbol table, two for one section, and an SHT_REL section; an archive member's header broken (refused when the
-// member loads, not before), a thin archive's member missing, and a member that isn't an object; a script that doesn't
-// parse, a -l name no directory has, a missing file and an unknown option. Then page edges: each input given to the
-// resolution in memory, ending at a PROT_NONE page: every prefix of an object and of an archive, and the object with
-// each byte set to 0, 0xff and a random value, and after a whole object a --whole-archive member that is a prefix of
-// one and an object whose section table lies across or past its end (the header pass's lookahead, #4393), which each
-// path must resolve alike or refuse alike, without reading past the end (a read there faults).
-
-// Room for an input that ends at a page's end, before a PROT_NONE page.
-typedef struct ForeignTestEdge ForeignTestEdge;
-struct ForeignTestEdge
-{
-    uint8_t* mapping;
-    uint64_t mapping_size;
-    uint8_t* end;
-};
-
-static bool foreign_test_edge(ForeignTestEdge* edge, uint64_t capacity)
+bool foreign_test_edge(ForeignTestEdge* edge, uint64_t capacity)
 {
     const uint64_t page = 4096;
     const uint64_t pages = (capacity + page - 1) / page + 1;
@@ -2366,7 +2317,7 @@ static bool foreign_test_edge(ForeignTestEdge* edge, uint64_t capacity)
     return result;
 }
 
-static void foreign_test_edge_release(ForeignTestEdge* edge)
+void foreign_test_edge_release(ForeignTestEdge* edge)
 {
     if (edge->mapping != 0)
     {
@@ -3643,29 +3594,6 @@ static bool foreign_test_extended(const char* directory, Arena* arena)
     return foreign_test_report(&tally);
 }
 
-#include <tests/linker/convert.c>
-#include <tests/linker/dynamic.c>
-#include <tests/linker/order.c>
-#include <tests/linker/versions.c>
-#include <tests/linker/copy.c>
-#include <tests/linker/bounds.c>
-#include <tests/linker/stack.c>
-#include <tests/linker/section_flags.c>
-#include <tests/linker/unwind.c>
-#include <tests/linker/unwind_runtime.c>
-#include <tests/linker/gc.c>
-#include <tests/linker/gc_link.c>
-#include <tests/linker/driver.c>
-#include <tests/linker/icf.c>
-#include <tests/linker/section_order.c>
-#include <tests/linker/driver_dedup.c>
-#include <tests/linker/relink_frames.c>
-#include <tests/linker/literals.c>
-#include <tests/linker/driver_pipeline.c>
-#include <tests/linker/place.c>
-#include <tests/linker/debug.c>
-#include <tests/linker/corpus.c>
-
 // The raw driver must preserve the extraction decision through conversion and executable output (#2911). Reuse
 // the compiled cases' versioned libraries: an unselected member stays out, while an ordinary reference or explicit
 // object definition makes its bare ver_foo an executable export that libA's versioned reference can bind at runtime.
@@ -3788,7 +3716,7 @@ static bool foreign_test_versioned_driver(bool cross_check, const char* director
     return foreign_test_report(&tally);
 }
 
-static int run_foreign_tests(int argc, char** argv)
+int run_foreign_tests(int argc, char** argv)
 {
     uint64_t seed = 1;
     uint32_t functions = 2000;
@@ -3906,4 +3834,3 @@ static int run_foreign_tests(int argc, char** argv)
     arena_release(&arena);
     return passed ? 0 : 1;
 }
-#endif

@@ -87,7 +87,7 @@
 // (changes_vector_policy).
 #define BUSTER_CHANGES_HOST_ISA "src/buster/isa.h"
 // Where the benchmarks that are units of their own are.
-#define BUSTER_CHANGES_UNITS "src/buster/tools/dev/"
+#define BUSTER_CHANGES_UNITS "src/buster/unity/"
 #define BUSTER_CHANGES_SETTINGS "cmake/BusterSettings.cmake"
 #define BUSTER_CHANGES_PROBE "src/buster/tools/ci/vector-probe.c"
 #define BUSTER_CHANGES_DRAW_SCRIPT "src/buster/tools/ci/vector-draw.c"
@@ -335,9 +335,10 @@ typedef struct ChangesBenchmark ChangesBenchmark;
 struct ChangesBenchmark
 {
     const char* name;
-    // A translation unit of its own in src/buster/tools/dev/ (the build's *_benchmark.c, cmake/BusterSettings.cmake),
-    // whose includes it measures; or, for the compiler, `sources`.
+    // The benchmark's one file in src/buster/unity/, whose includes it measures; or, for the compiler, `sources`.
     const char* unit;
+    // The one file of a program that it starts, whose includes it measures too.
+    const char* started;
     // ERE alternatives of the files under src/buster/compiler/ that define the functions it calls, transitively.
     const char* sources;
     // ERE alternatives of any repository path (repo-relative, no leading slash) whose change selects this benchmark.
@@ -355,25 +356,24 @@ struct ChangesBenchmark
 static const ChangesBenchmark changes_benchmarks[] = {
     {
         .name = "executable",
-        .unit = "write_benchmark.c",
+        .unit = "benchmark-executable.c",
     },
     {
         .name = "foreign",
-        .unit = "resolve_benchmark.c",
+        .unit = "benchmark-foreign.c",
     },
     {
         .name = "import",
-        .unit = "import_benchmark.c",
+        .unit = "benchmark-import.c",
     },
     {
         .name = "lanes",
-        .unit = "lane_benchmark.c",
+        .unit = "benchmark-lanes.c",
     },
     {
         .name = "link",
-        .unit = "link_benchmark.c",
-        // It runs link-foreign, whose conversion and debug sections its unit doesn't include.
-        .paths = "src/buster/linker/[a-z0-9_]*\\.c",
+        .unit = "benchmark-link.c",
+        .started = "buster-ld.c",
     },
     {
         .name = "wavefront",
@@ -881,24 +881,27 @@ static TextList changes_includes(const char* root, Text unit)
     return seen;
 }
 
-// Each unit's closure, read once per root: a self-test decides a hundred merges over the same sources.
+// The closures of each benchmark's own file and of the program that it starts, read once per root: a self-test decides a hundred merges over the same sources.
+#define BUSTER_CHANGES_PROGRAMS 2u
 static const char* changes_closure_root;
-static bool changes_closure_read[BUSTER_CHANGES_BENCHMARK_COUNT];
-static TextList changes_closures[BUSTER_CHANGES_BENCHMARK_COUNT];
+static bool changes_closure_read[BUSTER_CHANGES_BENCHMARK_COUNT][BUSTER_CHANGES_PROGRAMS];
+static TextList changes_closures[BUSTER_CHANGES_BENCHMARK_COUNT][BUSTER_CHANGES_PROGRAMS];
 
-static const TextList* changes_unit_closure(const char* root, uint32_t benchmark)
+static const TextList* changes_unit_closure(const char* root, uint32_t benchmark, uint32_t program)
 {
     if (changes_closure_root == NULL || strcmp(changes_closure_root, root) != 0)
     {
         changes_closure_root = root;
         memset(changes_closure_read, 0, sizeof(changes_closure_read));
     }
-    if (!changes_closure_read[benchmark])
+    if (!changes_closure_read[benchmark][program])
     {
-        changes_closures[benchmark] = changes_includes(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(changes_benchmarks[benchmark].unit)));
-        changes_closure_read[benchmark] = true;
+        const char* const unit = program == 0 ? changes_benchmarks[benchmark].unit : changes_benchmarks[benchmark].started;
+        const TextList none = { 0 };
+        changes_closures[benchmark][program] = unit != NULL ? changes_includes(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(unit))) : none;
+        changes_closure_read[benchmark][program] = true;
     }
-    return &changes_closures[benchmark];
+    return &changes_closures[benchmark][program];
 }
 
 // --- The decision ---
@@ -975,8 +978,8 @@ static ChangesResult changes_decide(const ChangesInput* input)
             result.code = !document || text_starts_with(files->items[i], "docs/performance/");
         }
         regfree(&documentation);
-        result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "tools/dev/((link|floors)_benchmark|floors_input)\\.c|linker/runtime_paths\\.h", "", files);
-        result.fixed[CHANGES_FOREIGN] = changes_files_match(BUSTER_CHANGES_UNITS, "resolve_benchmark", "\\.c", files);
+        result.fixed[CHANGES_BASELINES] = changes_files_match("src/buster/", "(tools/dev/((link|floors)_benchmark|floors_input)|unity/benchmark-(link|floors))\\.c|linker/runtime_paths\\.h", "", files);
+        result.fixed[CHANGES_FOREIGN] = changes_files_match("src/buster/", "tools/dev/resolve_benchmark|unity/benchmark-foreign", "\\.c", files);
         result.fixed[CHANGES_GLUE] = changes_files_match("", BUSTER_CHANGES_GLUE_PATHS, "", files);
         // The qualification's inputs: the readers and tools with the base's modules in them, the schema, and the pages the publisher reads at the
         // pull request's commit (src/buster/tools/dev/performance/publish.c); and its steps and harnesses' pin, which
@@ -1034,10 +1037,13 @@ static ChangesResult changes_decide(const ChangesInput* input)
             bool changed = false;
             if (benchmark->unit != NULL)
             {
-                const TextList* closure = changes_unit_closure(input->root, i);
-                for (uint32_t j = 0; j < closure->count && !changed; j += 1)
+                for (uint32_t program = 0; program < BUSTER_CHANGES_PROGRAMS && !changed; program += 1)
                 {
-                    changed = list_contains(files, closure->items[j]);
+                    const TextList* closure = changes_unit_closure(input->root, i, program);
+                    for (uint32_t j = 0; j < closure->count && !changed; j += 1)
+                    {
+                        changed = list_contains(files, closure->items[j]);
+                    }
                 }
             }
             else
@@ -1352,7 +1358,7 @@ static bool changes_trigger_paths(Text workflow, TextList* patterns)
 
 // --- Comment-only CMake changes ---
 
-// A file in CMake's language: CMakeLists.txt or *.cmake, in any directory. Others under cmake/ (BusterStartOrder.txt)
+// A file in CMake's language: CMakeLists.txt or *.cmake, in any directory. Others under cmake/ (BusterLdStartOrder.txt)
 // are data that build steps read whole, comments included.
 static bool changes_cmake_file(Text path)
 {
@@ -1860,6 +1866,50 @@ static const ChangesFixture changes_fixtures[] = {
         .unmeasured = "wavefront",
     },
     {
+        .name = "the one file of the floors' benchmark, which says what it is made of",
+        .files = "src/buster/unity/benchmark-floors.c",
+        .outputs_true = "code baselines",
+        .outputs_false = "foreign",
+        .unmeasured = "executable foreign import lanes link wavefront",
+    },
+    {
+        .name = "the one file of the links' benchmark",
+        .files = "src/buster/unity/benchmark-link.c",
+        .outputs_true = "code baselines",
+        .outputs_false = "foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "buster-ld's one file, which the links' benchmark starts",
+        .files = "src/buster/unity/buster-ld.c",
+        .outputs_true = "code",
+        .outputs_false = "baselines foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "buster-ld's entry",
+        .files = "src/buster/app/ld.c",
+        .outputs_false = "baselines foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "a header that only buster-ld has",
+        .files = "src/buster/linker/relink.h",
+        .outputs_false = "baselines foreign",
+        .measured = "link",
+        .unmeasured = "executable foreign import lanes wavefront",
+    },
+    {
+        .name = "another benchmark's one file measures that one alone",
+        .files = "src/buster/unity/benchmark-lanes.c",
+        .outputs_false = "baselines foreign",
+        .measured = "lanes",
+        .unmeasured = "executable foreign import link wavefront",
+    },
+    {
         .name = "the floors' shared-libc discovery",
         .files = "src/buster/tools/dev/floors_input.c",
         .outputs_true = "baselines",
@@ -2162,7 +2212,6 @@ static void changes_test_auxiliary(ChangesTest* test, Text workflow, const char*
         { "src/buster/linker/convert*.c", "src/buster/linker/convert_lanes.c", true },
         { "src/buster/linker/convert*.c", "src/buster/linker/convert/x.c", false },
         { "src/buster/linker/convert*.c", "src/buster/linker/convert.h", false },
-        { "src/buster/tools/ci/build_ownership*.h", "src/buster/tools/ci/build_ownership_units.h", true },
         { "a?c", "abc", true },
         { "a?c", "a/c", false },
         { "**", "any/path/at/all", true },
@@ -2286,7 +2335,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
         { "CMakeLists.txt", true },
         { "src/samples/tools/codegen/CMakeLists.txt", true },
         { "cmake/BusterSettings.cmake", true },
-        { "cmake/BusterStartOrder.txt", false },
+        { "cmake/BusterLdStartOrder.txt", false },
         { "CMakePresets.json", false },
         { "build.sh", false },
         { "cmake/notes.cmake.in", false },
@@ -2389,7 +2438,7 @@ static void changes_test_comment_only(ChangesTest* test, const char* root)
         { "CMakeLists.txt src/samples/tools/codegen/CMakeLists.txt", ".", "," },
         { "cmake/BusterSettings.cmake docs/ci.md", ".", "," },
         { "cmake/BusterSettings.cmake build.sh", ".", ",build," },
-        { "cmake/BusterStartOrder.txt", ".", ",build," },
+        { "cmake/BusterLdStartOrder.txt", ".", ",build," },
         { "cmake/BusterSettings.cmake", "/nonexistent", ",build," },
     };
     for (uint32_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i += 1)
@@ -2647,7 +2696,10 @@ static void changes_test_sources(ChangesTest* test, const char* root)
         const char* patterns = changes_benchmarks[i].sources;
         if (unit != NULL)
         {
+            const char* started = changes_benchmarks[i].started;
             changes_expect(test, regular_file(path_join(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(unit)))), "a benchmark's unit", text_c(unit));
+            changes_expect(test, started == NULL || regular_file(path_join(root, text_concat(text_c(BUSTER_CHANGES_UNITS), text_c(started != NULL ? started : "")))), "the program that a benchmark starts",
+                           text_c(started != NULL ? started : ""));
         }
         else
         {
@@ -4531,13 +4583,11 @@ static const char* changes_step_holding(const char* after, const char* name, con
 // ledgers and verdict are the job's row's. The fuzz row's fl1 item runs the expanded linker fuzzer in one tree for the
 // explicit vector target, between the sanitizers' fatal policy with its detectors' proofs and the audit of every
 // report: the default entry (fuzz.c), its override (tests/fuzz_entry_override.c) and the crash-replay proof
-// (tests/fuzz_entry_probe.c),
-// each built on its own entry and checked to run an ordinary command, a later one's build compiling main.c alone; the
-// bounded inputs (100,000 on a schedule or dispatch), seeds and the proof with its planted abort and exact replay; a
-// later campaign once the tree is built, after an earlier one's failure too on a scheduled run. The fw1 item builds
+// (tests/fuzz_entry_probe.c). Each build must run an ordinary command. Later builds compile only the selected entry.
+// The check covers the input limit (100,000 on a schedule or dispatch), seeds, planted abort and exact replay.
+// On a scheduled run, once the tree builds, later campaigns must run even if an earlier one fails. The fw1 item builds
 // src/tests/compiler/fuzz.c with clang for the same target, seeds it from src/samples/compiler, fuzzes it and proves
-// its
-// planted crash preservation and exact replay. Every run keeps the campaigns' records, a failed one alone the
+// its planted crash preservation and exact replay. Every run keeps the campaigns' records, a failed one alone the
 // executables.
 // The wavefront row's items (#5466, #5966) run wf_gates' every gate between them, w1 all that w2 and w3 don't name, for the
 // explicit vector target, without LLVM's static
@@ -4708,7 +4758,7 @@ static bool changes_drawn_policy(Text drawn, Text script)
         "\n          BUSTER_FUZZ_CAMPAIGN: linker\n          BUSTER_FUZZ_ENTRY: src/tests/fuzz.c\n",
         "\n        run: &fuzz-build |\n",
         "\n          \"$compiler\" --help > \"$campaign/help.txt\"\n",
-        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != linker ] && ! grep -Eq '^build\\.sh: Release: 1 units compiled, ' \"$campaign/build.log\"; then\n",
+        "if [ \"$BUSTER_FUZZ_CAMPAIGN\" != linker ] && ! grep -Eq '^build\\.sh: Release: 1 files compiled, ' \"$campaign/build.log\"; then\n",
         NULL,
     };
     static const char* const import_run[] = {
@@ -4901,7 +4951,8 @@ static void changes_test_drawn_policy(ChangesTest* test, Text drawn, Text script
         { 0, "then runs=100000; fi", "then runs=10000; fi", "the scheduled campaigns' inputs bounded as a candidate's" },
         { 0, "          clang -shared -fPIC \"$campaign/seeds/seed.c\" -o \"$campaign/corpus/shared.elf\"\n", "", "a campaign without its shared library seed" },
         { 0, "          \"$compiler\" --help > \"$campaign/help.txt\"\n", "", "a fuzz build that runs no ordinary command" },
-        { 0, "! grep -Eq '^build\\.sh: Release: 1 units compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* units compiled, '", "a later campaign that may build the whole tree again" },
+        { 0, "! grep -Eq '^build\\.sh: Release: 1 files compiled, '", "! grep -Eq '^build\\.sh: Release: [0-9]* files compiled, '", "a later campaign that may build the whole tree again" },
+        { 0, "Release: 1 files compiled, ", "Release: 1 units compiled, ", "a fuzz entry check looking for the old build summary" },
         { 0, "steps.fuzz-build-linker.outcome == 'success' && (success()", "steps.fuzz-build-linker.outcome == 'failure' && (success()", "a later campaign that doesn't follow the tree's build" },
         { 0, "(success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "(success() || github.event_name != 'schedule') }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: crash-replay-proof", "a merge-queue candidate's campaign after an earlier one's failure" },
         { 0, "steps.fuzz-build-linker.outcome == 'success' && (success() || (github.event_name != 'pull_request' && github.event_name != 'merge_group')) }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: linker-override", "steps.fuzz-build-linker.outcome == 'success' && success() }}\n        env:\n          BUSTER_FUZZ_CAMPAIGN: linker-override", "a scheduled run's later campaign skipped after an earlier one's failure" },

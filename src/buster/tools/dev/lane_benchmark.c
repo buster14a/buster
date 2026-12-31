@@ -40,19 +40,19 @@
 // after them. The exit status is 1 if the arguments are invalid, a group can't be started or pinned, or a broadcast
 // gets the wrong value.
 
+#include <buster/base.h>
 #include <buster/isa.h>
-#include <stdint.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/tools/dev/benchmarks.h>
 #include <stdbool.h>
-#include <string.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-// OS-dependent includes
+#include <string.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
-#include <sys/syscall.h>
-
-#include <buster/base_unity.c>
 
 #define BUSTER_LANE_BENCHMARK_DEFAULT_LANES 8
 #define BUSTER_LANE_BENCHMARK_MAX_LANES 64

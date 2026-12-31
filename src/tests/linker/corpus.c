@@ -1,59 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// test-foreign-corpus: the foreign linker's differential corpus test (#86's "done when", and #394's output kinds). Each
-// program of the corpus is compiled by each C compiler given (gcc and clang by default) at -O2, as their drivers compile
-// a PIE by default, then linked from one command line by link-foreign (this executable, run as a process of its own), by
-// lld and by mold: the GCC driver's crt objects and libraries around the program's objects and archives, as each kind of
-// output (ForeignCorpusKind) has them: a dynamic PIE, a static executable (-static, with libc.a), a static PIE (GCC's
-// -static-pie line) and a shared library of the program's library part (-shared, its sources compiled with -fPIC), which
-// a PIE of the rest that lld links loads, by each linker's library in turn. The three outputs must:
-//   - run alike: each run's exit status, standard output and standard errors, run as ./program from directories of the
-//     same name, with the same arguments, input and environment;
-//   - have the same symbols with the same sizes: .symtab's named entries, each one's name, binding, type, visibility,
-//     size and whether it is defined, as a sorted multiset, but for bookkeeping (STT_FILE and STT_SECTION entries),
-//     the names a linker defines for itself (foreign_corpus_synthesized), mold's labels with a '$' in them
-//     (printf$plt), and __abi_tag, a crt object's symbol in the ABI note that link-foreign writes as a note of its own;
-//   - agree on what readelf shows of the dynamic section: DT_NEEDED's libraries in order, DT_SONAME, DT_FLAGS_1's PIE,
-//     whether DT_INIT, DT_FINI, DT_INIT_ARRAY and DT_FINI_ARRAY are there and the arrays' sizes;
-//   - and of the versions: .dynsym's names, each with its version's name, whether it is defined and then whether that is
-//     its default version, and for an import the library its version comes from, as a multiset;
-//   - and of the relocations: each dynamic relocation that names a symbol, by the symbol's name and its class (a GOT
-//     slot: GLOB_DAT, or the JUMP_SLOT that lld and mold give a call's slot, where link-foreign binds every import at
-//     load with GLOB_DAT; a COPY; an R_X86_64_64; a TPOFF64; a DTPMOD64; a DTPOFF64), as a multiset, and the count of
-//     relative relocations (RELATIVE ones and RELR's) against lld's.
-// And link-foreign's output must come out byte for byte the same when it links on eight lanes, through the resolution's,
-// the conversion's and the writer's lane paths, as on one. A static executable's IRELATIVE relocations are in
-// .rela.iplt (GNU ld's place), lld's and mold's in .rela.dyn: the comparison reads both.
-// What a reference linker writes as its own choice, where link-foreign's choice is lld's or GNU ld's and as valid, is
-// counted and printed as documented rather than as a failure (foreign_corpus_reason): mold leaves a weak undefined
-// name that nothing defines and that has no version out of .dynsym, binds the aliases it copies weakly, writes its own
-// symbols local, and keeps a few GOT slots that lld and link-foreign relax, which changes its relative relocations.
-// tests/linker/corpus_compare.c has the comparison. tests/linker/corpus_contents.c checks a part of every output's
-// relocated fields against the inputs. Both are tried on copies with a fault planted.
-//
-// With --suite DIR [LINK...] the corpus is mold's benchmark suite, or another folder like it: each folder LINK in DIR, or
-// each one named, has a response file `rsp` that a linker started there replays. The output of the buster-ld beside this
-// executable must be the same on 1, 3 and all lanes, and stand the comparison with lld's and the contents check, which
-// the other linkers' outputs get too. The outputs are of any size, so they go to a disk:
-// a --directory in memory is refused.
-//
-// The corpus: two original programs always (C, of three translation units, an archive of two members it needs and one
-// it doesn't, threads, thread-locals, libc's and libm's data and functions; and C++, of two translation units, with
-// iostream, exceptions across them, RTTI, templates in COMDAT groups, inline variables and threads), both again with
-// their debug sections compressed (-gz=zlib and -gz=zstd), and with
-// --sqlite DIR the SQLite amalgamation's shell (sqlite3.c and shell.c), with --lua DIR Lua's interpreter (its library
-// as an archive), with --self DIR this repository's compiler at DIR, compiled by clang alone, and with --llvm DIR an
-// LLVM installation prefix at DIR (include/ and lib/ beside bin/), each with runs of its own. --compilers and
-// --linkers choose others; --keep keeps the directory under --directory (TMPDIR or /tmp).
-
+#include <tests/linker/corpus.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/runtime.h>
+#include <tests/linker/corpus_compare.h>
+#include <tests/linker/corpus_contents.h>
+#include <tests/linker/corpus_names.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/link_program.h>
+#include <tests/linker/resolve.h>
 #include <tests/paths.h>
+#include <tests/process.h>
 #include <dirent.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <linux/magic.h>
-#include <sys/vfs.h>
-#define BUSTER_FOREIGN_CORPUS_MAX_SOURCES 64
-#define BUSTER_FOREIGN_CORPUS_MAX_ARGUMENTS 160
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BUSTER_FOREIGN_CORPUS_MAX_SOURCES 128
+#define BUSTER_FOREIGN_CORPUS_MAX_ARGUMENTS 192
 #define BUSTER_FOREIGN_CORPUS_RUN_SECONDS 120
 
 typedef struct ForeignCorpusRun ForeignCorpusRun;
@@ -86,16 +67,6 @@ struct ForeignCorpusProgram
     // The kinds left out, a bit per ForeignCorpusKind.
     uint32_t skipped;
 };
-
-// The kinds of output the corpus links (link-foreign's -pie, -static, -static -pie and -shared).
-typedef enum ForeignCorpusKind
-{
-    FOREIGN_CORPUS_PIE,
-    FOREIGN_CORPUS_STATIC,
-    FOREIGN_CORPUS_STATIC_PIE,
-    FOREIGN_CORPUS_SHARED,
-    FOREIGN_CORPUS_KINDS,
-} ForeignCorpusKind;
 
 static const char* const foreign_corpus_kind_names[FOREIGN_CORPUS_KINDS] = {
     "pie",
@@ -444,7 +415,7 @@ static const ForeignCorpusFixture foreign_corpus_fixtures[] = {
 
 // The names a linker defines for itself, which each defines its own way: each in the regular symbol table, or not, of
 // its own visibility (GNU ld's linker script, lld's reserved symbols, mold's synthetic ones).
-static bool foreign_corpus_synthesized(const char* name)
+bool foreign_corpus_synthesized(const char* name)
 {
     static const char* const names[] = {
         "_DYNAMIC", "_GLOBAL_OFFSET_TABLE_", "__GNU_EH_FRAME_HDR", "__ehdr_start", "__executable_start", "_end", "end", "_edata", "edata", "_etext",
@@ -458,53 +429,6 @@ static bool foreign_corpus_synthesized(const char* name)
     }
     return result;
 }
-
-enum
-{
-    FOREIGN_CORPUS_NOTICED = 16,
-};
-
-// The parts of an operation that the contents check's planted faults change (foreign_corpus_planted_contents).
-typedef enum ForeignCorpusPart
-{
-    FOREIGN_CORPUS_PART_REGISTER,
-    FOREIGN_CORPUS_PART_CALL,
-    FOREIGN_CORPUS_PART_BEFORE,
-    FOREIGN_CORPUS_PART_RELATIVE,
-    FOREIGN_CORPUS_PART_SYMBOLIC,
-    FOREIGN_CORPUS_PARTS,
-} ForeignCorpusPart;
-
-typedef struct ForeignCorpus ForeignCorpus;
-struct ForeignCorpus
-{
-    char directory[BUSTER_FOREIGN_TEST_PATH_BYTES];
-    const char* self;
-    const char* compilers[4];
-    uint32_t compiler_count;
-    const char* linkers[4];
-    uint32_t linker_count;
-    ForeignTestSystem system;
-    // Each kind's crt objects, by RuntimeObject, as GCC's driver gives them (empty for none): the PIE's are
-    // runtime.c's, and the others beside them, as GCC installs them (crt1.o and rcrt1.o beside Scrt1.o, crtbeginT.o and
-    // crtend.o beside crtbeginS.o).
-    char objects[FOREIGN_CORPUS_KINDS][RUNTIME_OBJECTS][BUSTER_FOREIGN_TEST_PATH_BYTES];
-    ForeignTestTally tally;
-    // By the kind of field, in how many programs a wrong value in a skipped one showed (foreign_corpus_planted_skips).
-    uint32_t noticed[FOREIGN_CORPUS_NOTICED];
-    // How many outputs had a line table that stands alone (foreign_corpus_planted_contents).
-    uint32_t tables;
-    // Which whole debug sections some output had to be left out or changed, a bit each (foreign_corpus_planted_debug).
-    uint32_t debug_cases;
-    // How many sets of .debug_aranges were cut (foreign_corpus_planted_sets).
-    uint32_t cut_sets;
-    // In how many outputs a definition's name and an import's were changed (foreign_corpus_planted_names).
-    uint32_t names[2];
-    // How many outputs had each of these parts to change.
-    uint32_t parts[FOREIGN_CORPUS_PARTS];
-    uint32_t jobs;
-    Arena* arena;
-};
 
 // `path`'s directory, with `name` in it, into `result`.
 static void foreign_corpus_beside(char* result, const char* path, const char* name)
@@ -748,6 +672,16 @@ static bool foreign_corpus_link(ForeignCorpus* corpus, const ForeignCorpusProgra
     return foreign_corpus_spawn_all(lines, logs, 1, 1);
 }
 
+// The name of a source's files in the program's directory: its path with `-` for each slash, since two directories can have a file of one name.
+static void foreign_corpus_file_name(char* name, uint64_t capacity, const char* source)
+{
+    snprintf(name, capacity, "%s", source);
+    for (char* slash = strchr(name, '/'); slash != 0; slash = strchr(slash, '/'))
+    {
+        *slash = '-';
+    }
+}
+
 // Builds the program's objects with `compiler` (and its archive), in `directory`: their paths in `inputs`, how many.
 static uint32_t foreign_corpus_build(ForeignCorpus* corpus, const ForeignCorpusProgram* program, const char* compiler, const char* directory, char** inputs)
 {
@@ -771,7 +705,8 @@ static uint32_t foreign_corpus_build(ForeignCorpus* corpus, const ForeignCorpusP
             built = line != 0 && source != 0 && object != 0 && log != 0;
             if (built)
             {
-                const char* base = strrchr(sources[i], '/') != 0 ? strrchr(sources[i], '/') + 1 : sources[i];
+                char base[BUSTER_FOREIGN_TEST_PATH_BYTES / 2];
+                foreign_corpus_file_name(base, sizeof(base), sources[i]);
                 snprintf(source, BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s", program->directory != 0 ? program->directory : corpus->directory, sources[i]);
                 snprintf(object, BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s.o", directory, base);
                 snprintf(log, BUSTER_FOREIGN_TEST_PATH_BYTES, "%s/%s.compile", directory, base);
@@ -863,7 +798,8 @@ static bool foreign_corpus_build_library(ForeignCorpus* corpus, const ForeignCor
         const char* const* sources = part == 0 ? program->sources : program->archived;
         for (uint32_t i = 0; built && i < BUSTER_FOREIGN_CORPUS_MAX_SOURCES && sources[i] != 0; i += 1)
         {
-            const char* base = strrchr(sources[i], '/') != 0 ? strrchr(sources[i], '/') + 1 : sources[i];
+            char base[BUSTER_FOREIGN_TEST_PATH_BYTES / 2];
+            foreign_corpus_file_name(base, sizeof(base), sources[i]);
             char* object = arena_push(arena, BUSTER_FOREIGN_TEST_PATH_BYTES, 1);
             built = object != 0;
             const bool pic = built && foreign_corpus_in_library(program, sources[i]);
@@ -911,8 +847,24 @@ static bool foreign_corpus_build_library(ForeignCorpus* corpus, const ForeignCor
     return built && *library_count != 0 && foreign_corpus_spawn_all(lines, logs, count, corpus->jobs);
 }
 
-#include <tests/linker/corpus_compare.c>
-#include <tests/linker/corpus_contents.c>
+// The sources of `directory`'s build/compiler, as its build prints them, into `sources`: all but buster-ld's own.
+static bool foreign_corpus_self_sources(Arena* arena, const char* directory, const char** sources)
+{
+    char command[BUSTER_FOREIGN_TEST_PATH_BYTES + 64];
+    snprintf(command, sizeof(command), "cd '%s' && ./build.sh print-sources", directory);
+    char* text = arena_push(arena, 1u << 16, 1);
+    FILE* output = text != 0 ? popen(command, "r") : 0;
+    const uint64_t length = output != 0 ? fread(text, 1, (1u << 16) - 1, output) : 0;
+    const bool read = output != 0 && pclose(output) == 0 && length != 0;
+    uint32_t count = 0;
+    for (uint64_t at = 0; read && at < length && count < BUSTER_FOREIGN_CORPUS_MAX_SOURCES; at += strlen(text + at) + 1)
+    {
+        const bool other = strcmp(text + at, "src/buster/app/ld.c") == 0 || strcmp(text + at, "src/buster/unity/buster-ld.c") == 0;
+        sources[count] = text + at;
+        count += other ? 0 : 1;
+    }
+    return read && count < BUSTER_FOREIGN_CORPUS_MAX_SOURCES;
+}
 
 // The kinds of field that the contents check skips: thread-local ones, those to merged strings, constants and other sections
 // without a sure place, and those to names without one definition. For each kind that the program has, a wrong value in one
@@ -1750,7 +1702,7 @@ static void foreign_corpus_own_suite(ForeignCorpus* corpus)
     }
 }
 
-static int run_foreign_corpus_tests(int argc, char** argv)
+int run_foreign_corpus_tests(int argc, char** argv)
 {
     ForeignCorpus* corpus = calloc(1, sizeof(ForeignCorpus));
     const char* base = oracle_temporary_directory();
@@ -2009,10 +1961,6 @@ static int run_foreign_corpus_tests(int argc, char** argv)
                 .name = "self",
                 .directory = corpus->self,
                 .only_compiler = "clang",
-                .sources = { "src/buster/app/main.c", "src/buster/app/main_unit_link.c", "src/buster/app/main_unit_executable.c",
-                             "src/buster/app/main_unit_dynamic.c", "src/buster/tools/dev/lane_benchmark.c",
-                             "src/buster/tools/dev/write_benchmark.c", "src/buster/tools/dev/import_benchmark.c",
-                             "src/buster/tools/dev/link_benchmark.c", "src/buster/tools/dev/resolve_benchmark.c", "src/buster/tools/dev/floors_benchmark.c" },
                 .libraries = { "-lm", "-ldl" },
                 .runs = {
                     { .arguments = { "test-floors-input" } },
@@ -2021,8 +1969,9 @@ static int run_foreign_corpus_tests(int argc, char** argv)
             };
             char* include = arena_push(&arena, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, 1);
             snprintf(include, BUSTER_FOREIGN_TEST_PATH_BYTES + 8, "-I%s/src", corpus->self);
-            const char* flags[] = { "-march=native", include, "-fwrapv", "-funsigned-char", "-fno-strict-aliasing" };
+            const char* flags[] = { "-march=native", include, "-fwrapv", "-funsigned-char", "-fno-strict-aliasing", "-D_GNU_SOURCE" };
             memcpy(program->flags, flags, sizeof(flags));
+            foreign_test_expect(&corpus->tally, foreign_corpus_self_sources(&arena, corpus->self, program->sources), "read build/compiler's sources", corpus->self);
         }
         if (llvm != 0)
         {

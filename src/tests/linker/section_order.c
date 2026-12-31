@@ -10,6 +10,21 @@
 // the same inputs: both order the tables as link-foreign does; under GC lld keeps an entry exactly when its function is
 // kept, as link-foreign does, where GNU ld keeps every entry that a __start_ or __stop_ reference names.
 
+#include <tests/linker/section_order.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/resolve.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
 #define BUSTER_FOREIGN_LINK_ORDER_TEST_ARGUMENTS 24
 
 static const char* const foreign_link_order_test_sources[] = {
@@ -336,7 +351,7 @@ static void foreign_link_order_test_case(ForeignTestTally* tally, const char* di
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_link_order_test(const char* directory, Arena* arena, bool cross_check)
+bool foreign_link_order_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = { .check = "foreign SHF_LINK_ORDER" };
     const uint64_t saved = arena->length;

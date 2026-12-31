@@ -6,18 +6,14 @@
 //
 //   cc -std=c17 -O2 -Wall -Wextra -Werror -o build-regression src/buster/tools/ci/build_regression.c && ./build-regression
 //   ./build-regression --flags-only  # Just the fresh-tree ignored-flag regressions; cleans the selected build tree.
-//   ./build-regression --compile-commands-only  # Small database dependency fixture; does not build the compiler.
 //   ./build-regression --driver-only  # Small build.sh helper fixtures; does not configure or build the compiler.
 //   ./build-regression --parallel-codegen-only  # Small optimized-IR partition and dependency fixture.
 //   ./build-regression --develop-only  # The Develop configuration's checks alone, on the selected tree.
-//   ./build-regression --ownership-only [COMPILER]  # Check an existing build's fixture ownership; builds nothing.
+//   ./build-regression --ownership-only [COMPILER]  # Whose each file is; reads the sources alone. COMPILER, which the check had until #6269, isn't used.
 //
 // It removes every tree under build/cmake (clean --all) and checks that
-//   - guarded test roots retain their private entry points when preprocessed without main.c's unity-unit selector;
-//   - the target policy data owner rejects either shared row-count bound when it drifts from the canonical rows;
-//   - active fixtures, headers and arbitrary include descendants have one unity owner, except justified exact sharing;
-//   - shared fixture declaration/include boundaries cannot grow silently inside existing shared roots;
-//   - filtered compile commands are configuration-specific, reused until an input changes and rebuilt if missing;
+//   - each .c file of the base, the linker, their tests and build/compiler's tools is compiled once or belongs to another program that the check names, and
+//     no file includes another's code but the programs' own files in src/buster/unity/, and none a file of src/samples/;
 //   - driver helpers preserve version thresholds, description failures and publication without redundant copies;
 //   - BUSTER_TOOLCHAIN refuses unknown values, takes PATH's release clang as it is and otherwise a staged toolchain only
 //     once its marker is written, and never downloads in the check;
@@ -26,18 +22,19 @@
 //     llvm-config's system libraries at paths the host lacks by name, and split.c's start list (--first), which the
 //     build no longer passes, puts the functions it names first in their named section (#1444);
 //   - fresh build.sh, direct CMake and preset trees ignore hostile CFLAGS/LDFLAGS before probing C, including cached
-//     global/configuration flags, in generated compile/link commands and real unit compiles;
+//     global/configuration flags, in generated compile/link commands and real compiles;
 //   - a clean --all during a build waits for it, and then removes every tree and the published files;
-//   - a fresh ./build.sh --config Release builds and publishes the Release executable and its configuration's compile
-//     commands, splits the executable unit alone after the optimizer, and leaves no temporary file behind;
+//   - a fresh ./build.sh --config Release builds and publishes the Release executable, buster-ld and the editor's compile
+//     commands, and leaves no temporary file behind;
+//   - buster-ld is one file in Release and an object for each file in Develop, Debug and a sanitizer's tree, unless --unity says otherwise;
 //   - an unchanged build configures, compiles, links and publishes nothing;
-//   - an edited unit, an included .c and a header rebuild their dependents alone (Ninja's plan against its depfiles),
-//     and an edited unit is compiled, linked and published alone;
+//   - an edited .c file and a header rebuild their dependents alone (Ninja's plan against what the compiler says each source reads),
+//     and an edited file is compiled, linked and published alone;
 //   - Debug and Release share the tree, and switching back builds nothing and publishes that configuration's file;
-//   - the Develop configuration builds its units in parts beside them without changing Release's executable, leaves the
-//     benchmark units out with stand-ins that name Release, rebuilds an appended function's one part, links the
-//     shared libraries Release's executable links, is what ./build.sh builds without --config, and after a series of edits
-//     is the same file a clean build makes;
+//   - the Develop configuration builds beside them without changing Release's executable, doesn't optimize the tests, leaves the
+//     benchmarks out with stand-ins that name Release, links the shared libraries that Release's executable links, is what ./build.sh builds without
+//     --config, optimizes only the files whose code an edit changes, and after a series of edits, and after they are undone,
+//     its programs are the same files a clean build makes;
 //   - BUSTER_LINKER reruns the link, as does a BUSTER_LINKER
 //     symlink that names another linker afterwards (#4212);
 //   - buster-ld links the executable and itself by the build's own lines, and both run (#5848);
@@ -47,8 +44,8 @@
 //   - clean --config removes that configuration's outputs alone, and check-call-graph fails at once without them;
 //   - the presets configure, build and test the same tree, and the print commands print NUL-delimited arguments;
 //   - shifts link the padded executables, each shift once;
-//   - Release with BUSTER_RELEASE_PARTS=1 builds every main.c unit in parts, in a tree of its own, puts the start's
-//     functions first and reuses its unchanged executable.
+//   - with BUSTER_PARALLEL_CODEGEN=1, which no ordinary build sets, buster-ld's one file split after or before the optimizer, in a tree of its own, links, has the
+//     start's functions in their order, links a program that runs, and is reused unchanged.
 // It leaves the tree built. Each check prints what it checked; the first that fails stops it, after it restores the
 // source it edits.
 #define _GNU_SOURCE
@@ -78,60 +75,6 @@ struct Text
     size_t length;
 };
 
-#define BUSTER_OWNERSHIP_UNITS 64
-
-typedef struct OwnershipUnits OwnershipUnits;
-struct OwnershipUnits
-{
-    const char* names[BUSTER_OWNERSHIP_UNITS];
-    uint32_t count;
-};
-
-typedef struct OwnershipFile OwnershipFile;
-struct OwnershipFile
-{
-    // Canonical repository-relative identity, including outside descendants with colliding basenames.
-    const char* path;
-    uint64_t owners;
-    bool fixture;
-    bool scanned;
-};
-
-typedef struct OwnershipGraph OwnershipGraph;
-struct OwnershipGraph
-{
-    OwnershipFile files[BUSTER_REGRESSION_ENTRIES];
-    uint32_t count;
-    uint64_t seen;
-};
-
-typedef struct OwnershipException OwnershipException;
-struct OwnershipException
-{
-    const char* path;
-    // Exact space-separated main-unit basenames, never an automatic all-units or descendant allowance.
-    const char* owners;
-    const char* reason;
-    uint64_t structure;
-};
-
-typedef struct OwnershipBoundary OwnershipBoundary;
-struct OwnershipBoundary
-{
-    const char* path;
-    const char* owners;
-    bool fixture;
-};
-
-typedef struct OwnershipIssue OwnershipIssue;
-struct OwnershipIssue
-{
-    const char* reason;
-    const char* path;
-    uint64_t actual;
-    uint64_t expected;
-};
-
 // Each output's last entry in Ninja's log: its run's times and the output's time, which Ninja keeps when it compacts
 // the log, so that two snapshots differ in the outputs whose commands ran between them.
 typedef struct Snapshot Snapshot;
@@ -154,14 +97,19 @@ static char ninja_log[PATH_MAX];
 static char session_toolchain_tool[PATH_MAX];
 // The source a check edits, a unit of its own that Develop builds too, and its copy, which is put back however the
 // program ends.
-static const char* const edited_unit = "src/buster/tools/dev/floors_benchmark.c";
+static const char* const edited_file = "src/buster/tools/dev/floors_benchmark.c";
 static char edited_copy[PATH_MAX];
 static bool edited;
-// The sources check_develop edits, each put back from its copy the same way: a file the executable unit alone reads (a
-// main.c unit in parts) and a test file of that unit.
+// The longest compile of Release, for the checks that stop a build while it compiles.
+static const char* const longest_source = "src/buster/linker/write_impl.c";
+// The sources check_develop edits, each put back from its copy the same way.
 static const char* const develop_edited[] = {
     "src/buster/linker/driver.c",
     "src/tests/linker/driver.c",
+    "src/buster/base.h",
+    "src/buster/system.h",
+    "src/buster/arena.h",
+    "src/buster/linker/wire.h",
 };
 #define BUSTER_REGRESSION_DEVELOP_EDITS (sizeof(develop_edited) / sizeof(develop_edited[0]))
 static char develop_copies[BUSTER_REGRESSION_DEVELOP_EDITS][PATH_MAX];
@@ -172,7 +120,7 @@ static void restore(void)
     if (edited)
     {
         char command[2 * PATH_MAX];
-        snprintf(command, sizeof(command), "cp '%s' '%s'", edited_copy, edited_unit);
+        snprintf(command, sizeof(command), "cp '%s' '%s'", edited_copy, edited_file);
         edited = system(command) != 0;
     }
     for (uint32_t i = 0; i < BUSTER_REGRESSION_DEVELOP_EDITS; i += 1)
@@ -186,6 +134,9 @@ static void restore(void)
         }
     }
 }
+
+static bool same_bytes(const char* a, const char* b);
+static uint32_t occurrences(const char* path, const char* needle);
 
 static void fail(const char* format, ...)
 {
@@ -359,49 +310,6 @@ static void capture_line(char* const* argv, char* line, size_t size)
     free(text.data);
 }
 
-// A shared fixture root read without main.c's unit selector, as a unit of its own or a tool reads it, keeps its private
-// entry: a bare BUSTER_IN_UNIT(...) in #if fails outside main.c, while a fallback that excludes the private body
-// silently loses part of the standalone input.
-static void check_standalone_preprocessing(void)
-{
-    static const struct
-    {
-        const char* source;
-        const char* entry;
-    } files[] = {
-        { "src/tests/arena.c", "test_arena_pushes(" },
-        { "src/tests/exit_helper.c", "test_exit_helper_pages(" },
-        { "src/tests/lane.c", "test_lane_groups(" },
-        { "src/tests/linker/import.c", "run_import_tests(" },
-        { "src/tests/linker/link.c", "run_link_tests(" },
-        { "src/tests/linker/link_order.c", "link_test_permute_names(" },
-        { "src/tests/linker/write.c", "run_executable_tests(" },
-        { "src/tests/linker/resolve.c", "run_foreign_tests(" },
-    };
-    for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
-    {
-        char* argv[] = {
-            "clang",
-            "-E",
-            "-P",
-            "-target",
-            "x86_64-pc-linux-gnu",
-            "-march=znver5",
-            "-Isrc",
-            "-fwrapv",
-            "-funsigned-char",
-            (char*)files[i].source,
-            0,
-        };
-        Text text = capture(argv);
-        if (strstr(text.data, files[i].entry) == 0)
-        {
-            fail("%s lost %s when preprocessed outside a unity unit", files[i].source, files[i].entry);
-        }
-        free(text.data);
-    }
-    pass("guarded roots retain their private entry points when preprocessed without a unity unit");
-}
 static void snapshot(Snapshot* snapshot)
 {
     Text log = read_file(ninja_log);
@@ -488,14 +396,6 @@ static void ran_since(const Snapshot* before, char* names, size_t size)
     }
 }
 
-// CMake may rewrite the exported database even when only a link setting changed. Those tests still require the
-// exact compiler work, allowing the metadata filter alone in addition. Ordinary no-op/source-edit tests do not.
-static const char* compiler_outputs(const char* names)
-{
-    const char* prefix = "compile_commands.json ";
-    return strncmp(names, prefix, strlen(prefix)) == 0 ? names + strlen(prefix) : names;
-}
-
 // `names` without buster-ld, which relinks with the executable on a link setting's change (#5465); the checks of that
 // change require it separately.
 static const char* without_linker(const char* names)
@@ -537,825 +437,328 @@ static bool same_time(struct stat a, struct stat b)
     return a.st_mtim.tv_sec == b.st_mtim.tv_sec && a.st_mtim.tv_nsec == b.st_mtim.tv_nsec;
 }
 
-// Whether every "command" of `path` compiles into the configuration `config`'s objects, by its
-// -o argument (CMake 3.25's entries have no "output"), and there is one.
-static bool compile_commands_file_of(const char* path, const char* config)
-{
-    Text text = read_file(path);
-    char directory[64];
-    snprintf(directory, sizeof(directory), ".dir/%s/", config);
-    uint32_t count = 0;
-    bool result = true;
-    for (char* command = strstr(text.data, "\"command\""); command != 0; command = strstr(command + 1, "\"command\""))
-    {
-        char* end = strchr(command, '\n');
-        if (end != 0)
-        {
-            *end = 0;
-        }
-        char* object = strstr(command, " -o ");
-        char* after = object != 0 ? strchr(object + 4, ' ') : 0;
-        if (after != 0)
-        {
-            *after = 0;
-        }
-        result = result && object != 0 && strstr(object, directory) != 0;
-        count += 1;
-        command = end != 0 ? end : command + strlen(command);
-    }
-    free(text.data);
-    return result && count != 0;
-}
-
+// Whether build/compile_commands.json is the configuration `config`'s and has each file that the build compiles.
 static bool compile_commands_of(const char* config)
 {
-    return compile_commands_file_of("build/compile_commands.json", config);
+    char cached[PATH_MAX];
+    snprintf(cached, sizeof(cached), "%s/%s/compile_commands.json", tree, config);
+    char* print[] = { "./build.sh", "print-sources", 0 };
+    Text sources = capture(print);
+    Text database = read_file("build/compile_commands.json");
+    bool result = sources.length != 0 && same_bytes("build/compile_commands.json", cached);
+    for (const char* source = sources.data; source < sources.data + sources.length; source += strlen(source) + 1)
+    {
+        char entry[PATH_MAX];
+        snprintf(entry, sizeof(entry), "\"file\": \"%s\"", source);
+        result = result && strstr(database.data, entry) != 0;
+    }
+    free(database.data);
+    free(sources.data);
+    return result;
 }
 
-static bool ownership_suffix(const char* path, const char* suffix)
+// ---------------------------------------------------------------------------------------------------------------------
+// Whose each file is
+//
+// Every .c file of the base, the linker, their tests and build/compiler's tools has one owner: it is among the files that the build compiles (print-sources),
+// once, or it is another program's. And no file includes the code of another, but for the programs' own files in src/buster/unity/. A test file that no program had
+// would be compiled by nobody, and its tests would be missing without a word. The check reads the sources alone, and builds nothing.
+
+// Files that aren't the build's, with who compiles them.
+static const struct
 {
-    const size_t length = strlen(path);
-    const size_t tail = strlen(suffix);
-    return length >= tail && strcmp(path + length - tail, suffix) == 0;
-}
+    const char* file;
+    const char* owner;
+} ownership_others[] = {
+    { "src/buster/string.c", "the tools that include it, and module-tests" },
+    { "src/buster/sha256.c", "the tools that include it, and module-tests" },
+    { "src/buster/json.c", "the tools that include it, and module-tests" },
+    { "src/buster/file.c", "the tools that include it, and module-tests" },
+    { "src/tests/string.c", "module-tests" },
+    { "src/tests/sha256.c", "module-tests" },
+    { "src/tests/json.c", "module-tests" },
+    { "src/tests/file.c", "module-tests" },
+    { "src/tests/cpu.c", "module-tests" },
+    { "src/tests/os.c", "module-tests" },
+    { "src/tests/isa.c", "wf_gates" },
+    { "src/tests/arena_resources.c", "hosted-correctness.yml" },
+    { "src/tests/lane_resources.c", "correctness.tests" },
+    { "src/tests/linker/client.c", "correctness.tests" },
+    { "src/tests/linker/daemon.c", "correctness.tests" },
+    { "src/tests/fuzz.c", "a fuzzing build" },
+    { "src/tests/fuzz_entry_override.c", "a fuzzing build" },
+    { "src/tests/fuzz_entry_probe.c", "a fuzzing build" },
+};
+#define BUSTER_OWNERSHIP_OTHERS (sizeof(ownership_others) / sizeof(ownership_others[0]))
 
-static bool ownership_unit_name(const char* name)
-{
-    return strcmp(name, "main.c") == 0 || (strncmp(name, "main_unit_", 10) == 0 && ownership_suffix(name, ".c"));
-}
-
-static uint64_t ownership_all(const OwnershipUnits* units)
-{
-    return UINT64_MAX >> (BUSTER_OWNERSHIP_UNITS - units->count);
-}
-
-#include "build_ownership_structure.h"
-#include "build_ownership_includes.h"
-
-// Read the actual build's unity sources, rather than maintaining another list alongside BUSTER_SOURCES. Their names
-// borrow `sources`, as the graph's paths borrow the single Ninja dependency capture.
-static OwnershipUnits ownership_units(Text sources)
-{
-    OwnershipUnits units = { 0 };
-    for (size_t offset = 0; offset < sources.length;)
-    {
-        const char* source = sources.data + offset;
-        const char* end = memchr(source, 0, sources.length - offset);
-        if (end == 0)
-        {
-            fail("print-sources did not terminate its arguments");
-        }
-        const char* slash = strrchr(source, '/');
-        const char* name = slash != 0 ? slash + 1 : source;
-        if (ownership_unit_name(name))
-        {
-            if (units.count == BUSTER_OWNERSHIP_UNITS)
-            {
-                fail("too many unity sources for the ownership check");
-            }
-            for (uint32_t i = 0; i < units.count; i += 1)
-            {
-                if (strcmp(units.names[i], name) == 0)
-                {
-                    fail("print-sources repeats unity source %s", name);
-                }
-            }
-            units.names[units.count++] = name;
-        }
-        offset = (size_t)(end - sources.data) + 1;
-    }
-    if (units.count < 2)
-    {
-        fail("print-sources did not name the unity sources");
-    }
-    return units;
-}
-
-// A unit's object, the one whose record Ninja keeps: its object library's compile in `config`
-// (CMakeFiles/buster_NAME.dir/CONFIG/src/buster/app/NAME.c.o), into `object`.
-static void ownership_object(char* object, size_t size, const char* name, const char* config)
-{
-    snprintf(object, size, "CMakeFiles/buster_%.*s.dir/%s/src/buster/app/%s.o", (int)strlen(name) - 2, name, config, name);
-}
-
-// Ninja supplies a flat transitive set. Retain all repository paths so arbitrary fixture descendants can be
-// classified after reading the graph. Validate the declared record size and self-source as well as VALID/mtime.
-// `outputs` are the units' objects, index for index with `units`.
-static OwnershipIssue ownership_read(char* text, const char* directory, const OwnershipUnits* units, const char (*outputs)[PATH_MAX], OwnershipGraph* graph)
-{
-    OwnershipIssue issue = { 0 };
-    memset(graph, 0, sizeof(*graph));
-    char prefix[PATH_MAX];
-    snprintf(prefix, sizeof(prefix), "%s/", directory);
-    const size_t prefix_length = strlen(prefix);
-    static const char unit_prefix[] = "src/buster/app/";
-    uint64_t owner = 0;
-    uint32_t declared = 0;
-    uint32_t dependencies = 0;
-    bool self = false;
-    const char* unit_name = "Ninja dependency capture";
-    char* saved = 0;
-    for (char* line = strtok_r(text, "\n", &saved); line != 0 && issue.reason == 0; line = strtok_r(0, "\n", &saved))
-    {
-        if (line[0] != ' ')
-        {
-            if (owner != 0 && (dependencies != declared || !self))
-            {
-                issue = (OwnershipIssue){ .reason = "incomplete unity dependency record", .path = unit_name };
-            }
-            owner = 0;
-            char* marker = strstr(line, ": #deps ");
-            if (marker != 0 && issue.reason == 0)
-            {
-                *marker = 0;
-                uint32_t unit = 0;
-                while (unit < units->count && strcmp(line, outputs[unit]) != 0)
-                {
-                    unit += 1;
-                }
-                char* slash = strrchr(line, '/');
-                char* name = slash != 0 ? slash + 1 : line;
-                bool unity = unit < units->count;
-                if (!unity && ownership_suffix(name, ".c.o"))
-                {
-                    name[strlen(name) - 2] = 0;
-                    unity = ownership_unit_name(name);
-                }
-                if (unity)
-                {
-                    char* end = 0;
-                    errno = 0;
-                    const unsigned long count = strtoul(marker + 8, &end, 10);
-                    if (unit == units->count || strstr(marker + 8, " (VALID)") == 0 || end == marker + 8 || *end != ',' || errno != 0 || count == 0 ||
-                        count > UINT32_MAX)
-                    {
-                        issue = (OwnershipIssue){ .reason = "invalid or stale unity dependency record", .path = line };
-                    }
-                    else
-                    {
-                        owner = UINT64_C(1) << unit;
-                        declared = (uint32_t)count;
-                        dependencies = 0;
-                        self = false;
-                        unit_name = units->names[unit];
-                        if ((graph->seen & owner) != 0)
-                        {
-                            issue = (OwnershipIssue){ .reason = "duplicate unity dependency record", .path = unit_name };
-                        }
-                        graph->seen |= owner;
-                    }
-                }
-            }
-        }
-        else if (owner != 0)
-        {
-            while (*line == ' ')
-            {
-                line += 1;
-            }
-            dependencies += 1;
-            if (strncmp(line, prefix, prefix_length) == 0)
-            {
-                const char* repo_path = line + prefix_length;
-                const bool below = strncmp(repo_path, unit_prefix, sizeof(unit_prefix) - 1) == 0;
-                const char* path = below ? repo_path + sizeof(unit_prefix) - 1 : repo_path;
-                self = self || (below && strcmp(path, unit_name) == 0);
-                uint32_t file = 0;
-                while (file < graph->count && strcmp(graph->files[file].path, repo_path) != 0)
-                {
-                    file += 1;
-                }
-                if (file == BUSTER_REGRESSION_ENTRIES)
-                {
-                    issue = (OwnershipIssue){ .reason = "too many repository dependency paths", .path = path };
-                }
-                else
-                {
-                    if (file == graph->count)
-                    {
-                        graph->files[file].path = repo_path;
-                        graph->files[file].fixture = ownership_fixture_name(repo_path);
-                        graph->count += 1;
-                    }
-                    graph->files[file].owners |= owner;
-                }
-            }
-        }
-    }
-    if (issue.reason == 0 && owner != 0 && (dependencies != declared || !self))
-    {
-        issue = (OwnershipIssue){ .reason = "incomplete unity dependency record", .path = unit_name };
-    }
-    if (issue.reason == 0 && graph->seen != ownership_all(units))
-    {
-        issue = (OwnershipIssue){ .reason = "missing unity dependency records", .path = "Ninja dependency capture", .actual = graph->seen, .expected = ownership_all(units) };
-    }
-    return issue;
-}
-
-static OwnershipIssue ownership_check(const OwnershipUnits* units, const OwnershipGraph* graph, const OwnershipException* exceptions, uint32_t count)
-{
-    OwnershipIssue issue = { 0 };
-    for (uint32_t i = 0; i < graph->count && issue.reason == 0; i += 1)
-    {
-        const OwnershipFile* file = &graph->files[i];
-        if (strncmp(file->path, "src/samples/", 12) == 0)
-        {
-            issue = (OwnershipIssue){ .reason = "runtime fixture is a compiler dependency", .path = file->path, .actual = file->owners };
-        }
-        bool shared = false;
-        for (uint32_t j = 0; j < count; j += 1)
-        {
-            shared = shared || strcmp(file->path, exceptions[j].path) == 0;
-        }
-        if (issue.reason == 0 && file->fixture && !shared && (file->owners & (file->owners - 1)) != 0)
-        {
-            issue = (OwnershipIssue){ .reason = "private fixture has multiple unity owners", .path = file->path, .actual = file->owners };
-        }
-    }
-    for (uint32_t i = 0; i < count && issue.reason == 0; i += 1)
-    {
-        const OwnershipException* exception = &exceptions[i];
-        uint64_t expected = 0;
-        if (exception->owners == 0 || exception->owners[0] == 0 || exception->reason == 0 || exception->reason[0] == 0)
-        {
-            issue = (OwnershipIssue){ .reason = "shared exception requires exact owners and a reason", .path = exception->path };
-        }
-        const char* name = exception->owners;
-        while (name != 0 && *name != 0 && issue.reason == 0)
-        {
-            const size_t length = strcspn(name, " ");
-            uint32_t unit = 0;
-            while (unit < units->count && (strlen(units->names[unit]) != length || strncmp(name, units->names[unit], length) != 0))
-            {
-                unit += 1;
-            }
-            if (unit == units->count)
-            {
-                issue = (OwnershipIssue){ .reason = "exception names an unknown unity owner", .path = exception->path };
-            }
-            else
-            {
-                if ((expected & (UINT64_C(1) << unit)) != 0)
-                {
-                    issue = (OwnershipIssue){ .reason = "duplicate unity owner in exception", .path = exception->path };
-                }
-                expected |= UINT64_C(1) << unit;
-            }
-            name += length;
-            if (*name == ' ')
-            {
-                name += 1;
-            }
-        }
-        if (issue.reason == 0 && (expected == 0 || (expected & (expected - 1)) == 0))
-        {
-            issue = (OwnershipIssue){ .reason = "shared exception must name multiple unity owners", .path = exception->path, .expected = expected };
-        }
-        uint32_t file = 0;
-        while (file < graph->count && strcmp(exception->path, graph->files[file].path) != 0)
-        {
-            file += 1;
-        }
-        if (issue.reason == 0 && (file == graph->count || !graph->files[file].fixture))
-        {
-            issue = (OwnershipIssue){ .reason = "unused shared-fixture exception", .path = exception->path, .expected = expected };
-        }
-        else if (issue.reason == 0 && graph->files[file].owners != expected)
-        {
-            issue = (OwnershipIssue){ .reason = "shared fixture's exact owner set changed", .path = exception->path, .actual = graph->files[file].owners, .expected = expected };
-        }
-        for (uint32_t j = 0; j < i && issue.reason == 0; j += 1)
-        {
-            if (strcmp(exception->path, exceptions[j].path) == 0)
-            {
-                issue = (OwnershipIssue){ .reason = "duplicate shared-fixture exception", .path = exception->path };
-            }
-        }
-    }
-    return issue;
-}
-
-static void ownership_names(const OwnershipUnits* units, uint64_t mask, char* names, size_t size)
-{
-    names[0] = 0;
-    size_t length = 0;
-    for (uint32_t i = 0; i < units->count; i += 1)
-    {
-        if ((mask & (UINT64_C(1) << i)) != 0)
-        {
-            const int added = snprintf(names + length, size - length, "%s%s", length != 0 ? " " : "", units->names[i]);
-            if (added < 0 || (size_t)added >= size - length)
-            {
-                fail("unity owner names exceed the diagnostic buffer");
-            }
-            length += (size_t)added;
-        }
-    }
-    if (length == 0)
-    {
-        snprintf(names, size, "none");
-    }
-}
-
-static void ownership_report(const OwnershipUnits* units, OwnershipIssue issue)
-{
-    if (issue.reason != 0)
-    {
-        char actual[4096];
-        char expected[4096];
-        ownership_names(units, issue.actual, actual, sizeof(actual));
-        ownership_names(units, issue.expected, expected, sizeof(expected));
-        fail("%s: %s; actual unity owners: %s; expected: %s. Guard private includes for their command's unit; "
-             "keep only justified exact shared exceptions, remove obsolete ones, and build before checking dependencies",
-             issue.path, issue.reason, actual, issue.expected != 0 ? expected : "one unity unit (or complete valid dependency records)");
-    }
-}
-
-// Production boundaries can have several consumers. Pin their names exactly, as for fixture sharing, while
-// allowing an implementation to be private to one unit and keeping fixture classification a separate contract.
-static OwnershipIssue ownership_boundaries(const OwnershipUnits* units, const OwnershipGraph* graph,
-                                          const OwnershipBoundary* boundaries, uint32_t count)
-{
-    OwnershipIssue issue = { 0 };
-    for (uint32_t i = 0; i < count && issue.reason == 0; i += 1)
-    {
-        const OwnershipBoundary* boundary = &boundaries[i];
-        uint64_t expected = 0;
-        const char* name = boundary->owners;
-        while (name != 0 && *name != 0 && issue.reason == 0)
-        {
-            const size_t length = strcspn(name, " ");
-            uint32_t unit = 0;
-            while (unit < units->count && (strlen(units->names[unit]) != length || strncmp(name, units->names[unit], length) != 0))
-            {
-                unit += 1;
-            }
-            if (unit == units->count)
-            {
-                issue = (OwnershipIssue){ .reason = "implementation boundary names an unknown owner", .path = boundary->path };
-            }
-            else if ((expected & (UINT64_C(1) << unit)) != 0)
-            {
-                issue = (OwnershipIssue){ .reason = "implementation boundary repeats an owner", .path = boundary->path };
-            }
-            else
-            {
-                expected |= UINT64_C(1) << unit;
-            }
-            name += length;
-            if (*name == ' ')
-            {
-                name += 1;
-            }
-        }
-        uint32_t file = 0;
-        while (file < graph->count && strcmp(graph->files[file].path, boundary->path) != 0)
-        {
-            file += 1;
-        }
-        if (issue.reason == 0 && (file == graph->count || expected == 0 || graph->files[file].owners != expected ||
-                                 (boundary->fixture && !graph->files[file].fixture)))
-        {
-            issue = (OwnershipIssue){ .reason = "named implementation's owner or classification changed", .path = boundary->path,
-                                      .actual = file < graph->count ? graph->files[file].owners : 0, .expected = expected };
-        }
-        for (uint32_t j = 0; j < i && issue.reason == 0; j += 1)
-        {
-            if (strcmp(boundaries[j].path, boundary->path) == 0)
-            {
-                issue = (OwnershipIssue){ .reason = "duplicate implementation boundary", .path = boundary->path };
-            }
-        }
-    }
-    return issue;
-}
-
-static void check_ownership_boundaries(void)
-{
-    const OwnershipUnits units = { .names = { "main.c", "main_unit_link.c", "main_unit_executable.c" }, .count = 3 };
-    static OwnershipGraph graph;
-    graph = (OwnershipGraph){ .count = 2 };
-    graph.files[0] = (OwnershipFile){ .path = "production.c", .owners = UINT64_C(6) };
-    graph.files[1] = (OwnershipFile){ .path = "private_test.c", .owners = UINT64_C(4), .fixture = true };
-    const OwnershipBoundary boundaries[] = {
-        { "production.c", "main_unit_link.c main_unit_executable.c", false },
-        { "private_test.c", "main_unit_executable.c", true },
-    };
-    if (ownership_boundaries(&units, &graph, boundaries, 2).reason != 0)
-    {
-        fail("implementation boundaries rejected their exact consumers");
-    }
-    const uint64_t wrong_masks[] = { 0, 2, 3, 5, 7 };
-    for (uint32_t i = 0; i < sizeof(wrong_masks) / sizeof(wrong_masks[0]); i += 1)
-    {
-        graph.files[0].owners = wrong_masks[i];
-        if (ownership_boundaries(&units, &graph, boundaries, 2).reason == 0)
-        {
-            fail("implementation boundaries accepted missing or widened consumers");
-        }
-    }
-    graph.files[0].owners = UINT64_C(6);
-    graph.files[0].fixture = true;
-    if (ownership_boundaries(&units, &graph, boundaries, 2).reason != 0)
-    {
-        fail("implementation boundaries rejected production also reached through fixture includes");
-    }
-    graph.files[1].fixture = false;
-    if (ownership_boundaries(&units, &graph, boundaries, 2).reason == 0)
-    {
-        fail("implementation boundaries accepted missing fixture classification");
-    }
-    graph.files[1].fixture = true;
-    const OwnershipBoundary invalid[] = {
-        { "production.c", 0, false },
-        { "production.c", "", false },
-        { "production.c", "main_unit_missing.c", false },
-        { "production.c", "main_unit_link.c main_unit_link.c main_unit_executable.c", false },
-        { "absent.c", "main_unit_executable.c", false },
-    };
-    for (uint32_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i += 1)
-    {
-        if (ownership_boundaries(&units, &graph, &invalid[i], 1).reason == 0)
-        {
-            fail("implementation boundaries accepted invalid declaration %u", i);
-        }
-    }
-    const OwnershipBoundary duplicate[] = { boundaries[0], boundaries[0] };
-    if (ownership_boundaries(&units, &graph, duplicate, 2).reason == 0)
-    {
-        fail("implementation boundaries accepted duplicate paths");
-    }
-    pass("implementation boundaries reject wider/missing owners, unknown/duplicate names and missing fixture classification");
-}
-
-static void ownership_fixture_append(char* text, size_t size, size_t* length, const char* format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    const int added = vsnprintf(text + *length, size - *length, format, arguments);
-    va_end(arguments);
-    if (added < 0 || (size_t)added >= size - *length)
-    {
-        fail("ownership regression fixture exceeds its buffer");
-    }
-    *length += (size_t)added;
-}
-
-// These are flattened compiler dependency fixtures, including an unrelated standalone consumer. A shared root's
-// exception must not authorize a new nested file, and incomplete dependency data must not authorize anything.
-#include "build_ownership_test.h"
-
-static void check_ownership_fixtures(void)
-{
-    check_ownership_boundaries();
-    check_ownership_structure_fixtures();
-    check_ownership_include_fixtures();
-    check_ownership_exception_fixtures();
-    static const OwnershipUnits units = {
-        .names = { "main.c", "main_unit_link.c", "main_unit_executable.c" },
-        .count = 3,
-    };
-    static const OwnershipException shared[] = {
-        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_executable.c", "fixture comparison helper", 0 },
-        { "src/buster/compiler/shared_test.c", "main_unit_link.c main_unit_executable.c", "duplicate negative fixture", 0 },
-    };
-    static const struct
-    {
-        const char* label;
-        const char* files[3];
-        uint32_t shared;
-        const char* extra;
-        const char* error;
-    } cases[] = {
-        { "private and exact shared sources", { "driver_test.c", "new_test.c shared_test.c", "shared_test.c" }, true,
-          "CMakeFiles/buster_other_benchmark.dir/Develop/src/buster/tools/dev/other_benchmark.c.o: #deps 1, deps mtime 1 (VALID)\n"
-          "    /fixture/src/buster/compiler/new_test.c\n", 0 },
-        { "new direct test leak", { "new_test.c", "new_test.c", "" }, false, "", "private fixture has multiple unity owners" },
-        { "new nested benchmark leak", { "", "shared_test.c nested/new_benchmark.c", "shared_test.c nested/new_benchmark.c" }, true, "",
-          "private fixture has multiple unity owners" },
-        { "new measurement leak", { "new_measure.c", "new_measure.c", "" }, false, "", "private fixture has multiple unity owners" },
-        { "shared production", { "production.c", "production.c", "" }, false, "", 0 },
-        { "new test header leak", { "fixture_test.h", "fixture_test.h", "" }, false, "", "private fixture has multiple unity owners" },
-        { "new test include fragment leak", { "fixture_test.inc", "fixture_test.inc", "" }, false, "", "private fixture has multiple unity owners" },
-        { "nonstandard fixture leak", { "schedule_fixture.c", "schedule_fixture.c", "" }, false, "", "private fixture has multiple unity owners" },
-        { "changed shared owners", { "shared_test.c", "shared_test.c", "" }, true, "", "shared fixture's exact owner set changed" },
-        { "widened shared owners", { "shared_test.c", "shared_test.c", "shared_test.c" }, true, "", "shared fixture's exact owner set changed" },
-        { "obsolete shared exception", { "", "shared_test.c", "" }, true, "", "shared fixture's exact owner set changed" },
-        { "unused shared exception", { "", "", "" }, true, "", "unused shared-fixture exception" },
-        { "duplicate shared exception", { "", "shared_test.c", "shared_test.c" }, 2, "", "duplicate shared-fixture exception" },
-        { "missing unity record", { "", "", 0 }, false, "", "missing unity dependency records" },
-        { "empty dependency capture", { 0, 0, 0 }, false, "", "missing unity dependency records" },
-        { "duplicate unity record", { "", "", "" }, false,
-          "CMakeFiles/buster_main.dir/Develop/src/buster/app/main.c.o: #deps 1, deps mtime 1 (VALID)\n", "duplicate unity dependency record" },
-        { "truncated complete header set", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/app/main_unit_executable.c.o: #deps 2, deps mtime 1 (VALID)\n"
-          "    /fixture/src/buster/app/main_unit_executable.c\n", "incomplete unity dependency record" },
-        { "missing self-source", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/app/main_unit_executable.c.o: #deps 1, deps mtime 1 (VALID)\n"
-          "    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
-        { "understated dependency count", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/app/main_unit_executable.c.o: #deps 1, deps mtime 1 (VALID)\n"
-          "    /fixture/src/buster/app/main_unit_executable.c\n    /fixture/src/buster/compiler/new_test.c\n", "incomplete unity dependency record" },
-        { "stale unity record", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/app/main_unit_executable.c.o: #deps 0, deps mtime 1 (STALE)\n",
-          "invalid or stale unity dependency record" },
-        { "wrong configuration", { "", "", 0 }, false,
-          "CMakeFiles/buster_main_unit_executable.dir/Debug/src/buster/app/main_unit_executable.c.o: #deps 0, deps mtime 1 (VALID)\n",
-          "invalid or stale unity dependency record" },
-        { "unknown unity record", { "", "", "" }, false,
-          "CMakeFiles/buster_main_unit_unknown.dir/Develop/src/buster/app/main_unit_unknown.c.o: #deps 0, deps mtime 1 (VALID)\n",
-          "invalid or stale unity dependency record" },
-    };
-    static OwnershipGraph graph;
-    static char outputs[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
-    for (uint32_t unit = 0; unit < units.count; unit += 1)
-    {
-        ownership_object(outputs[unit], sizeof(outputs[unit]), units.names[unit], "Develop");
-    }
-    for (uint32_t test = 0; test < sizeof(cases) / sizeof(cases[0]); test += 1)
-    {
-        char text[4096];
-        size_t length = 0;
-        for (uint32_t unit = 0; unit < units.count; unit += 1)
-        {
-            if (cases[test].files[unit] != 0)
-            {
-                uint32_t dependencies = 1;
-                for (const char* name = cases[test].files[unit]; *name != 0;)
-                {
-                    const size_t bytes = strcspn(name, " ");
-                    dependencies += 1;
-                    name += bytes + (name[bytes] == ' ');
-                }
-                ownership_fixture_append(text, sizeof(text), &length,
-                                         "%s: #deps %u, deps mtime 1 (VALID)\n"
-                                         "    /fixture/src/buster/app/%s\n",
-                                         outputs[unit], dependencies, units.names[unit]);
-                const char* file = cases[test].files[unit];
-                while (*file != 0)
-                {
-                    const size_t bytes = strcspn(file, " ");
-                    ownership_fixture_append(text, sizeof(text), &length, "    /fixture/src/buster/compiler/%.*s\n", (int)bytes, file);
-                    file += bytes + (file[bytes] == ' ');
-                }
-            }
-        }
-        ownership_fixture_append(text, sizeof(text), &length, "%s", cases[test].extra);
-        OwnershipIssue issue = ownership_read(text, "/fixture", &units, (const char (*)[PATH_MAX])outputs, &graph);
-        if (issue.reason == 0)
-        {
-            issue = ownership_check(&units, &graph, shared, cases[test].shared);
-        }
-        if ((issue.reason == 0) != (cases[test].error == 0) ||
-            (issue.reason != 0 && cases[test].error != 0 && strcmp(issue.reason, cases[test].error) != 0))
-        {
-            fail("ownership fixture '%s': %s; expected %s", cases[test].label, issue.reason != 0 ? issue.reason : "success",
-                 cases[test].error != 0 ? cases[test].error : "success");
-        }
-    }
-    static const char* const runtime_paths[] = { "src/samples/linker/link-order/lo_main.s", "src/samples/linker/input.o", "src/samples/compiler/input.expected", "src/samples/linker/catalog.tsv" };
-    for (uint32_t i = 0; i < sizeof(runtime_paths) / sizeof(runtime_paths[0]); i += 1)
-    {
-        const OwnershipGraph runtime = {
-            .files = { { .path = runtime_paths[i], .owners = 2, .fixture = true } },
-            .count = 1,
-        };
-        const OwnershipIssue issue = ownership_check(&units, &runtime, NULL, 0);
-        if (issue.reason == NULL || strcmp(issue.reason, "runtime fixture is a compiler dependency") != 0)
-        {
-            fail("a single-owner runtime fixture escaped the no-build-input invariant: %s", runtime_paths[i]);
-        }
-    }
-    pass("runtime sources, inputs, expectations and catalogs cannot be compiler dependencies even with one owner");
-    // Narrowing an obsolete exception to match its now-private file must not keep the exception alive.
-    static const OwnershipException unnecessary[] = {
-        { "src/buster/compiler/shared_test.c", "main_unit_link.c", "obsolete exception negative fixture", 0 },
-    };
-    memset(&graph, 0, sizeof(graph));
-    graph.files[0] = (OwnershipFile){ .path = "src/buster/compiler/shared_test.c", .owners = UINT64_C(1) << 1, .fixture = true };
-    graph.count = 1;
-    const OwnershipIssue unnecessary_issue = ownership_check(&units, &graph, unnecessary, 1);
-    if (unnecessary_issue.reason == 0 || strcmp(unnecessary_issue.reason, "shared exception must name multiple unity owners") != 0)
-    {
-        fail("ownership accepted a matching single-owner shared exception");
-    }
-    pass("ownership rejects new direct/nested leaks, changed/shared masks, obsolete exceptions and incomplete records");
-}
-
-// Only necessary sharing. Each path has an explicit owner set and a reason. The fingerprint records the current
-// shared declaration/include boundary, not function bodies or private islands; see the contributor rule in build.md.
-static const char ownership_main_units[] =
-    "main.c main_unit_link.c main_unit_executable.c main_unit_dynamic.c";
-
-static const OwnershipException ownership_exceptions[] = {
-    { "src/buster/base.h", ownership_main_units, "shared base header included by all main.c units and the shared fixture headers", 0 },
-    { "src/buster/arena.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/buster/arena_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/buster/lane.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/buster/lane_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/buster/exit_helper.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/buster/exit_helper_internal.h", ownership_main_units, "a module of the base, which each unit includes through base_unity.c and whose tests include it too", 0 },
-    { "src/tests/app/main.c", ownership_main_units, "where each unit finds the state that they share", UINT64_C(0x7082da1f6f1405d7) },
-    { "src/tests/cores.h", "main.c main_unit_executable.c", "CPU topology for the lanes' tests and the foreign process tests", UINT64_C(0xe555f39b565e9985) },
-    { "src/tests/linker/link.c", "main_unit_link.c main_unit_executable.c", "linked-program inputs for link and the ELF writer", UINT64_C(0x397944e2f02e9bbd) },
-    { "src/tests/linker/link_program.c", ownership_main_units, "the generated programs that the linker's tests and benchmarks link, which clang assembles", UINT64_C(0xec2f81eca31e8236) },
-    { "src/tests/process.c", "main_unit_link.c main_unit_executable.c", "the shared program runner with how a run ended (TestRun, #5055), the file reader and writer, and the shared-library harness", UINT64_C(0xf432d58bc9d5859e) },
-    { "src/tests/paths.h", ownership_main_units, "temporary-directory normalization, profiling paths and bounded runtime-fixture path joins", UINT64_C(0xbcdc85d5d5ac00c8) },
-    { "src/tests/deal.h", ownership_main_units, "deterministic work assignment, by weight and by simulated shard schedule with shard 1's once-only time and the runner's memory by commands' peaks (#2031), in the shard's run order, the widest commands first (#2658), used by parallel.c's runner and src/buster/tools/ci/costs.c", UINT64_C(0xb7d05863448ed378) },
+// Where the check looks for files.
+static const char* const ownership_directories[] = {
+    "src/buster", "src/buster/linker", "src/buster/unity", "src/tests", "src/tests/app", "src/tests/linker", "src/tests/tools/dev",
 };
 
-static void ownership_classify(OwnershipGraph* graph)
+// How often a list of names, each ended by a zero byte, has `name`.
+static uint32_t ownership_count(Text list, const char* name)
 {
-    bool remaining = true;
-    while (remaining)
+    uint32_t count = 0;
+    for (const char* at = list.data; at < list.data + list.length; at += strlen(at) + 1)
     {
-        remaining = false;
-        for (uint32_t i = 0; i < graph->count; i += 1)
+        count += strcmp(at, name) == 0 ? 1 : 0;
+    }
+    return count;
+}
+
+// What the lines of `text` include that no file but a program's own may: another file's code, or data that the tests read when they run.
+typedef enum OwnershipIncludes
+{
+    OWNERSHIP_INCLUDES_NONE,
+    OWNERSHIP_INCLUDES_CODE,
+    OWNERSHIP_INCLUDES_DATA,
+} OwnershipIncludes;
+
+static OwnershipIncludes ownership_includes(const char* text)
+{
+    OwnershipIncludes found = OWNERSHIP_INCLUDES_NONE;
+    for (const char* line = text; found == OWNERSHIP_INCLUDES_NONE && line != 0 && line[0] != 0;)
+    {
+        const char* const end = strchr(line, '\n');
+        const size_t length = end != 0 ? (size_t)(end - line) : strlen(line);
+        const char* at = line + strspn(line, " \t");
+        if (at < line + length && *at == '#')
         {
-            OwnershipFile* file = &graph->files[i];
-            if (file->fixture && !file->scanned)
+            at += 1 + strspn(at + 1, " \t");
+            const size_t word = strncmp(at, "include", 7) == 0 ? 7 : strncmp(at, "embed", 5) == 0 ? 5 : 0;
+            const char* const name = at + word + strspn(at + word, " \t");
+            const char* const close = word != 0 && (name[0] == '<' || name[0] == '"') ? strchr(name + 1, name[0] == '<' ? '>' : '"') : 0;
+            const bool whole = close != 0 && close < line + length && close - name > 3;
+            found = !whole                                                                    ? OWNERSHIP_INCLUDES_NONE
+                    : memmem(name, (size_t)(close - name), "samples/", strlen("samples/")) != 0 ? OWNERSHIP_INCLUDES_DATA
+                    : strncmp(close - 2, ".c", 2) == 0                                        ? OWNERSHIP_INCLUDES_CODE
+                                                                                              : OWNERSHIP_INCLUDES_NONE;
+        }
+        line = end != 0 ? end + 1 : 0;
+    }
+    return found;
+}
+
+// What is wrong with a file whose text is `text`, given the build's list of sources, or null.
+static const char* ownership_fault(const char* file, const char* text, Text sources)
+{
+    const char* fault = 0;
+    const size_t length = strlen(file);
+    if (length > 2 && strcmp(file + length - 2, ".c") == 0)
+    {
+        uint32_t others = 0;
+        for (uint32_t i = 0; i < BUSTER_OWNERSHIP_OTHERS; i += 1)
+        {
+            others += strcmp(ownership_others[i].file, file) == 0 ? 1 : 0;
+        }
+        const uint32_t own = ownership_count(sources, file);
+        fault = own + others == 0 ? "no program compiles it: name it in cmake/BusterSettings.cmake, or in a program's file in src/buster/unity/"
+                : own > 1 ? "the build compiles it twice"
+                : own + others > 1 ? "the build compiles it, and it is another program's too" : 0;
+    }
+    const OwnershipIncludes includes = ownership_includes(text);
+    if (fault == 0 && includes == OWNERSHIP_INCLUDES_DATA)
+    {
+        fault = "it includes a file of src/samples/, which the tests read when they run";
+    }
+    if (fault == 0 && includes == OWNERSHIP_INCLUDES_CODE && strncmp(file, "src/buster/unity/", strlen("src/buster/unity/")) != 0)
+    {
+        fault = "it includes another file's code, which only the programs' files in src/buster/unity/ do";
+    }
+    return fault;
+}
+
+// Whether a command in `tests`, correctness.tests' text, compiles the entry of the program whose own file is `program`: the last file of code that this includes, which
+// has none of the program's other code.
+static bool ownership_entry_alone(const char* program, const char* tests)
+{
+    char entry[PATH_MAX] = { 0 };
+    for (const char* line = program; line != 0; line = strchr(line, '\n') != 0 ? strchr(line, '\n') + 1 : 0)
+    {
+        const char* const name = strncmp(line, "#include <", 10) == 0 ? line + 10 : 0;
+        const size_t length = name != 0 ? strcspn(name, ">\n") : 0;
+        if (length > 2 && strncmp(name + length - 2, ".c", 2) == 0)
+        {
+            snprintf(entry, sizeof(entry), "src/%.*s", (int)length, name);
+        }
+    }
+    bool alone = false;
+    for (const char* line = tests; line != 0 && !alone; line = strchr(line, '\n') != 0 ? strchr(line, '\n') + 1 : 0)
+    {
+        alone = entry[0] != 0 && line[0] != '#' && memmem(line, strcspn(line, "\n"), entry, strlen(entry)) != 0;
+    }
+    return alone;
+}
+
+static void check_ownership_faults(void)
+{
+    static const char program[] = "#include <buster/base.h>\n#include <buster/linker/link.c>\n#include <buster/app/ld.c>\n";
+    static const struct
+    {
+        const char* tests;
+        bool alone;
+    } entries[] = {
+        { "== Test\n# src/buster/app/ld.c is its entry\nclang src/buster/unity/buster-ld.c -o ld\n", false },
+        { "== Test\nclang src/buster/linker/link.c src/buster/app/ldc.c -o ldc\n", false },
+        { "== Test\nclang src/buster/app/ld.c -o ld\n", true },
+        { "== Test\nif true; then\n    clang -O2 src/buster/app/ld.c", true },
+    };
+    for (uint32_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i += 1)
+    {
+        if (ownership_entry_alone(program, entries[i].tests) != entries[i].alone)
+        {
+            fail("the ownership check is wrong about whether test %u compiles an entry alone", i);
+        }
+    }
+    static const char list[] = "src/buster/app/main.c\0src/tests/linker/one.c\0src/tests/linker/two.c\0src/tests/linker/two.c\0src/tests/isa.c\0";
+    const Text sources = { .data = (char*)list, .length = sizeof(list) - 1 };
+    static const struct
+    {
+        const char* file;
+        const char* text;
+        const char* fault; // a part of it, or null
+    } cases[] = {
+        { "src/tests/linker/one.c", "#include <buster/base.h>\n// #include <buster/lane.c>\nint a;\n", 0 },
+        { "src/tests/linker/two.c", "int a;\n", "twice" },
+        { "src/tests/linker/three.c", "int a;\n", "no program compiles it" },
+        { "src/tests/linker/three.h", "int a;\n", 0 },
+        { "src/tests/linker/client.c", "int a;\n", 0 },
+        { "src/tests/isa.c", "int a;\n", "another program's too" },
+        { "src/tests/linker/one.c", "#include <buster/linker/link.c>\n", "another file's code" },
+        { "src/tests/linker/one.c", "int a;\n  #  include\t\"link.c\"\n", "another file's code" },
+        { "src/tests/linker/three.h", "#include \"link.c\"", "another file's code" },
+        { "src/tests/linker/one.c", "#include <samples/linker/0001.c>\n", "src/samples/" },
+        { "src/tests/linker/three.h", "static const char text[] = {\n#embed \"../../samples/linker/0001.txt\"\n};\n", "src/samples/" },
+        { "src/tests/linker/one.c", "const char* path = \"src/samples/linker/0001.c\";\n", 0 },
+        { "src/buster/unity/program.h", "#include <buster/linker/link.c>\n", 0 },
+        { "src/tests/linker/one.c", "#include \"link.c.h\"\n#define LINK \"link.c\"\n", 0 },
+    };
+    for (uint32_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i += 1)
+    {
+        const char* const fault = ownership_fault(cases[i].file, cases[i].text, sources);
+        if ((fault == 0) != (cases[i].fault == 0) || (fault != 0 && strstr(fault, cases[i].fault) == 0))
+        {
+            fail("the ownership check says `%s` of case %u, not `%s`", fault != 0 ? fault : "nothing", i, cases[i].fault != 0 ? cases[i].fault : "nothing");
+        }
+    }
+}
+
+static void check_ownership(void)
+{
+    check_ownership_faults();
+    char* print[] = { "./build.sh", "print-sources", 0 };
+    const Text sources = capture(print);
+    Text tests = read_file("src/buster/tools/ci/correctness.tests");
+    uint32_t files = 0;
+    uint32_t code = 0;
+    for (uint32_t d = 0; d < sizeof(ownership_directories) / sizeof(ownership_directories[0]); d += 1)
+    {
+        DIR* const directory = opendir(ownership_directories[d]);
+        if (directory == 0)
+        {
+            fail("can't read %s", ownership_directories[d]);
+        }
+        for (struct dirent* entry = readdir(directory); entry != 0; entry = readdir(directory))
+        {
+            const char* const dot = strrchr(entry->d_name, '.');
+            if (dot != 0 && (strcmp(dot, ".c") == 0 || strcmp(dot, ".h") == 0))
             {
-                file->scanned = true;
-                Text text = read_file(file->path);
-                if (!ownership_mark_includes(graph, file, text.data))
+                char path[PATH_MAX];
+                snprintf(path, sizeof(path), "%s/%s", ownership_directories[d], entry->d_name);
+                Text text = read_file(path);
+                const char* const fault = ownership_fault(path, text.data, sources);
+                if (fault != 0)
                 {
-                    fail("can't read literal fixture includes in %s", file->path);
+                    fail("%s: %s", path, fault);
+                }
+                if (strcmp(ownership_directories[d], "src/buster/unity") == 0 && ownership_entry_alone(text.data, tests.data))
+                {
+                    fail("correctness.tests compiles %s's entry alone, which has none of its other code", path);
                 }
                 free(text.data);
-                remaining = true;
+                files += 1;
+                code += dot[1] == 'c' ? 1 : 0;
             }
         }
+        closedir(directory);
     }
-}
-
-static void ownership_check_structure(const OwnershipUnits* units, const OwnershipGraph* graph,
-                                      const OwnershipException* exceptions, uint32_t count)
-{
-    for (uint32_t i = 0; i < count; i += 1)
+    for (const char* at = sources.data; at < sources.data + sources.length; at += strlen(at) + 1)
     {
-        const OwnershipException* exception = &exceptions[i];
-        if (ownership_fixture_name(exception->path))
+        if (access(at, R_OK) != 0)
         {
-            uint32_t file = 0;
-            while (file < graph->count && strcmp(graph->files[file].path, exception->path) != 0)
-            {
-                file += 1;
-            }
-            if (file == graph->count)
-            {
-                fail("can't fingerprint absent shared root %s", exception->path);
-            }
-            Text text = read_file(graph->files[file].path);
-            const OwnershipStructure structure = ownership_structure(units, graph->files[file].owners, text.data);
-            free(text.data);
-            if (!structure.valid || structure.hash != exception->structure)
-            {
-                fail("%s: shared declaration/include boundary changed (valid %u, %u shared entries, fingerprint %016llx, expected %016llx). "
-                     "Guard private work for its owner; update a fingerprint only after reviewing justified shared changes",
-                     exception->path, structure.valid, structure.declarations, (unsigned long long)structure.hash, (unsigned long long)exception->structure);
-            }
+            fail("the build names %s, which isn't there", at);
         }
     }
-}
-
-// Pin these paths' owning unit, not merely their owner count. Production implementations with a separate
-// interface are checked here too, so every correctness build rejects a newly widened dependency even when the
-// build-only workflow is not selected. The fixture entries must also retain their include-closure classification.
-static void ownership_check_nonstandard(const OwnershipUnits* units, const OwnershipGraph* graph)
-{
-    const OwnershipBoundary files[] = {
-        { "src/buster/linker/write_impl.c", "main_unit_dynamic.c main_unit_executable.c", false },
-        { "src/buster/linker/driver.c", "main_unit_executable.c", false },
-    };
-    ownership_report(units, ownership_boundaries(units, graph, files, sizeof(files) / sizeof(files[0])));
-}
-
-static void check_ownership(const char* directory, const char* config)
-{
-    check_ownership_fixtures();
-    char ninja_file[64];
-    snprintf(ninja_file, sizeof(ninja_file), "build-%s.ninja", config);
-    // Ninja's VALID mark compares the object with its recorded mtime, not the source with the object. A dry run
-    // also detects edits that would change the include graph. Never build here, including in the inventory mode.
-    char* plan_argv[] = { "ninja", "-C", (char*)directory, "-f", ninja_file, "-n", "compiler", 0 };
-    Text plan = capture(plan_argv);
-    if (strstr(plan.data, "ninja: no work to do.") == 0)
+    for (uint32_t i = 0; i < BUSTER_OWNERSHIP_OTHERS; i += 1)
     {
-        fputs(plan.data, stderr);
-        fail("ownership requires an up-to-date %s compiler; build that configuration first", config);
+        if (access(ownership_others[i].file, R_OK) != 0)
+        {
+            fail("%s, a file of %s, isn't there any more", ownership_others[i].file, ownership_others[i].owner);
+        }
     }
-    free(plan.data);
-    char* sources_argv[] = { "./build.sh", "print-sources", 0 };
-    Text sources = capture(sources_argv);
-    const OwnershipUnits units = ownership_units(sources);
-    // Configurations share .ninja_deps. Ask for the selected outputs explicitly in this one capture so no
-    // unrelated configuration's record can hide a missing selected record or count as another owner.
-    static char outputs[BUSTER_OWNERSHIP_UNITS][PATH_MAX];
-    char* deps_argv[BUSTER_OWNERSHIP_UNITS + 8] = { "ninja", "-C", (char*)directory, "-f", ninja_file, "-t", "deps" };
-    for (uint32_t i = 0; i < units.count; i += 1)
-    {
-        ownership_object(outputs[i], sizeof(outputs[i]), units.names[i], config);
-        deps_argv[7 + i] = outputs[i];
-    }
-    deps_argv[7 + units.count] = 0;
-    Text deps = capture(deps_argv);
-    static OwnershipGraph graph;
-    ownership_report(&units, ownership_read(deps.data, root, &units, (const char (*)[PATH_MAX])outputs, &graph));
-    ownership_classify(&graph);
-    const uint32_t exceptions = sizeof(ownership_exceptions) / sizeof(ownership_exceptions[0]);
-    ownership_report(&units, ownership_check(&units, &graph, ownership_exceptions, exceptions));
-    ownership_check_structure(&units, &graph, ownership_exceptions, exceptions);
-    ownership_check_nonstandard(&units, &graph);
-    uint32_t fixtures = 0;
-    for (uint32_t i = 0; i < graph.count; i += 1)
-    {
-        fixtures += graph.files[i].fixture;
-    }
-    pass("%s ownership: %u active fixture/support paths, %u single-owner and %u exact shared exceptions across %u unity units",
-         config, fixtures, fixtures - exceptions, exceptions, units.count);
-    free(deps.data);
+    free(tests.data);
     free(sources.data);
+    if (code < 100)
+    {
+        fail("the ownership check found %u files of code, fewer than there are", code);
+    }
+    pass("each of %u files of code has one owner, and none of %u files includes another's code", code, files);
 }
 
-static void check_existing_ownership(const char* compiler)
+// What each source of the build reads, as the compiler says it (-MM), which knows nothing of the build's own records.
+typedef struct SourceFiles SourceFiles;
+struct SourceFiles
 {
-    char selected[PATH_MAX];
-    if (compiler == 0)
+    const char* source;
+    char* files; // " src/buster/app/main.c src/buster/base.h ... "
+};
+static SourceFiles source_files[512];
+static uint32_t source_file_count;
+
+static void read_source_files(void)
+{
+    char* print_sources[] = { "./build.sh", "print-sources", 0 };
+    char* print_flags[] = { "./build.sh", "print-compile-flags", "--config", "Release", 0 };
+    Text sources = capture(print_sources);
+    Text flags = capture(print_flags);
+    char* argv[128] = { "clang" };
+    uint32_t count = 1;
+    for (char* flag = flags.data; flag < flags.data + flags.length && count < 120; flag += strlen(flag) + 1)
     {
-        char* output[] = { "./build.sh", "print-output", "--config", "Release", 0 };
-        capture_line(output, selected, sizeof(selected));
-        compiler = selected;
+        argv[count] = flag;
+        count += 1;
     }
-    char resolved[PATH_MAX];
-    if (realpath(compiler, resolved) == 0 || access(resolved, X_OK) != 0)
+    argv[count] = "-MM";
+    source_file_count = 0;
+    for (char* source = sources.data; source < sources.data + sources.length && source_file_count < 512; source += strlen(source) + 1)
     {
-        fail("ownership requires an existing built compiler: %s", compiler);
-    }
-    // realpath resolves symbolic links, not build/compiler's hard link. Match that publication against the
-    // selected tree's outputs rather than guessing its configuration; unsupported detached copies fail closed.
-    if (!ownership_suffix(resolved, "/Release/compiler") && !ownership_suffix(resolved, "/Debug/compiler") &&
-        !ownership_suffix(resolved, "/Develop/compiler"))
-    {
-        static const char* configs[] = { "Release", "Debug", "Develop" };
-        bool found = false;
-        for (uint32_t i = 0; i < 3 && !found; i += 1)
+        argv[count + 1] = source;
+        argv[count + 2] = 0;
+        Text text = capture(argv);
+        for (size_t i = 0; i < text.length; i += 1)
         {
-            char* output[] = { "./build.sh", "print-output", "--config", (char*)configs[i], 0 };
-            capture_line(output, selected, sizeof(selected));
-            found = same_file(compiler, selected);
-            if (found && realpath(selected, resolved) == 0)
-            {
-                fail("can't resolve ownership build path %s", selected);
-            }
+            text.data[i] = text.data[i] == '\n' || text.data[i] == '\\' ? ' ' : text.data[i];
         }
-        if (!found)
-        {
-            fail("%s is a detached compiler copy; pass a built CONFIG/compiler path or set the selected build's environment", compiler);
-        }
+        source_files[source_file_count] = (SourceFiles){ .source = source, .files = text.data };
+        source_file_count += 1;
     }
-    *strrchr(resolved, '/') = 0;
-    char* config = strrchr(resolved, '/') + 1;
-    config[-1] = 0;
-    check_ownership(resolved, config);
 }
 
-// The objects' file names, without .o, whose depfiles name the source `file`, sorted, each followed by a space. buster-ld's
-// unit, which includes the linker's sources too (#5465), is another target's than the executable whose plan these
-// names are compared with (planned), so its object is left out.
+// The sources that the Release build compiles and that read the file `file`, without `src/`, sorted and each followed by a space. buster-ld is one file there, so
+// its entry has no object of its own.
 static void dependents(const char* file, char* names, size_t size)
 {
-    char* argv[] = { "ninja", "-C", tree, "-f", "build-Release.ninja", "-t", "deps", 0 };
-    Text deps = capture(argv);
-    char path[PATH_MAX];
-    snprintf(path, sizeof(path), "%s/%s", root, file);
-    char* found[BUSTER_REGRESSION_ENTRIES];
+    char wanted[PATH_MAX];
+    snprintf(wanted, sizeof(wanted), " %s ", file);
+    const char* found[BUSTER_REGRESSION_ENTRIES];
     uint32_t count = 0;
-    char* object = 0;
-    for (char* line = strtok(deps.data, "\n"); line != 0; line = strtok(0, "\n"))
+    for (uint32_t i = 0; i < source_file_count; i += 1)
     {
-        char* marker = strstr(line, ": #deps ");
-        while (*line == ' ')
+        if (strstr(source_files[i].files, wanted) != 0 && strcmp(source_files[i].source, "src/buster/app/ld.c") != 0)
         {
-            line += 1;
-        }
-        if (marker != 0)
-        {
-            *marker = 0;
-            object = strstr(line, "/buster-ld.dir/") == 0 ? line : 0;
-        }
-        else if (object != 0 && strcmp(line, path) == 0 && count < BUSTER_REGRESSION_ENTRIES)
-        {
-            char* slash = strrchr(object, '/');
-            found[count] = slash != 0 ? slash + 1 : object;
-            char* dot = strrchr(found[count], '.');
-            if (dot != 0)
-            {
-                *dot = 0;
-            }
+            found[count] = source_files[i].source + strlen("src/");
             count += 1;
-            // Once for an object, however many ways it includes the file.
-            object = 0;
         }
     }
     qsort(found, count, sizeof(found[0]), compare_names);
@@ -1365,27 +768,24 @@ static void dependents(const char* file, char* names, size_t size)
         strncat(names, found[i], size - strlen(names) - 2);
         strcat(names, " ");
     }
-    free(deps.data);
 }
 
-// The units Ninja's plan for the Release executable compiles, as dependents gives them, and whether it plans anything.
+// The sources that Ninja's plan for the Release executables compiles, as dependents gives them, and whether it plans anything.
 static bool planned(char* names, size_t size)
 {
-    char* argv[] = { "ninja", "-C", tree, "-f", "build-Release.ninja", "-n", "compiler", 0 };
+    char* argv[] = { "ninja", "-C", tree, "-f", "build-Release.ninja", "-n", "compiler", "buster-ld", 0 };
     Text plan = capture(argv);
     char* found[BUSTER_REGRESSION_ENTRIES];
     uint32_t count = 0;
     bool work_to_do = false;
+    static const char compiles[] = "] Compiling src/";
     for (char* line = strtok(plan.data, "\n"); line != 0; line = strtok(0, "\n"))
     {
         work_to_do = work_to_do || line[0] == '[';
-        char* object = strstr(line, "Building C object ");
-        if (object != 0 && count < BUSTER_REGRESSION_ENTRIES)
+        char* source = strstr(line, compiles);
+        if (source != 0 && count < BUSTER_REGRESSION_ENTRIES)
         {
-            char* slash = strrchr(object, '/');
-            found[count] = slash + 1;
-            char* dot = strrchr(found[count], '.');
-            *dot = 0;
+            found[count] = source + sizeof(compiles) - 1;
             count += 1;
         }
     }
@@ -1398,6 +798,78 @@ static bool planned(char* names, size_t size)
     }
     free(plan.data);
     return work_to_do;
+}
+
+// Which form buster-ld has in a configuration (--unity, cmake/BusterModules.cmake): one file, or an object for each. Ninja's inputs of its link say it.
+static void check_form(const char* const* assignments, const char* unity, const char* config, bool one_file)
+{
+    char option[32];
+    char log[PATH_MAX];
+    snprintf(option, sizeof(option), "--unity=%s", unity);
+    snprintf(log, sizeof(log), "%s/form.log", work);
+    char* configure[] = { "./build.sh", "configure", option, "--config", (char*)config, 0 };
+    char* print[] = { "./build.sh", "print-output", option, "--config", (char*)config, 0 };
+    if (run(log, assignments, configure) != 0 || run(log, assignments, print) != 0)
+    {
+        fail("%s failed for %s in %s: %s", option, assignments != 0 ? assignments[0] : "the ordinary build", config, read_file(log).data);
+    }
+    Text output = read_file(log);
+    char* const directory = strstr(output.data, "/compiler");
+    if (directory == 0)
+    {
+        fail("print-output says %s", output.data);
+    }
+    *directory = 0;
+    char* const name = strrchr(output.data, '/');
+    char file[64];
+    char target[64];
+    snprintf(file, sizeof(file), "build-%s.ninja", config);
+    snprintf(target, sizeof(target), "%s/buster-ld", config);
+    *name = 0;
+    char* query[] = { "ninja", "-C", output.data, "-f", file, "-t", "query", target, 0 };
+    Text inputs = capture(query);
+    const bool whole = strstr(inputs.data, "/objects/buster/unity/buster-ld.c.o\n") != 0;
+    const bool parts = strstr(inputs.data, "/objects/buster/linker/link.") != 0 && strstr(inputs.data, "/objects/buster/app/ld.") != 0;
+    if (whole != one_file || parts == one_file)
+    {
+        fail("%s in %s, %s: buster-ld is linked from%s%s:\n%s", option, config, assignments != 0 ? assignments[0] : "the ordinary build", whole ? " its one file" : "",
+             parts ? " its modules" : "", inputs.data);
+    }
+    free(inputs.data);
+    free(output.data);
+}
+
+static void check_forms(void)
+{
+    static const char* const sanitizer[] = { "BUSTER_SANITIZER=address", 0 };
+    static const struct
+    {
+        const char* const* assignments;
+        const char* unity;
+        bool one_file[3]; // Release, Develop, Debug
+    } forms[] = {
+        { 0, "auto", { true, false, false } },
+        { 0, "on", { true, true, true } },
+        { 0, "off", { false, false, false } },
+        { sanitizer, "auto", { false, false, false } },
+        { sanitizer, "on", { true, true, true } },
+    };
+    static const char* const configurations[] = { "Release", "Develop", "Debug" };
+    for (uint32_t i = 0; i < sizeof(forms) / sizeof(forms[0]); i += 1)
+    {
+        for (uint32_t c = 0; c < 3; c += 1)
+        {
+            check_form(forms[i].assignments, forms[i].unity, configurations[c], forms[i].one_file[c]);
+        }
+        // Every form but the ordinary build's has a tree of its own, which nothing else needs.
+        if (forms[i].assignments != 0 || strcmp(forms[i].unity, "auto") != 0)
+        {
+            char option[32];
+            snprintf(option, sizeof(option), "--unity=%s", forms[i].unity);
+            BUSTER_BUILD_ENV(forms[i].assignments, "clean", option);
+        }
+    }
+    pass("buster-ld is one file in Release and its modules elsewhere, also under a sanitizer, unless --unity says otherwise");
 }
 
 static void sleep_seconds(unsigned seconds)
@@ -1467,7 +939,7 @@ static void check_ignored_flag_text(const char* path)
 }
 
 // Each configure starts without a cache or compiler identity. The two environment variables are tested
-// independently so a compile failure cannot hide a link failure. Real unit compiles complement Ninja's commands for
+// independently so a compile failure cannot hide a link failure. Real compiles complement Ninja's commands for
 // the whole executable; the full harness's fresh build below also executes the link under both hostile variables.
 static void check_ignored_flags(void)
 {
@@ -1578,15 +1050,18 @@ static void check_ignored_flags(void)
                 fail("%s: %s has an ignored flag or no executable link command", names[test], configurations[config]);
             }
             free(printed.data);
-            char* build[] = { "cmake", "--build", directory, "--config", (char*)configurations[config], "--parallel", "1", "--target", "buster_floors_benchmark", "--verbose", 0 };
+            // One file with the precompiled system headers.
+            char object[96];
+            snprintf(object, sizeof(object), "%s/objects/buster/linker/response.c.o", configurations[config]);
+            char* build[] = { "cmake", "--build", directory, "--config", (char*)configurations[config], "--parallel", "1", "--target", object, "--verbose", 0 };
             if (run(log, assignments, build) != 0)
             {
                 fputs(read_file(log).data, stderr);
-                fail("%s: the real %s unit compile failed", names[test], configurations[config]);
+                fail("%s: the real %s compile failed", names[test], configurations[config]);
             }
             check_ignored_flag_text(log);
         }
-        pass("%s: fresh probes, Debug/Release compile/link commands and real unit compiles ignore the flags", names[test]);
+        pass("%s: fresh probes, Debug/Release compile/link commands and real compiles ignore the flags", names[test]);
     }
     BUSTER_BUILD("clean");
 }
@@ -1652,30 +1127,7 @@ static void check_incremental(void)
         fail("build.sh left %s behind", left.data);
     }
     pass("a fresh Release build publishes its executable, buster-ld and compile commands, and leaves no temporary file");
-    // Release splits its longest unit's optimized IR alone (BusterCodegen.cmake's buster_codegen_split_unit), where the
-    // build splits any: the executable unit's.
-    char codegen[PATH_MAX + 32];
-    snprintf(codegen, sizeof(codegen), "%s/Release/codegen", tree);
-    DIR* split = opendir(codegen);
-    if (split != 0)
-    {
-        uint32_t units = 0;
-        bool executable = false;
-        for (struct dirent* entry = readdir(split); entry != 0; entry = readdir(split))
-        {
-            if (entry->d_name[0] != '.')
-            {
-                units += 1;
-                executable = executable || strcmp(entry->d_name, "main_unit_executable") == 0;
-            }
-        }
-        closedir(split);
-        if (units != 1 || !executable)
-        {
-            fail("Release split %u units after the optimizer, not the executable unit alone", units);
-        }
-        pass("Release splits the executable unit alone after the optimizer");
-    }
+    check_forms();
 
     static Snapshot before;
     snapshot(&before);
@@ -1697,23 +1149,20 @@ static void check_incremental(void)
     }
     pass("an unchanged build compiles, links and publishes nothing");
 
-    check_ownership(tree, "Release");
-
+    // CMake writes the database when it configures: without its copy in the tree, which a clean of the configuration removes, build.sh configures again.
     char selected[PATH_MAX];
     snprintf(selected, sizeof(selected), "%s/Release/compile_commands.json", tree);
     if (unlink(selected) != 0)
     {
-        fail("can't remove the cached Release compile commands");
+        fail("can't remove the tree's Release compile commands");
     }
     BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
-    if (strcmp(names, "compile_commands.json ") != 0 || !compile_commands_of("Release") ||
-        status_of("build/compiler").st_ino != compiler.st_ino ||
+    if (names[0] != 0 || !compile_commands_of("Release") || status_of("build/compiler").st_ino != compiler.st_ino ||
         !same_time(status_of("build/compile_commands.json"), commands))
     {
-        fail("a missing cached database ran %s or changed the published files", names);
+        fail("a missing database in the tree ran %s or changed the published files", names);
     }
-    snapshot(&before);
     if (unlink("build/compile_commands.json") != 0)
     {
         fail("can't remove the published compile commands");
@@ -1726,69 +1175,49 @@ static void check_incremental(void)
     }
     pass("missing cached or published compile commands are restored without compiling or linking");
 
-    // Owner lists are sorted, as dependents gives them. Every main.c unit reads most production files, whose code each
-    // module's home unit alone emits (main.c).
-    static const char shared_main_units[] =
-        "main.c main_unit_dynamic.c main_unit_executable.c main_unit_link.c ";
+    // The program's one file and the benchmarks that include a module's code are its dependents besides its own object, and a test's file has none.
     static const struct
     {
         const char* source;
         const char* owners;
     } files[] = {
-        { "src/buster/tools/dev/floors_benchmark.c", 0 },
+        { "src/buster/tools/dev/floors_benchmark.c", "buster/unity/benchmark-floors.c " },
         { "src/buster/linker/link.c", 0 },
+        { "src/buster/linker/link.h", 0 },
+        { "src/buster/linker/link_internal.h", 0 },
+        { "src/buster/linker/driver.c", "buster/linker/driver.c buster/unity/buster-ld.c " },
+        { "src/buster/linker/literals.c", "buster/linker/literals.c buster/unity/buster-ld.c " },
+        { "src/buster/app/ld.c", "buster/unity/buster-ld.c " },
+        { "src/buster/app/main.c", "buster/app/main.c " },
         { "src/buster/isa.h", 0 },
-        { "src/buster/string.h", shared_main_units },
-        { "src/tests/tools/dev/profile.c", "main.c " },
-        { "src/tests/tools/dev/parallel.c", "main.c " },
-        { "src/tests/tools/dev/call_graph.c", "main.c " },
-        { "src/tests/linker/import.c", "main_unit_link.c " },
-        { "src/buster/linker/driver.c", "main_unit_executable.c " },
-        { "src/tests/linker/resolve.c", "main_unit_executable.c " },
-        { "src/tests/linker/unwind_runtime.c", "main_unit_executable.c " },
-        { "src/tests/linker/driver_symbols.c", "main_unit_executable.c " },
-        { "src/tests/linker/driver_versions.c", "main_unit_executable.c " },
-        { "src/buster/linker/literals.c", "main_unit_executable.c " },
-        { "src/tests/linker/literals.c", "main_unit_executable.c " },
-        { "src/tests/linker/write_symbols.c", "main_unit_executable.c " },
-        { "src/buster/linker/write_impl.c", "main_unit_dynamic.c main_unit_executable.c " },
-        { "src/buster/linker/convert.c", shared_main_units },
-        { "src/buster/linker/unwind.c", shared_main_units },
+        { "src/buster/string.h", 0 },
         { "src/buster/arena.c", 0 },
         { "src/buster/arena.h", 0 },
-        { "src/tests/app/main.c", shared_main_units },
-        { "src/tests/arena.c", "main.c " },
-        { "src/tests/cores.h", "main.c main_unit_executable.c " },
-        { "src/tests/exit_helper.c", "main.c " },
-        { "src/tests/lane.c", "main.c " },
-        { "src/tests/linker/link.c", "main_unit_executable.c main_unit_link.c " },
-        { "src/tests/linker/write.c", "main_unit_executable.c " },
-        { "src/tests/process.c", "main_unit_executable.c main_unit_link.c " },
+        { "src/tests/test.h", 0 },
+        { "src/tests/arena.c", "tests/arena.c " },
+        { "src/tests/app/main.c", "tests/app/main.c " },
+        { "src/tests/tools/dev/profile.c", "tests/tools/dev/profile.c " },
+        { "src/tests/linker/import.c", "tests/linker/import.c " },
+        { "src/tests/linker/resolve.c", "tests/linker/resolve.c " },
+        { "src/tests/linker/write_symbols.c", "tests/linker/write_symbols.c " },
     };
+    read_source_files();
     for (uint32_t i = 0; i < sizeof(files) / sizeof(files[0]); i += 1)
     {
         const char* source = files[i].source;
-        char expected[8192];
+        static char expected[1u << 16];
+        static char plan[1u << 16];
         dependents(source, expected, sizeof(expected));
         if (expected[0] == 0)
         {
-            fail("no unit depends on %s", source);
+            fail("no source of the build reads %s", source);
         }
-        // The units of their own that the Release executable links read the executable writer's implementation too.
-        // Check its two unity consumers apart from them, and keep the full dependency list for Ninja's plan below.
-        const char* checked_owners = expected;
-        static const char executable_owners[] = "link_benchmark.c main_unit_dynamic.c main_unit_executable.c write_benchmark.c ";
-        if (strcmp(source, "src/buster/linker/write_impl.c") == 0 && strcmp(expected, executable_owners) == 0)
-        {
-            checked_owners = "main_unit_dynamic.c main_unit_executable.c ";
-        }
-        if (files[i].owners != 0 && strcmp(checked_owners, files[i].owners) != 0)
+        if (files[i].owners != 0 && strcmp(expected, files[i].owners) != 0)
         {
             fail("%s is included by %s; expected exactly %s", source, expected, files[i].owners);
         }
         const struct stat file = status_of(source);
         utimensat(AT_FDCWD, source, 0, 0);
-        char plan[8192];
         planned(plan, sizeof(plan));
         const struct timespec times[2] = { file.st_atim, file.st_mtim };
         utimensat(AT_FDCWD, source, times, 0);
@@ -1809,15 +1238,15 @@ static void check_incremental(void)
     }
     snapshot(&before);
     const struct stat selected_before = status_of(selected);
-    utimensat(AT_FDCWD, edited_unit, 0, 0);
+    utimensat(AT_FDCWD, edited_file, 0, 0);
     BUSTER_BUILD("build", "--config", "Release");
     ran_since(&before, names, sizeof(names));
-    if (strcmp(names, "compiler compiler.link floors_benchmark.c.o ") != 0 || !same_file("build/compiler", release) ||
+    if (strcmp(names, "benchmark-floors.c.o compiler compiler.link ") != 0 || !same_file("build/compiler", release) ||
         !same_time(status_of(selected), selected_before))
     {
-        fail("an edited unit ran %s", names);
+        fail("an edited file ran %s", names);
     }
-    pass("an edited unit is compiled, linked and published alone");
+    pass("an edited file is compiled, linked and published alone");
 }
 
 static void check_configurations(void)
@@ -1828,14 +1257,14 @@ static void check_configurations(void)
     {
         fail("the Debug build didn't publish its executable and compile commands");
     }
-    // A unit with a copy of its own would start the C library again, or never. Only Debug shows one: Release drops what nothing writes.
+    // A file with a copy of its own would start the C library again, or never. Only Debug shows one: Release drops what nothing writes.
     static const char* const startup[] = { "wf_libc_late", "wf_libc_late_init" };
     for (uint32_t i = 0; i < sizeof(startup) / sizeof(startup[0]); i += 1)
     {
         const uint32_t count = count_symbols(debug, startup[i]);
         if (count != 1)
         {
-            fail("the units of the Debug build have %u copies of %s, not one", count, startup[i]);
+            fail("the objects of the Debug build have %u copies of %s, not one", count, startup[i]);
         }
     }
     if (!same_time(status_of(release), release_status))
@@ -1865,28 +1294,16 @@ static void check_configurations(void)
     char* bfd[] = { "sh", "-c", "command -v ld.bfd", 0 };
     if (run("/dev/null", 0, bfd) == 0)
     {
-        // The parts' joins keep the merge flags for a link that merges constants itself, every linker but lld at -O0
-        // (build_step merge's MERGES, #2639): they run again where the switch changes that, and only there.
-        char graph[PATH_MAX];
-        snprintf(graph, sizeof(graph), "%s/CMakeFiles/impl-Release.ninja", tree);
-        Text graph_before = read_file(graph);
-        const bool merged_before = strstr(graph_before.data, " MERGES=1") != 0;
-        const bool joined = strstr(graph_before.data, " MERGES=") != 0;
-        free(graph_before.data);
         const char* const linker[] = { "BUSTER_LINKER=bfd", 0 };
         snapshot(&before);
         BUSTER_BUILD_ENV(linker, "build", "--config", "Release");
         ran_since(&before, names, sizeof(names));
-        Text graph_after = read_file(graph);
-        const bool rejoined = joined && merged_before != (strstr(graph_after.data, " MERGES=1") != 0);
-        free(graph_after.data);
-        if (strcmp(compiler_outputs(without_linker(names)), rejoined ? "compiler compiler.link native.o " : "compiler compiler.link ") != 0 ||
-            strstr(names, "buster-ld ") == 0)
+        if (strcmp(without_linker(names), "compiler compiler.link ") != 0 || strstr(names, "buster-ld ") == 0)
         {
             fail("BUSTER_LINKER=bfd ran %s", names);
         }
         BUSTER_BUILD("build", "--config", "Release");
-        pass("BUSTER_LINKER relinks the executable and buster-ld alone, and joins the parts again where it changes whether the link merges constants");
+        pass("BUSTER_LINKER relinks the executable and buster-ld alone");
         // An absolute BUSTER_LINKER whose symlink named lld and then GNU ld (#4212): CMake chose lld's flags (-O0, the
         // start's order) by the file's --version, which GNU ld refuses, so the retarget configures and relinks, as the
         // stamp's linker identities make it, rather than relinking a touched object with the stale flags.
@@ -1924,7 +1341,7 @@ static void check_configurations(void)
                 fail("can't link %s to %s", alias, gnu);
             }
             char object[PATH_MAX + 96];
-            snprintf(object, sizeof(object), "%s/CMakeFiles/buster_main.dir/Release/src/buster/app/main.c.o", tree);
+            snprintf(object, sizeof(object), "%s/Release/objects/buster/app/main.c.o", tree);
             if (access(object, F_OK) == 0 && utimensat(AT_FDCWD, object, 0, 0) != 0)
             {
                 fail("can't touch %s", object);
@@ -1932,7 +1349,7 @@ static void check_configurations(void)
             snapshot(&before);
             BUSTER_BUILD_ENV(aliased, "build", "--config", "Release");
             ran_since(&before, names, sizeof(names));
-            if (strstr(compiler_outputs(names), "compiler.link ") == 0)
+            if (strstr(names, "compiler.link ") == 0)
             {
                 fail("a BUSTER_LINKER symlink retargeted from lld to GNU ld ran %s", names);
             }
@@ -2160,54 +1577,111 @@ static void develop_edit(uint32_t index, const char* text, bool before, const ch
     free(source.data);
 }
 
-// The splitter knows the tests by where their files are, and Develop compiles their functions without the optimizer. In
-// the executable unit each file in src/tests/ has to count as one and no other file: when the tests moved there (#6269)
-// their names no longer said it, every one was optimized, and only the build's time showed it.
+// Develop doesn't optimize the tests, and optimizes everything else: a test that took the other flags would only cost time, and nothing else would show it. Ninja's
+// commands for each object say what its file is compiled with.
 static void check_develop_tests(void)
 {
-    char splitter[PATH_MAX];
-    char unit[PATH_MAX];
-    char parts[PATH_MAX];
-    snprintf(splitter, sizeof(splitter), "%s/codegen-tools/presplit", tree);
-    snprintf(unit, sizeof(unit), "%s/CMakeFiles/buster_main_unit_executable.dir/Develop/src/buster/app/main_unit_executable.c.o", tree);
-    snprintf(parts, sizeof(parts), "%s/develop-tests", work);
-    if (mkdir(parts, 0755) != 0)
-    {
-        fail("can't create %s", parts);
-    }
-    char* report[] = { splitter, unit, "8", parts, "--tests-optnone", "--report", 0 };
-    Text log = capture(report);
+    char* print[] = { "ninja", "-C", tree, "-f", "build-Develop.ninja", "-t", "commands", "compiler", "buster-ld", 0 };
+    Text commands = capture(print);
     uint32_t counts[2] = { 0 };
-    for (char* line = strtok(log.data, "\n"); line != 0; line = strtok(0, "\n"))
+    for (char* line = strtok(commands.data, "\n"); line != 0; line = strtok(0, "\n"))
     {
-        if (strncmp(line, "presplit: file ", 15) == 0)
+        const char* const object = strstr(line, " -x ir ") != 0 ? strstr(line, "/Develop/objects/") : 0;
+        if (object != 0)
         {
-            // Clang names a file from the directory that it shares with the build's, which is the root here.
-            const bool expected = strncmp(line + 15, "src/tests/", 10) == 0;
-            const bool marked = strstr(line, ", a test's") != 0;
-            counts[expected] += 1;
-            if (marked != expected)
+            const bool test = strncmp(object, "/Develop/objects/tests/", 23) == 0;
+            const bool unoptimized = strstr(line, " -O0 ") != 0;
+            counts[test] += 1;
+            if (unoptimized != test)
             {
-                fail("Develop's split takes a file for %s: %s", marked ? "a test's" : "the product's", line);
+                fail("Develop %s: %s", unoptimized ? "doesn't optimize a file of the product" : "optimizes a test", line);
             }
         }
     }
-    free(log.data);
-    if (counts[0] == 0 || counts[1] == 0)
+    free(commands.data);
+    if (counts[0] < 30 || counts[1] < 30)
     {
-        fail("Develop's split of the executable unit names %u files of the tests and %u others", counts[1], counts[0]);
+        fail("Develop's commands compile %u tests and %u other files", counts[1], counts[0]);
     }
-    pass("Develop compiles the functions of each file in src/tests/ without the optimizer, and no others");
+    pass("Develop compiles each of %u files in src/tests/ without the optimizer, and the %u others with it", counts[1], counts[0]);
 }
 
-// The Develop configuration (docs/commands/build.md, "Develop"; #2559): Release's flags with its main.c units split
-// before the optimizer (src/buster/tools/codegen/presplit.c), line tables, the tests' functions optnone and the
-// benchmark units left out. It needs the parts' tools, as BUSTER_PARALLEL_CODEGEN's auto finds them. It leaves the
-// sources and Release's executable as they were, and Develop's outputs cleaned.
+// The sources whose lines in the last build's log begin with `verb`, sorted and each followed by a space.
+static void sources_of(const char* verb, char* names, size_t size)
+{
+    char path[PATH_MAX];
+    char wanted[64];
+    snprintf(path, sizeof(path), "%s/build.log", work);
+    snprintf(wanted, sizeof(wanted), "] %s src/", verb);
+    Text log = read_file(path);
+    char* found[BUSTER_REGRESSION_ENTRIES];
+    uint32_t count = 0;
+    for (char* line = strtok(log.data, "\n"); line != 0; line = strtok(0, "\n"))
+    {
+        char* const source = strstr(line, wanted);
+        if (source != 0 && count < BUSTER_REGRESSION_ENTRIES)
+        {
+            found[count] = source + strlen(wanted) - 4;
+            count += 1;
+        }
+    }
+    qsort(found, count, sizeof(found[0]), compare_names);
+    names[0] = 0;
+    for (uint32_t i = 0; i < count; i += 1)
+    {
+        strncat(names, found[i], size - strlen(names) - 2);
+        strcat(names, " ");
+    }
+    free(log.data);
+}
+
+// Develop after the edit `what`: exactly the files `optimized` go through the optimizer (each followed by a space), at least `read` files are read again, and
+// `links` programs are linked.
+static void develop_build(const char* what, const char* optimized, uint32_t read, uint32_t links)
+{
+    char log[PATH_MAX];
+    static char names[1u << 16];
+    snprintf(log, sizeof(log), "%s/build.log", work);
+    BUSTER_BUILD("--config", "Develop");
+    sources_of("Optimizing", names, sizeof(names));
+    const uint32_t reads = occurrences(log, "] Reading ");
+    const uint32_t linked = occurrences(log, "] Linking ");
+    if (strcmp(names, optimized) != 0 || reads < read || linked != links)
+    {
+        fail("%s: Develop optimized `%s`, not `%s`, read %u files, of at least %u, and linked %u programs, not %u", what, names, optimized, reads, read, linked, links);
+    }
+    pass("%s: Develop reads %u files again, optimizes %s and links %u programs", what, reads, optimized[0] != 0 ? optimized : "none ", linked);
+}
+
+// Develop's two programs, kept as work/NAME-compiler and work/NAME-buster-ld.
+static void develop_keep(const char* name)
+{
+    char kept[2][PATH_MAX];
+    snprintf(kept[0], sizeof(kept[0]), "%s/%s-compiler", work, name);
+    snprintf(kept[1], sizeof(kept[1]), "%s/%s-buster-ld", work, name);
+    char* compiler[] = { "cp", develop, kept[0], 0 };
+    char* linker[] = { "cp", "build/buster-ld", kept[1], 0 };
+    if (run(0, 0, compiler) != 0 || run(0, 0, linker) != 0)
+    {
+        fail("can't keep Develop's programs");
+    }
+}
+
+static void develop_same(const char* name, const char* what)
+{
+    char kept[2][PATH_MAX];
+    snprintf(kept[0], sizeof(kept[0]), "%s/%s-compiler", work, name);
+    snprintf(kept[1], sizeof(kept[1]), "%s/%s-buster-ld", work, name);
+    if (!same_bytes(develop, kept[0]) || !same_bytes("build/buster-ld", kept[1]))
+    {
+        fail("%s", what);
+    }
+}
+
+// The Develop configuration (docs/commands/build.md, "Develop"; #2559): an object for each file, in two steps, the tests without the optimizer and the benchmarks
+// left out. It leaves the sources and Release's executable as they were, and Develop's outputs cleaned.
 static void check_develop(void)
 {
-    char build_log[PATH_MAX];
-    snprintf(build_log, sizeof(build_log), "%s/build.log", work);
     const struct stat release_status = status_of(release);
     // A clean build, which the edits' incremental builds below must come back to.
     BUSTER_BUILD("clean", "--config", "Develop");
@@ -2216,22 +1690,10 @@ static void check_develop(void)
     {
         fail("the Develop build didn't publish its executable and compile commands");
     }
-    char clean_develop[PATH_MAX];
-    snprintf(clean_develop, sizeof(clean_develop), "%s/develop-clean", work);
-    char* keep_clean[] = { "cp", develop, clean_develop, 0 };
-    if (run(0, 0, keep_clean) != 0)
-    {
-        fail("can't keep Develop's clean executable");
-    }
+    develop_keep("clean");
     if (!same_time(status_of(release), release_status))
     {
         fail("the Develop build changed the Release executable");
-    }
-    char stamp[PATH_MAX];
-    snprintf(stamp, sizeof(stamp), "%s/Develop/parts/main_unit_executable/split.stamp", tree);
-    if (access(stamp, F_OK) != 0)
-    {
-        fail("Develop's split of the executable unit did not produce %s", stamp);
     }
     char benchmark_log[PATH_MAX];
     snprintf(benchmark_log, sizeof(benchmark_log), "%s/develop-benchmark.log", work);
@@ -2245,7 +1707,7 @@ static void check_develop(void)
     char* started[] = { develop, "--help", 0 };
     Text log = capture(started);
     free(log.data);
-    pass("Develop builds in parts beside Release, which it leaves as it was, and its benchmark commands name Release");
+    pass("Develop builds beside Release, which it leaves as it was, and its benchmark commands name Release");
     check_develop_tests();
 
     static Snapshot before;
@@ -2293,53 +1755,41 @@ static void check_develop(void)
     }
     pass("Release's and Develop's executables link the same shared libraries");
 
-    // The edits: a function appended to the executable unit's linker/driver.c, then one before its first line, then one
-    // appended to a test file of that unit, then a header's time alone. An appended function changes its part alone.
+    // The edits, one after another (develop_edited): a function behind a file's last one, one in front of its first line and one in a test, then a declaration that
+    // most files read and that changes no code, one in the header that is precompiled, one in front of a header's others, and a constant that one file uses.
     static const char appended[] = "\n__attribute__((used)) static const char* buster_regression_develop_appended(void)\n"
                                    "{\n    return \"develop appended\";\n}\n";
     static const char prepended[] = "__attribute__((used)) static const char* buster_regression_develop_prepended(void)\n"
                                     "{\n    return \"develop prepended\";\n}\n";
     static const char tested[] = "\n__attribute__((used)) static const char* buster_regression_develop_test(void)\n"
                                  "{\n    return \"develop test\";\n}\n";
+    struct stat times[BUSTER_REGRESSION_DEVELOP_EDITS];
+    for (uint32_t i = 0; i < BUSTER_REGRESSION_DEVELOP_EDITS; i += 1)
+    {
+        times[i] = status_of(develop_edited[i]);
+    }
     develop_edit(0, appended, false, NULL);
-    BUSTER_BUILD("--config", "Develop");
-    const char* const unit_optimization = "Optimizing and generating main_unit_executable's part";
-    const uint32_t append_parts = occurrences(build_log, unit_optimization);
-    if (append_parts != 1 || occurrences(build_log, "Optimizing ") != 1)
-    {
-        fail("a function appended to linker/driver.c optimized %u of the executable unit's parts, %u in all", append_parts,
-             occurrences(build_log, "Optimizing "));
-    }
+    develop_build("a function behind linker/driver.c's last one", "src/buster/linker/driver.c ", 1, 2);
     develop_edit(0, prepended, true, NULL);
-    BUSTER_BUILD("--config", "Develop");
-    const uint32_t prepend_parts = occurrences(build_log, unit_optimization);
-    if (prepend_parts == 0 || occurrences(build_log, "Optimizing ") != prepend_parts)
-    {
-        fail("a function before linker/driver.c's first line optimized %u of the executable unit's parts, %u in all", prepend_parts,
-             occurrences(build_log, "Optimizing "));
-    }
+    develop_build("a function in front of linker/driver.c's first line", "src/buster/linker/driver.c ", 1, 2);
     develop_edit(1, tested, false, NULL);
+    develop_build("a function in tests/linker/driver.c", "src/tests/linker/driver.c ", 1, 1);
+    develop_edit(2, "\nint buster_regression_base(int value);\n", false, NULL);
+    develop_build("a declaration in base.h", "", 80, 0);
+    develop_edit(3, "\nint buster_regression_system(int value);\n", false, NULL);
+    develop_build("a declaration in system.h", "", 80, 0);
+    // In front of all of the header's other declarations, whose places in the file move by it.
+    develop_edit(4, "int buster_regression_arena(int value);\n", true, NULL);
+    develop_build("a declaration in arena.h", "", 50, 0);
+    develop_edit(5, "(33u << 20)", false, "(32u << 20)");
+    develop_build("a constant in linker/wire.h", "src/buster/linker/daemon.c ", 2, 2);
+
+    // Nothing is stale after them: a clean build of the edited sources gives the same two files.
+    develop_keep("edited");
+    BUSTER_BUILD("clean", "--config", "Develop");
     BUSTER_BUILD("--config", "Develop");
-    if (occurrences(build_log, "Optimizing ") != 1)
-    {
-        fail("a function appended to tests/linker/driver.c optimized %u parts, expected 1", occurrences(build_log, "Optimizing "));
-    }
-    const char* const header = "src/buster/isa.h";
-    const struct stat header_status = status_of(header);
-    if (utimensat(AT_FDCWD, header, 0, 0) != 0)
-    {
-        fail("can't update isa.h's time");
-    }
-    BUSTER_BUILD("--config", "Develop");
-    // Every unit compiles its bitcode again and splits it, but the parts' bitcode is the same and stays current.
-    const uint32_t unit_splits = occurrences(build_log, "Partitioning main_unit_executable's IR before the optimizer");
-    if (occurrences(build_log, "Optimizing ") != 0 || occurrences(build_log, "Combining") != 0 || unit_splits != 1)
-    {
-        fail("a header's time alone optimized %u parts or joined a unit again", occurrences(build_log, "Optimizing "));
-    }
-    // The edits undone: the sources as they were, at new times, so that Develop rebuilds what the edits changed, and
-    // its executable is then the clean build's above, byte for byte. A second clean build, of the edited sources, took
-    // 200 s of a hosted runner's 35 minutes and showed the same: that the incremental builds leave nothing stale.
+    develop_same("edited", "Develop's programs after the edits aren't those of a clean build of the same sources");
+    // The edits undone, at new times: the clean build's programs from before them.
     for (uint32_t i = 0; i < BUSTER_REGRESSION_DEVELOP_EDITS; i += 1)
     {
         char* undo[] = { "cp", develop_copies[i], (char*)develop_edited[i], 0 };
@@ -2349,22 +1799,10 @@ static void check_develop(void)
         }
     }
     BUSTER_BUILD("--config", "Develop");
-    if (occurrences(build_log, unit_optimization) == 0 || !same_bytes(develop, clean_develop))
-    {
-        fail("undoing the edits optimized %u of the executable unit's parts, or Develop's executable after it isn't the clean build's of the "
-             "same sources",
-             occurrences(build_log, unit_optimization));
-    }
-    pass("an appended function optimizes its one part (one before the file's first line %u), a header's time none, "
-         "and the executable after the edits are undone is the clean build's",
-         prepend_parts);
+    develop_same("clean", "Develop's programs after the edits are undone aren't the clean build's");
+    pass("after the edits, and after they are undone, Develop's programs are a clean build's");
 
     // The sources' times as they were, so that Release's objects stay current; Develop's, newer than them, stay so too.
-    const struct timespec header_times[2] = { header_status.st_atim, header_status.st_mtim };
-    if (utimensat(AT_FDCWD, header, header_times, 0) != 0)
-    {
-        fail("can't restore isa.h's time");
-    }
     for (uint32_t i = 0; i < BUSTER_REGRESSION_DEVELOP_EDITS; i += 1)
     {
         char* put_back[] = { "cp", "-p", develop_copies[i], (char*)develop_edited[i], 0 };
@@ -2373,6 +1811,11 @@ static void check_develop(void)
             fail("can't restore %s", develop_edited[i]);
         }
         develop_saved[i] = false;
+        const struct timespec restored[2] = { times[i].st_atim, times[i].st_mtim };
+        if (utimensat(AT_FDCWD, develop_edited[i], restored, 0) != 0)
+        {
+            fail("can't restore the time of %s", develop_edited[i]);
+        }
     }
     snapshot(&before);
     BUSTER_BUILD("build", "--config", "Release");
@@ -2731,16 +2174,16 @@ static void check_failures(void)
     // A compile that fails.
     inode = status_of("build/compiler").st_ino;
     snprintf(edited_copy, sizeof(edited_copy), "%s/unit.c", work);
-    Text unit = read_file(edited_unit);
+    Text unit = read_file(edited_file);
     write_file(edited_copy, unit.data, 0644);
     edited = true;
-    FILE* file = fopen(edited_unit, "a");
+    FILE* file = fopen(edited_file, "a");
     if (file == 0 || fputs("int buster_build_regression(void) { return }\n", file) < 0 || fclose(file) != 0)
     {
-        fail("can't edit %s", edited_unit);
+        fail("can't edit %s", edited_file);
     }
     const int status = build_with(0, true, "build", "--config", "Release", (char*)0);
-    write_file(edited_unit, unit.data, 0644);
+    write_file(edited_file, unit.data, 0644);
     edited = false;
     free(unit.data);
     if (status == 0 || status_of("build/compiler").st_ino != inode)
@@ -2749,14 +2192,14 @@ static void check_failures(void)
     }
 
     // An interrupt of the build's process group, as a terminal's, and a termination of build.sh alone, as
-    // timeout(1)'s: main_unit_executable.c, the longest unit, took 48 s in a session's container, so each comes while
+    // timeout(1)'s: buster-ld's one file, the longest compile, takes 44 s in a session's container, so each comes while
     // it compiles.
     char log[PATH_MAX];
     snprintf(log, sizeof(log), "%s/interrupted.log", work);
     char* argv[] = { "./build.sh", "--config", "Release", 0 };
     for (uint32_t i = 0; i < 2; i += 1)
     {
-        utimensat(AT_FDCWD, "src/buster/app/main_unit_executable.c", 0, 0);
+        utimensat(AT_FDCWD, longest_source, 0, 0);
         const pid_t child = start(log, 0, argv, true);
         sleep_seconds(3);
         if (i == 0)
@@ -2795,7 +2238,7 @@ static void check_failures(void)
     {
         fail("the Debug executable a clean during a build of its tree must remove wasn't there");
     }
-    utimensat(AT_FDCWD, "src/buster/app/main_unit_executable.c", 0, 0);
+    utimensat(AT_FDCWD, longest_source, 0, 0);
     char* clean_debug[] = { "./build.sh", "clean", "--config", "Debug", 0 };
     overlap(argv, clean_debug, "waiting for another build or clean", "a clean of a tree during its build");
     if (!same_file("build/compiler", release) || access(debug, F_OK) == 0)
@@ -2862,7 +2305,7 @@ static void check_presets_and_prints(void)
             fail("the release preset's build failed");
         }
         ran_since(&before, names, sizeof(names));
-        if (compiler_outputs(names)[0] != 0)
+        if (names[0] != 0)
         {
             fail("the release preset rebuilt %s", names);
         }
@@ -2895,7 +2338,7 @@ static void check_experiments(void)
     // The shifted links, 64 given twice.
     char directory[PATH_MAX];
     snprintf(directory, sizeof(directory), "%s/shifts", work);
-    BUSTER_BUILD("shifts", directory, "lane_benchmark.c", "0", "64", "64");
+    BUSTER_BUILD("shifts", directory, "src/buster/lane.c", "0", "64", "64");
     for (uint32_t i = 0; i < 2; i += 1)
     {
         char executable[PATH_MAX + 16];
@@ -2923,209 +2366,6 @@ static void on_signal(int number)
     raise(number);
 }
 
-// Exercise the production buster_link function in a tiny project: it builds actual linked outputs without recompiling
-// the compiler. The post-link copies check that relinking propagates to downstream outputs.
-static void check_compile_commands(void)
-{
-    char directory[PATH_MAX];
-    snprintf(directory, sizeof(directory), "%s/compile-commands", work);
-    if (mkdir(directory, 0755) != 0 || chdir(directory) != 0 || mkdir("cmake", 0755) != 0 || mkdir("src", 0755) != 0 ||
-        mkdir("src/buster", 0755) != 0 || mkdir("src/buster/tools", 0755) != 0 || mkdir("src/buster/tools/codegen", 0755) != 0)
-    {
-        fail("can't make the compile commands fixture");
-    }
-    char filter_path[PATH_MAX];
-    snprintf(filter_path, sizeof(filter_path), "%s/src/buster/tools/codegen/build_step.c", root);
-    Text filter = read_file(filter_path);
-    write_file("src/buster/tools/codegen/build_step.c", filter.data, 0644);
-    snprintf(filter_path, sizeof(filter_path), "%s/cmake/BusterCodegen.cmake", root);
-    Text module = read_file(filter_path);
-    write_file("cmake/BusterCodegen.cmake", module.data, 0644);
-    free(module.data);
-    free(filter.data);
-    write_file("main.c", "int main(void) { return 0; }\n", 0644);
-    // The fixture evaluates the repository's buster_compile_commands, its text from a line that starts with its
-    // definition: a comment that names it can't be taken for it (CMakeLists.txt's comments call no Build workflow in the
-    // merge queue, src/buster/tools/ci/changes.c's changes_comment_only).
-    write_file("CMakeLists.txt",
-        "cmake_minimum_required(VERSION 3.25)\n"
-        "project(compile_commands_fixture C)\n"
-        "set(CMAKE_CONFIGURATION_TYPES Debug Release)\n"
-        "set(FIXTURE_VALUE 1 CACHE STRING \"A command that changes\")\n"
-        "file(READ \"${BUSTER_SOURCE}/CMakeLists.txt\" source)\n"
-        "string(FIND \"${source}\" \"\\nfunction(buster_compile_commands target)\" begin)\n"
-        "if(begin LESS 0)\n  message(FATAL_ERROR \"buster_compile_commands not found\")\nendif()\n"
-        "string(SUBSTRING \"${source}\" ${begin} -1 tail)\n"
-        "string(FIND \"${tail}\" \"\\nendfunction()\" end)\n"
-        "if(end LESS 0)\n  message(FATAL_ERROR \"buster_compile_commands end not found\")\nendif()\n"
-        "string(LENGTH \"\\nendfunction()\" marker_length)\n"
-        "math(EXPR length \"${end} + ${marker_length}\")\n"
-        "string(SUBSTRING \"${tail}\" 0 ${length} function_text)\n"
-        "cmake_language(EVAL CODE \"${function_text}\")\n"
-        "include(cmake/BusterCodegen.cmake)\n"
-        "buster_build_step()\n"
-        "add_executable(compiler main.c)\n"
-        "target_compile_definitions(compiler PRIVATE FIXTURE_VALUE=${FIXTURE_VALUE})\n"
-        "add_executable(linker EXCLUDE_FROM_ALL main.c)\n"
-        "buster_compile_commands(compiler linker)\n", 0644);
-    char source_arg[PATH_MAX + 32];
-    snprintf(source_arg, sizeof(source_arg), "-DBUSTER_SOURCE=%s", root);
-    char* configure[] = { "cmake", "-S", ".", "-B", "out", "-G", "Ninja Multi-Config", source_arg,
-                          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DFIXTURE_VALUE=1", 0 };
-    Text log = capture(configure);
-    free(log.data);
-    // A further argument, like buster-ld out of `all`, built alone in a tree that has never built the executable,
-    // leaves the database that build.sh publishes (#5708).
-    char* alone[] = { "cmake", "--build", "out", "--config", "Release", "--parallel", "1", "--target", "linker", 0 };
-    log = capture(alone);
-    free(log.data);
-    if (access("out/Release/linker", X_OK) != 0 || access("out/Release/compiler", F_OK) == 0 ||
-        !compile_commands_file_of("out/Release/compile_commands.json", "Release"))
-    {
-        fail("a further target built alone left no Release database");
-    }
-    char* build[] = { "cmake", "--build", "out", "--config", "Debug", "--parallel", "1", 0 };
-    const char* configurations[] = { "Debug", "Release" };
-    for (uint32_t i = 0; i < 2; i += 1)
-    {
-        build[4] = (char*)configurations[i];
-        log = capture(build);
-        free(log.data);
-        char commands[128];
-        snprintf(commands, sizeof(commands), "out/%s/compile_commands.json", configurations[i]);
-        if (!compile_commands_file_of(commands, configurations[i]))
-        {
-            fail("the cached %s database has the wrong configuration", configurations[i]);
-        }
-        log = capture(build);
-        if (strstr(log.data, "no work to do") == 0)
-        {
-            fail("unchanged %s database rebuilt: %s", configurations[i], log.data);
-        }
-        free(log.data);
-    }
-    build[4] = "Debug";
-    const struct stat commands = status_of("out/Debug/compile_commands.json");
-    if (utimensat(AT_FDCWD, "main.c", 0, 0) != 0)
-    {
-        fail("can't update the fixture source");
-    }
-    log = capture(build);
-    if (strstr(log.data, "Building C object") == 0 ||
-        !same_time(status_of("out/Debug/compile_commands.json"), commands))
-    {
-        fail("a source edit didn't compile alone: %s", log.data);
-    }
-    free(log.data);
-    const struct stat compiler = status_of("out/Debug/compiler");
-    if (unlink("out/Debug/compile_commands.json") != 0)
-    {
-        fail("can't remove the fixture database");
-    }
-    log = capture(build);
-    free(log.data);
-    if (!compile_commands_file_of("out/Debug/compile_commands.json", "Debug") ||
-        !same_time(status_of("out/Debug/compiler"), compiler))
-    {
-        fail("a missing database wasn't restored alone");
-    }
-    // The fixture is small enough for the output and the touch to share a filesystem timestamp tick.
-    const struct timespec tick = { 0, 20000000 };
-    nanosleep(&tick, 0);
-    if (utimensat(AT_FDCWD, "src/buster/tools/codegen/build_step.c", 0, 0) != 0)
-    {
-        fail("can't update the fixture filter");
-    }
-    log = capture(build);
-    if (strstr(log.data, "Selecting Debug compile commands") == 0 ||
-        !same_time(status_of("out/Debug/compiler"), compiler))
-    {
-        fail("an updated filter didn't regenerate the database alone: %s", log.data);
-    }
-    free(log.data);
-    configure[9] = "-DFIXTURE_VALUE=2";
-    log = capture(configure);
-    free(log.data);
-    log = capture(build);
-    free(log.data);
-    Text changed = read_file("out/Debug/compile_commands.json");
-    if (!compile_commands_file_of("out/Debug/compile_commands.json", "Debug") ||
-        strstr(changed.data, "-DFIXTURE_VALUE=2") == 0 || strstr(changed.data, "-DFIXTURE_VALUE=1") != 0)
-    {
-        fail("changed compile arguments weren't refreshed in the cached database");
-    }
-    // An input that isn't a whole database is refused, even after an entry it could select, and leaves the output alone.
-    static const char entry[] = "{\"directory\": \"/d\", \"command\": \"cc -o a.dir/Debug/a.o\", \"file\": \"a.c\", \"output\": \"a.dir/Debug/a.o\"}";
-    static const struct
-    {
-        const char* before;
-        const char* after;
-        bool whole;
-    } databases[] = {
-        { "[\n", "\n]\n", true },
-        { "[", ", {\"command\": \"cc -o b.o\"}]", true },
-        { "[\n", ",\n{\"directory\": \"/d\", \"comm", false },
-        { "[\n", ",\n{\"directory\": \"/d\"\n]\n", false },
-        { "[\n", "\n", false },
-        { "[\n", ",\n]\n", false },
-        { "[\n", "\n]\ntrailing", false },
-        { "", "", false },
-    };
-    for (uint32_t i = 0; i < sizeof(databases) / sizeof(databases[0]); i += 1)
-    {
-        char database[1024];
-        snprintf(database, sizeof(database), "%s%s%s", databases[i].before, entry, databases[i].after);
-        write_file("database.json", database, 0644);
-        write_file("selected.json", "kept\n", 0644);
-        char* select[] = { "out/codegen-tools/build_step", "compile-commands", "INPUT=database.json", "OUTPUT=selected.json", "CONFIG=Debug", 0 };
-        const int refused = run("select.log", 0, select);
-        Text chosen = read_file("selected.json");
-        const bool right = databases[i].whole ? refused == 0 && strstr(chosen.data, entry) != 0 : refused != 0 && strcmp(chosen.data, "kept\n") == 0;
-        if (!right)
-        {
-            fail("the compile database filter %s \"%s\" and left \"%s\"", refused == 0 ? "took" : "refused", database, chosen.data);
-        }
-        free(chosen.data);
-    }
-    const struct stat changed_compiler = status_of("out/Debug/compiler");
-    log = capture(configure);
-    free(log.data);
-    log = capture(build);
-    free(log.data);
-    Text unchanged = read_file("out/Debug/compile_commands.json");
-    if (strcmp(unchanged.data, changed.data) != 0 || !same_time(status_of("out/Debug/compiler"), changed_compiler))
-    {
-        fail("an unchanged configure changed the selected commands or rebuilt the executable");
-    }
-    free(unchanged.data);
-    free(changed.data);
-    log = capture(build);
-    if (strstr(log.data, "no work to do") == 0)
-    {
-        fail("an unchanged build after configuration regenerated the database: %s", log.data);
-    }
-    free(log.data);
-    configure[4] = "without-export";
-    configure[8] = "-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF";
-    log = capture(configure);
-    free(log.data);
-    build[2] = "without-export";
-    log = capture(build);
-    free(log.data);
-    if (access("without-export/Debug/compiler", X_OK) != 0 ||
-        access("without-export/Debug/compile_commands.json", F_OK) == 0)
-    {
-        fail("a direct build with export disabled needs a compilation database");
-    }
-    if (chdir(root) != 0)
-    {
-        fail("can't return to %s", root);
-    }
-    pass("compile commands select each configuration, follow a further target built alone, reuse unchanged inputs, refresh changes and allow "
-         "export off");
-}
-
-// Extract the real shell functions, as the locale check extracts now(), without executing build.sh's setup.
 static void driver_function(FILE* file, const Text* script, const char* name)
 {
     char marker[128];
@@ -3483,6 +2723,36 @@ static void check_linker_versions(void)
 static void check_split_first(void);
 static void check_join_unreferenced(void);
 static void check_split_padded_starts(void);
+
+// Whether every "command" of `path` compiles into the configuration `config`'s objects, by its
+// -o argument (CMake 3.25's entries have no "output"), and there is one.
+static bool compile_commands_file_of(const char* path, const char* config)
+{
+    Text text = read_file(path);
+    char directory[64];
+    snprintf(directory, sizeof(directory), ".dir/%s/", config);
+    uint32_t count = 0;
+    bool result = true;
+    for (char* command = strstr(text.data, "\"command\""); command != 0; command = strstr(command + 1, "\"command\""))
+    {
+        char* end = strchr(command, '\n');
+        if (end != 0)
+        {
+            *end = 0;
+        }
+        char* object = strstr(command, " -o ");
+        char* after = object != 0 ? strchr(object + 4, ' ') : 0;
+        if (after != 0)
+        {
+            *after = 0;
+        }
+        result = result && object != 0 && strstr(object, directory) != 0;
+        count += 1;
+        command = end != 0 ? end : command + strlen(command);
+    }
+    free(text.data);
+    return result && count != 0;
+}
 
 static void check_parallel_codegen(void)
 {
@@ -3951,96 +3221,6 @@ static void check_join_unreferenced(void)
     pass("the join discards the parts' aliased functions no live code calls, with what only they reach, and keeps the rest");
 }
 
-// Whether `text`, nm's listing, defines a function `name` (or its alias, NAME.buster_split) in [start, end).
-static bool start_order_placed(const char* text, const char* name, unsigned long long start, unsigned long long end)
-{
-    bool placed = false;
-    const size_t length = strlen(name);
-    for (const char* cursor = text; !placed && (cursor = strstr(cursor, name)) != 0; cursor += length)
-    {
-        const bool whole = cursor[length] == '\n' || strncmp(cursor + length, ".buster_split\n", 14) == 0;
-        // "ADDRESS t NAME": the name starts a line's third field.
-        if (whole && cursor >= text + 2 && cursor[-1] == ' ' && (cursor[-2] == 't' || cursor[-2] == 'T'))
-        {
-            const char* line = cursor;
-            while (line != text && line[-1] != '\n')
-            {
-                line -= 1;
-            }
-            const unsigned long long address = strtoull(line, 0, 16);
-            placed = address >= start && address < end;
-        }
-    }
-    return placed;
-}
-
-// The start's code order in the compiler in parts (#1444, BusterStartOrder.cmake): every function the list names
-// whose section its unit's join holds (.text.NAME, or .text.NAME.buster_split where a part's optimizer left it its
-// alias's name alone) is in .text.buster_start. The link script named the first alone, and 368 of the list's 511
-// functions stayed in .text, where the start's faults spread over more of the executable. `tree` is the configuration's
-// directory (TREE/Release).
-static void check_parallel_codegen_start_order(const char* executable, const char* tree)
-{
-    char* headers[] = { "readelf", "-SW", (char*)executable, 0 };
-    Text table = capture(headers);
-    char line[512];
-    unsigned long long start = 0;
-    unsigned long long size = 0;
-    const char* field = line_holding(table.data, " .text.buster_start ", line, sizeof(line)) ? strstr(line, "PROGBITS") : 0;
-    free(table.data);
-    // A build without the start's order (not static) has nothing to check.
-    if (field != 0 && sscanf(field, "PROGBITS %llx %*s %llx", &start, &size) == 2)
-    {
-        char* listing[] = { "nm", (char*)executable, 0 };
-        Text symbols = capture(listing);
-        Text list = read_file("cmake/BusterStartOrder.txt");
-        char unit[128] = "";
-        Text joined = { 0 };
-        uint32_t checked = 0;
-        for (char* row = strtok(list.data, "\n"); row != 0; row = strtok(0, "\n"))
-        {
-            char stem[128];
-            char name[256];
-            if (sscanf(row, "%127[a-z0-9_].c %255s", stem, name) != 2)
-            {
-                continue;
-            }
-            if (strcmp(stem, unit) != 0)
-            {
-                free(joined.data);
-                joined = (Text){ 0 };
-                snprintf(unit, sizeof(unit), "%s", stem);
-                char object[PATH_MAX + 256];
-                snprintf(object, sizeof(object), "%s/parts/%s/native.o", tree, stem);
-                if (access(object, F_OK) == 0)
-                {
-                    char* sections[] = { "readelf", "-SW", object, 0 };
-                    joined = capture(sections);
-                }
-            }
-            char plain[300];
-            char aliased[320];
-            snprintf(plain, sizeof(plain), " .text.%s ", name);
-            snprintf(aliased, sizeof(aliased), " .text.%s.buster_split ", name);
-            if (joined.data != 0 && (strstr(joined.data, plain) != 0 || strstr(joined.data, aliased) != 0))
-            {
-                if (!start_order_placed(symbols.data, name, start, start + size))
-                {
-                    fail("the compiler in parts left %s's %s, which its join holds, out of .text.buster_start", stem, name);
-                }
-                checked += 1;
-            }
-        }
-        free(joined.data);
-        free(list.data);
-        free(symbols.data);
-        if (checked == 0)
-        {
-            fail("the compiler in parts' joins hold none of the start's functions");
-        }
-    }
-}
-
 // The part a plan starts each part at, from the split's --report lines ("split: part P: functions [I, J), ..."), into
 // `starts` (at most 8 parts); how many it printed.
 static uint32_t split_report_starts(const char* report, uint32_t* starts)
@@ -4241,69 +3421,155 @@ static void check_parallel_codegen_sanitizers(void)
     pass("sanitizer builds' parts keep AddressSanitizer's comdat constructor (one for every unit) and MemorySanitizer's retained one, and run");
 }
 
-static void check_parallel_codegen_compiler(void)
+// The address of the function `name` in `symbols` (nm's), also under the name that a part gave it, or 0 if there is none or two have it.
+static unsigned long long function_address(const char* symbols, const char* name)
 {
-    const char* const settings[] = {
+    unsigned long long address = 0;
+    uint32_t count = 0;
+    const size_t length = strlen(name);
+    for (const char* cursor = symbols; (cursor = strstr(cursor, name)) != 0; cursor += length)
+    {
+        const bool whole = cursor[length] == '\n' || strncmp(cursor + length, ".buster_split\n", 14) == 0;
+        // "ADDRESS t NAME": the name starts a line's third field.
+        if (whole && cursor >= symbols + 2 && cursor[-1] == ' ' && (cursor[-2] == 't' || cursor[-2] == 'T'))
+        {
+            const char* line = cursor;
+            while (line != symbols && line[-1] != '\n')
+            {
+                line -= 1;
+            }
+            const unsigned long long own = strtoull(line, 0, 16);
+            count += count == 0 || own != address ? 1 : 0;
+            address = own;
+        }
+    }
+    return count == 1 ? address : 0;
+}
+
+// The linker's functions that a small link runs stand in the program in the order that cmake/BusterLdStartOrder.txt names them in (#1444): the ones that have
+// a section of their own in `joined`, the parts' object. The C library's come from its archive, and those of the start check share a section.
+static uint32_t check_start_order(const char* executable, const char* joined)
+{
+    char* listing[] = { "nm", (char*)executable, 0 };
+    char* own[] = { "readelf", "-SW", (char*)joined, 0 };
+    Text symbols = capture(listing);
+    Text object = capture(own);
+    Text list = read_file("cmake/BusterLdStartOrder.txt");
+    unsigned long long last = 0;
+    uint32_t checked = 0;
+    for (char* row = strtok(list.data, "\n"); row != 0; row = strtok(0, "\n"))
+    {
+        char name[256];
+        char wanted[272];
+        char renamed[288];
+        if (sscanf(row, "- %255s", name) == 1)
+        {
+            snprintf(wanted, sizeof(wanted), " .text.%s ", name);
+            snprintf(renamed, sizeof(renamed), " .text.%s.buster_split ", name);
+            const unsigned long long address = strstr(object.data, wanted) != 0 || strstr(object.data, renamed) != 0 ? function_address(symbols.data, name) : 0;
+            if (address != 0 && address < last)
+            {
+                fail("%s stands in front of the function that cmake/BusterLdStartOrder.txt names before it", name);
+            }
+            last = address != 0 ? address : last;
+            checked += address != 0 ? 1 : 0;
+        }
+    }
+    free(list.data);
+    free(object.data);
+    free(symbols.data);
+    if (checked < 100)
+    {
+        fail("the start's order was checked for %u functions of buster-ld", checked);
+    }
+    return checked;
+}
+
+// buster-ld's one file in parts (BUSTER_PARALLEL_CODEGEN=1, which no ordinary build sets): split before the optimizer with BUSTER_RELEASE_PARTS=1, and after it
+// without. The parts' names say which.
+static void check_linker_in_parts(void)
+{
+    static const char* const before[] = {
         "BUSTER_PARALLEL_CODEGEN=1", "BUSTER_RELEASE_PARTS=1", "BUSTER_DEBUG_INFO=0", "BUSTER_SANITIZER=none",
         "BUSTER_FUZZ_AVAILABLE=0", "BUSTER_FUZZ_ENTRY=", "BUSTER_BUILD_DEFINES=", 0,
     };
-    BUSTER_BUILD_ENV(settings, "build", "--config", "Release");
-    char path[PATH_MAX];
-    char* print[] = { "./build.sh", "print-output", "--config", "Release", 0 };
-    char log[PATH_MAX];
-    snprintf(log, sizeof(log), "%s/parallel-codegen-output.log", work);
-    if (run(log, settings, print) != 0)
+    static const char* const after[] = {
+        "BUSTER_PARALLEL_CODEGEN=1", "BUSTER_RELEASE_PARTS=0", "BUSTER_DEBUG_INFO=0", "BUSTER_SANITIZER=none",
+        "BUSTER_FUZZ_AVAILABLE=0", "BUSTER_FUZZ_ENTRY=", "BUSTER_BUILD_DEFINES=", 0,
+    };
+    static const struct
     {
-        fail("can't find the compiler in parts");
-    }
-    Text output = read_file(log);
-    char* newline = strchr(output.data, '\n');
-    if (newline != 0)
+        const char* const* settings;
+        const char* parts;
+    } builds[] = {
+        { before, "parts" },
+        { after, "codegen" },
+    };
+    for (uint32_t i = 0; i < 2; i += 1)
     {
-        *newline = 0;
+        const char* const* const settings = builds[i].settings;
+        BUSTER_BUILD_ENV(settings, "build", "--config", "Release", "--target", "buster-ld");
+        char* print[] = { "./build.sh", "print-output", "--config", "Release", 0 };
+        char log[PATH_MAX];
+        snprintf(log, sizeof(log), "%s/parts-output.log", work);
+        if (run(log, settings, print) != 0)
+        {
+            fail("can't find buster-ld in parts");
+        }
+        Text output = read_file(log);
+        char* const name = strstr(output.data, "/compiler");
+        if (name == 0)
+        {
+            fail("print-output says %s", output.data);
+        }
+        *name = 0;
+        char linker[PATH_MAX];
+        char joined[PATH_MAX];
+        char part[PATH_MAX];
+        snprintf(linker, sizeof(linker), "%s/buster-ld", output.data);
+        snprintf(joined, sizeof(joined), "%s/%s/buster-ld/native.o", output.data, builds[i].parts);
+        snprintf(part, sizeof(part), "%s/%s/buster-ld/part7.o", output.data, builds[i].parts);
+        free(output.data);
+        if (access(joined, F_OK) != 0 || access(part, F_OK) != 0)
+        {
+            fail("buster-ld was compiled whole, not in parts: no %s or %s", joined, part);
+        }
+        const uint32_t ordered = check_start_order(linker, joined);
+        // Statically linked, it applies its own relocations at each start, and links itself a program that runs.
+        static const char program[] = "int main(void) { return 7; }\n";
+        char source[PATH_MAX];
+        char executable[PATH_MAX];
+        char option[PATH_MAX + 16];
+        snprintf(source, sizeof(source), "%s/parts.c", work);
+        snprintf(executable, sizeof(executable), "%s/parts-program", work);
+        snprintf(option, sizeof(option), "--ld-path=%s", linker);
+        write_file(source, program, 0644);
+        char* link[] = { "clang", source, "-o", executable, option, 0 };
+        char* linked[] = { executable, 0 };
+        if (run(log, 0, link) != 0 || run(0, 0, linked) != 7)
+        {
+            fail("buster-ld in parts doesn't link a program that runs: %s", read_file(log).data);
+        }
+        const struct stat status = status_of(linker);
+        BUSTER_BUILD_ENV(settings, "build", "--config", "Release", "--target", "buster-ld");
+        if (!same_time(status_of(linker), status) || !same_file("build/buster-ld", linker))
+        {
+            fail("an unchanged build of buster-ld in parts made it again or didn't publish it");
+        }
+        pass("buster-ld split %s the optimizer links, has %u functions of a small link in their order, and links a program that runs", i == 0 ? "before" : "after", ordered);
     }
-    snprintf(path, sizeof(path), "%s", output.data);
-    free(output.data);
-    // The executable's tree (TREE/Release/compiler, a -parts tree) split every main.c unit before the optimizer
-    // (BUSTER_RELEASE_PARTS=1, presplit.c, #2559): the executable unit into its 8 code parts (part7 the last), a part's
-    // job each, and their join.
-    char stamp[PATH_MAX];
-    char part[PATH_MAX];
-    char* release = strrchr(path, '/');
-    const int directory = release != 0 ? (int)(release - path) : 0;
-    snprintf(stamp, sizeof(stamp), "%.*s/parts/main_unit_executable/split.stamp", directory, path);
-    snprintf(part, sizeof(part), "%.*s/parts/main_unit_executable/part7.o", directory, path);
-    if (access(stamp, F_OK) != 0 || access(part, F_OK) != 0)
-    {
-        fail("the Release build compiled main_unit_executable.c whole, not in parts: no %s or %s", stamp, part);
-    }
-    char tree[PATH_MAX];
-    snprintf(tree, sizeof(tree), "%.*s", directory, path);
-    check_parallel_codegen_start_order(path, tree);
-    char* started[] = { path, "--help", 0 };
-    output = capture(started);
-    free(output.data);
-    const struct stat compiler = status_of(path);
-    BUSTER_BUILD_ENV(settings, "build", "--config", "Release");
-    if (!same_time(status_of(path), compiler) || !same_file("build/compiler", path))
-    {
-        fail("an unchanged build of the compiler in parts regenerated or failed to publish its executable");
-    }
-    pass("the full compiler in parts links its units, puts the start's functions first, passes its canary check and reuses its unchanged executable");
 }
 
-// The fixtures that build no compiler: the guarded roots' preprocessing, the target rows' bounds, build.sh's helpers and
-// toolchain, the parallel native generation's splitter and joiner, and the compile commands' database.
+// The checks that build no compiler: whose each file is, build.sh's helpers and toolchain, and the parallel native generation's splitter and joiner.
 static void check_fixtures(void)
 {
-    check_standalone_preprocessing();
+    check_ownership();
     check_driver();
     check_toolchain();
     check_codegen_system_libraries();
     check_linker_versions();
     check_parallel_codegen();
     check_parallel_codegen_sanitizers();
-    check_compile_commands();
 }
 
 // The selected configurations' executables and their tree, which the checks of the build.sh tree compare.
@@ -4321,10 +3587,45 @@ static void capture_outputs(void)
     snprintf(ninja_log, sizeof(ninja_log), "%s/.ninja_log", tree);
 }
 
+// Every configuration has a rule for all that its programs and check-call-graph need, before anything is built. The check reads Develop's texts whatever it checks, so a
+// file that only Develop's build can make is missing where nobody has built it, as in CI's row, which builds Release alone.
+static void check_rules(void)
+{
+    static const char* const configurations[] = { "Debug", "Develop", "Release" };
+    for (uint32_t i = 0; i < sizeof(configurations) / sizeof(configurations[0]); i += 1)
+    {
+        static const char* const kinds[] = { "code", "test" };
+        for (uint32_t k = 0; k < 2; k += 1)
+        {
+            char header[PATH_MAX];
+            snprintf(header, sizeof(header), "%s/%s/system-%s.pch", tree, configurations[i], kinds[k]);
+            if (unlink(header) != 0 && errno != ENOENT)
+            {
+                fail("can't remove %s: %s", header, strerror(errno));
+            }
+        }
+    }
+    BUSTER_BUILD("configure");
+    for (uint32_t i = 0; i < sizeof(configurations) / sizeof(configurations[0]); i += 1)
+    {
+        char rules[64];
+        char log[PATH_MAX];
+        snprintf(rules, sizeof(rules), "build-%s.ninja", configurations[i]);
+        snprintf(log, sizeof(log), "%s/rules.log", work);
+        char* plan[] = { "ninja", "-C", tree, "-f", rules, "-n", "compiler", "buster-ld", "call-graph-ir", 0 };
+        if (run(log, 0, plan) != 0)
+        {
+            fail("%s can't make all that its programs and check-call-graph need: %s", configurations[i], read_file(log).data);
+        }
+    }
+    pass("each configuration has a rule for all that its programs and check-call-graph need");
+}
+
 // A fresh tree, whose probes ignore hostile flags.
 static void check_fresh_tree(void)
 {
     BUSTER_BUILD("clean");
+    check_rules();
     check_ignored_flags();
 }
 
@@ -4364,7 +3665,7 @@ static const RegressionStep regression_steps[] = {
     { check_failures, 1 },
     { check_presets_and_prints, 1 },
     { check_experiments, 1 },
-    { check_parallel_codegen_compiler, 3 },
+    { check_linker_in_parts, 3 },
 };
 #define BUSTER_REGRESSION_STEPS (sizeof(regression_steps) / sizeof(regression_steps[0]))
 
@@ -4384,7 +3685,6 @@ static uint32_t parse_shard(const char* text)
 int main(int argc, char** argv)
 {
     const bool flags_only = argc == 2 && strcmp(argv[1], "--flags-only") == 0;
-    const bool commands_only = argc == 2 && strcmp(argv[1], "--compile-commands-only") == 0;
     const bool driver_only = argc == 2 && strcmp(argv[1], "--driver-only") == 0;
     const bool codegen_only = argc == 2 && strcmp(argv[1], "--parallel-codegen-only") == 0;
     const bool ownership_only = (argc == 2 || argc == 3) && strcmp(argv[1], "--ownership-only") == 0;
@@ -4395,10 +3695,9 @@ int main(int argc, char** argv)
     {
         fail("--shard takes K/%u, K from 1 to %u, not %s", BUSTER_REGRESSION_SHARDS, BUSTER_REGRESSION_SHARDS, argv[2]);
     }
-    if (argc != 1 && !flags_only && !commands_only && !driver_only && !ownership_only && !codegen_only && !develop_only && !sharded)
+    if (argc != 1 && !flags_only && !driver_only && !ownership_only && !codegen_only && !develop_only && !sharded)
     {
-        fail("usage: build-regression [--shard K/%u | --flags-only | --compile-commands-only | --driver-only | --parallel-codegen-only | --develop-only | "
-             "--ownership-only [COMPILER]]",
+        fail("usage: build-regression [--shard K/%u | --flags-only | --driver-only | --parallel-codegen-only | --develop-only | --ownership-only [COMPILER]]",
              BUSTER_REGRESSION_SHARDS);
     }
     // Every item owns a step, and no step names an item the row lacks.
@@ -4440,8 +3739,7 @@ int main(int argc, char** argv)
     }
     if (ownership_only)
     {
-        check_standalone_preprocessing();
-        check_existing_ownership(argc == 3 ? argv[2] : 0);
+        check_ownership();
     }
     if (driver_only)
     {
@@ -4454,10 +3752,6 @@ int main(int argc, char** argv)
         check_linker_versions();
         check_parallel_codegen();
         check_parallel_codegen_sanitizers();
-    }
-    if (commands_only)
-    {
-        check_compile_commands();
     }
     if (flags_only || develop_only)
     {

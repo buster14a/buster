@@ -49,8 +49,26 @@
 // time (foreign_debug_check), which Foreign's exact path takes for all of them. On the lane path the lanes take each
 // pass's items costliest first (a section of a program like SQLite takes milliseconds to decompress, and one object's
 // sections are as many streams), with a sync between the passes; the calling thread takes them in order. Either way the
-// same parts come out, and the first failure in the items' order. linker/convert.c includes this file.
+// same parts come out, and the first failure in the items' order.
+
+#include <buster/linker/debug.h>
+#include <buster/linker/debug_internal.h>
 #include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/inflate.h>
+#include <buster/linker/zstd.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/converted.h>
+#include <elf.h>
+#include <stdlib.h>
+#include <string.h>
+#include <x86intrin.h>
 
 static inline uint32_t foreign_debug_section_begin(const ForeignObject* input)
 {
@@ -64,7 +82,7 @@ static inline uint32_t foreign_debug_section_end(const ForeignObject* input)
 
 // The debug section kind of a section's name (its ExecutableDebugSections index), or BUSTER_EXECUTABLE_DEBUG_KINDS for
 // another name.
-static uint32_t foreign_debug_kind(const ImportElf* elf, const Elf64_Shdr* header)
+uint32_t foreign_debug_kind(const ImportElf* elf, const Elf64_Shdr* header)
 {
     uint32_t result = BUSTER_EXECUTABLE_DEBUG_KINDS;
     const bool named = header->sh_name < elf->section_names.length;
@@ -216,7 +234,7 @@ static uint32_t foreign_debug_kind(const ImportElf* elf, const Elf64_Shdr* heade
 // Whether section `section` of a selected object is one of its debug sections the output keeps: not allocated, not
 // excluded (SHF_EXCLUDE, which GNU ld and lld leave out of an executable or a shared library, a reference into it then
 // getting lld's tombstone), of contents, of a known name, and not of a discarded group; with its kind.
-static bool foreign_debug_section(const ForeignObject* input, uint32_t section, uint32_t* kind)
+bool foreign_debug_section(const ForeignObject* input, uint32_t section, uint32_t* kind)
 {
     const Elf64_Shdr header = import_section_header(&input->elf, section);
     const bool candidate = (header.sh_flags & (SHF_ALLOC | SHF_EXCLUDE)) == 0 && header.sh_type == SHT_PROGBITS && (input->discarded == 0 || input->discarded[section] == 0);
@@ -267,13 +285,6 @@ static bool foreign_debug_type(uint32_t type, uint8_t* kind, uint32_t* width)
 // A section's entry in an object's map of its sections of merged strings, until the plan gives it its index: one that
 // is to be merged; and one that isn't.
 #define BUSTER_FOREIGN_DEBUG_STRINGS_PENDING (UINT32_MAX - 1)
-#define BUSTER_FOREIGN_DEBUG_STRINGS_NONE UINT32_MAX
-
-#include <buster/linker/debug_strings.c>
-
-_Static_assert((uint64_t)BUSTER_EXECUTABLE_DEBUG_KINDS * BUSTER_FOREIGN_DEBUG_STRING_SECTIONS <= BUSTER_EXECUTABLE_DEBUG_STRING_OWN >> BUSTER_EXECUTABLE_DEBUG_STRING_SHIFT,
-               "a meaning's bits below BUSTER_EXECUTABLE_DEBUG_STRING_OWN hold any section of merged strings' index");
-_Static_assert(sizeof(Elf64_Sym) == 24 && offsetof(Elf64_Sym, st_shndx) == 6, "Elf64_Sym layout for vectorized debug resolve");
 
 static inline uint64_t foreign_debug_resolve_one(const ForeignObject* input, const ImportObject* object, const uint64_t* bases, const uint32_t* strings,
                                                  uint32_t sec_begin, uint32_t sec_end, uint32_t index)
@@ -310,7 +321,7 @@ static inline uint64_t foreign_debug_resolve_one(const ForeignObject* input, con
 // section's own symbol (STT_SECTION), whose addends are places in the section; BUSTER_EXECUTABLE_DEBUG_SYMBOL with the link's symbol
 // (`object`'s map) for another; BUSTER_EXECUTABLE_DEBUG_NOTHING for one the link has none of; and LEFT. Symbol 0 is NOTHING,
 // but the relocations of no symbol don't read it.
-static void foreign_debug_resolve(const ForeignObject* input, const ImportObject* object, const uint64_t* bases, const uint32_t* strings, uint64_t* meanings)
+void foreign_debug_resolve(const ForeignObject* input, const ImportObject* object, const uint64_t* bases, const uint32_t* strings, uint64_t* meanings)
 {
     const uint32_t sec_begin = foreign_debug_section_begin(input);
     const uint32_t sec_end = foreign_debug_section_end(input);
@@ -353,35 +364,6 @@ static void foreign_debug_resolve(const ForeignObject* input, const ImportObject
     }
 }
 
-// A relocation section's relocations as the check takes them: object `id`'s relocation section `relocation_section`,
-// whose target is `size` bytes of a debug section; `bases` holds each of the object's sections' place in its kind's
-// output section (UINT64_MAX for one that isn't a kept debug section), `strings` each one's index among the link's
-// sections of merged strings (`string_sections`), or none of them, and `meanings` its symbols as foreign_debug_resolve
-// gives them.
-typedef struct ForeignDebugSection ForeignDebugSection;
-struct ForeignDebugSection
-{
-    const ForeignObject* input;
-    uint32_t id;
-    uint32_t relocation_section;
-    uint64_t size;
-    const uint64_t* bases;
-    const uint64_t* meanings;
-    const uint32_t* strings;
-    const ForeignDebugStringSection* string_sections;
-};
-
-// What the check found of a relocation section besides its result: the end of the last field (UINT64_MAX once one
-// starts before the end of the one before: fields out of order, which may overlap), and whether an entry is an
-// R_X86_64_NONE, which the writer doesn't take.
-typedef struct ForeignDebugChecked ForeignDebugChecked;
-struct ForeignDebugChecked
-{
-    uint64_t first_offset;
-    uint64_t end;
-    bool skips;
-};
-
 // A relocation's failure, at relocation `i` of the section.
 static ForeignLinkResult foreign_debug_failure(const ForeignDebugSection* section, ForeignLinkError error, ImportError import, uint64_t i, uint32_t type)
 {
@@ -397,7 +379,7 @@ static ForeignLinkResult foreign_debug_failure(const ForeignDebugSection* sectio
 // The check of a relocation section's relocations `first` to `last`, one at a time, from the symbols themselves: the
 // first that the link refuses (see the file's comment), with `checked` kept up. The report of a batch that the vector
 // check refuses, and Foreign's exact path's for all of them.
-static ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section, uint64_t first, uint64_t last, ForeignDebugChecked* checked)
+ForeignLinkResult foreign_debug_check(const ForeignDebugSection* section, uint64_t first, uint64_t last, ForeignDebugChecked* checked)
 {
     ForeignLinkResult result = { 0 };
     const ForeignObject* input = section->input;
@@ -967,7 +949,7 @@ static ForeignLinkResult foreign_debug_check_vector_range(const ForeignDebugSect
     return result;
 }
 
-static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
+ForeignLinkResult foreign_debug_check_vector(const ForeignDebugSection* section, ForeignDebugChecked* checked)
 {
     return foreign_debug_check_vector_range(section, 0, UINT64_MAX, checked);
 }
@@ -1043,77 +1025,6 @@ static ForeignLinkResult foreign_debug_disjoint(const ForeignDebugSection* secti
     return result;
 }
 
-// The plan of the debug sections' build: the parts (ExecutableDebugSections'), by kind and in input order; each
-// compressed contribution, which the streams pass decompresses into its part's bytes; and each relocation section that
-// relocates a kept debug section, which the relocations pass checks; with each item's cost (its bytes, or its
-// entries), by which the lanes take the items, costliest first.
-typedef struct ForeignDebugStream ForeignDebugStream;
-struct ForeignDebugStream
-{
-    uint32_t object;
-    uint32_t section;
-    // Where it decompresses to: its part's bytes, or nothing for one of no bytes, whose stream is checked all the same.
-    uint8_t* bytes;
-    uint64_t size;
-};
-
-typedef struct ForeignDebugRelocations ForeignDebugRelocations;
-struct ForeignDebugRelocations
-{
-    uint32_t object;
-    uint32_t section;
-    // Its target's part, or UINT32_MAX for a target of no bytes, which has none.
-    uint32_t part;
-    uint64_t size;
-    // Relocation entry range [first, last) checked by this item, and slice group metadata for parallel checks.
-    uint64_t first;
-    uint64_t last;
-    uint32_t group_head;
-    uint32_t group_count;
-    bool skips;
-    uint64_t checked_first_offset;
-    uint64_t checked_end;
-    // Whether the writer takes a sorted copy of its entries: fields out of order, or an R_X86_64_NONE among them.
-    bool sorted;
-};
-
-typedef struct ForeignDebugPlan ForeignDebugPlan;
-struct ForeignDebugPlan
-{
-    ForeignDebugStream* streams;
-    uint32_t stream_count;
-    ForeignDebugRelocations* relocations;
-    uint32_t relocation_count;
-    // Lane plans also store the items of each pass, costliest first.
-    uint32_t* stream_order;
-    uint32_t* relocation_order;
-    // Each object's sections' places in their kinds' output sections (UINT64_MAX for one that isn't a kept debug
-    // section), and its symbols as its debug relocations take them (foreign_debug_resolve), for the objects with debug
-    // sections and with relocations of them.
-    uint64_t** bases;
-    uint64_t** meanings;
-    // Each such object's sections' parts, by section (UINT32_MAX for a section without one: not a kept debug section,
-    // or one of no bytes).
-    uint32_t** section_parts;
-    // Each such object's sections' indices among the sections of merged strings (BUSTER_FOREIGN_DEBUG_STRINGS_NONE for
-    // another section); those sections by kind, kind k's from string_begin[k] to string_begin[k + 1], in input order;
-    // each kind's pool of them, which the strings' passes merge into a block of the output section at merged_base[k],
-    // after the kind's other contributions; and the sections' maps, as the writer takes them.
-    uint32_t** string_maps;
-    ForeignDebugStringSection* string_sections;
-    uint32_t string_begin[BUSTER_EXECUTABLE_DEBUG_KINDS + 1];
-    ForeignDebugStringPool* pools[BUSTER_EXECUTABLE_DEBUG_KINDS];
-    ExecutableDebugStrings* strings;
-    ExecutableDebugPart* parts;
-    uint32_t part_begin[BUSTER_EXECUTABLE_DEBUG_KINDS + 1];
-    uint64_t sizes[BUSTER_EXECUTABLE_DEBUG_KINDS];
-    // Each output section's alignment: its contributions' largest, as GNU ld and lld align it.
-    uint64_t alignments[BUSTER_EXECUTABLE_DEBUG_KINDS];
-    // Each item's failure, which the first in the items' order is reported of.
-    ForeignLinkResult* stream_results;
-    ForeignLinkResult* relocation_results;
-};
-
 // An item and its cost, which the passes' orders are sorted by: costliest first, then by the item.
 typedef struct ForeignDebugCost ForeignDebugCost;
 struct ForeignDebugCost
@@ -1142,7 +1053,7 @@ static void foreign_debug_order(uint32_t* order, ForeignDebugCost* costs, uint32
 // Whether a kept debug section of contents is one whose strings are merged with its kind's: strings of one-byte
 // characters to merge (SHF_MERGE | SHF_STRINGS with sh_entsize 1), unaligned, as compilers emit .debug_str and
 // .debug_line_str. Another section of the name is concatenated, as lld takes it.
-static bool foreign_debug_strings_mergeable(const Elf64_Shdr* header, uint64_t alignment)
+bool foreign_debug_strings_mergeable(const Elf64_Shdr* header, uint64_t alignment)
 {
     return (header->sh_flags & (SHF_MERGE | SHF_STRINGS)) == (SHF_MERGE | SHF_STRINGS) && header->sh_entsize == 1 && alignment == 1;
 }
@@ -1310,7 +1221,7 @@ static void foreign_debug_redirect_groups(ForeignDebugPlan* plan, const Foreign*
     }
 }
 
-static ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool for_lanes, bool merge, Arena* arena)
+ForeignLinkResult foreign_debug_plan(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool for_lanes, bool merge, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     *plan = (ForeignDebugPlan){ 0 };
@@ -1716,7 +1627,7 @@ static void foreign_debug_relocation_section(ForeignDebugPlan* plan, const Forei
 }
 
 // The first of a pass's failures, in its items' order.
-static ForeignLinkResult foreign_debug_first_failure(const ForeignLinkResult* results, uint32_t count)
+ForeignLinkResult foreign_debug_first_failure(const ForeignLinkResult* results, uint32_t count)
 {
     ForeignLinkResult result = { 0 };
     for (uint32_t i = 0; result.error == FOREIGN_LINK_ERROR_NONE && i < count; i += 1)
@@ -1729,7 +1640,7 @@ static ForeignLinkResult foreign_debug_first_failure(const ForeignLinkResult* re
 // The first failure across checked debug relocation sections and slices, in item order; for sections split into
 // slices that all succeeded, reduces per-slice field ordering across slices, runs foreign_debug_disjoint if out of
 // order, and sets sorted on the canonical group head item.
-static ForeignLinkResult foreign_debug_check_reduce(ForeignDebugPlan* plan, const Foreign* foreign)
+ForeignLinkResult foreign_debug_check_reduce(ForeignDebugPlan* plan, const Foreign* foreign)
 {
     ForeignLinkResult result = { 0 };
     for (uint32_t item = 0; result.error == FOREIGN_LINK_ERROR_NONE && item < plan->relocation_count; item += 1)
@@ -1816,7 +1727,7 @@ static bool foreign_debug_sorted(ForeignDebugPlan* plan, const Foreign* foreign,
 
 // The strings' passes, by every lane of the calling thread's group: each kind's sections of strings merged
 // (foreign_debug_strings_merge), a kind after another.
-static void foreign_debug_strings_lanes(ForeignDebugPlan* plan)
+void foreign_debug_strings_lanes(ForeignDebugPlan* plan)
 {
     for (uint32_t kind = 0; kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
     {
@@ -1828,7 +1739,7 @@ static void foreign_debug_strings_lanes(ForeignDebugPlan* plan)
 }
 
 // The strings' passes' first failure, by kind.
-static ForeignLinkResult foreign_debug_strings_result(const ForeignDebugPlan* plan)
+ForeignLinkResult foreign_debug_strings_result(const ForeignDebugPlan* plan)
 {
     ForeignLinkResult result = { 0 };
     for (uint32_t kind = 0; result.error == FOREIGN_LINK_ERROR_NONE && kind < BUSTER_EXECUTABLE_DEBUG_KINDS; kind += 1)
@@ -1841,7 +1752,7 @@ static ForeignLinkResult foreign_debug_strings_result(const ForeignDebugPlan* pl
 // The build's output: the sections and their parts, with a sorted copy of the relocations of each part whose own the
 // writer doesn't take, from `arena`, each kind's merged strings as its last part, and the maps of the sections they
 // came from. Returns FOREIGN_LINK_ERROR_MEMORY if the arena can't hold the copies.
-static ForeignLinkError foreign_debug_finish(ForeignDebugPlan* plan, const Foreign* foreign, ForeignLink* output, Arena* arena)
+ForeignLinkError foreign_debug_finish(ForeignDebugPlan* plan, const Foreign* foreign, ForeignLink* output, Arena* arena)
 {
     ForeignLinkError result = FOREIGN_LINK_ERROR_NONE;
     for (uint32_t item = 0; result == FOREIGN_LINK_ERROR_NONE && item < plan->relocation_count; item += 1)
@@ -1877,7 +1788,7 @@ static ForeignLinkError foreign_debug_finish(ForeignDebugPlan* plan, const Forei
 
 // The selected objects' debug sections into output->debug (see the file's comment), in the order of `order` (input
 // order), from `arena`, on the calling thread. Returns the first failure.
-static ForeignLinkResult foreign_debug_build(ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool merge, Arena* arena)
+ForeignLinkResult foreign_debug_build(ForeignLink* output, const Foreign* foreign, const uint32_t* order, bool merge, Arena* arena)
 {
     ForeignDebugPlan plan;
     output->debug = (ExecutableDebugSections){ 0 };
@@ -1906,7 +1817,7 @@ static ForeignLinkResult foreign_debug_build(ForeignLink* output, const Foreign*
 }
 
 // A lane's part of the streams pass: the compressed contributions it takes, costliest first.
-static void foreign_debug_inflate_lanes(ForeignDebugPlan* plan, const Foreign* foreign)
+void foreign_debug_inflate_lanes(ForeignDebugPlan* plan, const Foreign* foreign)
 {
     for (uint64_t taken = lane_take(plan->stream_count); taken < plan->stream_count; taken = lane_take(plan->stream_count))
     {
@@ -1915,7 +1826,7 @@ static void foreign_debug_inflate_lanes(ForeignDebugPlan* plan, const Foreign* f
 }
 
 // Each lane resolves symbol meanings for objects that carry debug relocations before check_lanes runs.
-static void foreign_debug_resolve_lanes(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, bool merge)
+void foreign_debug_resolve_lanes(ForeignDebugPlan* plan, const ForeignLink* output, const Foreign* foreign, bool merge)
 {
     const uint32_t object_count = foreign->object_count;
     for (uint64_t id = lane_take(object_count); id < object_count; id = lane_take(object_count))
@@ -1928,7 +1839,7 @@ static void foreign_debug_resolve_lanes(ForeignDebugPlan* plan, const ForeignLin
 }
 
 // A lane's part of the relocations pass.
-static void foreign_debug_check_lanes(ForeignDebugPlan* plan, const Foreign* foreign)
+void foreign_debug_check_lanes(ForeignDebugPlan* plan, const Foreign* foreign)
 {
     for (uint64_t taken = lane_take(plan->relocation_count); taken < plan->relocation_count; taken = lane_take(plan->relocation_count))
     {

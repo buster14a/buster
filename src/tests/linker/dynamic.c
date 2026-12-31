@@ -7,6 +7,30 @@
 // Every fresh exact/vector resolution writes a fresh PIE on 1/2/3/8 lanes. Complete bytes must agree; execution and
 // ELF metadata independently check the result. --cross-check links and runs the same inputs with GNU ld and lld.
 
+#include <tests/linker/dynamic.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/runtime_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert_internal.h>
+#include <tests/linker/convert.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 typedef struct ForeignDynamicTestSource ForeignDynamicTestSource;
 struct ForeignDynamicTestSource
 {
@@ -156,7 +180,7 @@ static bool foreign_dynamic_test_compile(const char* directory, ForeignTestTally
     return result;
 }
 
-static uint32_t foreign_dynamic_test_symbol(const DynamicTestImage* image, const char* wanted, Elf64_Sym* value)
+uint32_t foreign_dynamic_test_symbol(const DynamicTestImage* image, const char* wanted, Elf64_Sym* value)
 {
     const Elf64_Shdr* table = dynamic_test_section(image, ".dynsym");
     const Elf64_Shdr* strings = dynamic_test_section(image, ".dynstr");
@@ -174,7 +198,7 @@ static uint32_t foreign_dynamic_test_symbol(const DynamicTestImage* image, const
     return result;
 }
 
-static bool foreign_dynamic_test_relocation(const DynamicTestImage* image, const char* name, uint32_t type)
+bool foreign_dynamic_test_relocation(const DynamicTestImage* image, const char* name, uint32_t type)
 {
     Elf64_Sym symbol = { 0 };
     const uint32_t wanted = foreign_dynamic_test_symbol(image, name, &symbol);
@@ -285,7 +309,7 @@ static void foreign_dynamic_test_structure(ForeignTestTally* tally, const Foreig
     foreign_test_expect(tally, converted->dynamic.interpreter.length != 0, "dynamic handoff preserves interpreter", 0);
 }
 
-static bool foreign_dynamic_test_run(const char* directory, char* executable, uint32_t fixture, Arena* arena)
+bool foreign_dynamic_test_run(const char* directory, char* executable, uint32_t fixture, Arena* arena)
 {
     char environment[BUSTER_FOREIGN_TEST_PATH_BYTES + 32];
     char output[BUSTER_FOREIGN_TEST_PATH_BYTES + 16];
@@ -305,7 +329,7 @@ static bool foreign_dynamic_test_run(const char* directory, char* executable, ui
     return ran && printed.pointer != 0 && printed.length == strlen(expected) && memcmp(printed.pointer, expected, printed.length) == 0;
 }
 
-static void foreign_dynamic_test_oracles(ForeignTestTally* tally, const char* directory, const ForeignTestLine* line, uint32_t fixture, Arena* arena)
+void foreign_dynamic_test_oracles(ForeignTestTally* tally, const char* directory, const ForeignTestLine* line, uint32_t fixture, Arena* arena)
 {
     static const char* const linkers[] = {
         "ld.bfd",
@@ -538,7 +562,7 @@ static void foreign_dynamic_test_case(ForeignTestTally* tally, const char* direc
     arena_pop_to(arena, saved);
 }
 
-static bool foreign_dynamic_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
+bool foreign_dynamic_test(const char* directory, Arena* arena, bool cross_check, ForeignTestSystem* system)
 {
     ForeignTestTally tally = {
         .check = "foreign dynamic output",

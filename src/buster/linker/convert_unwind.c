@@ -13,14 +13,22 @@
 // References with nonzero addends to a changed EH fragment are currently refused: their expression's architecture
 // bias must be known before mapping an interior address. No stale byte offset is silently retained.
 
-struct ForeignLinkUnwind
-{
-    ForeignLinkUnwind* next;
-    uint32_t section;
-    ForeignUnwind plan;
-};
+#include <buster/linker/convert.h>
+#include <buster/linker/convert_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/unwind.h>
+#include <buster/linker/converted.h>
+#include <elf.h>
+#include <string.h>
+#include <x86intrin.h>
 
-static ForeignLinkUnwind* foreign_link_unwind(const ForeignLink* output, uint32_t object, uint32_t section)
+ForeignLinkUnwind* foreign_link_unwind(const ForeignLink* output, uint32_t object, uint32_t section)
 {
     ForeignLinkUnwind* found = output->unwind != 0 ? output->unwind[object] : 0;
     while (found != 0 && found->section != section)
@@ -33,7 +41,7 @@ static ForeignLinkUnwind* foreign_link_unwind(const ForeignLink* output, uint32_
 // One object's unwind plans: for each of its relocation sections that applies to an .eh_frame atom, the pruned frame
 // (foreign_unwind_prune), pushed from `arena` with its record and put first in `*list`. An object without discarded or
 // excluded allocated sections has none, but with `prune_orphans` for a frame that may hold an orphan.
-static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, const Foreign* foreign, uint32_t id, bool prune_orphans, Arena* arena, ForeignLinkUnwind** list)
+ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, const Foreign* foreign, uint32_t id, bool prune_orphans, Arena* arena, ForeignLinkUnwind** list)
 {
     ForeignLinkResult result = { 0 };
     const ForeignObject* input = &foreign->objects[id];
@@ -94,7 +102,7 @@ static ForeignLinkResult foreign_link_object_unwind(const ForeignLink* output, c
 }
 
 // The table of the objects' unwind plans, empty: false without room for it.
-static bool foreign_link_unwind_table(ForeignLink* output, const Foreign* foreign, Arena* arena)
+bool foreign_link_unwind_table(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
     output->unwind = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind*, foreign->object_count);
     if (output->unwind != 0)
@@ -104,7 +112,7 @@ static bool foreign_link_unwind_table(ForeignLink* output, const Foreign* foreig
     return output->unwind != 0;
 }
 
-static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const Foreign* foreign, bool prune_orphans, Arena* arena)
+ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const Foreign* foreign, bool prune_orphans, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     for (uint32_t id = 1; result.error == FOREIGN_LINK_ERROR_NONE && id < foreign->object_count; id += 1)
@@ -128,7 +136,7 @@ static ForeignLinkResult foreign_link_prepare_unwind(ForeignLink* output, const 
 
 // How many bytes foreign_link_unwind_copy pushes for a frame: its record and its plan's three arrays, each from an
 // 8-byte boundary (omitting bytes and relocations when borrowed directly from input).
-static BUSTER_MAYBE_UNUSED uint64_t foreign_link_unwind_bytes(const ForeignLinkUnwind* frame)
+uint64_t foreign_link_unwind_bytes(const ForeignLinkUnwind* frame)
 {
     const uint64_t records = (uint64_t)frame->plan.record_count * sizeof(ForeignUnwindRecord);
     const uint64_t relocations = frame->plan.borrowed ? 0 : (uint64_t)frame->plan.relocation_count * sizeof(Elf64_Rela);
@@ -138,7 +146,7 @@ static BUSTER_MAYBE_UNUSED uint64_t foreign_link_unwind_bytes(const ForeignLinkU
 
 // A copy of a frame in `arena`, which has room for it (foreign_link_unwind_bytes): what a lane pruned into its scratch,
 // kept for the link.
-static BUSTER_MAYBE_UNUSED ForeignLinkUnwind* foreign_link_unwind_copy(const ForeignLinkUnwind* frame, Arena* arena)
+ForeignLinkUnwind* foreign_link_unwind_copy(const ForeignLinkUnwind* frame, Arena* arena)
 {
     ForeignLinkUnwind* copy = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignLinkUnwind, 1);
     *copy = *frame;
@@ -164,7 +172,7 @@ static BUSTER_MAYBE_UNUSED ForeignLinkUnwind* foreign_link_unwind_copy(const For
     return copy;
 }
 
-static String8 foreign_link_relocation_bytes(const ForeignLink* output, const ForeignObject* input, uint32_t id, const Elf64_Shdr* header)
+String8 foreign_link_relocation_bytes(const ForeignLink* output, const ForeignObject* input, uint32_t id, const Elf64_Shdr* header)
 {
     const ForeignLinkUnwind* frame = foreign_link_unwind(output, id, header->sh_info);
     const String8 result = frame != 0 ? (String8){
@@ -174,7 +182,7 @@ static String8 foreign_link_relocation_bytes(const ForeignLink* output, const Fo
     return result;
 }
 
-static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const Foreign* foreign, Arena* arena)
+ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     Link* link = &output->link;
@@ -276,7 +284,7 @@ static ForeignLinkResult foreign_link_finish_unwind(ForeignLink* output, const F
     return result;
 }
 
-static ImportResult foreign_link_unwind_references(const ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t section, String8 entries)
+ImportResult foreign_link_unwind_references(const ForeignLink* output, const Foreign* foreign, uint32_t id, uint32_t section, String8 entries)
 {
     ImportResult result = { 0 };
     if (output->unwind != 0 && output->unwind_has_changed)

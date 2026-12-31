@@ -1,98 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The executable's entry point, main, which includes the linker (the link representation, the import, the foreign
-// linker and the executable writer), the tools CI runs it through, and all of their tests, whose programs clang
-// assembles (link_program.c). (#5383 deleted the assembler, the disassembler, the x86 semantics, the target tables and
-// branch sizing, and #5396 the x86-64 encoder and the object writer, which neither the linker nor the wavefront
-// compiler used.)
-// build.sh compiles this file once per unit, in parallel, so that the build waits for the largest unit rather than for
-// all of this code in one clang process (#270): main.c alone is the driver's unit, and each main_unit_*.c names another
-// unit and includes this file. Shared interfaces and fixtures are read by their consumers; private implementation and
-// independent tests stay with the units that use them, keeping their parsing and edit dependencies there. Each command
-// first tests its unit (and an independent test's branch is included with its test), so the other units' branches fold
-// to false. Clang emits a static function only once emitted code refers to it, and emits none of theirs. main, in the
-// driver's unit, asks each other unit for the command in turn, then its own commands.
-//
-// The C front end and code generation (the tape path, the full pipeline, Tier 0, Tier 1 and the IR) were deleted from
-// this tree (#5156); the wavefront engine (#4961) is the C compiler.
-//
-// The modules that several units' commands run compile in one unit alone, their home, which the others call (#270):
-// the linker's (the objects' import, a PIE's inputs and the executable writer) in the dynamic PIEs' unit. A module's entry
-// points take its macro (BUSTER_LINKER_ENTRY and the others, below) where its other functions take static: in the home
-// it is nothing, so that they have external linkage there, and in the other units BUSTER_ELSEWHERE, which makes their
-// definitions inline ones that are never inlined, which clang doesn't emit: their calls go to the home's, and the static
-// functions that only the entry points reach aren't emitted there either. A unit without main.c, a benchmark's, has them
-// static. A command whose code calls a home's entry point runs in two units' copies of the code, so a home's code must
-// share no static variable with its callers' units: main.c's units share the base's state (base_unity.c), and ./build.sh
-// check-call-graph checks the rest (call_graph.c).
-#define BUSTER_UNIT_DRIVER 0
-#define BUSTER_UNIT_LINK 3
-#define BUSTER_UNIT_EXECUTABLE 4
-#define BUSTER_UNIT_DYNAMIC 5
-#ifndef BUSTER_UNIT
-#define BUSTER_UNIT BUSTER_UNIT_DRIVER
-#endif
-#define BUSTER_IN_UNIT(unit) (BUSTER_UNIT == (unit))
-
-// An entry point in a unit that isn't its module's home: an inline definition, which clang emits only to inline it,
-// and noinline keeps it from that, so that the unit's calls go to the home's external definition. Calling the module's
-// static functions from it is a C2y feature that clang takes in C17 as an extension (-Wstatic-in-inline): the
-// definition is only ever compiled in its home.
-#define BUSTER_ELSEWHERE inline __attribute__((noinline))
-#pragma clang diagnostic ignored "-Wstatic-in-inline"
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DYNAMIC)
-#define BUSTER_HOME_DYNAMIC
-#else
-#define BUSTER_HOME_DYNAMIC BUSTER_ELSEWHERE
-#endif
-// The linker's home (link.c's, the import's and the executable writer's entry points).
-#define BUSTER_LINKER_ENTRY BUSTER_HOME_DYNAMIC
+// The entry point of build/compiler: the linker's tests and benchmarks, and the tools that CI runs them through. Its commands go to other programs one step
+// at a time (docs/structure.md, "The steps"), and Mod 7 deletes it. buster-ld is the linker that ships (app/ld.c).
 
 #include <buster/base.h>
-#include <stdint.h>
-#include <inttypes.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
-#include <limits.h>
-#include <assert.h>
-#include <errno.h>
-
-#define BUSTER_COMPILE_TIME_STRING_LENGTH(strlit) (BUSTER_ARRAY_LENGTH(strlit) - 1)
-#define BUSTER_S8_INIT(strlit) {.pointer = (char*)(strlit), .length = BUSTER_COMPILE_TIME_STRING_LENGTH(strlit)}
-#define BUSTER_S8(strlit) ((String8)BUSTER_S8_INIT(strlit))
-
-// The compiler driver the tests run as their reference: clang, which also builds this compiler, rather than the system's
-// cc, which GNU/Linux usually makes GCC. A test that would spell "cc" names this instead.
-#define BUSTER_TEST_CC "clang"
-
-// OS-dependent includes
-#include <time.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/stat.h>
-
-// CPU architecture dependent includes
-#include <buster/isa.h>
-
 #include <buster/string.h>
-
-// The tests' normalized temporary directory, for the test files and benchmarks that build their trees from it.
-#include <tests/paths.h>
-
-// The base's modules, of which arena and lane have their state in the driver's unit alone (base_unity.c).
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && defined(BUSTER_HOST_STATIC) && BUSTER_HOST_STATIC
-// The small zero-initialized state every compile reads or writes (#2886), together in one base page instead of beside the tests' and benchmarks' large
-// .bss arrays. The static lld link places this subsection after .bss, still between __bss_start and _end, so arena_static_base_pages advises it too.
-// Each object starts on a cache line: the atomics that workers update (arena_regions, arena_medium_splits and arena_warm) share no line with another
-// object. Only the driver's unit has it, not the other programs that include these modules.
-#define BUSTER_START_DATA __attribute__((section(".bss.buster_start"), aligned(64)))
+#include <buster/arena.h>
+#include <buster/arena_internal.h>
+#include <buster/lane.h>
+#include <buster/lane_internal.h>
+#include <buster/exit_helper.h>
+#include <buster/linker/driver.h>
+#include <buster/tools/dev/benchmarks.h>
+#include <buster/tools/dev/call_graph.h>
+#include <buster/tools/dev/parallel.h>
+#include <buster/tools/dev/profile.h>
+#include <tests/linker/corpus.h>
+#include <tests/linker/import.h>
+#include <tests/linker/inflate.h>
+#include <tests/linker/link.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
+#include <tests/linker/zstd.h>
+#include <tests/test.h>
+#include <tests/tools/dev/call_graph.h>
+#include <tests/tools/dev/floors_input.h>
+#include <tests/tools/dev/parallel.h>
+#include <tests/tools/dev/profile.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#if BUSTER_FUZZ_AVAILABLE
+#include <tests/fuzz.h>
 #endif
-#include <buster/base_unity.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
+
 // The threads the process's lanes started (LaneProcess.threads_created), written at its exit to the file BUSTER_TEST_THREADS names, for the tests that
 // count a command's threads (#652): a library preloaded into a dynamic executable counts its calls of pthread_create too, which a static one doesn't
 // load.
@@ -106,238 +49,54 @@ static __attribute__((destructor)) void lane_threads_report(void)
         fclose(file);
     }
 }
-#endif
-// The base's tests, and those of this program, for the test-lanes command. The linker's tests ask which CPUs share a core. The base's benchmark is
-// another translation unit.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include <tests/test.c>
-#include <tests/arena.c>
-#include <tests/exit_helper.c>
-#include <tests/lane.c>
-#elif BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <tests/cores.h>
-#endif
-#include <tests/app/main.c>
-int run_lane_benchmark(int argc, char** argv);
 
-// The link representation (atoms, symbols, fixups and names, which the import and the linker share), with the
-// instructions its code-generator interface reads (linker/link_x86.h).
-#include <buster/linker/link.c>
-
-// The import path's readers (ELF objects, archives, shared libraries and linker scripts into the link representation)
-// and the search for the C runtime's files.
-#include <buster/linker/import.c>
-#include <buster/linker/runtime.c>
-
-// The tests' process helpers, the test programs (assembled by clang and imported into the link representation), and
-// the link and import tests, for the test-link and test-import commands.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <tests/process.c>
-#endif
-#include <tests/linker/link_program.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK) || BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <tests/linker/link.c>
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <tests/linker/link_order.c>
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-#include <tests/linker/import.c>
-#endif
-int run_import_benchmark(int argc, char** argv);
-
-// The executables (layout, patching, the build ID and the output file) and their tests, for the test-executable
-// command. Its benchmark is another translation unit.
-#include <buster/linker/write.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <tests/linker/write.c>
-#endif
-int run_executable_benchmark(int argc, char** argv);
-
-// A dynamic executable's or shared library's file read back, for the tests of the linkers.
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <tests/linker/dynamic_image.c>
-#endif
-
-// Foreign inputs (other compilers' objects, archives, shared libraries and scripts: opened, parsed and resolved, with
-// the archive members the link needs loaded and COMDAT groups picked) and their tests, for the test-foreign command. Its
-// benchmark is another translation unit.
-#include <buster/linker/inflate.c>
-#include <buster/linker/zstd.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <tests/linker/inflate.c>
-#include <tests/linker/zstd.c>
-#endif
-#include <buster/linker/resolve.c>
-#include <buster/linker/unwind.c>
-#include <buster/linker/gc.c>
-#include <buster/linker/convert.c>
-#include <buster/linker/relink.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-#include <buster/linker/gc_link.c>
-#include <buster/linker/literals.c>
-#include <buster/linker/driver.c>
-#include <tests/linker/resolve.c>
-#endif
-int run_foreign_benchmark(int argc, char** argv);
-// The link benchmark (link-foreign against the other linkers, on the same programs) and the floors' (what the machine
-// and the kernel charge a linker) are other translation units.
-int run_link_benchmark(int argc, char** argv);
-int run_floors_benchmark(int argc, char** argv);
-int run_floors_input_tests(void);
-
-// The call graph check (the style's rule against recursion, on the compiler's own LLVM IR) and its tests, for the
-// check-call-graph and test-call-graph commands.
-#include <buster/tools/dev/call_graph.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include <tests/tools/dev/call_graph.c>
-#endif
-
-// The profiling tools (ab, and the reports of perf's and objdump's text: hot-loops, label-spills, spill-report and
-// branch-misses) and their tests, for the test-profile command.
-#include <buster/tools/dev/profile.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include <tests/tools/dev/profile.c>
-#endif
-
-// The runner the 9700X job runs its tests through (a list of commands at once, each one's output printed in the list's
-// order) and its tests, for the parallel and test-parallel commands.
-#include <buster/tools/dev/parallel.c>
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-#include <tests/tools/dev/parallel.c>
-#endif
-
-// The other units' main_command, each in its own unit (at the top).
-int main_unit_link(int argc, char** argv, bool* found);
-int main_unit_executable(int argc, char** argv, bool* found);
-int main_unit_dynamic(int argc, char** argv, bool* found);
-int main_foreign_link_command(int count, char** arguments);
-
-// Runs the command argv[1] names if it is one of this unit's (*found). Each branch first tests the unit whose code it
-// is, so that the other units' branches fold to false (at the top). noinline keeps this function's frame, the tests'
-// locals, out of main's.
-static __attribute__((noinline)) int main_command(int argc, char** argv, bool* found)
+static int main_run_lanes(int argc, char** argv)
 {
-    int result = 0;
-    *found = true;
-    // The chain's head: a command line without a command is no unit's.
-    if (argc < 2)
-    {
-        *found = false;
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-lanes") == 0)
-    {
-        result = test_main("test-lanes", argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-lanes") == 0)
-    {
-        result = run_lane_benchmark(argc - 1, argv + 1);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-link") == 0)
-    {
-        result = run_link_tests(argc - 2, argv + 2);
-    }
-#endif
-#if BUSTER_IN_UNIT(BUSTER_UNIT_LINK)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_LINK) && argc >= 2 && strcmp(argv[1], "test-import") == 0)
-    {
-        result = run_import_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-import") == 0)
-    {
-        result = run_import_benchmark(argc - 1, argv + 1);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-executable") == 0)
-    {
-        result = run_executable_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-executable") == 0)
-    {
-        result = run_executable_benchmark(argc - 1, argv + 1);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-inflate") == 0)
-    {
-        result = run_inflate_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-zstd") == 0)
-    {
-        result = run_zstd_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-foreign") == 0)
-    {
-        result = run_foreign_tests(argc - 2, argv + 2);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_EXECUTABLE) && argc >= 2 && strcmp(argv[1], "test-foreign-corpus") == 0)
-    {
-        result = run_foreign_corpus_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-foreign") == 0)
-    {
-        result = run_foreign_benchmark(argc - 1, argv + 1);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-link") == 0)
-    {
-        result = run_link_benchmark(argc - 1, argv + 1);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "benchmark-floors") == 0)
-    {
-        result = run_floors_benchmark(argc - 1, argv + 1);
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc == 2 && strcmp(argv[1], "test-floors-input") == 0)
-    {
-        result = run_floors_input_tests();
-    }
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "check-call-graph") == 0)
-    {
-        result = run_check_call_graph(argc - 2, argv + 2);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-call-graph") == 0)
-    {
-        result = run_call_graph_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 &&
-             (strcmp(argv[1], "ab") == 0 || strcmp(argv[1], "hot-loops") == 0 || strcmp(argv[1], "label-spills") == 0 ||
-              strcmp(argv[1], "spill-report") == 0 || strcmp(argv[1], "branch-misses") == 0 || strcmp(argv[1], "time-runs") == 0 ||
-              strcmp(argv[1], "start-order") == 0 || strcmp(argv[1], "start-trace") == 0))
-    {
-        result = run_profile_command(argc - 1, argv + 1);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-profile") == 0)
-    {
-        result = run_profile_tests(argc - 2, argv + 2);
-    }
-#endif
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "parallel") == 0)
-    {
-        result = run_parallel_command(argc - 1, argv + 1);
-    }
-#if BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER)
-    else if (BUSTER_IN_UNIT(BUSTER_UNIT_DRIVER) && argc >= 2 && strcmp(argv[1], "test-parallel") == 0)
-    {
-        result = run_parallel_tests(argc - 2, argv + 2);
-    }
-#endif
-    else
-    {
-        *found = false;
-    }
-    return result;
+    return test_main("test-lanes", argc, argv);
 }
 
-#if BUSTER_UNIT == BUSTER_UNIT_DRIVER
+// A command by its name. Most get the words behind it. Those with `has_name` get the name too, as a program's first argument.
+typedef struct MainCommand MainCommand;
+struct MainCommand
+{
+    const char* name;
+    int (*arguments)(int argc, char** argv);
+    int (*alone)(void); // instead, for one that takes no word
+    bool has_name;
+};
+
+static const MainCommand main_commands[] = {
+    { .name = "test-lanes", .arguments = main_run_lanes },
+    { .name = "test-link", .arguments = run_link_tests },
+    { .name = "test-import", .arguments = run_import_tests },
+    { .name = "test-executable", .arguments = run_executable_tests },
+    { .name = "test-inflate", .arguments = run_inflate_tests },
+    { .name = "test-zstd", .arguments = run_zstd_tests },
+    { .name = "test-foreign", .arguments = run_foreign_tests },
+    { .name = "test-foreign-corpus", .arguments = run_foreign_corpus_tests },
+    { .name = "test-floors-input", .alone = run_floors_input_tests },
+    { .name = "benchmark-lanes", .arguments = run_lane_benchmark, .has_name = true },
+    { .name = "benchmark-import", .arguments = run_import_benchmark, .has_name = true },
+    { .name = "benchmark-executable", .arguments = run_executable_benchmark, .has_name = true },
+    { .name = "benchmark-foreign", .arguments = run_foreign_benchmark, .has_name = true },
+    { .name = "benchmark-link", .arguments = run_link_benchmark, .has_name = true },
+    { .name = "benchmark-floors", .arguments = run_floors_benchmark, .has_name = true },
+    { .name = "check-call-graph", .arguments = run_check_call_graph },
+    { .name = "test-call-graph", .arguments = run_call_graph_tests },
+    { .name = "ab", .arguments = run_profile_command, .has_name = true },
+    { .name = "hot-loops", .arguments = run_profile_command, .has_name = true },
+    { .name = "label-spills", .arguments = run_profile_command, .has_name = true },
+    { .name = "spill-report", .arguments = run_profile_command, .has_name = true },
+    { .name = "branch-misses", .arguments = run_profile_command, .has_name = true },
+    { .name = "time-runs", .arguments = run_profile_command, .has_name = true },
+    { .name = "start-order", .arguments = run_profile_command, .has_name = true },
+    { .name = "start-trace", .arguments = run_profile_command, .has_name = true },
+    { .name = "test-profile", .arguments = run_profile_tests },
+    { .name = "parallel", .arguments = run_parallel_command, .has_name = true },
+    { .name = "test-parallel", .arguments = run_parallel_tests },
+};
+
 #if BUSTER_FUZZ_AVAILABLE
-#include BUSTER_FUZZ_ENTRY
 extern int LLVMFuzzerRunDriver(int* argc, char*** argv, int (*callback)(const uint8_t*, size_t));
 // Weak: present whenever LeakSanitizer is linked (the fuzz builds' combined `address` mode), null otherwise.
 extern int __lsan_do_recoverable_leak_check(void) __attribute__((weak));
@@ -380,32 +139,27 @@ static int main_driver(int argc, char** argv)
     {
         lane_process.fail_at = (uint32_t)strtoul(fail_at, 0, 10);
     }
-    bool found = false;
+    const MainCommand* command = 0;
+    for (uint32_t i = 0; argc >= 2 && command == 0 && i < BUSTER_ARRAY_LENGTH(main_commands); i += 1)
+    {
+        command = strcmp(argv[1], main_commands[i].name) == 0 ? &main_commands[i] : 0;
+    }
     int result = 0;
     if (links)
     {
         arena_limits_fix();
-        result = main_foreign_link_command(argc - 2, argv + 2);
+        result = run_foreign_link(argc - 2, argv + 2);
         lane_exit_helper_start();
-        found = true;
     }
-    if (!found)
+    else if (command != 0 && command->arguments != 0)
     {
-        result = main_unit_link(argc, argv, &found);
+        result = command->has_name ? command->arguments(argc - 1, argv + 1) : command->arguments(argc - 2, argv + 2);
     }
-    if (!found)
+    else if (command != 0 && command->alone != 0 && argc == 2)
     {
-        result = main_unit_executable(argc, argv, &found);
+        result = command->alone();
     }
-    if (!found)
-    {
-        result = main_unit_dynamic(argc, argv, &found);
-    }
-    if (!found)
-    {
-        result = main_command(argc, argv, &found);
-    }
-    if (!found)
+    else
     {
         result = main_usage(argc == 2 && strcmp(argv[1], "--help") == 0);
     }
@@ -479,24 +233,3 @@ int main(int argc, char** argv)
     }
     return result;
 }
-#elif BUSTER_UNIT == BUSTER_UNIT_LINK
-int main_unit_link(int argc, char** argv, bool* found)
-{
-    return main_command(argc, argv, found);
-}
-#elif BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-int main_unit_executable(int argc, char** argv, bool* found)
-{
-    return main_command(argc, argv, found);
-}
-
-int main_foreign_link_command(int count, char** arguments)
-{
-    return run_foreign_link(count, arguments);
-}
-#elif BUSTER_UNIT == BUSTER_UNIT_DYNAMIC
-int main_unit_dynamic(int argc, char** argv, bool* found)
-{
-    return main_command(argc, argv, found);
-}
-#endif

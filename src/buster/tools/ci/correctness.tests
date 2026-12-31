@@ -55,7 +55,7 @@ fi
 mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
 mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
 test "${#host_flags[@]}" -gt 0
-clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi "${sanitizer_flags[@]}" src/tests/lane_resources.c -o build/test-sanitizer-resources
+clang -std=c17 -O3 "${host_flags[@]}" -Isrc -Wall -Wextra -Werror -Wno-unused-function -Wno-psabi "${sanitizer_flags[@]}" src/tests/lane_resources.c src/buster/arena.c src/buster/lane.c src/buster/exit_helper.c src/buster/os.c src/buster/os_calls.c -o build/test-sanitizer-resources
 ./build/test-sanitizer-resources
 == Check the base's modules, each alone [3 CPUs]
 # Each module of the base compiles by itself, with the linker's flags and with the compiler's, for this row's target and
@@ -83,7 +83,7 @@ if [ ! -x "$ld" ] && [ -n "${BUSTER_PRODUCT:-}" ]; then
     mapfile -d '' -t sanitizer_flags < <(./build.sh print-sanitizer-flags)
     mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
     test "${#host_flags[@]}" -gt 0
-    clang -O3 "${host_flags[@]}" -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -fno-stack-protector -Wall -Werror "${sanitizer_flags[@]}" src/buster/app/ld.c -o build/test-daemon-buster-ld -lm -ldl
+    clang -O3 "${host_flags[@]}" -Isrc -fwrapv -funsigned-char -fno-strict-aliasing -fno-stack-protector -Wall -Werror "${sanitizer_flags[@]}" src/buster/unity/buster-ld.c -o build/test-daemon-buster-ld -lm -ldl
     ld=build/test-daemon-buster-ld
 fi
 test -x "$ld"
@@ -131,8 +131,8 @@ if ! unshare --user --map-root-user true 2> /dev/null; then root=(sudo -n env "P
 "$BUSTER_COMPILER" test-profile
 == Link the compiler and buster-ld with buster's own linker and run their checks [8 CPUs]
 # The build's own-linker target (CMakeLists.txt, #5848) links both again from this build's objects by the build's own
-# lines, with the tree's buster-ld for the linker: -static, --wrap, 2 MB pages, buster_ld_entry, and the start's code order
-# as an INSERT script and a symbol ordering file. Every "Test ..." command above then runs on the results, through their
+# lines, with the tree's buster-ld for the linker: -static, --wrap, 2 MB pages, buster_ld_entry, an INSERT script
+# (cmake/OwnLinker.ld) and a symbol ordering file. Every "Test ..." command above then runs on the results, through their
 # own runner: BUSTER_COMPILER is the executable that buster linked, and the daemon's is the buster-ld beside it. Left out
 # is the one that tests neither, the resources' program. It runs alone, since those commands write the files that the
 # same ones above write. A sanitizer's build links dynamically and has no such target, and the 9700X's prebuilt Zen 5
@@ -147,8 +147,8 @@ if [ -n "$(./build.sh print-sanitizer-flags | tr '\0' ' ')" ]; then
 fi
 ./build.sh build --config Release --target compiler --target buster-ld --target own-linker
 own="$(dirname -- "$(./build.sh print-output --config Release)")/own"
-# The start's code order was in the lines and placed something: its section begins on 2 MB, after 128 KB of nothing.
-readelf -SW "$own/compiler" | awk '$0 ~ / \.text\.buster_start / { for (i = 1; i <= NF; i++) if ($i == "PROGBITS") { print; placed = $(i + 1) ~ /00000$/ && $(i + 3) > "020000" } } END { exit !placed }'
+# The script was in the lines and placed something: its code begins on 2 MB, after 128 KB of nothing, and its data on a page, without bytes in the file.
+readelf -SW "$own/compiler" | awk '$0 ~ / \.(text|bss)\.buster_own / { for (i = 1; i <= NF; i++) { code += $i == "PROGBITS" && $(i + 1) ~ /00000$/ && $(i + 3) > "020000"; data += $i == "NOBITS" && $(i + 1) ~ /000$/ && $(i + 3) == "000040" } print } END { exit !(code == 1 && data == 1) }'
 # buster-ld linked by either linker writes the same bytes.
 printf 'int puts(const char*);\nint main(void)\n{\n    puts("own");\n    return 0;\n}\n' > build/own-linker.c
 clang -O2 build/own-linker.c --ld-path="$own/buster-ld" -o build/own-linker-own

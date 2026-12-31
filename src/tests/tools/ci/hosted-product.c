@@ -447,7 +447,7 @@ static const char fixture_build[] =
     "    print-output) printf '%s/Release/compiler\\n' \"$tree\" ;;\n"
     "    print-compile-flags) printf -- '-march=%s\\0-O3\\0' \"${BUSTER_HOST_ARCH:-native}\" ;;\n"
     "    print-sanitizer-flags) [ -z \"${BUSTER_SANITIZER:-}\" ] || [ \"$BUSTER_SANITIZER\" = none ] || printf -- '-fsanitize=%s\\0' \"$BUSTER_SANITIZER\" ;;\n"
-    "    print-sources) printf 'src/main.c\\0' ;;\n"
+    "    print-sources) printf 'src/buster/app/main.c\\0' ;;\n"
     "    print-host-flags)\n"
     "        if [ \"${BUSTER_HOST_ARCH:-native}\" = vector ]; then printf -- '-march=x86-64-v4\\0-mavx512vbmi\\0'; else printf -- '-march=%s\\0' \"${BUSTER_HOST_ARCH:-native}\"; fi ;;\n"
     "    --config)\n"

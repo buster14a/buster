@@ -30,6 +30,12 @@
 // size, ends before its input's last byte, or whose Adler-32 differs is an error; a preset dictionary (FDICT) is
 // refused.
 
+#include <buster/linker/inflate.h>
+#include <buster/linker/inflate_internal.h>
+#include <buster/base.h>
+#include <buster/isa.h>
+#include <string.h>
+
 #define BUSTER_INFLATE_TABLE_BITS 11
 #define BUSTER_INFLATE_MAX_BITS 15
 // The step table's index (InflateCodes): a step's codes, and a length's extra bits, are within these bits.
@@ -38,9 +44,7 @@
 #define BUSTER_INFLATE_STEP_COPY 32
 // A literal step's shift (InflateCodes): past any step's bits, and a bit no match's shift has.
 #define BUSTER_INFLATE_STEP_LITERAL 32
-// The output a block must still have room for before its step table is built: below it the symbol fast loop is
-// cheaper than the table (measured on the 9700X's compressed debug inputs, buster#5730).
-#define BUSTER_INFLATE_STEP_FROM 3584
+
 // A table entry's kind (InflateCode). A table's empty entry, 0, is of kind INVALID, so that one compare tells a literal
 // (the fast loop's commonest case) from every other entry.
 #define BUSTER_INFLATE_KIND_INVALID 0u
@@ -49,8 +53,6 @@
 #define BUSTER_INFLATE_KIND_END 3u
 // An entry's kind in place (its bits 12 and 13).
 #define BUSTER_INFLATE_KIND_MASK 0x3000u
-
-#include <buster/linker/inflate.h>
 
 typedef struct InflateBits InflateBits;
 struct InflateBits
@@ -727,7 +729,7 @@ static InflateError inflate_symbols(InflateBits* in, const InflateCodes* codes, 
 // Two dot products compute the partial block's sums. Full blocks use vpsadbw for byte sums and vpdpbusd for
 // the within-chunk weights. Each earlier chunk contributes its sum once for every following chunk, times 64.
 // Reducing after at most 4,096 chunks keeps the accumulated weights within an unsigned dword.
-static uint32_t inflate_adler32_vector(const uint8_t* bytes, uint64_t length)
+uint32_t inflate_adler32_vector(const uint8_t* bytes, uint64_t length)
 {
     const __m512i weights = _mm512_set_epi8(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
                                             33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64);

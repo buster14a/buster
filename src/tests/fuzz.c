@@ -5,7 +5,16 @@
 // is normal (an ImportResult or a reader error), while a crash or a sanitizer report is a failure. BUSTER_FUZZ_ENTRY
 // can replace this entire callback at build time.
 
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/import.h>
+#include <buster/linker/inflate.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/zstd.h>
+#include <tests/fuzz.h>
 #include <elf.h>
+#include <string.h>
 
 #define BUSTER_FUZZ_MAX_BYTES (64u << 10)
 #define BUSTER_FUZZ_ARENA_BYTES (16u << 20)

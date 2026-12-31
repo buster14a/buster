@@ -5,14 +5,23 @@
 // after its file/process helpers. ELF parsing below checks every extent/name before use. Original fixtures exercise
 // metadata after final maps, stripping without losing dynamic imports, and the writer's zero-sized TLS refusal.
 
-typedef struct ForeignDriverSymbolsImage ForeignDriverSymbolsImage;
-struct ForeignDriverSymbolsImage
-{
-    String8 bytes;
-    Elf64_Ehdr elf;
-    Elf64_Shdr section_names;
-    bool valid;
-};
+#include <tests/linker/driver_symbols.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/write.h>
+#include <buster/linker/driver_internal.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/resolve.h>
+#include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 static ForeignDriverSymbolsImage foreign_driver_symbols_image(String8 bytes)
 {
@@ -45,7 +54,7 @@ static ForeignDriverSymbolsImage foreign_driver_symbols_image(String8 bytes)
     return image;
 }
 
-static uint32_t foreign_driver_symbols_section(const ForeignDriverSymbolsImage* image, const char* name, Elf64_Shdr* output)
+uint32_t foreign_driver_symbols_section(const ForeignDriverSymbolsImage* image, const char* name, Elf64_Shdr* output)
 {
     uint32_t found = 0;
     for (uint32_t i = 1; image->valid && i < image->elf.e_shnum; i += 1)
@@ -61,17 +70,7 @@ static uint32_t foreign_driver_symbols_section(const ForeignDriverSymbolsImage* 
     return found;
 }
 
-typedef struct ForeignDriverSymbolsTable ForeignDriverSymbolsTable;
-struct ForeignDriverSymbolsTable
-{
-    ForeignDriverSymbolsImage image;
-    Elf64_Shdr table;
-    Elf64_Shdr strings;
-    uint32_t count;
-    bool valid;
-};
-
-static ForeignDriverSymbolsTable foreign_driver_symbols_table(String8 bytes)
+ForeignDriverSymbolsTable foreign_driver_symbols_table(String8 bytes)
 {
     ForeignDriverSymbolsTable result = { .image = foreign_driver_symbols_image(bytes) };
     const uint32_t table = foreign_driver_symbols_section(&result.image, ".symtab", &result.table);
@@ -106,7 +105,7 @@ static ForeignDriverSymbolsTable foreign_driver_symbols_table(String8 bytes)
     return result;
 }
 
-static uint32_t foreign_driver_symbols_find(const ForeignDriverSymbolsTable* table, const char* name, Elf64_Sym* output)
+uint32_t foreign_driver_symbols_find(const ForeignDriverSymbolsTable* table, const char* name, Elf64_Sym* output)
 {
     uint32_t found = 0;
     for (uint32_t i = 1; table->valid && i < table->count; i += 1)
@@ -339,7 +338,7 @@ static bool foreign_driver_symbols_absent(String8 bytes)
     return image.valid && foreign_driver_symbols_section(&image, ".symtab", &section) == 0 && foreign_driver_symbols_section(&image, ".strtab", &section) == 0;
 }
 
-static void foreign_driver_symbols_test(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
+void foreign_driver_symbols_test(ForeignTestTally* tally, const char* directory, ForeignDriverTestFiles* files, Arena* arena, String8 interpreter)
 {
     foreign_driver_symbols_guarded(tally);
     foreign_driver_symbols_capacity(tally);

@@ -35,147 +35,35 @@
 // session's start, the first inputs' opening with their objects' bytes, the resolution's phases (the slowest lane's),
 // the conversion, the optional passes and the writer's phases (lane 0's).
 
-#include "options.c"
-#include "place.c"
-
-typedef struct ForeignDriver ForeignDriver;
-struct ForeignDriver
-{
-    ForeignCommand command;
-    String8 output;
-    String8 entry;
-    String8 interpreter;
-    String8 soname;
-    LinkerOptions linker;
-    RuntimeKind kind;
-    // --lanes's, or 0 for the lanes the link's objects pay for (foreign_driver_lanes).
-    uint32_t lanes;
-    // --threads's (#5848), or 0: the most lanes the choice above may take. The last of it and --lanes counts.
-    uint32_t most_lanes;
-    bool gc;
-    bool icf;
-    bool print_icf;
-    // -r/--relocatable: partial link (linker/relink.c writes the merged object; no entry or kinds).
-    bool relink;
-    // -m elf_i386: a 32-bit output (the inputs are widened at import; the scripted writer emits ELF32).
-    bool elf32;
-    // --merge-strings and, below, --dedup-unwind: on, but for -r.
-    bool merge_strings;
-    // --no-merge-debug-strings: the debug sections' strings are concatenated, not merged (linker/debug_strings.c).
-    bool concatenate_debug_strings;
-    bool dedup_unwind;
-    bool strip_all;
-    bool strip_debug;
-    bool time;
-    bool help;
-    // -v/-V/--version (#5033): print the version line and exit, as GNU ld's probes expect.
-    bool version;
-    // The line is valid but names no input: an error, except after -v/-V (#5844).
-    bool no_inputs;
-    // Whether -e named the entry point: without it, a shared library takes the default _start only if defined.
-    bool entry_given;
-    // --startup-applies-irelative: the output's own startup applies a static link's IRELATIVE relocations, which
-    // glibc's otherwise must (foreign_link_startup_applies).
-    bool startup_irelative;
-    // --no-undefined / --no-allow-shlib-undefined and -z defs / -z undefs, last of them across spellings: needed
-    // libraries' strong references and version needs are checked (#4954), as the mixed source driver's links check them.
-    // Defaulted on at parse (#4947), GNU ld's and lld's executable default.
-    bool refuse_shlib_undefined;
-    // Whether the last of those options was --no-allow-shlib-undefined: with -shared only that asks for the check, as with
-    // GNU ld, lld and mold.
-    bool refuse_shlib_undefined_asked;
-    // --require-defined's names, in order given (#5034).
-    String8* required;
-    uint32_t required_count;
-    uint32_t required_capacity;
-    // --defsym's definitions (#5034), in the order given; the command's own list once arguments are read.
-    ForeignDefsym* defsyms;
-    uint32_t defsym_count;
-    uint32_t defsym_capacity;
-    // --wrap's symbols (#5034), in the order given; the command's own list once arguments are read.
-    String8* wrap;
-    uint32_t wrap_count;
-    uint32_t wrap_capacity;
-    // --no-undefined and -z defs/-z undefs, last of them across spellings: the link's own references must
-    // resolve, in -shared too (#5043). Separate from the needed-libraries check above.
-    bool no_undefined;
-    // Whether --dynamic-list was given (#6639; distinct from --export-dynamic-symbol/-list, which do not bind
-    // unlisted symbols locally in -shared).
-    bool has_dynamic_list;
-    // --dynamic-list's names, in file order across every list given.
-    String8* dynamic_list;
-    uint32_t dynamic_list_count;
-    uint32_t dynamic_list_capacity;
-    // --require-defined's names (#5034): forced references like -u's, checked after the resolution.
-    String8* require_defined;
-    uint32_t require_defined_count;
-    uint32_t require_defined_capacity;
-    // --version-script's global and local patterns (#4989), in file order across every script given.
-    String8* version_globals;
-    uint32_t version_global_count;
-    uint32_t version_global_capacity;
-    String8* version_locals;
-    uint32_t version_local_count;
-    uint32_t version_local_capacity;
-    // --version-script's named version nodes (#5025), in script order across every script given.
-    ForeignVersionNode* version_nodes;
-    uint32_t version_node_count;
-    uint32_t version_node_capacity;
-    // -E/--export-dynamic: export every global a regular object defines (#4973).
-    bool export_dynamic;
-    // --sysroot's directory (#4983): absolute linker-script members resolve under it.
-    String8 sysroot;
-    // --script's parsed linker script, or null for the fixed class layout.
-    const LinkerScript* script;
-    // -T's INSERT scripts and --symbol-ordering-file (#5848), which place atoms within the fixed layout.
-    ForeignPlaceRequest place;
-    // -dT's INSERT AFTER .note.gnu.build-id sections' names (#5033), in script order, borrowed from the
-    // default-script file's bytes; none for no -dT.
-    String8 inserted_notes[BUSTER_EXECUTABLE_INSERTED_NOTES];
-    uint32_t inserted_note_count;
-    // --image-base's value (#5034): the writer's image base, page-aligned down in the layout.
-    uint64_t image_base;
-    bool has_image_base;
-    // Pad the plain .text, .rodata, .data and .bss sections with slack, so that the daemon patches one that grew in
-    // place (foreign_driver_slot_sizes).
-    bool incremental;
-    // -Map/--Map's file (0 for none), --print-map (to stdout) and --cref (#5034): after a successful
-    // write the driver emits GNU ld's map (memory configuration, output sections with their inputs,
-    // discarded sections, and the cross-reference table with --cref).
-    const char* map_path;
-    bool print_map;
-    bool cref;
-    // For buster-ld's daemon: the options' files, and what the choice of the output's kind saw in the -L directories.
-    ForeignAskedList asked;
-    // --trace (-t): the objects and archive members that the link loads, and the libraries that it needs, to stdout.
-    bool trace;
-};
-
-typedef struct ForeignDriverWrite ForeignDriverWrite;
-struct ForeignDriverWrite
-{
-    Link* link;
-    Arena* arena;
-    ExecutableOptions options;
-    ExecutableSymbols symbols;
-    SymbolId* selected;
-    uint32_t counts[BUSTER_LANE_MAX_COUNT];
-    uint32_t offsets[BUSTER_LANE_MAX_COUNT];
-    ExecutableResult result;
-    bool strip_all;
-    // -x/-X/--discard-none's mode (LinkerOptions.discard_locals): which locals the symbol selection keeps.
-    uint32_t discard_locals;
-    bool symbols_ready;
-    bool succeeded;
-};
-
-#if !defined(BUSTER_UNIT)
-#define BUSTER_FOREIGN_DRIVER_STANDALONE 1
-#elif BUSTER_UNIT == BUSTER_UNIT_EXECUTABLE
-#define BUSTER_FOREIGN_DRIVER_STANDALONE 1
-#else
-#define BUSTER_FOREIGN_DRIVER_STANDALONE 0
-#endif
+#include <buster/linker/driver.h>
+#include <buster/linker/driver_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/os.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/script.h>
+#include <buster/linker/write.h>
+#include <buster/linker/options.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <buster/linker/literals.h>
+#include <buster/linker/gc.h>
+#include <buster/linker/icf.h>
+#include <buster/linker/place.h>
+#include <buster/linker/relink.h>
+#include <elf.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <x86intrin.h>
 
 // Skips blanks and /* */ comments in a dynamic list's bytes; false on a comment that never ends.
 static bool foreign_driver_list_skip(const char* content, uint64_t length, uint64_t* at)
@@ -816,8 +704,7 @@ static bool foreign_driver_version_script(ForeignDriver* driver, const char* pat
     return result;
 }
 
-#if BUSTER_FOREIGN_DRIVER_STANDALONE
-static void foreign_driver_usage(void)
+void foreign_driver_usage(void)
 {
     fprintf(stderr, "usage: link-foreign [-o OUTPUT] [-e ENTRY] [-static] [-pie|-no-pie] [-shared] [-soname NAME] [--dynamic-linker PATH]\n"
                     "                    [--no-dynamic-linker] [--gc-sections|--no-gc-sections] [--merge-strings|--no-merge-strings]\n"
@@ -937,7 +824,6 @@ static bool foreign_driver_lto_plugin(const char* path)
     }
     return gcc_plugin || strcmp(name, "LLVMgold.so") == 0;
 }
-
 
 // One --script file parsed (#4963): its bytes and tree in the arena. An unreadable file is refused by path, a
 // syntax error by file and line, as GNU ld's are.
@@ -1263,7 +1149,7 @@ static bool foreign_driver_links_shared(ForeignDriver* driver, char* const* inpu
     return result;
 }
 
-static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
+bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** argv, Arena* arena)
 {
     *driver = (ForeignDriver){
         .output = foreign_string("a.out"),
@@ -2091,7 +1977,6 @@ static bool foreign_driver_arguments(ForeignDriver* driver, int argc, char** arg
     }
     return valid;
 }
-#endif
 
 static SymbolId foreign_driver_entry(const ForeignDriver* driver, const Foreign* foreign, const ForeignLink* converted)
 {
@@ -2389,19 +2274,6 @@ static void foreign_driver_conversion_error(const Foreign* foreign, ForeignLinkR
     }
 }
 
-// A .gnu.warning.SYMBOL section of a loaded object and its text, or a plain .gnu.warning (symbol length 0).
-typedef struct ForeignDriverWarning ForeignDriverWarning;
-struct ForeignDriverWarning
-{
-    const uint8_t* symbol;
-    uint32_t symbol_length;
-    String8 text;
-    uint32_t object;
-    // Whether the link has a symbol of a tied warning's name, which a reference may still print it for.
-    bool found;
-    bool printed;
-};
-
 // Sets in `marked` the bit of the symbol that each tied warning (`count` of them) names, which the resolution's table has:
 // a warning is a global name's, as GNU ld's is. The first and the last marked go in *lowest and *highest, or 0, which is
 // no symbol.
@@ -2455,7 +2327,7 @@ static FixupId foreign_driver_next_warned(const LinkFixups* fixups, const uint32
 // section (naming the referencing input, function and place), a plain one when its input was loaded. *printed is
 // how many did (the caller fails the link on any when --fatal-warnings was given). References are the converted
 // link's fixups, so a reference a discarded section held does not warn. False without room in `arena` to look for them.
-static bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* converted, Arena* arena, uint32_t* printed)
+bool foreign_driver_warnings(const Foreign* foreign, const ForeignLink* converted, Arena* arena, uint32_t* printed)
 {
     bool fits = true;
     uint32_t total = 0;
@@ -2670,7 +2542,7 @@ static __mmask8 foreign_driver_temporaries(const Link* link, __m256i named, __mm
     return lanes & _mm512_cmpeq_epi64_mask(_mm512_and_si512(bytes, _mm512_set1_epi64(0xffff)), _mm512_set1_epi64('.' | 'L' << 8));
 }
 
-static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids, uint32_t discard_locals)
+uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, SymbolId* ids, uint32_t discard_locals)
 {
     const NameId* names = link->symbols.name;
     uint32_t count = 0;
@@ -2708,7 +2580,7 @@ static uint32_t foreign_driver_symbols_vector(const Link* link, Range64 range, S
     return count;
 }
 
-static void foreign_driver_symbols(ForeignDriverWrite* write)
+void foreign_driver_symbols(ForeignDriverWrite* write)
 {
     const uint32_t lane = lane_index();
     // A converted, checked Link always includes symbol zero, even when no named symbol survives.
@@ -2743,7 +2615,7 @@ static void foreign_driver_symbols(ForeignDriverWrite* write)
     lane_sync();
 }
 
-static void foreign_driver_write_lane(void* argument)
+void foreign_driver_write_lane(void* argument)
 {
     ForeignDriverWrite* write = argument;
     if (!write->strip_all)
@@ -2772,15 +2644,8 @@ typedef enum ForeignDriverStage
     FOREIGN_DRIVER_STAGES,
 } ForeignDriverStage;
 
-// The objects' bytes that pay for a lane past the first (foreign_driver_lanes), from the 9700X's sweep of
-// benchmark-link's programs on 1 to 8 lanes (docs/foreign-driver.md, "The default lanes").
-#define BUSTER_FOREIGN_DRIVER_LANE_BYTES (3ull << 20)
-// The most lanes a link takes without --lanes: on the 9700X, the whole link of synth's shape is fastest on 7 or 8 lanes,
-// one per core, and slower on the cores' SMT siblings (docs/linker-scaling.md, "Complete foreign links").
-#define BUSTER_FOREIGN_DRIVER_LANES 8
-
 // The lanes a link may take: --lanes's, or as many as its objects may pay for, at most --threads's.
-static uint32_t foreign_driver_asked_lanes(const ForeignDriver* driver)
+uint32_t foreign_driver_asked_lanes(const ForeignDriver* driver)
 {
     const uint32_t most = driver->most_lanes != 0 && driver->most_lanes < BUSTER_FOREIGN_DRIVER_LANES ? driver->most_lanes : BUSTER_FOREIGN_DRIVER_LANES;
     return driver->lanes != 0 ? driver->lanes : most;
@@ -2790,7 +2655,7 @@ static uint32_t foreign_driver_asked_lanes(const ForeignDriver* driver)
 // indexes, #6429, and compressed sections decompressed, #5847): one, and one more per BUSTER_FOREIGN_DRIVER_LANE_BYTES, at
 // most `most`. A lane costs its thread's start and stop, its stack's and arenas' first pages and the waits of every sync,
 // which its share of the link must pay for (#594).
-static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
+uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 {
     const uint64_t paid = 1 + bytes / BUSTER_FOREIGN_DRIVER_LANE_BYTES;
     return paid < most ? (uint32_t)paid : most;
@@ -2800,8 +2665,7 @@ static uint32_t foreign_driver_lanes(uint64_t bytes, uint32_t most)
 // scheduler has set aside: on the 9700X, eight lanes on one CPU took a hello world's link from 0.6 ms to 342 ms, each
 // pass of the conversion about 28 ms of it (#87). The command runs at most a lane per CPU, and without --lanes one per
 // core (BUSTER_LANE_SESSION_PER_CORE).
-#if BUSTER_FOREIGN_DRIVER_STANDALONE
-static uint32_t foreign_driver_cpus(void)
+uint32_t foreign_driver_cpus(void)
 {
     uint64_t mask[16] = { 0 };
     const bool known = os_get_affinity(mask, sizeof(mask)) > 0;
@@ -2812,7 +2676,6 @@ static uint32_t foreign_driver_cpus(void)
     }
     return count != 0 ? count : 1;
 }
-#endif
 
 // Each resolution phase's time on the slowest lane, into `slowest`.
 static void foreign_driver_resolve_phases(const Foreign* foreign, uint64_t* slowest)
@@ -2916,53 +2779,6 @@ static void foreign_driver_report(uint32_t lanes, uint32_t session, uint32_t ask
     }
 }
 
-// A link's command as its session's flow runs it (#905): its arguments, parsed before the session starts, the most
-// lanes it takes, when its arguments and its session's start ended, the session's lanes, and its exit status.
-typedef struct ForeignDriverRun ForeignDriverRun;
-struct ForeignDriverRun
-{
-    uint64_t begin;
-    uint64_t arguments_end;
-    uint64_t open_pre_end;
-    uint64_t lanes_end;
-    Arena arena;
-    Arena names;
-    ForeignDriver driver;
-    Foreign foreign;
-    uint64_t object_bytes;
-    bool preopened;
-    bool succeeded;
-    uint32_t most;
-    uint32_t asked_lanes;
-    uint32_t session_lanes;
-    // The link's flow of rounds (#905): the resolution's, the conversion's and the write's (ForeignFlowRound).
-    LaneFlow flow;
-    // A command whose process exits once the link is done (link-foreign's, #4273): the link leaves its inputs' mappings
-    // and its arenas to the process's exit, which tears the address space down once (a kworker, or the exit helper of
-    // a process without lanes, #1444) rather than unmap them first while the caller waits. Never in a sanitizer build,
-    // whose leak check reads what the link kept. Its output's mapping is not left: the writer unmaps it before it closes
-    // the output (executable_close, #5055).
-    bool terminal;
-    int result;
-    LaneFlow* flow_override;
-    void* cache;
-    String8 cached_interpreter;
-    ExecutableCapture* capture;
-    bool capture_state;
-    bool out_captured;
-    Foreign out_foreign;
-    ForeignLink out_converted;
-    ForeignDriver out_driver;
-    Arena out_arena;
-    Arena out_names;
-    ExecutableResult out_written;
-    uint64_t* out_slot_sizes;
-    uint32_t out_slot_count;
-    SymbolId out_entry_symbol;
-    // --merge-strings' merge, whose arrays are the link's arena's: without it, all zero.
-    ForeignLiterals out_literals;
-};
-
 // The link, on lane 0 of its session, whose other lanes serve the stages' lane_run regions.
 // The executable writer's error and cause as names, for link-foreign's diagnostic.
 static const char* foreign_driver_executable_error_name(ExecutableError error)
@@ -2992,8 +2808,7 @@ static const char* foreign_driver_executable_cause_name(ExecutableCause cause)
     return (uint32_t)cause < BUSTER_ARRAY_LENGTH(names) ? names[cause] : "unknown cause";
 }
 
-#if BUSTER_FOREIGN_DRIVER_STANDALONE
-static void foreign_driver_thp_begin(uint32_t lanes, bool* changed, int* previous)
+void foreign_driver_thp_begin(uint32_t lanes, bool* changed, int* previous)
 {
     *changed = false;
     *previous = 0;
@@ -3008,36 +2823,11 @@ static void foreign_driver_thp_begin(uint32_t lanes, bool* changed, int* previou
     }
 }
 
-static void foreign_driver_thp_end(bool changed, int previous)
+void foreign_driver_thp_end(bool changed, int previous)
 {
     if (changed)
     {
         os_prctl(PR_SET_THP_DISABLE, (unsigned long)previous);
-    }
-}
-#endif
-
-// One input object's display path on a map line (#5034): its path or name, with "(member)" for an
-// archive member's object.
-static void foreign_driver_map_object(FILE* out, const Foreign* foreign, uint32_t id)
-{
-    const ForeignObject* object = &foreign->objects[id];
-    const ForeignInput* input = &foreign->inputs[object->input];
-    const String8 path = input->path.length != 0 ? input->path : input->name;
-    fprintf(out, "%.*s", (int)path.length, path.pointer);
-    if (input->kind == FOREIGN_KIND_ARCHIVE && !input->lone && input->item < foreign->archive_count)
-    {
-        const ForeignArchive* archive = &foreign->archives[input->item];
-        // object->member counts from 1; 0 is an object that isn't a member.
-        if (object->member != 0 && object->member <= archive->member_count)
-        {
-            const String8 member = archive->members[object->member - 1].name;
-            fprintf(out, "(%.*s)", (int)member.length, member.pointer);
-        }
-    }
-    else if (input->kind == FOREIGN_KIND_LIBRARY)
-    {
-        fprintf(out, " (shared library)");
     }
 }
 
@@ -3369,7 +3159,7 @@ static void foreign_driver_failure_atom(const Foreign* foreign, const ForeignLin
     }
 }
 
-static int foreign_driver_link(ForeignDriverRun* run)
+int foreign_driver_link(ForeignDriverRun* run)
 {
     const uint64_t begin = run->begin;
     uint64_t ends[FOREIGN_DRIVER_STAGES] = { 0 };
@@ -4117,8 +3907,7 @@ static void foreign_driver_flow(void* argument)
 // so links whose objects pay for one lane run with zero worker threads; otherwise its session (#905), of as many lanes
 // as it will take (at most one per core of its CPUs without --lanes), which stay parked for the process's exit. A
 // session whose threads can't start runs the link on one lane, --lanes or not; --time reports the lanes it ran on.
-#if BUSTER_FOREIGN_DRIVER_STANDALONE
-static int run_foreign_link(int argc, char** argv)
+int run_foreign_link(int argc, char** argv)
 {
     ForeignDriverRun run = { .begin = os_now_ns(), .terminal = true, .result = 1 };
     run.arena = arena_reserve(1ull << 36);
@@ -4212,4 +4001,3 @@ static int run_foreign_link(int argc, char** argv)
     }
     return run.result;
 }
-#endif

@@ -727,9 +727,9 @@ Standalone `BUSTER_SANITIZER=undefined` remains available for manual diagnosis,
 but no longer repeats the full suite on every candidate. Diagnostic
 builds default to `-O3`, frames and line information, with fatal symbolized detector
 proofs and child-report auditing. `BUSTER_FUZZ_AVAILABLE=1` adds in-process
-coverage and the `--fuzz` driver override; `BUSTER_FUZZ_ENTRY=FILE.c` replaces
-its byte-input callback, a definition of `main.c`'s unit alone, so that
-switching it recompiles that unit and relinks (#4616); the default entry,
+coverage and the `--fuzz` driver override. `BUSTER_FUZZ_ENTRY=FILE.c` selects
+the file defining its byte-input callback. Switching entries compiles only
+that file and relinks (#4616). The default entry,
 `fuzz.c`, dispatches by magic into ELF imports, shared libraries, archives,
 linker scripts and compressed debug streams (#5386, #5468). Hosted `fl1`
 builds the compiler once for the explicit vector target and runs its expanded

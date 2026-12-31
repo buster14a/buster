@@ -5,7 +5,7 @@
 //
 //   build/compiler test-call-graph
 //
-// main.c includes this file after call_graph.c and calls run_call_graph_tests for the command. Each case is the IR of
+// Each case is the IR of
 // one or more translation units and an allowlist, and call_graph_check's report must be exactly the expected one, with
 // the expected success:
 //   - shapes: no cycle among the call forms clang writes (a variadic callee's type, a struct return type, a quoted name,
@@ -45,10 +45,13 @@
 //
 // The exit status is 1 if a case fails.
 
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
+#include <tests/tools/dev/call_graph.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/tools/dev/call_graph_internal.h>
 #include <stdio.h>
+#include <string.h>
 
 #define BUSTER_CALL_GRAPH_TEST_CHAIN 1000000
 #define BUSTER_CALL_GRAPH_TEST_RING 100000
@@ -1113,7 +1116,7 @@ static const CallGraphInput call_graph_test_pointers[] = {
 };
 
 // What doesn't split a unit's state: a constant of the same name in both units, a variable both units share (defined
-// in one, declared in the other, as main.c's units share lane.c's thread context), and the driver's table, which only an
+// in one, declared in the other, as lane.c's thread context is), and the driver's table, which only an
 // inline assembly template and a section's name spell, besides a quoted name that holds it.
 static const CallGraphInput call_graph_test_shared[] = {
     {
@@ -1626,7 +1629,7 @@ static bool call_graph_test_run(Arena* arena, const CallGraphTestCase* test)
     return result;
 }
 
-static int run_call_graph_tests(int argc, char** argv)
+int run_call_graph_tests(int argc, char** argv)
 {
     BUSTER_UNUSED(argv);
     int result = 1;

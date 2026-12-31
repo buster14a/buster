@@ -1,22 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
-//
-// Foreign resolution's executable handoff (linker/convert.c). tests/linker/resolve.c includes this file after its
-// helpers. Original assembly inputs test canonical globals, local and section symbols, common allocation, selected
-// COMDAT sections and extracted archive members together, through a static executable that checks its relocated values.
-// Every exact/vector resolution and lane count builds a fresh Link; their executable bytes must agree. GNU ld and
-// lld link and run the same inputs with --cross-check. Conversion failures are checked before any output is written.
-
+#include <tests/linker/convert.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/os.h>
+#include <buster/arena.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/import_internal.h>
+#include <buster/linker/write.h>
+#include <buster/linker/write_internal.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/resolve_internal.h>
+#include <buster/linker/unwind.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <buster/linker/convert_internal.h>
+#include <tests/linker/link_program.h>
+#include <tests/linker/resolve.h>
+#include <tests/linker/write.h>
 #include <tests/paths.h>
+#include <tests/process.h>
+#include <elf.h>
+#include <errno.h>
 #include <fnmatch.h>
-
-typedef struct ForeignLinkTestSource ForeignLinkTestSource;
-struct ForeignLinkTestSource
-{
-    const char* name;
-    const char* text;
-};
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define BUSTER_FOREIGN_LINK_TEST_BATCH_IDS "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64"
 
@@ -193,7 +206,7 @@ static uint32_t foreign_link_test_section(const ForeignObject* object, const cha
     return result;
 }
 
-static SymbolId foreign_link_test_symbol(const Foreign* foreign, const ForeignLink* converted, const char* text)
+SymbolId foreign_link_test_symbol(const Foreign* foreign, const ForeignLink* converted, const char* text)
 {
     const uint32_t name = foreign_test_name(foreign, text);
     return name != 0 ? converted->names[name - 1] : 0;
@@ -740,7 +753,7 @@ static void foreign_link_test_script_edges(ForeignTestTally* tally, Arena* arena
 
 // Each node has a single global wildcard. The last matching node supplies the version. Ask libc which
 // patterns match, keeping its NUL-terminated inputs separate from the linker's bounded slices.
-static bool foreign_link_test_scripts(Arena* arena, uint64_t seed)
+bool foreign_link_test_scripts(Arena* arena, uint64_t seed)
 {
     ForeignTestTally tally = {
         .check = "version script patterns",
@@ -807,7 +820,7 @@ static bool foreign_link_test_scripts(Arena* arena, uint64_t seed)
     return foreign_test_report(&tally);
 }
 
-static bool foreign_link_test(const char* directory, Arena* arena, bool cross_check)
+bool foreign_link_test(const char* directory, Arena* arena, bool cross_check)
 {
     ForeignTestTally tally = {
         .check = "foreign executable handoff",

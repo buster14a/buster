@@ -26,56 +26,26 @@
 //
 // Layout: roots, original/current unwind plans, virtual graph, final record plans, compact Link and external maps.
 
-typedef struct ForeignGcFrame ForeignGcFrame;
-struct ForeignGcFrame
-{
-    uint32_t object;
-    uint32_t section;
-    AtomId atom;
-    AtomId first_node;
-    ForeignUnwindInput source;
-    // Original-object coordinates, from COMDAT pruning when already present, otherwise parsed here.
-    const ForeignUnwind* original;
-    ForeignUnwind parsed;
-    // Current input Link coordinates; index maps these records back to original->records.
-    ForeignUnwind current;
-    uint32_t* index;
-    // The final plan is allocated in the output arena and keeps original-object coordinates.
-    ForeignLinkUnwind* final;
-};
+#include <buster/linker/gc.h>
+#include <buster/linker/gc_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/unwind.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/convert.h>
+#include <elf.h>
+#include <string.h>
+#include <x86intrin.h>
 
-// The atoms that an R_X86_64_NONE of `holder` keeps.
-typedef struct ForeignGcHolds ForeignGcHolds;
-struct ForeignGcHolds
-{
-    AtomId* holder;
-    AtomId* held;
-    uint32_t count;
-};
-
-typedef struct ForeignGcLinkState ForeignGcLinkState;
-struct ForeignGcLinkState
-{
-    ForeignGcFrame** frames;
-    bool needs_unwind_graph;
-    ForeignGcRoots roots;
-    ForeignGcEdges edges;
-    // The SHF_LINK_ORDER pairs (foreign_link_orders): each dependent and its linked atom are one another's edges.
-    ForeignLinkOrders orders;
-    ForeignGcHolds holds;
-    Link graph;
-    ForeignGc marked;
-    AtomId* atoms;
-    SymbolId* symbols;
-    uint64_t* values;
-    uint64_t* sizes;
-    LinkCapacity capacity;
-};
-
-static BUSTER_MAYBE_UNUSED ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
-                                                                const ForeignGcRoots* roots, Arena* arena, Arena* name_arena);
-
-static ForeignLinkResult foreign_gc_link_failure(ForeignLinkError error, uint32_t object, uint32_t section)
+ForeignLinkResult foreign_gc_link_failure(ForeignLinkError error, uint32_t object, uint32_t section)
 {
     return (ForeignLinkResult){
         .error = error,
@@ -93,7 +63,7 @@ static bool foreign_gc_link_is_import(const Link* link, SymbolId symbol)
     return source == BUSTER_LINK_SOURCE_RUNTIME_SHARED || source == BUSTER_LINK_SOURCE_FOREIGN_SHARED;
 }
 
-static ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, const ForeignGcRoots* roots, Arena* arena)
+ForeignLinkResult foreign_gc_link_roots(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, const ForeignGcRoots* roots, Arena* arena)
 {
     const uint32_t forced = foreign->object_count != 0 ? foreign->objects[0].global_count : 0;
     const uint64_t exports = (uint64_t)roots->export_count + input->dynamic.export_count + forced + 2;
@@ -257,7 +227,7 @@ static ForeignLinkResult foreign_gc_link_frame(ForeignGcFrame* frame, const Fore
     return result;
 }
 
-static ForeignLinkResult foreign_gc_link_frames(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
+ForeignLinkResult foreign_gc_link_frames(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
 {
     const Link* link = &input->link;
     state->frames = BUSTER_ARENA_PUSH_ARRAY(arena, ForeignGcFrame*, link->atoms.count);
@@ -318,7 +288,7 @@ static ForeignLinkResult foreign_gc_link_frames(ForeignGcLinkState* state, const
 
 // Whether some object has a group without GRP_COMDAT whose sections became two or more atoms: its members are
 // kept or discarded together under section GC (buster#5048), which needs the edge graph below.
-static bool foreign_gc_link_has_group_edges(const Foreign* foreign, const ForeignLink* input)
+bool foreign_gc_link_has_group_edges(const Foreign* foreign, const ForeignLink* input)
 {
     bool result = false;
     for (uint32_t id = 1; id < foreign->object_count && !result; id += 1)
@@ -380,7 +350,7 @@ static AtomId foreign_gc_link_symbol_atom(const Foreign* foreign, const ForeignL
 // What the R_X86_64_NONE relocations refer to. An assembler's .reloc writes one to say that a section needs another, without a
 // field for it, and GNU ld, lld, mold and wild keep the other with the one. The import makes no fixup of them, so only a
 // section with fewer fixups than relocations is read, or one that shares its atom with others.
-static ForeignLinkResult foreign_gc_link_holds(ForeignGcHolds* holds, const Foreign* foreign, const ForeignLink* input, Arena* arena)
+ForeignLinkResult foreign_gc_link_holds(ForeignGcHolds* holds, const Foreign* foreign, const ForeignLink* input, Arena* arena)
 {
     ForeignLinkResult result = { 0 };
     const LinkAtoms* atoms = &input->link.atoms;
@@ -440,7 +410,7 @@ static ForeignLinkResult foreign_gc_link_holds(ForeignGcHolds* holds, const Fore
 
 // Only the atom columns and fixup offsets change in this temporary graph. The other immutable Link columns are
 // borrowed. Marking follows its edges and ICF compares its records using the record-local fixup offsets.
-static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
+ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
 {
     const Link* link = &input->link;
     Link* graph = &state->graph;
@@ -668,7 +638,7 @@ static ForeignLinkResult foreign_gc_link_graph(ForeignGcLinkState* state, const 
 
 // Every code atom with an FDE marks that record, and a reference to the EH atom marks every record.
 // A freshly validated frame with FDEs and no marked nodes will prune to zero bytes, including its terminator.
-static bool foreign_gc_link_dead_frame(const ForeignGcFrame* frame, const ForeignGc* marked)
+bool foreign_gc_link_dead_frame(const ForeignGcFrame* frame, const ForeignGc* marked)
 {
     bool dead = frame->parsed.fde_count != 0 && marked->atoms[frame->atom] == 0;
     for (uint64_t first = 0; dead && first < frame->current.record_count; first += 16)
@@ -681,7 +651,7 @@ static bool foreign_gc_link_dead_frame(const ForeignGcFrame* frame, const Foreig
     return dead;
 }
 
-static ForeignLinkResult foreign_gc_link_plans(ForeignGcLinkState* state, const ForeignLink* input, Arena* arena, Arena* scratch)
+ForeignLinkResult foreign_gc_link_plans(ForeignGcLinkState* state, const ForeignLink* input, Arena* arena, Arena* scratch)
 {
     ForeignLinkResult result = { 0 };
     for (AtomId atom = 1; result.error == FOREIGN_LINK_ERROR_NONE && atom < input->link.atoms.count; atom += 1)
@@ -740,7 +710,7 @@ static ForeignLinkResult foreign_gc_link_plans(ForeignGcLinkState* state, const 
     return result;
 }
 
-static ForeignLinkResult foreign_gc_link_maps(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
+ForeignLinkResult foreign_gc_link_maps(ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena)
 {
     const Link* link = &input->link;
     state->atoms = BUSTER_ARENA_PUSH_ARRAY(arena, AtomId, link->atoms.count);
@@ -863,7 +833,7 @@ static ForeignLinkResult foreign_gc_link_maps(ForeignGcLinkState* state, const F
     return result;
 }
 
-static ForeignLinkResult foreign_gc_link_copy(ForeignLink* output, const ForeignGcLinkState* state, const ForeignLink* input, Arena* arena, Arena* name_arena)
+ForeignLinkResult foreign_gc_link_copy(ForeignLink* output, const ForeignGcLinkState* state, const ForeignLink* input, Arena* arena, Arena* name_arena)
 {
     const Link* original = &input->link;
     Link* link = &output->link;
@@ -1022,7 +992,7 @@ static ForeignLinkError foreign_gc_link_exports(ForeignLink* output, const Forei
     return result;
 }
 
-static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena, bool folded)
+ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const ForeignGcLinkState* state, const Foreign* foreign, const ForeignLink* input, Arena* arena, bool folded)
 {
     output->names = BUSTER_ARENA_PUSH_ARRAY(arena, SymbolId, foreign->names.count);
     output->objects = BUSTER_ARENA_PUSH_ARRAY(arena, ImportObject, foreign->object_count);
@@ -1160,11 +1130,9 @@ static ForeignLinkResult foreign_gc_link_external(ForeignLink* output, const For
     return result;
 }
 
-#include <buster/linker/icf.c>
-
 // Resolves deferred copy relocations and -no-pie canonical PLT exports (#6627) against the compacted
 // Link's surviving fixups, appending any resulting exports and copy records to output->dynamic.
-static ForeignLinkResult foreign_gc_link_finish_copies(ForeignLink* output, const Foreign* foreign, Arena* arena)
+ForeignLinkResult foreign_gc_link_finish_copies(ForeignLink* output, const Foreign* foreign, Arena* arena)
 {
     ForeignLinkResult result = foreign_link_copies(output, foreign, arena, output->has_shared_names,
                                                    output->dynamic.position_dependent ? RUNTIME_KIND_NO_PIE : RUNTIME_KIND_DYNAMIC);
@@ -1253,112 +1221,4 @@ static ForeignLinkResult foreign_gc_link_finish_copies(ForeignLink* output, cons
     }
     scratch_end(scratch);
     return result;
-}
-
-static ForeignLinkResult foreign_gc_link_compact(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
-                                                const ForeignGcRoots* roots, Arena* arena, Arena* name_arena, ForeignIcfOptions icf)
-{
-    const bool arguments = output != 0 && foreign != 0 && input != 0 && roots != 0 && arena != 0 && name_arena != 0 && output != input;
-    const uint64_t saved = arena != 0 ? arena->length : 0;
-    const uint64_t saved_names = name_arena != 0 ? name_arena->length : 0;
-    ForeignLinkResult result = { .error = arguments ? FOREIGN_LINK_ERROR_NONE : FOREIGN_LINK_ERROR_INPUT };
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (!foreign->started || foreign->failure.error != FOREIGN_ERROR_NONE || input->names == 0 || input->objects == 0 ||
-                                                  input->link.error != LINK_ERROR_NONE || input->link.atoms.count == 0 || input->link.symbols.count == 0))
-    {
-        result.error = FOREIGN_LINK_ERROR_INPUT;
-    }
-    Scratch scratch = result.error == FOREIGN_LINK_ERROR_NONE ? scratch_begin(arena) : (Scratch){ 0 };
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (scratch.arena == name_arena || scratch.arena->base == 0))
-    {
-        result.error = FOREIGN_LINK_ERROR_MEMORY;
-    }
-    ForeignGcLinkState state = { 0 };
-    ForeignLink built = { 0 };
-    if (result.error == FOREIGN_LINK_ERROR_NONE && !icf.keep_all)
-    {
-        result = foreign_gc_link_roots(&state, foreign, input, roots, scratch.arena);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_gc_link_frames(&state, foreign, input, scratch.arena);
-    }
-    // An SHF_LINK_ORDER section is no root: it is live exactly when its linked section is, as lld keeps it (GNU ld also
-    // keeps every one that a __start_ or __stop_ reference names), and keeps that section live in turn.
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_link_orders(foreign, input->objects, scratch.arena, &state.orders);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && !icf.keep_all)
-    {
-        result = foreign_gc_link_holds(&state.holds, foreign, input, scratch.arena);
-    }
-    const ForeignGcEdges* edges = 0;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && (state.needs_unwind_graph || state.orders.count != 0 || state.holds.count != 0 || foreign_gc_link_has_group_edges(foreign, input)))
-    {
-        result = foreign_gc_link_graph(&state, foreign, input, scratch.arena);
-        edges = &state.edges;
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && icf.keep_all)
-    {
-        result = foreign_icf_keep_all(&state, scratch.arena);
-    }
-    else if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        const ForeignGcError marked = foreign_gc_mark_edges(&state.graph, &state.roots, edges, scratch.arena, &state.marked);
-        result.error = marked == FOREIGN_GC_ERROR_NONE ? FOREIGN_LINK_ERROR_NONE : marked == FOREIGN_GC_ERROR_MEMORY ? FOREIGN_LINK_ERROR_MEMORY : FOREIGN_LINK_ERROR_INPUT;
-    }
-    ForeignLink moved;
-    const ForeignLink* live = input;
-    if (result.error == FOREIGN_LINK_ERROR_NONE && icf.lanes != 0)
-    {
-        moved = *input;
-        result = foreign_icf_fold(&state, foreign, input, &moved, icf, scratch.arena);
-        live = &moved;
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_gc_link_plans(&state, input, arena, scratch.arena);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_gc_link_maps(&state, foreign, live, scratch.arena);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_gc_link_copy(&built, &state, live, arena, name_arena);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        result = foreign_gc_link_external(&built, &state, foreign, input, arena, icf.lanes != 0);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE && input->defer_copies)
-    {
-        result = foreign_gc_link_finish_copies(&built, foreign, arena);
-    }
-    if (scratch.arena != 0)
-    {
-        scratch_end(scratch);
-    }
-    if (result.error == FOREIGN_LINK_ERROR_NONE)
-    {
-        *output = built;
-    }
-    else
-    {
-        if (arena != 0)
-        {
-            arena_pop_to(arena, saved);
-        }
-        if (name_arena != 0 && name_arena != arena)
-        {
-            arena_pop_to(name_arena, saved_names);
-        }
-    }
-    return result;
-}
-
-static ForeignLinkResult foreign_gc_link(ForeignLink* output, const Foreign* foreign, const ForeignLink* input,
-                                         const ForeignGcRoots* roots, Arena* arena, Arena* name_arena)
-{
-    return foreign_gc_link_compact(output, foreign, input, roots, arena, name_arena, (ForeignIcfOptions){ 0 });
 }

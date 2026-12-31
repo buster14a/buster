@@ -12,6 +12,18 @@
 // exported at its PLT entry, which nothing made, or which would bind to itself. Each case links on one and on three lanes to the same bytes, and
 // its program exits with 42 only if every address is right.
 
+#include <tests/linker/driver_words.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <tests/linker/copy.h>
+#include <tests/linker/driver.h>
+#include <tests/linker/dynamic_image.h>
+#include <tests/linker/resolve.h>
+#include <elf.h>
+#include <stdio.h>
+#include <string.h>
+
 typedef struct ForeignDriverWord ForeignDriverWord;
 struct ForeignDriverWord
 {
@@ -242,7 +254,7 @@ static const ForeignDriverWord foreign_driver_words[] = {
     },
 };
 
-static void foreign_driver_test_words(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object, const ForeignTestSystem* system)
+void foreign_driver_test_words(ForeignTestTally* tally, const char* directory, Arena* arena, String8 interpreter, char* start_object, const ForeignTestSystem* system)
 {
     static const char* const library_flags[] = { "-O2", "-fPIC" };
     ForeignTestPath library_source;

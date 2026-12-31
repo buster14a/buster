@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
+//
+// benchmark-floors with the base.
+// One clang command builds it from this file, as Release does. In a modules build each .c file here is an object of its own (docs/structure.md, "Build").
+// The attribute keeps everything inside the program, as `static` does, so clang sees no user outside.
+
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wundefined-internal"
+
+#include <buster/system.h>
+#include <buster/base.h>
+// The C library starts once in a process, so this state is the whole program's.
+#include <buster/os.h>
+
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/arena_internal.h>
+#include <buster/lane.h>
+#include <buster/lane_internal.h>
+#include <buster/exit_helper.h>
+#include <buster/exit_helper_internal.h>
+#include <buster/tools/dev/floors_input.h>
+#pragma clang attribute pop
+
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
+#include <buster/arena.c>
+#include <buster/lane.c>
+#include <buster/exit_helper.c>
+#include <buster/tools/dev/floors_input.c>
+#pragma clang attribute pop
+
+#include <buster/tools/dev/floors_benchmark.c>

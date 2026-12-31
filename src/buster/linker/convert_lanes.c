@@ -33,7 +33,25 @@
 // exact path takes can make) rather than leave a gap among the fixups. Each lane's first failure is the smallest name or
 // object of its range, and the lanes' smallest is the one reported, as the exact path reports its first.
 //
-// linker/convert.c includes this file before foreign_link_build_mode.
+// A part of linker/convert.c's module: foreign_link_build_mode calls it.
+
+#include <buster/linker/convert.h>
+#include <buster/linker/convert_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/os.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/import.h>
+#include <buster/linker/runtime.h>
+#include <buster/linker/write.h>
+#include <buster/linker/resolve.h>
+#include <buster/linker/converted.h>
+#include <buster/linker/debug.h>
+#include <elf.h>
+#include <string.h>
 
 // A view of `link`: its columns, with one table's count and capacity set by the caller.
 static Link foreign_link_view(const Link* link)
@@ -1601,7 +1619,7 @@ static void foreign_link_unwind_lanes(ForeignLinkLanes* state)
 
 // Every lane of the conversion's group: lane 0 takes the steps, and every lane the passes between them, each pass only
 // once every step before it has gone right.
-static void foreign_link_lane(void* argument)
+void foreign_link_lane(void* argument)
 {
     ForeignLinkLanes* state = argument;
     ForeignLinkBuild* build = state->build;
@@ -2115,7 +2133,7 @@ static void foreign_link_lane(void* argument)
 
 // The conversion on `lanes` lanes (see the file's comment), into build->result: in link-foreign's flow (#905), a round
 // of it, which every lane runs.
-static void foreign_link_build_lanes(ForeignLinkBuild* build, uint32_t lanes)
+void foreign_link_build_lanes(ForeignLinkBuild* build, uint32_t lanes)
 {
     ForeignLinkLanes state;
     memset(&state, 0, sizeof(state));

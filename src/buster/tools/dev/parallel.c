@@ -61,80 +61,51 @@
 // runner is test tooling outside the compile path and has no vector path: a list is a few dozen commands, and the time
 // goes into them.
 //
-// main.c includes this file after the base, for its arenas, and tests/tools/dev/parallel.c after it. Layout, in this
-// order: the list (ParallelList, parallel_title_cpus, parallel_list_parse), the shards (ParallelCosts,
+// Layout, in this order: the list (ParallelList, parallel_title_cpus, parallel_list_parse), the shards (ParallelCosts,
 // parallel_costs_parse, parallel_shards, parallel_list_shard), the run (ParallelOptions, ParallelResult,
 // ParallelSummary, ParallelEnvironment, parallel_start, the report's parts: parallel_render, parallel_render_summary
 // and parallel_part, ParallelOutput and parallel_output_write, parallel_reap, parallel_stop, parallel_run), and the
 // command (run_parallel_command).
 
+#include <buster/tools/dev/parallel.h>
+#include <buster/tools/dev/parallel_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/isa.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
 #include <tests/deal.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
 #include <errno.h>
-#include <time.h>
-
-// OS-dependent includes
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/memfd.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
-#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/types.h>
 #include <sys/wait.h>
-#include <linux/memfd.h>
+#include <time.h>
+#include <unistd.h>
 
-extern char** environ;
-
-// The command's arena: the list, the scripts copied from it, and the report's parts. Its pages are committed only as they
-// are touched.
-#define BUSTER_PARALLEL_ARENA_CAPACITY (16ull << 30)
 // sched_getaffinity's mask of 1,024 CPUs, as glibc's cpu_set_t.
 #define BUSTER_PARALLEL_CPUS 1024
 // Reads of the list take this many bytes at a time, and so do writes of the report into a regular file.
 #define BUSTER_PARALLEL_CHUNK_BYTES (64ull << 10)
-#define BUSTER_PARALLEL_NANOSECONDS 1000000000ull
+
 // The longest --timeout, in seconds: a day.
 #define BUSTER_PARALLEL_MAX_TIMEOUT_SECONDS 86400ull
 // A command's outcome, as its heading and the summary print it.
 #define BUSTER_PARALLEL_OUTCOME_BYTES 512
 // The exit status a command gives when it leaves its check to another stage: Automake's skip code.
 #define BUSTER_PARALLEL_SKIP_STATUS 77
-
-// ---------------------------------------------------------------------------------------------------------------------
-// The list
-
-typedef struct ParallelCommand ParallelCommand;
-struct ParallelCommand
-{
-    // The heading's title, in the list's text, with its `[N CPUs]` if it has one.
-    String8 title;
-    // The script's lines, copied with a NUL after them for bash's -c.
-    char* script;
-    // The heading's line in the list, from 1.
-    uint64_t line;
-    // The CPUs it keeps busy: its title's N, or 1.
-    uint64_t cpus;
-    // Its peak memory in MiB, as the costs give it (`#: peak`, #2031), or 0 when they don't: what it holds of the
-    // memory the commands running at once may hold.
-    uint64_t peak;
-};
-
-typedef struct ParallelList ParallelList;
-struct ParallelList
-{
-    ParallelCommand* commands;
-    uint64_t count;
-    // The first problem: what it is, or null for a valid list, and its line (from 1, or 0 for the whole list).
-    const char* error;
-    uint64_t error_line;
-};
 
 static bool parallel_is_blank(char c)
 {
@@ -163,7 +134,7 @@ static bool parallel_comment_line(String8 line)
     return i < line.length && line.pointer[i] == '#';
 }
 
-static bool parallel_equal(String8 a, String8 b)
+bool parallel_equal(String8 a, String8 b)
 {
     return a.length == b.length && memcmp(a.pointer, b.pointer, a.length) == 0;
 }
@@ -241,7 +212,7 @@ static void parallel_list_script(Arena* arena, ParallelList* list, String8 text,
 
 // Reads a list's headings and scripts, which stay in `text`'s bytes and the arena. On an error, the list says which and
 // where, and its commands are incomplete.
-static ParallelList parallel_list_parse(Arena* arena, String8 text)
+ParallelList parallel_list_parse(Arena* arena, String8 text)
 {
     ParallelList result = { 0 };
     uint64_t headings = 0;
@@ -334,11 +305,6 @@ static ParallelList parallel_list_parse(Arena* arena, String8 text)
     return result;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Shards
-
-// What a command costs, in milliseconds of the CPUs it holds, when the costs have no line for it: its CPUs times this.
-#define BUSTER_PARALLEL_DEFAULT_COST_MILLISECONDS 10000ull
 // The most milliseconds a cost may give: a day of 1,024 CPUs, far past any command, so that sums of costs can't overflow.
 #define BUSTER_PARALLEL_MAX_COST_MILLISECONDS (86400000ull * 1024)
 // The most MiB a peak or a runner's memory may give, 4 PiB, so that sums of peaks can't overflow.
@@ -346,28 +312,6 @@ static ParallelList parallel_list_parse(Arena* arena, String8 text)
 // The share of a machine's memory, in percent, that the commands running at once may hold by their peaks (#2031): the
 // rest is the runner's own, the system's and the page cache's.
 #define BUSTER_PARALLEL_MEMORY_PERCENT 90
-
-typedef struct ParallelCosts ParallelCosts;
-struct ParallelCosts
-{
-    // Each command's cost in milliseconds, by its place in the list.
-    uint64_t* milliseconds;
-    // The CPUs of the runner the costs were measured on, from a `#: runner-cpus N` line, or 0 without one: with them, the
-    // deal simulates each shard's schedule on that many (test_deal_scheduled, #2031), the same on every machine.
-    uint64_t runner_cpus;
-    // The time of the steps that the row's shard 1 alone runs besides its commands, in milliseconds, from a
-    // `#: first-shard SECONDS` line, or 0 without one: the scheduled deal starts shard 1 that much later (#2031).
-    uint64_t first_milliseconds;
-    bool first_given;
-    // Each command's peak memory in MiB, by its place in the list, from `#: peak MIB TITLE` lines, 0 without one; and
-    // the runner's memory, from a `#: runner-memory MIB` line, or 0 without one: with both, the scheduled deal holds the
-    // commands running at once to their share of it (#2031).
-    uint64_t* peaks;
-    uint64_t runner_memory;
-    // The first problem: what it is, or null, and its line (from 1).
-    const char* error;
-    uint64_t error_line;
-};
 
 // A cost line's seconds, digits with at most three after a '.', into milliseconds: the length it read, or 0 for none.
 static uint64_t parallel_cost_seconds(String8 line, uint64_t* milliseconds)
@@ -513,7 +457,7 @@ static uint64_t parallel_find_title(Arena* arena, ParallelTitleIndex* index, con
 // SECONDS`: the time of the steps that shard 1 alone runs besides its commands, which the simulated deal adds to shard
 // 1's. Lines
 // `#: peak MIB TITLE` give commands' peak memory, in MiB, and one `#: runner-memory MIB` the runner's (#2031).
-static ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list, String8 text)
+ParallelCosts parallel_costs_parse(Arena* arena, const ParallelList* list, String8 text)
 {
     // The list stays as it is while the costs are stored.
     const uint64_t count = list->count;
@@ -754,116 +698,13 @@ static ParallelList parallel_list_shard(Arena* arena, const ParallelList* list, 
     return result;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The run
-
-typedef struct ParallelOptions ParallelOptions;
-struct ParallelOptions
-{
-    // The CPUs the commands running at once may keep busy: at least 1.
-    uint64_t jobs;
-    // A command still running this many nanoseconds after it started is killed, or never when 0.
-    uint64_t timeout;
-    // GitHub Actions' workflow commands: a group around each command's output, and an annotation for each failure.
-    bool github;
-    // The shell that runs each script, found on PATH as GitHub Actions finds bash.
-    const char* shell;
-    // Where the report goes.
-    int output;
-    // With --shard K/N, K (from 1) and N, and the commands of the whole list, which the opening line names; N is 0
-    // without it.
-    uint64_t shard;
-    uint64_t shards;
-    uint64_t listed;
-    // The memory, in MiB, that the commands running at once may hold by their peaks (#2031): 90% of the machine's. 0 is
-    // no limit.
-    uint64_t memory;
-    // --fail-fast (#2703): the first command that fails stops the run. Nothing more starts, and the running commands'
-    // groups are killed.
-    bool fail_fast;
-};
-
-typedef enum ParallelState
-{
-    PARALLEL_STATE_WAITING,
-    PARALLEL_STATE_RUNNING,
-    PARALLEL_STATE_ENDED,
-} ParallelState;
-
-typedef struct ParallelResult ParallelResult;
-struct ParallelResult
-{
-    // When the command started and ended, in nanoseconds from the run's start: before its shell started, and after it
-    // was reaped.
-    uint64_t start;
-    uint64_t end;
-    // Its shell, the leader of its process group.
-    pid_t pid;
-    // The CPUs it holds while it runs, and its BUSTER_PARALLEL_CPUS: its command's, or all of --jobs when those are
-    // fewer.
-    uint64_t cpus;
-    // The capture of its output and errors while it runs, or -1.
-    int capture;
-    // waitpid's status, once it has ended.
-    int status;
-    // The CPU time of its shell and of the processes under it that were waited for, in nanoseconds: wait4's user and
-    // system times, once it has ended.
-    uint64_t cpu;
-    // The peak resident memory, in KiB, of the largest of its shell and the processes under it that were waited for:
-    // wait4's ru_maxrss, once it has ended (#2031). It is one process's peak, not the sum of those that ran at once, and
-    // a process the runner killed after the shell ended isn't counted. It is at least the runner's own peak: the shell
-    // starts in the runner's memory (posix_spawn), whose peak its exec records.
-    uint64_t memory;
-    // Why it couldn't start (an errno), or 0.
-    int start_error;
-    ParallelState state;
-    // The runner killed it at its timeout, or sent its group the signal that stopped the run.
-    bool timed_out;
-    bool interrupted;
-    // --fail-fast killed it, after another command failed, and its shell died of that (#2703): it didn't fail itself.
-    bool stopped;
-    // It ended with exit status 0, before its timeout, or with the skip status, which leaves its check to another
-    // stage.
-    bool passed;
-    bool skipped;
-    // Its part of the report, its heading with its outcome and time and then its output, once it has ended (or the run
-    // stopped before it started): null until then.
-    String8 report;
-};
-
-typedef struct ParallelSummary ParallelSummary;
-struct ParallelSummary
-{
-    uint64_t passed;
-    uint64_t failed;
-    uint64_t skipped;
-    uint64_t not_started;
-    // The commands --fail-fast killed after another failed (#2703), which `failed` doesn't count.
-    uint64_t stopped;
-    // --fail-fast stopped the run at its first failure.
-    bool failed_fast;
-    // The most commands that ran at once.
-    uint64_t peak;
-    // The run's time, and its commands' CPU time, in nanoseconds.
-    uint64_t elapsed;
-    uint64_t cpu;
-    // The signal that stopped the run, or 0.
-    int signal;
-    // A write of the report failed (EPIPE, when nothing reads it), or a signal dropped the rest of it, or the arena
-    // couldn't hold a part of it.
-    bool report_lost;
-    bool memory_full;
-    // Every command passed, no signal stopped the run, and the report went out whole.
-    bool succeeded;
-};
-
 // A command that ended and failed of its own: neither passed nor skipped, nor stopped by --fail-fast.
 static bool parallel_failed(const ParallelResult* result)
 {
     return result->state == PARALLEL_STATE_ENDED && !result->passed && !result->skipped && !result->stopped;
 }
 
-static uint64_t parallel_clock(void)
+uint64_t parallel_clock(void)
 {
     struct timespec time;
     clock_gettime(CLOCK_MONOTONIC, &time);
@@ -1125,7 +966,7 @@ static void parallel_start(const ParallelCommand* command, const ParallelOptions
 // Builds a command's part of the report at the arena's end: its heading, with its outcome and time, then what it wrote,
 // read from its capture, which is then closed, so that only running commands hold one. Returns whether the arena held
 // it; a part it can't hold is parallel_lost_part.
-static bool parallel_render(Arena* arena, const ParallelCommand* command, const ParallelOptions* options, ParallelResult* result, const struct rusage* usage)
+bool parallel_render(Arena* arena, const ParallelCommand* command, const ParallelOptions* options, ParallelResult* result, const struct rusage* usage)
 {
     char outcome[BUSTER_PARALLEL_OUTCOME_BYTES];
     parallel_outcome(result, options, outcome, sizeof(outcome));
@@ -1198,7 +1039,7 @@ static bool parallel_overcommitted(const ParallelResult* result)
 // line (or with --github an annotation) for each command that failed, then a line (or a warning) for each that kept more
 // CPUs busy than it holds, and for each whose peak the memory budget can't hold (#2031), which ran alone. Sets *full
 // when the arena can't hold it.
-static String8 parallel_render_summary(Arena* arena, const ParallelList* list, const ParallelOptions* options, const ParallelResult* results, const ParallelSummary* summary,
+String8 parallel_render_summary(Arena* arena, const ParallelList* list, const ParallelOptions* options, const ParallelResult* results, const ParallelSummary* summary,
                                        uint64_t jobs, int signal_error, bool* full)
 {
     const uint64_t mark = arena->length;
@@ -1443,7 +1284,7 @@ static uint64_t parallel_held(const ParallelCommand* command, uint64_t jobs)
 
 // Runs the list's commands, writes the report into options->output, and returns what became of them, each command's in
 // `results` (one per command); the report's parts are built in the arena.
-static ParallelSummary parallel_run(Arena* arena, const ParallelList* list, const ParallelOptions* options, ParallelResult* results)
+ParallelSummary parallel_run(Arena* arena, const ParallelList* list, const ParallelOptions* options, ParallelResult* results)
 {
     ParallelSummary summary = { 0 };
     for (uint64_t i = 0; i < list->count; i += 1)
@@ -1678,7 +1519,7 @@ static bool parallel_count(const char* text, uint64_t limit, uint64_t* value)
 }
 
 // Reads all of `fd` into the arena. A null pointer if it can't.
-static String8 parallel_read(Arena* arena, int fd)
+String8 parallel_read(Arena* arena, int fd)
 {
     const uint64_t mark = arena->length;
     uint64_t length = 0;
@@ -1734,7 +1575,7 @@ static uint64_t parallel_machine_memory(void)
 }
 
 // argv[0] is the command's name, parallel.
-static int run_parallel_command(int argc, char** argv)
+int run_parallel_command(int argc, char** argv)
 {
     int result = 1;
     ParallelOptions options = { .shell = "bash", .output = STDOUT_FILENO };

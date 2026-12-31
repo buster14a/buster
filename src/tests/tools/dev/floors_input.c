@@ -1,7 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
-// Included after floors_input.c by floors_benchmark.c. These discovery/validation tests run on every host ISA,
-// without timing, pinning a CPU or allocating the benchmark's output buffer. All fixture bytes are original.
+// How benchmark-floors finds and checks the file that it samples, without timing, pinning a CPU or allocating the benchmark's output buffer. All fixture bytes
+// are original.
+
+#include <buster/linker/runtime_paths.h>
+#include <buster/tools/dev/floors_input.h>
+#include <tests/paths.h>
+#include <tests/tools/dev/floors_input.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct FloorsInputTests FloorsInputTests;
 struct FloorsInputTests
@@ -179,8 +194,6 @@ static void floors_input_test_fixtures(FloorsInputTests* tests)
         rmdir(directory);
     }
 }
-
-int run_floors_input_tests(void);
 
 int run_floors_input_tests(void)
 {

@@ -22,7 +22,7 @@
 #include <time.h>
 
 _Alignas(64) uint8_t lane_exit_stack[4096];
-BUSTER_START_DATA pid_t lane_exit_caller;
+pid_t lane_exit_caller;
 
 // A raw system call of up to four arguments, the helper's only way into the kernel.
 long lane_exit_syscall(long number, long first, long second, long third, long fourth)
@@ -33,12 +33,12 @@ long lane_exit_syscall(long number, long first, long second, long third, long fo
     return result;
 }
 
-// The start order's link script's marks (cmake/BusterStartOrder.cmake), absent from any other link: the first byte of
+// The marks of build/compiler's start order's link script, which is gone since its units are (#6269), so that no link has them: the first byte of
 // the code it places, 128 KB of padding no code is in (two of BUSTER_LANE_EXIT_WINDOW_BYTES), and the end of that code.
 extern const char buster_start_probe[] __attribute__((weak));
 extern const char buster_start_end[] __attribute__((weak));
 
-BUSTER_START_DATA LaneExitExecutable lane_exit_executable;
+LaneExitExecutable lane_exit_executable;
 
 // The segments of the program headers `headers`, loaded `bias` bytes from their addresses, that the kernel can map by
 // huge pages: each that is loaded read-only (code, read-only data) as far from its place in the file as a multiple of
@@ -83,7 +83,9 @@ uint32_t lane_exit_executable_segments(LaneExitSegment* segments)
 // The ticks of the time-stamp counter between a reading before a read of `page`'s first byte and one after it. Where
 // the page isn't mapped the read faults, and retires only once the kernel has returned from the fault, so the second
 // reading, which follows it, is taken after the fault. Where it is mapped, the second reading may be taken while the
-// read still waits for its byte: the ticks are the readings' own.
+// read still waits for its byte: the ticks are the readings' own. A sanitizer would first read its shadow of the page,
+// and that can fault too.
+BUSTER_NO_SANITIZER_INSTRUMENTATION
 uint64_t lane_exit_touch(const char* page)
 {
     const uint64_t before = __rdtsc();

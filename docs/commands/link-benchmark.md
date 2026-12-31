@@ -77,9 +77,11 @@ default 9700X job runs it with its lane on the job's first allowed CPU; like
 the others, its measurements are informational. Most of it times other
 programs on the machine, the same for every pull request: the job runs every
 linker on the daily and dispatched runs and on pull requests that change
-`link_benchmark.c` or `floors_benchmark.c` (`c027`), and link-foreign alone
+`link_benchmark.c`, `floors_benchmark.c` or their files in
+`src/buster/unity/` (`c027`), and link-foreign alone
 (`--linkers link-foreign,link-foreign-plain`, `c028`) on the other pull
-requests whose changes reach the benchmark. `link-foreign-plain` is
+requests whose changes reach the benchmark or the `buster-ld` that it starts.
+`link-foreign-plain` is
 link-foreign with `--no-merge-strings` and `--no-dedup-unwind`: by default it
 merges, as the other linkers do.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 //
-// The debug sections of an output for test-foreign-corpus: a part of tests/linker/corpus_contents.c, which includes this file.
+// The debug sections of an output for test-foreign-corpus: a part of tests/linker/corpus_contents.c's checks.
 //
 // Each linker has the inputs' parts of a debug section in an order of its own, but the output says where they are:
 //   - an object's .debug_info is where the output has a unit of the same size, and the same bytes outside the relocated fields.
@@ -25,80 +25,26 @@
 // outputs' aren't. foreign_corpus_unpack decompresses them first, and all of the above goes for them too. One that can't be
 // decompressed is wrong. The decoders are the linker's own, so foreign_corpus_unpacked_file compares what they make with objcopy's.
 
-#define BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS 64
+#include <tests/linker/corpus_debug.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/linker/inflate.h>
+#include <buster/linker/zstd.h>
+#include <tests/linker/corpus_compare.h>
+#include <tests/linker/corpus_contents.h>
+#include <tests/linker/dynamic_image.h>
+#include <elf.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #define BUSTER_FOREIGN_CORPUS_DEBUG_NONE UINT64_MAX
 // Between two parts at most this many bytes of zeros, for the second one's alignment.
 #define BUSTER_FOREIGN_CORPUS_DEBUG_PADDING 64
 // The most units of the same bytes that are tried for one object.
 #define BUSTER_FOREIGN_CORPUS_DEBUG_CHOICES 64
-
-// A unit or a set of an output's section: by its size, or by the unit that it refers to.
-typedef struct ForeignCorpusDebugUnit ForeignCorpusDebugUnit;
-struct ForeignCorpusDebugUnit
-{
-    uint64_t key;
-    uint64_t place;
-};
-
-typedef struct ForeignCorpusDebugSpan ForeignCorpusDebugSpan;
-struct ForeignCorpusDebugSpan
-{
-    uint64_t begin;
-    uint64_t end;
-};
-
-typedef struct ForeignCorpusDebugSection ForeignCorpusDebugSection;
-struct ForeignCorpusDebugSection
-{
-    const char* name;
-    const uint8_t* bytes;
-    uint64_t size;
-    ForeignCorpusDebugUnit* units;
-    uint64_t unit_count;
-    uint8_t* taken; // the units that are an object's already, where they are looked for by their sizes
-    bool leads;     // whether those of every object are, or only those of objects without a .debug_info
-    bool merged;    // of strings that the inputs have in a section to be merged
-    ForeignCorpusDebugSpan* spans; // of the parts that are found
-    uint64_t span_count;
-    uint64_t span_capacity;
-};
-
-typedef struct ForeignCorpusDebugFile ForeignCorpusDebugFile;
-struct ForeignCorpusDebugFile
-{
-    char* path;
-    bool there;
-};
-
-typedef struct ForeignCorpusDebug ForeignCorpusDebug;
-struct ForeignCorpusDebug
-{
-    ForeignCorpusDebugSection sections[BUSTER_FOREIGN_CORPUS_DEBUG_SECTIONS];
-    uint32_t section_count;
-    // Whether the output has more debug sections than that.
-    bool full;
-    // The files whose debug information isn't there, none of which has anything else in the output.
-    uint64_t absent;
-    // Which sections of the object that is looked at were compressed, by their numbers, or 0 for none.
-    const uint8_t* packed;
-    // The files whose debug information is or should be there: --trace doesn't say which of an archive's members of one name is
-    // loaded, so that one of them is there is enough.
-    ForeignCorpusDebugFile* files;
-    uint64_t file_count;
-    uint64_t file_capacity;
-    // The lists, which grow while the arena of the checks is popped.
-    Arena arena;
-};
-
-// An object's file with its compressed sections decompressed.
-typedef struct ForeignCorpusUnpacked ForeignCorpusUnpacked;
-struct ForeignCorpusUnpacked
-{
-    // The file itself if it has none that can be. Those that can't keep SHF_COMPRESSED.
-    String8 file;
-    // Which sections were, by their numbers, or 0 for none.
-    const uint8_t* packed;
-};
 
 // The header of a section that may be decompressed, or one of type 0.
 static Elf64_Chdr foreign_corpus_compression(String8 file, const ForeignCorpusSection* section)
@@ -115,7 +61,7 @@ static Elf64_Chdr foreign_corpus_compression(String8 file, const ForeignCorpusSe
 
 // A copy of the file in the arena with the decompressed sections behind it, to which their headers point. So the rest of the checks
 // reads them as if the compiler had written them plain. If the arena has no room for all of them, none is decompressed.
-static ForeignCorpusUnpacked foreign_corpus_unpack(String8 file, Arena* arena)
+ForeignCorpusUnpacked foreign_corpus_unpack(String8 file, Arena* arena)
 {
     ForeignCorpusUnpacked result = { .file = file };
     const ForeignCorpusObject object = foreign_corpus_object(file);
@@ -178,7 +124,7 @@ static int foreign_corpus_debug_compare_spans(const void* a, const void* b)
 }
 
 // The size of the unit or set at `place`, with its own length field, or 0 if none fits there.
-static uint64_t foreign_corpus_debug_unit_size(const uint8_t* bytes, uint64_t size, uint64_t place)
+uint64_t foreign_corpus_debug_unit_size(const uint8_t* bytes, uint64_t size, uint64_t place)
 {
     uint32_t narrow = 0;
     uint64_t wide = 0;
@@ -228,7 +174,7 @@ static bool foreign_corpus_debug_refers(const char* name)
     return strcmp(name, ".debug_aranges") == 0 || strstr(name, "pubnames") != 0 || strstr(name, "pubtypes") != 0;
 }
 
-static ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
+ForeignCorpusDebug foreign_corpus_debug(const DynamicTestImage* image)
 {
     ForeignCorpusDebug result = { .arena = arena_reserve(1ull << 36) };
     for (uint32_t s = 1; result.arena.base != 0 && s < image->header->e_shnum; s += 1)
@@ -594,7 +540,7 @@ static int foreign_corpus_debug_compare_files(const void* a, const void* b)
 }
 
 // The debug sections of one file, against the output's. `live` says that something else of the file has a sure place there.
-static void foreign_corpus_check_debug(const ForeignCorpusOutput* output, ForeignCorpusDebug* debug, const ForeignCorpusObject* object, const char* path, bool live, const ForeignCorpusTarget* targets,
+void foreign_corpus_check_debug(const ForeignCorpusOutput* output, ForeignCorpusDebug* debug, const ForeignCorpusObject* object, const char* path, bool live, const ForeignCorpusTarget* targets,
                                        ForeignCorpusCoverage* coverage, bool quiet, Arena* arena)
 {
     const DynamicTestImage* image = output->image;
@@ -701,7 +647,7 @@ static void foreign_corpus_check_debug(const ForeignCorpusOutput* output, Foreig
 }
 
 // What the parts leave of the output's sections: only zeros between them, for their alignment.
-static void foreign_corpus_check_debug_rest(ForeignCorpusDebug* debug, ForeignCorpusCoverage* coverage, bool quiet)
+void foreign_corpus_check_debug_rest(ForeignCorpusDebug* debug, ForeignCorpusCoverage* coverage, bool quiet)
 {
     if (debug->file_count != 0)
     {

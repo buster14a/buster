@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Copyright (c) 2026 David Gonzalez Martin. See LICENSE and LICENSING.md.
 
+#include <tests/linker/corpus_reach.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <tests/linker/corpus_compare.h>
+#include <tests/linker/corpus_contents.h>
+#include <tests/linker/dynamic_image.h>
+#include <elf.h>
+#include <stdlib.h>
+#include <string.h>
+
 //
 // Why one linker's garbage collection keeps a definition that the other's drops, for test-foreign-corpus
-// (tests/linker/corpus_compare.c includes this file). Both keep what they reach, and may reach different things for two reasons:
+// (tests/linker/corpus_compare.c asks it). Both keep what they reach, and may reach different things for two reasons:
 //
 // - Several files have a COMDAT group or a weak definition, and each linker keeps a copy of its own. The copies may refer to
 //   different definitions, or have different ones: a destructor's second name is only in the file that uses it.
@@ -43,30 +54,12 @@ struct ForeignCorpusTally
     bool kept;
 };
 
-// A row's answer: how many steps its chain has, 1 for a definition that a copy itself refers to or has, or 0 for none. And whether it
-// ends at a group that is kept as a whole.
-typedef struct ForeignCorpusChain ForeignCorpusChain;
-struct ForeignCorpusChain
-{
-    uint32_t step;
-    bool whole;
-    // The output has the definition's bytes where it has its name.
-    bool placed;
-};
-
 enum
 {
     FOREIGN_CORPUS_LINKS = 1 << 16,
     FOREIGN_CORPUS_TALLIES = 1 << 16,
     FOREIGN_CORPUS_STEPS = 16,
 };
-
-typedef struct ForeignCorpusOutput ForeignCorpusOutput;
-static const ForeignCorpusOutput* foreign_corpus_indexed(const DynamicTestImage* image, Arena* arena);
-static uint64_t foreign_corpus_count(const ForeignCorpusOutput* output, const char* name);
-static bool foreign_corpus_has_second_name(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, uint64_t first, uint64_t second);
-static bool foreign_corpus_has_bytes(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t symbol);
-static bool foreign_corpus_has_reference(const ForeignCorpusOutput* output, const ForeignCorpusObject* object, String8 file, uint64_t section, const ForeignCorpusRela* entry, uint64_t defined);
 
 typedef struct ForeignCorpusReach ForeignCorpusReach;
 struct ForeignCorpusReach
@@ -359,7 +352,7 @@ static void foreign_corpus_reach_file(void* context, String8 bytes, const char* 
 
 // The chains of `rows`, definitions that one side has alone, by the hashes of their names. `image` is that side's output, and `alone`
 // has the hashes of all names that it has alone, in order.
-static void foreign_corpus_reached(const ForeignCorpusCopies* copies, const ForeignCorpusLoaded* loaded, const DynamicTestImage* image, bool whole_groups, const uint64_t* rows,
+void foreign_corpus_reached(const ForeignCorpusCopies* copies, const ForeignCorpusLoaded* loaded, const DynamicTestImage* image, bool whole_groups, const uint64_t* rows,
                                    ForeignCorpusChain* chains, uint32_t count, const uint64_t* alone, uint64_t alone_count, Arena* arena)
 {
     const uint64_t mark = arena->length;

@@ -6,9 +6,9 @@
 //
 //   build/compiler check-call-graph [--wavefront] FILE.ll...
 //
-// Each file is the LLVM IR text of one of the translation units build.sh compiles, as clang -S -emit-llvm -O3 -Xclang
-// -disable-llvm-passes writes it (`./build.sh check-call-graph` makes them and runs the command): before any pass, not
-// even the always-inliner, so a call in the IR is a call in the source, at the build's own optimization level, so that
+// Each file is the LLVM IR text of one of the translation units build.sh compiles, as clang -S -emit-llvm -Xclang
+// -disable-llvm-passes writes it (`./build.sh check-call-graph` runs the command, on Develop's own texts for build/compiler): before any pass, not
+// even the always-inliner, so a call in the IR is a call in the source, and with optimization on, so that
 // it holds every body the build may inline (at -O0, clang doesn't emit an extern inline body at all). The check reads
 // each `define` and the direct `call`, `invoke` and `callbr` instructions in its body, resolves each callee as the
 // linker would (call_graph_resolve: a symbol of the same translation unit first, then an external one, whose strong
@@ -27,44 +27,30 @@
 // wavefront engine's drivers (src/buster/app/cc.c, tests/compiler/driver.c), each a unity build of the engine with its
 // own main, so each is checked in a run of its own, against call_graph_wavefront_allowed (#5365).
 //
-// It also checks that no command splits a static variable between translation units. main.c's units compile some
-// modules in one unit alone, their home, which the others call (main.c), so a command runs in its own unit's code and
-// in the homes', each with its own copies of the static variables: a home must share none with its callers' units. From
-// each command (each function that a unit's main_command calls or names), the walk follows the calls and the functions
+// It also checks that no command splits a static variable between translation units: each file that includes a header has
+// its own copy of a static variable there, so what one of them writes the others don't see. From
+// each command (each function that main_command calls or names), the walk follows the calls and the functions
 // and variables that functions' bodies and variables' initializers name (call_graph_variable, call_graph_reference); a
 // unit's own variable that code may change (internal or private, and global rather than constant), reached in two
 // units' copies by one name, is reported, and fails the check.
 //
-// main.c includes this file after the base (for its arenas) and tests/tools/dev/call_graph.c after it. Layout, in this
-// order: the allowlist (call_graph_allowed), the interface (CallGraphInput, CallGraphResult, call_graph_check), reading
+// Layout, in this order: the allowlist (call_graph_allowed), the interface (CallGraphInput, CallGraphResult, call_graph_check), reading
 // the IR (call_graph_symbol, call_graph_binding, call_graph_define, call_graph_alias, call_graph_call,
 // call_graph_variable, call_graph_reference), the symbol table (call_graph_find and call_graph_resolve), the report's
 // text (call_graph_append and the others), call_graph_check, and run_check_call_graph, the command.
 
-#include <stdint.h>
-#include <stdbool.h>
-#include <string.h>
-#include <stdio.h>
-#include <assert.h>
-
-// OS-dependent includes
-#include <unistd.h>
+#include <buster/tools/dev/call_graph.h>
+#include <buster/tools/dev/call_graph_internal.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
 #include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
-
-typedef struct CallGraphAllowed CallGraphAllowed;
-struct CallGraphAllowed
-{
-    // The names of the component's functions, separated by single spaces, in any order. A component is allowed when its
-    // functions' names are the entry's names, each as many times (static functions of the same name in two translation
-    // units are named twice), so every translation unit's copy of the same static functions matches one entry, and a
-    // cycle that grows is a new cycle.
-    String8 functions;
-    // An interim entry, for a component too large to list while it waits for its rewrite: it matches any component
-    // that holds every function it names, whatever else the component holds. A new recursion that joins such a
-    // component goes unreported, so each anchored entry names the issue that removes it.
-    bool anchored;
-};
+#include <sys/types.h>
+#include <unistd.h>
 
 // The recursion the style permits. Each entry is preceded by a comment saying what bounds its depth.
 static const CallGraphAllowed call_graph_allowed[] = {
@@ -153,38 +139,6 @@ static const CallGraphAllowed call_graph_wavefront_opt_b1_allowed[] = {
     { .functions = BUSTER_S8_INIT("wf_pp_compile_tmpl_cold wf_pp_plan_call wf_pp_plan_here_cold wf_pp_plan_make wf_pp_plan_make_first wf_pp_plan_make_in wf_pp_plan_range wf_pp_plan_ready") },
 };
 
-typedef struct CallGraphInput CallGraphInput;
-struct CallGraphInput
-{
-    // The name the report gives the translation unit, and its IR text.
-    String8 name;
-    String8 text;
-};
-
-typedef struct CallGraphResult CallGraphResult;
-struct CallGraphResult
-{
-    // The report: a line for each problem in the IR, each cycle and each unused allowlist entry, then a summary line.
-    String8 report;
-    uint64_t function_count;
-    // Calls of defined functions, one for each call instruction.
-    uint64_t call_count;
-    uint64_t cycle_count;
-    uint64_t allowed_count;
-    uint64_t unused_allowed_count;
-    uint64_t problem_count;
-    // Static variables that a command reaches in two translation units' copies (call_graph_check's split-state walk).
-    uint64_t split_count;
-    // The arena was too small for the graph or the report, which is then incomplete.
-    bool full;
-    // No problem, no cycle outside the allowlist, every entry used, no split variable, and the arena large enough.
-    bool success;
-};
-
-// Checks the call graph of `inputs`' translation units against `allowed`. The report is pushed into `arena`, which the
-// caller pops; the graph is built in a scratch arena.
-static CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inputs, uint32_t input_count, const CallGraphAllowed* allowed, uint64_t allowed_count);
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Reading the IR
 
@@ -197,7 +151,7 @@ static bool call_graph_starts_with(String8 line, uint64_t at, String8 prefix)
     return at <= line.length && prefix.length <= line.length - at && memcmp(line.pointer + at, prefix.pointer, prefix.length) == 0;
 }
 
-static bool call_graph_equal(String8 a, String8 b)
+bool call_graph_equal(String8 a, String8 b)
 {
     return a.length == b.length && memcmp(a.pointer, b.pointer, a.length) == 0;
 }
@@ -872,7 +826,7 @@ static uint64_t call_graph_allowed_occurrences(String8 functions, String8 name)
 // calls are resolved and laid out by caller (callers_begin, targets), Tarjan's algorithm numbers the components, the
 // functions are grouped by component, and the report goes through the functions in the order they were defined, naming
 // each cyclic component at its first function.
-static CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inputs, uint32_t input_count, const CallGraphAllowed* allowed, uint64_t allowed_count)
+CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inputs, uint32_t input_count, const CallGraphAllowed* allowed, uint64_t allowed_count)
 {
     CallGraphResult result = { 0 };
 
@@ -1452,8 +1406,8 @@ static CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inpu
     // The split-state walks: from each command, every function and variable it may reach, through calls (into other
     // translation units too, as the calls resolve) and through the functions and variables that functions' bodies and
     // variables' initializers name (a function passed as an argument, a table of pointers). A command's function is
-    // what main.c's dispatcher, main_command, calls or names in one of its branches: a command runs in its own unit's
-    // code and in that of the other units it calls, such as the homes of main.c's modules. A static variable (a unit's
+    // what main.c's dispatcher, main_command, calls or names in one of its branches: a command runs in its own file's
+    // code and in that of the other modules it calls. A static variable (a unit's
     // own, internal or private, and global rather than constant) that a command reaches in two units' copies, by the
     // same name, is one whose state those copies don't share: a table that one initializes and the other reads, say.
     // Each such name is reported once, at the first command that splits it.
@@ -1689,13 +1643,7 @@ static CallGraphResult call_graph_check(Arena* arena, const CallGraphInput* inpu
     return result;
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// The command
-
-// The arena holds the files and everything call_graph_check pushes; its pages are committed only as they are touched.
-#define BUSTER_CALL_GRAPH_ARENA_CAPACITY (64ull << 30)
-
-static int run_check_call_graph(int argc, char** argv)
+int run_check_call_graph(int argc, char** argv)
 {
     const bool wavefront = argc > 0 && strcmp(argv[0], "--wavefront") == 0;
     const bool wavefront_opt_b1 = argc > 0 && strcmp(argv[0], "--wavefront-opt-b1") == 0;

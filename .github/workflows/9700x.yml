@@ -90,7 +90,7 @@ env:
 jobs:
   # Whether a pull request changes anything but documentation (`docs/**` and `*.md`, docs/performance aside), on a
   # GitHub-hosted runner so that it doesn't wait for the 9700X: the files the merge changes against its base. The selector must pass before tests or benchmarks run. And whether it changes the harnesses of the baselines, the linkers'
-  # times and the floors (link_benchmark.c and floors_benchmark.c): they measure other programs and the machine, the same
+  # times and the floors (link_benchmark.c, floors_benchmark.c and their files in unity/): they measure other programs and the machine, the same
   # for every pull request, so `benchmarks` measures them on the daily and dispatched runs and on pull requests that change
   # these harnesses, as when this job is skipped or fails. The same for benchmark-foreign's mold and wild
   # (tools/dev/resolve_benchmark.c's `--linkers`), apart, since its harness changes with the foreign path's phases. The
@@ -549,7 +549,8 @@ jobs:
           version=$("$RUNNER_TEMP/hosted-release" version llvm)
           printf '%s\n' "$root/llvm-$version/bin" "$root/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/setup-build-tools" "$root/build-tools" >> "$GITHUB_PATH"
-      # What each module of the base uses and includes of the others, by clang's own parser, also as the sanitizer builds have it. Then each one compiled
+      # What each module of the base and of the linker uses and includes of the others, by clang's own parser, the base's also as the sanitizer builds have it, and
+      # whether the programs' one files have all of their modules. Then each one of the base compiled
       # alone and tested (docs/modules.md, "The check" and "Their tests"). For plain x86-64: this runner may lack AVX-512, and the base doesn't need it.
       - name: Check the base's modules and test each by itself
         shell: bash
@@ -559,12 +560,14 @@ jobs:
           clang -std=c17 -O2 -Wall -Wextra -Werror "-I$llvm/include" src/buster/tools/ci/modules.c -o "$RUNNER_TEMP/modules" "-L$llvm/lib" -lclang "-Wl,-rpath,$llvm/lib"
           "$RUNNER_TEMP/modules" --self-test src/tests/tools/ci/modules
           "$RUNNER_TEMP/modules" check --area base --builds src/buster/tools/ci/modules-builds.txt
+          "$RUNNER_TEMP/modules" check --area linker
           clang -std=c17 -O2 -Wall -Wextra -Werror src/buster/tools/ci/module-tests.c -o "$RUNNER_TEMP/module-tests"
           mkdir "$RUNNER_TEMP/module-tests.out"
           "$RUNNER_TEMP/module-tests" "$RUNNER_TEMP/module-tests.out" -- -march=x86-64
-      # Each Release compiler translation unit, buster-ld's (src/buster/app/ld.c, the same flags) and the
-      # wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
-      # docs/commands/wavefront.md's flags), analyzed at once, one unit per CPU (#5465).
+      # The files of build/compiler and buster-ld in one, their entries (src/buster/app/main.c and ld.c), the programs' one files
+      # (src/buster/unity/), and the wavefront engine's two drivers (src/buster/app/cc.c and tests/compiler/driver.c, with
+      # docs/commands/wavefront.md's flags), analyzed at once, one per CPU (#5465). clang follows paths only through the functions of
+      # the file that it is given, here the entries', and makes its simple checks in what they include (#7009).
       - name: Analyze each Release compiler translation unit, buster-ld and the wavefront drivers
         shell: bash
         env:
@@ -577,10 +580,18 @@ jobs:
           export report="$RUNNER_TEMP/clang-analysis"
           mkdir -p "$report"
           ./build.sh print-compile-flags --config Release > "$report/flags.nul"
-          ./build.sh print-sources > "$report/sources.nul"
+          ./build.sh print-sources > "$report/build.nul"
           test -s "$report/flags.nul"
-          test -s "$report/sources.nul"
-          printf '%s\0' src/buster/app/ld.c src/buster/app/cc.c src/tests/compiler/driver.c >> "$report/sources.nul"
+          test -s "$report/build.nul"
+          mapfile -d '' -t sources < "$report/build.nul"
+          printf '#pragma clang diagnostic ignored "-Wunused-function"\n' > "$report/all.c"
+          for source in "${sources[@]}"; do
+              case "$source" in
+                  src/buster/unity/*|src/buster/app/ld.c) printf '%s\0' "$source" >> "$report/sources.nul" ;;
+                  *) printf '#include <%s>\n' "${source#src/}" >> "$report/all.c" ;;
+              esac
+          done
+          printf '%s\0' "$report/all.c" src/buster/app/main.c src/buster/app/cc.c src/tests/compiler/driver.c >> "$report/sources.nul"
           mapfile -d '' -t host_flags < <(./build.sh print-host-flags)
           test "${#host_flags[@]}" -gt 0
           for driver in buster-wf buster-cc; do
@@ -600,7 +611,7 @@ jobs:
               mapfile -d '' -t flags < "$list"
               clang "${flags[@]}" --analyze -Xanalyzer -analyzer-output=text \
                   -Xclang -analyzer-werror -ferror-limit=0 -fno-color-diagnostics \
-                  "$source" > "$report/${source##*/}.log" 2>&1
+                  "$source" > "$report/${source//\//-}.log" 2>&1
           }
           export -f analyze_unit
           status=0

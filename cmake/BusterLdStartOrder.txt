@@ -1,12 +1,12 @@
 # The functions buster-ld runs in a small link, which the link places first in .text
-# (cmake/BusterStartOrder.cmake, docs/commands/build.md, "The start's code order"), each `- NAME`: buster-ld is one unit,
-# so a name finds its local functions too.
+# (CMakeLists.txt, docs/commands/build.md, "The start's code order"), each `- NAME`.
 #
 # Written by `compiler start-order` for #5848 in an Ubuntu 24.04 container, from a Release build there with Clang 23.1.4
 # (native): its `readelf -sW`, and `compiler start-trace` (BUSTER_EXIT_HELPER=0) of its links of a hello
 # program with clang's own command line, a PIE on one lane, the same on the default lanes and a static one on one lane:
 # each link's functions that the one before it didn't run, in address order.
-# The C library's names are that container's; the build adds BusterStartOrder.txt's, which are the 9700X's.
+# The C library's names here are that container's. The last 33 are the 9700X's: its static glibc picks other variants by its CPU. They are from the list that
+# build/compiler had until its units went (#6269), traced there for #5164.
 # start-order: 824 addresses, 0 of them in no function; 0 local functions of main.c's units (0 KB) and 297 by name (712 KB)
 - _start
 - _dl_relocate_static_pie
@@ -305,3 +305,36 @@
 - __vsnprintf_internal
 - __strchrnul_evex
 - pwritev64
+- _dl_relocate_static_pie_ifunc
+- handle_amd
+- get_extended_indices.constprop.0
+- __internal_atexit
+- __pthread_mutex_unlock_usercnt
+- sysmalloc
+- __libc_malloc2
+- __libc_calloc2
+- __ptmalloc_init
+- malloc
+- __libc_calloc
+- __strncasecmp_l_ifunc
+- munmap
+- __prctl_time64
+- _dlfo_sort_mappings.part.0
+- _dl_allocate_tls_init.part.0
+- _dl_determine_tlsoffset
+- _dl_allocate_tls_init
+- do_tunable_update_val.part.0
+- __tunable_is_initialized
+- _dl_get_dl_main_map
+- __getrandom_early_init
+- _IO_stdfiles_init
+- __popcountdi2
+- __memchr_evex512
+- __mempcpy_sse2_unaligned
+- __memset_sse2_unaligned
+- __strchr_evex512
+- __strlen_evex512
+- __strlen_sse2
+- __strrchr_evex512
+- _dl_handle_execstack_tunable
+- main_foreign_link_command

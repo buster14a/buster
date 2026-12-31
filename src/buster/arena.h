@@ -19,11 +19,6 @@
 #include <stdio.h>
 #include <sys/uio.h>
 
-// Where the driver's unit of build/compiler puts its small zero-initialized state: it defines this in front of the modules (app/main.c).
-#ifndef BUSTER_START_DATA
-#define BUSTER_START_DATA
-#endif
-
 // Resource-exhaustion fixtures must leave sanitizer runtimes free to allocate
 // memory for diagnostics, map shadow/fake-stack memory and start their threads.
 // Even standalone UBSan can need allocations to report a forced stack overflow.
@@ -186,7 +181,7 @@ void arena_page_policy(const char* setting, bool compiles);
 // transparent huge pages are on for the whole process (not PR_SET_THP_DISABLE: a virtual machine, BUSTER_HUGE_PAGES=0,
 // or the process that started this one), and the kernel says how a process mapped a range in one call (PAGEMAP_SCAN,
 // Linux 6.7, which collapses a file's pages when asked too). arena_page_policy sets it once, before the process starts
-// any thread; main.c's units share it.
+// any thread.
 extern bool arena_executable_huge_pages;
 
 // An arena that holds no memory, for measuring what pushes take: its pushes take room as from an arena reserved at a

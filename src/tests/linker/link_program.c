@@ -73,7 +73,7 @@
 // the same random choices.
 //
 // Entry points: link_program_default_options, link_program_generate, link_program_object_path and
-// link_program_release. main.c includes this file after link.c, import.c and tests/process.c, whose runner assembles
+// link_program_release. tests/process.c's runner assembles
 // the units. Layout, in this order: the API (LinkProgramOptions, LinkProgram and the prototypes); the plan, which holds
 // the random choices (LinkProgramPlan and link_program_plan); the model (link_program_mix, link_program_model_body and
 // link_program_run_model); the code (LinkProgramCode, LinkProgramBuilder, the instruction builders, the printer,
@@ -82,131 +82,39 @@
 // (link_program_add_symbols); and generating (link_program_emit_unit, link_program_assemble, link_program_import,
 // link_program_bind and link_program_generate).
 
+#include <tests/linker/link_program.h>
+#include <buster/base.h>
+#include <buster/string.h>
+#include <buster/arena.h>
+#include <buster/lane.h>
+#include <buster/linker/link.h>
+#include <buster/linker/link_x86.h>
+#include <buster/linker/link_internal.h>
+#include <buster/linker/import.h>
+#include <buster/linker/import_internal.h>
 #include <tests/paths.h>
-#include <stdint.h>
-#include <stdbool.h>
-#include <stdio.h>
-#include <string.h>
-#include <assert.h>
-#include <stdlib.h>
-#include <unistd.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <sys/stat.h>
 #include <fcntl.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
-extern char** environ;
-
-// ---------------------------------------------------------------------------------------------------------------------
-// API
-
-// 16 hexadecimal digits and a newline.
-#define BUSTER_LINK_PROGRAM_OUTPUT_BYTES 17
-// Each count in the options is at most this, which keeps every id and every table's length well within 32 bits, and the
-// code within the 2 GB that PC32 fields reach.
-#define BUSTER_LINK_PROGRAM_MAX_COUNT (1u << 22)
-#define BUSTER_LINK_PROGRAM_MAX_FILLER 64
-// The directory a program's files are in: TMPDIR's buster-program-XXXXXX; and a path of link_program_write_link's.
-#define BUSTER_LINK_PROGRAM_DIRECTORY_BYTES 512
 #define BUSTER_LINK_PROGRAM_PATH_BYTES 4096
 
-typedef struct LinkProgramOptions LinkProgramOptions;
-struct LinkProgramOptions
-{
-    uint64_t seed;
-    // Each at least 1, and at most BUSTER_LINK_PROGRAM_MAX_COUNT.
-    uint32_t units;
-    uint32_t functions;
-    uint32_t globals;
-    uint32_t thread_locals;
-    // Strings per unit, each of 1 to BUSTER_LINK_PROGRAM_MAX_STRING bytes; at least 1.
-    uint32_t strings;
-    // At most BUSTER_LINK_PROGRAM_MAX_COUNT each; 0 is allowed.
-    uint32_t init_functions;
-    uint32_t fini_functions;
-    // A worker has from 0 to this many filler instructions, at most BUSTER_LINK_PROGRAM_MAX_FILLER.
-    uint32_t filler;
-    // Whether the code has absolute addresses (ABS32, ABS32S, and ABS64 in a movabs), which only an executable at a
-    // fixed address below 2 GB can have: not a PIE.
-    bool absolute;
-    // Whether the code takes symbols' sizes (SIZE32 and SIZE64), which wild 0.10 doesn't link.
-    bool sizes;
-    // Whether the program calls libc: a main that the C runtime calls, and imports from libc, instead of a _start that
-    // makes system calls.
-    bool libc;
-    // Whether the program is a shared library (-shared), which a program loads (dlopen) to call its entry,
-    // buster_library_main, with main's arguments: position-independent code, whose exports are its functions alone (see
-    // the orientation comment). With libc, and without absolute.
-    bool shared;
-    // Whether each function goes in a section of its own (.text.NAME, as -ffunction-sections puts them; one atom each),
-    // or each unit's functions in one .text (one atom a unit).
-    bool function_sections;
-    // Whether link_program_release leaves the directory and its files.
-    bool keep;
-    // Whether link_program_generate stops at the units' objects, without importing them into LinkProgram.link (whose
-    // entry and code_bytes stay 0): for a caller that reads the files alone.
-    bool files_only;
-};
-
-typedef struct LinkProgramPlan LinkProgramPlan;
 typedef struct LinkProgramBuilder LinkProgramBuilder;
-
-typedef struct LinkProgram LinkProgram;
-struct LinkProgram
-{
-    Link link;
-    // What the link's tables, its names' bytes and the objects' bytes (which the link's atoms point into) are in,
-    // which link_program_release releases.
-    Arena tables;
-    Arena names;
-    Arena bytes;
-    // The plan, the builder and the code being built, and the import's scratch.
-    Arena work;
-    LinkProgramPlan* plan;
-    // What it was generated with.
-    LinkProgramOptions options;
-    // The directory with each unit's assembly (unit_N.s), object (unit_N.o) and clang's messages (unit_N.log).
-    char directory[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES];
-    // _start, or main with libc (buster_library_main for a shared library).
-    SymbolId entry;
-    // What the program writes to its standard output.
-    uint8_t output[BUSTER_LINK_PROGRAM_OUTPUT_BYTES];
-    // How many instructions its functions have, and their bytes of code (the TEXT atoms').
-    uint64_t instructions;
-    uint64_t code_bytes;
-    // Why link_program_generate failed, or 0.
-    const char* problem;
-};
-
-// Small sizes, for the tests.
-static BUSTER_MAYBE_UNUSED LinkProgramOptions link_program_default_options(void);
-// Generates the program the options describe: its files in a new directory, and its link in `program`, whose arenas it
-// reserves. Returns false, with program->problem (and program->link.error if the representation refused a record), if
-// the options are out of range, a file can't be written, clang fails or memory runs out; release the program either
-// way.
-static BUSTER_MAYBE_UNUSED bool link_program_generate(LinkProgram* program, LinkProgramOptions options);
-// The path of unit `unit`'s file with `extension` ("s", "o"), in `buffer`: false if it doesn't fit.
-static BUSTER_MAYBE_UNUSED bool link_program_object_path(const LinkProgram* program, uint32_t unit, const char* extension, char* buffer, uint64_t capacity);
-// Copies unit `unit`'s object to `destination`: whether every byte was written.
-static BUSTER_MAYBE_UNUSED bool link_program_copy_object(const LinkProgram* program, uint32_t unit, const char* destination);
-// Unit `unit`'s object's bytes, read into `arena`, or empty if it can't be read.
-static BUSTER_MAYBE_UNUSED String8 link_program_read_unit(const LinkProgram* program, uint32_t unit, Arena* arena);
-// Releases the program's memory and, unless LinkProgramOptions.keep, removes its directory.
-static BUSTER_MAYBE_UNUSED void link_program_release(LinkProgram* program);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The plan: every random choice, which the code and the model both follow.
 
 #define BUSTER_LINK_PROGRAM_MAX_STRING 24
-#define BUSTER_LINK_PROGRAM_CONSTANTS 16
-// buster_globals' entries into buster_constants, and buster_far's entries.
-#define BUSTER_LINK_PROGRAM_CONSTANT_POINTERS 4
-#define BUSTER_LINK_PROGRAM_FAR_POINTERS 4
+
 // buster_far's entry j points at its global plus (j + 1) << BUSTER_LINK_PROGRAM_FAR_SHIFT.
 #define BUSTER_LINK_PROGRAM_FAR_SHIFT 32
-// The globals that link_program_emit_kinds reads, one for each of GOTPCREL, PC64, SIZE32, SIZE64, ABS32, ABS32S and
-// ABS64 (in code).
-#define BUSTER_LINK_PROGRAM_KIND_GLOBALS 7
+
 // buster_mix's multiplier (MurmurHash2's), an imm32 that fits sign-extended.
 #define BUSTER_LINK_PROGRAM_MIX_MULTIPLIER 0x5bd1e995
 // How many times a variable is picked at random before the pick falls back to the first one, which is global.
@@ -230,85 +138,8 @@ typedef enum LinkProgramOperation
     LINK_PROGRAM_OPERATIONS,
 } LinkProgramOperation;
 
-typedef struct LinkProgramFiller LinkProgramFiller;
-struct LinkProgramFiller
-{
-    int32_t operand;
-    uint8_t operation;
-};
-
-// A worker's choices: what it reads, writes and calls (indices of globals, thread-locals, strings and workers).
-typedef struct LinkProgramWorker LinkProgramWorker;
-struct LinkProgramWorker
-{
-    int32_t multiplier;
-    uint32_t read_global;
-    uint32_t got_global;
-    uint32_t constant;
-    uint32_t local_exec;
-    uint32_t initial_exec;
-    uint32_t string;
-    // The byte of the string it reads, and the byte's value.
-    uint32_t string_byte;
-    uint8_t string_value;
-    uint32_t write_global;
-    uint32_t callee;
-    uint32_t got_callee;
-    // Its filler instructions in LinkProgramPlan.fillers.
-    uint32_t filler_begin;
-    uint32_t filler_count;
-};
-
-// A global or a thread-local. The first of each has a value and is global, and the second is zero, so that DATA and
-// BSS, and with two thread-locals TDATA and TBSS, all have atoms.
-typedef struct LinkProgramVariable LinkProgramVariable;
-struct LinkProgramVariable
-{
-    uint64_t value;
-    bool local;
-    uint8_t alignment_log2;
-};
-
-// An init or fini function: the global it adds to, and what it adds.
-typedef struct LinkProgramHook LinkProgramHook;
-struct LinkProgramHook
-{
-    uint32_t global;
-    int32_t addend;
-};
-
-struct LinkProgramPlan
-{
-    LinkProgramOptions options;
-    LinkProgramWorker* workers;
-    LinkProgramFiller* fillers;
-    LinkProgramVariable* globals;
-    LinkProgramVariable* thread_locals;
-    // The init functions, then the fini functions.
-    LinkProgramHook* hooks;
-    uint64_t constants[BUSTER_LINK_PROGRAM_CONSTANTS];
-    uint32_t constant_pointers[BUSTER_LINK_PROGRAM_CONSTANT_POINTERS];
-    uint32_t far_globals[BUSTER_LINK_PROGRAM_FAR_POINTERS];
-    // The globals buster_main reads through the kinds the workers and the tables don't have (link_program_emit_kinds).
-    uint32_t kind_globals[BUSTER_LINK_PROGRAM_KIND_GLOBALS];
-    // What main stores in errno with libc, and reads back after the workers (link_program_emit_imports).
-    int32_t errno_value;
-    // Strings: string 0 is the hexadecimal digits, in unit 0, and then each unit has options.strings, unit u's from
-    // 1 + u * options.strings. Each string's offset in its unit's pool and its length without the NUL.
-    uint32_t string_count;
-    uint32_t* string_offsets;
-    uint8_t* string_lengths;
-    // Each unit's pool, and its length.
-    uint8_t** pools;
-    uint32_t* pool_lengths;
-    // How many globals are global: buster_globals' entries before its constant pointers.
-    uint32_t global_globals;
-    // buster_tls_area's size: room for every thread-local, the alignment and the thread control block.
-    uint32_t tls_area_bytes;
-};
-
 // splitmix64's finalizer.
-static uint64_t link_program_scramble(uint64_t x)
+uint64_t link_program_scramble(uint64_t x)
 {
     x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
     x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
@@ -324,7 +155,7 @@ static uint64_t link_program_random(uint64_t* state)
 }
 
 // A number from 0 to bound - 1.
-static uint32_t link_program_below(uint64_t* state, uint32_t bound)
+uint32_t link_program_below(uint64_t* state, uint32_t bound)
 {
     return (uint32_t)(((link_program_random(state) >> 32) * bound) >> 32);
 }
@@ -717,7 +548,6 @@ struct LinkProgramBuilder
     SymbolId first_string;
 };
 
-
 // Instructions. A register operand with a form's ModRM.reg and ModRM.rm (or +r) roles, an immediate, a memory operand
 // at [base + displacement] or [base + index * 2^scale + displacement], and a symbolic memory operand: RIP-relative, or
 // absolute with a segment override in the form (local-exec TLS), whose displacement the fixup fills in.
@@ -852,7 +682,6 @@ static void link_program_jump(LinkProgramCode* code, uint32_t form, uint32_t lab
     code->branch_count += 1;
     link_program_add(code, link_program_bare(form));
 }
-
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The printer: the function being built as GNU assembly, in AT&T syntax, into the unit's file.
@@ -1816,7 +1645,6 @@ static void link_program_emit_data(LinkProgramBuilder* builder, SymbolId* target
     }
 }
 
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The symbols
 
@@ -1934,7 +1762,7 @@ static void link_program_add_symbols(LinkProgramBuilder* builder)
 // ---------------------------------------------------------------------------------------------------------------------
 // Generating
 
-static LinkProgramOptions link_program_default_options(void)
+LinkProgramOptions link_program_default_options(void)
 {
     LinkProgramOptions result = {
         .seed = 1,
@@ -1954,7 +1782,7 @@ static LinkProgramOptions link_program_default_options(void)
     return result;
 }
 
-static bool link_program_object_path(const LinkProgram* program, uint32_t unit, const char* extension, char* buffer, uint64_t capacity)
+bool link_program_object_path(const LinkProgram* program, uint32_t unit, const char* extension, char* buffer, uint64_t capacity)
 {
     const int written = snprintf(buffer, capacity, "%s/unit_%u.%s", program->directory, unit, extension);
     return written > 0 && (uint64_t)written < capacity;
@@ -2072,7 +1900,7 @@ static bool link_program_assemble(LinkProgram* program)
     return result;
 }
 
-static String8 link_program_read_unit(const LinkProgram* program, uint32_t unit, Arena* arena)
+String8 link_program_read_unit(const LinkProgram* program, uint32_t unit, Arena* arena)
 {
     char path[BUSTER_LINK_PROGRAM_DIRECTORY_BYTES + 32];
     String8 result = { 0 };
@@ -2102,7 +1930,7 @@ static String8 link_program_read_unit(const LinkProgram* program, uint32_t unit,
     return result;
 }
 
-static bool link_program_copy_object(const LinkProgram* program, uint32_t unit, const char* destination)
+bool link_program_copy_object(const LinkProgram* program, uint32_t unit, const char* destination)
 {
     Arena scratch = arena_reserve(1ull << 34);
     const String8 bytes = scratch.base != 0 ? link_program_read_unit(program, unit, &scratch) : (String8){ 0 };
@@ -2277,7 +2105,7 @@ static bool link_program_bind(LinkProgram* program, const LinkProgramBuilder* bu
 // The work arena's capacity: the plan's arrays, which grow with the counts, and the code being built.
 #define BUSTER_LINK_PROGRAM_WORK_BYTES (16ull << 30)
 
-static bool link_program_generate(LinkProgram* program, LinkProgramOptions options)
+bool link_program_generate(LinkProgram* program, LinkProgramOptions options)
 {
     *program = (LinkProgram){
         .options = options,
@@ -2555,7 +2383,6 @@ static bool link_program_print_unit(const char* path, const Link* link, uint32_t
     return result;
 }
 
-
 // Writes the link's units as objects, unit u's as `objects[u]` (directory/prefix_u<u>.o), from its assembly
 // (directory/prefix_u<u>.s, which clang assembles, its messages in .log). Whether every unit's object was written.
 static BUSTER_MAYBE_UNUSED bool link_program_write_link(const Link* link, uint32_t units, const char* directory, const char* prefix, char (*objects)[BUSTER_LINK_PROGRAM_PATH_BYTES],
@@ -2622,7 +2449,7 @@ static BUSTER_MAYBE_UNUSED bool link_program_write_link(const Link* link, uint32
     return result;
 }
 
-static void link_program_release(LinkProgram* program)
+void link_program_release(LinkProgram* program)
 {
     // The directory's files: each unit's assembly, object and log.
     static const char* const extensions[] = { "s", "o", "log" };
