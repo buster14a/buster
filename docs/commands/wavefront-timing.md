@@ -228,7 +228,9 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
   - The untimed warm-up run is printed as `first`. `--raw FILE` keeps every sample in run order.
   - `--perf-reps K` reads `perf stat -j` by key and rejects a running share that is not finite, is
     above 100 or under 99.5%, and any zero event runtime. `--self-test` checks the reader (7 cases),
-    `--pair`'s split by state (2 cases) and arm limit (2 cases), `--copies` (4 cases) and `--check-placements` (18 cases).
+    `--pair`'s split by state (2 cases), arm limit (2 cases), stack equalization (6 cases), M0 output/cycle/CI
+    controls (6 cases) and `--both-orders` (26 numeric oracle rows, 8x1024 capacity, live run-order and refusal
+    checks), `--copies` (5 cases) and `--check-placements` (18 cases).
   - `--check-placements BIN1 BIN2... [::: HEAD1 HEAD2...]` reads ELF64 `.symtab` from each linked executable or PIE
     (`ET_EXEC`/`ET_DYN`; rejects relocatable `.o` objects). It fails unless the hot `wf_eval_expr`,
     `wf_lower_function_body_fast`, `wf_lex_tile_core`, `wf_pp_expand_raw_to_tile` and `wf_encode_flush`, and the warm
@@ -301,9 +303,68 @@ How to time the compiler: `wf_bench` and its code placements, the counters by st
         physical page-cache placement variance across copies) and `round-trim R [lo, hi]` — 20%
         trimmed mean of paired-round log-ratios of round copy geometric means (capturing
         round-to-round variance). `--copies 1` prints `round-trim` only.
-      - The `#6180` M0–M5 gate uses fixed-round `--pair --core-cycles --out-state` and checks the
-        upper 95% bound of `paired-trim` (single-file) or both `copy-gmean` and `round-trim`
-        (multi-copy) on wall time and whole-core cycles.
+      - Ordinary `--pair --core-cycles --out-state` continues to print `paired-trim` (single-file) or
+        `copy-gmean` + `round-trim` (multi-copy). For `#6180`'s `-g` gate, use `--both-orders` below so slot
+        order bias cancels and both intervals judge one combined B/A ratio.
+  - **Both-orders four-arm comparisons (`--pair --both-orders`, `#7191`).**
+    - **Arms and pre-spawn refusals.** Opt-in `--both-orders` requires `--pair`, `--repeat 2`, `--copies N` in
+      `2..8` (sets of 4 fresh files, at most 32 files), `--reps R` in `2..1024` (full 1,024-round x 8-set capacity
+      without truncation; 25 rounds x 8 sets = 3,200 counted-round compiles, one short 9700X hold per output state),
+      and exactly four arms `A1 B1 B2 A2`. `A1` and `A2` must run one identical original command and `B1` and `B2`
+      the other identical original command (all four may run the plain command for controls); original full commands
+      are compared before resolving `{out}` or creating copies. Wrong arm count, wrong order (e.g. `A1 B1 A2 B2`),
+      unequal `A1`/`A2` or `B1`/`B2` commands, `--repeat != 2`, out-of-range `--copies`/`--reps`, or
+      `--sweep-receipt` exit 2 before opening `--raw`, creating copies or spawning any process.
+    - **Orders.** After one untimed `first` run of each of the `4N` files and one uncounted `warmup` round (`round=0`,
+      `F` then `R`), each counted round `r = 0..R-1` (raw rounds `1..R`) visits every set `i = 0..N-1` in increasing
+      order, running `F` then `R` for even `r` (odd raw rounds) and `R` then `F` for odd `r` (even raw rounds) over
+      the same four files of set `i`:
+      - `F` (`order=F`): `A1 A1 B1 B1 B2 B2 A2 A2`
+      - `R` (`order=R`): `B2 B2 A2 A2 A1 A1 B1 B1`
+      Only the second run of each pair (`state=self`) counts; every first repeat (`state=other`) follows a different
+      file, so nothing follows itself by accident.
+    - **One combined B/A comparison per metric.** No per-B-arm ratio against `A1` is printed. From counted second
+      runs only, `y(o, i, r) = (ln B1 + ln B2 - ln A1 - ln A2) / 2`:
+      - `between-files R [lo, hi]`: median over the `R` rounds on the original scale for each `(order, set, file)`,
+        apply `y` to each set's four medians, average equally over `F` and `R` to get `z_i`, and take Student-$t$
+        over the `N` sets (`df = N - 1`, never counting files or rounds as sets).
+      - `between-rounds R [lo, hi]`: mean `d_r` of `y` over all `N` sets and both orders in each round, then 20%
+        trimmed mean with Winsorized variance and Student-$t$ (`k = floor(R/5)`, `df = R - 2k - 1`).
+      Each interval prints its own matching point estimate (the two centres can differ) for wall time and, with
+      `--core-cycles`, for whole-core cycles.
+    - **Unchanged `-g` bounds and plain controls.** `#6180`'s `-g` gate keeps the same limits on cold `sqlite3.c`:
+      the upper 95% CI of **both** `between-files` and `between-rounds` in **both** wall time and whole-core cycles
+      must be **<= 1.10 over an existing object (`--out-state existing`) and <= 1.11 into a new object (`--out-state
+      new`)**. Run plain controls with the plain program in all four arms for both output states: both intervals in
+      both metrics must hold `1.00` and stay within half a point each way; repeat and preserve all attempts if a
+      control misses `1.00` or exceeds half a point each way. Remeasuring `#6915` is separate from `#7191`.
+    - **Raw format and strict readback (`--read-raw FILE`).** Each raw file carries a `both-orders` header, `first`,
+      `warmup` and `sample` lines identifying `round`, `order`, `set`, `slot`, `arm`, `label`, `prev_set`,
+      `prev_arm`, `prev`, `state`, `wall_ns`, `faults`, `rss_kb` (and `cycles`, `cycles_u`, `cycles_k` with
+      `--core-cycles`), and a closing `both-orders-end` footer. `--read-raw FILE` validates every line strictly
+      without spawning processes or pinning CPUs, rejecting missing, duplicated or misplaced samples, single-order
+      rounds, invalid state/order/values/cycles, and incomplete or missing final rounds (exit 1).
+
+  ```sh
+  # -g vs plain over an existing object (replace 'existing' with 'new' for fresh objects):
+  build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles --out-state existing --raw /dev/shm/g-existing.raw --pair --both-orders -- \
+    A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B1 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B2 build/buster-cc -g -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+
+  # Plain control (all four arms plain; run both --out-state existing and --out-state new):
+  build/wf_bench --cpu 2 --reps 25 --copies 8 --copy-dir /dev/shm --bytes 9507037 --core-cycles --out-state existing --raw /dev/shm/control-existing.raw --pair --both-orders -- \
+    A1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B1 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    B2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}' ::: \
+    A2 build/buster-cc -c -w -I/path/to/inc /path/to/sqlite3.c -o '{out}'
+
+  # Strict readback and validation of a saved --both-orders raw file:
+  build/wf_bench --pair --both-orders --read-raw /dev/shm/control-existing.raw --copies 8 --reps 25 --core-cycles --bytes 9507037
+  ```
+
+  Ordinary fixed-order `--pair` remains unchanged outside `--both-orders`:
 
   ```sh
   build/wf_bench --reps 31 --bytes 9507037 --raw pair.raw --pair -- base build/a/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/a.o ::: head build/b/buster-cc -c -w -Idir dir/sqlite3.c -o /dev/shm/b.o
