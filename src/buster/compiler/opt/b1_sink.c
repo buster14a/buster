@@ -3504,7 +3504,8 @@ static bool wf_sink_sc_push(WfB1SinkCtx* sink, uint32_t* p_io, uint32_t* vsp_io,
             const uint32_t comma = *p_io - 1u;
             wf_sink_discard_cold(sink, vtop, wf_comma_left_cold(eng->tok_kind, comma), comma);
         }
-        if (wf_may_start_constant(eng, *p_io))
+        // Not for `(x, (n)->next = 0)`, as macros for lists have it: a function that converts a doubtful 0 to a pointer is read by -O0's reader as well, as a whole.
+        if (wf_comma_right_is_constant_cold(eng, *p_io, sink->body_end))
         {
             wf_sink_no_constant_cold(sink, *p_io);
         }
@@ -4252,8 +4253,13 @@ static uint32_t wf_sink_close_loop_or_switch_cold(WfB1SinkCtx* sink, uint32_t p,
             wf_b1_switch_bb(fc, sc.bb_step);
             uint32_t sp = sc.step_start;
             wf_forget_step(eng, sp, sc.step_end);
+            // The step comes behind the body, and the end that it notes is that of the next statement, which has nothing to do with it.
+            const uint32_t doubt_to = sink->no_constant_to;
+            const uint32_t doubt_braces = sink->no_constant_braces;
             const WfB1Val v = wf_sink_eval_expr_val(sink, sp, 0x40u, &sp);
             wf_sink_discard(sink, v, sc.step_start, sp);
+            sink->no_constant_to = doubt_to;
+            sink->no_constant_braces = doubt_braces;
             wf_expect(eng, sp == sc.step_end, sp);
             if (!fc->cur_terminated)
             {
@@ -8022,6 +8028,7 @@ static bool wf_b1_sink_lower_fn(WfB1ModuleCtx* mc, uint32_t fn_desc_idx)
         wf_b1_loc_clear_all(&fc);
 
         mc->last_unread = fc.unread;
+        BUSTER_WF_OPT_METRIC_ADD(unread_functions, fc.unread ? 1u : 0u);
         uint32_t out_fi = UINT32_MAX;
         if (mc->skip_finalize)
         {

@@ -6130,6 +6130,51 @@ static bool b1_run_statement_ends(void)
     return ok;
 }
 
+// Only a function that converts a doubtful 0 to a pointer is read by -O0's reader as well. RAD's macros for loops and lists had 204 of raddbg's functions read twice, 7% of its time.
+static bool b1_run_doubtful_zeros(void)
+{
+#define BUSTER_TEST_LIST "struct N { struct N* next; }; struct N *first, *last; void g(int);"
+    static const struct
+    {
+        const char* name;
+        const char* text;
+        uint32_t unread;
+    } forms[] = {
+        { "behind a loop whose step has a comma", "int* f(void) { for (int i = 0; !i; i += 1, 0) { } int* p = 0; return p; }\n", 0u },
+        { "behind a loop whose parts have commas", BUSTER_TEST_LIST "int* f(void) { for (int i = (g(1), 0); !i; i += 1, (g(2), 0)) { g(3); } int* p; p = 0; return p; }\n", 0u },
+        { "in the body of such a loop", BUSTER_TEST_LIST "void f(struct N* n) { for (int i = (g(1), 0); !i; i += 1, 0) { n->next = 0; first = 0; } }\n", 0u },
+        { "a list's end", BUSTER_TEST_LIST "void f(struct N* n) { first == 0 ? ((first = last = n), (n->next = 0)) : ((last->next = n), (last = n), (n->next = 0)); }\n", 0u },
+        { "a loop in a loop's step", "int* f(int* p) { for (int i = 0; !i; i += 1, ({ for (int k = 0; !k; k += 1, 0) { } p = 0; })) { } p = 0; return p; }\n", 0u },
+        { "in a list of values", "int g(int*, int); int f(int i) { return g(0, (i, 0)); }\n", 1u },
+        { "in a step", "int* f(int* p) { for (int i = 0; !i; i += (i, 0) + 1, p = 0) { } return p; }\n", 1u },
+        { "behind a loop in a statement expression", "int* f(int i) { int* p; (i, 0) + ({ for (; !i; i += 1, 0) { } p = 0; 1; }); return p; }\n", 1u },
+    };
+#undef BUSTER_TEST_LIST
+    bool ok = true;
+    for (uint32_t i = 0u; i < sizeof(forms) / sizeof(forms[0]); i += 1u)
+    {
+        WfOptModule mod;
+        WfOptSsaBuilder ssa;
+        WfB1Stats st;
+        memset(&st, 0, sizeof(st));
+        wf_opt_test_metrics.unread_functions = 0u;
+        const bool made = wf_opt_mod_init(&mod, UINT64_C(8) << 20);
+        const bool compiled = made && wf_opt_ssa_init(&ssa, UINT64_C(4) << 20) && b1_compile_and_build_mem(forms[i].name, forms[i].text, &mod, &ssa, &st);
+        if (made)
+        {
+            wf_opt_ssa_destroy(&ssa);
+            wf_opt_mod_destroy(&mod);
+        }
+        const uint32_t unread = (uint32_t)wf_opt_test_metrics.unread_functions;
+        if (!compiled || unread != forms[i].unread)
+        {
+            fprintf(stderr, "FAIL: a 0 %s: %s, %u functions for -O0's reader, not %u\n", forms[i].name, compiled ? "compiled" : "refused", unread, forms[i].unread);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
 int main(int argc, char** argv)
 {
     int rc = 0;
@@ -6286,7 +6331,7 @@ int main(int argc, char** argv)
         {
             all_ok = false;
         }
-        if (!b1_run_statement_ends())
+        if (!b1_run_statement_ends() || !b1_run_doubtful_zeros())
         {
             all_ok = false;
         }
