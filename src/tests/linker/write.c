@@ -1620,7 +1620,7 @@ static bool executable_test_programs(const ExecutableTestDirectory* directory, u
             ExecutableResult result;
             const bool written = executable_test_reset(&program.link, path.pointer) && executable_test_write_staged(&program.link, program.entry, path, lanes, &result);
             const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
-            executable_test_expect(&tally, file.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0 &&
+            executable_test_expect(&tally, file.pointer != 0 && first.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0 &&
                                                memcmp(result.build_id, first_result.build_id, BUSTER_EXECUTABLE_BUILD_ID_BYTES) == 0,
                                    "staged chunks write the same file", i * 10 + lanes);
             // executable_test_reset zeroed the fields, as the save had them: a staged write changes no byte.
@@ -4399,7 +4399,7 @@ static bool executable_test_unwind_writes(const ExecutableTestDirectory* directo
     for (uint32_t w = 0; w < BUSTER_ARRAY_LENGTH(executable_test_lane_counts); w += 1)
     {
         const uint32_t lanes = executable_test_lane_counts[w];
-        ExecutableResult written;
+        ExecutableResult written = { 0 };
         const bool reset = executable_test_reset(link, path.pointer);
         const bool succeeded = reset && executable_test_write(link, entry, path, lanes, &written, 0, 0);
         if (!succeeded)
@@ -4504,7 +4504,7 @@ static void executable_test_unwind_pooled(const ExecutableTestDirectory* directo
         const String8 file = written ? executable_test_read(scratch.arena, path.pointer) : (String8){ 0 };
         executable_test_expect(tally, written && write.result.fdes == fdes, "a write that pools the CIEs", way);
         first = way == 0 ? file : first;
-        executable_test_expect(tally, file.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0, "every write pools the same bytes", way);
+        executable_test_expect(tally, file.pointer != 0 && first.pointer != 0 && file.length == first.length && memcmp(file.pointer, first.pointer, file.length) == 0, "every write pools the same bytes", way);
         executable_test_expect(tally, written && executable_test_runs_fixture(directory, path.pointer, (const uint8_t*)"", 0), "the pooled program runs", way);
     }
     const ExecutableTestImage plain_image = executable_test_image(plain);

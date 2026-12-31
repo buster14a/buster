@@ -15108,7 +15108,9 @@ static int64_t wf_pp_eval_has_query_resolved_cold(WfEngine* eng, uint32_t qid, c
                           strcmp(s, "__builtin_popcountll") == 0 || strcmp(s, "__builtin_add_overflow") == 0 ||
                           strcmp(s, "__builtin_sub_overflow") == 0 || strcmp(s, "__builtin_mul_overflow") == 0 ||
                           strcmp(s, "__builtin_bswap16") == 0 || strcmp(s, "__builtin_bswap32") == 0 ||
-                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
+                          strcmp(s, "__builtin_bswap64") == 0 || strcmp(s, "__builtin_rotateleft32") == 0 ||
+                          strcmp(s, "__builtin_rotateright32") == 0 || strcmp(s, "__builtin_rotateleft64") == 0 ||
+                          strcmp(s, "__builtin_rotateright64") == 0 || strcmp(s, "__builtin_inff") == 0 ||
                           strcmp(s, "__builtin_inf") == 0 || strcmp(s, "__builtin_nanf") == 0 ||
                           strcmp(s, "__builtin_huge_val") == 0 || strcmp(s, "__builtin_floor") == 0 ||
                           strcmp(s, "__builtin_ceil") == 0 || wf_sync_has_builtin_cold(s, sl) ||
@@ -23714,8 +23716,9 @@ static uint64_t wf_pp_call_plain(WfEngine* eng, uint32_t in_i, uint32_t out_n, u
     if (BUSTER_LIKELY((opens & 1u) != 0u && end != 0u && (count == params || (variadic && count + 1u >= params)) &&
                       out_n + room <= st->out_cap && st->src_k[next_i] != WF_TOK_LPAREN))
     {
-        uint8_t kinds[64] __attribute__((aligned(64)));
-        uint32_t datas[64] __attribute__((aligned(64)));
+        // 16 lanes more, since an argument's last lanes are read whole (wf_soa_copy_run).
+        uint8_t kinds[64u + 16u] __attribute__((aligned(64)));
+        uint32_t datas[64u + 16u] __attribute__((aligned(64)));
         bool ok = true;
         if (macros != 0u)
         {

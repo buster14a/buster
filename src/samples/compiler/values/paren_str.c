@@ -584,3 +584,46 @@ void ps_wrapped_locals(int x)
               sizeof(struct Rec[2]));
     REPORT(ps_side_calls);
 }
+
+// The parts of a selection declare enumerators that the ones behind them name, and a look at the value for an array's size must leave no name behind.
+enum
+{
+    PS_K = 0,
+    PS_L = 1,
+};
+static char ps_part_size[] = _Generic((char (*)[PS_L + 1])0, float: sizeof(enum { PS_F = 0 }), char (*)[PS_L + 1]: "sized", default: PS_F);
+static char ps_part_row[2][4] = { __builtin_choose_expr(0, sizeof(enum { PS_G = 1 }), __builtin_choose_expr(PS_G, "abc", "x")), "q" };
+
+void ps_parts(void)
+{
+    REPORT(ps_part_size);
+    REPORT(ps_part_row);
+    {
+        char a[4] = { __builtin_choose_expr(0, sizeof(enum { PS_K = 1 }), __builtin_choose_expr(PS_K, "abc", "x")) };
+        REPORT(a);
+    }
+    {
+        char a[4] = { _Generic(0, char: sizeof(enum { PS_K = 1 }), int: __builtin_choose_expr(PS_K, "gen", "x")) };
+        REPORT(a);
+    }
+    {
+        char a[4] = { __builtin_choose_expr(1, __builtin_choose_expr(PS_K, "abc", "xy"), sizeof(enum { PS_K = 1 })) };
+        REPORT(a);
+    }
+    {
+        char a[] = _Generic((char (*)[PS_L + 1])0, float: sizeof(enum { PS_L = 0 }), default: PS_L, char (*)[2]: "outside");
+        REPORT(a);
+    }
+    {
+        char a[] = { _Generic((char (*)[PS_L + 1])0, float: sizeof(enum { PS_L = 0 }), char (*)[2]: "braced") };
+        REPORT(a);
+    }
+    {
+        static char a[] = __builtin_choose_expr(PS_L, _Generic(0, char: sizeof(enum { PS_L = 0 }), int: "static"), "z");
+        REPORT(a);
+    }
+    {
+        int a[2] = { _Generic(0, int: sizeof(enum { PS_L = 5 }), default: PS_L), PS_L };
+        REPORT(a);
+    }
+}

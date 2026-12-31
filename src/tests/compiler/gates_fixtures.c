@@ -1263,6 +1263,15 @@ static const char* const wf_fx_attribute_refused[] = {
     "typedef double ar_v __attribute__((mode(V2SI)));",
     "int ar_mv __attribute__((mode(QI)));",
     "typedef float ar_fm __attribute__((mode(DI)));",
+    "typedef int ar_uw_unknown __attribute__((mode(unwind_word2)));",
+    "typedef int ar_uw_partial __attribute__((mode(__unwind_word)));",
+    "typedef int ar_uw_case __attribute__((mode(UNWIND_WORD)));",
+    "typedef float ar_uw_float __attribute__((mode(unwind_word)));",
+    "typedef _Bool ar_uw_bool __attribute__((mode(unwind_word)));",
+    "typedef int *ar_uw_ptr __attribute__((mode(unwind_word)));",
+    "int ar_uw_var __attribute__((mode(unwind_word)));",
+    "int ar_uw_se_suf(void) { return (int)sizeof(({ int x __attribute__((mode(unwind_word))); x; })); }",
+    "int ar_uw_se_lead(void) { return (int)sizeof(({ int __attribute__((mode(unwind_word))) x; x; })); }",
     "__attribute__((section(\"ar_same\"))) int ar_fn(void) { return 1; }\n__attribute__((section(\"ar_same\"))) int ar_var = 2;",
     "__attribute__((section(\".data\"))) int ar_bad_sec(void) { return 1; }",
     "static int ar_ws __attribute__((weak));\nint *ar_p(void) { return &ar_ws; }",
@@ -1698,6 +1707,56 @@ static void wf_fx_linkage(WfFx* fx, const char* level)
     }
 }
 
+// Public <unwind.h> and direct mode(unwind_word) / __mode__(__unwind_word__) compatibility (#6788): minimal header
+// compile under -std=gnu17 (-fhosted and -ffreestanding) and -std=c17 -pedantic, plus typed ABI execution against
+// clang.
+static void wf_fx_unwind_mode(WfFx* fx)
+{
+    static const char* const mode_flags[3][2] = {
+        { "-std=gnu17", "-fhosted" },
+        { "-std=gnu17", "-ffreestanding" },
+        { "-std=c17", "-pedantic" },
+    };
+    static const char* const mode_names[3] = {
+        "gnu17 hosted",
+        "gnu17 freestanding",
+        "c17 pedantic",
+    };
+    char minimal_c[BUSTER_WF_FX_PATH], minimal_o[BUSTER_WF_FX_PATH], minimal_clang_o[BUSTER_WF_FX_PATH];
+    char src[BUSTER_WF_FX_PATH], main_c[BUSTER_WF_FX_PATH], clang_o[BUSTER_WF_FX_PATH], main_o[BUSTER_WF_FX_PATH], wf_o[BUSTER_WF_FX_PATH];
+    wf_fx_out(fx, minimal_c, "unwind_minimal.c");
+    wf_fx_out(fx, minimal_o, "unwind_minimal.o");
+    wf_fx_out(fx, minimal_clang_o, "unwind_minimal.clang.o");
+    wf_fx_in(fx, src, "attributes/unwind_mode.c");
+    wf_fx_in(fx, main_c, "attributes/unwind_mode_main.c");
+    wf_fx_out(fx, clang_o, "unwind_mode.clang.o");
+    wf_fx_out(fx, main_o, "unwind_mode_main.o");
+    wf_fx_out(fx, wf_o, "unwind_mode.wf.o");
+    if (wf_fx_need(fx, wf_write_text(minimal_c, "#include <unwind.h>\nint marker(void) { return 7; }\n") ? 0 : 1, "unwind_minimal.c"))
+    {
+        for (uint32_t m = 0u; m < 3u; m += 1u)
+        {
+            char label[64];
+            snprintf(label, sizeof(label), "unwind_minimal.c (%s)", mode_names[m]);
+            (void)wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, mode_flags[m][0], mode_flags[m][1], "-c", minimal_c, "-o", minimal_clang_o), label);
+            (void)wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, mode_flags[m][0], mode_flags[m][1], "-c", minimal_c, "-o", minimal_o), label);
+        }
+    }
+    if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-fhosted", "-c", src, "-o", clang_o), "clang's unwind_mode.c") &&
+        wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->clang, "-std=gnu17", "-fhosted", "-c", main_c, "-o", main_o), "unwind_mode_main.c"))
+    {
+        for (uint32_t m = 0u; m < 3u; m += 1u)
+        {
+            char label[64];
+            snprintf(label, sizeof(label), "unwind_mode.c (%s)", mode_names[m]);
+            if (wf_fx_need(fx, BUSTER_WF_FX_RUN(NULL, fx->log, fx->cc, mode_flags[m][0], mode_flags[m][1], "-c", src, "-o", wf_o), label))
+            {
+                wf_fx_same_program(fx, label, main_o, clang_o, wf_o);
+            }
+        }
+    }
+}
+
 // fn_section.c's functions (#5792), linked with GNU ld and with buster-ld (both plain and --gc-sections), print clang's
 // values, carry .eh_frame records for every kept function, and drop fs_dead_gc under --gc-sections.
 static void wf_fx_fn_section(WfFx* fx)
@@ -1816,10 +1875,11 @@ static void wf_fx_attributes(WfFx* fx)
     wf_fx_align_batch(fx);
     wf_fx_fn_section(fx);
     wf_fx_priority_batch(fx);
+    wf_fx_unwind_mode(fx);
     wf_fx_overloadable(fx, "");
     static const char* const words[9] = { "attribute", "alias", "ifunc", "weak", "cleanup", "overloadable", "overloaded", "matching", "unavailable" };
     wf_fx_refused(fx, "", wf_fx_attribute_refused, BUSTER_WF_FX_COUNT(wf_fx_attribute_refused), words, 9u);
-    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c and overloadable.c against clang%s, %u refused units)\n", fx->bad,
+    printf("attribute fixtures: %u failures (linkage.c, sections.c, alias.c, fn_align.c , overloadable.c and unwind_mode.c against clang%s, %u refused units)\n", fx->bad,
            fx->extra[0] != '\0' ? ", with buster-ld too" : "", BUSTER_WF_FX_COUNT(wf_fx_attribute_refused));
 }
 
