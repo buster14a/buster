@@ -1249,10 +1249,16 @@ static int wfs_time(const char* directory, const WfsSettings* settings, WfsCell 
     setenv("BENCH_WAVEFRONT_COPIES", wfb_text("%d", wfs_copies(cell)), 1);
     setenv("BENCH_WAVEFRONT_REPS", wfb_text("%d", BUSTER_WFS_ROUNDS), 1);
     setenv("BENCH_WAVEFRONT_ONLY", corpus, 1);
-    setenv("BENCH_WAVEFRONT_BASE_FLAGS", settings->sides[0].flag[0] != '\0' ? settings->sides[0].flag : "-", 1);
-    setenv("BENCH_WAVEFRONT_FLAGS", settings->sides[1].flag[0] != '\0' ? settings->sides[1].flag : "-", 1);
-    unsetenv("BENCH_WAVEFRONT_BASE_PREFIX");
-    unsetenv("BENCH_WAVEFRONT_PREFIX");
+    if (strcmp(settings->sides[0].flag, settings->sides[1].flag) == 0)
+    {
+        unsetenv("BENCH_WAVEFRONT_BASE_FLAGS");
+        setenv("BENCH_WAVEFRONT_FLAGS", settings->sides[1].flag, 1);
+    }
+    else
+    {
+        setenv("BENCH_WAVEFRONT_BASE_FLAGS", settings->sides[0].flag, 1);
+        setenv("BENCH_WAVEFRONT_FLAGS", settings->sides[1].flag, 1);
+    }
     setenv("BENCH_WAVEFRONT_RAW", part, 1);
     printf("sweep: %s\n", name);
     int status = wfs_shell("rm -rf '%s' && mkdir -p '%s' && '%s' --sweep time '%s'", part, part, self, wfs_receipt(settings, cell));
@@ -1904,14 +1910,15 @@ static bool wfs_test_modes(const char* work)
     return ok;
 }
 
-// Runs a hold in a child process, capturing its stderr into `diag` and returning whether it failed (non-zero exit)
-// and whether it reached the first cell (`timed`).
+// Runs a hold in a child process, pre-setting a poisoned BENCH_WAVEFRONT_BASE_FLAGS so legacy runs must prove it
+// cannot leak, capturing stderr into `diag_path` and returning whether it failed and reached cell 1 (`timed`).
 static bool wfs_test_run_hold(const char* directory, const char* self, const char* diag_path, bool* out_failed, bool* out_timed)
 {
     fflush(NULL);
     const pid_t child = fork();
     if (child == 0)
     {
+        setenv("BENCH_WAVEFRONT_BASE_FLAGS", "-O3", 1);
         const int err_fd = open(diag_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
         const int null_fd = open("/dev/null", O_WRONLY);
         if (err_fd >= 0)
@@ -1934,50 +1941,57 @@ static bool wfs_test_run_hold(const char* directory, const char* self, const cha
 }
 
 // The same where it counts. With one wrong build among four a hold fails before its first cell, and with four right ones it comes to that cell.
-// All files are the manifest's, so nothing else stops it. In place of wf_bench a script notes that it was asked to time something.
+// All files are the manifest's, so nothing else stops it. In place of wf_bench a script records the flag env vars it received for --sweep time.
 static bool wfs_test_holds(const char* work)
 {
+    static const char* const stub_cmd = "printf '#!/bin/sh\\nprintf \"base_set=%%s\\\\nbase=%%s\\\\nhead_set=%%s\\\\nhead=%%s\\\\n\" \"${BENCH_WAVEFRONT_BASE_FLAGS+1}\" \"${BENCH_WAVEFRONT_BASE_FLAGS-}\" \"${BENCH_WAVEFRONT_FLAGS+1}\" \"${BENCH_WAVEFRONT_FLAGS-}\" > \"${0%%%%/*}/timed\"\\nexit 1\\n' > wf_bench && chmod +x wf_bench";
     static const struct
     {
         WfsMode mode;
         const char* settings; // the corpus and the flag in the manifest
         uint32_t kind;        // of wfs_test_kinds
         bool timed;
+        const char* expect_env;
     } cases[] = {
-        { WFS_MODE_CC, "sqlite3 -", 0u, true },
-        { WFS_MODE_CC, "sqlite3 -", 1u, false },
-        { WFS_MODE_CC, "sqlite3 -", 5u, false },
-        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 1u, true },
-        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 0u, false },
-        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 4u, false },
-        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 7u, false },
-        { WFS_MODE_CXX, "headers -", 2u, true },
-        { WFS_MODE_CXX, "headers -", 6u, false },
-        { WFS_MODE_CXX, "headers -", 10u, false },
+        { WFS_MODE_CC, "sqlite3 -", 0u, true, "base_set=\nbase=\nhead_set=1\nhead=\n" },
+        { WFS_MODE_CC, "sqlite3 -", 1u, false, NULL },
+        { WFS_MODE_CC, "sqlite3 -", 5u, false, NULL },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 1u, true, "base_set=\nbase=\nhead_set=1\nhead=-O2\n" },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 0u, false, NULL },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 4u, false, NULL },
+        { WFS_MODE_OPT_OPT, "sqlite3 -O2", 7u, false, NULL },
+        { WFS_MODE_CXX, "headers -", 2u, true, "base_set=\nbase=\nhead_set=1\nhead=\n" },
+        { WFS_MODE_CXX, "headers -", 6u, false, NULL },
+        { WFS_MODE_CXX, "headers -", 10u, false, NULL },
     };
     const char* const directory = wfb_text("%s/hold", work);
     const char* const self = wfb_text("%s/wf_bench", directory);
     const char* const diag_path = wfb_text("%s/hold.err", work);
+    const char* const timed_path = wfb_text("%s/timed", directory);
     bool ok = true;
     for (size_t c = 0u; c < sizeof(cases) / sizeof(cases[0]); c += 1u)
     {
         const char* const only = cases[c].mode == WFS_MODE_CXX ? BUSTER_WFB_HEADERS : "sqlite3";
         const bool made = wfs_test_drivers_mode(directory, cases[c].mode, cases[c].kind, false) &&
-                          wfs_shell("cd '%s' && printf '#!/bin/sh\\n: > \"${0%%%%/*}/timed\"\\nexit 1\\n' > wf_bench && chmod +x wf_bench && echo x > wavefront-inputs/x && { echo '%s aaaa bbbb' && %s; } > manifest",
-                                    directory, cases[c].settings, wfs_hashes(only)) == 0;
+                          wfs_shell("cd '%s' && %s && echo x > wavefront-inputs/x && { echo '%s aaaa bbbb' && %s; } > manifest",
+                                    directory, stub_cmd, cases[c].settings, wfs_hashes(only)) == 0;
         bool failed = false;
         bool timed = false;
         const bool ran = made && wfs_test_run_hold(directory, self, diag_path, &failed, &timed);
-        if (!ran || !failed || timed != cases[c].timed)
+        size_t env_size = 0u;
+        char* const got_env = timed ? wfs_bytes(timed_path, &env_size) : NULL;
+        const bool env_ok = !cases[c].timed || (got_env != NULL && strcmp(got_env, cases[c].expect_env) == 0);
+        if (!ran || !failed || timed != cases[c].timed || !env_ok)
         {
-            fprintf(stderr, "wf_bench --self-test FAIL: a hold of %s with %s among its builds %s\n", wfs_side_label(&wfs_test_mode_sides[cases[c].mode]), wfs_test_kinds[cases[c].kind].what,
-                    !failed ? "didn't run or ends well" : timed ? "times it" : "never comes to a cell");
+            fprintf(stderr, "wf_bench --self-test FAIL: a hold of %s with %s among its builds %s (env=%s)\n", wfs_side_label(&wfs_test_mode_sides[cases[c].mode]), wfs_test_kinds[cases[c].kind].what,
+                    !failed ? "didn't run or ends well" : timed != cases[c].timed ? (timed ? "times it" : "never comes to a cell") : "got wrong flags", got_env != NULL ? got_env : "(none)");
             ok = false;
         }
+        free(got_env);
     }
-    // Mixed two-program / one-revision holds (#7190): right pair reaches cell 1; swapped programs, buster-opt at -O2
-    // where -O0 is timed (on either side), buster-cc in place of buster-opt -O0 (on either side), and buster-opt in
-    // place of buster-cc -O0 all fail before cell 1 and name the offending side.
+    // Mixed two-program / one-revision holds (#7190): right pair reaches cell 1 with exact per-side flag env; swapped
+    // programs, buster-opt at -O2 where -O0 is timed (on either side), buster-cc in place of buster-opt -O0 (on either
+    // side), and buster-opt in place of buster-cc -O0 all fail before cell 1 and name the offending side.
     static const struct
     {
         const char* what;
@@ -1985,43 +1999,49 @@ static bool wfs_test_holds(const char* work)
         size_t base_kind;
         size_t head_kind;
         bool timed;
+        const char* expect_env;
         const char* expect_side;
         const char* expect_other;
         const char* forbid_side;
         bool transcript;
     } mixed[] = {
-        { "buster-cc -O0 vs buster-opt -O0 (valid, one revision)", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 1u, true, NULL, NULL, NULL, false },
-        { "swapped programs (buster-opt on base, buster-cc on head)", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 1u, 0u, false, "wf_bench: base (", "wf_bench: head (", NULL, true },
-        { "buster-opt -O2 instead of timed -O0 on head", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 3u, false, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (", true },
-        { "buster-opt -O2 instead of timed -O0 on base", "sweep-v2 sqlite3 buster-opt -O0 buster-cc -O0 aaaa aaaa", 3u, 0u, false, "wf_bench: base (", "isn't buster-opt -O0", "wf_bench: head (", false },
-        { "buster-cc in place of buster-opt -O0 on head", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 0u, false, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (", true },
-        { "buster-cc in place of buster-opt -O0 on base", "sweep-v2 sqlite3 buster-opt -O0 buster-cc -O0 aaaa aaaa", 0u, 0u, false, "wf_bench: base (", "isn't buster-opt -O0", "wf_bench: head (", false },
-        { "buster-opt in place of buster-cc -O0 on base", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 1u, 1u, false, "wf_bench: base (", "isn't buster-cc -O0", "wf_bench: head (", false },
-        { "buster-opt -O2 vs buster-opt -O0 (valid, one revision)", "sweep-v2 sqlite3 buster-opt -O2 buster-opt -O0 aaaa aaaa", 1u, 1u, true, NULL, NULL, NULL, false },
+        { "buster-cc -O0 vs buster-opt -O0 (valid, one revision)", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 1u, true, "base_set=\nbase=\nhead_set=1\nhead=-O0\n", NULL, NULL, NULL, false },
+        { "buster-cc - vs buster-opt -O0 (valid, empty base flag)", "sweep-v2 sqlite3 buster-cc - buster-opt -O0 aaaa aaaa", 0u, 1u, true, "base_set=1\nbase=\nhead_set=1\nhead=-O0\n", NULL, NULL, NULL, false },
+        { "swapped programs (buster-opt on base, buster-cc on head)", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 1u, 0u, false, NULL, "wf_bench: base (", "wf_bench: head (", NULL, true },
+        { "buster-opt -O2 instead of timed -O0 on head", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 3u, false, NULL, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (", true },
+        { "buster-opt -O2 instead of timed -O0 on base", "sweep-v2 sqlite3 buster-opt -O0 buster-cc -O0 aaaa aaaa", 3u, 0u, false, NULL, "wf_bench: base (", "isn't buster-opt -O0", "wf_bench: head (", false },
+        { "buster-cc in place of buster-opt -O0 on head", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 0u, 0u, false, NULL, "wf_bench: head (", "isn't buster-opt -O0", "wf_bench: base (", true },
+        { "buster-cc in place of buster-opt -O0 on base", "sweep-v2 sqlite3 buster-opt -O0 buster-cc -O0 aaaa aaaa", 0u, 0u, false, NULL, "wf_bench: base (", "isn't buster-opt -O0", "wf_bench: head (", false },
+        { "buster-opt in place of buster-cc -O0 on base", "sweep-v2 sqlite3 buster-cc -O0 buster-opt -O0 aaaa aaaa", 1u, 1u, false, NULL, "wf_bench: base (", "isn't buster-cc -O0", "wf_bench: head (", false },
+        { "buster-opt -O2 vs buster-opt -O0 (valid, one revision)", "sweep-v2 sqlite3 buster-opt -O2 buster-opt -O0 aaaa aaaa", 1u, 1u, true, "base_set=1\nbase=-O2\nhead_set=1\nhead=-O0\n", NULL, NULL, NULL, false },
     };
     for (size_t c = 0u; c < sizeof(mixed) / sizeof(mixed[0]); c += 1u)
     {
         const bool made = wfs_test_pair_drivers(directory, mixed[c].base_kind, mixed[c].head_kind) &&
-                          wfs_shell("cd '%s' && printf '#!/bin/sh\\n: > \"${0%%%%/*}/timed\"\\nexit 1\\n' > wf_bench && chmod +x wf_bench && echo x > wavefront-inputs/x && { echo '%s' && %s; } > manifest",
-                                    directory, mixed[c].header, wfs_hashes("sqlite3")) == 0;
+                          wfs_shell("cd '%s' && %s && echo x > wavefront-inputs/x && { echo '%s' && %s; } > manifest",
+                                    directory, stub_cmd, mixed[c].header, wfs_hashes("sqlite3")) == 0;
         bool failed = false;
         bool timed = false;
         const bool ran = made && wfs_test_run_hold(directory, self, diag_path, &failed, &timed);
         size_t diag_size = 0u;
+        size_t env_size = 0u;
         char* const diag = wfs_bytes(diag_path, &diag_size);
+        char* const got_env = timed ? wfs_bytes(timed_path, &env_size) : NULL;
+        const bool env_ok = !mixed[c].timed || (got_env != NULL && strcmp(got_env, mixed[c].expect_env) == 0);
         const bool diag_ok = diag != NULL && (mixed[c].expect_side == NULL || strstr(diag, mixed[c].expect_side) != NULL) &&
                              (mixed[c].expect_other == NULL || strstr(diag, mixed[c].expect_other) != NULL) &&
                              (mixed[c].forbid_side == NULL || strstr(diag, mixed[c].forbid_side) == NULL);
-        if (!ran || !failed || timed != mixed[c].timed || !diag_ok)
+        if (!ran || !failed || timed != mixed[c].timed || !diag_ok || !env_ok)
         {
-            fprintf(stderr, "wf_bench --self-test FAIL: mixed hold (%s): failed=%d timed=%d (want %d) diag=%s\n",
-                    mixed[c].what, (int)failed, (int)timed, (int)mixed[c].timed, diag != NULL ? diag : "(null)");
+            fprintf(stderr, "wf_bench --self-test FAIL: mixed hold (%s): failed=%d timed=%d (want %d) env=%s diag=%s\n",
+                    mixed[c].what, (int)failed, (int)timed, (int)mixed[c].timed, got_env != NULL ? got_env : "(none)", diag != NULL ? diag : "(null)");
             ok = false;
         }
         else if (mixed[c].transcript)
         {
             printf("wf_bench --self-test: --sweep refusal [%s] (0 cells run):\n%s", mixed[c].what, diag);
         }
+        free(got_env);
         free(diag);
     }
     return ok;
@@ -2229,6 +2249,8 @@ static bool wfs_test_change_case(const char* repo, const char* rev, const char* 
         {
             _exit(3);
         }
+        setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+        setenv("GIT_CONFIG_SYSTEM", "/dev/null", 1);
         setenv("BUSTER_SWEEP_BASE", base_env, 1);
         char* base = NULL;
         char* head = NULL;
@@ -2240,7 +2262,81 @@ static bool wfs_test_change_case(const char* repo, const char* rev, const char* 
     return waited && (expect_ok ? WEXITSTATUS(status) == 0 : WEXITSTATUS(status) == 1);
 }
 
-// Tests per-side build configuration, single-revision acceptance/refusal, and sweep-v2/legacy manifest parsing.
+// Exercises manifest -> wfs_settings -> wfs_time -> env -> wfb_corpora_flags -> wfb_corpora_side_command ->
+// wfb_corpora_run -> --pair argv in an isolated child process (independent of CPU 2 affinity).
+static bool wfs_test_time_case(const char* work, const char* manifest_line, const char* expect_env, bool expect_eq_flag, const char* expect_arms)
+{
+    const char* const tdir = wfb_text("%s/time-dispatch", work);
+    const char* const env_log = wfb_text("%s/time-env.txt", work);
+    const char* const argv_log = wfb_text("%s/time-argv.txt", work);
+    const char* const time_stub = wfb_text("%s/stub-time", work);
+    const char* const pair_stub = wfb_text("%s/stub-pair", work);
+    const bool staged = wfs_shell("rm -rf '%s' && mkdir -p '%s/raw'", tdir, tdir) == 0 &&
+                        wfs_test_file(wfb_text("%s/manifest", tdir), manifest_line) &&
+                        wfs_test_file(time_stub, wfb_text("#!/bin/sh\nprintf 'base_set=%%s\\nbase=%%s\\nhead_set=%%s\\nhead=%%s\\n' \"${BENCH_WAVEFRONT_BASE_FLAGS+1}\" \"${BENCH_WAVEFRONT_BASE_FLAGS-}\" \"${BENCH_WAVEFRONT_FLAGS+1}\" \"${BENCH_WAVEFRONT_FLAGS-}\" > '%s'\nexit 1\n", env_log)) &&
+                        chmod(time_stub, 0755) == 0 &&
+                        wfs_test_file(pair_stub, wfb_text("#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\n", argv_log)) &&
+                        chmod(pair_stub, 0755) == 0;
+    bool ok = staged;
+    if (ok)
+    {
+        fflush(NULL);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            const int null_fd = open("/dev/null", O_WRONLY);
+            if (null_fd >= 0)
+            {
+                (void)dup2(null_fd, STDOUT_FILENO);
+                (void)dup2(null_fd, STDERR_FILENO);
+                close(null_fd);
+            }
+            // Poison ambient BENCH_WAVEFRONT_BASE_FLAGS to prove legacy runs unset it and cannot leak.
+            setenv("BENCH_WAVEFRONT_BASE_FLAGS", "-O3", 1);
+            const WfsSettings s = wfs_settings(tdir);
+            const int t_rc = wfs_time(tdir, &s, (WfsCell){ 0 }, time_stub);
+            const char* base_flag = "";
+            const char* head_flag = "";
+            wfb_corpora_flags(&base_flag, &head_flag);
+            const WfbCorpora run = {
+                .self = pair_stub,
+                .cpu = "0",
+                .reps = "1",
+                .mode = "balanced",
+                .head = "/tmp/head/buster-cc",
+                .base = "/tmp/base/buster-cc",
+                .work = work,
+                .copies = "2",
+                .raw = "",
+                .sweep_receipt = NULL,
+            };
+            WfbWords common = { 0 };
+            wfb_words(&common, "-c", "unit.c", "-o", "unit.o", NULL);
+            WfbWords base_cmd = wfb_corpora_side_command(run.base, &common, base_flag);
+            WfbWords head_cmd = wfb_corpora_side_command(run.head, &common, head_flag);
+            const int c_rc = wfb_corpora_run(&run, s.corpora[0], "10", work, &base_cmd, &head_cmd);
+            free(base_cmd.items);
+            free(head_cmd.items);
+            free(common.items);
+            _exit(t_rc == 1 && c_rc == 0 ? 0 : 2);
+        }
+        int status = 0;
+        const bool ran = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        size_t env_size = 0u;
+        size_t argv_size = 0u;
+        char* const got_env = ran ? wfs_bytes(env_log, &env_size) : NULL;
+        char* const got_argv = ran ? wfs_bytes(argv_log, &argv_size) : NULL;
+        const bool has_eq = got_argv != NULL && strstr(got_argv, "--equalize-stack\n") != NULL;
+        ok = ran && got_env != NULL && strcmp(got_env, expect_env) == 0 && got_argv != NULL &&
+             has_eq == expect_eq_flag && strstr(got_argv, expect_arms) != NULL;
+        free(got_env);
+        free(got_argv);
+    }
+    return ok;
+}
+
+// Tests per-side build configuration, single-revision acceptance/refusal, sweep-v2/legacy manifest parsing,
+// wfs_time -> --corpora flag dispatch, one-argument BENCH_WAVEFRONT_FLAGS contract, and old headers behavior.
 static bool wfs_test_mixed_config(const char* work)
 {
     bool ok = true;
@@ -2258,17 +2354,23 @@ static bool wfs_test_mixed_config(const char* work)
     ok = ok && wfs_test_build_sides_case("buster-cc", "buster-cxx", NULL, NULL, false, WFS_DRIVER_CC, "", WFS_DRIVER_CXX, "", false);
     ok = ok && wfs_test_build_sides_case("bogus", "buster-cc", NULL, NULL, false, WFS_DRIVER_CC, "", WFS_DRIVER_CC, "", false);
 
-    // wfs_change_ex on a disposable two-commit git repository: same revision allowed iff allow_same is true.
+    // wfs_change_ex on a disposable two-commit git repository isolated from global/system signing and hooks: same
+    // revision allowed iff allow_same is true.
     const char* const repo = wfb_text("%s/repo", work);
-    const bool repo_made = ok && wfs_shell("mkdir -p '%s' && cd '%s' && git init -q && git config user.name test && git config user.email test@example.invalid && "
-                                           "echo a > f && git add f && git commit -q -m first && echo b > f && git add f && git commit -q -m second",
+    const bool repo_made = ok && wfs_shell("mkdir -p '%s' && cd '%s' && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q --template= && "
+                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git config user.name test && "
+                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git config user.email test@example.invalid && "
+                                           "echo a > f && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git add f && "
+                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c commit.gpgsign=false -c tag.gpgsign=false -c core.hooksPath=/dev/null commit --no-gpg-sign --no-verify -q -m first && "
+                                           "echo b > f && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git add f && "
+                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c commit.gpgsign=false -c tag.gpgsign=false -c core.hooksPath=/dev/null commit --no-gpg-sign --no-verify -q -m second",
                                            repo, repo) == 0;
     ok = repo_made &&
          wfs_test_change_case(repo, "HEAD", "HEAD", true, true) &&
          wfs_test_change_case(repo, "HEAD", "HEAD", false, false) &&
          wfs_test_change_case(repo, "HEAD", "HEAD~1", false, true);
 
-    // Manifest reading: tagged sweep-v2 and unambiguous legacy formats, plus refusals.
+    // Manifest reading: tagged sweep-v2 (same-rev and different-rev) and unambiguous legacy formats, plus refusals.
     const char* const mdir = wfb_text("%s/manifest-check", work);
     const bool mdir_made = ok && wfs_shell("mkdir -p '%s'", mdir) == 0;
     if (mdir_made && wfs_test_file(wfb_text("%s/manifest", mdir), "sweep-v2 sqlite3,shell buster-cc -O0 buster-opt -O0 aaaa1111 aaaa1111\n"))
@@ -2278,6 +2380,16 @@ static bool wfs_test_mixed_config(const char* work)
              wfs_driver_of(&s, 0u) == WFS_DRIVER_CC && strcmp(s.sides[0].flag, "-O0") == 0 &&
              wfs_driver_of(&s, 1u) == WFS_DRIVER_OPT && strcmp(s.sides[1].flag, "-O0") == 0 &&
              strcmp(s.base, "aaaa1111") == 0 && strcmp(s.head, "aaaa1111") == 0;
+    }
+    else
+    {
+        ok = false;
+    }
+    if (ok && wfs_test_file(wfb_text("%s/manifest", mdir), "sweep-v2 sqlite3,shell buster-cc -O0 buster-opt -O0 aaaa1111 bbbb2222\n"))
+    {
+        const WfsSettings s = wfs_settings(mdir);
+        ok = !s.legacy && !wfs_is_pr_evidence(&s) &&
+             wfs_driver_of(&s, 0u) == WFS_DRIVER_CC && wfs_driver_of(&s, 1u) == WFS_DRIVER_OPT;
     }
     else
     {
@@ -2309,53 +2421,96 @@ static bool wfs_test_mixed_config(const char* work)
         ok = wfs_test_file(wfb_text("%s/manifest", mdir), bad_manifests[i]) && wfs_test_refuses(wfs_test_settings_expect, mdir);
     }
 
-    // wfb_corpora_run passes each arm its own command in balanced order (main, head, head-again, main-again).
+    // End-to-end manifest -> wfs_time -> env -> --corpora -> --pair argv dispatch (legacy env shape preserved without
+    // leak, opt -O2 vs opt -O0 passes -O2 to base and -O0 to head, cc "" vs opt -O0 requests --equalize-stack).
+    ok = ok && wfs_test_time_case(work, "sqlite3 - aaaa1111 bbbb2222\n", "base_set=\nbase=\nhead_set=1\nhead=\n", false,
+                                  "main\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n:::\nhead\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n:::\nhead-again\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n:::\nmain-again\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n");
+    ok = ok && wfs_test_time_case(work, "sqlite3 -O2 aaaa1111 bbbb2222\n", "base_set=\nbase=\nhead_set=1\nhead=-O2\n", false,
+                                  "main\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O2\n:::\nhead\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O2\n:::\nhead-again\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O2\n:::\nmain-again\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O2\n");
+    ok = ok && wfs_test_time_case(work, "sweep-v2 sqlite3 buster-opt -O2 buster-opt -O0 aaaa1111 aaaa1111\n", "base_set=1\nbase=-O2\nhead_set=1\nhead=-O0\n", false,
+                                  "main\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O2\n:::\nhead\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nhead-again\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nmain-again\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O2\n");
+    ok = ok && wfs_test_time_case(work, "sweep-v2 sqlite3 buster-cc - buster-opt -O0 aaaa1111 aaaa1111\n", "base_set=1\nbase=\nhead_set=1\nhead=-O0\n", true,
+                                  "main\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n:::\nhead\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nhead-again\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nmain-again\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n");
+
+    // BENCH_WAVEFRONT_FLAGS one-argument contract (including spaces, without splitting) and old headers behavior
+    // (wfb_corpora_main ignores BENCH_WAVEFRONT_FLAGS / BENCH_WAVEFRONT_BASE_FLAGS on headers).
     if (ok)
     {
         const char* const stub = wfb_text("%s/fake-wf-bench", work);
-        const char* const argv_log = wfb_text("%s/corpora-argv.txt", work);
-        const bool made = wfs_test_file(stub, wfb_text("#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\n", argv_log)) && chmod(stub, 0755) == 0;
-        const WfbCorpora run = {
-            .self = stub,
-            .cpu = "0",
-            .reps = "1",
-            .mode = "balanced",
-            .head = "/tmp/head/buster-cc",
-            .base = "/tmp/base/buster-cc",
-            .work = work,
-            .copies = "2",
-            .raw = "",
-            .sweep_receipt = NULL,
-        };
-        WfbWords common = { 0 };
-        wfb_words(&common, "-c", "unit.c", "-o", "unit.o", NULL);
-        WfbWords base_cmd = wfb_corpora_side_command(run.base, "", &common, "-");
-        WfbWords head_cmd = wfb_corpora_side_command(run.head, "cc", &common, "-O0");
-        const int saved = wfb_silence_stderr();
-        fflush(stdout);
-        const int saved_out = dup(STDOUT_FILENO);
-        const int null_fd = open("/dev/null", O_WRONLY);
-        if (saved_out >= 0 && null_fd >= 0)
+        const char* const sp_log = wfb_text("%s/corpora-space.txt", work);
+        const char* const hdr_log = wfb_text("%s/corpora-headers.txt", work);
+        const bool made = wfs_test_file(stub, wfb_text("#!/bin/sh\nprintf '%%s\\n' \"$@\" > \"$WF_TEST_LOG\"\n")) && chmod(stub, 0755) == 0;
+        if (made)
         {
-            (void)dup2(null_fd, STDOUT_FILENO);
-            close(null_fd);
+            fflush(NULL);
+            const pid_t child = fork();
+            if (child == 0)
+            {
+                const int null_fd = open("/dev/null", O_WRONLY);
+                if (null_fd >= 0)
+                {
+                    (void)dup2(null_fd, STDOUT_FILENO);
+                    (void)dup2(null_fd, STDERR_FILENO);
+                    close(null_fd);
+                }
+                unsetenv("BENCH_WAVEFRONT_BASE_FLAGS");
+                setenv("BENCH_WAVEFRONT_FLAGS", "-DFOO=a b", 1);
+                setenv("WF_TEST_LOG", sp_log, 1);
+                const char* bf = "";
+                const char* hf = "";
+                wfb_corpora_flags(&bf, &hf);
+                const WfbCorpora run = {
+                    .self = stub,
+                    .cpu = "0",
+                    .reps = "1",
+                    .mode = "balanced",
+                    .head = "/tmp/head/buster-cc",
+                    .base = "/tmp/base/buster-cc",
+                    .work = work,
+                    .copies = "2",
+                    .raw = "",
+                    .sweep_receipt = NULL,
+                };
+                WfbWords common = { 0 };
+                wfb_words(&common, "-c", "unit.c", "-o", "unit.o", NULL);
+                WfbWords bcmd = wfb_corpora_side_command(run.base, &common, bf);
+                WfbWords hcmd = wfb_corpora_side_command(run.head, &common, hf);
+                const int rc1 = wfb_corpora_run(&run, "sqlite3", "10", work, &bcmd, &hcmd);
+                free(bcmd.items);
+                free(hcmd.items);
+                free(common.items);
+
+                // Exercise real wfb_corpora_main on headers with both flag env vars set: neither flag may be appended.
+                setenv("WF_TEST_LOG", hdr_log, 1);
+                setenv("BUSTER_CAMPAIGN_DIRECTORY", work, 1);
+                setenv("BENCH_BASE_BINARY", "/tmp/base/x", 1);
+                setenv("BENCH_HEAD_BINARY", "/tmp/head/x", 1);
+                setenv("BENCH_WAVEFRONT_MODE", "balanced", 1);
+                setenv("BENCH_WAVEFRONT_ONLY", BUSTER_WFB_HEADERS, 1);
+                setenv("BENCH_WAVEFRONT_BASE_FLAGS", "-O2", 1);
+                setenv("BENCH_WAVEFRONT_FLAGS", "-DFOO=a b", 1);
+                const int rc2 = wfb_corpora_main(stub, false, NULL);
+                _exit(rc1 == 0 && rc2 == 0 ? 0 : 2);
+            }
+            int status = 0;
+            const bool ran = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+            size_t sp_size = 0u;
+            size_t hdr_size = 0u;
+            char* const sp = ran ? wfs_bytes(sp_log, &sp_size) : NULL;
+            char* const hdr = ran ? wfs_bytes(hdr_log, &hdr_size) : NULL;
+            ok = ran && sp != NULL && strstr(sp, "--equalize-stack\n") == NULL &&
+                 strstr(sp, "main\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n-DFOO=a b\n:::\nhead\n/tmp/head/buster-cc\n-c\nunit.c\n-o\nunit.o\n-DFOO=a b\n") != NULL &&
+                 hdr != NULL && strstr(hdr, "--equalize-stack\n") == NULL &&
+                 strstr(hdr, "-DFOO=a b") == NULL && strstr(hdr, "-O2") == NULL &&
+                 strstr(hdr, "main\n/tmp/base/buster-cc\n-std=c++17\n--index\n") != NULL &&
+                 strstr(hdr, ":::\nhead\n/tmp/head/buster-cc\n-std=c++17\n--index\n") != NULL;
+            free(sp);
+            free(hdr);
         }
-        const int rc = made ? wfb_corpora_run(&run, "sqlite3", "10", work, &base_cmd, &head_cmd) : 1;
-        if (saved_out >= 0)
+        else
         {
-            fflush(stdout);
-            (void)dup2(saved_out, STDOUT_FILENO);
-            close(saved_out);
+            ok = false;
         }
-        wfb_restore_stderr(saved);
-        size_t log_size = 0u;
-        char* const log = rc == 0 ? wfs_bytes(argv_log, &log_size) : NULL;
-        ok = rc == 0 && log != NULL &&
-             strstr(log, "main\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n:::\nhead\n/tmp/head/buster-cc\ncc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nhead-again\n/tmp/head/buster-cc\ncc\n-c\nunit.c\n-o\nunit.o\n-O0\n:::\nmain-again\n/tmp/base/buster-cc\n-c\nunit.c\n-o\nunit.o\n") != NULL;
-        free(log);
-        free(base_cmd.items);
-        free(head_cmd.items);
-        free(common.items);
     }
     return ok;
 }
@@ -2538,6 +2693,36 @@ static bool wfs_test_mixed_reports(const char* work)
         ok = rev_out != NULL && strstr(rev_out, "base `buster-cc -O0`") != NULL && strstr(rev_out, "head `buster-opt -O0`") != NULL &&
              strstr(rev_out, "evidence result speed") == NULL && strstr(rev_out, "evidence ") == NULL;
         free(rev_out);
+    }
+
+    // 3c. Diagnostic tagged sweeps with DIFFERENT revisions (base != head) — different drivers, different levels, and
+    // non-default tagged level — must still identify both sides and emit zero "evidence result speed" lines.
+    static const struct
+    {
+        const char* manifest;
+        const char* expect_hdr;
+    } diff_rev_diag[] = {
+        { "sweep-v2 sqlite3,shell buster-cc -O0 buster-opt -O0 aaaa1111 bbbb2222\n", "`buster-opt -O0` (head `bbbb2222`) over `buster-cc -O0` (base `aaaa1111`)" },
+        { "sweep-v2 sqlite3,shell buster-opt -O2 buster-opt -O0 aaaa1111 bbbb2222\n", "`buster-opt -O0` (head `bbbb2222`) over `buster-opt -O2` (base `aaaa1111`)" },
+        { "sweep-v2 sqlite3,shell buster-opt -O0 buster-opt -O0 aaaa1111 bbbb2222\n", "`buster-opt -O0` (head `bbbb2222`) over `buster-opt -O0` (base `aaaa1111`)" },
+    };
+    for (size_t d = 0u; ok && d < sizeof(diff_rev_diag) / sizeof(diff_rev_diag[0]); d += 1u)
+    {
+        ok = wfs_test_file(wfb_text("%s/manifest", rdir), diff_rev_diag[d].manifest);
+        const WfsSettings ds = ok ? wfs_settings(rdir) : (WfsSettings){ 0 };
+        ok = ok && !wfs_is_pr_evidence(&ds);
+        for (uint32_t i = 0u; ok && i < 2u * BUSTER_WFS_PADS; i += 1u)
+        {
+            const WfsCell cell = { .pad = i / 2u, .corpus = i % 2u };
+            ok = wfs_test_samples(wfb_text("%s/raw/%s.raw", rdir, wfs_name(&ds, cell)), BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, 2u, none, wfs_receipt(&ds, cell));
+        }
+        int rc_diff = -1;
+        char* const diff_out = ok ? wfs_test_capture_print(rdir, &ds, wfb_text("%s/diff-diag-%zu.txt", work, d), &rc_diff) : NULL;
+        ok = ok && rc_diff == 0 && diff_out != NULL &&
+             strstr(diff_out, diff_rev_diag[d].expect_hdr) != NULL &&
+             strstr(diff_out, "Diagnostic comparison only") != NULL &&
+             strstr(diff_out, "evidence result speed") == NULL && strstr(diff_out, "evidence ") == NULL;
+        free(diff_out);
     }
 
     // 4. Legacy single-program sweep still emits evidence result speed lines.
