@@ -1,0 +1,2 @@
+#elifndef FLAG
+int h;
