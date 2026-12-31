@@ -3498,9 +3498,9 @@ static int wfb_self_test_pair_env(void)
     free(big_a);
     free(big_b);
 
-    // 5. End-to-end --pair execution: with equalize_stack=true, mixed arms get matching stack padding; with
-    // equalize_stack=false (standalone --pair), unequal arms preserve the caller's environment verbatim (including an
-    // existing BUSTER_SWEEP_PAD_0 variable).
+    // 5. End-to-end --pair execution in a small, controlled child environment (never dumping inherited env): with
+    // equalize_stack=true, mixed arms keep controlled vars and add matching stack padding; with equalize_stack=false
+    // (standalone --pair), unequal arms preserve the controlled environment verbatim.
     if (ok)
     {
         const char* const tmp = getenv("TMPDIR");
@@ -3517,7 +3517,7 @@ static int wfb_self_test_pair_env(void)
             snprintf(raw0, sizeof(raw0), "%s/u0.txt", dir);
             snprintf(raw1, sizeof(raw1), "%s/u1.txt", dir);
             char script[256];
-            snprintf(script, sizeof(script), "out=$1; shift; printf '%%s\\n' \"$#\" \"${BUSTER_SWEEP_PAD_0+set}:${BUSTER_SWEEP_PAD_0-}\" \"${BUSTER_SWEEP_PAD_1+set}:${#BUSTER_SWEEP_PAD_1}\" \"${BUSTER_SWEEP_PAD_2+set}:${#BUSTER_SWEEP_PAD_2}\" > \"$out\"");
+            snprintf(script, sizeof(script), "out=$1; shift; printf '%%s\\n' \"$#\" \"${KEEP+set}:${KEEP-}\" \"${BUSTER_SWEEP_PAD_0+set}:${BUSTER_SWEEP_PAD_0-}\" \"${BUSTER_SWEEP_PAD_1+set}:${#BUSTER_SWEEP_PAD_1}\" \"${BUSTER_SWEEP_PAD_2+set}:${#BUSTER_SWEEP_PAD_2}\" > \"$out\"");
             char env_script[128];
             snprintf(env_script, sizeof(env_script), "out=$1; env | LC_ALL=C sort > \"$out\"");
             char sh[] = "/bin/sh";
@@ -3533,9 +3533,10 @@ static int wfb_self_test_pair_env(void)
             const pid_t child = fork();
             if (child == 0)
             {
+                clearenv();
+                setenv("PATH", "/usr/bin:/bin", 1);
+                setenv("KEEP", "yes", 1);
                 setenv("BUSTER_SWEEP_PAD_0", "userval", 1);
-                unsetenv("BUSTER_SWEEP_PAD_1");
-                unsetenv("BUSTER_SWEEP_PAD_2");
                 FILE* r_eq = tmpfile();
                 FILE* r_plain = tmpfile();
                 int rc_eq = 1;
@@ -3606,8 +3607,8 @@ static int wfb_self_test_pair_env(void)
             FILE* u1 = fopen(raw1, "r");
             char b0[128] = "";
             char b1[128] = "";
-            char e0[16384] = "";
-            char e1[16384] = "";
+            char e0[2048] = "";
+            char e1[2048] = "";
             const size_t n0 = f0 != NULL ? fread(b0, 1u, sizeof(b0) - 1u, f0) : 0u;
             const size_t n1 = f1 != NULL ? fread(b1, 1u, sizeof(b1) - 1u, f1) : 0u;
             const size_t m0 = u0 != NULL ? fread(e0, 1u, sizeof(e0) - 1u, u0) : 0u;
@@ -3632,11 +3633,15 @@ static int wfb_self_test_pair_env(void)
             {
                 fclose(u1);
             }
-            // Equalized run keeps BUSTER_SWEEP_PAD_0=userval and adds PAD_1/PAD_2 (arm 0: PAD_1="" PAD_2=""; arm 1: PAD_1 len 16).
-            // Standalone run keeps BUSTER_SWEEP_PAD_0=userval, adds zero PAD_1/PAD_2, and gives both arms identical environments.
-            ok = ran && strcmp(b0, "0\nset:userval\nset:0\nset:0\n") == 0 && strcmp(b1, "1\nset:userval\nset:16\n:0\n") == 0 &&
-                 m0 > 0u && m0 == m1 && memcmp(e0, e1, m0) == 0 &&
-                 strstr(e0, "BUSTER_SWEEP_PAD_0=userval\n") != NULL && strstr(e0, "BUSTER_SWEEP_PAD_1=") == NULL;
+            const char* const first_pad = strstr(e0, "BUSTER_SWEEP_PAD_");
+            const bool one_pad_only = first_pad != NULL && strncmp(first_pad, "BUSTER_SWEEP_PAD_0=userval\n", 27u) == 0 &&
+                                      strstr(first_pad + 27u, "BUSTER_SWEEP_PAD_") == NULL;
+            // Equalized run keeps KEEP=yes and BUSTER_SWEEP_PAD_0=userval, adding PAD_1/PAD_2 (arm 0: 0/0; arm 1: 16).
+            // Standalone run keeps controlled env verbatim with zero extra BUSTER_SWEEP_PAD_* variables.
+            ok = ran && strcmp(b0, "0\nset:yes\nset:userval\nset:0\nset:0\n") == 0 &&
+                 strcmp(b1, "1\nset:yes\nset:userval\nset:16\n:0\n") == 0 &&
+                 m0 > 0u && m0 < sizeof(e0) - 1u && m0 == m1 && memcmp(e0, e1, m0) == 0 &&
+                 strstr(e0, "KEEP=yes\n") != NULL && one_pad_only;
             (void)unlink(rec0);
             (void)unlink(rec1);
             (void)unlink(raw0);
@@ -5630,9 +5635,14 @@ int main(int argc, char** argv)
         {
             copy_dir = copy_dir_abs;
         }
-        if ((copies > 0 || out_state != WFB_OUT_NONE || core_cycles || equalize_stack) && !pair)
+        if ((copies > 0 || out_state != WFB_OUT_NONE || core_cycles) && !pair)
         {
             fprintf(stderr, "wf_bench: --copies, --out-state and --core-cycles need --pair\n");
+            result = 2;
+        }
+        else if (equalize_stack && !pair)
+        {
+            fprintf(stderr, "wf_bench: --equalize-stack needs --pair\n");
             result = 2;
         }
         else if (cwd != NULL && chdir(cwd) != 0)

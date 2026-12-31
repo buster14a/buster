@@ -2242,7 +2242,43 @@ static bool wfs_test_build_sides_case(const char* base_drv, const char* head_drv
     return waited && (expect_ok ? WEXITSTATUS(status) == 0 : WEXITSTATUS(status) == 1);
 }
 
-static bool wfs_test_change_case(const char* repo, const char* rev, const char* base_env, bool allow_same, bool expect_ok)
+// Replaces the child environment with a minimal private git environment so disposable fixture commands cannot inherit
+// GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, signing settings or hooks from the caller.
+static void wfs_test_private_git_env(const char* home)
+{
+    const char* const inherited = getenv("PATH");
+    char path_buf[4096];
+    snprintf(path_buf, sizeof(path_buf), "%s", (inherited != NULL && inherited[0] != '\0') ? inherited : "/usr/bin:/bin");
+    clearenv();
+    setenv("PATH", path_buf, 1);
+    setenv("HOME", home, 1);
+    setenv("LC_ALL", "C", 1);
+    setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
+    setenv("GIT_CONFIG_SYSTEM", "/dev/null", 1);
+    setenv("GIT_CONFIG_NOSYSTEM", "1", 1);
+}
+
+static bool wfs_test_make_repo(const char* repo, const char* git_home)
+{
+    fflush(NULL);
+    const pid_t child = fork();
+    if (child == 0)
+    {
+        (void)wfb_silence_stderr();
+        (void)dup2(2, 1);
+        wfs_test_private_git_env(git_home);
+        const int rc = wfs_shell("mkdir -p '%s' '%s' && cd '%s' && git init -q --template= && "
+                                 "git config user.name test && git config user.email test@example.invalid && "
+                                 "echo a > f && git add f && git commit -q -m first && "
+                                 "echo b > f && git add f && git commit -q -m second",
+                                 git_home, repo, repo);
+        _exit(rc == 0 ? 0 : 1);
+    }
+    int status = 0;
+    return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool wfs_test_change_case(const char* repo, const char* git_home, const char* rev, const char* base_env, bool allow_same, bool expect_ok)
 {
     fflush(NULL);
     const pid_t child = fork();
@@ -2254,8 +2290,7 @@ static bool wfs_test_change_case(const char* repo, const char* rev, const char* 
         {
             _exit(3);
         }
-        setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1);
-        setenv("GIT_CONFIG_SYSTEM", "/dev/null", 1);
+        wfs_test_private_git_env(git_home);
         setenv("BUSTER_SWEEP_BASE", base_env, 1);
         char* base = NULL;
         char* head = NULL;
@@ -2359,21 +2394,15 @@ static bool wfs_test_mixed_config(const char* work)
     ok = ok && wfs_test_build_sides_case("buster-cc", "buster-cxx", NULL, NULL, false, WFS_DRIVER_CC, "", WFS_DRIVER_CXX, "", false);
     ok = ok && wfs_test_build_sides_case("bogus", "buster-cc", NULL, NULL, false, WFS_DRIVER_CC, "", WFS_DRIVER_CC, "", false);
 
-    // wfs_change_ex on a disposable two-commit git repository isolated from global/system signing and hooks: same
-    // revision allowed iff allow_same is true.
+    // wfs_change_ex on a disposable two-commit git repository created and queried in a private controlled environment
+    // (no inherited GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE, signing config or hooks): same rev allowed iff allow_same.
     const char* const repo = wfb_text("%s/repo", work);
-    const bool repo_made = ok && wfs_shell("mkdir -p '%s' && cd '%s' && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git init -q --template= && "
-                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git config user.name test && "
-                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git config user.email test@example.invalid && "
-                                           "echo a > f && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git add f && "
-                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c commit.gpgsign=false -c tag.gpgsign=false -c core.hooksPath=/dev/null commit --no-gpg-sign --no-verify -q -m first && "
-                                           "echo b > f && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git add f && "
-                                           "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c commit.gpgsign=false -c tag.gpgsign=false -c core.hooksPath=/dev/null commit --no-gpg-sign --no-verify -q -m second",
-                                           repo, repo) == 0;
+    const char* const git_home = wfb_text("%s/git-home", work);
+    const bool repo_made = ok && wfs_test_make_repo(repo, git_home);
     ok = repo_made &&
-         wfs_test_change_case(repo, "HEAD", "HEAD", true, true) &&
-         wfs_test_change_case(repo, "HEAD", "HEAD", false, false) &&
-         wfs_test_change_case(repo, "HEAD", "HEAD~1", false, true);
+         wfs_test_change_case(repo, git_home, "HEAD", "HEAD", true, true) &&
+         wfs_test_change_case(repo, git_home, "HEAD", "HEAD", false, false) &&
+         wfs_test_change_case(repo, git_home, "HEAD", "HEAD~1", false, true);
 
     // Manifest reading: tagged sweep-v2 (same-rev and different-rev) and unambiguous legacy formats, plus refusals.
     const char* const mdir = wfb_text("%s/manifest-check", work);
