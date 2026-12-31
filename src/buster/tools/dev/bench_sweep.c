@@ -23,9 +23,10 @@
 // samples end in a receipt with it. A cell counts only with its receipt and with every run of every round once, in the order
 // that wf_bench makes them. Otherwise it is timed again there, and `report` calls the sweep unfinished.
 //
-// BUSTER_SWEEP_CORPORA names the corpora (sqlite3,shell; tools/dev/bench_corpora.c has the others), BUSTER_SWEEP_DRIVER the
-// driver
-// (buster-cc, buster-opt, at -O2, or buster-cxx, whose one corpus is a unit with libstdc++'s headers) and BUSTER_SWEEP_BASE another base. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and
+// BUSTER_SWEEP_CORPORA names the corpora (sqlite3,shell; tools/dev/bench_corpora.c has the others), BUSTER_SWEEP_DRIVER and
+// BUSTER_SWEEP_BASE_DRIVER the head and base drivers (buster-cc, buster-opt, or buster-cxx, whose one corpus is a unit with
+// libstdc++'s headers), BUSTER_SWEEP_FLAG and BUSTER_SWEEP_BASE_FLAG their optimization flags (buster-opt defaults to -O2),
+// and BUSTER_SWEEP_BASE another base revision. BUSTER_SWEEP_HOST, BUSTER_SWEEP_LOCK and
 // BUSTER_SWEEP_PAUSE stand for the 9700X, its lock script and the pause after a failed hold in a trial elsewhere.
 // Layout: wfs_shell and wfs_plain; what the linker's comparison shares (wfs_change to wfs_turn: the revisions, the owner,
 // the way there and back, the lock); wfs_settings (the manifest), wfs_read (a cell's ratio from its samples), wfs_next (what is
@@ -45,6 +46,44 @@
 #define BUSTER_WFS_ROUNDS 25
 #define BUSTER_WFS_MEDIAN (BUSTER_WFS_ROUNDS / 2 + 1)
 #define BUSTER_WFS_HOLD_NS UINT64_C(100000000000)
+#define BUSTER_WFS_MANIFEST_TAG "sweep-v2"
+
+typedef enum WfsDriver WfsDriver;
+enum WfsDriver
+{
+    WFS_DRIVER_CC,
+    WFS_DRIVER_OPT,
+    WFS_DRIVER_CXX,
+    WFS_DRIVERS,
+};
+
+typedef enum WfsMode WfsMode;
+enum WfsMode
+{
+    WFS_MODE_CC,
+    WFS_MODE_OPT_O0,
+    WFS_MODE_OPT_OPT,
+    WFS_MODE_CXX,
+    WFS_MODES,
+};
+
+typedef struct WfsSide WfsSide;
+struct WfsSide
+{
+    WfsDriver driver;
+    char* flag; // "" when none, or "-O0", "-O2", etc.
+};
+
+static const char* const wfs_driver_names[WFS_DRIVERS] = {
+    "buster-cc",
+    "buster-opt",
+    "buster-cxx",
+};
+static const char* const wfs_driver_units[WFS_DRIVERS] = {
+    "$rev_cc",
+    "$rev_opt",
+    "$rev_cxx",
+}; // BUSTER_REVISION_PLACES knows where
 
 static const char* const wfs_pads[BUSTER_WFS_PADS] = { "0", "528", "1056", "1584", "2112", "2640", "3168", "3696" };
 static const char* const wfs_labels[BUSTER_WFS_ARMS] = { "main", "head", "head-again", "main-again" };
@@ -130,14 +169,15 @@ struct WfsCell
     bool left;
 };
 
-// The manifest's first line: the corpora, the driver's flag (or "-") and the two revisions.
+// The manifest's first line: the corpora, both sides' drivers and flags, and the two revisions.
 typedef struct WfsSettings WfsSettings;
 struct WfsSettings
 {
     char* corpora[BUSTER_WFS_CORPORA];
     uint32_t corpus_count;
     char* only;
-    char* flag;
+    WfsSide sides[2]; // 0 is base, 1 is head
+    bool legacy;      // true for the legacy 4-word single-program manifest format
     char* base;
     char* head;
     char* identity; // of the whole manifest: 16 digits of its hash
@@ -178,14 +218,20 @@ static void wfs_expect(int status, const char* what)
 }
 
 // The change that a comparison times: `revision`, and its merge base with what the variable `other` names, or origin/main.
-static void wfs_change(const char* revision, const char* other, char** base, char** head)
+// When `allow_same` is true (different programs or optimization levels), one revision is allowed.
+static void wfs_change_ex(const char* revision, const char* other, bool allow_same, char** base, char** head)
 {
     *head = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet '%s^{commit}'", wfs_plain(revision)));
     *base = wfb_corpora_ask(wfb_text("git rev-parse --verify --quiet \"$(git merge-base '%s' '%s')^{commit}\"", wfs_plain(wfb_corpora_setting(other, "origin/main")), revision));
-    if ((*head)[0] == '\0' || (*base)[0] == '\0' || strcmp(*head, *base) == 0)
+    if ((*head)[0] == '\0' || (*base)[0] == '\0' || (!allow_same && strcmp(*head, *base) == 0))
     {
         wfb_corpora_die("no change to time: %s is '%s', its base '%s'", revision, *head, *base);
     }
+}
+
+static void wfs_change(const char* revision, const char* other, char** base, char** head)
+{
+    wfs_change_ex(revision, other, false, base, head);
 }
 
 // Keeps both revisions with their trees beside a comparison, for its report.
@@ -314,22 +360,194 @@ static int wfs_turn(WflLine* line, const char* option, double left)
     return wfl_turn(line, wfb_corpora_setting("BUSTER_SWEEP_LOCK", "$HOME/buster-fast-bench/exclusive.sh"), option, left);
 }
 
+static bool wfs_parse_driver(const char* name, WfsDriver* out)
+{
+    bool found = false;
+    for (uint32_t i = 0u; i < WFS_DRIVERS; i += 1u)
+    {
+        if (strcmp(name, wfs_driver_names[i]) == 0)
+        {
+            *out = (WfsDriver)i;
+            found = true;
+        }
+    }
+    return found;
+}
+
+static bool wfs_opt_flag_ok(const char* flag)
+{
+    static const char* const allowed[] = {
+        "-O0",
+        "-O",
+        "-O1",
+        "-O2",
+        "-O3",
+        "-Os",
+        "-Oz",
+        "-Og",
+    };
+    bool ok = false;
+    for (size_t i = 0u; i < sizeof(allowed) / sizeof(allowed[0]); i += 1u)
+    {
+        ok = ok || strcmp(flag, allowed[i]) == 0;
+    }
+    return ok;
+}
+
+static bool wfs_side_flag_ok(WfsDriver driver, const char* flag)
+{
+    bool ok = false;
+    if (driver == WFS_DRIVER_CC)
+    {
+        ok = flag[0] == '\0' || strcmp(flag, "-O0") == 0;
+    }
+    else if (driver == WFS_DRIVER_OPT)
+    {
+        ok = wfs_opt_flag_ok(flag);
+    }
+    else if (driver == WFS_DRIVER_CXX)
+    {
+        ok = flag[0] == '\0';
+    }
+    return ok;
+}
+
+static const char* wfs_side_level(const WfsSide* side)
+{
+    const char* level = "";
+    if (side->driver == WFS_DRIVER_CC)
+    {
+        level = "-O0";
+    }
+    else if (side->driver == WFS_DRIVER_OPT)
+    {
+        level = strcmp(side->flag, "-O") == 0 ? "-O1" : side->flag;
+    }
+    return level;
+}
+
+static const char* wfs_side_label(const WfsSide* side)
+{
+    const char* const name = wfs_driver_names[side->driver];
+    const char* const level = wfs_side_level(side);
+    return level[0] != '\0' ? wfb_text("%s %s", name, level) : wfb_text("%s", name);
+}
+
+static WfsMode wfs_side_mode(const WfsSide* side)
+{
+    WfsMode mode = WFS_MODE_CC;
+    if (side->driver == WFS_DRIVER_OPT)
+    {
+        mode = strcmp(side->flag, "-O0") == 0 ? WFS_MODE_OPT_O0 : WFS_MODE_OPT_OPT;
+    }
+    else if (side->driver == WFS_DRIVER_CXX)
+    {
+        mode = WFS_MODE_CXX;
+    }
+    return mode;
+}
+
+static const WfbHotSet* wfs_side_hot(const WfsSide* side)
+{
+    return side->driver == WFS_DRIVER_OPT ? &wfb_hot_optimizer : side->driver == WFS_DRIVER_CXX ? &wfb_hot_cxx : &wfb_hot_driver;
+}
+
+static bool wfs_side_same(const WfsSide* a, const WfsSide* b)
+{
+    return a->driver == b->driver && strcmp(wfs_side_level(a), wfs_side_level(b)) == 0;
+}
+
+static bool wfs_is_legacy_sides(const WfsSide sides[2], const char* base, const char* head)
+{
+    return strcmp(base, head) != 0 && sides[0].driver == sides[1].driver && strcmp(sides[0].flag, sides[1].flag) == 0 &&
+           ((sides[0].driver == WFS_DRIVER_CC && sides[0].flag[0] == '\0') ||
+            (sides[0].driver == WFS_DRIVER_OPT && strcmp(sides[0].flag, "-O2") == 0) ||
+            (sides[0].driver == WFS_DRIVER_CXX && sides[0].flag[0] == '\0'));
+}
+
+static bool wfs_is_pr_evidence(const WfsSettings* settings)
+{
+    return settings->legacy && strcmp(settings->base, settings->head) != 0 && wfs_side_same(&settings->sides[0], &settings->sides[1]);
+}
+
+// The driver of side SIDE (0 = base, 1 = head).
+static WfsDriver wfs_driver_of(const WfsSettings* settings, uint32_t side)
+{
+    return settings->sides[side < 2u ? side : 1u].driver;
+}
+
+static const char* wfs_corpora(const char* names);
+
 static WfsSettings wfs_settings(const char* directory)
 {
     FILE* file = fopen(wfb_text("%s/manifest", directory), "r");
+    char line[1024] = "";
     char only[512] = "";
-    char flag[64] = "";
     char base[64] = "";
     char head[64] = "";
     char* identity = wfb_corpora_ask(wfb_text("sha256sum < '%s/manifest' | cut -c1-16", directory));
-    if (file == NULL || fscanf(file, "%511s %63s %63s %63s", only, flag, base, head) != 4 || strlen(identity) != 16u)
+    const bool got_line = file != NULL && fgets(line, sizeof(line), file) != NULL && strlen(identity) == 16u;
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+    if (!got_line)
     {
         wfb_corpora_die("%s has no manifest: run --sweep build first", directory);
     }
-    fclose(file);
+    WfsSide sides[2] = { 0 };
+    bool legacy = false;
+    const size_t tag_len = strlen(BUSTER_WFS_MANIFEST_TAG);
+    if (strncmp(line, BUSTER_WFS_MANIFEST_TAG, tag_len) == 0 && (line[tag_len] == ' ' || line[tag_len] == '\t' || line[tag_len] == '\n' || line[tag_len] == '\0'))
+    {
+        char d0[64] = "";
+        char f0[64] = "";
+        char d1[64] = "";
+        char f1[64] = "";
+        char extra[2] = "";
+        if (sscanf(line + tag_len, "%511s %63s %63s %63s %63s %63s %63s %1s", only, d0, f0, d1, f1, base, head, extra) != 7 ||
+            !wfs_parse_driver(d0, &sides[0].driver) || !wfs_parse_driver(d1, &sides[1].driver))
+        {
+            wfb_corpora_die("%s has a malformed %s manifest", directory, BUSTER_WFS_MANIFEST_TAG);
+        }
+        sides[0].flag = wfb_text("%s", strcmp(f0, "-") == 0 ? "" : f0);
+        sides[1].flag = wfb_text("%s", strcmp(f1, "-") == 0 ? "" : f1);
+        if (!wfs_side_flag_ok(sides[0].driver, sides[0].flag) || !wfs_side_flag_ok(sides[1].driver, sides[1].flag) ||
+            (sides[0].driver == WFS_DRIVER_CXX) != (sides[1].driver == WFS_DRIVER_CXX) ||
+            (sides[0].driver == WFS_DRIVER_CXX) != (strcmp(only, BUSTER_WFB_HEADERS) == 0) ||
+            (strcmp(base, head) == 0 && wfs_side_same(&sides[0], &sides[1])))
+        {
+            wfb_corpora_die("%s has invalid %s manifest settings", directory, BUSTER_WFS_MANIFEST_TAG);
+        }
+        (void)wfs_corpora(only);
+    }
+    else
+    {
+        char flag[64] = "";
+        char extra[2] = "";
+        if (sscanf(line, "%511s %63s %63s %63s %1s", only, flag, base, head, extra) != 4)
+        {
+            wfb_corpora_die("%s has no manifest: run --sweep build first", directory);
+        }
+        const char* const clean = strcmp(flag, "-") == 0 ? "" : flag;
+        const WfsDriver driver = strcmp(only, BUSTER_WFB_HEADERS) == 0 ? WFS_DRIVER_CXX : clean[0] != '\0' ? WFS_DRIVER_OPT : WFS_DRIVER_CC;
+        sides[0] = (WfsSide){
+            .driver = driver,
+            .flag = wfb_text("%s", clean),
+        };
+        sides[1] = (WfsSide){
+            .driver = driver,
+            .flag = wfb_text("%s", clean),
+        };
+        legacy = true;
+    }
     WfsSettings settings = {
         .only = wfb_text("%s", only),
-        .flag = wfb_text("%s", strcmp(flag, "-") == 0 ? "" : flag),
+        .sides = {
+            sides[0],
+            sides[1],
+        },
+        .legacy = legacy,
         .base = wfb_text("%s", base),
         .head = wfb_text("%s", head),
         .identity = identity,
@@ -501,23 +719,6 @@ static bool wfs_test_refuses(void (*check)(const char*), const char* text)
 }
 
 // Ends the build on a name that --corpora doesn't know, before anything is built or timed.
-typedef enum WfsDriver
-{
-    WFS_DRIVER_CC,
-    WFS_DRIVER_OPT,
-    WFS_DRIVER_CXX,
-    WFS_DRIVERS,
-} WfsDriver;
-
-static const char* const wfs_driver_names[WFS_DRIVERS] = { "buster-cc", "buster-opt", "buster-cxx" };
-static const char* const wfs_driver_units[WFS_DRIVERS] = { "$rev_cc", "$rev_opt", "$rev_cxx" }; // BUSTER_REVISION_PLACES knows where
-
-// The driver of a sweep: only C++'s has its own corpus.
-static WfsDriver wfs_driver_of(const WfsSettings* settings)
-{
-    return strcmp(settings->only, BUSTER_WFB_HEADERS) == 0 ? WFS_DRIVER_CXX : settings->flag[0] != '\0' ? WFS_DRIVER_OPT : WFS_DRIVER_CC;
-}
-
 static const char* wfs_corpora(const char* names)
 {
     static const char* const known[] = { "sqlite3", "shell", "lua33", "musl1336", "ctest220", "raddbg", "radbin", "lnk", BUSTER_WFB_HEADERS };
@@ -637,11 +838,11 @@ static bool wfs_commands(char* const* commands, uint32_t count)
     return good;
 }
 
-// One question to a driver, a unit of its own and what the answer has to be. The timed arguments come first for each driver.
+// One question to a driver, a unit of its own and what the answer has to be. The timed arguments come first for each mode.
 typedef struct WfsAsk WfsAsk;
 struct WfsAsk
 {
-    const char* arguments[8]; // UNIT stands for the unit and OBJECT for what it writes
+    const char* arguments[10]; // UNIT stands for the unit, OBJECT for what it writes, and FLAG for the side's timed flag
     const char* unit;
     bool refused;          // it has to end with a failure, and otherwise without one
     const char* named;     // a name that its object has, or NULL
@@ -654,42 +855,72 @@ struct WfsAsk
 #define BUSTER_WFS_UNIT                                                                                                                       \
     "#ifdef __OPTIMIZE__\nint wf_bench_optimized(int x) { return x + 1; }\n#else\nint wf_bench_plain(int x) { return x + 1; }\n#endif\n"
 
-static const WfsAsk wfs_asks[WFS_DRIVERS][BUSTER_WFS_ASKS] = {
-    // buster-opt writes the same without -O2, so the second question tells them apart: buster-cc makes -O0's code under -O2, too.
-    [WFS_DRIVER_CC] = {
-        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_plain", .not_named = "wf_bench_optimized" },
-        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "-O2" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_plain", .not_named = "wf_bench_optimized", .same = true },
+static const WfsAsk wfs_asks[WFS_MODES][BUSTER_WFS_ASKS] = {
+    // buster-opt writes the same at -O0, so the second question appends -O2: buster-cc makes -O0's code under -O2, too.
+    [WFS_MODE_CC] = {
+        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "FLAG" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_plain", .not_named = "wf_bench_optimized" },
+        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "FLAG", "-O2" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_plain", .not_named = "wf_bench_optimized", .same = true },
+    },
+    // buster-opt at -O0: the first question uses the exact timed arguments and requires -O0's code. The second appends
+    // -O2 and requires optimized code, distinguishing it from buster-cc; the third checks --opt-list on the same object.
+    [WFS_MODE_OPT_O0] = {
+        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "FLAG" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_plain", .not_named = "wf_bench_optimized" },
+        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "FLAG", "-O2" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_optimized", .not_named = "wf_bench_plain" },
+        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "FLAG", "-O2", "--opt-list" }, .unit = BUSTER_WFS_UNIT, .said = "wf_opt_fn: 0 wf_bench_optimized optimized", .same = true },
     },
     // The macro alone could stand over -O0's code. The list says what became of the function, and that it says so of the timed code
     // is only known from the object.
-    [WFS_DRIVER_OPT] = {
-        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "-O2" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_optimized", .not_named = "wf_bench_plain" },
-        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "-O2", "--opt-list" }, .unit = BUSTER_WFS_UNIT, .said = "wf_opt_fn: 0 wf_bench_optimized optimized", .same = true },
+    [WFS_MODE_OPT_OPT] = {
+        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "FLAG" }, .unit = BUSTER_WFS_UNIT, .named = "wf_bench_optimized", .not_named = "wf_bench_plain" },
+        { .arguments = { "-w", "-c", "UNIT", "-o", "OBJECT", "FLAG", "--opt-list" }, .unit = BUSTER_WFS_UNIT, .said = "wf_opt_fn: 0 wf_bench_optimized optimized", .same = true },
     },
     // --index prints nothing about a good unit, so a broken one shows that it reads.
-    [WFS_DRIVER_CXX] = {
+    [WFS_MODE_CXX] = {
         { .arguments = { "-std=c++17", "--index", "UNIT" }, .unit = "namespace wf_bench_space { struct mode; }\n" },
         { .arguments = { "-std=c++17", "--index", "UNIT" }, .unit = "namespace wf_bench_space { struct mode;\n", .refused = true },
         { .arguments = { "-std=c++17", "--declarations", "UNIT" }, .unit = "namespace wf_bench_space { struct mode; }\n", .said = "wf_bench_space" },
     },
 };
 
-// All bytes of a file, which end with a NUL that isn't counted. NULL if it can't be read.
-static char* wfs_bytes(const char* path, size_t* size)
+// All bytes of a seekable stream, which end with a NUL that isn't counted. NULL if it can't be sized or reads less
+// than the advertised length.
+static char* wfs_bytes_stream(FILE* file, size_t* size)
 {
-    FILE* const file = fopen(path, "rb");
     char* bytes = NULL;
     *size = 0u;
     if (file != NULL)
     {
         const bool sized = fseek(file, 0, SEEK_END) == 0;
         const long length = sized ? ftell(file) : -1;
-        bytes = length >= 0 && fseek(file, 0, SEEK_SET) == 0 ? malloc((size_t)length + 1u) : NULL;
-        if (bytes != NULL)
+        if (length >= 0 && fseek(file, 0, SEEK_SET) == 0)
         {
-            *size = fread(bytes, 1u, (size_t)length, file);
-            bytes[*size] = '\0';
+            bytes = (char*)malloc((size_t)length + 1u);
+            if (bytes != NULL)
+            {
+                const size_t got = fread(bytes, 1u, (size_t)length, file);
+                if (got == (size_t)length && ferror(file) == 0 && fgetc(file) == EOF && ferror(file) == 0)
+                {
+                    bytes[got] = '\0';
+                    *size = got;
+                }
+                else
+                {
+                    free(bytes);
+                    bytes = NULL;
+                }
+            }
         }
+    }
+    return bytes;
+}
+
+// All bytes of a file, which end with a NUL that isn't counted. NULL if it can't be read whole.
+static char* wfs_bytes(const char* path, size_t* size)
+{
+    FILE* const file = fopen(path, "rb");
+    char* const bytes = wfs_bytes_stream(file, size);
+    if (file != NULL)
+    {
         fclose(file);
     }
     return bytes;
@@ -700,24 +931,36 @@ static bool wfs_bytes_have(const char* bytes, size_t size, const char* text)
     return bytes != NULL && memmem(bytes, size, text, strlen(text)) != NULL;
 }
 
-// Whether the copy COPY of SOURCE answers all questions for the driver WHICH as that driver does. It is started as the pair runner starts the
-// timed copies, with their argv[0], since a program may choose by its name. ROOM has the units and objects.
-static bool wfs_copy_shows_mode(const char* room, const char* source, char* copy, WfsDriver which)
+// Whether the copy COPY of SOURCE on SIDE_NAME answers all questions for SIDE as that driver and level do. It is started
+// as the pair runner starts the timed copies, with their argv[0], since a program may choose by its name. ROOM has the
+// units and objects.
+static bool wfs_copy_shows_mode(const char* room, const char* side_name, const char* source, char* copy, const WfsSide* side)
 {
-    const char* const unit = wfb_text("%s/mode.%s", room, which == WFS_DRIVER_CXX ? "cpp" : "c");
+    const WfsMode mode = wfs_side_mode(side);
+    const char* const unit = wfb_text("%s/mode.%s", room, side->driver == WFS_DRIVER_CXX ? "cpp" : "c");
     const char* const object = wfb_text("%s/mode.o", room);
     const char* const said = wfb_text("%s/said", room);
     char* last = NULL;
     size_t last_size = 0u;
     bool shown = true;
-    for (uint32_t a = 0u; shown && a < BUSTER_WFS_ASKS && wfs_asks[which][a].unit != NULL; a += 1u)
+    for (uint32_t a = 0u; shown && a < BUSTER_WFS_ASKS && wfs_asks[mode][a].unit != NULL; a += 1u)
     {
-        const WfsAsk* const ask = &wfs_asks[which][a];
+        const WfsAsk* const ask = &wfs_asks[mode][a];
         WfbWords words = { 0 };
         wfb_word(&words, source);
         for (uint32_t i = 0u; i < sizeof(ask->arguments) / sizeof(ask->arguments[0]) && ask->arguments[i] != NULL; i += 1u)
         {
-            wfb_word(&words, strcmp(ask->arguments[i], "UNIT") == 0 ? unit : strcmp(ask->arguments[i], "OBJECT") == 0 ? object : ask->arguments[i]);
+            if (strcmp(ask->arguments[i], "FLAG") == 0)
+            {
+                if (side->flag[0] != '\0')
+                {
+                    wfb_word(&words, side->flag);
+                }
+            }
+            else
+            {
+                wfb_word(&words, strcmp(ask->arguments[i], "UNIT") == 0 ? unit : strcmp(ask->arguments[i], "OBJECT") == 0 ? object : ask->arguments[i]);
+            }
         }
         FILE* const file = fopen(unit, "w");
         const bool written = file != NULL && fputs(ask->unit, file) >= 0;
@@ -735,12 +978,12 @@ static bool wfs_copy_shows_mode(const char* room, const char* source, char* copy
         size_t said_size = 0u;
         char* const bytes = wfs_bytes(object, &size);
         char* const text = wfs_bytes(said, &said_size);
-        shown = ended && (WEXITSTATUS(status) != 0) == ask->refused && (ask->named == NULL || wfs_bytes_have(bytes, size, ask->named)) &&
+        shown = ended && text != NULL && (WEXITSTATUS(status) != 0) == ask->refused && (ask->named == NULL || wfs_bytes_have(bytes, size, ask->named)) &&
                 (ask->not_named == NULL || !wfs_bytes_have(bytes, size, ask->not_named)) && (ask->said == NULL || wfs_bytes_have(text, said_size, ask->said)) &&
                 (!ask->same || (bytes != NULL && last != NULL && size == last_size && memcmp(bytes, last, size) == 0));
         if (!shown)
         {
-            fprintf(stderr, "wf_bench: %s, copied as it is for the timing, isn't %s in the mode that is timed. Its answer to '", source, wfs_driver_names[which]);
+            fprintf(stderr, "wf_bench: %s (%s), copied as it is for the timing, isn't %s in the mode that is timed. Its answer to '", side_name, source, wfs_side_label(side));
             for (size_t i = 1u; i < words.count; i += 1u)
             {
                 fprintf(stderr, "%s%s", i == 1u ? "" : " ", words.items[i]);
@@ -758,20 +1001,17 @@ static bool wfs_copy_shows_mode(const char* room, const char* source, char* copy
     return shown;
 }
 
-// Whether each side's builds of a driver, DIR/SIDE/pPAD/PROGRAM, are that driver when they are timed (#7174). A sweep has all drivers under one
-// name, and the pair runner times copies with names of its own. So it is a copy with such a name that is asked, one of each build, first
-// with the arguments of the timing. The copies are gone again before the first cell, whose own are new files. The first build that is
-// something else is named.
-static bool wfs_shows_mode(const char* directory, WfsDriver which, const char* program)
+// Whether one side's builds, DIR/SIDE_NAME/pPAD/PROGRAM, answer as SIDE when timed (#7174, #7190).
+static bool wfs_side_shows_mode(const char* directory, const char* side_name, const WfsSide* side, const char* program)
 {
     char room[] = "/dev/shm/wavefront-bench.XXXXXX"; // as --corpora's, where the timed copies are
     const bool made = mkdtemp(room) != NULL;
     const WfScratch scratch = made ? wf_scratch_watch(room, false) : (WfScratch){ .fd = -1, .watcher = -1 };
     glob_t found = { 0 };
-    bool shown = made && glob(wfb_text("%s/base/p*/%s", directory, program), 0, NULL, &found) == 0 && glob(wfb_text("%s/head/p*/%s", directory, program), GLOB_APPEND, NULL, &found) == 0;
+    bool shown = made && glob(wfb_text("%s/%s/p*/%s", directory, side_name, program), 0, NULL, &found) == 0 && found.gl_pathc > 0u;
     if (!shown)
     {
-        fprintf(stderr, "wf_bench: %s has no %s of both sides, or /dev/shm no room to ask them\n", directory, program);
+        fprintf(stderr, "wf_bench: %s has no %s for %s, or /dev/shm no room to ask it\n", directory, program, side_name);
     }
     for (size_t i = 0u; shown && i < found.gl_pathc; i += 1u)
     {
@@ -780,7 +1020,7 @@ static bool wfs_shows_mode(const char* directory, WfsDriver which, const char* p
         shown = wfb_make_copies(room, sources, 1u, 1u, copy);
         if (shown)
         {
-            shown = wfs_copy_shows_mode(room, sources[0], copy[0], which);
+            shown = wfs_copy_shows_mode(room, side_name, sources[0], copy[0], side);
             wfb_remove_copies(copy, 1u);
         }
     }
@@ -790,6 +1030,30 @@ static bool wfs_shows_mode(const char* directory, WfsDriver which, const char* p
         (void)wf_scratch_end(scratch, room);
     }
     return shown;
+}
+
+// Checks both sides independently so a failure names the offending side (and both sides when swapped).
+static bool wfs_shows_modes(const char* directory, const WfsSide sides[2], const char* program)
+{
+    const bool base_ok = wfs_side_shows_mode(directory, wfs_sides[0], &sides[0], program);
+    const bool head_ok = wfs_side_shows_mode(directory, wfs_sides[1], &sides[1], program);
+    return base_ok && head_ok;
+}
+
+// Same-driver wrapper for bench_builds.c.
+static bool wfs_shows_mode(const char* directory, WfsDriver which, const char* program)
+{
+    const WfsSide sides[2] = {
+        {
+            .driver = which,
+            .flag = (char*)(which == WFS_DRIVER_OPT ? "-O2" : ""),
+        },
+        {
+            .driver = which,
+            .flag = (char*)(which == WFS_DRIVER_OPT ? "-O2" : ""),
+        },
+    };
+    return wfs_shows_modes(directory, sides, program);
 }
 
 // How a program's builds are placed: the names of the places, its hot functions, and in how many places of the 64-byte line
@@ -815,44 +1079,98 @@ static void wfs_side_places(const char* directory, const char* side, WfsPlaces p
     wfs_expect(wfb_check_placements_cmd(paths, places.count, places.set, places.line_places), wfb_text("the places of the %s's %s", side, places.program));
 }
 
-// The same for both sides. A function that the change moved is only named: there the sides differ in layout too.
+// Checks each side's placements independently with its own hot list. When both sides are the same program, also
+// compares base and head at each pad; a function that the change moved is only named.
+static void wfs_places_sides(const char* directory, WfsPlaces base_places, WfsPlaces head_places, bool same_program)
+{
+    wfs_side_places(directory, wfs_sides[0], base_places);
+    wfs_side_places(directory, wfs_sides[1], head_places);
+    if (same_program)
+    {
+        const char* paths[2u * BUSTER_WFS_PADS + 1u];
+        for (uint32_t i = 0u; i < base_places.count; i += 1u)
+        {
+            paths[i] = wfb_text("%s/base/p%s/%s", directory, base_places.names[i], base_places.program);
+            paths[base_places.count + 1u + i] = wfb_text("%s/head/p%s/%s", directory, head_places.names[i], head_places.program);
+        }
+        paths[base_places.count] = ":::";
+        if (wfb_check_placements_cmd(paths, 2u * base_places.count + 1u, base_places.set, base_places.line_places) != 0)
+        {
+            printf("the change moved the functions above, so the sides differ in layout too: read all places together, not one\n");
+        }
+    }
+}
+
+// Same-program wrapper shared with --linker.
 static void wfs_places(const char* directory, WfsPlaces places)
 {
-    const char* paths[2u * BUSTER_WFS_PADS + 1u];
-    for (uint32_t i = 0u; i < places.count; i += 1u)
+    wfs_places_sides(directory, places, places, true);
+}
+
+// Resolves base and head drivers and flags from environment variables, preserving legacy defaults when only
+// BUSTER_SWEEP_DRIVER is set.
+static void wfs_build_sides(WfsSide sides[2])
+{
+    const char* const head_driver_env = wfb_corpora_setting("BUSTER_SWEEP_DRIVER", wfs_driver_names[WFS_DRIVER_CC]);
+    const char* const base_driver_raw = getenv("BUSTER_SWEEP_BASE_DRIVER");
+    const bool base_driver_set = base_driver_raw != NULL && base_driver_raw[0] != '\0';
+    const char* const base_driver_env = base_driver_set ? base_driver_raw : head_driver_env;
+    if (!wfs_parse_driver(base_driver_env, &sides[0].driver))
     {
-        paths[i] = wfb_text("%s/base/p%s/%s", directory, places.names[i], places.program);
-        paths[places.count + 1u + i] = wfb_text("%s/head/p%s/%s", directory, places.names[i], places.program);
+        wfb_corpora_die("no driver %s", base_driver_env);
     }
-    paths[places.count] = ":::";
-    wfs_side_places(directory, wfs_sides[0], places);
-    wfs_side_places(directory, wfs_sides[1], places);
-    if (wfb_check_placements_cmd(paths, 2u * places.count + 1u, places.set, places.line_places) != 0)
+    if (!wfs_parse_driver(head_driver_env, &sides[1].driver))
     {
-        printf("the change moved the functions above, so the sides differ in layout too: read all places together, not one\n");
+        wfb_corpora_die("no driver %s", head_driver_env);
     }
+    if ((sides[0].driver == WFS_DRIVER_CXX) != (sides[1].driver == WFS_DRIVER_CXX))
+    {
+        wfb_corpora_die("buster-cxx can only be compared with buster-cxx");
+    }
+    const char* const head_flag_raw = getenv("BUSTER_SWEEP_FLAG");
+    const char* const base_flag_raw = getenv("BUSTER_SWEEP_BASE_FLAG");
+    const bool head_flag_set = head_flag_raw != NULL && head_flag_raw[0] != '\0';
+    const bool base_flag_set = base_flag_raw != NULL && base_flag_raw[0] != '\0';
+    const char* head_flag = head_flag_set ? (strcmp(head_flag_raw, "-") == 0 ? "" : head_flag_raw)
+                                          : (sides[1].driver == WFS_DRIVER_OPT ? "-O2" : "");
+    const char* base_flag = base_flag_set ? (strcmp(base_flag_raw, "-") == 0 ? "" : base_flag_raw)
+                                          : (!base_driver_set && head_flag_set) ? head_flag
+                                          : (sides[0].driver == WFS_DRIVER_OPT ? "-O2" : "");
+    // buster-cc accepts -O0, so when paired with buster-opt -O0 without an explicit flag on buster-cc, both sides use
+    // identical timed arguments (#7190).
+    if (!base_flag_set && sides[0].driver == WFS_DRIVER_CC && sides[1].driver == WFS_DRIVER_OPT && strcmp(head_flag, "-O0") == 0)
+    {
+        base_flag = "-O0";
+    }
+    if (!head_flag_set && sides[1].driver == WFS_DRIVER_CC && sides[0].driver == WFS_DRIVER_OPT && strcmp(base_flag, "-O0") == 0)
+    {
+        head_flag = "-O0";
+    }
+    if (!wfs_side_flag_ok(sides[0].driver, base_flag))
+    {
+        wfb_corpora_die("unsupported flag '%s' for base driver %s", base_flag[0] != '\0' ? base_flag : "-", wfs_driver_names[sides[0].driver]);
+    }
+    if (!wfs_side_flag_ok(sides[1].driver, head_flag))
+    {
+        wfb_corpora_die("unsupported flag '%s' for head driver %s", head_flag[0] != '\0' ? head_flag : "-", wfs_driver_names[sides[1].driver]);
+    }
+    sides[0].flag = wfb_text("%s", base_flag);
+    sides[1].flag = wfb_text("%s", head_flag);
 }
 
 static int wfs_build(const char* directory, const char* inputs, const char* revision)
 {
-    const char* driver = wfb_corpora_setting("BUSTER_SWEEP_DRIVER", wfs_driver_names[WFS_DRIVER_CC]);
-    WfsDriver which = WFS_DRIVERS;
-    for (uint32_t i = 0u; i < WFS_DRIVERS; i += 1u)
-    {
-        which = strcmp(driver, wfs_driver_names[i]) == 0 ? (WfsDriver)i : which;
-    }
-    if (which == WFS_DRIVERS)
-    {
-        wfb_corpora_die("no driver %s", driver);
-    }
-    const char* corpora = wfs_corpora(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", which == WFS_DRIVER_CXX ? BUSTER_WFB_HEADERS : "sqlite3,shell"));
-    if ((which == WFS_DRIVER_CXX) != (strcmp(corpora, BUSTER_WFB_HEADERS) == 0))
+    WfsSide sides[2];
+    wfs_build_sides(sides);
+    const bool cxx = sides[0].driver == WFS_DRIVER_CXX;
+    const char* corpora = wfs_corpora(wfb_corpora_setting("BUSTER_SWEEP_CORPORA", cxx ? BUSTER_WFB_HEADERS : "sqlite3,shell"));
+    if (cxx != (strcmp(corpora, BUSTER_WFB_HEADERS) == 0))
     {
         wfb_corpora_die("%s is the corpus of buster-cxx, and its only one", BUSTER_WFB_HEADERS);
     }
     char* head = NULL;
     char* base = NULL;
-    wfs_change(revision, "BUSTER_SWEEP_BASE", &base, &head);
+    wfs_change_ex(revision, "BUSTER_SWEEP_BASE", !wfs_side_same(&sides[0], &sides[1]), &base, &head);
     wfs_plain(directory);
     wfs_plain(inputs);
     // DIR is new, empty or an earlier sweep's: what an earlier one left is deleted.
@@ -862,23 +1180,44 @@ static int wfs_build(const char* directory, const char* inputs, const char* revi
                "finding the inputs");
     wfs_tree(directory, wfs_sides[0], base);
     wfs_tree(directory, wfs_sides[1], head);
-    const WfsFlags flags[2] = { wfs_flags(directory, wfs_sides[0], which), wfs_flags(directory, wfs_sides[1], which) };
-    // Either driver has the name that --corpora looks for.
+    const WfsFlags flags[2] = {
+        wfs_flags(directory, wfs_sides[0], sides[0].driver),
+        wfs_flags(directory, wfs_sides[1], sides[1].driver),
+    };
+    // Every driver has the name that --corpora looks for.
     char* commands[2u * BUSTER_WFS_PADS];
     for (uint32_t job = 0u; job < 2u * BUSTER_WFS_PADS; job += 1u)
     {
-        commands[job] = wfs_driver(directory, wfs_sides[job % 2u], which, &flags[job % 2u], wfs_pads[job / 2u], "buster-cc");
+        const uint32_t side = job % 2u;
+        commands[job] = wfs_driver(directory, wfs_sides[side], sides[side].driver, &flags[side], wfs_pads[job / 2u], "buster-cc");
     }
     wfs_expect(wfs_commands(commands, 2u * BUSTER_WFS_PADS) ? 0 : 1, "building the drivers");
     // A buster-opt without the function that stands for B1's code ends it too.
     // A hold asks them again. Here it saves the wait for one, if this CPU runs them at all.
     if (__builtin_cpu_supports("avx512vbmi2"))
     {
-        wfs_expect(wfs_shows_mode(directory, which, "buster-cc") ? 0 : 1, "asking the drivers what they are");
+        wfs_expect(wfs_shows_modes(directory, sides, "buster-cc") ? 0 : 1, "asking the drivers what they are");
     }
-    wfs_places(directory, (WfsPlaces){ .program = "buster-cc", .names = wfs_pads, .count = BUSTER_WFS_PADS, .set = which == WFS_DRIVER_OPT ? &wfb_hot_optimizer : which == WFS_DRIVER_CXX ? &wfb_hot_cxx : &wfb_hot_driver });
+    const WfsPlaces base_places = {
+        .program = "buster-cc",
+        .names = wfs_pads,
+        .count = BUSTER_WFS_PADS,
+        .set = wfs_side_hot(&sides[0]),
+    };
+    const WfsPlaces head_places = {
+        .program = "buster-cc",
+        .names = wfs_pads,
+        .count = BUSTER_WFS_PADS,
+        .set = wfs_side_hot(&sides[1]),
+    };
+    wfs_places_sides(directory, base_places, head_places, sides[0].driver == sides[1].driver);
     wfs_expect(wfs_shell("cp /proc/%ld/exe '%s/wf_bench'", (long)getpid(), directory), "copying wf_bench");
-    wfs_expect(wfs_shell("cd '%s' && { echo '%s %s %s %s' && %s; } > manifest", directory, corpora, which == WFS_DRIVER_OPT ? "-O2" : "-", base, head, wfs_hashes(corpora)), "writing the manifest");
+    const char* const header = wfs_is_legacy_sides(sides, base, head)
+                                   ? wfb_text("%s %s %s %s", corpora, sides[1].flag[0] != '\0' ? sides[1].flag : "-", base, head)
+                                   : wfb_text("%s %s %s %s %s %s %s %s", BUSTER_WFS_MANIFEST_TAG, corpora,
+                                              wfs_driver_names[sides[0].driver], sides[0].flag[0] != '\0' ? sides[0].flag : "-",
+                                              wfs_driver_names[sides[1].driver], sides[1].flag[0] != '\0' ? sides[1].flag : "-", base, head);
+    wfs_expect(wfs_shell("cd '%s' && { echo '%s' && %s; } > manifest", directory, header, wfs_hashes(corpora)), "writing the manifest");
     wfs_keep_revisions(directory, base, head);
     printf("sweep: built 16 drivers in %s; next: wf_bench --sweep send %s OWNER TITLE LINK\n", directory, directory);
     return 0;
@@ -910,7 +1249,10 @@ static int wfs_time(const char* directory, const WfsSettings* settings, WfsCell 
     setenv("BENCH_WAVEFRONT_COPIES", wfb_text("%d", wfs_copies(cell)), 1);
     setenv("BENCH_WAVEFRONT_REPS", wfb_text("%d", BUSTER_WFS_ROUNDS), 1);
     setenv("BENCH_WAVEFRONT_ONLY", corpus, 1);
-    setenv("BENCH_WAVEFRONT_FLAGS", settings->flag, 1);
+    setenv("BENCH_WAVEFRONT_BASE_FLAGS", settings->sides[0].flag[0] != '\0' ? settings->sides[0].flag : "-", 1);
+    setenv("BENCH_WAVEFRONT_FLAGS", settings->sides[1].flag[0] != '\0' ? settings->sides[1].flag : "-", 1);
+    unsetenv("BENCH_WAVEFRONT_BASE_PREFIX");
+    unsetenv("BENCH_WAVEFRONT_PREFIX");
     setenv("BENCH_WAVEFRONT_RAW", part, 1);
     printf("sweep: %s\n", name);
     int status = wfs_shell("rm -rf '%s' && mkdir -p '%s' && '%s' --sweep time '%s'", part, part, self, wfs_receipt(settings, cell));
@@ -994,7 +1336,7 @@ static int wfs_hold(const char* directory, const char* self, const char* key)
         fputs("sweep: the files here aren't the manifest's\n", stderr);
         status = 1;
     }
-    else if (!wfs_shows_mode(directory, wfs_driver_of(&settings), "buster-cc"))
+    else if (!wfs_shows_modes(directory, settings.sides, "buster-cc"))
     {
         status = 1;
     }
@@ -1054,12 +1396,14 @@ static double wfs_left(const char* directory, const WfsSettings* settings)
         { "ctest220", { 0.9, 2.0 } }, { "raddbg", { 9.5, 28.0 } }, { "radbin", { 3.7, 7.7 } }, { "lnk", { 4.3, 13.0 } },
     };
     double left = 0.0;
+    const bool opt0 = wfs_side_mode(&settings->sides[0]) == WFS_MODE_OPT_OPT;
+    const bool opt1 = wfs_side_mode(&settings->sides[1]) == WFS_MODE_OPT_OPT;
     for (WfsCell cell = wfs_next(directory, settings, 0u); cell.left; cell = wfs_next(directory, settings, cell.index + 1u))
     {
         double seconds = 5.0;
         for (size_t i = 0u; i < sizeof(known) / sizeof(known[0]); i += 1u)
         {
-            seconds = strcmp(known[i].corpus, settings->corpora[cell.corpus]) == 0 ? known[i].seconds[wfs_driver_of(settings) == WFS_DRIVER_OPT] : seconds;
+            seconds = strcmp(known[i].corpus, settings->corpora[cell.corpus]) == 0 ? 0.5 * (known[i].seconds[opt0] + known[i].seconds[opt1]) : seconds;
         }
         left += cell.again ? 2.7 * seconds : seconds;
     }
@@ -1164,12 +1508,35 @@ static int wfs_print(const char* results, const WfsSettings* settings)
     {
         bool over = false;
         double worst = 0.0;
+        const bool pr_evidence = wfs_is_pr_evidence(settings);
         const char* machine = wfb_corpora_ask(wfb_text("cat '%s/machine'", results));
-        printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
-               "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
-               "Controls and spreads use the observed rounds only.\n\n",
-               settings->flag[0] != '\0' ? "buster-opt " : wfs_driver_names[wfs_driver_of(settings)], settings->flag, settings->head, settings->base, machine[0] != '\0' ? machine : "machine that gave no name",
-               settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS, BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+        if (pr_evidence)
+        {
+            printf("`%s%s`, head `%.9s` over its base `%.9s` on the %s (`wf_bench --sweep`, `%s`): after-itself medians in the order main, head, head, main, "
+                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                   "Controls and spreads use the observed rounds only.\n\n",
+                   settings->sides[1].flag[0] != '\0' ? "buster-opt " : wfs_driver_names[wfs_driver_of(settings, 1u)], settings->sides[1].flag, settings->head, settings->base,
+                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+        }
+        else if (strcmp(settings->base, settings->head) == 0)
+        {
+            printf("`%s` over `%s` at revision `%.9s` on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order main, head, head, main, "
+                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                   "Controls and spreads use the observed rounds only.\n\n",
+                   wfs_side_label(&settings->sides[1]), wfs_side_label(&settings->sides[0]), settings->head,
+                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+        }
+        else
+        {
+            printf("`%s` (head `%.9s`) over `%s` (base `%.9s`) on the %s (`wf_bench --sweep`, `%s`, diagnostic only): after-itself medians in the order main, head, head, main, "
+                   "%d fresh copies a build, %d rounds unless marked. Short runs bound the full ratio below %.4f and within %.2f percentage points of the estimate. "
+                   "Controls and spreads use the observed rounds only.\n\n",
+                   wfs_side_label(&settings->sides[1]), settings->head, wfs_side_label(&settings->sides[0]), settings->base,
+                   machine[0] != '\0' ? machine : "machine that gave no name", settings->identity, 2 * BUSTER_WFS_COPIES, BUSTER_WFS_ROUNDS,
+                   BUSTER_WFS_LIMIT - BUSTER_WFS_MARGIN, 100.0 * BUSTER_WFS_MAX_SHIFT);
+        }
         printf("| corpus | p0 | p528 | p1056 | p1584 | p2112 | p2640 | p3168 | p3696 | mean | slowest | main again | main copies' spread |\n"
                "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
         WfsRatio again[BUSTER_WFS_CORPORA][BUSTER_WFS_PADS] = { 0 };
@@ -1198,22 +1565,48 @@ static int wfs_print(const char* results, const WfsSettings* settings)
             }
         }
         printf("\n%s: the slowest placement reads %.4f.\n", over ? "**Over the 1% gate**" : "Within the 1% gate", worst);
-        // For src/buster/tools/ci/receipt.c, whose other lines wfs_print_evidence has. Each hold has checked the
-        // corpora's hashes.
-        for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
+        if (pr_evidence)
         {
-            printf("evidence result speed %s %s %s %.4f\n", wfs_driver_names[wfs_driver_of(settings)], settings->corpora[corpus], slowest[corpus] > BUSTER_WFS_LIMIT ? "over" : "within", slowest[corpus]);
-            for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
+            // For src/buster/tools/ci/receipt.c, whose other lines wfs_print_evidence has. Each hold has checked the
+            // corpora's hashes.
+            for (uint32_t corpus = 0u; corpus < settings->corpus_count; corpus += 1u)
             {
-                if (strcmp(settings->corpora[corpus], wf_corpus_kinds[c].label) == 0)
+                printf("evidence result speed %s %s %s %.4f\n", wfs_driver_names[wfs_driver_of(settings, 1u)], settings->corpora[corpus], slowest[corpus] > BUSTER_WFS_LIMIT ? "over" : "within", slowest[corpus]);
+                for (uint32_t c = 0u; c < WF_CORPORA; c += 1u)
                 {
-                    printf("evidence input %s %s\n", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash);
+                    if (strcmp(settings->corpora[corpus], wf_corpus_kinds[c].label) == 0)
+                    {
+                        printf("evidence input %s %s\n", wf_corpus_kinds[c].label, wf_corpus_kinds[c].hash);
+                    }
                 }
             }
+        }
+        else
+        {
+            printf("Diagnostic comparison only: not pull-request speed evidence.\n");
         }
         result = over ? 1 : 0;
     }
     return result;
+}
+
+static void wfs_print_diagnostic_revisions(const char* directory, const WfsSettings* settings)
+{
+    char commits[2][64] = { "", "" };
+    char trees[2][64] = { "", "" };
+    FILE* const file = fopen(wfb_text("%s/revisions", directory), "r");
+    const bool read_both = file != NULL && fscanf(file, "%63s %63s %63s %63s", commits[0], trees[0], commits[1], trees[1]) == 4;
+    if (file != NULL)
+    {
+        fclose(file);
+    }
+    if (!read_both)
+    {
+        wfb_corpora_die("cannot read both revisions from %s/revisions", directory);
+    }
+    printf("\nCompared: base `%s` (`%s`, tree `%s`), head `%s` (`%s`, tree `%s`). The manifest `%s` has the hashes of what was compared.\n",
+           wfs_side_label(&settings->sides[0]), commits[0], trees[0],
+           wfs_side_label(&settings->sides[1]), commits[1], trees[1], settings->identity);
 }
 
 static int wfs_report(const char* directory)
@@ -1225,10 +1618,14 @@ static int wfs_report(const char* directory)
     {
         (void)wfs_shell("tail -n 3 '%s/run.log'", results);
     }
-    else
+    else if (wfs_is_pr_evidence(&settings))
     {
         wfs_print_revisions(directory, settings.identity);
-        wfs_print_evidence(directory, wfs_driver_names[wfs_driver_of(&settings)]);
+        wfs_print_evidence(directory, wfs_driver_names[wfs_driver_of(&settings, 1u)]);
+    }
+    else
+    {
+        wfs_print_diagnostic_revisions(directory, &settings);
     }
     return result;
 }
