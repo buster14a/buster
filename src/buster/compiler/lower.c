@@ -37100,9 +37100,9 @@ static inline __attribute__((always_inline)) bool wf_materialize_plain_proto_col
     return plain;
 }
 
-// The prototype of the function NAME_ID, whose COUNT tokens are these, may name what the body around the call doesn't see, as the type in `int f(T)`: the names behind the body that it mentions are
-// hidden from it (wf_hide_names_behind). Shows those that stand in front of the function, or all if no
-// held-back body before it has its name, so that it has no row. Lists them in SHOWN, which has room for BUSTER_WF_PROTO_SHOWN, and returns how many.
+// The prototype of the function NAME_ID, whose COUNT tokens are these, may name what the body around the call doesn't see, as the type in `int f(T)`: names behind the
+// body are hidden from it (wf_hide_names_behind). Shows those in front of the function, or all if it has no row, as no held-back body before it has its name. Lists them in SHOWN,
+// which has room for BUSTER_WF_PROTO_SHOWN, and returns how many.
 #define BUSTER_WF_PROTO_SHOWN 32u
 BUSTER_WF_COLD_OZ
 static uint32_t wf_show_proto_names_cold(WfEngine* eng, uint32_t name_id, const uint8_t* kinds, const uint32_t* datas, uint32_t count, uint32_t* shown)
@@ -39990,7 +39990,7 @@ static void wf_emit_one_deferred_inline_cold(
     eng->tags_known = d->tags_known;
     eng->protos_known = d->protos_known;
     eng->places_known = d->places_known;
-    if (names_pos != NULL)
+    if (BUSTER_UNLIKELY(names_pos != NULL))
     {
         wf_names_move_cold(eng, names_pos, di + 1u);
     }
@@ -40784,7 +40784,7 @@ static void wf_emit_referenced_inlines_cold(WfEngine* eng)
             }
         }
         // Always restore the final file-scope bindings before returning, even on error exits (#6584).
-        if (names_change)
+        if (BUSTER_UNLIKELY(names_pos != eng->redeclared_count))
         {
             wf_names_move_cold(eng, &names_pos, UINT32_MAX);
         }

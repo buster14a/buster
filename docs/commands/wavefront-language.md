@@ -292,10 +292,11 @@ and the value of `a || b` or `a && b` with a long double or `__int128` last oper
 - <a id="late-names"></a>**A function sees what the file declares in front of it (C17 6.2.1p7, #6172),** though `-O0` reads its body later: a queued one at
   the end of the tile or in front of the next object, a held-back one at the unit's end, and an `always_inline` one in each
   caller. `late_names` has each name that the file binds for the first time behind a waiting body, with how many queued and
-  held-back functions stand in front of it. `wf_flush_queued_fns` hides them all and shows them again function by function;
-  `wf_late_names_move_cold` does that for held-back ones, whose order is that in which they're named; and
-  `wf_ai_late_names_cold` sets a body's own as it binds parameters. Identifiers are numbered as they first appear, so a name
-  above `held_ident` can't stand in a held-back body and isn't noted. A structure's body flushes the queue, if a tag had it before.
+  held-back functions stand in front of it. `wf_flush_queued_fns` hides them all and shows them again function by function.
+  Identifiers are numbered as they first appear, so a name above a body's last one (`last_name`) can't stand in it: of the
+  names behind a held-back body, `wf_hide_names_behind` hides only those up to that while the body is read, and one above
+  all of them (`held_ident`) isn't noted. `wf_ai_late_names_cold` sets an expanded body's own as it binds parameters. A
+  structure's body flushes the queue, if a tag had it before.
 - **`STDC FENV_ACCESS ON` and `STDC FP_CONTRACT OFF`** in a body that the optimizer captures, as directives or by
   `_Pragma`, hold for the whole function and no other (`wf_opt_capture_pragmas_cold`). `FENV_ACCESS OFF` and `FP_CONTRACT ON`
   in a body change nothing, so a pragma there only takes a permission away.
