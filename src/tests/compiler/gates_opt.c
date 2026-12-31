@@ -2813,6 +2813,51 @@ static bool wf_opt_atomic_control(const WfGateCfg* cfg)
     return ok;
 }
 
+// Both drivers use the same lowering at -O0. At -O2 the optimizer already converted the operand correctly (#7184).
+static bool wf_opt_atomic_char(const WfGateCfg* cfg)
+{
+    const char* const compilers[] = { cfg->clang_bin, cfg->wf_cc_bin, cfg->wf_opt_cc_bin, "gcc" };
+    char src[PATH_MAX], obj[PATH_MAX], exe[PATH_MAX], log[PATH_MAX], ref[PATH_MAX], out[PATH_MAX];
+    snprintf(src, sizeof(src), "%s/src/samples/compiler/values/extra/atomic_char.c", cfg->repo);
+    snprintf(obj, sizeof(obj), "%s/atomic_char.o", cfg->tmp_dir);
+    snprintf(exe, sizeof(exe), "%s/atomic_char", cfg->tmp_dir);
+    snprintf(log, sizeof(log), "%s/atomic_char.log", cfg->tmp_dir);
+    snprintf(ref, sizeof(ref), "%s/atomic_char.clang", cfg->tmp_dir);
+    snprintf(out, sizeof(out), "%s/atomic_char.out", cfg->tmp_dir);
+    char* gcc_version[] = { "gcc", "--version", NULL };
+    const bool has_gcc = wf_run_proc(gcc_version, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 127;
+    const uint32_t count = BUSTER_WF_FX_COUNT(compilers) - (has_gcc ? 0u : 1u);
+    bool ok = true;
+    for (uint32_t i = 0u; i < count; i += 1u)
+    {
+        char* cc[] = { (char*)compilers[i], "-O0", "-c", src, "-o", obj, NULL };
+        char* ld[] = { obj, "-o", exe, NULL };
+        if (wf_run_proc(cc, cfg->tmp_dir, NULL, log, log, NULL, 0u, 30u) != 0 || !wf_link(cfg, ld, true, cfg->tmp_dir, log, 30u) ||
+            wf_opt_run_to(exe, cfg->tmp_dir, i == 0u ? ref : out) != 0)
+        {
+            fprintf(stderr, "[self] FAIL: atomic_char.c with %s -O0 did not build or run\n", compilers[i]);
+            wf_print_file_tail(log, 2048u);
+            ok = false;
+            if (i == 0u)
+            {
+                break;
+            }
+        }
+        else if (i != 0u && !wf_files_equal(ref, out))
+        {
+            fprintf(stderr, "[self] FAIL: atomic_char.c returned and stored values from clang and %s at -O0 differ\n", compilers[i]);
+            wf_print_file_tail(ref, 2048u);
+            wf_print_file_tail(out, 2048u);
+            ok = false;
+        }
+    }
+    if (ok)
+    {
+        printf("  [self] bitwise atomics on char (#7184): both drivers at -O0 match clang%s PASS\n", has_gcc ? " and gcc" : " (gcc unavailable)");
+    }
+    return ok;
+}
+
 // An _Atomic object's accesses are atomic whatever expression leads to it (#6229) and whatever its type is (#5754). Threads miss a
 // lock only by luck, so the functions of values/atomic_paths.c, atomic_objects.c and atomic_exact.c say by their names what they have to
 // have. So do those of values/asm_atomics.c, whose accesses are musl's inline assembly (#6094). At -O1 and without strict aliasing the
@@ -6241,7 +6286,7 @@ static bool wf_gate_self_opt_exec(const WfGateCfg* cfg)
     const bool isa = wf_opt_isa_control(cfg);
     const bool unseen = wf_opt_unseen(cfg) && wf_opt_atomic16_calls(cfg) && wf_opt_atomic_vol_args(cfg) && wf_opt_atomic_align_and_vol(cfg) && wf_opt_sync16(cfg) && wf_opt_c11_atomic_vol_and_align(cfg);
     const bool dead_locals = wf_opt_dead_locals(cfg);
-    const bool atomic = wf_opt_atomic(cfg);
+    const bool atomic = wf_opt_atomic(cfg) && wf_opt_atomic_char(cfg);
     const bool thread_pointer = wf_opt_thread_pointer(cfg);
     const bool abi = wf_opt_abi(cfg);
     const bool frame_rank = wf_opt_frame_rank(cfg);
