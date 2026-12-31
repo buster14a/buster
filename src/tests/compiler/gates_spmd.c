@@ -90,6 +90,7 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         "shared_counter: every iteration", "shared_counter: every iteration",
         "shared_counter: every iteration", "shared_counter: every iteration",
         "unknown: call without a definition", "recursive call", "recursive call",
+        "volatile", "volatile",
     };
     for (uint32_t i = 0u; ok && i < BUSTER_WF_FX_COUNT(effects); i += 1u)
     {
@@ -98,7 +99,12 @@ static bool wf_gate_spmd(const WfGateCfg* cfg)
         for (uint32_t mode = 0u; ok && mode < 2u; mode += 1u)
         {
             char* cmd[] = { opt, "-O0", target, "--opt-verify", define, "-c", BUSTER_SPMD_DIR "helper.c", "-o", obj,
-                            mode == 0u ? NULL : "-fno-inline", NULL };
+                            mode == 0u ? NULL : "-fno-inline", i >= 74u ? "-ffreestanding" : NULL, NULL };
+            if (cmd[9] == NULL && cmd[10] != NULL)
+            {
+                cmd[9] = cmd[10];
+                cmd[10] = NULL;
+            }
             ok = wf_spmd_run(cfg, cmd, log, i != 0u, effects[i]);
             cmd[1] = "-O2";
             ok = ok && wf_spmd_run(cfg, cmd, other, i != 0u, effects[i]) && wf_files_equal(log, other);

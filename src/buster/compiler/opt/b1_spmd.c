@@ -16,7 +16,7 @@ enum WfSpmdCalls
     WF_SPMD_CHECKED,
 };
 
-static bool wf_spmd_known_call(const WfEngine* eng, uint32_t id);
+static bool wf_spmd_known_call(const WfB1ModuleCtx* mc, uint32_t id);
 
 // Member names, tags and labels have their own namespaces. In
 // particular, the i in p->i cannot refer to an induction variable i.
@@ -225,7 +225,7 @@ static void wf_spmd_rows(const WfB1ModuleCtx* mc, const WfSpmdLoop* loop, uint32
             const uint8_t* const text = (const uint8_t*)mc->mod->str_pool + sym->name_off;
             const uint32_t id = wf_pp_intern_raw(eng, text, sym->name_len);
             const uint32_t raw = id < mc->ident_cap ? mc->ident_to_fn_desc[id] : 0u;
-            if ((raw == 0u || eng->opt->store.fns[raw - 1u].spmd_calls != WF_SPMD_CHECKED) && !wf_spmd_known_call(eng, id))
+            if ((raw == 0u || eng->opt->store.fns[raw - 1u].spmd_calls != WF_SPMD_CHECKED) && !wf_spmd_known_call(mc, id))
             {
                 wf_spmd_error(eng, loop, id, "unchecked call outside _Ordered");
             }
@@ -392,11 +392,13 @@ static bool wf_spmd_reads_update(const uint8_t* k, WfSpmdUse use, uint32_t body)
 
 // Calls are serial in S2. Falling back must still reject an unknown
 // effect, and a call in the bound must be safe to evaluate only once.
-static bool wf_spmd_known_call(const WfEngine* eng, uint32_t id)
+static bool wf_spmd_known_call(const WfB1ModuleCtx* mc, uint32_t id)
 {
+    const WfEngine* const eng = mc->eng;
     const uint32_t attrs = id < eng->opt->ident_meta_cap ? eng->opt->ident_meta[id].attr_flags : 0u;
     bool ok = (attrs & BUSTER_WF_LINK_SIDE_EFFECT_FREE) != 0u;
-    if (!ok)
+    const bool in_unit = id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u;
+    if (!ok && !in_unit)
     {
         static const char* const names[] = {
             "sqrt", "sqrtf", "fabs", "fabsf", "floor", "floorf", "ceil", "ceilf",
@@ -617,7 +619,7 @@ static void wf_spmd_header(WfB1FnCtx* fc, WfSpmdLoop* loop, uint32_t init, uint3
         if (wf_spmd_ident(k, i))
         {
             if (k[wf_spmd_use(k, i, i + 1u).after] == WF_TOK_LPAREN &&
-                wf_bind_sym_kind(eng->binds[d[i]]) == WF_SYM_FUNC && !wf_spmd_known_call(eng, d[i]))
+                wf_bind_sym_kind(eng->binds[d[i]]) == WF_SYM_FUNC && !wf_spmd_known_call(fc->mc, d[i]))
             {
                 wf_spmd_error(eng, loop, d[i], "call in the bound must be invariant");
             }
@@ -1805,7 +1807,7 @@ static void wf_spmd_body(WfSpmdBody* body, uint32_t body_end)
             {
                 wf_spmd_error(eng, loop, id, "cannot assign the index or take its address");
             }
-            else if (kind == WF_SYM_FUNC && k[use.after] == WF_TOK_LPAREN && !wf_spmd_known_call(eng, id))
+            else if (kind == WF_SYM_FUNC && k[use.after] == WF_TOK_LPAREN && !wf_spmd_known_call(fc->mc, id))
             {
                 const uint32_t raw = id < fc->mc->ident_cap ? fc->mc->ident_to_fn_desc[id] : 0u;
                 if (raw != 0u)

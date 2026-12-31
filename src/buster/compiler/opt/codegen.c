@@ -1175,6 +1175,20 @@ static void wf_spmd_path_locals(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32
     if (BUSTER_UNLIKELY((fn->flags & BUSTER_WF_OPT_FN_PARAMS_LAZY) != 0u))
     {
         wf_b1_sink_resolve_lazy_params_cold(eng, fn, cg->own_kind, cg->own_data, &pids, &pwtys, &nparams, &is_variadic, &vm_params);
+        if (nparams > 0u)
+        {
+            uint32_t* const copy = wf_grow_alloc_cold(eng, (size_t)nparams * sizeof(uint32_t));
+            if (copy == NULL)
+            {
+                wf_spmd_error(eng, loop, fn->name_id, "no room for callee parameters");
+                nparams = 0u;
+            }
+            else
+            {
+                memcpy(copy, pids, (size_t)nparams * sizeof(uint32_t));
+                pids = copy;
+            }
+        }
     }
     const uint8_t* const kinds = s->tok_kind + fn->tok_off;
     const uint32_t* const datas = s->tok_data + fn->data_off;
@@ -1259,7 +1273,7 @@ static void wf_spmd_calls(WfOptCodegen* cg, const WfSpmdLoop* loop, uint32_t fi)
                 continue;
             }
             const uint32_t id = d[i];
-            if (wf_spmd_ident(k, i) && id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u && !wf_spmd_known_call(eng, id))
+            if (wf_spmd_ident(k, i) && id < mc->ident_cap && mc->ident_to_fn_desc[id] != 0u && !wf_spmd_known_call(mc, id))
             {
                 const uint32_t first = i > 1u && k[i - 1u] == WF_TOK_STAR ? i - 1u : i;
                 if (k[wf_spmd_use(k, first, i + 1u).after] != WF_TOK_LPAREN)

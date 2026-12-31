@@ -335,7 +335,7 @@ void stripe(int* cells, int n)
 }
 #endif
 
-#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 73)
+#if BUSTER_CASE == 0 || (BUSTER_CASE >= 45 && BUSTER_CASE <= 75)
 int shared_counter;
 typedef int FileTypedef;
 struct HelperBox
@@ -549,12 +549,58 @@ static int param_shadow_helper(int FileTypedef)
 #endif
 }
 
+typedef int LazyT;
+static inline int lazy_leaf(int LazyT)
+{
+    return LazyT;
+}
+static inline int lazy_outer(int v)
+{
+    int w = lazy_leaf(v);
+    (void)(sizeof -(LazyT) + lazy_outer(v - 1));
+    return w;
+}
+static inline int lazy_leaf_z(int z)
+{
+    return z;
+}
+static inline int lazy_outer_z(int v)
+{
+    int w = lazy_leaf_z(v);
+    (void)(sizeof -(LazyT) + lazy_outer_z(v - 1));
+    return w;
+}
+
+#if BUSTER_CASE == 74
+static volatile int signal_value;
+static int floor(int a)
+{
+    return a + signal_value;
+}
+#elif BUSTER_CASE == 75
+static volatile int signal_value;
+static int plain(int a)
+{
+    return a + signal_value;
+}
+#else
+extern double floor(double);
+#endif
+
 int local_sum(int n)
 {
     int sum = 0;
     _Foreach (int i = 0; i < n; ++i)
     {
-        sum += local_binding(i) + (first_stmt_helper(i) - i) + (after_block_helper(i) - i) + (param_shadow_helper(i) - i);
+#if BUSTER_CASE == 74
+        sum += floor(i);
+#elif BUSTER_CASE == 75
+        sum += plain(i);
+#else
+        sum += local_binding(i) + (first_stmt_helper(i) - i) + (after_block_helper(i) - i) +
+               (param_shadow_helper(i) - i) + (lazy_outer(i) - i) + (lazy_outer_z(i) - i) +
+               ((int)floor((double)i) - i);
+#endif
     }
     return sum;
 }
