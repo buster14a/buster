@@ -6003,6 +6003,7 @@ static bool wf_san_sweep(const WfGateCfg* cfg, const char* tag, const char* what
                                 "fold64",
                                 "fold_reloc",
                                 "generic_const",
+                                "gnu_va_comma",
                                 "hide_chain",
                                 "holes",
                                 "i128_array",

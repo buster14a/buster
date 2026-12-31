@@ -170,6 +170,11 @@ struct WfVlUnit
 // later stringize, GNU named variadic parameters, #if and compile-time expressions, and a discarded `__COUNTER__`
 // taking no value; it is checked at every tile target too. Its malformed forms (missing '(' or ')', nesting, '##' at
 // either end, '#' before a non-parameter) are refused with clang's diagnostics.
+// gnu_va_comma.c checks GNU `, ## __VA_ARGS__` and named GNU variadic `, ## tail` comma elision and retained-comma
+// whitespace (#6799): omitted vs explicitly empty vs expands-to-empty arguments, both spacing directions across
+// definition and invocation, standard variadic controls, zero-fixed-parameter variadics, raw substitution and recursion
+// hide sets, duplicate uses, `__VA_OPT__` and `__COUNTER__` interactions, digraph `%:%:`, and `#if` counts; checked at
+// every tile target too.
 // va_comma_raw.c checks GNU `, ## __VA_ARGS__` and named `, ## args` raw substitution and rescan hide sets (#6980):
 // omitted, explicitly empty, expands-to-empty, one, several and long (15/17/65-token) variable arguments, zero/one/two/15/16
 // fixed parameters, self and mutual recursion, `#__VA_ARGS__` and `__VA_OPT__` beside it, compiled `BUSTER_WF_BC_VA_COMMA`
@@ -651,6 +656,7 @@ static const WfVlUnit wf_vl_units[] = {
     { "generic_const", true },
     { "gnu_field_designator", false },
     { "gnu_asm", true },
+    { "gnu_va_comma", true },
     { "homes_start", false },
     { "hide_chain", true },
     { "high_fn_arg", false },
@@ -2705,6 +2711,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE TWO(1)\nint a = USE;", "too few arguments", false },
     { "#if TWO(1)\n#endif", "too few arguments", false },
     { "int a = TWO(\n1\n);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G(1);", "too few arguments", false },
+    { "#define G(a, b, ...) a, b, ##__VA_ARGS__\nint a = G();", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN(1);", "too few arguments", false },
+    { "#define GN(a, b, tail...) a, b, ##tail\nint a = GN();", "too few arguments", false },
     { "int a = ZERO() + ZERO( ) + ZERO(/* */) + ZERO(\n);", NULL, true },
     { "int a = 1 ONE() ONE( );", NULL, true },
     { "int a = 1 TWO(,) TWO(,+ 1);", NULL, true },
@@ -2717,6 +2727,10 @@ static const WfVlRow wf_vl_macro_arguments[] = {
     { "#define USE(x) ZERO(x)\nint a = USE() + USE(NOTHING);", NULL, true },
     { "#define USE(x) UNUSED_TWO(x)\nint a = USE(PAIR);", NULL, true },
     { "#define USE(x, ...) ZERO(__VA_ARGS__)\nint a = USE(1);", NULL, true },
+    { "#define G(a, b, ...) (a, b, ##__VA_ARGS__)\nint a = G(1, 2) + G(1, 2, 3);", NULL, true },
+    { "#define GN(a, b, tail...) (a, b, ##tail)\nint a = GN(1, 2) + GN(1, 2, 3);", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define G(a, b, ...) a, b, ##__VA_ARGS__\nconst char a[] = S(G(1, 2)) S(G(1, 2,)) S(G(1, 2, 3));", NULL, true },
+    { "#define S1(...) #__VA_ARGS__\n#define S(...) S1(__VA_ARGS__)\n#define GN(a, b, tail...) a, b, ##tail\nconst char a[] = S(GN(1, 2)) S(GN(1, 2,)) S(GN(1, 2, 3));", NULL, true },
     { "int a = UNUSED(ONE(1, 2)); char b[] = SPELL(TWO(1));", NULL, true },
     { "#define USE ONE(1, 2)\nint a;", NULL, true },
     { "#if 0\nONE(1, 2)\n#elif 1\n#elif TWO(1)\n#endif\n#pragma whatever ONE(1, 2)\nint a;", NULL, true },
@@ -4582,6 +4596,7 @@ static void wf_vl_differentials(WfFx* fx)
     wf_vl_differential(fx, "gnu_asm, GNU mode", BUSTER_WF_VL_SOURCE(fx, "gnu_asm.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_asm_main.c"), "-std=gnu17", "-pthread", NULL);
     // Strict C17 vs GNU comma elision and raw `, ## __VA_ARGS__` substitution (#6980).
     wf_vl_differential(fx, "va_comma_raw, -std=c17", BUSTER_WF_VL_SOURCE(fx, "va_comma_raw.c"), BUSTER_WF_VL_SOURCE(fx, "va_comma_raw_main.c"), "-std=c17", "-pthread", NULL);
+    wf_vl_differential(fx, "gnu_va_comma, -std=c17", BUSTER_WF_VL_SOURCE(fx, "gnu_va_comma.c"), BUSTER_WF_VL_SOURCE(fx, "gnu_va_comma_main.c"), "-std=c17", "-pthread", NULL);
     // A plain constant holding one byte that is not UTF-8 is that byte as a signed char (#5451), on the lexer's 3-byte path and
     // off it, in case labels, static initializers and #if. The unit is written here, since the byte is not UTF-8.
     wf_dr_write(fx, "char_raw.c", wf_vl_char_raw);
