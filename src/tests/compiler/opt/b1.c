@@ -6145,9 +6145,9 @@ static bool b1_run_doubtful_zeros(void)
         { "in the body of such a loop", BUSTER_TEST_LIST "void f(struct N* n) { for (int i = (g(1), 0); !i; i += 1, 0) { n->next = 0; first = 0; } }\n", 0u },
         { "a list's end", BUSTER_TEST_LIST "void f(struct N* n) { first == 0 ? ((first = last = n), (n->next = 0)) : ((last->next = n), (last = n), (n->next = 0)); }\n", 0u },
         { "a loop in a loop's step", "int* f(int* p) { for (int i = 0; !i; i += 1, ({ for (int k = 0; !k; k += 1, 0) { } p = 0; })) { } p = 0; return p; }\n", 0u },
-        { "in a list of values", "int g(int*, int); int f(int i) { return g(0, (i, 0)); }\n", 1u },
+        { "beside `(i, 0)`", "void f(int* p, int i) { (i, 0), p = 0; }\n", 1u },
         { "in a step", "int* f(int* p) { for (int i = 0; !i; i += (i, 0) + 1, p = 0) { } return p; }\n", 1u },
-        { "behind a loop in a statement expression", "int* f(int i) { int* p; (i, 0) + ({ for (; !i; i += 1, 0) { } p = 0; 1; }); return p; }\n", 1u },
+        { "behind a loop in a statement expression", "int* f(int i) { int* p; (i, 0) + ({ for (; !i; i += 1, 0) { } p = (0); 1; }); return p; }\n", 1u },
     };
 #undef BUSTER_TEST_LIST
     bool ok = true;
