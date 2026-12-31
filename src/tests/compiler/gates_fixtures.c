@@ -1096,7 +1096,7 @@ static void wf_fx_cond_batches(WfFx* fx)
     }
 }
 
-// Trailing tokens after #ifdef/#ifndef (#6761): ordinary GNU mode keeps accepting them, strict C17 mode refuses
+// Trailing tokens after a conditional macro name (#6761): ordinary GNU mode keeps accepting them, strict C17 mode refuses
 // them outside system headers, legal comments/splices and skipped groups/prefixes pass, and include-guard /
 // conditional-header caches do not bypass the diagnostic.
 static void wf_fx_cond_trailing(WfFx* fx)
@@ -1110,8 +1110,13 @@ static void wf_fx_cond_trailing(WfFx* fx)
         { "trail/usr/bad_wrap.h", "#ifdef OUTER trailing\n#ifdef INNER\nint bad_w = 1;\n#endif\n#endif\n" },
         { "trail/sys/sys_trail.h", "#ifdef SYS_KEY trailing\nint sys_k = 1;\n#endif\n#ifndef SYS_GUARD extra\n#define SYS_GUARD\nint sys_g = 2;\n#endif\n" },
         { "trail/sys/redef.h", "#define REDEF_M 1\n#define REDEF_M 2\nint redef_v(void);\n" },
+        { "trail/elifdef.c", "#define KEY 1\n#if 0\n#elifdef KEY trailing\nint a;\n#endif\n" },
+        { "trail/elifndef.c", "#if 0\n#elifndef /*a*/ KEY /*b*/ trailing\nint b;\n#endif\n" },
         { "trail/gnu_ok.c", "#define KEY 1\n#ifdef KEY trailing\nint a = 1;\n#endif\n#ifndef KEY trailing\nint b = 2;\n#endif\n" },
         { "trail/skip_ok.c",
+          "#if 1\n#elifdef KEY trailing\n#elifndef NO extra\n#endif\n"
+          "#if 0\n#if 0\n#elifndef NO trailing\n#endif\n#elifndef /*a*/ NO /*b*/ // c\nint ok3;\n#endif\n"
+          "#if 0\n#elifdef NO \\\n/* ok */\n#error bad arm\n#endif\n"
           "#if 0\n#ifdef KEY trailing\n#ifndef KEY2 extra\n#endif\n#endif\n#ifdef\\\nx KEY\n#ifdef\\u00e9 KEY\n#endif\n"
           "#define K 1\n#ifdef /*a*/ K /*b*/ // c\nint ok1 = 1;\n#endif\n"
           "#ifdef K \\\n/* ok */\nint ok2 = 2;\n#endif\n" },
@@ -1165,12 +1170,14 @@ static void wf_fx_cond_trailing(WfFx* fx)
         {
             wf_fx_fail(fx, "trail/use_sys.c -I: expected refusal as user header under -std=c17 (exit %d)", rc);
         }
-        // Guard and conditional-wrapper headers with trailing tokens must be refused under -std=c17 (and accepted in -std=gnu17).
+        // Evaluated conditional directives with trailing tokens must be refused under -std=c17 (and accepted in -std=gnu17).
         static const struct
         {
             const char* file;
             const char* msg;
         } hdr_cases[] = {
+            { "trail/elifdef.c", "extra tokens at end of #elifdef directive" },
+            { "trail/elifndef.c", "extra tokens at end of #elifndef directive" },
             { "trail/use_guard_predef.c", "extra tokens at end of #ifndef directive" },
             { "trail/use_guard_twice.c", "extra tokens at end of #ifndef directive" },
             { "trail/use_wrap.c", "extra tokens at end of #ifdef directive" },
