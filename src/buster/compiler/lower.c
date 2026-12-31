@@ -37116,15 +37116,19 @@ static uint32_t wf_show_proto_names_cold(WfEngine* eng, uint32_t name_id, const 
     end = end != 0u ? end : eng->late_name_count;
     for (uint32_t t = 0u; t < count && n < BUSTER_WF_PROTO_SHOWN; t += 1u)
     {
-        for (uint32_t row = 0u; kinds[t] == WF_TOK_IDENT && row < end && eng->binds[datas[t]] == 0u; row += 1u)
+        const uint32_t id = datas[t];
+        const bool asks = kinds[t] == WF_TOK_IDENT && eng->binds[id] == 0u;
+        uint32_t row = asks ? wf_find_word(eng->late_ids, end, id) : end;
+        while (row < end && eng->late_names[row].bind == 0u)
         {
-            const WfLateName* const name = &eng->late_names[row];
-            if (eng->late_ids[row] == datas[t] && name->bind != 0u)
-            {
-                eng->binds[datas[t]] = name->bind;
-                shown[n] = datas[t];
-                n += 1u;
-            }
+            row += 1u;
+            row += wf_find_word(eng->late_ids + row, end - row, id);
+        }
+        if (row < end)
+        {
+            eng->binds[id] = eng->late_names[row].bind;
+            shown[n] = id;
+            n += 1u;
         }
     }
     return n;
@@ -37183,9 +37187,13 @@ static void wf_materialize_any_proto_cold(WfEngine* eng, uint32_t name_id, uint3
 #endif
                 const WfFailure was = wf_failure_now(eng);
                 const bool stays = eng->fail_stays;
-                // `int (T)` has a type T or declares T, so what the calling body hides is shown before a list with parentheses is read. Any other list without its types fails.
+                // `int (T)` has a type T or declares T, so what the calling body hides is shown before such a list is read. Any other list without its types fails.
                 const bool hides = eng->late_name_count != 0u;
-                const bool groups = hides && memchr(lt->kind + base, WF_TOK_LPAREN, lp->tok_len) != NULL;
+                bool groups = false;
+                for (uint32_t t = base + 1u; hides && t < rp_pos; t += 1u)
+                {
+                    groups |= lt->kind[t] == WF_TOK_IDENT && lt->kind[t - 1u] == WF_TOK_LPAREN && eng->binds[lt->data[t]] == 0u;
+                }
                 uint32_t shown[BUSTER_WF_PROTO_SHOWN];
                 uint32_t n = groups ? wf_show_proto_names_cold(eng, name_id, lt->kind + base, lt->data + base, lp->tok_len, shown) : 0u;
                 (void)wf_parse_fn_params_cold(eng, base, rp_pos + 2u, lp->ret_type, &pr);
